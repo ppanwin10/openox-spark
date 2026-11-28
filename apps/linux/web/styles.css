@@ -2098,3 +2098,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .browser-cookies { margin-top: 8px; }
 .browser-cookies .permission-row { align-items: center; }
 .browser-cookies .permission-row .button { flex: none; }
+
+/* Settings → Voice and avatar (rich pages): one row per Host voice, a choice plus Preview */
+.voice-row { gap: 8px; }
+.voice-choice { appearance: none; -webkit-appearance: none; flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.voice-choice-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.voice-choice-text .setting-description { overflow-wrap: anywhere; }

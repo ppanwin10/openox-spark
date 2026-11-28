@@ -51,7 +51,7 @@ export const museSettingsTabs: SettingsTab[] = ["general", "services", "secrets"
 /** Rich pages add Muse's Browser section after General. */
 export const richSettingsTabs: SettingsTab[] = ["browser"];
 const richSettings = () => host?.settings()?.features?.richPages === true && host?.settings()?.features?.permissions === true;
-const museTabs = (): SettingsTab[] => richSettings() ? ["general", "browser", ...museSettingsTabs.slice(1)] : museSettingsTabs;
+const museTabs = (): SettingsTab[] => richSettings() ? ["general", "browser", ...museSettingsTabs.slice(1).flatMap(tab => tab === "help" ? ["voice", tab] as SettingsTab[] : [tab])] : museSettingsTabs;
 const tabs: Record<SettingsTab, { icon: IconName; label: () => string }> = {
   general: { icon: "gear", label: () => t("settingsGeneral") },
   connections: { icon: "host", label: () => t("hostConnections") },
@@ -274,7 +274,7 @@ function render() {
 function tabButton(id: SettingsTab) {
   const selected = id === current || museSettings() && id === "general" && advanced(current);
   return h("button", { type: "button", className: "settings-tab", "aria-current": selected ? "page" : null, "aria-selected": String(selected), "data-testid": `settings-tab-${id}`,
-    onclick: () => { permissionAdvanced = false; permissionView = { level: "root" }; serviceView = null; deviceView = null; host.show(id); } }, icon(museSettings() ? museIcons[id] ?? tabs[id].icon : tabs[id].icon, 18), h("span", {}, tabLabel(id)),
+    onclick: () => { permissionAdvanced = false; permissionView = { level: "root" }; serviceView = null; deviceView = null; voiceList = false; host.show(id); } }, icon(museSettings() ? museIcons[id] ?? tabs[id].icon : tabs[id].icon, 18), h("span", {}, tabLabel(id)),
     h("span", { className: "settings-tab-value", "data-tab-value": id }, summaries[id] ?? ""), h("span", { className: "chevron" }, icon("chevron", 16)));
 }
 
@@ -288,7 +288,7 @@ function renderBody() {
   const token = ++generation, live = () => token === generation;
   const target = body;
   const run = { general: museSettings() ? museGeneral : general, connections, models, profile, security: museSettings() ? museDevices : security, about,
-    permissions, services, repositories, secrets, wallet: museExternal, channels: museExternal, data: museData, voice: museExternal, help: museHelp, legal: museLegal,
+    permissions, services, repositories, secrets, wallet: museExternal, channels: museExternal, data: museData, voice: richSettings() ? museVoice : museExternal, help: museHelp, legal: museLegal,
     browser: richSettings() ? museBrowser : (() => host.show(null)) }[current];
   return Promise.resolve(run(target, settings, live)).catch(error => {
     if (!live()) return;
@@ -457,6 +457,50 @@ async function museDevices(target: HTMLElement, _settings: Settings, live: () =>
   group(null, drill(t("notifications"), "", () => openNotifications(), "notifications-row"),
     drill(t("pairDevice"), "", () => void pairingDialog().catch(failed), "pair-device")),
   h("p", { className: "settings-intro" }, t("deviceAccessScope")));
+}
+
+type Voice = { id: string; language: string; description: string; default: boolean };
+let voiceList = false, voicePlayer: HTMLAudioElement | undefined;
+const voiceName = (id: string) => id.split(/[_.-]+/).filter(Boolean).map(part => part[0]!.toUpperCase() + part.slice(1)).join(" ");
+const voiceSamples: Record<string, string> = { en: "Hi, this is how I sound when I read to you.", zh: "你好，我给你朗读时就是这个声音。", ja: "こんにちは、読み上げるときはこの声です。", ko: "안녕하세요, 읽어 드릴 때 이런 목소리예요." };
+const languageName = (code: string) => { try { return new Intl.DisplayNames([locale], { type: "language" }).of(code) ?? code; } catch { return code; } };
+
+/** Rich pages: Muse's Voice and avatar, using the Host's real speech voices; Preview and the choice are separate actions. */
+async function museVoice(target: HTMLElement, _settings: Settings, live: () => boolean) {
+  const data = await api<{ voices: Voice[]; selected: string | null }>("/api/media/voices");
+  if (!live()) return;
+  const reader = locale.startsWith("zh") ? "zh" : "en";
+  const fallback = data.voices.find(voice => voice.default && voice.language === reader) ?? data.voices.find(voice => voice.default) ?? data.voices[0];
+  const chosen = data.selected ? data.voices.find(voice => voice.id === data.selected) : fallback;
+  if (!voiceList) {
+    heading(t("museVoiceAvatar"), false);
+    swap(target, h("div", { className: "voice-settings", "data-testid": "voice-settings" },
+      group(null, drill(t("voiceVoice"), chosen ? voiceName(chosen.id) : t("voiceUnavailable"), () => { voiceList = true; renderBody(); }, "voice-row")),
+      data.voices.length ? null : h("p", { className: "settings-intro" }, t("voiceNone"))));
+    return;
+  }
+  heading(t("voiceVoice"), true);
+  const preview = (voice: Voice, button: HTMLButtonElement) => {
+    voicePlayer?.pause(); button.disabled = true;
+    void fetch("/api/media/speech", { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
+      body: JSON.stringify({ text: voiceSamples[voice.language] ?? voiceSamples.en, voice: voice.id }) })
+      .then(async response => { if (!response.ok) throw new Error(t("voicePreviewFailed")); return URL.createObjectURL(await response.blob()); })
+      .then(url => { if (!live()) return URL.revokeObjectURL(url); voicePlayer = new Audio(url); voicePlayer.onended = () => URL.revokeObjectURL(url); return voicePlayer.play().catch(() => {}); })
+      .catch(failed).finally(() => { button.disabled = false; });
+  };
+  const choose = (voice: Voice) => void api("/api/media/voice", { method: "PUT", json: { voice: voice.id } }).then(() => { if (live()) renderBody(); }, failed);
+  swap(target, h("div", { className: "voice-list", "data-testid": "voice-list", role: "radiogroup", "aria-label": t("voiceVoice") },
+    data.selected && !chosen ? h("p", { className: "form-error", role: "alert" }, t("voiceGone")) : null,
+    group(null, ...data.voices.map(voice => {
+      const play: HTMLButtonElement = h("button", { type: "button", className: "icon-button", "aria-label": t("voicePreview", { name: voiceName(voice.id) }), title: t("voicePreview", { name: voiceName(voice.id) }),
+        "data-testid": `voice-preview-${voice.id}`, onclick: (event: Event) => { event.stopPropagation(); preview(voice, play); } }, icon("speaker", 18));
+      const selected = chosen?.id === voice.id;
+      const pick = h("button", { type: "button", className: "voice-choice", role: "radio", "aria-checked": String(selected), "data-testid": `voice-choose-${voice.id}`, onclick: () => { if (!selected) choose(voice); } },
+        h("span", { className: "voice-choice-text" }, h("span", { className: "setting-title" }, voiceName(voice.id)),
+          h("span", { className: "setting-description" }, [voice.description, languageName(voice.language)].filter(Boolean).join(" · "))),
+        selected ? icon("check", 20) : h("span", { className: "permission-check-space" }));
+      return h("div", { className: "setting-row voice-row" }, pick, play);
+    }))));
 }
 
 function museExternal(target: HTMLElement) {
@@ -827,6 +871,7 @@ function drill(title: string, value: string, open: () => void, testID: string) {
 
 function goBack() {
   if (current === "browser") return host.show(null);
+  if (current === "voice" && richSettings()) { if (voiceList) { voiceList = false; renderBody(); } else host.show(null); return; }
   if (current === "permissions" && permissionPage) { if (!permissionPage.back()) host.show(null); return; }
   if (current === "permissions" && permissionAdvanced && permissionView.level === "root") { permissionAdvanced = false; renderBody(); return; }
   if (current === "services" && connectorPage) { if (!connectorPage.back()) host.show(null); return; }

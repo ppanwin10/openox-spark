@@ -3,6 +3,7 @@ import { basename, extname, join } from "node:path";
 import { officeDocument, officePDF, OxError, type FunctionCall } from "@openox/agent/linux";
 import { bodyBytes, HTTPError, json, payload } from "../http";
 import { MediaClient, MediaError } from "../media";
+import { richAnswersEnabled } from "../config";
 import type { VMContext, VMFactory } from "./context";
 import { profilePath, readProfileFile } from "./web/attach";
 import { mimeTypeFor } from "./web/media";
@@ -181,12 +182,22 @@ export const mediaModule: VMFactory = (context: VMContext) => {
           context.logs.info("media", `dictation bytes=${data.length} chars=${result.text.length}`);
           return json(result);
         }
+        if (richAnswersEnabled() && parts.length === 1 && parts[0] === "voices" && request.method === "GET")
+          return json({ voices: await call(() => media.voices()), selected: context.settings().speechVoice ?? null });
+        if (richAnswersEnabled() && parts.length === 1 && parts[0] === "voice" && request.method === "PUT") {
+          const body = await payload<{ voice?: unknown }>(request);
+          if (body.voice !== null && (typeof body.voice !== "string" || !(await call(() => media.voices())).some(voice => voice.id === body.voice))) throw new HTTPError(400, "Choose one of this Host's voices.");
+          await context.updateSettings({ speechVoice: body.voice as string | null });
+          context.logs.info("media", `speech voice=${String(body.voice)}`);
+          return json({ selected: body.voice });
+        }
         if (parts.length === 1 && parts[0] === "speech" && request.method === "POST") {
           const body = await payload<{ text?: unknown; voice?: unknown }>(request);
           const text = typeof body.text === "string" ? body.text.trim() : "";
           if (!text) throw new HTTPError(400, "Text is required");
           if (text.length > 2_000) throw new HTTPError(400, "Text is limited to 2,000 characters");
-          const audio = await call(() => media.speech(text, typeof body.voice === "string" ? body.voice : undefined));
+          const voice = typeof body.voice === "string" ? body.voice : richAnswersEnabled() ? context.settings().speechVoice ?? undefined : undefined;
+          const audio = await call(() => media.speech(text, voice));
           return new Response(audio, { headers: { "content-type": "audio/wav", "cache-control": "no-store" } });
         }
         throw new HTTPError(404, "Not found");

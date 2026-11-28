@@ -83,6 +83,18 @@ export class MediaClient {
       transcript: typeof body.transcript === "string" ? body.transcript.trim() : null };
   }
 
+  /** The speech voices the media service offers (id, language, description, whether it's the language default); bounded. */
+  async voices() {
+    const response = await this.request("/v1/audio/voices", { method: "GET" }, 10_000);
+    const body = await response.json() as { data?: unknown };
+    const rows = Array.isArray(body.data) ? body.data.slice(0, 200) : [];
+    return rows.flatMap(row => {
+      const item = row as Record<string, unknown>;
+      return typeof item.id === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(item.id) ? [{ id: item.id, language: typeof item.language === "string" ? item.language.slice(0, 16) : "",
+        description: typeof item.description === "string" ? item.description.slice(0, 200) : "", default: item.default === true }] : [];
+    });
+  }
+
   async health(): Promise<MediaHealth> {
     try {
       const response = await fetch(`${this.url}/health`, { redirect: "error", signal: AbortSignal.timeout(2_000) });

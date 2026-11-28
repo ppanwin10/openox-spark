@@ -58,6 +58,10 @@ function mediaService() {
           frames: Array.from({ length: Math.min(3, Number(fields.max_frames)) }, (_, index) => ({ time: index * 3.333, jpeg_b64: jpeg.toString("base64") })) });
       }
     }
+    if (path === "/v1/audio/voices") return Response.json({ object: "list", data: [
+      { id: "aiden", language: "en", description: "Sunny American male voice", default: true },
+      { id: "ryan", language: "en", description: "Dynamic male voice with rhythm", default: false },
+      { id: "serena", language: "zh", description: "Warm, gentle young female voice", default: true }] });
     const body = await request.json().catch(() => ({})) as Record<string, unknown>;
     mediaRequests.push({ path, fields: {}, json: body });
     if (path === "/v1/audio/speech") {
@@ -280,6 +284,75 @@ test.skipIf(!Bun.which("soffice") || !Bun.which("pdftoppm"))("Office documents a
   expect(slides.pageCount).toBeGreaterThanOrEqual(1);
   expect(slides.pages[0]!.path).toBe(`conversations/${id}/plan-pages/page-1.png`);
 }, 120_000);
+
+test("Voice settings VA-01–05 with rich pages, Settings → Voice and avatar lists the Host's voices with Preview and a choice that Read aloud uses; unknown voices are refused; without the gate nothing changes", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const rich of [true, false]) {
+      const folder = await mkdtemp(join(tmpdir(), "openox-voice-")), env = { ...Bun.env, OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "", OPENOX_MEDIA_URL: `http://127.0.0.1:${media.port}`, OPENOX_MEDIA_TOKEN: "media-test-token",
+        OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_ASSISTANT_VOICE: "1", ...(rich ? { OPENOX_RICH_ANSWERS: "1" } : {}) };
+      const child = Bun.spawn([process.execPath, `${ROOT}/apps/linux/src/main.ts`, "serve", "--data", folder, "--port", "0", "--name", "voice"], { stdout: "pipe", stderr: "ignore", env });
+      const reader = child.stdout.getReader(); let output = "", port = 0;
+      while (!port) { const { value, done } = await reader.read(); if (done) break; output += new TextDecoder().decode(value); port = Number(/listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(output)?.[1] ?? 0); }
+      void (async () => { for (;;) { const { done } = await reader.read(); if (done) return; } })().catch(() => {});
+      const key = /OX_HOST_TOKEN=(\S+)/.exec(await new Response(Bun.spawn([process.execPath, `${ROOT}/apps/linux/src/main.ts`, "token", "--name", "voice-test", "--data", folder], { stdout: "pipe" }).stdout).text())![1]!;
+      const origin = `http://127.0.0.1:${port}`;
+      const call = (path: string, init: RequestInit & { json?: unknown } = {}) => fetch(origin + path, { ...init, ...(init.json !== undefined ? { body: JSON.stringify(init.json) } : {}),
+        headers: { authorization: `Bearer ${key}`, ...(init.json !== undefined ? { "content-type": "application/json" } : {}) } });
+      const settle = async <T>(read: () => T | Promise<T>, want: T) => { const end = Date.now() + 10_000; let value = await read(); while (value !== want && Date.now() < end) { await Bun.sleep(150); value = await read(); } return value; };
+      const spokenWith = () => mediaRequests.filter(entry => entry.path === "/v1/audio/speech").at(-1)?.json?.voice ?? null;
+      try {
+        if (!rich) {
+          expect((await call("/api/media/voices")).status).toBe(404);
+          await call("/api/media/speech", { method: "POST", json: { text: "hello" } });
+          expect(spokenWith()).toBeNull();
+        } else {
+          const listed = await (await call("/api/media/voices")).json() as { voices: { id: string; language: string; description: string; default: boolean }[]; selected: string | null };
+          expect(listed.voices.map(voice => voice.id)).toEqual(["aiden", "ryan", "serena"]);
+          expect(listed.selected).toBeNull();
+          expect((await call("/api/media/voice", { method: "PUT", json: { voice: "nobody" } })).status).toBe(400);
+        }
+        for (const [width, language] of (rich ? [[1280, "en"], [390, "zh-Hans"]] : [[1280, "en"]]) as [number, string][]) {
+          const page = await browser.newPage({ viewport: { width, height: 860 }, serviceWorkers: "block" });
+          await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+          const pair = await (await call("/api/devices/pairing", { method: "POST" })).json() as { code: string };
+          await page.goto(origin); await page.evaluate(lang => localStorage.setItem("ox.language", lang), language); await page.reload();
+          await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill(`Voice ${width}`); await page.getByTestId("pair-submit").click();
+          const start = page.getByTestId("onboarding-start");
+          if (await start.waitFor({ timeout: 5_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+          await page.goto(`${origin}/#/settings/voice`);
+          if (!rich) { await page.getByTestId("settings-body").waitFor(); expect(await page.getByTestId("voice-settings").count()).toBe(0); await page.close(); continue; }
+          if (width === 1280) expect(await page.getByTestId("settings-tab-voice").getAttribute("aria-current")).toBe("page");
+          const row = page.getByTestId("voice-row");
+          await row.waitFor({ timeout: 15_000 });
+          expect(await row.innerText()).toContain(width === 1280 ? "Aiden" : "Ryan");
+          await row.click();
+          const list = page.getByTestId("voice-list");
+          await list.waitFor();
+          const text = await list.innerText();
+          for (const part of ["Aiden", "Ryan", "Serena", "Sunny American male voice", language === "en" ? "English" : "中文"]) expect(text).toContain(part);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+          if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `voice-settings-${width}.png`), animations: "disabled" });
+          if (width === 1280) {
+            await page.getByTestId("voice-preview-ryan").click();
+            expect(await settle(spokenWith, "ryan")).toBe("ryan");
+            expect(((await (await call("/api/media/voices")).json()) as { selected: string | null }).selected).toBeNull();
+            await page.getByTestId("voice-choose-ryan").click();
+            expect(await settle(async () => ((await (await call("/api/media/voices")).json()) as { selected: string | null }).selected, "ryan")).toBe("ryan");
+            await page.getByTestId("voice-choose-ryan").and(page.locator("[aria-checked=true]")).waitFor({ timeout: 10_000 });
+            expect(await page.getByTestId("voice-choose-ryan").getAttribute("aria-checked")).toBe("true");
+            await call("/api/media/speech", { method: "POST", json: { text: "read this aloud" } });
+            expect(spokenWith()).toBe("ryan");
+            await page.getByTestId("settings-back").click();
+            expect(await page.getByTestId("voice-row").innerText()).toContain("Ryan");
+          }
+          await page.close();
+        }
+      } finally { child.kill("SIGTERM"); await child.exited; await rm(folder, { recursive: true, force: true }); }
+    }
+  } finally { await browser.close(); }
+}, 180_000);
 
 test("Request bodies stop at each route's limit, even without a length", async () => {
   const endless = () => {
