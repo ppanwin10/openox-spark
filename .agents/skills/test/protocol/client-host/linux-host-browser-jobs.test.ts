@@ -85,6 +85,8 @@ const shop = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     case "/login": return page("Sign in", `<h1>Sign in</h1><form method="post" action="/login"><label>Email <input type="email" name="email" autocomplete="username"></label>
       <label>Password <input type="password" name="password" autocomplete="current-password"></label><button>Sign in</button></form>`);
     case "/account": return page("Account", request.headers.get("cookie")?.includes("shop-session=ada") ? `<h1>Account</h1><p>Signed in as ada@example.com</p>` : `<h1>Account</h1><p>Not signed in</p>`);
+    case "/cookie-set": return new Response(`<!doctype html><html><body><h1>Saved</h1></body></html>`, { headers: { "content-type": "text/html", "set-cookie": "pref=kept; Path=/; Max-Age=86400" } });
+    case "/cookie-echo": return page("Cookie", `<h1>Cookie: ${(request.headers.get("cookie") ?? "").includes("pref=kept") ? "pref present" : "no pref"}</h1>`);
     case "/logout": return new Response(null, { status: 303, headers: { location: `${base}/login`, "set-cookie": "shop-session=; Path=/; Max-Age=0" } });
     default: return new Response("Not found", { status: 404 });
   }
@@ -381,6 +383,69 @@ test("Browser jobs BJ-12 Settings lists an installed extension under Passwords a
     }
   } finally { await browser.close(); await stopHost(muse); }
 }, 150_000);
+
+test("Browser settings BS-01–04 with rich pages, Settings → Browser shows the browser permission groups and Reset like Muse, shares rules with Permissions, and clears the job browser's cookies after confirming; without the gate there is no Browser row", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const approve = (prompt: Prompt) => ({ answer: prompt.options.includes("Approve once") ? "Approve once" : prompt.options.includes("Approve for this task") ? "Approve for this task" : "Approve" });
+  const cookie = async (host: Host) => (await run(host, `await ox.web.browser.navigate({ purpose: "Open the page", url: BASE + "/cookie-echo" }); return { page: await ox.web.browser.readText({ purpose: "Read it" }) };`, approve)).result;
+  try {
+    for (const rich of [true, false]) {
+      const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", ...(rich ? { OPENOX_RICH_ANSWERS: "1", OPENOX_ASSISTANT_VOICE: "1" } : {}) });
+      const origin = `http://127.0.0.1:${host.port}`;
+      try {
+        for (const [width, language] of (rich ? [[1280, "en"], [390, "zh-Hans"]] : [[1280, "en"]]) as [number, string][]) {
+          const page = await browser.newPage({ viewport: { width, height: 860 }, serviceWorkers: "block" });
+          await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+          const pair = await (await api(host, "/api/devices/pairing", { method: "POST" })).json() as { code: string };
+          await page.goto(origin); await page.evaluate(lang => localStorage.setItem("ox.language", lang), language); await page.reload();
+          await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill(`Browser ${width}`); await page.getByTestId("pair-submit").click();
+          const start = page.getByTestId("onboarding-start");
+          if (await start.waitFor({ timeout: 5_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+          await page.goto(`${origin}/#/settings`);
+          await page.getByTestId("settings-tab-general").waitFor({ timeout: 15_000 });
+          if (!rich) {
+            expect(await page.getByTestId("settings-tab-browser").count()).toBe(0);
+            await page.goto(`${origin}/#/settings/browser`); await page.waitForTimeout(800);
+            expect(await page.getByTestId("browser-settings").count()).toBe(0);
+            await page.close(); continue;
+          }
+          const tabs = await page.locator(".settings-tabs [data-testid^=settings-tab-]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-testid")));
+          expect(tabs.slice(0, 2)).toEqual(["settings-tab-general", "settings-tab-browser"]);
+          await page.getByTestId("settings-tab-browser").click();
+          const panel = page.getByTestId("browser-settings");
+          await panel.getByTestId("permission-action").first().waitFor({ timeout: 15_000 });
+          const text = await panel.innerText();
+          for (const label of language === "en" ? ["Read permissions", "Write and delete permissions", "Background actions", "Visit websites", "Download files", "Upload files", "Reset to defaults", "Cookies", "Clear browser cookies", "All websites. Clearing may sign you out."]
+            : ["读取权限", "写入和删除权限", "后台操作", "访问网站", "下载文件", "上传文件", "恢复默认规则", "Cookie", "清除浏览器 Cookie"]) expect(text).toContain(label);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+          if (process.env.OPENOX_TEST_ARTIFACTS) {
+            await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `browser-settings-${width}.png`), animations: "disabled" });
+            await panel.getByTestId("browser-clear-cookies").scrollIntoViewIfNeeded();
+            await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `browser-settings-${width}-cookies.png`), animations: "disabled" });
+          }
+          if (width === 1280) {
+            await panel.getByTestId("permission-policy-ox.web.browser.download").click();
+            await page.getByTestId("permission-option-allow").click();
+            await panel.getByTestId("permission-policy-ox.web.browser.download").filter({ hasText: "Allow" }).waitFor({ timeout: 10_000 });
+            const snapshot = await (await api(host, "/api/permissions/@muse")).json() as { objects: { connectors: { id: string; actions: { id: string; policy: string | null }[] }[] } };
+            expect(snapshot.objects.connectors.find(row => row.id === "@browser")!.actions.find(action => action.id === "ox.web.browser.download")!.policy).toBe("allow");
+            await run(host, `await ox.web.browser.navigate({ purpose: "Save a preference", url: BASE + "/cookie-set" }); return { saved: true };`, approve);
+            expect(JSON.stringify(await cookie(host))).toContain("pref present");
+            await panel.getByTestId("browser-clear-cookies").click();
+            await page.getByRole("dialog").last().getByRole("button", { name: "Cancel", exact: true }).click();
+            expect(JSON.stringify(await cookie(host))).toContain("pref present");
+            await panel.getByTestId("browser-clear-cookies").click();
+            await page.getByRole("dialog").last().getByRole("button", { name: "Clear", exact: true }).click();
+            await page.getByText("Browser cookies cleared").waitFor({ timeout: 10_000 });
+            expect(JSON.stringify(await cookie(host))).toContain("no pref");
+          }
+          await page.close();
+        }
+      } finally { await stopHost(host); }
+    }
+  } finally { await browser.close(); }
+}, 240_000);
 
 test("Browser jobs BJ-13 with parity permissions, an approved job page loads third-party resources, follows redirects to other sites and opens popups; without jobs they stay blocked", async () => {
   const script = `

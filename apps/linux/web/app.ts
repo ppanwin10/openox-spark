@@ -6,7 +6,7 @@ import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-v
 import { hostText, locale, t } from "./i18n";
 import { api, APIError, ask, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
-import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, type Device, type ModelChoice, type Settings,
+import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, type Device, type ModelChoice, type Settings,
   type SettingsHost, type SettingsTab } from "./settings";
 import { approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff } from "./viewer";
@@ -3117,7 +3117,7 @@ function hashFor(route: Route) {
 function settingsLocation() {
   const [name, tab] = location.hash.replace(/^#\/?/, "").split("/");
   if (name !== "settings") return null;
-  const allowed = museMode() ? [...settingsTabs, ...museSettingsTabs] : settingsTabs;
+  const allowed = museMode() ? [...settingsTabs, ...museSettingsTabs, ...state.settings?.features?.richPages ? richSettingsTabs : []] : settingsTabs;
   return { tab: (allowed as string[]).includes(tab ?? "") ? tab as SettingsTab : null };
 }
 

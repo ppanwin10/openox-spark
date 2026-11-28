@@ -2093,3 +2093,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-rich-pages] .goal-row-status { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 }
 @media (max-width: 599px) { :root[data-rich-pages] .muse-shell > .sidebar { left: 0; bottom: 64px; } }
+
+/* Settings → Browser (rich pages): the Cookies card sits under the Browser rules like Muse's */
+.browser-cookies { margin-top: 8px; }
+.browser-cookies .permission-row { align-items: center; }
+.browser-cookies .permission-row .button { flex: none; }

@@ -5,7 +5,8 @@ import type { Services } from "./manager";
 import { builtInActions, policies, type Policy } from "./policy";
 import { describe } from "./support";
 import { musePermissionRoute } from "../permissions";
-import { clearWebsiteData, deleteLocalService, discardServicePackage, exportServicePackage, installServicePackage, openServicePage, readServicePackage, serviceDetail,
+import { richAnswersEnabled } from "../../config";
+import { clearBrowserCookies, clearWebsiteData, deleteLocalService, discardServicePackage, exportServicePackage, installServicePackage, openServicePage, readServicePackage, serviceDetail,
   servicePackageLimits, servicePreview, stageServicePackage, takeServicePackage } from "./detail";
 
 export const namespaceOf = (definition: { kind: string; domain: string }) => definition.kind === "ios" ? definition.domain : `${definition.kind}:${definition.domain}`;
@@ -128,6 +129,14 @@ export function serviceImportRoute(services: Services): VMRoute {
       return json(installed, { status: 201 });
     }
     if (token && parts.length === 1 && request.method === "DELETE") { discardServicePackage(token); return json({ discarded: true }); }
+    throw new HTTPError(404, "Not found");
+  };
+}
+
+export function browserDataRoute(services: Services): VMRoute {
+  return async (request, _url, parts) => {
+    if (!richAnswersEnabled()) throw new HTTPError(404, "Not found");
+    if (parts.length === 1 && parts[0] === "cookies" && request.method === "DELETE") { await clearBrowserCookies(services); return json({ cleared: true }); }
     throw new HTTPError(404, "Not found");
   };
 }

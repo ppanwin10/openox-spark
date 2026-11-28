@@ -19,7 +19,7 @@ export type Settings = { host: { id: string; version: string }; profile: { id: s
   features?: { museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 export type SettingsTab = "general" | "connections" | "models" | "profile" | "security" | "about" | "permissions" | "services" | "repositories" | "secrets"
-  | "wallet" | "channels" | "data" | "voice" | "help" | "legal";
+  | "wallet" | "channels" | "data" | "voice" | "help" | "legal" | "browser";
 export type Theme = "system" | "light" | "dark";
 type MediaFeature = { id: "transcription" | "speech" | "image"; model: string; state: string };
 type ServedModel = { weights: string; ids: string[]; added: string[]; contextLength: number | null };
@@ -48,6 +48,10 @@ const capabilityTabs: SettingsTab[] = ["permissions", "services", "repositories"
 const deferredTabs: SettingsTab[] = ["wallet", "channels", "voice"];
 export const settingsTabs: SettingsTab[] = [...primaryTabs, ...capabilityTabs, ...deferredTabs];
 export const museSettingsTabs: SettingsTab[] = ["general", "services", "secrets", "permissions", "security", "data", "help", "legal"];
+/** Rich pages add Muse's Browser section after General. */
+export const richSettingsTabs: SettingsTab[] = ["browser"];
+const richSettings = () => host?.settings()?.features?.richPages === true && host?.settings()?.features?.permissions === true;
+const museTabs = (): SettingsTab[] => richSettings() ? ["general", "browser", ...museSettingsTabs.slice(1)] : museSettingsTabs;
 const tabs: Record<SettingsTab, { icon: IconName; label: () => string }> = {
   general: { icon: "gear", label: () => t("settingsGeneral") },
   connections: { icon: "host", label: () => t("hostConnections") },
@@ -65,6 +69,7 @@ const tabs: Record<SettingsTab, { icon: IconName; label: () => string }> = {
   voice: { icon: "mic", label: () => t("museVoiceAvatar") },
   help: { icon: "info", label: () => t("museHelpSupport") },
   legal: { icon: "shield", label: () => t("museLegalInfo") },
+  browser: { icon: "globe", label: () => t("museBrowser") },
 };
 const museLabels: Partial<Record<SettingsTab, () => string>> = { services: () => t("museConnectors"), secrets: () => t("museSecureStore"), security: () => t("devices") };
 const museIcons: Partial<Record<SettingsTab, IconName>> = { services: "grid", secrets: "safe", permissions: "hand", security: "devices",
@@ -138,7 +143,7 @@ function disposePasswordPage() {
 const stored = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const store = (key: string, value: string | null) => { try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch {} };
 const museSettings = () => host?.settings()?.features?.museParity === true;
-const advanced = (tab: SettingsTab | null) => tab !== null && !museSettingsTabs.includes(tab);
+const advanced = (tab: SettingsTab | null) => tab !== null && !museTabs().includes(tab);
 const tabLabel = (tab: SettingsTab) => museSettings() && museLabels[tab] ? museLabels[tab]!() : tabs[tab].label();
 let deviceView: string | null = null;
 const accents = [
@@ -246,7 +251,7 @@ function render() {
       h("h2", {}, t("settings")), h("span", { className: "phone-spacer" }),
       muse ? h("button", { type: "button", className: "icon-button phone-only", "aria-label": t("close"), "data-testid": "muse-settings-list-close",
         onclick: () => host.close() }, icon("close")) : null),
-    h("div", { className: "settings-tabs" }, ...(muse ? museSettingsTabs : primaryTabs).map(tabButton)),
+    h("div", { className: "settings-tabs" }, ...(muse ? museTabs() : primaryTabs).map(tabButton)),
     muse ? h("button", { type: "button", className: "settings-tab muse-settings-logout", "data-testid": "muse-settings-logout", onclick: async () => {
       if (await ask({ title: t("signOutTitle"), message: t("signOutBody"), confirm: t("signOut"), destructive: true }) === "confirm") await host.signOut().catch(failed);
     } }, icon("logout", 18), h("span", {}, t("museLogOut"))) : h("div", { className: "settings-tabs settings-links" }, ...capabilityTabs.map(tabButton),
@@ -283,7 +288,8 @@ function renderBody() {
   const token = ++generation, live = () => token === generation;
   const target = body;
   const run = { general: museSettings() ? museGeneral : general, connections, models, profile, security: museSettings() ? museDevices : security, about,
-    permissions, services, repositories, secrets, wallet: museExternal, channels: museExternal, data: museData, voice: museExternal, help: museHelp, legal: museLegal }[current];
+    permissions, services, repositories, secrets, wallet: museExternal, channels: museExternal, data: museData, voice: museExternal, help: museHelp, legal: museLegal,
+    browser: richSettings() ? museBrowser : (() => host.show(null)) }[current];
   return Promise.resolve(run(target, settings, live)).catch(error => {
     if (!live()) return;
     const message = museSettings() && error instanceof TypeError && (error.message === "Failed to fetch" || error.message === "Load failed")
@@ -820,6 +826,7 @@ function drill(title: string, value: string, open: () => void, testID: string) {
 }
 
 function goBack() {
+  if (current === "browser") return host.show(null);
   if (current === "permissions" && permissionPage) { if (!permissionPage.back()) host.show(null); return; }
   if (current === "permissions" && permissionAdvanced && permissionView.level === "root") { permissionAdvanced = false; renderBody(); return; }
   if (current === "services" && connectorPage) { if (!connectorPage.back()) host.show(null); return; }
@@ -839,6 +846,23 @@ function heading(title: string, sub: boolean) {
   const element = dialog?.querySelector("#settings-title");
   if (element && element.textContent !== title) { element.textContent = title; if (body) body.scrollTop = 0; }
   dialog?.toggleAttribute("data-sub", sub);
+}
+
+/** Rich pages: Muse's Settings → Browser, the Browser permission rules plus clearing the Host browser's cookies. */
+async function museBrowser(target: HTMLElement, settings: Settings, live: () => boolean) {
+  const rules = h("div", { className: "browser-permissions" });
+  const clear = h("button", { type: "button", className: "button secondary", "data-testid": "browser-clear-cookies", onclick: async () => {
+    if (await ask({ title: t("browserClearTitle"), message: t("browserClearBody"), confirm: t("browserClear"), destructive: true }) !== "confirm" || !live()) return;
+    clear.disabled = true;
+    try { await api("/api/browser-data/cookies", { method: "DELETE" }); if (live()) toast(t("browserCleared")); }
+    catch (error) { failed(error); }
+    finally { clear.disabled = false; }
+  } }, t("browserClear"));
+  swap(target, h("div", { className: "browser-settings", "data-testid": "browser-settings" }, rules,
+    h("section", { className: "permission-page permission-section browser-cookies" }, h("h3", {}, t("browserCookies")), h("div", { className: "permission-card" },
+      h("div", { className: "permission-row" }, h("div", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, t("browserClearCookies")),
+        h("small", {}, t("browserClearHint"))), clear)))));
+  permissionPage = mountPermissions(rules, settings, { live, heading: () => heading(t("museBrowser"), false), advanced: () => {} }, { group: "connectors", object: "@browser" });
 }
 
 async function permissions(target: HTMLElement, _settings: Settings, live: () => boolean) {

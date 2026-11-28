@@ -30,9 +30,10 @@ const valid = (value: Snapshot) => value?.available === true && Number.isSafeInt
     && value.objects[id as Group].every(row => row && typeof row.id === "string" && typeof row.name === "string"
       && (id === "protocols" ? row.id in protocolTitles && typeof row.available === "boolean" && typeof row.enabled === "boolean" : Array.isArray(row.actions) && row.actions.every(validAction))));
 
-export function mountPermissions(target: HTMLElement, settings: Settings, bridge: Bridge) {
+/** start: open one object directly (Settings → Browser); back() then leaves instead of going up. */
+export function mountPermissions(target: HTMLElement, settings: Settings, bridge: Bridge, start?: { group: Group; object: string }) {
   const recoveryKey = `ox.permissions.request.${settings.host.id}.${settings.profile.id}`;
-  let disposed = false, generation = 0, busy = false, snapshot: Snapshot | undefined, group: Group | undefined, object: string | undefined, intent: Intent | undefined;
+  let disposed = false, generation = 0, busy = false, snapshot: Snapshot | undefined, group: Group | undefined = start?.group, object: string | undefined = start?.object, intent: Intent | undefined;
   const controllers = new Set<AbortController>();
   const active = () => !disposed && bridge.live() && target.isConnected;
   const remember = (value?: Intent) => {
@@ -214,7 +215,7 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
   return {
     target,
     refresh() { if (active() && !busy && !intent) void load(); },
-    back() { if (busy || intent) return true; if (object) object = undefined; else if (group) group = undefined; else return false; draw(); target.scrollTop = 0; return true; },
+    back() { if (busy || intent) return true; if (start) return false; if (object) object = undefined; else if (group) group = undefined; else return false; draw(); target.scrollTop = 0; return true; },
     dispose() { disposed = true; generation++; for (const controller of controllers) controller.abort(); controllers.clear(); },
   };
 }

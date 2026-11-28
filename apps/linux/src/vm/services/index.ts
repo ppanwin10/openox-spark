@@ -5,7 +5,7 @@ import { appFiles } from "../app-files";
 import { serviceFunctions } from "./functions";
 import { Services } from "./manager";
 import { Repositories, repositoryFunctions, repositoryRoute } from "./repositories";
-import { permissionRoute, serviceImportRoute, serviceRoute } from "./routes";
+import { browserDataRoute, permissionRoute, serviceImportRoute, serviceRoute } from "./routes";
 import { searchFunction } from "./search";
 import { passwordRoute, secretFunctions, secretRoute } from "./secrets";
 import { quietConnectorUpdates } from "./quiet-updates";
@@ -63,7 +63,7 @@ export const servicesModule: VMFactory = async context => {
       services.changed();
     },
     routes: { services: serviceRoute(services), repositories: repositoryRoute(services, repositories), secrets: secretRoute(context, services.secrets),
-      passwords: passwordRoute(context, services.secrets), permissions: permissionRoute(services), "service-imports": serviceImportRoute(services),
+      passwords: passwordRoute(context, services.secrets), permissions: permissionRoute(services), "browser-data": browserDataRoute(services), "service-imports": serviceImportRoute(services),
       ...(services.connectors ? { connectors: services.connectors.route, "mcp-oauth": services.connectors.callback } : {}) },
     start: async () => { services.mcp.start(); },
     close: () => services.close(),

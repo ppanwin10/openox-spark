@@ -83,6 +83,19 @@ export async function clearWebsiteData(services: Services, domain: string, expec
   }
 }
 
+/** Rich pages (Settings → Browser): clears every site's cookies and the cache in the Host browser; saved passwords, extensions and permissions stay. */
+export async function clearBrowserCookies(services: Services) {
+  try {
+    const context = await services.context.browser.context(), page = await context.newPage();
+    try { await context.clearCookies(); await (await context.newCDPSession(page)).send("Network.clearBrowserCache"); }
+    finally { await page.close(); }
+  } catch (error) {
+    services.context.logs.warning("services", `browser cookies clear incomplete: ${describe(error)}`);
+    throw new HTTPError(500, "Browser cookies could not be fully cleared. Some may have been removed; try again.");
+  }
+  services.context.logs.info("services", "browser cookies cleared");
+}
+
 export async function openServicePage(services: Services, domain: string) {
   const definition = await selectedDefinition(services, domain);
   if (definition.kind !== "web" || !definition.baseUrl) throw new HTTPError(400, "This service has no website");
