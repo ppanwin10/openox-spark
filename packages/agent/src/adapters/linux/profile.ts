@@ -1720,7 +1720,7 @@ export class LinuxProfile {
     const items = (await this.discovery.list(kind, true)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30);
     if (!items.length) return "";
     const label = kind === "feed" ? "Feed" : "Ideas";
-    return `Already on their ${label} (newest first, with the date posted). Don't post the same item, news or idea again unless something changed (a new price, date or result), and then say what changed; an empty result is fine when nothing is new:\n`
+    return `Already on their ${label} (newest first, with the date posted). Don't post the same item, news or idea again unless something changed (a new price, date or result), and then say what changed. ${kind === "feed" ? "Post only what's new since these: usually one to three posts" : "Add only new ideas"}; an empty result is fine when nothing is new:\n`
       + items.map(item => `- ${item.createdAt.slice(0, 10)} · "${item.name}"${item.sources[0] ? ` · ${item.sources[0].url}` : ""}`).join("\n");
   }
 

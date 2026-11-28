@@ -113,6 +113,8 @@ export const discoveryModule: VMFactory = context => {
   });
   let autoTimer: ReturnType<typeof setInterval> | undefined, autoBusy = false;
   const autoGap = Number(process.env.OPENOX_DISCOVERY_AUTO_GAP_MS ?? 20 * 60 * 60_000), autoEvery = Number(process.env.OPENOX_DISCOVERY_AUTO_MS ?? 30 * 60_000);
+  // Like Muse, Feed keeps a steady rhythm (about every two hours, only what's new) while the user has chatted recently; Ideas wait for new chats.
+  const feedGap = Number(process.env.OPENOX_DISCOVERY_FEED_GAP_MS ?? 2 * 60 * 60_000), idleAfter = Number(process.env.OPENOX_DISCOVERY_IDLE_MS ?? 7 * 24 * 60 * 60_000);
   const autoTick = async () => {
     if (autoBusy || context.contentBlocked?.() || !context.defaultModel()) return;
     autoBusy = true;
@@ -120,11 +122,12 @@ export const discoveryModule: VMFactory = context => {
       const chats = (await context.profile().list(40)).items;
       if (chats.some(chat => chat.busy)) return;
       const activity = Math.max(0, ...chats.filter(chat => !chat.background && !chat.temporary).map(chat => chat.lastActivity ?? chat.createdAt));
-      if (!activity) return;
+      if (!activity || Date.now() - activity > idleAfter) return;
       for (const kind of ["feed", "ideas"] as const) {
         const current = await store().current(kind), status = current ? await project(current) : null;
         if (status && ["preparing", "running"].includes(status.status)) return;
-        if (current && (Date.now() - Date.parse(current.createdAt) < autoGap || activity <= Date.parse(current.createdAt))) continue;
+        const age = current ? Date.now() - Date.parse(current.createdAt) : Infinity;
+        if (kind === "feed" ? age < feedGap : current && (age < autoGap || activity <= Date.parse(current.createdAt))) continue;
         const revision = kind === "feed" ? (await store().prompt()).revision : 1;
         await dispatch(kind, { expectedRevision: revision, ...(status?.status === "unknown" ? { replaceUnknown: true } : {}) }, `auto-${kind}-${Date.now()}`, "auto");
         return;

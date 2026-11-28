@@ -4426,6 +4426,38 @@ test("Muse pages MP-10 with rich answers Feed and Ideas refresh on their own aft
   } finally { if (previous === undefined) delete process.env.OPENOX_DISCOVERY_AUTO_MS; else process.env.OPENOX_DISCOVERY_AUTO_MS = previous; }
 }, 180_000);
 
+test("Muse pages MP-21 with rich answers Feed refreshes on its own every couple of hours even without new chats while the user chatted recently, asking for only what's new; Ideas wait for new chats; an idle Host doesn't refresh", async () => {
+  const keys = ["OPENOX_DISCOVERY_AUTO_MS", "OPENOX_DISCOVERY_FEED_GAP_MS", "OPENOX_DISCOVERY_IDLE_MS"] as const, previous = keys.map(key => process.env[key]);
+  try {
+    for (const idle of [false, true]) {
+      process.env.OPENOX_DISCOVERY_AUTO_MS = "300"; process.env.OPENOX_DISCOVERY_FEED_GAP_MS = "1500";
+      if (idle) process.env.OPENOX_DISCOVERY_IDLE_MS = "1"; else delete process.env.OPENOX_DISCOVERY_IDLE_MS;
+      await withRich(() => dataControlsFixture(async () => {
+        await learnProvider();
+        await api("/api/settings/providers/custom", { method: "PUT", json: { name: "Owned evidence Feed fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } });
+        const prompt = (await read<{ prompt: { revision: number } }>("/api/feed")).prompt;
+        await dcRead(await api("/api/feed/prompt", { method: "PATCH", json: { expectedRevision: prompt.revision, text: "EB-feedrich weekend deals" } }));
+        type Listing = { generation: { id: string; status: string } | null };
+        const done = (value: Listing) => ["completed", "noUpdate", "incomplete"].includes(value.generation?.status ?? "");
+        if (idle) {
+          await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
+          await Bun.sleep(4_000);
+          expect((await read<Listing>("/api/feed")).generation).toBeNull();
+          return;
+        }
+        await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
+        const first = await until(() => read<Listing>("/api/feed"), done, 30_000);
+        const ideas = await until(() => read<Listing>("/api/ideas"), done, 30_000);
+        const before = evidenceRequests.length;
+        const second = await until(() => read<Listing>("/api/feed"), value => value.generation?.id !== first.generation!.id && done(value), 40_000);
+        expect(second.generation!.id).not.toBe(first.generation!.id);
+        expect((await read<Listing>("/api/ideas")).generation!.id).toBe(ideas.generation!.id);
+        expect(evidenceRequests.slice(before).some(request => request.system.includes("usually one to three posts"))).toBe(true);
+      }, true));
+    }
+  } finally { keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; }); }
+}, 240_000);
+
 test("Muse pages MP-11 with rich answers the agent is told to start goals even before it has any, sees tracked goals and adds a status line with ox_goal_update status, keeping earlier notes; without the gate no goals list", async () => {
   for (const rich of [true, false]) {
     const run = () => dataControlsFixture(async () => {
