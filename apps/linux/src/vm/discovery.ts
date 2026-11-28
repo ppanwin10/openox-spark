@@ -123,7 +123,10 @@ export const discoveryModule: VMFactory = context => {
       if (chats.some(chat => chat.busy)) return;
       const activity = Math.max(0, ...chats.filter(chat => !chat.background && !chat.temporary).map(chat => chat.lastActivity ?? chat.createdAt));
       if (!activity || Date.now() - activity > idleAfter) return;
-      for (const kind of ["feed", "ideas"] as const) {
+      // The page refreshed longest ago goes first, so a frequent Feed never starves Ideas.
+      const last = async (kind: DiscoveryKind) => { const current = await store().current(kind); return current ? Date.parse(current.createdAt) : 0; };
+      const order = (await Promise.all((["feed", "ideas"] as const).map(async kind => [kind, await last(kind)] as const))).sort((a, b) => a[1] - b[1]).map(([kind]) => kind);
+      for (const kind of order) {
         const current = await store().current(kind), status = current ? await project(current) : null;
         if (status && ["preparing", "running"].includes(status.status)) return;
         const age = current ? Date.now() - Date.parse(current.createdAt) : Infinity;

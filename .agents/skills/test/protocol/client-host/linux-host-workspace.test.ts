@@ -4430,7 +4430,7 @@ test("Muse pages MP-21 with rich answers Feed refreshes on its own every couple 
   const keys = ["OPENOX_DISCOVERY_AUTO_MS", "OPENOX_DISCOVERY_FEED_GAP_MS", "OPENOX_DISCOVERY_IDLE_MS"] as const, previous = keys.map(key => process.env[key]);
   try {
     for (const idle of [false, true]) {
-      process.env.OPENOX_DISCOVERY_AUTO_MS = "300"; process.env.OPENOX_DISCOVERY_FEED_GAP_MS = "1500";
+      process.env.OPENOX_DISCOVERY_AUTO_MS = "300"; process.env.OPENOX_DISCOVERY_FEED_GAP_MS = "1";
       if (idle) process.env.OPENOX_DISCOVERY_IDLE_MS = "1"; else delete process.env.OPENOX_DISCOVERY_IDLE_MS;
       await withRich(() => dataControlsFixture(async () => {
         await learnProvider();
