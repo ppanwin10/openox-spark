@@ -2274,3 +2274,25 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .dialog.sheet.goal-dialog .goal-activity-entry p { margin: 2px 0 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
 @media (max-width: 599px) { .dialog.sheet.goal-dialog { padding: 18px 18px 20px; } }
 @media (pointer: coarse) { .goal-dialog-tool { width: 44px; height: 44px; } }
+
+/* Rich pages, Settings (DR-01 review): readable secondary text, links and reset actions on the grey setting cards in both themes */
+:root[data-rich-pages] .muse-settings :is(.settings-card, .permission-card, .connector-list-card, .connector-featured-card, .permission-reset-card) { --text-secondary: light-dark(#5C5C5C, #B4B6B9); --text-tertiary: var(--text-secondary); }
+:root[data-rich-pages] .muse-settings :is(.connector-row-action, .data-learn-more) { color: light-dark(#0064D4, #82BEFF); }
+:root[data-rich-pages] .muse-settings :is(.permission-reset-card > .button.danger, .permission-page > .button.danger) { color: light-dark(#B8422E, #FF9484); }
+/* Secure store: "Advanced API and generic secrets" is a full row like Muse's, not loose indented text */
+:root[data-rich-pages] .muse-settings [data-testid="muse-password-advanced"] { width: 100%; justify-content: space-between; min-height: 48px; margin-top: 12px; padding: 0 16px; border-radius: 16px;
+  background: light-dark(#EAEAEA, #414344); font-weight: 400; }
+:root[data-rich-pages] .muse-settings [data-testid="muse-password-advanced"]::after { content: "›"; color: var(--text-secondary); font-size: 20px; }
+/* Phones: the theme colours get their own line under "Theme color", in one row */
+@media (max-width: 599px) {
+  :root[data-rich-pages] .muse-settings .setting-row:has(.muse-accent-picker) { flex-direction: column; align-items: flex-start; gap: 8px; }
+  :root[data-rich-pages] .muse-settings .muse-accent-picker { flex-wrap: nowrap; justify-content: space-between; width: 100%; margin-right: 0; }
+}
+/* Phones: goal and scheduled-task dialogs are full-width bottom sheets like Muse's (24 px top corners, drag handle, over the tab bar) */
+@media (max-width: 599px) {
+  :root[data-rich-pages] .dialog.sheet:is(.goal-dialog, .task-dialog) { position: fixed; inset: auto 0 0 0; width: 100vw; max-width: none; max-height: calc(100dvh - 48px); margin: 0;
+    padding-top: 28px; padding-bottom: calc(24px + env(safe-area-inset-bottom)); border-radius: 24px 24px 0 0; }
+  :root[data-rich-pages] .dialog.sheet:is(.goal-dialog, .task-dialog)[open] { animation: more-sheet-up 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  :root[data-rich-pages] .dialog.sheet:is(.goal-dialog, .task-dialog)::before { content: ""; position: absolute; top: 10px; left: 50%; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--text-tertiary); }
+  :root[data-rich-pages] .dialog.sheet.task-dialog .task-close { top: 22px; }
+}

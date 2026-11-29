@@ -10743,7 +10743,7 @@ test("Muse pages MP-23 with rich answers the phone Library header matches Muse: 
 }, true)), 120_000);
 
 /** WCAG contrast of every visible text run (HTML, and the text inside rendered diagram images) against the colour actually behind it. */
-const contrastAudit = () => {
+const contrastAudit = (scope?: string) => {
   const parse = (value: string) => { const m = value.match(/rgba?\(([^)]+)\)/); if (!m) return null; const [r, g, b, a = "1"] = m[1]!.split(/[ ,/]+/).filter(Boolean); return [Number(r), Number(g), Number(b), Number(a)] as const; };
   const over = (top: readonly number[], bottom: readonly number[]) => [0, 1, 2].map(i => top[i]! * top[3]! + bottom[i]! * (1 - top[3]!)).concat(1);
   const luminance = (c: readonly number[]) => { const [r, g, b] = c.slice(0, 3).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
@@ -10784,7 +10784,7 @@ const contrastAudit = () => {
         color: `${svg ? style.fill : style.color} on ${behind.map(Math.round).join(",")}`, ratio: Math.round(value * 100) / 100 });
     }
   };
-  check(document.querySelector("main") ?? document.body, false);
+  check((scope ? [...document.querySelectorAll(scope)].pop() : null) ?? document.querySelector("main") ?? document.body, false);
   for (const image of document.querySelectorAll<HTMLImageElement>("[data-testid=diagram] img")) {
     const copy = document.createElement("div");
     copy.style.cssText = `position:fixed;left:0;top:0;z-index:2147483647;opacity:0.001;width:${image.naturalWidth}px;background:${getComputedStyle(image.closest("[data-testid=diagram]")!).backgroundColor}`;
@@ -11116,3 +11116,102 @@ test("Goal dialog GD-01 with rich pages a goal opens Muse's dialog over the Goal
     await context.close();
   } finally { await browser.close(); }
 }, false, false, true)), 120_000);
+
+test("Dialog review DR-01 with rich pages every dialog and menu on Feed, Ideas, Goals and Settings stays on screen, doesn't widen the page and has readable text, in light and dark at 1280 and 390", async () => withRich(() => dataControlsFixture(async () => {
+  await learnProvider();
+  await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
+  await api("/api/settings/providers/custom", { method: "PUT", json: { name: "Owned evidence Feed fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } });
+  expect((await evidenceFinish((await evidenceGenerate("feed", "EB-feedrich weekend deals")).conversationId)).view.error).toBeFalsy();
+  await learnProvider();
+  expect((await evidenceFinish((await evidenceGenerate("ideas")).conversationId)).view.error).toBeFalsy();
+  const zone = "America/Los_Angeles";
+  const todo = (await dcRead(await api("/api/todos", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+    json: { title: "Orthodontist morning reminder", dueAt: "2030-11-30T08:00:00-08:00", timeZone: zone } }), 201)).todo;
+  const created = (await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+    json: { title: "Bellevue Orthodontics follow-up appointment", outcome: "Follow-up orthodontic appointment at Bellevue Orthodontics on November 30, 2030 at 9:00 AM; a reminder the evening before and the morning of.", notes: "Scheduled for November 30 at 9:00 AM; reminder set." } }), 201)).goal;
+  await dcRead(await api(`/api/goals/${created.id}`, { method: "PATCH", json: { expectedRevision: created.revision, todoIds: [todo.id], headline: "Morning reminder added", status: "A second reminder fires at 8:00 AM on the day." } }));
+  for (const title of ["Christmas trip flights from Seattle", "晚上10点吃药提醒"]) await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+    json: { title, outcome: "Synthetic review goal with a longer description so wrapping can be checked in the list and the dialog.", notes: "Waiting for you to name a destination; Las Vegas was cheapest so far at $508 total." } }), 201);
+  const base = `http://127.0.0.1:${host!.port}`;
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const problems: string[] = [];
+  const out = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    for (const theme of ["light", "dark"] as const) for (const width of [1280, 390]) {
+      const context = await browser.newContext({ viewport: { width, height: width > 600 ? 860 : 844 }, serviceWorkers: "block", colorScheme: theme, timezoneId: zone, locale: "en-US", hasTouch: width < 600 });
+      const page = await context.newPage();
+      await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+      const pair = await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string };
+      await page.goto(base); await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill(`DR ${theme} ${width}`); await page.getByTestId("pair-submit").click();
+      await page.getByTestId("onboarding-start").click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" });
+      await page.evaluate(value => localStorage.setItem("ox.theme", value), theme);
+      const shot = async (name: string, scope?: string) => {
+        await page.waitForTimeout(250);
+        await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))));
+        const layout = await page.evaluate(scope => {
+          const issues: string[] = [];
+          if (document.documentElement.scrollWidth > innerWidth + 1) issues.push(`page ${document.documentElement.scrollWidth}px wide`);
+          for (const element of document.querySelectorAll<HTMLElement>("dialog[open], .menu, .feed-reactions")) {
+            const box = element.getBoundingClientRect();
+            if (!box.width) continue;
+            if (box.left < -1 || box.right > innerWidth + 1 || box.top < -1 || box.bottom > innerHeight + 1) issues.push(`${element.className.split(" ").slice(0, 2).join(".")} off screen ${Math.round(box.left)},${Math.round(box.top)} ${Math.round(box.width)}x${Math.round(box.height)}`);
+            for (const child of element.querySelectorAll<HTMLElement>("button, a, h2, h3, p, strong, span")) {
+              const inner = child.getBoundingClientRect();
+              const scroller = child.parentElement?.closest<HTMLElement>("*");
+              const scrolls = (() => { for (let node = child.parentElement; node && node !== element; node = node.parentElement) if (["auto", "scroll"].includes(getComputedStyle(node).overflowX)) return true; return false; })();
+              if (inner.width && !scrolls && scroller && (inner.right > box.right + 1 || inner.left < box.left - 1) && getComputedStyle(child).position !== "fixed") { issues.push(`${element.className.split(" ")[0]}: "${(child.textContent ?? "").trim().slice(0, 24)}" spills out`); break; }
+            }
+          }
+          return issues;
+        }, scope);
+        for (const issue of layout) problems.push(`${theme} ${width} ${name}: ${issue}`);
+        for (const failure of await page.evaluate(contrastAudit, scope)) problems.push(`${theme} ${width} ${name}: "${failure.text}" ${failure.color} = ${failure.ratio}`);
+        if (out) await page.screenshot({ path: join(out, `dr-${theme}-${width}-${name}.png`), animations: "disabled" });
+      };
+      const close = async () => { for (let i = 0; i < 3 && await page.locator("dialog[open], .menu").count(); i++) { await page.keyboard.press("Escape"); await page.waitForTimeout(150); } };
+      // Feed
+      await page.goto(`${base}/#/feed`); await page.reload(); await page.locator("[data-testid^=feed-post-]").first().waitFor();
+      await shot("feed");
+      await page.getByTestId("discovery-menu").click(); await page.locator(".menu").waitFor(); await shot("feed-menu", ".menu"); await close();
+      const post = page.locator("[data-testid^=feed-post-]").first();
+      await post.hover().catch(() => {});
+      await post.locator("[data-testid^=discovery-item-menu-]").click(); await page.locator(".menu").waitFor(); await shot("feed-post-menu", ".menu");
+      if (await page.getByTestId("feed-why").count()) { await page.getByTestId("feed-why").click(); await page.getByTestId("feed-why-dialog").waitFor(); await shot("feed-why", "dialog[open]"); }
+      await close();
+      await post.locator("h2").hover().catch(() => {});
+      const reactButton = post.locator(".feed-post-tools button").first();
+      if (await reactButton.isVisible()) {
+        await reactButton.click(); await page.locator(".feed-reactions").waitFor(); await shot("feed-reactions", ".feed-reactions");
+        await page.mouse.click(5, 5); await close();
+      }
+      await page.getByTestId("feed-prompt-edit").click(); await page.getByTestId("feed-prompt-editor").waitFor(); await shot("feed-prompt", "dialog[open]"); await close();
+      // Ideas
+      await page.goto(`${base}/#/ideas`); await page.reload(); await page.locator("[data-testid^=idea-row-]").first().waitFor();
+      await shot("ideas");
+      await page.locator("[data-testid^=idea-row-] [data-testid^=discovery-item-menu-]").first().click({ force: true }); await page.locator(".menu").waitFor(); await shot("ideas-item-menu", ".menu"); await close();
+      await page.getByTestId("discovery-menu").click(); await page.locator(".menu").waitFor(); await shot("ideas-menu", ".menu"); await close();
+      // Goals
+      await page.goto(`${base}/#/goals`); await page.reload(); await page.getByTestId(`goal-open-${created.id}`).waitFor();
+      await shot("goals");
+      await page.getByTestId("goals-menu").click(); await page.locator(".menu").waitFor(); await shot("goals-menu", ".menu"); await close();
+      await page.getByTestId(`goal-row-menu-${created.id}`).click({ force: true }); await page.locator(".menu").waitFor(); await shot("goal-row-menu", ".menu"); await close();
+      await page.getByTestId(`goal-open-${created.id}`).click(); await page.getByTestId("goal-dialog").waitFor(); await shot("goal-dialog", "dialog[open]");
+      await page.getByTestId("goal-dialog-menu").click(); await page.locator(".menu").waitFor(); await shot("goal-dialog-menu", ".menu");
+      await page.getByTestId("goal-rename").click(); await page.getByTestId("dialog-input").waitFor(); await shot("goal-rename", "dialog[open]"); await close();
+      await page.getByTestId(`goal-open-${created.id}`).click(); await page.getByTestId("goal-dialog").waitFor();
+      await page.locator("[data-testid^=goal-active-]").first().click(); await page.getByTestId("task-dialog").waitFor(); await shot("goal-task", "dialog[open]"); await close();
+      await page.getByTestId(`goal-open-${created.id}`).click(); await page.getByTestId("goal-dialog-menu").click(); await page.getByTestId("goal-delete-menu").click();
+      await page.getByTestId("dialog-confirm").waitFor(); await shot("goal-delete", "dialog[open]"); await page.getByTestId("dialog-cancel").click(); await close();
+      await page.getByTestId("goal-create-health").click(); await page.getByTestId("goal-create-dialog").waitFor(); await shot("goal-create", "dialog[open]"); await close();
+      // Settings
+      for (const tab of ["general", "browser", "services", "secrets", "permissions", "security", "data", "voice", "help", "legal"]) {
+        await page.goto(`${base}/#/settings/${tab}`); await page.reload(); await page.waitForTimeout(900);
+        if (width < 600 && await page.locator(`[data-testid="settings-tab-${tab}"]`).isVisible().catch(() => false)) { await page.locator(`[data-testid="settings-tab-${tab}"]`).click(); await page.waitForTimeout(500); }
+        await shot(`settings-${tab}`, "dialog[open], .muse-settings");
+      }
+      await context.close();
+    }
+    expect([...new Set(problems)]).toEqual([]);
+  } finally { await browser.close(); }
+}, true)), 600_000);
