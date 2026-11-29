@@ -17,7 +17,7 @@ export type ConsoleContext = Pick<Host, "paths" | "devices" | "settings" | "host
   lifecycle?: { state(): ConsoleRuntimeState; revision(): number; start(): Promise<void>; stop(): Promise<void> };
 };
 export type ConsoleState = {
-  host: { name: string; workspace: string; version: string; origin: string; data: string; certificateExpires: string };
+  host: { name: string; workspace: string; version: string; origin: string; data: string; certificateExpires: string; scripted: boolean };
   devices: (DeviceInfo & { webSessions: number })[];
   pairing: PairingView;
   csrf: string;
@@ -32,7 +32,8 @@ class ControlError extends Error {
 const hash = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
 const secret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
 
-export async function startHostConsole(host: ConsoleContext, origin: string, certificateExpires: string) {
+export async function startHostConsole(host: ConsoleContext, origin: string, certificateExpires: string, options: { workspace?: string; scripted?: boolean } = {}) {
+  const workspaceOrigin = options.workspace ?? origin, scripted = options.scripted ?? true;
   if (host.localWorkspaceOrigin) throw new Error("A local console is already active for this Host");
   const assets = await webAssets(join(import.meta.dir, "../web/host-console.html"), [["icon.svg", "image/svg+xml"]]);
   const prefix = `/host/${crypto.randomUUID()}/`, cookie = `ox_control_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -44,7 +45,7 @@ export async function startHostConsole(host: ConsoleContext, origin: string, cer
     if (runtime().state.kind !== "running") throw new ControlError(409, "Start the Host from this console first.");
   };
   const headers = { "cache-control": "no-store", "referrer-policy": "same-origin", "x-content-type-options": "nosniff", "x-frame-options": "DENY",
-    "content-security-policy": `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' ${origin}` };
+    "content-security-policy": `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' ${workspaceOrigin}` };
   const json = (body: unknown, status = 200, extra: Record<string, string> = {}) => Response.json(body, { status, headers: { ...headers, ...extra } });
   const sessionKey = (request: Request) => {
     const raw = request.headers.get("cookie")?.split(";").map(value => value.trim()).find(value => value.startsWith(`${cookie}=`))?.slice(cookie.length + 1);
@@ -118,7 +119,7 @@ export async function startHostConsole(host: ConsoleContext, origin: string, cer
         if (path === "api/state" && request.method === "GET") {
           const devices = await host.devices.list();
           const state: ConsoleState = { host: { name: host.hostID, workspace: host.settings.profile.name, version: host.version,
-            origin, data: host.paths.data, certificateExpires },
+            origin, data: host.paths.data, certificateExpires, scripted },
           devices: devices.map(device => ({ ...device, webSessions: host.notifications.webSessions(device.id) })),
           pairing: await pairing(), csrf: session.csrf, checkedAt: new Date().toISOString(), runtime: runtime() };
           return json(state);
@@ -129,7 +130,7 @@ export async function startHostConsole(host: ConsoleContext, origin: string, cer
           if (body.get("csrf") !== session.csrf) throw new ControlError(403, "Console action verification failed");
           requireRunning();
           const fresh = host.devices.createWorkspaceGrant(Math.min(60_000, session.expires - Date.now()));
-          return new Response(null, { status: 303, headers: { ...headers, location: `${origin}/#/local-workspace/${fresh.grant}` } });
+          return new Response(null, { status: 303, headers: { ...headers, location: `${workspaceOrigin}/#/local-workspace/${fresh.grant}` } });
         }
         if (request.headers.get("x-ox-control") !== session.csrf) throw new ControlError(403, "Console action verification failed");
         if ((path === "api/runtime/start" || path === "api/runtime/stop") && request.method === "POST") {
@@ -200,7 +201,7 @@ export async function startHostConsole(host: ConsoleContext, origin: string, cer
     await rm(directory, { recursive: true, force: true });
     throw error;
   }
-  host.localWorkspaceOrigin = origin;
+  host.localWorkspaceOrigin = workspaceOrigin;
   return {
     url: `${controlOrigin}${prefix}`, socket: socketPath, link,
     async close() {

@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
+import { chmod, rm } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { renderANSI } from "uqr";
@@ -22,6 +23,7 @@ Commands:
   token --name <name>   Create a device token for the ox CLI (OX_HOST_TOKEN)
   devices               List paired devices
   revoke <device-id>    Remove a paired device
+  console               Open the local Host console of a Host started with serve --console
 
 Options:
   --data <dir>          Host data directory (default: ${defaultDataDirectory()})
@@ -32,6 +34,9 @@ Options:
                         (default: OPENOX_PUBLIC_URL, then the deploy/tailscale.sh address)
   --tls-cert <file>     TLS certificate chain for serve (requires --tls-key)
   --tls-key <file>      TLS private key for serve (requires --tls-cert)
+  --console             With serve: run a local console on this machine (status, pairing QR, devices,
+                        and a code-free "Open workspace" for this computer's browser)
+  --print               With console: print the one-time console link instead of opening it
   --local-network <ip> Add encrypted LAN access on an assigned private IPv4 address
                         (loopback remains available; requires OpenSSL)
 `;
@@ -62,6 +67,7 @@ function options(args: string[]) {
     if (argument === "--help" || argument === "-h") { console.log(usage); process.exit(0); }
     if (!argument.startsWith("--")) { positional.push(argument); continue; }
     const [key, inline] = argument.slice(2).split("=", 2) as [string, string | undefined];
+    if (key === "console" || key === "print") { values[key] = "1"; continue; }
     if (!["data", "listen", "port", "name", "url", "tls-cert", "tls-key", "local-network"].includes(key)) { console.error(`Unknown option --${key}\n\n${usage}`); process.exit(2); }
     const value = inline ?? args[++index];
     if (value === undefined) { console.error(`--${key} requires a value`); process.exit(2); }
@@ -120,12 +126,17 @@ if (command === "serve") {
     throw error;
   }
   let stopping = false;
+  const cleanup: (() => Promise<void>)[] = [];
   const shutdown = async (signal: string) => {
     if (stopping) process.exit(1);
     stopping = true;
     host.logs.info("host", `stopping after ${signal}`);
     setTimeout(() => process.exit(1), 30_000).unref();
     let failed = false;
+    for (const close of cleanup) {
+      try { await close(); }
+      catch (error) { failed = true; host.logs.error("console", `console cleanup failed: ${(error as Error).message}`); }
+    }
     try { await stopDiscovery?.(); }
     catch (error) { failed = true; host.logs.error("connections", `discovery cleanup failed: ${(error as Error).message}`); }
     finally {
@@ -135,8 +146,30 @@ if (command === "serve") {
     }
     process.exit(failed ? 1 : 0);
   };
+  if (values.console) {
+    const { startHostConsole } = await import("../scripts/mac-host-console");
+    const loopback = `${tls ? "https" : "http"}://127.0.0.1:${server.port}`;
+    const shown = values.url ?? process.env.OPENOX_PUBLIC_URL ?? await publicURL() ?? loopback;
+    const control = await startHostConsole(host, new URL(shown).origin, "", { workspace: loopback, scripted: false });
+    const record = join(data, "console.json");
+    await Bun.write(record, JSON.stringify({ pid: process.pid, url: control.url, socket: control.socket }));
+    await chmod(record, 0o600);
+    cleanup.push(async () => { await rm(record, { force: true }); await control.close(); });
+    host.logs.info("console", `Local console ready; open it with: openox-host console --data <dir>`);
+  }
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
+} else if (command === "console") {
+  const { consoleLink } = await import("../scripts/mac-host-console");
+  const record = await Bun.file(join(data, "console.json")).json().catch(() => null) as { url: string; socket: string } | null;
+  if (!record) { console.error("No local console is running for this data directory. Start the Host with serve --console."); process.exit(1); }
+  const link = await consoleLink(record.socket, record.url, "open");
+  if (values.print) console.log(link.url);
+  else {
+    const child = Bun.spawn([process.platform === "darwin" ? "/usr/bin/open" : "xdg-open", link.url], { stdout: "ignore", stderr: "inherit" });
+    if (await child.exited) { console.error(`Open this link within 2 minutes: ${link.url}`); process.exit(1); }
+    console.log("Opened the Host console in your browser.");
+  }
 } else if (command === "pair") {
   const local = await localHint(data);
   const configured = values.url ?? process.env.OPENOX_PUBLIC_URL;

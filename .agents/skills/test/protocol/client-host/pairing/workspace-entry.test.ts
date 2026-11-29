@@ -262,3 +262,41 @@ test.skipIf(process.platform !== "darwin" || process.arch !== "arm64")("LP-01/02
     await rm(directory, { recursive: true, force: true });
   }
 }, 180_000);
+
+test("HC-01: serve --console gives the real Host a local console; phone invitations use the phone address and Open workspace stays on loopback", async () => {
+  const data = await mkdtemp(join(tmpdir(), "ox-serve-console-"));
+  const main = join(ROOT, "apps/linux/src/main.ts"), phone = "https://phone-route.example";
+  const env = { ...process.env, OPENOX_MEDIA_URL: "http://127.0.0.1:9" };
+  const child = Bun.spawn([process.execPath, main, "serve", "--data", data, "--port", "0", "--name", "Console fixture", "--url", phone, "--console"],
+    { env, stdout: "pipe", stderr: "pipe" });
+  try {
+    const record = join(data, "console.json");
+    for (let i = 0; i < 200 && !await stat(record).then(() => true, () => false); i++) await Bun.sleep(50);
+    expect((await stat(record)).mode & 0o077).toBe(0);
+    const opened = Bun.spawnSync([process.execPath, main, "console", "--data", data, "--print"], { env });
+    expect(opened.exitCode).toBe(0);
+    const url = new URL(opened.stdout.toString().trim());
+    const claim = new URLSearchParams(url.hash.slice(1)).get("claim"), base = `${url.origin}${url.pathname}`;
+    const claimed = await fetch(`${base}api/claim`, { method: "POST", headers: { origin: url.origin, "content-type": "application/json" }, body: JSON.stringify({ claim }) });
+    expect(claimed.status).toBe(200);
+    const cookie = claimed.headers.get("set-cookie")!.split(";")[0]!;
+    const state = await (await fetch(`${base}api/state`, { headers: { cookie } })).json() as { csrf: string; host: { origin: string; scripted: boolean } };
+    expect(state.host).toMatchObject({ origin: phone, scripted: false });
+    const pair = await (await fetch(`${base}api/pairing`, { method: "POST", headers: { cookie, origin: url.origin, "x-ox-control": state.csrf } })).json() as { state: string; url: string };
+    expect(pair.state).toBe("active");
+    expect(new URL(pair.url).origin).toBe(phone);
+    const workspace = await fetch(`${base}api/workspace`, { method: "POST", redirect: "manual",
+      headers: { cookie, origin: url.origin, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: state.csrf }) });
+    const target = new URL(workspace.headers.get("location")!);
+    expect(target.hostname).toBe("127.0.0.1");
+    expect(target.hash.startsWith("#/local-workspace/")).toBe(true);
+    const entered = await fetch(`${target.origin}/api/local-workspace`, { method: "POST",
+      headers: { origin: target.origin, "content-type": "application/json" }, body: JSON.stringify({ grant: target.hash.slice(18), name: "This Mac" }) });
+    expect(entered.status).toBe(201);
+  } finally {
+    child.kill("SIGTERM");
+    await child.exited;
+    expect(await stat(join(data, "console.json")).then(() => true, () => false)).toBe(false);
+    await rm(data, { recursive: true, force: true });
+  }
+}, 30000);

@@ -16,6 +16,7 @@ class ConsoleError extends Error {
 }
 const root = document.getElementById("control-app")!;
 const base = new URL(".", location.href).pathname;
+let testNote: HTMLElement | undefined;
 let view: View = { kind: "opening" }, selection: Selection = { kind: "devices" }, query = "", loading = false;
 let list: HTMLElement, detail: HTMLElement, banner: HTMLElement, status: HTMLElement, main: HTMLElement, workspaceCsrf: HTMLInputElement, power: HTMLButtonElement;
 let pairDialog: ReturnType<typeof sheet> | undefined, pairBody: HTMLElement | undefined, regenerate: HTMLButtonElement | undefined;
@@ -59,7 +60,7 @@ function shell() {
         h("div", { className: "hc-list-title" }, h("h1", {}, t("consolePairings")),
           button(t("consoleHost"), "console-overview", () => select({ kind: "host" }), "ghost hc-info", "info")),
         h("div", { className: "hc-search" }, icon("search", 18), search)),
-      list, h("div", { className: "hc-list-note" }, h("p", {}, t("consoleAccessScope")), h("p", {}, t("consoleTest")))), detail);
+      list, h("div", { className: "hc-list-note" }, h("p", {}, t("consoleAccessScope")), testNote = h("p", { "data-testid": "console-test-note" }, t("consoleTest")))), detail);
   detail.id = "console-detail-pane";
   power = button(t("consoleStart"), "console-power", () => void changeHost(), "hc-power primary hc-add");
   power.hidden = true;
@@ -134,6 +135,7 @@ function select(next: Selection) {
   renderList(); renderDetail();
 }
 function renderList() {
+  if (testNote) testNote.hidden = snapshot()?.host.scripted === false;
   const data = snapshot();
   if (!data || !list) return;
   const visible = data.devices.filter(device => device.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
@@ -185,7 +187,7 @@ function renderDetail() {
     h("h2", {}, data.host.name),
     h("p", { className: "hc-detail-lead" }, t("consoleOverview")),
     facts([[t("profile"), data.host.workspace], [t("consoleAddress"), h("code", { className: "mono" }, data.host.origin)],
-      [t("consoleData"), h("code", { className: "mono" }, data.host.data)], [t("consoleVersion"), data.host.version], [t("consoleCertificate"), date(data.host.certificateExpires)]]),
+      [t("consoleData"), h("code", { className: "mono" }, data.host.data)], [t("consoleVersion"), data.host.version], ...(data.host.certificateExpires ? [[t("consoleCertificate"), date(data.host.certificateExpires)] as [string, string]] : [])]),
     h("div", { className: "hc-detail-notes" }, h("p", {}, t("consoleWorkspaceNote"))),
   ];
   detail.replaceChildren(h("div", { className: "hc-detail-inner" },
