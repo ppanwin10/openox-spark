@@ -11,6 +11,7 @@ import { noticeConversationID } from "../../../packages/agent/src/adapters/linux
 import { openMuseSearch as openSearch, type SearchHost } from "./search";
 import { withRailTooltip } from "./rail-tooltip";
 import { spaceIcon, type SpaceIcon } from "./space-icon";
+import { onShowScheduledTasks, openAllTasks, openTaskDialog, taskRow, type ScheduledTask } from "./scheduled-tasks";
 
 export type AgentTab = "activity" | "approvals" | "identity";
 type Chat = { id: number; title: string; unread: boolean };
@@ -114,6 +115,7 @@ const button = (label: string, name: IconName, testID: string, run: () => void) 
 
 export function museRail(host: MuseHost, chat: boolean, files: boolean, goals = false, space: string | null = null, creating = false, discovery: "feed" | "ideas" | null = null) {
   railHost = host;
+  onShowScheduledTasks(() => { if (panel?.tab !== "activity" || !panel.element.isConnected) host.openAgent("activity", false); });
   const unavailable = (key: "museFeed" | "museIdeas" | "museGoals" | "museSpace", name: IconName) => h("button", {
     type: "button", className: "muse-rail-button", disabled: true, "aria-label": `${t(key)}. ${t("museUnavailable")}`,
     title: `${t(key)}. ${t("museUnavailable")}`, "data-testid": `muse-${key.slice(4).toLowerCase()}`,
@@ -371,7 +373,24 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
   if (!Array.isArray(scheduled.schedules) || !Array.isArray(watched.watches)) throw new Error(t("personalDataInvalid"));
   const view = panel;
   if (!active() || !view) return;
-  const items = scheduled.schedules, list = h("div", { className: "muse-task-list", id: "muse-task-list", hidden: !view.tasksExpanded }, ...items.map(item => h("button", {
+  const items = scheduled.schedules;
+  if (document.documentElement.hasAttribute("data-rich-pages")) {
+    // Muse: reminders and repeating jobs are one list of scheduled tasks; the first three show, the rest are behind "See all"; rows open a dialog
+    const tasks: ScheduledTask[] = [...(reminders?.rows ?? []).map(todo => ({ kind: "reminder" as const, todo })), ...items.map(schedule => ({ kind: "schedule" as const, schedule }))];
+    const open = (task: ScheduledTask) => openTaskDialog(task, refreshMuseAgent);
+    const list = h("div", { className: "muse-task-list", id: "muse-task-list", hidden: !view.tasksExpanded },
+      ...tasks.slice(0, 3).map(task => taskRow(task, task.kind === "reminder" ? `muse-reminder-${task.todo.id}` : `muse-task-${task.schedule.id}`, () => open(task))),
+      tasks.length > 3 ? h("button", { type: "button", className: "muse-tasks-all", "data-testid": "muse-tasks-all", onclick: () => openAllTasks(tasks, refreshMuseAgent) }, t("taskSeeAll")) : null,
+      !tasks.length && !reminders?.warning ? h("p", { className: "muse-panel-note", "data-testid": "muse-tasks-empty" }, t("museNoScheduled")) : null);
+    const heading = reminders?.warning ? t("automationScheduled") : t(tasks.length === 1 ? "museScheduledOne" : "museScheduledCount", { count: tasks.length });
+    const disclosure = h("button", { type: "button", className: "muse-section-heading", "aria-expanded": String(view.tasksExpanded), "aria-controls": list.id, "data-testid": "muse-task-count",
+      onclick: () => { view.tasksExpanded = !view.tasksExpanded; list.hidden = !view.tasksExpanded; disclosure.setAttribute("aria-expanded", String(view.tasksExpanded)); } },
+    h("span", {}, heading), icon("expand", 16));
+    body.replaceChildren(disclosure, list);
+    if (reminders?.warning) body.append(h("p", { className: "form-error", role: "alert" }, hostText(reminders.warning)),
+      h("button", { type: "button", className: "button secondary", "data-testid": "muse-task-retry", onclick: refreshMuseAgent }, t("museRetry")));
+  }
+  const list = h("div", { className: "muse-task-list", id: "muse-task-list", hidden: !view.tasksExpanded }, ...items.map(item => h("button", {
     type: "button", className: "muse-task-row", "data-testid": `muse-task-${item.id}`,
     onclick: () => openScheduleDetails(item.id, item.name, refreshMuseAgent, true),
   }, icon("clock", 16), h("span", {}, h("strong", {}, item.name), h("small", {}, scheduleSummary(item))), icon("chevron", 14))));
@@ -387,9 +406,11 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
     onclick: () => { view.tasksExpanded = !view.tasksExpanded; list.hidden = !view.tasksExpanded; disclosure.setAttribute("aria-expanded", String(view.tasksExpanded)); } },
   h("span", {}, heading), icon("expand", 16));
   if (!count && !reminders?.warning) list.append(h("p", { className: "muse-panel-note", "data-testid": "muse-tasks-empty" }, t("museNoScheduled")));
-  body.replaceChildren(disclosure, list);
-  if (reminders?.warning) body.append(h("p", { className: "form-error", role: "alert" }, hostText(reminders.warning)),
-    h("button", { type: "button", className: "button secondary", "data-testid": "muse-task-retry", onclick: refreshMuseAgent }, t("museRetry")));
+  if (!document.documentElement.hasAttribute("data-rich-pages")) {
+    body.replaceChildren(disclosure, list);
+    if (reminders?.warning) body.append(h("p", { className: "form-error", role: "alert" }, hostText(reminders.warning)),
+      h("button", { type: "button", className: "button secondary", "data-testid": "muse-task-retry", onclick: refreshMuseAgent }, t("museRetry")));
+  }
   if (watched.warning) body.append(h("p", { className: "form-error", role: "alert" }, hostText(watched.warning)));
   if (watched.watches.length) body.append(h("h3", { className: "muse-section-heading" }, t("watchPublicPages")),
     ...watched.watches.map(watch => h("a", { href: `#/activity/watches/${watch.id}`, className: "muse-task-row", "data-testid": `muse-watch-${watch.id}` }, icon("globe", 16),

@@ -16,11 +16,14 @@ export interface Schedule {
   space?: SpaceScheduleBinding; lastCommit?: SpaceCommit;
   goal?: GoalTaskBinding; lastReport?: GoalRunReport;
   lastProgressReport?: Extract<GoalRunReport, { outcome: "updated" }>;
+  /** Newest first; the last `scheduleLimits.runs` runs, for the scheduled-task dialog's run history. */
+  runs?: ScheduleRun[];
 }
+export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"] };
 export interface ScheduleDraft { name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null; recurrence: Recurrence; space?: SpaceScheduleBinding; goal?: GoalTaskBinding }
 export interface ScheduleEdit { name: string; prompt: string; condition: string | null; deadline: number | null; recurrence: Recurrence }
 
-export const scheduleLimits = { count: 100, text: 10_000, outcome: 500, requests: 1_000 };
+export const scheduleLimits = { count: 100, text: 10_000, outcome: 500, requests: 1_000, runs: 20 };
 export const scheduleErrors = {
   tooMany: () => new OxError("limit_exceeded", `Ox supports up to ${scheduleLimits.count} schedules on this Host.`, "Delete a schedule the user no longer needs, with their confirmation."),
   invalidRecurrence: () => new OxError("invalid_argument", "Choose a valid schedule time and time zone.", "Use a supported frequency, hour 0-23, minute 0-59, and an IANA time zone such as Europe/Paris."),
@@ -55,7 +58,9 @@ function validated(schedules: Schedule[]) {
       && (!enabled(schedule) || schedule.nextFireAt !== null) && (!["completed", "expired"].includes(schedule.state) || schedule.nextFireAt === null)
       && (schedule.condition === null || (schedule.recurrence?.type !== "once" && schedule.deadline !== null && schedule.deadline > schedule.createdAt))
       && (outcome === null || ["succeeded", "cancelled"].includes(outcome.kind) || (outcome.kind === "failed" && text(outcome.message, scheduleLimits.outcome)))
-      && !!schedule.recurrence && validRecurrence(schedule.recurrence);
+      && !!schedule.recurrence && validRecurrence(schedule.recurrence)
+      && (schedule.runs === undefined || Array.isArray(schedule.runs) && schedule.runs.length <= scheduleLimits.runs
+        && schedule.runs.every(run => typeof run?.at === "number" && Number.isFinite(run.at) && ["succeeded", "cancelled", "failed"].includes(run.outcome)));
     if (!valid || schedule.space !== undefined && !Value.Check(spaceScheduleSchema, schedule.space)
       || schedule.lastCommit !== undefined && !Value.Check(commitSchema, schedule.lastCommit)
       || schedule.goal !== undefined && (!Value.Check(goalTaskSchema, schedule.goal) || !validTimeZone(schedule.goal.timeZone) || schedule.space !== undefined || schedule.conversationId !== null)
@@ -287,7 +292,8 @@ export class ScheduleStore {
     return this.mutate(async schedules => {
       const schedule = schedules.find(entry => entry.id === id);
       if (!schedule) return;
-      Object.assign(schedule, { lastRunAt: at, lastOutcome: bounded(outcome), lastConversationId: conversationId });
+      Object.assign(schedule, { lastRunAt: at, lastOutcome: bounded(outcome), lastConversationId: conversationId,
+        runs: [{ at, outcome: outcome.kind }, ...schedule.runs ?? []].slice(0, scheduleLimits.runs) });
       if (outcome.kind === "succeeded" && outcome.commit) schedule.lastCommit = outcome.commit;
       if (outcome.kind === "succeeded" && outcome.report) schedule.lastReport = outcome.report;
       if (outcome.kind === "succeeded" && outcome.report?.outcome === "updated") schedule.lastProgressReport = outcome.report;

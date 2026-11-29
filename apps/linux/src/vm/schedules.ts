@@ -111,6 +111,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     condition: schedule.condition, deadline: schedule.deadline,
     nextFireAt: schedule.nextFireAt, lastRunAt: schedule.lastRunAt, lastOutcome: schedule.lastOutcome?.kind ?? null,
     lastError: schedule.lastOutcome?.kind === "failed" ? schedule.lastOutcome.message : null, conversationId: schedule.lastConversationId ?? schedule.conversationId,
+    runs: schedule.runs ?? [],
     ...(schedule.space ? { space: schedule.space, lastCommit: schedule.lastCommit ?? null, modelAvailable: !!context.defaultModel() } : {}),
     ...(schedule.goal ? { goal: schedule.goal, limits: limits(), lastReport: schedule.lastReport ?? null,
       modelAvailable: context.providers.configured(schedule.goal.model.provider) && !!context.providers.models.getModel(schedule.goal.model.provider, schedule.goal.model.modelId) } : {}) });

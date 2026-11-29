@@ -10854,3 +10854,118 @@ test("Rich components RC-05 every chat component (lists, quote, code, table, pie
     expect([...new Set(problems)]).toEqual([]);
   } finally { await browser.close(); }
 }, true)), 300_000);
+
+test("Scheduled tasks SJ-04 the Host keeps each schedule's last 20 runs, newest first, alongside the last outcome", async () => {
+  const state = await mkdtemp(join(tmpdir(), "ox-runs-"));
+  try {
+    const store = new ScheduleStore(state, () => {});
+    await store.load();
+    const now = Date.now();
+    const created = await store.create({ name: "Tennis world daily refresh", prompt: "Refresh", services: [], condition: null, deadline: null, conversationId: null,
+      recurrence: { type: "daily", hour: 7, minute: 48, timeZone: "America/Los_Angeles" } }, now);
+    const id = (created as { id: string }).id ?? (created as { schedule: { id: string } }).schedule.id;
+    for (let index = 0; index < 23; index++) {
+      await store.fireNow(id, now + index);
+      const token = await store.claim(id, now + index);
+      await store.record(id, token, index === 22 ? { kind: "failed", message: "Network down" } : { kind: "succeeded" }, null, now + index * 60_000);
+    }
+    const again = new ScheduleStore(state, () => {});
+    await again.load();
+    const runs = again.get(id)!.runs!;
+    expect(runs).toHaveLength(20);
+    expect(runs[0]).toEqual({ at: now + 22 * 60_000, outcome: "failed" });
+    expect(runs[1]).toEqual({ at: now + 21 * 60_000, outcome: "succeeded" });
+    expect(runs.at(-1)!.at).toBe(now + 3 * 60_000);
+  } finally { await rm(state, { recursive: true, force: true }); }
+});
+
+test("Scheduled tasks SJ-01/02/03 with rich pages a reminder is a Muse scheduled task: the chat card and right-column rows open a dialog (no Tasks page); See all groups them; Delete and View permissions work", async () => withRich(() => dataControlsFixture(async () => {
+  expect((await api("/api/settings/providers/custom", { method: "PUT",
+    json: { name: "SJ fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } })).status).toBe(200);
+  const id = await conversation();
+  const zone = "America/Los_Angeles";
+  const reminders: { id: string; revision: number; title: string }[] = [];
+  const dental = await value<{ todo: { id: string; revision: number; title: string } }>(id,
+    `return await ox.todo.create({purpose:"Dental reminder",title:"Dental appointment",dueAt:"2030-11-30T08:00:00-08:00",timeZone:"${zone}"});`, approve);
+  reminders.push(dental.result.todo);
+  for (const [title, day] of [["Pick up dry cleaning", 1], ["Call the vet", 2]] as const) {
+    const created = await dcRead(await api("/api/todos", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+      json: { title, dueAt: `2030-12-0${day}T08:00:00-08:00`, timeZone: zone } }), 201);
+    reminders.push(created.todo);
+  }
+  const daily = (await dcRead(await api("/api/schedules", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+    json: { name: "Tennis world daily refresh", prompt: "Synthetic control only", recurrence: { type: "daily", hour: 7, minute: 48, timeZone: zone }, enabled: false } }), 201)).schedule;
+  const weekly = (await dcRead(await api("/api/schedules", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+    json: { name: "Weekly flight check", prompt: "Synthetic control only", recurrence: { type: "weekly", weekday: 1, hour: 9, minute: 0, timeZone: zone }, enabled: false } }), 201)).schedule;
+  const base = `http://127.0.0.1:${host!.port}`;
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", timezoneId: zone, locale: "en-US" });
+    const page = await context.newPage();
+    await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+    const pair = await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string };
+    await page.goto(base); await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill("Desk"); await page.getByTestId("pair-submit").click();
+    await page.getByTestId("onboarding-start").click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" });
+    await page.goto(`${base}/#/c/${id}`);
+    const dental = reminders[0]!;
+    const card = page.getByTestId(`proactive-plan-${dental.id}`);
+    await card.waitFor();
+    expect(await card.innerText()).toContain("Scheduled task");
+    expect(await card.getByRole("button", { name: "Change time" }).count()).toBe(0);
+    const view = card.getByTestId("proactive-plan-open");
+    expect((await view.innerText()).trim()).toBe("View scheduled task");
+    await view.click();
+    const dialog = page.getByTestId("task-dialog");
+    await dialog.waitFor();
+    expect(await page.getByTestId("muse-agent").isVisible()).toBe(true);
+    expect(new URL(page.url()).hash).toBe(`#/c/${id}`);
+    expect((await dialog.getByTestId("task-status").innerText()).trim()).toBe("Scheduled");
+    expect((await dialog.getByTestId("task-title").innerText()).trim()).toBe("Dental appointment");
+    expect(await dialog.getByTestId("task-when").innerText()).toBe("Nov 30, 2030 at 8:00 AM");
+    await dialog.getByTestId("task-history").click();
+    expect((await dialog.getByTestId("task-runs").innerText()).trim()).toBe("Has not run yet");
+    for (const action of ["task-permissions", "task-delete"]) expect(await dialog.getByTestId(action).isVisible()).toBe(true);
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "st-dialog.png"), animations: "disabled" });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+
+    const count = page.getByTestId("muse-task-count");
+    expect((await count.innerText()).trim()).toBe("5 scheduled tasks");
+    expect(await count.getAttribute("aria-expanded")).toBe("true");
+    const shown = await page.locator("#muse-task-list .muse-task-row").evaluateAll(rows => rows.filter(row => row.getBoundingClientRect().height > 0).map(row => row.getAttribute("data-testid")));
+    expect(shown).toHaveLength(3);
+    expect(await page.locator("#muse-task-list a[href^='#/todos']").count()).toBe(0);
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "st-column.png"), animations: "disabled" });
+    await page.getByTestId("muse-tasks-all").click();
+    const all = page.getByTestId("tasks-all-dialog");
+    await all.waitFor();
+    expect(await all.locator("h3").allInnerTexts()).toEqual(["Reminders", "Daily", "Weekly"]);
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "st-all.png"), animations: "disabled" });
+    await all.getByTestId(`task-row-${daily.id}`).click();
+    await dialog.waitFor();
+    expect((await dialog.getByTestId("task-title").innerText()).trim()).toBe("Tennis world daily refresh");
+    expect(await dialog.getByTestId("task-when").innerText()).toBe("Daily at 7:48 AM");
+    await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
+    await page.keyboard.press("Escape"); await all.waitFor({ state: "detached" });
+
+    await page.getByTestId(`muse-reminder-${reminders[1]!.id}`).click();
+    await dialog.waitFor();
+    expect(new URL(page.url()).hash).toBe(`#/c/${id}`);
+    await dialog.getByTestId("task-delete").click();
+    await page.getByTestId("dialog-confirm").click();
+    await dialog.waitFor({ state: "detached" });
+    await page.getByTestId(`muse-reminder-${reminders[1]!.id}`).waitFor({ state: "detached" });
+    expect((await api(`/api/todos/${reminders[1]!.id}`)).status).toBe(404);
+    await page.waitForFunction(() => document.querySelector('[data-testid="muse-task-count"]')?.textContent?.trim() === "4 scheduled tasks");
+
+    await page.getByTestId("muse-tasks-all").click();
+    await all.getByTestId(`task-row-${weekly.id}`).click();
+    await dialog.waitFor();
+    expect((await dialog.getByTestId("task-title").innerText()).trim()).toBe("Weekly flight check");
+    await dialog.getByTestId("task-permissions").click();
+    await page.waitForURL(/#\/settings\/permissions/);
+    await dialog.waitFor({ state: "detached" });
+    await context.close();
+  } finally { await browser.close(); }
+}, false, false, true)), 120_000);

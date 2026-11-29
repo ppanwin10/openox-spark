@@ -5,6 +5,7 @@ import { keepFocus, openScheduleDetails, recurrenceText, type PageHost } from ".
 import { h, icon, loader } from "./dom";
 import { hostText, locale, t, type StringKey } from "./i18n";
 import { closeReadNotifications, openNotifications } from "./notifications";
+import { dateAt, showScheduledTask } from "./scheduled-tasks";
 
 export type PersonalSummary = { available: false } | { available: true; unreadCount: number; limit: number; warning: string | null;
   conversationCounts?: { id: number; unreadCount: number }[] };
@@ -98,6 +99,16 @@ function personalConversation(value: ProactiveConversation | undefined, refresh:
       } catch (error) { failed(error); }
       finally { cancel.disabled = false; }
     } }, t("pfCancelReminder")) : null;
+    if (todo.reminder === "pending" && !todo.completed && todo.dueAt && document.documentElement.hasAttribute("data-rich-pages")) {
+      // Muse's card: "Scheduled task", when it fires, and one button that opens the task dialog (no Tasks page)
+      return h("article", { className: "proactive-card proactive-saved-plan", "data-testid": `proactive-plan-${todo.id}` },
+        h("header", { className: "saved-plan-header" },
+          h("span", { className: "saved-plan-badge", "aria-hidden": "true" }, icon("calendar", 30), icon("clock", 16)),
+          h("div", {}, h("h3", {}, todo.title), h("span", { className: "saved-plan-status" }, t("pfScheduledTask")))),
+        h("time", { datetime: todo.dueAt }, dateAt(Date.parse(todo.dueAt), todo.timeZone ?? undefined)),
+        h("button", { type: "button", className: "button secondary proactive-view-reminder", "data-testid": "proactive-plan-open",
+          onclick: () => showScheduledTask({ kind: "reminder", todo }, refresh) }, t("pfViewScheduledTask")));
+    }
     if (todo.reminder === "pending" && !todo.completed && todo.dueAt) {
       return h("article", { className: "proactive-card proactive-saved-plan", "data-testid": `proactive-plan-${todo.id}` },
         h("header", { className: "saved-plan-header" },
