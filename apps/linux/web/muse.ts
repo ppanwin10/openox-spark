@@ -31,6 +31,7 @@ export interface MuseHost extends SearchHost {
   pinnedError(): boolean;
   retryPins(): void;
   createSpace(): void;
+  unpinSpace(id: string): Promise<void>;
   openChat(id: number): void;
   openNotice(id: string): void;
   openAgent(tab: AgentTab | null, remember?: boolean): void;
@@ -128,9 +129,7 @@ export function museRail(host: MuseHost, chat: boolean, files: boolean, goals = 
   const modifier = /Mac/.test(navigator.platform) ? "⌘" : "Ctrl+";
   const more = button(t("moreOptions"), "menu", "muse-menu", () => menu(more, [
     { label: t("museKeyboardShortcuts"), icon: "keyboard", shortcut: modifier + "/", testID: "muse-shortcuts", run: () => void shortcuts() },
-    { label: t("museReportIssue"), icon: "bug", testID: "muse-report", run: () => {
-      void formDialog({ title: t("museReportIssue"), message: t("museSupportUnavailable"), confirm: t("ok"), cancel: false, testID: "muse-report-unavailable" });
-    } },
+    { label: t("museReportIssue"), icon: "bug", testID: "muse-report", run: reportIssue },
     { label: t("settings"), icon: "gear", shortcut: modifier + ",", separatorBefore: true, testID: "nav-settings", run: () => host.navigate("#/settings") },
   ], { className: "muse-app-menu" }));
   return withRailTooltip(h("nav", { className: `muse-rail${avatar && !host.presenceAvailable() ? "" : " without-avatar"}`, "aria-label": t("personalNavigation"), "data-testid": "muse-rail" }, avatar,
@@ -148,19 +147,106 @@ export function museRail(host: MuseHost, chat: boolean, files: boolean, goals = 
         "aria-current": item.id === space ? "page" : null, "data-testid": `muse-pinned-space-${item.id}` }, spaceIcon(item, 24, 20))),
         host.pinnedError() ? h("button", { type: "button", className: "muse-rail-button", title: t("libraryPinnedError"), "aria-label": t("libraryPinnedError"),
           "data-testid": "muse-pins-retry", onclick: host.retryPins }, icon("warning", 20)) : null)),
-    h("div", { className: "muse-rail-bottom" }, more), tabbar(host, chat, files, goals, discovery, more)), modifier + "K");
+    h("div", { className: "muse-rail-bottom" }, more), tabbar(host, { chat, files, goals, discovery, space })), modifier + "K");
+}
+const reportIssue = () => void formDialog({ title: t("museReportIssue"), message: t("museSupportUnavailable"), confirm: t("ok"), cancel: false, testID: "muse-report-unavailable" });
+
+/** Rich pages: like Muse, tabs and pinned spaces form one ordered list; Chat stays first and the next four fill the phone tab bar. */
+type NavKey = "feed" | "ideas" | "goals" | "library" | `space:${string}`;
+type Current = { chat: boolean; files: boolean; goals: boolean; discovery: "feed" | "ideas" | null; space: string | null };
+const navOrderKey = "ox.navOrder", tabSlots = 4;
+function savedOrder(): string[] {
+  try { const value = JSON.parse(localStorage.getItem(navOrderKey) ?? "[]"); return Array.isArray(value) ? value.filter((key): key is string => typeof key === "string") : []; }
+  catch { return []; }
+}
+function navOrder(host: MuseHost): NavKey[] {
+  const known: NavKey[] = ["feed", "ideas", "goals", "library", ...host.pinnedSpaces().map(item => `space:${item.id}` as const)];
+  const saved = savedOrder().filter((key): key is NavKey => known.includes(key as NavKey));
+  return [...saved, ...known.filter(key => !saved.includes(key))];
+}
+function saveOrder(order: NavKey[]) { try { localStorage.setItem(navOrderKey, JSON.stringify(order)); } catch { /* the order still applies until reload */ } }
+function navEntry(host: MuseHost, key: NavKey, current: Current) {
+  if (key.startsWith("space:")) {
+    const id = key.slice(6), item = host.pinnedSpaces().find(space => space.id === id)!;
+    return { id: `space-${id}`, tabID: `tab-space-${id}`, href: `#/spaces/${encodeURIComponent(id)}`, label: item.name, glyph: (size: number) => spaceIcon(item, size, size - 2), selected: current.space === id, space: true };
+  }
+  const page = {
+    feed: { href: "#/feed", glyph: "feedPages", label: t("museFeed"), selected: current.discovery === "feed", tabID: "tab-feed" },
+    ideas: { href: "#/ideas", glyph: "bulb", label: t("museIdeas"), selected: current.discovery === "ideas", tabID: "tab-ideas" },
+    goals: { href: "#/goals", glyph: "goal", label: t("museGoals"), selected: current.goals, tabID: "tab-goals" },
+    library: { href: host.libraryAvailable() ? "#/library/spaces" : "#/files", glyph: "library", label: t("museLibrary"), selected: current.files, tabID: "tab-spaces" },
+  }[key as "feed" | "ideas" | "goals" | "library"];
+  return { id: key, tabID: page.tabID, href: page.href, label: page.label, glyph: (size: number) => icon(page.glyph as IconName, size), selected: page.selected, space: false };
 }
 /** Rich pages (decision 0041): on phones Muse uses a bottom tab bar instead of the side rail. */
-function tabbar(host: MuseHost, chat: boolean, files: boolean, goals: boolean, discovery: "feed" | "ideas" | null, more: HTMLButtonElement) {
-  const tab = (href: string, name: IconName, label: string, id: string, current: boolean) => h("a", { href, className: `muse-tab${current ? " selected" : ""}`, "aria-label": label, title: label,
-    "aria-current": current ? "page" : null, "data-testid": id }, icon(name, 26));
-  return h("div", { className: "muse-tabbar", "data-testid": "muse-tabbar" },
-    tab("#/main", "chat", t("museChat"), "tab-chat", chat), tab("#/feed", "feedPages", t("museFeed"), "tab-feed", discovery === "feed"),
-    tab("#/ideas", "bulb", t("museIdeas"), "tab-ideas", discovery === "ideas"), tab("#/goals", "goal", t("museGoals"), "tab-goals", goals),
-    tab(host.libraryAvailable() ? "#/library/spaces" : "#/files", "library", t("museLibrary"), "tab-spaces", files),
-    h("button", { type: "button", className: "muse-tab", "aria-label": t("moreOptions"), title: t("moreOptions"), "data-testid": "tab-menu", onclick: () => more.click() }, icon("menu", 26)));
+function tabbar(host: MuseHost, current: Current) {
+  const element = h("div", { className: "muse-tabbar", "data-testid": "muse-tabbar" });
+  const tab = (href: string, glyph: Node, label: string, id: string, selected: boolean) => h("a", { href, className: `muse-tab${selected ? " selected" : ""}`, "aria-label": label, title: label,
+    "aria-current": selected ? "page" : null, "data-testid": id }, glyph);
+  const draw = () => element.replaceChildren(tab("#/main", icon("chat", 26), t("museChat"), "tab-chat", current.chat),
+    ...navOrder(host).slice(0, tabSlots).map(key => { const entry = navEntry(host, key, current); return tab(entry.href, entry.glyph(26), entry.label, entry.tabID, entry.selected); }),
+    h("button", { type: "button", className: "muse-tab", "aria-label": t("moreOptions"), title: t("moreOptions"), "aria-haspopup": "dialog", "data-testid": "tab-menu",
+      onclick: () => openMoreSheet(host, current, draw) }, icon("menu", 26)));
+  draw();
+  return element;
 }
-
+function dragToClose(dialog: HTMLDialogElement, close: () => void) {
+  let start: number | null = null;
+  dialog.addEventListener("pointerdown", event => { if ((event.target as Element).closest(".more-handle")) { start = event.clientY; dialog.setPointerCapture(event.pointerId); } });
+  dialog.addEventListener("pointermove", event => { if (start !== null) dialog.style.transform = `translateY(${Math.max(0, event.clientY - start)}px)`; });
+  const end = (event: PointerEvent) => {
+    if (start === null) return;
+    const moved = event.clientY - start; start = null; dialog.style.transform = "";
+    if (moved > 80) close();
+  };
+  dialog.addEventListener("pointerup", end); dialog.addEventListener("pointercancel", end);
+}
+function openMoreSheet(host: MuseHost, current: Current, redrawTabs: () => void) {
+  const view = sheet({ testID: "more-sheet", className: "more-sheet", label: t("moreOptions") });
+  view.dialog.setAttribute("role", "dialog");
+  dragToClose(view.dialog, view.close);
+  const go = (run?: () => void) => () => { view.close(); run?.(); };
+  const row = (id: string, href: string, glyph: Node, label: string, selected: boolean, options?: () => void) => h("div", {
+    className: `more-row${selected ? " selected" : ""}`, "data-more-row": "", "data-testid": `more-row-${id}`, "aria-current": selected ? "page" : null },
+    h("a", { href, className: "more-link", onclick: go() }, glyph, h("span", {}, label)),
+    options ? h("button", { type: "button", className: "more-row-options", "aria-label": t("moreOptions"), title: t("moreOptions"), "data-testid": `more-options-${id}`, onclick: options }, icon("more", 20)) : null);
+  const action = (label: string, glyph: Node, testID: string, run: () => void) =>
+    h("button", { type: "button", className: "more-action", "data-testid": testID, onclick: run }, glyph, h("span", {}, label));
+  const arrow = (up: boolean) => { const glyph = icon("down", 20); if (up) glyph.classList.add("more-up"); return glyph; };
+  const changed = () => { redrawTabs(); if (view.open()) draw(); };
+  const actions = (key: NavKey) => {
+    const order = navOrder(host), index = order.indexOf(key), entry = navEntry(host, key, current);
+    const menuView = sheet({ testID: "more-actions", className: "more-sheet more-actions", label: entry.label });
+    menuView.dialog.setAttribute("role", "dialog");
+    dragToClose(menuView.dialog, menuView.close);
+    const move = (by: number) => () => {
+      const next = [...order];
+      [next[index], next[index + by]] = [next[index + by]!, next[index]!];
+      saveOrder(next); menuView.close(); changed();
+    };
+    menuView.dialog.append(...[h("span", { className: "more-handle", "aria-hidden": "true" }),
+      index > 0 ? action(t("museMoveUp"), arrow(true), "more-move-up", move(-1)) : null,
+      index < order.length - 1 ? action(t("museMoveDown"), arrow(false), "more-move-down", move(1)) : null,
+      entry.space ? action(t("museMoveToLibrary"), icon("library", 20), "more-move-library", () => {
+        menuView.close();
+        void host.unpinSpace(key.slice(6)).then(() => { saveOrder(navOrder(host).filter(item => item !== key)); changed(); }, failed);
+      }) : null].filter((item): item is HTMLElement => !!item));
+  };
+  function draw() {
+    const order = navOrder(host);
+    const entries = order.map(key => ({ key, entry: navEntry(host, key, current) }));
+    const rows = (list: typeof entries) => list.map(({ key, entry }) => row(entry.id, entry.href, entry.glyph(24), entry.label, entry.selected, () => actions(key)));
+    view.dialog.replaceChildren(...[h("span", { className: "more-handle", "aria-hidden": "true" }),
+      h("h3", {}, t("museMoreTabs")), row("chat", "#/main", icon("chat", 24), t("museChat"), current.chat), ...rows(entries.slice(0, tabSlots)),
+      entries.length > tabSlots ? h("h3", {}, t("librarySpaces")) : null, ...rows(entries.slice(tabSlots)),
+      host.spacesAvailable() ? h("button", { type: "button", className: "more-link more-item", "data-testid": "more-create-space", onclick: go(host.createSpace) }, icon("space", 24), h("span", {}, t("museSpace"))) : null,
+      h("hr"),
+      h("button", { type: "button", className: "more-link more-item", "data-testid": "more-report", onclick: go(reportIssue) }, icon("bug", 24), h("span", {}, t("museReportIssue"))),
+      h("a", { href: "#/settings", className: "more-link more-item", "data-testid": "more-settings", onclick: go() }, icon("gear", 24), h("span", {}, t("settings")))]
+      .filter((item): item is HTMLElement => !!item));
+  }
+  draw();
+}
 export async function shortcuts() {
   const field = document.activeElement instanceof HTMLTextAreaElement ? document.activeElement : null;
   const selection = field && { value: field.value, start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection };

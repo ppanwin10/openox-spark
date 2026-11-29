@@ -427,6 +427,15 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
       if (marker.includes("reuse")) return respond(!outputs.length
         ? callFunction("ox_evidence_answer", { purpose: "Check original reference freshness", selections: [{ source: foreignEvidenceSource, passages: [2] }] })
         : reply("EB_UNSUPPORTED rejected reference cannot authorize prose."));
+      if (marker.includes("EB-showcase")) return respond(reply(["## Weekend plan", "",
+        "Here's a **quick** plan with *notes*, a [link](https://example.com/plan) and `inline code`.", "",
+        "- Saturday: farmers market", "  - bring bags", "- Sunday: hike", "", "1. Book tickets", "2. Pack snacks", "",
+        "> Tip: rain is likely after 3 PM.", "", "```ts", "const total = 529.99 + 70;", "```", "",
+        "| Day | Rain | High |", "| --- | --- | --- |", "| Sat | 10% | 54°F |", "| Sun | 80% | 49°F |", "",
+        "```mermaid", "pie title Spending", '  "Food" : 45', '  "Travel" : 30', '  "Tickets" : 25', "```", "",
+        "```mermaid", "xychart-beta", '  title "Prices"', "  x-axis [Mon, Tue, Wed]", '  y-axis "USD" 0 --> 100', "  bar [40, 60, 80]", "  line [30, 50, 70]", "```", "",
+        "```mermaid", "flowchart LR", "  A[Plan] --> B{Rain?}", "  B -->|Yes| C[Museum]", "  B -->|No| D[Hike]", "```", "",
+        "```mermaid", "sequenceDiagram", "  You->>OpenOx: Find a table", "  OpenOx-->>You: Booked for 7 PM", "```"].join("\n")));
       if (marker.includes("EB-format-direct")) return respond(reply(marker.includes("lookalike")
         ? ['公开来源原文', '', '> &lt;img src="https://source-markup.invalid/pixel" onerror="document.documentElement.dataset.sourceMarkup=1"&gt;',
           '> [Unsafe](javascript:alert(1)) ![No image](https://source-markup.invalid/pixel)', '>',
@@ -10585,3 +10594,263 @@ test("Owned browser recovery refuses foreign active and reused identities and ke
     expect((await api(`/api/watches/${watch.id}`, { method: "DELETE", json: { expectedRevision: current.revision } })).status).toBe(200);
   }
 }, 60_000);
+
+const phonePage = async (width = 390) => {
+  const base = `http://127.0.0.1:${host!.port}`;
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({ viewport: { width, height: 844 }, serviceWorkers: "block", colorScheme: "dark", hasTouch: true });
+  const page = await context.newPage();
+  await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+  const pair = await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string };
+  await page.goto(base); await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill("Phone"); await page.getByTestId("pair-submit").click();
+  await page.getByTestId("onboarding-start").click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" });
+  return { base, browser, page };
+};
+
+test("Muse pages MP-22 with rich answers the phone's More tab opens Muse's sheet: Tabs, pinned Spaces, Create a space, Report an issue, Settings; rows reorder the tab bar and a space can move back to the library", async () => withRich(() => dataControlsFixture(async () => {
+  const spaces: { id: string; revision: number }[] = [];
+  for (const name of ["Alpha space", "Beta space"]) {
+    const file = `artifacts/${name.split(" ")[0]!.toLowerCase()}.html`;
+    expect((await api(`/api/files/content?path=${encodeURIComponent(file)}&overwrite=1`, { method: "PUT", body: `<!doctype html><title>${name}</title><h1>${name}</h1>` })).status).toBe(201);
+    const created = await dcRead(await api("/api/spaces", { method: "POST", headers: { "idempotency-key": `mp22-${name.split(" ")[0]}` }, json: { name, entryPath: file } }), 201);
+    const space = created.space ?? created;
+    const pinned = await dcRead(await api(`/api/spaces/${space.id}`, { method: "PATCH", json: { expectedRevision: space.revision, pinned: true } }));
+    spaces.push(pinned.space ?? pinned);
+  }
+  const { base, browser, page } = await phonePage();
+  try {
+    const order = () => page.getByTestId("muse-tabbar").locator("a, button").evaluateAll(items => items.map(item => item.getAttribute("data-testid")));
+    await page.goto(`${base}/#/goals`); await page.reload();
+    await page.getByTestId("tab-menu").click();
+    const sheet = page.getByTestId("more-sheet");
+    await sheet.waitFor();
+    expect(await sheet.getAttribute("role")).toBe("dialog");
+    expect(await page.locator(".muse-app-menu").count()).toBe(0);
+    const rows = () => sheet.locator("[data-more-row]").evaluateAll(items => items.map(item => item.getAttribute("data-testid")));
+    const listed = await rows();
+    expect(listed.slice(0, 5)).toEqual(["more-row-chat", "more-row-feed", "more-row-ideas", "more-row-goals", "more-row-library"]);
+    expect(listed.slice(5).sort()).toEqual(spaces.map(space => `more-row-space-${space.id}`).sort());
+    const [alpha, beta] = listed.slice(5).map(id => ({ id: id!.slice("more-row-space-".length) })) as [{ id: string }, { id: string }];
+    expect(await sheet.locator("h3").allInnerTexts()).toEqual(["Tabs", "Spaces"]);
+    for (const id of ["more-create-space", "more-report", "more-settings"]) expect(await sheet.getByTestId(id).isVisible()).toBe(true);
+    expect(await sheet.getByTestId("more-row-goals").getAttribute("aria-current")).toBe("page");
+    expect(await sheet.getByTestId("more-options-chat").count()).toBe(0);
+    await sheet.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
+    const box = (await sheet.boundingBox())!;
+    expect({ x: Math.round(box.x), width: Math.round(box.width), bottom: Math.round(box.y + box.height) }).toEqual({ x: 0, width: 390, bottom: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "phone-more-sheet.png"), animations: "disabled" });
+
+    await sheet.getByTestId("more-options-feed").click();
+    const actions = page.getByTestId("more-actions");
+    await actions.waitFor();
+    expect(await actions.locator("button").allInnerTexts()).toEqual(["Move down"]);
+    await actions.getByTestId("more-move-down").click();
+    await actions.waitFor({ state: "detached" });
+    expect((await rows()).slice(0, 3)).toEqual(["more-row-chat", "more-row-ideas", "more-row-feed"]);
+    expect(await order()).toEqual(["tab-chat", "tab-ideas", "tab-feed", "tab-goals", "tab-spaces", "tab-menu"]);
+
+    await sheet.getByTestId(`more-options-space-${alpha.id}`).click();
+    expect(await actions.locator("button").allInnerTexts()).toEqual(["Move up", "Move down", "Move to library"]);
+    await actions.getByTestId("more-move-up").click();
+    await actions.waitFor({ state: "detached" });
+    expect(await order()).toEqual(["tab-chat", "tab-ideas", "tab-feed", "tab-goals", `tab-space-${alpha.id}`, "tab-menu"]);
+    expect(await sheet.locator("h3").allInnerTexts()).toEqual(["Tabs", "Spaces"]);
+    expect((await rows())[5]).toBe("more-row-library");
+
+    await sheet.getByTestId(`more-options-space-${beta.id}`).click();
+    await actions.getByTestId("more-move-library").click();
+    await actions.waitFor({ state: "detached" });
+    await sheet.getByTestId(`more-row-space-${beta.id}`).waitFor({ state: "detached", timeout: 10_000 });
+    const unpinned = await dcRead(await api(`/api/spaces/${beta.id}`));
+    expect((unpinned.space ?? unpinned).pinned).toBe(false);
+
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
+    await page.reload();
+    await page.getByTestId("muse-tabbar").waitFor();
+    expect(await order()).toEqual(["tab-chat", "tab-ideas", "tab-feed", "tab-goals", `tab-space-${alpha.id}`, "tab-menu"]);
+    await page.getByTestId(`tab-space-${alpha.id}`).click();
+    await page.waitForURL(new RegExp(`#/spaces/${alpha.id}`));
+
+    await page.getByTestId("tab-menu").click();
+    await sheet.waitFor();
+    await page.mouse.click(195, 40);
+    await sheet.waitFor({ state: "detached" });
+    await page.getByTestId("tab-menu").click();
+    await sheet.getByTestId("more-row-library").click();
+    await page.waitForURL(/#\/library/);
+    await sheet.waitFor({ state: "detached" });
+    await page.getByTestId("tab-menu").click();
+    await sheet.getByTestId("more-settings").click();
+    await page.waitForURL(/#\/settings/);
+
+    const desktop = await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: "block" });
+    const wide = await desktop.newPage();
+    await wide.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+    const pair = await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string };
+    await wide.goto(base); await wide.getByTestId("pair-code").fill(pair.code); await wide.getByTestId("pair-name").fill("Desk"); await wide.getByTestId("pair-submit").click();
+    await wide.getByTestId("onboarding-start").click(); await wide.getByTestId("onboarding").waitFor({ state: "hidden" });
+    await wide.getByTestId("muse-menu").click();
+    await wide.getByTestId("muse-shortcuts").waitFor();
+    expect(await wide.getByTestId("more-sheet").count()).toBe(0);
+  } finally { await browser.close(); }
+}, true)), 120_000);
+
+test("Muse pages MP-23 with rich answers the phone Library header matches Muse: a section switcher title, a ⋯ menu with Select and sorting, and a round + for a new space; the desktop header is unchanged", async () => withRich(() => dataControlsFixture(async () => {
+  const { base, browser, page } = await phonePage();
+  try {
+    await page.goto(`${base}/#/library/spaces`); await page.reload();
+    const switcher = page.getByTestId("library-phone-title");
+    await switcher.waitFor();
+    expect((await switcher.innerText()).trim()).toBe("Spaces");
+    for (const id of ["library-select", "library-menu", "library-create-space"]) expect(await page.getByTestId(id).isVisible()).toBe(false);
+    expect(await page.locator(".library-heading .sidebar-toggle, .library-heading > button:not([data-testid])").evaluateAll(items => items.filter(item => item.getBoundingClientRect().width > 0).length)).toBe(0);
+    const create = (await page.getByTestId("library-phone-create").boundingBox())!;
+    expect([Math.round(create.width), Math.round(create.height)]).toEqual([40, 40]);
+    expect(create.x + create.width).toBeLessThanOrEqual(390 - 12);
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "phone-library-header.png"), animations: "disabled" });
+    await switcher.click();
+    for (const id of ["spaces", "documents", "images", "videos", "podcasts"]) expect(await page.getByTestId(`library-section-${id}`).isVisible()).toBe(true);
+    expect(await page.getByTestId("library-section-spaces").getAttribute("aria-checked")).toBe("true");
+    await page.getByTestId("library-section-documents").click();
+    await page.waitForURL(/#\/library\/documents/);
+    await page.waitForFunction(() => document.querySelector('[data-testid="library-phone-title"]')?.textContent?.trim() === "Documents", undefined, { timeout: 10_000 });
+    await page.getByTestId("library-phone-options").click();
+    await page.getByTestId("library-phone-select").click();
+    expect(await page.getByTestId("library-select").isVisible()).toBe(true);
+    expect(await page.getByTestId("library-select").getAttribute("aria-pressed")).toBe("true");
+    await page.getByTestId("library-select").click();
+    await page.goto(`${base}/#/library/spaces`);
+    const before = page.url();
+    await page.getByTestId("library-phone-create").click();
+    await page.waitForFunction(previous => location.href !== previous, before);
+    await page.getByTestId("composer-input").waitFor();
+    expect((await page.getByTestId("composer-input").inputValue()).length).toBeGreaterThan(0);
+    const desktop = await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: "block" });
+    const wide = await desktop.newPage();
+    await wide.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+    const pair = await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string };
+    await wide.goto(base); await wide.getByTestId("pair-code").fill(pair.code); await wide.getByTestId("pair-name").fill("Desk"); await wide.getByTestId("pair-submit").click();
+    await wide.getByTestId("onboarding-start").click(); await wide.getByTestId("onboarding").waitFor({ state: "hidden" });
+    await wide.goto(`${base}/#/library/spaces`);
+    await wide.getByTestId("library-select").waitFor();
+    for (const id of ["library-select", "library-menu", "library-create-space"]) expect(await wide.getByTestId(id).isVisible()).toBe(true);
+    expect(await wide.getByTestId("library-phone-title").isVisible()).toBe(false);
+  } finally { await browser.close(); }
+}, true)), 120_000);
+
+/** WCAG contrast of every visible text run (HTML, and the text inside rendered diagram images) against the colour actually behind it. */
+const contrastAudit = () => {
+  const parse = (value: string) => { const m = value.match(/rgba?\(([^)]+)\)/); if (!m) return null; const [r, g, b, a = "1"] = m[1]!.split(/[ ,/]+/).filter(Boolean); return [Number(r), Number(g), Number(b), Number(a)] as const; };
+  const over = (top: readonly number[], bottom: readonly number[]) => [0, 1, 2].map(i => top[i]! * top[3]! + bottom[i]! * (1 - top[3]!)).concat(1);
+  const luminance = (c: readonly number[]) => { const [r, g, b] = c.slice(0, 3).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
+  const ratio = (a: readonly number[], b: readonly number[]) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x! + 0.05) / (y! + 0.05); };
+  const backdrop = (element: Element | null): number[] => {
+    const layers: (readonly number[])[] = [];
+    for (let node = element; node; node = node.parentElement) {
+      const fill = node instanceof SVGElement && node.tagName !== "svg" ? null : parse(getComputedStyle(node).backgroundColor);
+      if (fill && fill[3] > 0) { layers.push(fill); if (fill[3] >= 1) break; }
+    }
+    let colour: number[] = [255, 255, 255, 1];
+    if (!layers.length || layers.at(-1)![3] < 1) colour = [...parse(getComputedStyle(document.body).backgroundColor) ?? [255, 255, 255, 1]] as number[];
+    for (const layer of layers.reverse()) colour = over(layer, colour);
+    return colour;
+  };
+  const failures: { text: string; where: string; color: string; ratio: number }[] = [];
+  const check = (root: Node, diagram: boolean) => {
+    const seen = new Set<Element>(), walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const element = node.parentElement;
+      if (!element || seen.has(element) || !node.textContent?.trim()) continue;
+      seen.add(element);
+      const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
+      if (!rect.width || !rect.height || (!diagram && !element.checkVisibility()) || element.closest("details:not([open]) > :not(summary)") || style.visibility === "hidden"
+        || Number(style.opacity) === 0 || element.closest("[aria-hidden=true], .sr-only, .visually-hidden, button:disabled")) continue;
+      const svg = element instanceof SVGElement;
+      const ink = parse(svg ? style.fill : style.color);
+      if (!ink || ink[3] === 0) continue;
+      let behind = backdrop(element);
+      if (diagram) {
+        const shape = document.elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+          .find(item => item !== element && item instanceof SVGGeometryElement && root.contains(item) && (parse(getComputedStyle(item).fill)?.[3] ?? 0) > 0);
+        if (shape) behind = over(parse(getComputedStyle(shape).fill)!, behind);
+      }
+      const size = parseFloat(style.fontSize), bold = Number(style.fontWeight) >= 600;
+      const need = size >= 24 || (bold && size >= 18.66) ? 3 : 4.5, value = ratio(over(ink, behind), behind);
+      if (value < need) failures.push({ text: `${diagram ? "diagram " : ""}${node.textContent.trim().slice(0, 40)}`, where: element.getAttribute("class")?.slice(0, 40) || element.tagName,
+        color: `${svg ? style.fill : style.color} on ${behind.map(Math.round).join(",")}`, ratio: Math.round(value * 100) / 100 });
+    }
+  };
+  check(document.querySelector("main") ?? document.body, false);
+  for (const image of document.querySelectorAll<HTMLImageElement>("[data-testid=diagram] img")) {
+    const copy = document.createElement("div");
+    copy.style.cssText = `position:fixed;left:0;top:0;z-index:2147483647;opacity:0.001;width:${image.naturalWidth}px;background:${getComputedStyle(image.closest("[data-testid=diagram]")!).backgroundColor}`;
+    copy.innerHTML = decodeURIComponent(image.src.split(",").slice(1).join(","));
+    document.body.append(copy);
+    check(copy, true);
+    copy.remove();
+  }
+  return failures;
+};
+
+test("Rich components RC-05 every chat component (lists, quote, code, table, pie/xy charts, flow and sequence diagrams, image cards, ox-table, timeline) renders in light and dark at 1280 and 390 with readable contrast, and under every accent", async () => withRich(() => dataControlsFixture(async () => {
+  await learnProvider();
+  const showcase = await conversation(), compare = await conversation(), cards = await conversation();
+  await evidenceTurn(showcase, "EB-showcase direct show me everything");
+  await evidenceTurn(compare, "EB-comp third compare and recap");
+  await evidenceTurn(cards, "EB-rich third any deals this weekend?");
+  const base = `http://127.0.0.1:${host!.port}`;
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const problems: string[] = [];
+  try {
+    for (const theme of ["light", "dark"] as const) {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", colorScheme: theme });
+      const page = await context.newPage();
+      await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+      const pair = await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string };
+      await page.goto(base); await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill(`Theme ${theme}`); await page.getByTestId("pair-submit").click();
+      await page.getByTestId("onboarding-start").click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" });
+      await page.evaluate(value => localStorage.setItem("ox.theme", value), theme);
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const [id, name] of [[showcase, "showcase"], [compare, "compare"], [cards, "cards"]] as const) {
+          await page.goto(`${base}/#/c/${id}`); await page.reload();
+          await page.getByTestId("agent-message").last().waitFor();
+          if (name === "showcase") {
+            await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>("[data-testid=diagram] img")].filter(image => image.complete && image.naturalWidth > 0).length >= 4, undefined, { timeout: 20_000 });
+            const md = page.getByTestId("agent-message").last();
+            for (const selector of ["h4", "ul ul li", "ol li", "blockquote", ".code-block pre", "table td", "a[href='https://example.com/plan']", "code"]) expect({ selector, count: await md.locator(selector).count() > 0 }).toEqual({ selector, count: true });
+            expect(await page.locator("pre code:visible").filter({ hasText: /^(pie|xychart|flowchart|sequenceDiagram)/ }).count()).toBe(0);
+          }
+          if (name === "compare") await page.getByTestId("ox-table").waitFor();
+          if (name === "cards") await page.waitForFunction(() => (document.querySelector('[data-testid="ox-card"] img') as HTMLImageElement | null)?.naturalWidth === 1);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+          await page.evaluate(() => document.querySelectorAll(".markdown, [data-testid=ox-table], [data-testid=ox-cards]").forEach(element => element.scrollIntoView()));
+          const failures = await page.evaluate(contrastAudit);
+          for (const failure of failures) problems.push(`${theme} ${width} ${name}: "${failure.text}" (${failure.where}) ${failure.color} = ${failure.ratio}`);
+          if (process.env.OPENOX_TEST_ARTIFACTS) {
+            const parts = page.getByTestId("agent-message").last().locator(".markdown > *, [data-testid=ox-table], [data-testid=ox-timeline], [data-testid=ox-cards]");
+            for (let index = 0, total = await parts.count(); index < total; index++) {
+              const part = parts.nth(index);
+              if (!await part.isVisible()) continue;
+              await part.scrollIntoViewIfNeeded();
+              await part.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `rc05-${theme}-${width}-${name}-${String(index).padStart(2, "0")}.png`), animations: "disabled" });
+            }
+          }
+        }
+      }
+      await page.setViewportSize({ width: 390, height: 900 });
+      for (const accent of ["auto", "blue", "azure", "purple", "pink", "amber", "olive", "sand", "neutral"]) {
+        await page.evaluate(value => localStorage.setItem("ox.muse-accent", value), accent);
+        await page.goto(`${base}/#/c/${showcase}`); await page.reload();
+        await page.locator(".markdown a[href='https://example.com/plan']").waitFor();
+        for (const failure of await page.evaluate(contrastAudit)) problems.push(`${theme} accent ${accent}: "${failure.text}" (${failure.where}) ${failure.color} = ${failure.ratio}`);
+      }
+      await context.close();
+    }
+    expect([...new Set(problems)]).toEqual([]);
+  } finally { await browser.close(); }
+}, true)), 300_000);

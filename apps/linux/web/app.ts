@@ -1510,6 +1510,12 @@ const museHost: MuseHost = {
   pinnedError: () => state.pinnedError,
   retryPins: () => void loadPinnedSpaces(),
   createSpace: startSpaceCreation,
+  unpinSpace: async (id: string) => {
+    const space = state.pinnedSpaces.find(item => item.id === id);
+    if (!space) return;
+    await api(`/api/spaces/${encodeURIComponent(id)}`, { method: "PATCH", json: { expectedRevision: space.revision, pinned: false } });
+    await loadPinnedSpaces();
+  },
   openChat: id => go(`#/c/${id}`),
   openSearchResult: (target: SearchTarget, query, reference, release) => {
     if (target.kind === "file") {

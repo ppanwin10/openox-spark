@@ -467,7 +467,11 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
   const selected = new Set<string>();
   let capability: RemovalCapability | undefined;
   const page = h("div", { className: "muse-library-page", "data-testid": "library-page" });
-  const heading = h("header", { className: "library-heading" }, navigation ?? null, h("h1", { "data-testid": "library-title" }, title(section)));
+  const switcher = richPages() ? h("button", { type: "button", className: "library-phone-title", "aria-haspopup": "menu", "aria-label": `${title(section)}. ${t("libraryChooseSection")}`,
+    "data-testid": "library-phone-title", onclick: () => menu(switcher!, sections.map(item => ({ label: t(item.label), icon: item.glyph, checked: item.id === section,
+      testID: `library-section-${item.id}`, run: () => { location.hash = libraryHash(item.id); } }))) }, h("span", {}, title(section)), icon("chevron", 20)) : null;
+  const phoneActions = h("div", { className: "library-phone-actions" });
+  const heading = h("header", { className: "library-heading" }, navigation ?? null, h("h1", { "data-testid": "library-title" }, title(section)), switcher);
   const controls = h("div", { className: "library-controls" }), list = h("div", { className: "library-item-list", "data-testid": "library-item-list" });
   const status = h("div", { className: "library-status", "aria-live": "polite" }), continuation = h("div", { className: "library-continuation" });
   const unavailable = h("p", { className: "muted small", id: "library-file-delete-unavailable", role: "status",
@@ -547,20 +551,34 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
     unavailable.hidden = !!capability && !fileDeletionUnavailable;
     const select = h("button", { type: "button", className: "button secondary", disabled: saving || issue || section === "system", "aria-pressed": String(selecting),
       "data-testid": "library-select", onclick: () => { selecting = !selecting; selected.clear(); draw(); } }, t(selecting ? "done" : "librarySelect"));
+    const sortItems = (): MenuItem[] => [
+      { label: t("librarySortModified"), icon: "clock", testID: "library-sort-modified", run: () => { sorts.set(section, "modified"); void load(); } },
+      { label: t("librarySortName"), icon: "file", testID: "library-sort-name", run: () => { sorts.set(section, "name"); void load(); } },
+      { label: t("spaceRegister"), icon: "globe", testID: "library-register-existing", run: () => void editSpace().catch(failed) },
+      { label: t("pageReload"), icon: "reload", testID: "library-refresh", run: () => void load() },
+    ];
     const options = h("button", { type: "button", className: "icon-button library-options", disabled: saving || issue, "aria-label": t("librarySort"), "data-testid": "library-menu",
-      onclick: () => menu(options, [
-        { label: t("librarySortModified"), icon: "clock", testID: "library-sort-modified", run: () => { sorts.set(section, "modified"); void load(); } },
-        { label: t("librarySortName"), icon: "file", testID: "library-sort-name", run: () => { sorts.set(section, "name"); void load(); } },
-        { label: t("spaceRegister"), icon: "globe", testID: "library-register-existing", run: () => void editSpace().catch(failed) },
-        { label: t("pageReload"), icon: "reload", testID: "library-refresh", run: () => void load() },
-      ]) }, icon("sort", 20));
+      onclick: () => menu(options, sortItems()) }, icon("sort", 20));
+    if (richPages()) {
+      // Phones show Muse's header instead: a section switcher title, a ⋯ menu (Select, sorting) and a round + (CSS picks the layout by width)
+      const phoneOptions = h("button", { type: "button", className: "icon-button library-phone-options", disabled: saving || issue, "aria-label": t("libraryOptions"), title: t("libraryOptions"),
+        "data-testid": "library-phone-options", onclick: () => menu(phoneOptions, [
+          ...section === "system" ? [] : [{ label: t("librarySelect"), icon: "checkSquare" as const, testID: "library-phone-select", run: () => { selecting = true; selected.clear(); draw(); } }],
+          ...sortItems().map((item, index) => index === 0 && section !== "system" ? { ...item, separatorBefore: true } : item),
+        ]) }, icon("more", 20));
+      const phoneCreate = h("button", { type: "button", className: "library-phone-create", disabled: saving || issue, "aria-label": t("museSpace"), title: t("museSpace"),
+        "data-testid": "library-phone-create", onclick: create }, icon("plus", 22));
+      phoneActions.replaceChildren(phoneOptions, phoneCreate);
+    }
     controls.replaceChildren(select, options, selecting
       ? h("button", { type: "button", className: "button secondary", disabled: saving || issue || !selected.size || fileDeletionUnavailable,
         "aria-describedby": fileDeletionUnavailable ? "library-file-delete-unavailable" : null,
         "data-testid": "library-remove-selected", onclick: () => void removeSelected() },
         t("librarySelection", { count: selected.size }), icon("trash", 16))
       : h("button", { type: "button", className: "button primary", disabled: saving || issue, "data-testid": "library-create-space", onclick: create }, icon("plus", 18), t("museSpace")));
+    controls.toggleAttribute("data-selecting", selecting);
     if (!heading.contains(controls)) heading.append(controls);
+    if (richPages() && !heading.contains(phoneActions)) heading.append(phoneActions);
     restoreFocus();
   }
   function draw() {
@@ -621,7 +639,9 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
     page.setAttribute("aria-busy", "true");
     if (section === "spaces" && !loaded) {
       controls.replaceChildren(...["select", "sort", "create"].map(kind => h("span", { className: `library-loading-control ${kind}`, "aria-hidden": "true" })));
-      if (!heading.contains(controls)) heading.append(controls);
+      controls.toggleAttribute("data-selecting", selecting);
+    if (!heading.contains(controls)) heading.append(controls);
+    if (richPages() && !heading.contains(phoneActions)) heading.append(phoneActions);
     }
     continuation.querySelector<HTMLButtonElement>("button")?.setAttribute("disabled", "");
     const params = new URLSearchParams({ q: queries.get(section) ?? "", sort: sorts.get(section) ?? "modified", limit: "60" });

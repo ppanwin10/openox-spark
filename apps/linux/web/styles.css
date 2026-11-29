@@ -2132,3 +2132,56 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), textarea, select, [contenteditable="true"], [contenteditable=""] { font-size: max(16px, 1em); }
   .muse-shell .composer-input, :root[data-muse] .composer-input { font-size: 16px; }
 }
+
+/* Phones (rich pages): the tab bar's More button opens Muse's bottom sheet listing every tab, pinned spaces, Create a space, Report an issue and Settings */
+.dialog.sheet.more-sheet { position: fixed; inset: auto 0 0 0; width: 100vw; max-width: none; max-height: calc(100dvh - 48px); margin: 0; padding: 0 0 calc(20px + env(safe-area-inset-bottom));
+  overflow-y: auto; overscroll-behavior: contain; border-radius: 24px 24px 0 0; background: light-dark(#FFFFFF, #181819); box-shadow: 0 -8px 32px rgb(0 0 0 / 0.3); }
+.dialog.sheet.more-sheet[open] { display: block; animation: more-sheet-up 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.dialog.sheet.more-sheet::backdrop { background: rgb(0 0 0 / 0.3); }
+:root[data-theme="dark"] .dialog.sheet.more-sheet::backdrop { background: rgb(255 255 255 / 0.06); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .dialog.sheet.more-sheet::backdrop { background: rgb(255 255 255 / 0.06); } }
+.dialog.sheet.more-sheet.more-actions { background: light-dark(#F4F4F4, #1F1F20); }
+@keyframes more-sheet-up { from { transform: translateY(100%); } }
+@media (prefers-reduced-motion: reduce) { .dialog.sheet.more-sheet[open] { animation: none; } }
+.more-handle { position: relative; display: block; width: 48px; height: 4px; margin: 12px auto 20px; border-radius: 2px; background: var(--text-tertiary); touch-action: none; }
+.more-handle::before { content: ""; position: absolute; inset: -14px -40px; }
+.more-sheet h3 { margin: 0; padding: 6px 28px; font-size: 13px; font-weight: 600; line-height: 22px; color: var(--text-secondary); }
+.more-sheet h3:not(:first-of-type) { margin-top: 10px; }
+.more-row { display: flex; align-items: center; padding-right: 16px; }
+.more-link { flex: 1; min-width: 0; display: flex; align-items: center; gap: 16px; min-height: 44px; padding: 0 16px 0 30px; border: 0; background: none; color: var(--text);
+  font: inherit; font-size: 16px; font-weight: 500; text-align: left; text-decoration: none; cursor: pointer; }
+.more-link > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.more-link > svg, .more-link > .space-icon, .more-link > img { flex: none; }
+.more-item { width: 100%; }
+.more-row.selected .more-link { color: var(--accent); }
+.more-row-options { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; background: none; color: var(--text); cursor: pointer; }
+.more-sheet hr { margin: 12px 28px; border: 0; border-top: 1px solid var(--outline); }
+.more-actions { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+.more-action { display: flex; align-items: center; gap: 16px; width: calc(100% - 32px); min-height: 52px; margin: 0 16px; padding: 0 24px; border: 0; border-radius: 16px;
+  background: none; color: var(--text); font: inherit; font-size: 16px; font-weight: 500; text-align: left; cursor: pointer; }
+.more-action:focus-visible { outline: 2px solid var(--accent); }
+.more-up { transform: rotate(180deg); }
+@media (hover: hover) { .more-link:hover, .more-action:hover, .more-row-options:hover { background: var(--surface-secondary); } .more-link:hover { border-radius: 12px; } }
+
+/* Phones (rich pages): Muse's Library header — "Spaces ⌄" switches sections, ⋯ holds Select and sorting, and a round + creates a space */
+.library-phone-title, .library-phone-actions { display: none; }
+@media (max-width: 599px) {
+  :root[data-rich-pages] .library-heading { flex-wrap: nowrap; align-items: center; }
+  :root[data-rich-pages] .library-heading > h1, :root[data-rich-pages] .library-heading > .icon-button, :root[data-rich-pages] .library-heading > .sidebar-toggle { display: none; }
+  :root[data-rich-pages] .library-heading > .library-controls:not([data-selecting]) { display: none; }
+  :root[data-rich-pages] .library-heading:has(> .library-controls[data-selecting]) { flex-wrap: wrap; }
+  :root[data-rich-pages] .library-phone-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: var(--text);
+    font: 600 28px/36px var(--font-rounded, inherit); letter-spacing: -0.35px; text-align: left; cursor: pointer; }
+  :root[data-rich-pages] .library-phone-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :root[data-rich-pages] .library-phone-title > svg { flex: none; color: var(--text-secondary); transform: rotate(90deg); }
+  :root[data-rich-pages] .library-phone-actions { display: flex; align-items: center; gap: 12px; flex: none; }
+  :root[data-rich-pages] .library-phone-options { width: 40px; height: 40px; border-radius: 50%; background: var(--surface-secondary); }
+  :root[data-rich-pages] .library-phone-create { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: #fff; cursor: pointer; }
+  :root[data-rich-pages] .library-phone-create:disabled { opacity: 0.5; }
+}
+
+/* Rich pages, light theme: inline code and the card's saving badge reach 4.5:1 contrast (found by the RC-05 contrast audit) */
+:root[data-rich-pages] { --inline-code: light-dark(#6B6B6B, #9A9A9A); }
+:root[data-rich-pages] .ox-card-badge { color: #18692f; }
+:root[data-rich-pages][data-theme="dark"] .ox-card-badge { color: #5fd17f; }
+@media (prefers-color-scheme: dark) { :root[data-rich-pages]:not([data-theme="light"]) .ox-card-badge { color: #5fd17f; } }
