@@ -3577,7 +3577,7 @@ test("Rich answers RA-10 a total for the party size the user gave may be compute
   }, true));
 }, 120_000);
 
-test("Rich answers RA-08 Chinese replies may write percentages and dates the Chinese way; picks check each option's current price; a blocked store page is never read as 'not on sale'", async () => {
+test("Rich answers RA-08 Chinese replies may write percentages and dates the Chinese way; picks check each option's current price; a blocked store page is never read as 'not on sale'; things-to-do answers are a grouped guide", async () => {
   const { unsupportedValues } = await import(join(ROOT, "packages/agent/src/adapters/linux/evidence")) as typeof import("../../../../../packages/agent/src/adapters/linux/evidence");
   const page = "Saturday: Mostly cloudy, 10 percent chance of rain. Coastal flood advisory November 28 06:00am. Sale ends Dec 2, 2026.";
   expect(unsupportedValues("周六降雨概率 10%，11月28日早上6点；12月2日结束", page)).toEqual([]);
@@ -3591,6 +3591,7 @@ test("Rich answers RA-08 Chinese replies may write percentages and dates the Chi
     expect(system).toContain("write numbers, dates and units the way a native speaker would");
     expect(system).toContain("check each option's current price");
     expect(system).toContain("never conclude that it isn't on sale, in stock or included there");
+    expect(system).toContain("For things to do, places to go or what's on somewhere");
   }, true));
 }, 90_000);
 
