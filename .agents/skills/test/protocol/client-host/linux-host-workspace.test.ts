@@ -10708,7 +10708,7 @@ test("Muse pages MP-23 with rich answers the phone Library header matches Muse: 
     for (const id of ["library-select", "library-menu", "library-create-space"]) expect(await page.getByTestId(id).isVisible()).toBe(false);
     expect(await page.locator(".library-heading .sidebar-toggle, .library-heading > button:not([data-testid])").evaluateAll(items => items.filter(item => item.getBoundingClientRect().width > 0).length)).toBe(0);
     const create = (await page.getByTestId("library-phone-create").boundingBox())!;
-    expect([Math.round(create.width), Math.round(create.height)]).toEqual([40, 40]);
+    expect([Math.round(create.width), Math.round(create.height)]).toEqual([36, 36]);
     expect(create.x + create.width).toBeLessThanOrEqual(390 - 12);
     if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "phone-library-header.png"), animations: "disabled" });
     await switcher.click();
@@ -10967,5 +10967,62 @@ test("Scheduled tasks SJ-01/02/03 with rich pages a reminder is a Muse scheduled
     await page.waitForURL(/#\/settings\/permissions/);
     await dialog.waitFor({ state: "detached" });
     await context.close();
+  } finally { await browser.close(); }
+}, false, false, true)), 120_000);
+
+test("Design scale DS-01 with rich pages, buttons, menus and dialogs follow Muse's measured sizes on every main page at 1280: 36 px text buttons with 14 px/500 text, 36 px menu rows with 16 px text, 16 px dialog titles and 14 px dialog text", async () => withRich(() => dataControlsFixture(async () => {
+  const zone = "America/Los_Angeles";
+  await dcRead(await api("/api/todos", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+    json: { title: "Dental appointment", dueAt: "2030-11-30T08:00:00-08:00", timeZone: zone } }), 201);
+  const base = `http://127.0.0.1:${host!.port}`;
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const problems: string[] = [];
+  const scan = async (where: string) => { await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {})))); return page.evaluate(where => {
+    const found: string[] = [];
+    for (const button of document.querySelectorAll<HTMLElement>(".button")) {
+      const box = button.getBoundingClientRect(), style = getComputedStyle(button);
+      if (!box.width || !button.textContent?.trim()) continue;
+      if (![28, 32, 36].includes(Math.round(box.height)) || parseFloat(style.fontSize) > 14 || style.fontWeight !== "500")
+        found.push(`${where}: button "${button.textContent.trim().slice(0, 24)}" ${Math.round(box.height)}px ${style.fontSize}/${style.fontWeight}`);
+    }
+    for (const item of document.querySelectorAll<HTMLElement>(".menu-item")) {
+      const box = item.getBoundingClientRect(), style = getComputedStyle(item);
+      if (box.width && (Math.round(box.height) !== 36 || style.fontSize !== "16px")) found.push(`${where}: menu item "${item.textContent?.trim()}" ${Math.round(box.height)}px ${style.fontSize}`);
+    }
+    for (const dialog of document.querySelectorAll<HTMLElement>("dialog[open]")) {
+      const title = dialog.querySelector("h2"), text = dialog.querySelector("p");
+      if (title && getComputedStyle(title).fontSize !== "16px" && !dialog.matches(".tasks-all")) found.push(`${where}: dialog title ${getComputedStyle(title).fontSize}`);
+      if (text && parseFloat(getComputedStyle(text).fontSize) > 14) found.push(`${where}: dialog text ${getComputedStyle(text).fontSize}`);
+      for (const icon of dialog.querySelectorAll<HTMLElement>(".task-close")) if (Math.round(icon.getBoundingClientRect().height) !== 28) found.push(`${where}: close ${icon.getBoundingClientRect().height}`);
+    }
+    return found;
+  }, where); };
+  let page: import("../../../../../apps/linux/node_modules/playwright-core").Page;
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", timezoneId: zone });
+    page = await context.newPage();
+    await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+    const pair = await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string };
+    await page.goto(base); await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill("Desk"); await page.getByTestId("pair-submit").click();
+    await page.getByTestId("onboarding-start").click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" });
+    for (const route of ["main", "feed", "ideas", "goals", "library/spaces"]) {
+      await page.goto(`${base}/#/${route}`); await page.waitForTimeout(600);
+      problems.push(...await scan(route));
+    }
+    await page.goto(`${base}/#/goals`); await page.getByTestId("goals-menu").first().click();
+    await page.locator(".menu").waitFor(); problems.push(...await scan("goals menu")); await page.keyboard.press("Escape");
+    await page.goto(`${base}/#/goals`);
+    await page.getByTestId("muse-agent-open").click();
+    const row = page.locator("[data-testid^=muse-reminder-]").first();
+    await row.waitFor(); await row.click();
+    await page.getByTestId("task-dialog").waitFor(); problems.push(...await scan("task dialog"));
+    await page.getByTestId("task-delete").click(); await page.getByTestId("dialog-confirm").waitFor();
+    problems.push(...await scan("confirm dialog"));
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "ds-confirm.png"), animations: "disabled" });
+    await page.getByTestId("dialog-cancel").click();
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "ds-task.png"), animations: "disabled" });
+    await context.close();
+    expect(problems).toEqual([]);
   } finally { await browser.close(); }
 }, false, false, true)), 120_000);

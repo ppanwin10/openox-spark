@@ -2186,35 +2186,53 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages][data-theme="dark"] .ox-card-badge { color: #5fd17f; }
 @media (prefers-color-scheme: dark) { :root[data-rich-pages]:not([data-theme="light"]) .ox-card-badge { color: #5fd17f; } }
 
-/* Rich pages: Muse's scheduled-task dialog (badge, title, time, run history, View permissions / Delete) and the grouped "See all" dialog */
-.dialog.sheet.task-dialog { position: relative; width: min(540px, calc(100vw - 32px)); padding: 24px 32px 28px; border-radius: 28px; background: var(--page-bg); overflow-y: auto; }
+/* Rich pages: Muse's scheduled-task dialog and the grouped "See all" dialog — sizes measured from Muse's DOM (420 wide, 24 padding, 16/14/13/12 text, 36 px buttons) */
+.dialog.sheet.task-dialog { position: relative; width: min(420px, calc(100vw - 32px)); padding: 17px 24px 24px; border-radius: 32px; background: var(--page-bg); overflow-y: auto; }
 .dialog.sheet.task-dialog[open] { display: block; }
-.task-close { position: absolute; top: 18px; right: 18px; width: 40px; height: 40px; border-radius: 50%; }
-.task-status { display: inline-block; padding: 4px 12px; border-radius: 8px; background: var(--text); color: var(--page-bg); font-size: 15px; font-weight: 600; line-height: 22px; }
-.dialog.sheet.task-dialog .task-title { margin: 20px 48px 6px 0; font-size: 20px; font-weight: 600; line-height: 28px; overflow-wrap: anywhere; }
-.dialog.sheet.task-dialog .task-when { margin: 0 0 24px; color: var(--text-secondary); font-size: 16px; line-height: 22px; }
-.task-history { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 15px; cursor: pointer; }
-.task-history > svg { transition: transform 0.15s; }
+.task-close { position: absolute; top: 16px; right: 16px; width: 28px; height: 28px; border-radius: 50%; }
+.task-status { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 6px; background: var(--text); color: var(--page-bg); font-size: 13px; font-weight: 600; }
+.dialog.sheet.task-dialog .task-title { margin: 17px 36px 4px 0; font-size: 16px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; }
+.dialog.sheet.task-dialog .task-when { margin: 0 0 16px; color: var(--text-secondary); font-size: 14px; line-height: 20px; }
+.task-history { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.task-history > svg { width: 12px; height: 12px; transition: transform 0.15s; }
 .task-history[aria-expanded="true"] > svg { transform: rotate(90deg); }
-.task-runs { display: grid; gap: 10px; margin: 16px 0 4px; }
-.task-run { display: flex; align-items: center; gap: 10px; color: var(--text-secondary); font-size: 14px; }
+.task-runs { display: grid; gap: 8px; margin: 8px 0 0; }
+.task-run { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
 .task-run > span:nth-child(2) { flex: 1; }
-.task-run-dot { width: 9px; height: 9px; border-radius: 50%; background: #2e9c4f; flex: none; }
+.task-run-dot { width: 8px; height: 8px; border-radius: 50%; background: #2e9c4f; flex: none; }
 .task-run.failed .task-run-dot { background: #d93025; }
 .task-run.cancelled .task-run-dot { background: var(--text-tertiary); }
-.task-none { margin: 14px 0 0; color: var(--text-secondary); font-size: 14px; }
-.task-more { justify-self: center; padding: 6px 12px; border: 0; background: none; color: var(--text); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; }
-.task-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 36px; }
-.task-actions .button { height: 46px; border-radius: 23px; font-size: 16px; }
+.dialog.sheet.task-dialog .task-none { margin: 4px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
+.task-more { justify-self: center; height: 28px; padding: 0 10px; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.task-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 40px; }
+.task-actions .button { height: 36px; font-size: 14px; font-weight: 500; }
 .task-actions .button.destructive { border: 0; background: #b3261e; color: #fff; }
-.dialog.sheet.tasks-all .task-title { margin-top: 4px; font-size: 22px; }
-.dialog.sheet.tasks-all .tasks-group h3 { margin: 22px 0 8px; font-size: 17px; font-weight: 600; }
-.scheduled-task-row { width: 100%; display: flex; align-items: center; gap: 14px; padding: 8px; border: 0; border-radius: 14px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.muse-task-row.scheduled-task-row > span:last-child { flex: 1; display: grid; gap: 2px; min-width: 0; }
-.muse-task-row.scheduled-task-row > .task-icon { flex: none; width: 40px; height: 40px; }
-.scheduled-task-row strong { font-weight: 500; overflow-wrap: anywhere; }
-.scheduled-task-row small { color: var(--text-secondary); }
-.task-icon { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border-radius: 50%; background: var(--surface-secondary); color: var(--text-secondary); }
+.dialog.sheet.tasks-all .task-title { margin: 0 36px 4px 0; font-size: 18px; line-height: 26px; }
+.dialog.sheet.tasks-all .tasks-group h3 { margin: 16px 0 4px; font-size: 14px; font-weight: 600; line-height: 20px; }
+.muse-task-row.scheduled-task-row, .scheduled-task-row { width: 100%; display: flex; align-items: center; gap: 12px; min-height: 0; padding: 6px; border: 0; border-radius: 12px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.muse-task-row.scheduled-task-row > span:last-child { flex: 1; display: grid; gap: 1px; min-width: 0; }
+.muse-task-row.scheduled-task-row > .task-icon { flex: none; width: 32px; height: 32px; }
+.scheduled-task-row strong { font-size: 14px; font-weight: 500; line-height: 20px; overflow-wrap: anywhere; }
+.scheduled-task-row small { color: var(--text-secondary); font-size: 12px; line-height: 16px; }
+.task-icon { display: grid; place-items: center; border-radius: 50%; background: var(--surface-secondary); color: var(--text-secondary); }
+.task-icon svg { width: 16px; height: 16px; }
 @media (hover: hover) { .scheduled-task-row:hover { background: var(--surface-secondary); } }
-.muse-tasks-all { display: block; margin: 8px auto 4px; padding: 6px 12px; border: 0; background: none; color: var(--text); font: inherit; font-weight: 500; cursor: pointer; }
-@media (max-width: 599px) { .dialog.sheet.task-dialog { padding: 20px 22px 24px; } .task-actions { margin-top: 28px; } }
+.muse-tasks-all { display: block; height: 32px; margin: 4px auto; padding: 0 12px; border: 0; background: none; color: var(--text); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
+@media (pointer: coarse) { .task-close { width: 36px; height: 36px; top: 12px; right: 12px; } .task-actions .button { height: 44px; } }
+
+/* Rich pages: one size scale across the app, measured from Muse (2026-11-29). Buttons 36 px with 14 px/500 text; menus 36 px rows with 16 px text;
+   confirm/form dialogs 16 px titles, 14 px text; small icon buttons 28 px. Touch screens keep 44 px hit areas. */
+:root[data-rich-pages] .button { font-size: 14px; font-weight: 500; }
+:root[data-rich-pages] .menu { border-radius: 16px; }
+:root[data-rich-pages] .menu:not(.muse-reaction-picker, .attach-menu, .permission-menu) .menu-item { height: auto; min-height: 36px; padding: 0 8px; font-size: 16px; }
+:root[data-rich-pages] .menu:not(.muse-reaction-picker, .attach-menu, .permission-menu) .menu-item svg { width: 16px; height: 16px; }
+:root[data-rich-pages] .dialog:not(.sheet) { border-radius: 32px; }
+:root[data-rich-pages] .dialog:not(.sheet) h2 { font: 600 16px/22px var(--font-rounded); }
+:root[data-rich-pages] .dialog:not(.sheet) p { font-size: 14px; line-height: 20px; }
+:root[data-rich-pages] .dialog-actions .button { height: 36px; font-size: 14px; font-weight: 500; }
+@media (hover: hover) and (pointer: fine) { :root[data-rich-pages] .muse-message-actions .icon-button.action { width: 28px; height: 28px; } }
+@media (max-width: 599px) {
+  :root[data-rich-pages] .library-phone-options, :root[data-rich-pages] .library-phone-create { width: 36px; height: 36px; }
+  :root[data-rich-pages] .library-phone-actions { gap: 8px; }
+}
+@media (pointer: coarse) { :root[data-rich-pages] .menu:not(.muse-reaction-picker, .attach-menu, .permission-menu) .menu-item { min-height: 44px; } :root[data-rich-pages] .dialog-actions .button { min-height: 44px; } }
