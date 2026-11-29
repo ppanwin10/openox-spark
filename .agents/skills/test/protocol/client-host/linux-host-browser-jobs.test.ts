@@ -739,7 +739,7 @@ test("Agent presence AP-01/02/03 the agent sits at the top centre of the chat wi
   } finally { await browser.close(); await stopHost(host); }
 }, 150_000);
 
-test("Agent presence AP-04/05 compact layout keeps the agent clear of the title bar and composer; without the gate nothing changes", async () => {
+test("Agent presence AP-04/05 compact layout keeps the agent clear of the title bar and composer, and a sent message settles below it, not under it; without the gate nothing changes", async () => {
   const on = await presenceSession(true);
   try {
     const page = await on.open(430, 900);
@@ -754,6 +754,16 @@ test("Agent presence AP-04/05 compact layout keeps the agent clear of the title 
     expect(overlap).toEqual({ head: false, composer: false, browserBar: false, offset: expect.any(Number) });
     expect(overlap.offset).toBeLessThanOrEqual(2);
     if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "presence-idle-430.png") });
+    await page.getByTestId("composer-input").fill("Plain hello from the phone");
+    await page.getByTestId("send").click();
+    await page.getByText("Plain hello from the phone").last().waitFor();
+    await page.waitForTimeout(2_000);
+    const pinned = await page.evaluate(() => {
+      const bubbles = [...document.querySelectorAll('[data-testid="user-message"]')], last = bubbles[bubbles.length - 1]!.getBoundingClientRect();
+      return { bubbleTop: Math.round(last.top), presenceBottom: Math.round(document.querySelector('[data-testid="agent-presence"]')!.getBoundingClientRect().bottom) };
+    });
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "presence-sent-430.png") });
+    expect(pinned.bubbleTop).toBeGreaterThanOrEqual(pinned.presenceBottom);
     await page.close();
   } finally { await on.browser.close(); await stopHost(on.host); }
   const off = await presenceSession(false);

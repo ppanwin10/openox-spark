@@ -2469,18 +2469,25 @@ function lastUserBubble() {
   return bubbles?.[bubbles.length - 1];
 }
 
+/** How far the agent's avatar (agent presence) covers the top of the transcript, so a pinned question settles below it. */
+function presenceCover(scroller: HTMLElement) {
+  const presence = scroller.closest(".chat-stage")?.querySelector<HTMLElement>(":scope > .agent-presence");
+  if (!presence || getComputedStyle(presence).display === "none") return 0;
+  return Math.max(0, presence.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top);
+}
+
 function layoutSpacer() {
   const scroller = transcriptRoot?.parentElement;
   if (!scroller || !spacer) return;
   const target = anchor && anchor.id === state.view?.summary.id && !main?.classList.contains("empty") ? lastUserBubble() : undefined;
-  const height = target ? Math.max(0, scroller.clientHeight - 16 - (spacer.offsetTop - target.offsetTop)) : 0;
+  const height = target ? Math.max(0, scroller.clientHeight - 16 - presenceCover(scroller) - (spacer.offsetTop - target.offsetTop)) : 0;
   if (spacer.offsetHeight !== Math.round(height)) spacer.style.height = `${Math.round(height)}px`;
 }
 
 function anchorScroll() {
   const scroller = transcriptRoot?.parentElement, target = lastUserBubble();
   if (!scroller || !target) return;
-  const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 16;
+  const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 16 - presenceCover(scroller);
   scroller.scrollTo({ top: Math.max(0, top), behavior: reducedMotion.matches ? "auto" : "smooth" });
 }
 
