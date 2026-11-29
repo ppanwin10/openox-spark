@@ -100,7 +100,7 @@ export function openTaskDialog(task: ScheduledTask, changed: () => void) {
     h("p", { className: "task-when", "data-testid": "task-when" }, taskWhen(task)),
     toggle, list,
     h("div", { className: "task-actions" },
-      h("button", { type: "button", className: "button secondary", "data-testid": "task-permissions", onclick: () => { view.close(); location.hash = "#/settings/permissions"; } }, t("taskViewPermissions")),
+      h("button", { type: "button", className: "button secondary", "data-testid": "task-permissions", onclick: () => { view.close(); location.hash = task.kind === "schedule" ? `#/settings/permissions/scheduledTasks/${encodeURIComponent(task.schedule.id)}` : "#/settings/permissions"; } }, t("taskViewPermissions")),
       h("button", { type: "button", className: "button destructive", "data-testid": "task-delete", onclick: () => void remove() }, t("delete"))));
   return view;
 }

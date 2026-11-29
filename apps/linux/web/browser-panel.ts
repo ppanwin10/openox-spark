@@ -69,6 +69,7 @@ function mountBrowserView(placement: Placement, conversationId: number, onPages?
     const page = pages.find(item => item.id === selected);
     if (column) {
       idle.hidden = !!page;
+      placement.container.toggleAttribute("data-live", !!page);
       for (const part of [stage, takeover.parentElement!, status, site]) (part as HTMLElement).hidden = !page;
     } else root.hidden = !page;
     main?.toggleAttribute("data-browser", !!page);

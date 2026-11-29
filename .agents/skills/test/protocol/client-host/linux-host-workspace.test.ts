@@ -8641,8 +8641,8 @@ test("Schedules run on time in new conversations, complete conditions, pause, re
 
 test("A schedule missed while the Host is stopped runs once after restart", async () => {
   const id = await conversation();
-  const fireAt = new Date(Date.now() + 1_500).toISOString();
-  const created = await value(id, `return await ox.schedule.create({ purpose: "Schedule", name: "Missed", frequency: "once", fireAt: ${JSON.stringify(fireAt)}, prompt: ${JSON.stringify(script(`return "caught up";`))} });`);
+  const fireAt = new Date(Date.now() + 3_000).toISOString();
+  const created = await value(id, `return await ox.schedule.create({ purpose: "Schedule", name: "Missed", frequency: "once", fireAt: ${JSON.stringify(fireAt)}, prompt: ${JSON.stringify(script(`return "caught up";`))} });`, approve);
   await stopHost();
   await Bun.sleep(Math.max(0, Date.parse(fireAt) - Date.now()) + 500);
   host = await startHost();
@@ -10964,8 +10964,10 @@ test("Scheduled tasks SJ-01/02/03 with rich pages a reminder is a Muse scheduled
     await dialog.waitFor();
     expect((await dialog.getByTestId("task-title").innerText()).trim()).toBe("Weekly flight check");
     await dialog.getByTestId("task-permissions").click();
-    await page.waitForURL(/#\/settings\/permissions/);
+    await page.waitForURL(new RegExp(`#/settings/permissions/scheduledTasks/${weekly.id}$`));
     await dialog.waitFor({ state: "detached" });
+    await page.getByTestId("permission-reset-object").waitFor();
+    expect(await page.locator(".muse-settings, .settings-dialog").first().innerText()).toContain("Weekly flight check");
     await context.close();
   } finally { await browser.close(); }
 }, false, false, true)), 120_000);

@@ -1005,3 +1005,39 @@ test("Browser jobs BJ-20 the sign-in card offers I'll sign in myself or Sign in 
     await page.close();
   } finally { await browser.close(); await stopHost(host); }
 }, 120_000);
+
+test("Browser jobs CO-01 with rich pages the agent column looks like Muse's while the computer is idle (full avatar, no empty screen) and shows the computer once the assistant opens a page", async () => {
+  const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_PROACTIVE_AGENT: "1", OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1" });
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const origin = `http://127.0.0.1:${host.port}`;
+  try {
+    const id = (await (await api(host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, serviceWorkers: "block" });
+    await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const pair = await (await api(host, "/api/devices/pairing", { method: "POST" })).json() as { code: string };
+    await page.goto(origin); await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill("Column"); await page.getByTestId("pair-submit").click();
+    const start = page.getByTestId("onboarding-start");
+    if (await start.waitFor({ timeout: 5_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+    await page.goto(`${origin}/#/c/${id}`);
+    await page.waitForTimeout(1_500);
+    if (!await page.getByTestId("muse-agent").isVisible()) await page.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
+    await page.getByTestId("muse-agent").waitFor();
+    await page.waitForTimeout(800);
+    expect(await page.getByTestId("muse-agent-screen").isVisible()).toBe(false);
+    expect(Math.round((await page.getByTestId("muse-agent-avatar-image").boundingBox())!.width)).toBe(128);
+    expect(await page.getByTestId("muse-agent-name").isVisible()).toBe(true);
+    const width = (await page.getByTestId("muse-agent").boundingBox())!.width;
+    expect(width).toBeLessThan(400);
+    expect((await api(host, `/api/conversations/${id}/messages`, { method: "POST", body: JSON.stringify({ text: `SCRIPT:${Buffer.from(`const BASE = ${JSON.stringify(base)};\nawait ox.web.browser.navigate({ purpose: "Open the shop", url: BASE + "/cart" });\nreturn "ok";`).toString("base64")}` }) })).status).toBe(202);
+    for (const until = Date.now() + 40_000; Date.now() < until;) {
+      const view = (await (await api(host, `/api/conversations/${id}`)).json()) as View;
+      if (view.pendingPrompt) await api(host, `/api/conversations/${id}/respond`, { method: "POST", body: JSON.stringify({ promptId: view.pendingPrompt.id, answer: view.pendingPrompt.options.includes("Approve for this task") ? "Approve for this task" : view.pendingPrompt.options[0] }) });
+      else if (!view.busy) break;
+      await Bun.sleep(100);
+    }
+    await page.getByTestId("muse-agent-screen").waitFor({ timeout: 15_000 });
+    await page.getByTestId("browser-panel-image").waitFor({ timeout: 15_000 });
+    await page.close();
+  } finally { await browser.close(); await stopHost(host); }
+}, 150_000);
