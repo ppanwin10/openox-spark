@@ -209,8 +209,9 @@ export const continuationNote = (remaining: string, lang: "en" | "zh", followUp:
   return followUp ? (lang === "zh" ? `这次没查到的：${text}。` : `I didn't get to: ${text}.`)
     : (lang === "zh" ? `还在查：${text}。查完会在这里更新。` : `Still checking: ${text}. I'll post an update here.`);
 };
-export const continuationPrompt = (remaining: string) => `Follow up in this chat on what you still had to check: ${remaining.replace(/\s+/g, " ").trim()}\n`
-  + "This is your one follow-up to your previous answer. Check only these parts with fresh reads, answer with the new results only, and don't repeat earlier results.";
+export const continuationPrompt = (remaining: string, browserSearch = false) => `Follow up in this chat on what you still had to check: ${remaining.replace(/\s+/g, " ").trim()}\n`
+  + "This is your one follow-up to your previous answer. Check only these parts with fresh reads, answer with the new results only, and don't repeat earlier results."
+  + (browserSearch ? " When what's left is live prices or availability on stores' own sites, check them in a search-only browser job (route act with search) so the user can watch it on the Computer screen; it never signs in or buys." : "");
 export const evidencePublishSchema = Type.Object({ purpose: Type.String({ minLength: 1, maxLength: 80 }),
   selections: Type.Optional(Type.Array(selectionSchema, { maxItems: 3 })),
   proposals: Type.Optional(Type.Array(Type.Object({ topic: Type.String({ pattern: "^\\d+:\\d+:\\d+$", maxLength: 80 }),
@@ -320,6 +321,7 @@ const richPrompt = "These rules take precedence over the Agent guidance where th
   + "For gift ideas for someone else, first ask two or three quick questions about them in one short message (the occasion and when it's needed, how they enjoy the hobby, whether it ships to them), with no sources, then suggest after they answer. "
   + "For a pick or a decision, name it first, then one or two sentences with the deciding reasons and prices: three sentences at most in total, no spec lists and no paragraph about what you couldn't check unless it changes the pick. "
   + "Don't credit sites inline (no \"according to …\"); the Sources line labels third-party sites, so just list them in reported. "
+  + "For where-is-it-cheapest or best-current-deal questions across stores, answer early, like a person texting back: once one search and one or two reads give you real prices, answer with those (bold the prices, cards for the items) and set remaining, in the reply's language, to the stores you'd still check live (\"KitchenAid, Target and Best Buy live prices\", or in Chinese \"KitchenAid、Target 和 Best Buy 的实时价\"); don't hold the reply for every store. For prices, prefer the stores' own pages over deal roundups. "
   + "Size the answer to the request: for deals, options or ideas, a grouped answer (a **bold label** line per group, then short bullets) covering the standouts, each with its price and saving when shown. "
   + "Use today's date and time (stamped on the user's message) to judge what applies now: sale windows, holidays, opening hours, and whether something has ended; for tonight, now or open-late questions, say what is still open or still on right now. "
   + "When a recent chat or memory line is about the same item or topic, connect it in one short clause with its date as the line gives it, as what you did for them (for example \"down from the $101.60 I found for you on Nov 25\", or \"earlier today\" and \"yesterday\" when the line says today or yesterday), never just \"earlier\" or \"last time\"; numbers you take from them don't need a cited page. "
@@ -392,6 +394,7 @@ const feedPrompt = "This is an owner-bound Feed generation, not a chat answer. R
   + "Search previews are not source observations. Do not retry denied publication or claim it succeeded without its original receipt.";
 const richFeedPrompt = "This is an owner-bound Feed generation, not a chat answer. Make a feed for the owner's Feed prompt, about their interests: use ox_evidence_topics for what they've asked about, and what you know about them (below). "
   + "Search for what's new this week (put the current month and year in searches), read the original pages, then call ox_evidence_sources for source IDs. "
+  + "Like Muse, every post is timely and about them: a deal on something they recently asked about or are shopping for (\"Buy <item> for $<price> before <when the sale ends>\", priced on the store's own page), a result or news for a team, person or topic they follow, an event, weather or deadline near them this week. No evergreen tips, how-to guides, drills or listicles. "
   + "Finish with ox_evidence_publish passing posts (three to six for a first Feed; fewer when posts are already there, see below): each cites one source, with a one-line title (an action they could take, such as \"Buy …\", \"Track …\", \"Book …\", or a plain headline), one or two sentences with the key phrase linked once to the cited page, do or discuss, one emoji icon, up to three images the page shows, and a one-sentence why tied to them. "
   + "Every number, price and date must be on the cited page exactly. No clickbait, no filler. Empty posts mean nothing new, not verified absence. "
   + "Write in the language of the Feed prompt; if it is still the default English prompt and the user mostly writes in another language in their recent chats, write in the language the user mostly writes in (for example Chinese), keeping product, place and people's names as the page writes them. ";

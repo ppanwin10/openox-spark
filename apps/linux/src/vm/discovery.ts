@@ -115,6 +115,8 @@ export const discoveryModule: VMFactory = context => {
   const autoGap = Number(process.env.OPENOX_DISCOVERY_AUTO_GAP_MS ?? 20 * 60 * 60_000), autoEvery = Number(process.env.OPENOX_DISCOVERY_AUTO_MS ?? 30 * 60_000);
   // Like Muse, Feed keeps a steady rhythm (about every two hours, only what's new) while the user has chatted recently; Ideas wait for new chats.
   const feedGap = Number(process.env.OPENOX_DISCOVERY_FEED_GAP_MS ?? 2 * 60 * 60_000), idleAfter = Number(process.env.OPENOX_DISCOVERY_IDLE_MS ?? 7 * 24 * 60 * 60_000);
+  // A chat since the last Feed refresh brings the next one forward, so what they just asked about shows up soon (Muse posts deals for things asked about in chat).
+  const feedFresh = Number(process.env.OPENOX_DISCOVERY_FEED_FRESH_MS ?? 30 * 60_000);
   const autoTick = async () => {
     if (autoBusy || context.contentBlocked?.() || !context.defaultModel()) return;
     autoBusy = true;
@@ -130,7 +132,8 @@ export const discoveryModule: VMFactory = context => {
         const current = await store().current(kind), status = current ? await project(current) : null;
         if (status && ["preparing", "running"].includes(status.status)) return;
         const age = current ? Date.now() - Date.parse(current.createdAt) : Infinity;
-        if (kind === "feed" ? age < feedGap : current && (age < autoGap || activity <= Date.parse(current.createdAt))) continue;
+        const chattedSince = !!current && activity > Date.parse(current.createdAt);
+        if (kind === "feed" ? age < (chattedSince ? Math.min(feedFresh, feedGap) : feedGap) : current && (age < autoGap || activity <= Date.parse(current.createdAt))) continue;
         const revision = kind === "feed" ? (await store().prompt()).revision : 1;
         await dispatch(kind, { expectedRevision: revision, ...(status?.status === "unknown" ? { replaceUnknown: true } : {}) }, `auto-${kind}-${Date.now()}`, "auto");
         return;

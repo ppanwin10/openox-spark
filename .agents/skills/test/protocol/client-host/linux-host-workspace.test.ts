@@ -11215,3 +11215,43 @@ test("Dialog review DR-01 with rich pages every dialog and menu on Feed, Ideas, 
     expect([...new Set(problems)]).toEqual([]);
   } finally { await browser.close(); }
 }, true)), 600_000);
+
+test("Rich answers RA-14 like Muse, where-is-it-cheapest questions get an early first answer with the stores still to check, and the follow-up checks stores' live prices in a visible search-only browser job", async () => {
+  const { continuationPrompt } = await import("../../../../../packages/agent/src/adapters/linux/evidence");
+  const follow = continuationPrompt("KitchenAid, Target and Best Buy live prices", true);
+  expect(continuationPrompt("KitchenAid, Target and Best Buy live prices")).not.toContain("browser job");
+  expect(follow).toContain("search-only browser job");
+  await withRich(() => dataControlsFixture(async () => {
+    await learnProvider();
+    const before = evidenceRequests.length;
+    await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
+    const system = evidenceRequests.slice(before).find(request => request.names.includes("ox_evidence_answer"))!.system;
+    expect(system).toContain("answer early");
+    expect(system).toContain("stores' own pages");
+  }, true));
+}, 120_000);
+
+test("Muse pages MP-24 with rich answers a chat after the last Feed refresh brings the next refresh forward (30 minutes, not two hours), and Feed posts favour timely items over evergreen tips", async () => {
+  const keys = ["OPENOX_DISCOVERY_AUTO_MS", "OPENOX_DISCOVERY_FEED_GAP_MS", "OPENOX_DISCOVERY_FEED_FRESH_MS"] as const, previous = keys.map(key => process.env[key]);
+  try {
+    process.env.OPENOX_DISCOVERY_AUTO_MS = "300"; process.env.OPENOX_DISCOVERY_FEED_GAP_MS = "3600000"; process.env.OPENOX_DISCOVERY_FEED_FRESH_MS = "1";
+    await withRich(() => dataControlsFixture(async () => {
+      await learnProvider();
+      await api("/api/settings/providers/custom", { method: "PUT", json: { name: "Owned evidence Feed fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } });
+      const prompt = (await read<{ prompt: { revision: number } }>("/api/feed")).prompt;
+      await dcRead(await api("/api/feed/prompt", { method: "PATCH", json: { expectedRevision: prompt.revision, text: "EB-feedrich weekend deals" } }));
+      type Listing = { generation: { id: string; status: string } | null };
+      const done = (value: Listing) => ["completed", "noUpdate", "incomplete"].includes(value.generation?.status ?? "");
+      const before = evidenceRequests.length;
+      await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
+      const first = await until(() => read<Listing>("/api/feed"), done, 30_000);
+      expect(evidenceRequests.slice(before).some(request => request.system.includes("No evergreen tips"))).toBe(true);
+      await until(() => read<Listing>("/api/ideas"), done, 30_000);
+      await Bun.sleep(3_000);
+      expect((await read<Listing>("/api/feed")).generation!.id).toBe(first.generation!.id);
+      await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
+      const second = await until(() => read<Listing>("/api/feed"), value => value.generation?.id !== first.generation!.id && done(value), 40_000);
+      expect(second.generation!.id).not.toBe(first.generation!.id);
+    }, true));
+  } finally { keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; }); }
+}, 180_000);

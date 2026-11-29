@@ -374,7 +374,7 @@ export class Host {
     if (!continuationEnabled() || schedule || origin && "continuation" in origin) return task;
     return task.then(result => {
       const remaining = result.outcome === "completed" ? this.profile.takeContinuation(id) : undefined;
-      if (remaining) void this.submitTask(false, id, continuationPrompt(remaining), [], { continuation: true }).then(next => {
+      if (remaining) void this.submitTask(false, id, continuationPrompt(remaining, richAnswersEnabled() && browserJobsEnabled()), [], { continuation: true }).then(next => {
         if (next.outcome === "failed") this.logs.warning("continuation", `follow-up failed conversation=${id}: ${next.error}`);
       }, error => this.logs.warning("continuation", `follow-up not started conversation=${id}: ${describe(error)}`));
       return result;

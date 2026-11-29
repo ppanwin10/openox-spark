@@ -728,8 +728,9 @@ test("Browser jobs BJ-24 while a reply is in progress the chat list only changes
   } finally { await browser.close(); await stopHost(host); }
 }, 150_000);
 
-async function presenceSession(gate: boolean) {
-  const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_PROACTIVE_AGENT: "1", ...(gate ? { OPENOX_AGENT_PRESENCE: "1" } : {}) });
+async function presenceSession(gate: boolean, rich = false) {
+  const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_PROACTIVE_AGENT: "1", ...(gate ? { OPENOX_AGENT_PRESENCE: "1" } : {}),
+    ...(rich ? { OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1" } : {}) });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const browser = await chromium.launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`;
@@ -1038,6 +1039,31 @@ test("Browser jobs CO-01 with rich pages the agent column looks like Muse's whil
     }
     await page.getByTestId("muse-agent-screen").waitFor({ timeout: 15_000 });
     await page.getByTestId("browser-panel-image").waitFor({ timeout: 15_000 });
+    await page.close();
+  } finally { await browser.close(); await stopHost(host); }
+}, 150_000);
+
+test("Agent presence AP-07 with rich answers the status under the avatar is a short Muse-style label (two to four words, the site it's on), not the step's full purpose", async () => {
+  const { host, browser, id, open, send, settle } = await presenceSession(true, true);
+  try {
+    const page = await open(1280, 860);
+    await page.getByTestId("agent-presence").waitFor();
+    await page.evaluate(() => {
+      const w = window as unknown as { seen: string[] };
+      const el = document.querySelector('[data-testid="agent-presence"]')!;
+      w.seen = [];
+      const look = () => { const s = el.querySelector<HTMLElement>('[data-testid="agent-presence-status"]'); const text = s && !s.hidden ? s.textContent!.trim() : ""; if (w.seen.at(-1) !== text) w.seen.push(text); };
+      new MutationObserver(look).observe(el, { subtree: true, childList: true, characterData: true, attributes: true });
+    });
+    expect((await send(id, ["/login", "/cart"].map(path => `await ox.web.browser.navigate({ purpose: "Check the shop page for the current KitchenAid price", url: BASE + "${path}" });`).join("\n") + `\nreturn "moved";`)).status).toBe(202);
+    await page.getByTestId("agent-presence-status").waitFor({ timeout: 10_000 });
+    await settle(id);
+    await page.waitForTimeout(1_000);
+    const seen = (await page.evaluate(() => (window as unknown as { seen: string[] }).seen)).filter(Boolean);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.some(text => text.includes("KitchenAid"))).toBe(false);
+    for (const text of seen) expect({ text, words: text.split(/\s+/).length <= 4 }).toEqual({ text, words: true });
+    expect(seen.every(text => /^(Using the browser|Browsing \S+|Thinking)$/.test(text))).toBe(true);
     await page.close();
   } finally { await browser.close(); await stopHost(host); }
 }, 150_000);

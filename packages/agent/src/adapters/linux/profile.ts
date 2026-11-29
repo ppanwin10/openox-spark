@@ -847,7 +847,8 @@ export class LinuxProfile {
       defineTool({ name: evidenceTools.route, description: "Choose this original request's public, direct or uncertain scope once. No research or effects."
           + (this.options.evidenceGoalChecks ? " Requests to set up or change reminders, Todos, Goals, schedules or an ongoing watch (even one about public news) are direct." : "")
           + (this.options.assistantVoice && this.options.richAnswers && this.options.planning ? " So are updates the user gives about their own matter with nothing to look up (a ticket, order, appointment or application status): direct, to record it on its goal." : "")
-          + (this.options.browserJobs ? " Requests to do something on a website for the user (sign in, fill a form, add to a cart, buy, book, cancel or manage an account) are act." : ""),
+          + (this.options.browserJobs ? " Requests to do something on a website for the user (sign in, fill a form, add to a cart, buy, book, cancel or manage an account) are act." : "")
+          + (this.options.browserJobs && this.options.assistantVoice && this.options.richAnswers ? " A follow-up that checks live prices or availability on stores' own sites is act with search." : ""),
         parameters: this.options.browserJobs ? this.options.assistantVoice && this.options.richAnswers ? evidenceSearchActRouteSchema : evidenceActRouteSchema
           : this.options.assistantVoice && this.options.richAnswers ? this.options.researchPages ? evidenceRichResearchRouteSchema : evidenceRichRouteSchema
           : this.options.researchPages ? evidenceResearchRouteSchema : evidenceRouteSchema, replay: "unsafe", executionMode: "sequential", callers: ["model"],

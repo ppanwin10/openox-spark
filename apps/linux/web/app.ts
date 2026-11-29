@@ -1301,12 +1301,32 @@ function agentPresence() {
       onclick: () => museHost.openAgent("activity", true) }, h("img", { src: avatarURL(museHost), alt: "", width: 56, height: 56, "data-muse-avatar": "" })),
     h("div", { className: "agent-presence-pill", role: "status" }, h("span", { className: "agent-presence-name", "data-testid": "agent-presence-name", "data-muse-agent-name": "" }, museAgentName(museHost)), stageStatus));
 }
+const richPagesOn = () => document.documentElement.hasAttribute("data-rich-pages");
+/** Rich pages: Muse's status under the avatar is two to four words ("Searching the web", "Browsing bestbuy.com"), not the step's full purpose. */
+function shortStatus(step: { name: string; args?: unknown }) {
+  const name = step.name.replace(/^ox[._]/, "").replace(/_/g, ".");
+  let site = "";
+  try {
+    const raw = step.args && typeof step.args === "object" ? (step.args as Record<string, unknown>) : {};
+    const source = typeof raw.source === "string" ? JSON.parse(raw.source) as Record<string, unknown> : raw;
+    const url = typeof source.url === "string" ? source.url : "";
+    if (url) site = new URL(url).hostname.replace(/^www\./, "");
+  } catch {}
+  if (/browser\.(navigate|interact|readText|getPageState|screenshot|waitForUserInteraction)/.test(name) || /^web\.browser/.test(name)) return site ? t("statusBrowsing", { site }) : t("statusBrowser");
+  if (/search/.test(name)) return t("statusSearching");
+  if (/(fetch|read|evidence\.page)/.test(name)) return site ? t("statusReading", { site }) : t("statusReadingPages");
+  if (/(answer|voice|reply)/.test(name)) return t("statusWriting");
+  if (/(todo|goal|schedule|plan|reminder)/.test(name)) return t("statusSettingUp");
+  if (/(memory|review|identity)/.test(name)) return t("statusRemembering");
+  if (/(files?|write|edit|canvas|pages?)\b/.test(name)) return t("statusWorkingFiles");
+  return t("statusThinking");
+}
 function updatePresence(view: View | null) {
   if (!stageStatus?.isConnected) return;
   let label = "";
   if (view?.busy) {
     const running = view.blocks.flatMap(block => block.kind.type === "thinking" ? (block.kind.trace as Trace).entries.flatMap(entry => entry.invocation && "running" in entry.invocation.outcome ? [entry.invocation] : []) : []).at(-1);
-    label = running ? running.purpose || running.name : t("museAgentWorking");
+    label = running ? (richPagesOn() ? shortStatus(running) : running.purpose || running.name) : t("museAgentWorking");
   }
   const text = stageStatus.lastElementChild!;
   if (text.textContent !== label) text.textContent = label;
