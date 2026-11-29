@@ -3,7 +3,7 @@ import { defineDoc, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { OxError } from "./functions";
-import { goalDraftSchema, goalPatchSchema, goalSchema, type Goal } from "./goal-contracts";
+import { goalActivityLimit, goalDraftSchema, goalPatchSchema, goalSchema, type Goal } from "./goal-contracts";
 import { requireTodoLinks } from "./todos";
 import { discoveryChatVisible, discoverySignals, signalHash } from "./discovery-signals";
 
@@ -56,7 +56,7 @@ export class GoalStore {
     if (!/^[A-Za-z0-9._:-]{1,160}$/.test(key)) throw invalid("Provide a stable Idempotency-Key of 1-160 ASCII letters, numbers, dots, colons, underscores or hyphens.");
     const input = goalInput(goalDraftSchema, value), title = input.title.trim(), outcome = input.outcome.trim();
     if (!title || !outcome) throw invalid("Enter a goal title and explicit outcome criteria.");
-    const draft = { title, outcome, notes: input.notes ?? "", category: input.category ?? null, todoIds: input.todoIds ?? [] };
+    const draft = { title, outcome, notes: input.notes ?? "", category: input.category ?? null, todoIds: input.todoIds ?? [], ...(input.scheduleIds ? { scheduleIds: input.scheduleIds } : {}) };
     const step = suggestion?.text.trim();
     if (suggestion && (!step || step.length > 500)) throw invalid("A suggested step must contain 1–500 characters.");
     const request = hash(key), fingerprint = hash(JSON.stringify(suggestion ? { ...draft, suggestedStep: step, conversation: suggestion.conversation } : draft));
@@ -75,7 +75,8 @@ export class GoalStore {
       }
       await requireTodoLinks(tx, draft.todoIds);
       const id = crypto.randomUUID(), now = new Date().toISOString();
-      const goal: Goal = { id, ...draft, completed: false, completedAt: null, revision: 1, createdAt: now, updatedAt: now };
+      const first = draft.notes.split("\n").map(line => line.trim()).find(Boolean) ?? "";
+      const goal: Goal = { id, ...draft, activity: [{ at: now, kind: "created", headline: "", detail: first.slice(0, 500) }], completed: false, completedAt: null, revision: 1, createdAt: now, updatedAt: now };
       state.records[id] = goal; state.requests[request] = { fingerprint, id };
       if (suggestion && step) (await discoverySignals(tx)).goals[id] = { conversation: suggestion.conversation, outcomeHash: signalHash(JSON.stringify([title, outcome])), step };
       return { goal: Value.Clone(goal), replayed: false };
@@ -92,6 +93,9 @@ export class GoalStore {
       const completed = patch.completed ?? goal.completed, now = new Date().toISOString();
       const status = patch.status?.replace(/\s+/g, " ").trim();
       const notes = patch.notes ?? (status ? [...goal.notes.split("\n"), status].filter(line => line.trim()).join("\n").slice(-8_000).replace(/^[^\n]*\n(?=[\s\S]{7000})/, "") : goal.notes);
+      if (status) goal.activity = [{ at: now, kind: "update" as const, headline: patch.headline?.replace(/\s+/g, " ").trim().slice(0, 200) ?? "", detail: status.slice(0, 500) },
+        ...goal.activity ?? []].slice(0, goalActivityLimit);
+      if (patch.scheduleIds !== undefined) goal.scheduleIds = patch.scheduleIds;
       Object.assign(goal, { title, outcome, notes, todoIds: patch.todoIds ?? goal.todoIds,
         category: patch.category === undefined ? goal.category : patch.category, completed,
         completedAt: completed ? goal.completedAt ?? now : null, revision: goal.revision + 1, updatedAt: now });

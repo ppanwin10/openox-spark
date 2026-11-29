@@ -1126,7 +1126,8 @@ test("Rich answers RA-06 like Muse, a reminder without a time defaults to 9 AM a
         if (rich) {
           expect(system).toContain("use 9:00 AM that day for this reminder");
           expect(system).toContain("Want a different time, just let me know");
-          expect(system).toContain("For \"let me know if/when\" requests");
+          expect(system).toContain("For a bare \"let me know if/when\" request");
+          expect(system).toContain("When the user explicitly asks you to watch or keep checking something");
           expect(system).toContain("don't look up a link");
           expect(system).not.toContain("Show the real task link");
         } else { expect(system).not.toContain("use 9:00 AM that day for this reminder"); expect(system).toContain("Show the real task link"); }
@@ -1136,7 +1137,7 @@ test("Rich answers RA-06 like Muse, a reminder without a time defaults to 9 AM a
           await learnProvider();
           const before = evidenceRequests.length;
           await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
-          expect(evidenceRequests.slice(before).find(request => request.names.includes("ox_evidence_answer"))!.system).toContain("For \"let me know if/when\" requests");
+          expect(evidenceRequests.slice(before).find(request => request.names.includes("ox_evidence_answer"))!.system).toContain("For a bare \"let me know if/when\" request");
         }, true));
       }
     } finally {
@@ -4479,7 +4480,7 @@ test("Muse pages MP-11 with rich answers the agent is told to start goals even b
       expect((await api("/api/settings/providers/custom", { method: "PUT", json: { name: "PF scripted model", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } })).status).toBe(200);
       const empty = requests.length;
       await turn(await conversation(), "PF no-goals-yet", () => ({ answer: "Approve for this task" })).catch(() => {});
-      expect(requests.slice(empty).some(request => request.system.includes("create one with a short title"))).toBe(rich);
+      expect(requests.slice(empty).some(request => request.system.includes("create one in the same turn, without asking first: a short title"))).toBe(rich);
       expect((await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
         json: { title: "Christmas trip flights", outcome: "Book the cheapest Christmas trip", notes: "Started Nov 25" } })).status).toBe(201);
       const id = await conversation(), before = requests.length;
@@ -11026,5 +11027,92 @@ test("Design scale DS-01 with rich pages, buttons, menus and dialogs follow Muse
     if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "ds-task.png"), animations: "disabled" });
     await context.close();
     expect(problems).toEqual([]);
+  } finally { await browser.close(); }
+}, false, false, true)), 120_000);
+
+test("Goal activity GA-01 a goal keeps Muse's dated activity: creation is 'Added' with the first status, each status update adds a headline and detail (newest first), and linked schedules are kept", async () => withRich(() => dataControlsFixture(async () => {
+  const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+    json: { title: "Christmas trip flights from Seattle", outcome: "Cheapest cash round trip from Seattle for Dec 19–26.", notes: "Waiting for fares." } }), 201);
+  const goal = created.goal;
+  expect(goal.activity).toHaveLength(1);
+  expect(goal.activity[0]).toMatchObject({ kind: "created", detail: "Waiting for fares." });
+  const updated = await dcRead(await api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision,
+    headline: "Dec 19–26 fares checked for four cities", status: "Las Vegas was cheapest at $508 total for two adults.", scheduleIds: ["0B1C2D3E-0000-4000-8000-000000000001"] } }));
+  expect(updated.activity.map((entry: { kind: string; headline: string; detail: string }) => [entry.kind, entry.headline, entry.detail])).toEqual([
+    ["update", "Dec 19–26 fares checked for four cities", "Las Vegas was cheapest at $508 total for two adults."], ["created", "", "Waiting for fares."]]);
+  expect(updated.scheduleIds).toEqual(["0B1C2D3E-0000-4000-8000-000000000001"]);
+  expect(updated.notes.split("\n").at(-1)).toBe("Las Vegas was cheapest at $508 total for two adults.");
+  const same = await dcRead(await api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: updated.revision, title: "Christmas trip from Seattle" } }));
+  expect(same.activity).toHaveLength(2);
+}, false, false, true)), 60_000);
+
+test("Goal activity GA-02 with rich answers, reminders and schedules created in the same chat turn as a goal are linked to it (either order); other turns' items are not", async () => withRich(() => dataControlsFixture(async () => {
+  expect((await api("/api/settings/providers/custom", { method: "PUT",
+    json: { name: "GA fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } })).status).toBe(200);
+  const id = await conversation();
+  const unrelated = await value<{ todo: { id: string } }>(id, `return await ox.todo.create({purpose:"Other",title:"Water plants",dueAt:"2030-11-01T09:00:00-08:00",timeZone:"America/Los_Angeles"});`, approve);
+  const turn = await value<{ todo: { id: string }; schedule: { id: string }; goal: { id: string } }>(id, `
+    const todo = (await ox.todo.create({purpose:"Morning reminder",title:"Orthodontist reminder",dueAt:"2030-11-30T08:00:00-08:00",timeZone:"America/Los_Angeles"})).todo;
+    const goal = (await ox.goal.create({purpose:"Track it",title:"Bellevue Orthodontics follow-up",outcome:"Make the Nov 30, 9:00 AM follow-up at Bellevue Orthodontics."})).goal;
+    const schedule = await ox.schedule.create({purpose:"Evening reminder",name:"Orthodontist evening reminder",frequency:"once",fireAt:"2030-11-29T20:00:00-08:00",prompt:"Remind me about tomorrow's orthodontist visit."});
+    return { todo, goal, schedule };`, approve);
+  const goal = (await read<{ goals: { id: string; todoIds: string[]; scheduleIds?: string[] }[] }>("/api/goals")).goals.find(item => item.id === turn.result.goal.id)!;
+  expect(goal.todoIds).toEqual([turn.result.todo.id]);
+  expect(goal.scheduleIds).toEqual([turn.result.schedule.id]);
+  expect(goal.todoIds).not.toContain(unrelated.result.todo.id);
+}, false, false, true)), 90_000);
+
+test("Goal dialog GD-01 with rich pages a goal opens Muse's dialog over the Goals list (no separate page): title, description, Active reminders and schedules that open their task dialog, Activity grouped by day, and the Discuss/Rename/Add subgoal/Complete/Delete menu", async () => withRich(() => dataControlsFixture(async () => {
+  const zone = "America/Los_Angeles";
+  const todo = (await dcRead(await api("/api/todos", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+    json: { title: "Orthodontist morning reminder", dueAt: "2030-11-30T08:00:00-08:00", timeZone: zone } }), 201)).todo;
+  const schedule = (await dcRead(await api("/api/schedules", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+    json: { name: "Orthodontist evening reminder", prompt: "Synthetic control only", recurrence: { type: "once", fireAt: Date.parse("2030-11-29T20:00:00-08:00") }, enabled: false } }), 201)).schedule;
+  const created = (await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
+    json: { title: "Bellevue Orthodontics follow-up appointment", outcome: "Follow-up orthodontic appointment at Bellevue Orthodontics on November 30, 2030 at 9:00 AM.", notes: "Scheduled for November 30 at 9:00 AM; reminder set." } }), 201)).goal;
+  const goal = await dcRead(await api(`/api/goals/${created.id}`, { method: "PATCH", json: { expectedRevision: created.revision, todoIds: [todo.id], scheduleIds: [schedule.id],
+    headline: "Morning reminder added", status: "A second reminder fires at 8:00 AM on the day." } }));
+  const base = `http://127.0.0.1:${host!.port}`;
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", timezoneId: zone, locale: "en-US" });
+    const page = await context.newPage();
+    await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+    const pair = await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string };
+    await page.goto(base); await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill("Desk"); await page.getByTestId("pair-submit").click();
+    await page.getByTestId("onboarding-start").click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" });
+    await page.goto(`${base}/#/goals`);
+    expect((await page.getByTestId(`goal-open-${goal.id}`).innerText())).toContain("A second reminder fires at 8:00 AM on the day.");
+    await page.getByTestId(`goal-open-${goal.id}`).click();
+    const dialog = page.getByTestId("goal-dialog");
+    await dialog.waitFor();
+    expect(await page.getByTestId("goals-back").count()).toBe(0);
+    expect(await page.locator(".goal-create").isVisible()).toBe(true);
+    expect((await dialog.locator("h2").first().innerText()).trim()).toBe("Bellevue Orthodontics follow-up appointment");
+    expect(await dialog.getByTestId("goal-description").innerText()).toBe(goal.outcome);
+    const active = dialog.getByTestId("goal-active");
+    expect(await active.locator("[data-testid^=goal-active-]").count()).toBe(2);
+    expect(await active.innerText()).toContain("Orthodontist evening reminder");
+    expect(await active.innerText()).toContain("Orthodontist morning reminder");
+    const activity = dialog.getByTestId("goal-activity");
+    expect(await activity.locator("h3").first().innerText()).toMatch(/^[A-Z]{3} \d{1,2}$/);
+    expect(await activity.locator(".goal-activity-entry strong").allInnerTexts()).toEqual(["Morning reminder added", "Added Bellevue Orthodontics follow-up appointment"]);
+    expect(await activity.locator(".goal-activity-entry p").allInnerTexts()).toEqual(["A second reminder fires at 8:00 AM on the day.", "Scheduled for November 30 at 9:00 AM; reminder set."]);
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "gd-dialog.png"), animations: "disabled" });
+    await dialog.getByTestId(`goal-active-${schedule.id}`).click();
+    await page.getByTestId("task-dialog").waitFor();
+    expect((await page.getByTestId("task-title").innerText()).trim()).toBe("Orthodontist evening reminder");
+    await page.getByTestId("task-close").click();
+    await page.getByTestId("task-dialog").waitFor({ state: "detached" });
+    await dialog.getByTestId("goal-dialog-menu").click();
+    expect(await page.locator(".menu .menu-item").allInnerTexts()).toEqual(["Discuss", "Rename", "Add subgoal", "Complete", "Delete"]);
+    await page.keyboard.press("Escape");
+    await dialog.getByTestId("goal-dialog-close").click();
+    await dialog.waitFor({ state: "detached" });
+    await page.goto(`${base}/#/goals/${goal.id}`);
+    await page.getByTestId("goal-dialog").waitFor();
+    expect(await page.locator(".goal-create").isVisible()).toBe(true);
+    await context.close();
   } finally { await browser.close(); }
 }, false, false, true)), 120_000);

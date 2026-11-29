@@ -12,20 +12,26 @@ const fields = {
   notes: Type.String({ maxLength: 8_000 }),
   category: Type.Union([Type.Literal("health"), Type.Null()]),
   todoIds: Type.Array(identity, { maxItems: 50, uniqueItems: true }),
+  scheduleIds: Type.Array(Type.String({ pattern: "^[0-9A-Fa-f-]{36}$" }), { maxItems: 50, uniqueItems: true }),
 };
+/** Muse-style goal activity: dated entries, newest first; "created" is shown as "Added <title>". */
+export const goalActivitySchema = Type.Object({ at: instant, kind: Type.Union([Type.Literal("created"), Type.Literal("update")]),
+  headline: Type.String({ maxLength: 200 }), detail: Type.String({ maxLength: 500 }) }, strict);
+export const goalActivityLimit = 100;
 export const goalDraftSchema = Type.Object({
   title: fields.title, outcome: fields.outcome, notes: Type.Optional(fields.notes),
-  category: Type.Optional(fields.category), todoIds: Type.Optional(fields.todoIds),
+  category: Type.Optional(fields.category), todoIds: Type.Optional(fields.todoIds), scheduleIds: Type.Optional(fields.scheduleIds),
 }, strict);
 export const goalAgentPatchSchema = Type.Object({
   title: Type.Optional(fields.title), outcome: Type.Optional(fields.outcome), notes: Type.Optional(fields.notes),
   status: Type.Optional(Type.String({ minLength: 1, maxLength: 240, description: "One short line on where the goal stands now and what's next (\"Waiting for you to name a destination; Las Vegas was cheapest at $508.\"). The Host adds it as the newest line of the notes, keeping earlier notes; it is shown as the goal's status." })),
-  category: Type.Optional(fields.category), todoIds: Type.Optional(fields.todoIds), expectedRevision: revision,
+  headline: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "With status: a short title for what just happened (\"Dec 19–26 fares checked for four cities\"); shown above the status in the goal's activity." })),
+  category: Type.Optional(fields.category), todoIds: Type.Optional(fields.todoIds), scheduleIds: Type.Optional(fields.scheduleIds), expectedRevision: revision,
 }, strict);
 export const goalPatchSchema = Type.Object({ ...goalAgentPatchSchema.properties, completed: Type.Optional(Type.Boolean()) }, strict);
 export const goalRevisionSchema = Type.Object({ expectedRevision: revision }, strict);
 export const goalSchema = Type.Object({
-  id: identity, ...fields, completed: Type.Boolean(), completedAt: Type.Union([instant, Type.Null()]),
+  id: identity, ...fields, scheduleIds: Type.Optional(fields.scheduleIds), activity: Type.Optional(Type.Array(goalActivitySchema, { maxItems: goalActivityLimit })), completed: Type.Boolean(), completedAt: Type.Union([instant, Type.Null()]),
   revision, createdAt: instant, updatedAt: instant,
 }, strict);
 export type Goal = Static<typeof goalSchema>;

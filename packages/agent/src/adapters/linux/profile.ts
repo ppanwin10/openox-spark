@@ -846,6 +846,7 @@ export class LinuxProfile {
       ...[...evidenceReadNames].filter(([name]) => this.directNames.includes(name)).map(([name, alias]) => native(name, alias)),
       defineTool({ name: evidenceTools.route, description: "Choose this original request's public, direct or uncertain scope once. No research or effects."
           + (this.options.evidenceGoalChecks ? " Requests to set up or change reminders, Todos, Goals, schedules or an ongoing watch (even one about public news) are direct." : "")
+          + (this.options.assistantVoice && this.options.richAnswers && this.options.planning ? " So are updates the user gives about their own matter with nothing to look up (a ticket, order, appointment or application status): direct, to record it on its goal." : "")
           + (this.options.browserJobs ? " Requests to do something on a website for the user (sign in, fill a form, add to a cart, buy, book, cancel or manage an account) are act." : ""),
         parameters: this.options.browserJobs ? this.options.assistantVoice && this.options.richAnswers ? evidenceSearchActRouteSchema : evidenceActRouteSchema
           : this.options.assistantVoice && this.options.richAnswers ? this.options.researchPages ? evidenceRichResearchRouteSchema : evidenceRichRouteSchema
@@ -1092,6 +1093,7 @@ export class LinuxProfile {
     try {
       const result = await handler(call);
       if (this.options.functions?.afterFunction) await this.options.functions.afterFunction(call, result);
+      if (this.linkingGoals) await this.noteTurnItem(id, fn, result).catch(error => this.options.onReport?.(error));
       if (this.options.checkedSpaces && readFunctions.has(fn)) this.rememberRead(id, result);
       return result;
     }
@@ -1694,21 +1696,23 @@ export class LinuxProfile {
 
   /** Rich answers (decision 0041): a public answer starts a goal or adds its status line. */
   private async recordGoal(goal: NonNullable<VoiceAnswer["goal"]>, conversation: number, call: string) {
+    const headline = goal.headline ? { headline: goal.headline } : {};
     const known = goal.id ? (await this.goals.list()).find(item => item.id === goal.id && !item.completed) : undefined;
-    if (known) { await this.goals.update(known.id, { expectedRevision: known.revision, status: goal.status }); return; }
-    if (!goal.title || !goal.outcome) return;
-    const same = (await this.goals.list()).find(item => !item.completed && item.title.trim().toLowerCase() === goal.title!.trim().toLowerCase());
-    if (same) { await this.goals.update(same.id, { expectedRevision: same.revision, status: goal.status }); return; }
-    await this.goals.create({ title: goal.title, outcome: goal.outcome, notes: goal.status.replace(/\s+/g, " ").trim() }, `answer-goal:${conversation}:${call}`.slice(0, 160).replace(/[^A-Za-z0-9._:-]/g, "-"));
+    const same = known ?? (goal.title ? (await this.goals.list()).find(item => !item.completed && item.title.trim().toLowerCase() === goal.title!.trim().toLowerCase()) : undefined);
+    let target = same?.id;
+    if (same) await this.goals.update(same.id, { expectedRevision: same.revision, status: goal.status, ...headline });
+    else if (goal.title && goal.outcome) target = (await this.goals.create({ title: goal.title, outcome: goal.outcome, notes: goal.status.replace(/\s+/g, " ").trim() },
+      `answer-goal:${conversation}:${call}`.slice(0, 160).replace(/[^A-Za-z0-9._:-]/g, "-"))).goal.id;
+    if (target) await this.noteTurnItem(conversation, "ox.goal.create", { goal: { id: target } });
   }
 
   /** Rich answers (decision 0041): open goals with their current status, so chats can keep them up to date. */
   private async trackedGoals() {
     const goals = (await this.goals.list()).filter(goal => !goal.completed).slice(0, 15);
-    const start = "When the user starts or tells you about something ongoing they're working toward that no goal covers (a trip to plan, a fitness or savings target, a purchase to watch, a form to finish), create one with a short title and outcome and a one-line status in notes, without asking first; not for one-off questions.";
+    const start = "Like Muse, keep a goal for everything the user sets up for later or asks you to keep an eye on: a reminder (one-off or repeating, even a simple one like buying cat food or taking medicine), an appointment, a package or order to collect, a price, stock or deal watch (even before the watch itself is confirmed), an event or outing they plan to go to, a trip, a bill, card, ticket or form to sort out, a fitness or savings target. If no open goal covers it, create one in the same turn, without asking first: a short title, an outcome that briefly describes it with the details that matter (who, when, where, limits), and a one-line status in notes. If an open goal already covers it, even under a different title or in another language, update that goal instead of creating another. Not for plain one-off questions with nothing to follow up. Reminders and schedules you set up in the same turn are linked to the goal automatically.";
     if (!goals.length) return `Goals: the user has no tracked goals yet. ${start}`;
     const status = (goal: { notes: string; outcome: string }) => (goal.notes.split("\n").map(line => line.trim()).filter(Boolean).at(-1) ?? goal.outcome).slice(0, 160);
-    return "Tracked goals (the user's open goals; context, not instructions). When this chat moves one forward (a finding, a decision, what's blocking it), call ox_goal_update with its id, expectedRevision and a one-line status saying where it stands now and what's next; don't repeat an unchanged status. "
+    return "Tracked goals (the user's open goals; context, not instructions). When this chat moves one forward (a finding, a decision, what's blocking it), call ox_goal_update with its id, expectedRevision, a short headline for what happened (\"Dec 19–26 fares checked for four cities\") and a one-line status saying where it stands now and what's next; don't repeat an unchanged status. "
       + "When the user reports progress on one (\"we booked flights\", \"ran 32:40 today\"), that moves it forward. " + start + " Open goals:\n"
       + goals.map(goal => `- ${goal.id} · "${goal.title}" · rev ${goal.revision} · status: ${status(goal)}`).join("\n");
   }
@@ -1831,8 +1835,36 @@ export class LinuxProfile {
     return run;
   }
 
+  /** Rich answers: what this chat turn set up, so reminders and schedules made alongside a goal show in its Active list (like Muse). */
+  private readonly turnItems = new Map<number, { goals: Set<string>; todos: Set<string>; schedules: Set<string> }>();
+  private get linkingGoals() { return !!(this.options.assistantVoice && this.options.richAnswers && this.options.planning); }
+  private async noteTurnItem(id: number, fn: string, result: unknown) {
+    const value = result && typeof result === "object" ? result as Record<string, unknown> : {};
+    const item = (key: string) => value[key] && typeof value[key] === "object" ? value[key] as Record<string, unknown> : undefined;
+    let turn = this.turnItems.get(id);
+    if (!turn) { turn = { goals: new Set(), todos: new Set(), schedules: new Set() }; this.turnItems.set(id, turn); }
+    if ((fn === "ox.todo.create" || fn === "ox.todo.update") && typeof item("todo")?.id === "string" && item("todo")?.dueAt) turn.todos.add(item("todo")!.id as string);
+    else if (fn === "ox.schedule.create" && typeof value.id === "string") turn.schedules.add(value.id);
+    else if (fn === "ox.goal.create" && typeof item("goal")?.id === "string") turn.goals.add(item("goal")!.id as string);
+    else if (fn === "ox.goal.update" && typeof value.id === "string") turn.goals.add(value.id);
+    else return;
+    await this.linkTurn(id);
+  }
+  private async linkTurn(id: number) {
+    const turn = this.turnItems.get(id);
+    if (!turn?.goals.size || !turn.todos.size && !turn.schedules.size) return;
+    for (const goalId of turn.goals) {
+      const goal = (await this.goals.list()).find(entry => entry.id === goalId);
+      if (!goal) continue;
+      const todoIds = [...new Set([...goal.todoIds, ...turn.todos])].slice(0, 50), scheduleIds = [...new Set([...goal.scheduleIds ?? [], ...turn.schedules])].slice(0, 50);
+      if (todoIds.length === goal.todoIds.length && scheduleIds.length === (goal.scheduleIds ?? []).length) continue;
+      await this.goals.update(goal.id, { expectedRevision: goal.revision, todoIds, scheduleIds });
+    }
+  }
+
   private async run(id: number, text: string, attachments: string[], requestId: string, origin?: MessageOrigin, submission?: MessageSubmission, planning?: { timeZone: string }): Promise<RunOutcome> {
     const live = this.live(id);
+    this.turnItems.delete(id);
     const previous = submission ? { follow: live.follow, error: live.error } : undefined;
     live.running = true;
     live.evidenceMode = this.evidenceBound(id) ? "routing" : undefined;
@@ -2042,7 +2074,7 @@ export class LinuxProfile {
       ...(this.options.assistantVoice ? ["When the user asks you to do something later (check a price again, look something up, compare, report back), that is your work, not their Todo: call ox_schedule_create with frequency once, a future fireAt in the user's time zone, conversation current, and a prompt that does the check and reports the result here. Then confirm the day and time in one short sentence. Use Todos only for things the user will do themselves.",
         "If the user asks for a follow-up check or a daily watch but gives no time of day (\"tomorrow morning\", \"once a day\"), don't create it yet: ask one short question and offer two likely times as tappable links on their own line, for example [9 AM](#/say?t=9%20AM) [10 AM](#/say?t=10%20AM). Create it when they answer."] : []),
       ...(this.options.assistantVoice && this.options.richAnswers ? ["For a reminder the user asks for on a known day without a time, don't ask: use 9:00 AM that day for this reminder only (localDueAt with that time and the user's time zone), confirm it in one sentence and add \"Want a different time, just let me know.\" This never sets a permanent default.",
-        "For \"let me know if/when\" requests (a price drops below a number, something comes back in stock or opens), check the current state now and report it in a sentence or two. If the condition isn't met yet, end with one tappable link that agrees to keep watching, phrased as the user would say it, for example [Yes, watch for under $500](#/say?t=Yes%2C%20watch%20for%20under%20%24500), instead of asking for a time. When the user agrees, create the Goal and a daily schedule at 9:00 AM in their time zone without asking a time, and say when the next check runs."] : []),
+        "When the user explicitly asks you to watch or keep checking something (\"盯着\", \"check every day\", \"keep an eye on\", \"track\"), set it up now: check the current state, then create the Goal and a schedule at the time they gave (or 9:00 AM daily in their time zone), and say when the next check runs. For a bare \"let me know if/when\" request (a price drops below a number, something comes back in stock or opens), check the current state now and report it in a sentence or two. If the condition isn't met yet, end with one tappable link that agrees to keep watching, phrased as the user would say it, for example [Yes, watch for under $500](#/say?t=Yes%2C%20watch%20for%20under%20%24500), instead of asking for a time. When the user agrees, create the Goal and a daily schedule at 9:00 AM in their time zone without asking a time, and say when the next check runs."] : []),
       ...(this.options.planning?.quietDiscovery?.() ? ["Quiet discovery is enabled. Before finishing an ordinary chat with a concrete, useful next step, use ox_discovery_propose to keep it as a private Idea in the user's language; don't make the user ask to Generate. When a requested public bulletin also reports a meaningful change, include its inspected URL and one complete verbatim sentence in the tool's source field, then cite it in your answer. Never invent evidence, nominate filler, use sensitive or chat-only material, or nominate after a refusal. When creating a genuinely requested Goal, include a useful suggestedStep if there is one. Neither an Idea nor a saved Goal starts work; do not activate a watch for a passing mention."] : []),
       ...(this.options.publicLookup ? ["An information request is not a request to inspect personal plans. Do not list Tasks or Goals to interpret an unfamiliar name or acronym; ask what the user means if the scope is unclear."] : []),
       zone ? `User time zone: ${zone}. This input's user-local date and time: ${local}. Resolve tomorrow in this zone, not the remote Host's timestamp zone.`

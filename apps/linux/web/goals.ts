@@ -1,8 +1,9 @@
 import type { Goal, Todo } from "@openox/agent/linux";
-import { api, APIError, ask, clearInfoToasts, closeMenu, failed, formDialog, getContentEpoch, menu, returnFocus, sheet, toast } from "./client";
+import { api, APIError, ask, clearInfoToasts, closeMenu, failed, formDialog, getContentEpoch, menu, returnFocus, sheet, toast, type MenuItem } from "./client";
 import { h, icon } from "./dom";
 import { scheduleCard, type PageHost, type ScheduleRow } from "./capabilities";
-import { hostText, t } from "./i18n";
+import { hostText, locale, t } from "./i18n";
+import { openTaskDialog, taskNext, type ReminderTodo, type ScheduledTask } from "./scheduled-tasks";
 import { markdown } from "./markdown";
 
 let generation = 0, showCompleted = false, expandedGoals = false;
@@ -190,9 +191,9 @@ export async function renderGoals(context: PageHost, id: string | null) {
   };
   let keepSnapshot = false, retired = false;
   try {
-    const planning = document.documentElement.hasAttribute("data-proactive");
+    const planning = document.documentElement.hasAttribute("data-proactive"), rich = document.documentElement.hasAttribute("data-rich-pages");
     const [state, tasks, scopeReads] = await Promise.all([api<{ available: boolean; goals: Goal[] }>("/api/goals"), api<{ todos: Todo[] }>("/api/todos"),
-      Promise.allSettled([planning ? api<{ schedules: ScheduleRow[] }>("/api/schedules") : Promise.resolve(undefined)])]);
+      Promise.allSettled([planning || rich ? api<{ schedules: ScheduleRow[] }>("/api/schedules") : Promise.resolve(undefined)])]);
     if (!here()) return;
     if (state.available !== true || !Array.isArray(state.goals) || !Array.isArray(tasks.todos)) throw new Error(t("goalUnavailable"));
     const todos = new Map(tasks.todos.map(todo => [todo.id, todo]));
@@ -221,7 +222,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
       const done = goal.todoIds.filter(key => todos.get(key)?.completed).length;
       return t("goalTaskProgress", { done, total: goal.todoIds.length });
     };
-    if (id) {
+    if (id && !rich) {
       const goal = state.goals.find(item => item.id === id);
       if (!goal) { retired = true; throw new Error(t("goalGone")); }
       content.replaceChildren(h("a", { href: "#/goals", className: "personal-back", "data-testid": "goals-back" }, icon("back", 16), t("museGoals")),
@@ -257,26 +258,71 @@ export async function renderGoals(context: PageHost, id: string | null) {
           { label: t("goalCompletedGoals"), testID: "goal-show-completed", run: () => { showCompleted = !showCompleted; rerender(); } },
         ]) }, icon("more"));
       const status = (goal: Goal) => goal.notes.split("\n").map(line => line.trim()).filter(Boolean).at(-1) ?? goal.outcome;
-      const rowMenu = (goal: Goal) => {
-        const button: HTMLButtonElement = h("button", { type: "button", className: "icon-button goal-row-more", "aria-label": `${t("moreOptions")}: ${goal.title}`, "data-testid": `goal-row-menu-${goal.id}`,
-          onclick: () => menu(button, [
-            { label: t("discoveryDiscuss"), icon: "chat", testID: "goal-discuss", run: () => context.draftChat(t("goalDelegateDraft", { id: goal.id, title: goal.title, outcome: goal.outcome })) },
+      const goalActions = (goal: Goal, before: () => void = () => {}): MenuItem[] => [
+            { label: t("discoveryDiscuss"), icon: "chat", testID: "goal-discuss", run: () => { before(); context.draftChat(t("goalDelegateDraft", { id: goal.id, title: goal.title, outcome: goal.outcome })); } },
             { label: t("rename"), icon: "pencil", testID: "goal-rename", run: async () => {
               const title = await ask({ title: t("goalRename"), input: { value: goal.title, label: t("goalTitle") }, confirm: t("save") });
-              if (title?.trim() && title.trim() !== goal.title) await mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, title: title.trim() } }));
+              if (title?.trim() && title.trim() !== goal.title) { before(); await mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, title: title.trim() } })); }
             } },
-            { label: t("goalAddSubgoal"), icon: "plus", testID: "goal-subgoal", run: () => context.draftChat(t("goalSubgoalDraft", { title: goal.title })) },
+            { label: t("goalAddSubgoal"), icon: "plus", testID: "goal-subgoal", run: () => { before(); context.draftChat(t("goalSubgoalDraft", { title: goal.title })); } },
             { label: t(goal.completed ? "goalReopenShort" : "goalCompleteShort"), icon: "check", testID: "goal-complete-menu",
-              run: () => void mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, completed: !goal.completed } })) },
+              run: () => { before(); void mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, completed: !goal.completed } })); } },
             { label: t("delete"), icon: "trash", destructive: true, testID: "goal-delete-menu", run: async () => {
               if (await ask({ title: t("goalDelete"), message: t("goalDeleteBody", { title: goal.title }), confirm: t("delete"), destructive: true }) !== "confirm") return;
-              await mutate(() => api(`/api/goals/${goal.id}`, { method: "DELETE", json: { expectedRevision: goal.revision } }));
+              before(); await mutate(() => api(`/api/goals/${goal.id}`, { method: "DELETE", json: { expectedRevision: goal.revision } }));
             } },
-          ]) }, icon("more", 18));
+          ];
+      const rowMenu = (goal: Goal) => {
+        const button: HTMLButtonElement = h("button", { type: "button", className: "icon-button goal-row-more", "aria-label": `${t("moreOptions")}: ${goal.title}`, "data-testid": `goal-row-menu-${goal.id}`,
+          onclick: () => menu(button, goalActions(goal)) }, icon("more", 18));
         return button;
       };
+      // Muse: a goal opens as a dialog over the list: title, description, what's active for it, and its dated activity
+      const activeTasks = (goal: Goal): ScheduledTask[] => [
+        ...goal.todoIds.flatMap(key => { const todo = todos.get(key); return todo && !todo.completed && todo.reminder === "pending" && todo.dueAt ? [{ kind: "reminder" as const, todo: todo as unknown as ReminderTodo }] : []; }),
+        ...(schedules ?? []).filter(row => (goal.scheduleIds ?? []).includes(row.id) || row.goal?.id === goal.id).filter(row => !["completed", "expired"].includes(row.state))
+          .map(schedule => ({ kind: "schedule" as const, schedule })),
+      ];
+      const activityOf = (goal: Goal) => {
+        if (goal.activity?.length) return goal.activity;
+        const lines = goal.notes.split("\n").map(line => line.trim()).filter(Boolean);
+        return [...lines.slice(1).reverse().map(detail => ({ at: goal.updatedAt, kind: "update" as const, headline: "", detail })),
+          { at: goal.createdAt, kind: "created" as const, headline: "", detail: lines[0] ?? "" }];
+      };
+      const openGoal = (goal: Goal) => {
+        const view = sheet({ testID: "goal-dialog", className: "goal-dialog", label: goal.title, onClose: () => { if (location.hash !== "#/goals") history.replaceState(null, "", "#/goals"); } });
+        view.dialog.setAttribute("role", "dialog");
+        const actions: HTMLButtonElement = h("button", { type: "button", className: "icon-button goal-dialog-tool", "aria-label": t("goalActions"), title: t("goalActions"), "data-testid": "goal-dialog-menu",
+          onclick: () => menu(actions, goalActions(goal, () => view.close())) }, icon("more", 18));
+        const tasks = activeTasks(goal);
+        const days = new Map<string, { label: string; entries: ReturnType<typeof activityOf> }>();
+        for (const entry of activityOf(goal)) {
+          const at = new Date(entry.at), key = at.toDateString();
+          if (!days.has(key)) days.set(key, { label: at.toLocaleDateString(locale, { month: "short", day: "numeric" }), entries: [] });
+          days.get(key)!.entries.push(entry);
+        }
+        view.dialog.append(
+          h("header", { className: "goal-dialog-head" }, h("h2", {}, goal.title),
+            h("div", { className: "goal-dialog-tools" }, actions,
+              h("button", { type: "button", className: "icon-button goal-dialog-tool", "aria-label": t("close"), title: t("close"), "data-testid": "goal-dialog-close", onclick: () => view.close() }, icon("close", 18)))),
+          h("p", { className: "goal-description", "data-testid": "goal-description" }, goal.outcome));
+        if (tasks.length) view.dialog.append(h("section", { className: "goal-active", "data-testid": "goal-active" }, h("div", { className: "goal-active-label" }, t("goalActive")),
+            ...tasks.map(task => {
+              const key = task.kind === "reminder" ? task.todo.id : task.schedule.id;
+              return h("button", { type: "button", className: "goal-active-row", "data-testid": `goal-active-${key}`, onclick: () => openTaskDialog(task, () => { view.close(); void renderGoals(context, null); }) },
+                h("span", { className: "goal-active-icon", "aria-hidden": "true" }, icon("clock", 20)),
+                h("span", {}, h("strong", {}, task.kind === "reminder" ? task.todo.title : task.schedule.name), h("small", {}, `${t(task.kind === "reminder" ? "taskReminderKind" : "taskScheduleKind")} · ${taskNext(task)}`)));
+            })));
+        view.dialog.append(
+          h("section", { className: "goal-activity", "data-testid": "goal-activity" }, h("h2", {}, t("goalActivity")),
+            ...[...days.values()].map(day => h("div", { className: "goal-activity-day" }, h("h3", {}, day.label),
+              ...day.entries.map(entry => h("div", { className: "goal-activity-entry" }, h("span", { className: "goal-activity-mark", "aria-hidden": "true" }, icon("check", 12)),
+                h("div", {}, h("strong", {}, entry.kind === "created" ? t("goalAdded", { title: goal.title }) : entry.headline || entry.detail),
+                  entry.detail && (entry.kind === "created" || entry.headline) ? h("p", {}, entry.detail) : null)))))));
+        return view;
+      };
       const row = (goal: Goal) => h("div", { className: "muse-goal-row rich-goal-row", "data-testid": `goal-row-${goal.id}` }, complete(goal),
-        h("button", { type: "button", className: "goal-open", "data-testid": `goal-open-${goal.id}`, onclick: () => { location.hash = goalHash(goal.id); } },
+        h("button", { type: "button", className: "goal-open", "data-testid": `goal-open-${goal.id}`, onclick: () => openGoal(goal) },
           h("strong", {}, goal.title), prefs.subtitles ? h("span", { className: "goal-row-status" }, status(goal)) : null), rowMenu(goal));
       const order = (goals: Goal[]) => prefs.sort ? [...goals].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) : goals;
       const tracking = order(state.goals.filter(goal => !goal.completed)), completed = order(state.goals.filter(goal => goal.completed));
@@ -295,6 +341,9 @@ export async function renderGoals(context: PageHost, id: string | null) {
             if (go) context.draftChat(key === "else" ? t("goalCreateDraftAny") : t("goalCreateDraft", { area: area.toLocaleLowerCase() }));
           } }, icon(name, 22), h("span", {}, area), icon("chevron", 18)); })),
         progressNotice, error, reload);
+      const linked = id ? state.goals.find(item => item.id === id) : undefined;
+      if (id && !linked) { history.replaceState(null, "", "#/goals"); toast(t("goalGone")); }
+      if (linked) queueMicrotask(() => { if (here() && !document.querySelector('[data-testid="goal-dialog"]')) openGoal(linked); });
     } else {
       const more = h("button", { type: "button", className: "icon-button muse-goals-menu", "aria-label": t("moreOptions"), "data-testid": "goals-menu",
         onclick: () => menu(more, [
