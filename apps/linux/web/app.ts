@@ -3386,6 +3386,24 @@ document.addEventListener("keydown", event => {
   else if (event.key === "/") { event.preventDefault(); void shortcuts(); }
 });
 window.addEventListener("resize", () => { layoutSpacer(); updateJump(); });
+
+// Phones: while the on-screen keyboard is up, fit the app to the visible area (iOS Safari otherwise pans the whole page up and sideways) and let CSS hide the tab bar.
+(() => {
+  const view = window.visualViewport;
+  if (!view || !matchMedia("(hover: none)").matches) return;
+  const root = document.documentElement;
+  const update = () => {
+    const typing = !!document.activeElement?.matches("input, textarea, [contenteditable='true'], [contenteditable='']");
+    // iOS 26 shrinks innerHeight together with the visual viewport, so compare with the page's full height.
+    const open = typing && root.clientHeight - view.height > 120;
+    root.toggleAttribute("data-keyboard", open);
+    if (open) { root.style.setProperty("--app-height", `${Math.round(view.height)}px`); if (scrollY || view.offsetTop) requestAnimationFrame(() => scrollTo(0, 0)); }
+    else root.style.removeProperty("--app-height");
+    layoutSpacer(); updateJump();
+  };
+  view.addEventListener("resize", update); view.addEventListener("scroll", update);
+  addEventListener("focusin", () => requestAnimationFrame(update)); addEventListener("focusout", () => setTimeout(update, 50));
+})();
 document.addEventListener("visibilitychange", () => {
   attentionEpoch++;
   reportPresence();

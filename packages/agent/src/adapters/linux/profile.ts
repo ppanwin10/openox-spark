@@ -1933,9 +1933,11 @@ export class LinuxProfile {
     }
   }
 
+  /** When the user last stopped each chat; a stop that lands between a finished step and the next reply leaves no aborted message to show. */
+  private readonly stoppedAt = new Map<number, number>();
   async stop(id: number) {
     const running = this.running(id);
-    if (running) await this.runtime.abort(this.reference(id));
+    if (running) { this.stoppedAt.set(id, Date.now()); await this.runtime.abort(this.reference(id)); }
     return running;
   }
 
@@ -1995,7 +1997,7 @@ export class LinuxProfile {
     const summary = await this.summary(id);
     const live = this.live(id);
     const entries = await this.entries(reference);
-    const { blocks, messages } = transcript(entries, { partial: live.partial, steps: live.steps, prompt: live.prompt, settled: !this.busy(id) && !live.error,
+    const { blocks, messages } = transcript(entries, { partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
       toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools }, await this.messageMarks(id), this.options.retainMovedReferences);
     const messageActions = this.options.messageActionsEpoch && !summary.temporary ? await this.messageActionsOwner().project(id, entries, this.options.messageActionsEpoch()) : undefined;

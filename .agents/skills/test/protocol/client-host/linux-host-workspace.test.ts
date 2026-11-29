@@ -3291,6 +3291,11 @@ const withVoice = async (work: () => Promise<void>) => {
 
 test("Rich answers RA-01/02 with the gate, browsing requests get a grouped answer with checked cards placed where the reply puts them, and the agent sees the user's memory", async () => withRich(() => dataControlsFixture(async () => {
   await learnProvider();
+  {
+    const plain = await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
+    const shown = plain.view.blocks.map(block => block.kind as { type: string; failure?: boolean; items?: { text?: string }[] });
+    expect(shown.some(kind => kind.failure && kind.items?.[0]?.text === "Stopped.")).toBe(false);
+  }
   expect((await api("/api/files/content?path=MEMORY.md&overwrite=1", { method: "PUT", body: "- Buys Kirkland fish oil at Costco" })).status).toBe(201);
   const before = evidenceRequests.length, r = await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
   expect(r.view.error).toBeFalsy();

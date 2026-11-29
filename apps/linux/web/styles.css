@@ -2117,3 +2117,18 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 /* iOS gives the invisible model <select> a wider intrinsic size than its chip, which pushed the side-chat page 30 px wider than the phone (found on the iPhone Simulator) */
 .model-chip { min-width: 0; overflow: hidden; }
 .model-select { min-width: 0; max-width: 100%; -webkit-appearance: none; appearance: none; }
+
+/* Phones with the on-screen keyboard up: the app fits the visible area and the tab bar steps aside, so the composer sits right on the keyboard */
+:root[data-keyboard] body { height: var(--app-height, 100dvh); }
+:root[data-keyboard]:not([data-muse]) #app { height: var(--app-height, 100dvh); }
+@media (max-width: 599px) {
+  :root[data-keyboard][data-rich-pages] .shell.muse-shell .muse-tabbar { display: none; }
+  :root[data-keyboard][data-rich-pages] .shell.muse-shell > .main { padding-bottom: 0; }
+}
+:root[data-keyboard], :root[data-keyboard] body { overflow: hidden; }
+
+/* Touch screens: iOS zooms the page into any text field under 16 px when it's focused (the composer was 15 px), shifting the whole app sideways */
+@media (hover: none) and (pointer: coarse) {
+  input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), textarea, select, [contenteditable="true"], [contenteditable=""] { font-size: max(16px, 1em); }
+  .muse-shell .composer-input, :root[data-muse] .composer-input { font-size: 16px; }
+}

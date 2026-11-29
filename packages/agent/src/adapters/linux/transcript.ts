@@ -22,8 +22,8 @@ export interface LiveTranscript {
   toolStops?: boolean;
   publicApprovalReceipts?: boolean;
   partial?: AssistantMessage;
-  /** Nothing is running and no error is shown: a turn that ended on a tool result was stopped before the agent's next reply. */
-  settled?: boolean;
+  /** When the user stopped this chat (nothing running now); a turn stopped between a finished step and the next reply gets a "Stopped." line. */
+  stoppedAt?: number;
   steps: ReadonlyMap<string, Step[]>;
   prompt?: LivePrompt;
 }
@@ -263,9 +263,9 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
       } else if (message.role !== "system") messages.push(message);
     });
   }
-  const lastShown = messages.filter(message => message.role !== "system").at(-1);
-  if (live.settled && live.toolStops && !live.partial && lastShown?.role === "toolResult" && !(lastShown as ToolResultMessage).isError)
-    builder.stopped(`tr:${lastShown.timestamp ?? 0}`);
+  const lastShown = messages.filter(message => message.role !== "system").at(-1), lastUser = [...messages].reverse().find(message => message.role === "user");
+  if (live.stoppedAt && live.toolStops && !live.partial && lastShown?.role === "toolResult" && !(lastShown as ToolResultMessage).isError
+    && lastUser && live.stoppedAt >= (lastUser.timestamp ?? 0)) builder.stopped(`tr:${lastShown.timestamp ?? 0}`);
   if (live.partial && !seeds.has(assistantSeed(live.partial))) { builder.at(Date.now()); builder.assistant(live.partial, unique(assistantSeed(live.partial)), true, undefined, publicMode); }
   builder.liveSteps();
   return { blocks: builder.finish(), messages };

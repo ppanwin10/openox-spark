@@ -451,6 +451,42 @@ test("Browser settings BS-01–04 with rich pages, Settings → Browser shows th
   } finally { await browser.close(); }
 }, 240_000);
 
+test("Phone keyboard: the composer uses 16 px text (no iOS zoom) and, with the keyboard up, the app fits above it with the tab bar out of the way; without rich pages the tab bar rule doesn't apply", async () => {
+  const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_RICH_ANSWERS: "1", OPENOX_ASSISTANT_VOICE: "1" });
+  const { chromium, devices } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const origin = `http://127.0.0.1:${host.port}`;
+  try {
+    const context = await browser.newContext({ ...devices["iPhone 13"], serviceWorkers: "block" });
+    await context.addInitScript(() => {
+      // A stand-in for the iOS keyboard: shrink the visual viewport by 340 px while a text field has focus.
+      const real = window.visualViewport!, target = new EventTarget();
+      const shrunk = () => document.activeElement?.matches("textarea, input") ? 340 : 0;
+      Object.defineProperty(window, "visualViewport", { value: new Proxy(real, { get: (t, k) => k === "height" ? t.height - shrunk() : k === "offsetTop" ? 0
+        : k === "addEventListener" ? target.addEventListener.bind(target) : Reflect.get(t, k) }) });
+      addEventListener("focusin", () => setTimeout(() => target.dispatchEvent(new Event("resize")), 30));
+      addEventListener("focusout", () => setTimeout(() => target.dispatchEvent(new Event("resize")), 30));
+    });
+    const page = await context.newPage();
+    await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const pair = await (await api(host, "/api/devices/pairing", { method: "POST" })).json() as { code: string };
+    await page.goto(origin); await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill("Keyboard"); await page.getByTestId("pair-submit").click();
+    const start = page.getByTestId("onboarding-start");
+    if (await start.waitFor({ timeout: 5_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+    const input = page.getByTestId("composer-input");
+    await input.waitFor();
+    expect(await input.evaluate(node => getComputedStyle(node).fontSize)).toBe("16px");
+    expect(await page.getByTestId("muse-tabbar").isVisible()).toBe(true);
+    await input.focus(); await page.waitForTimeout(300);
+    const up = await page.evaluate(() => ({ keyboard: document.documentElement.hasAttribute("data-keyboard"), bottom: document.querySelector('[data-testid="composer"]')!.getBoundingClientRect().bottom,
+      visible: innerHeight - 340, tabbar: getComputedStyle(document.querySelector('[data-testid="muse-tabbar"]')!).display }));
+    expect(up.keyboard).toBe(true); expect(up.tabbar).toBe("none"); expect(up.bottom).toBeLessThanOrEqual(up.visible + 1);
+    await input.blur(); await page.waitForTimeout(300);
+    expect(await page.evaluate(() => document.documentElement.hasAttribute("data-keyboard"))).toBe(false);
+    expect(await page.getByTestId("muse-tabbar").isVisible()).toBe(true);
+  } finally { await browser.close(); await stopHost(host); }
+}, 90_000);
+
 test("Stop between a finished step and the agent's next reply still leaves a visible Stopped line", async () => {
   const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1" });
   try {
