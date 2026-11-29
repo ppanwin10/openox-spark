@@ -86,7 +86,7 @@ export class MediaClient {
   /** The speech voices the media service offers (id, language, description, whether it's the language default); bounded. */
   async voices() {
     const response = await this.request("/v1/audio/voices", { method: "GET" }, 10_000);
-    const body = await response.json() as { data?: unknown };
+    const body = await response.json().catch(() => { throw new MediaError(502, "The media service sent an unreadable voice list.", "invalid"); }) as { data?: unknown };
     const rows = Array.isArray(body.data) ? body.data.slice(0, 200) : [];
     return rows.flatMap(row => {
       const item = row as Record<string, unknown>;

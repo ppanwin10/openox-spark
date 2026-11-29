@@ -467,7 +467,15 @@ const languageName = (code: string) => { try { return new Intl.DisplayNames([loc
 
 /** Rich pages: Muse's Voice and avatar, using the Host's real speech voices; Preview and the choice are separate actions. */
 async function museVoice(target: HTMLElement, _settings: Settings, live: () => boolean) {
-  const data = await api<{ voices: Voice[]; selected: string | null }>("/api/media/voices");
+  let data: { voices: Voice[]; selected: string | null };
+  try { data = await api<{ voices: Voice[]; selected: string | null }>("/api/media/voices"); }
+  catch {
+    if (!live()) return;
+    heading(t("museVoiceAvatar"), false);
+    swap(target, h("div", { className: "voice-settings", "data-testid": "voice-unavailable" }, h("p", { className: "settings-intro", role: "status" }, t("voiceServiceDown")),
+      button(t("museRetry"), "voice-retry", renderBody)));
+    return;
+  }
   if (!live()) return;
   const reader = locale.startsWith("zh") ? "zh" : "en";
   const fallback = data.voices.find(voice => voice.default && voice.language === reader) ?? data.voices.find(voice => voice.default) ?? data.voices[0];

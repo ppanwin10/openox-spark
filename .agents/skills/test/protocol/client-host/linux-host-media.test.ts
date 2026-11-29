@@ -289,8 +289,10 @@ test("Voice settings VA-01–05 with rich pages, Settings → Voice and avatar l
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const browser = await chromium.launch({ headless: true });
   try {
-    for (const rich of [true, false]) {
-      const folder = await mkdtemp(join(tmpdir(), "openox-voice-")), env = { ...Bun.env, OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "", OPENOX_MEDIA_URL: `http://127.0.0.1:${media.port}`, OPENOX_MEDIA_TOKEN: "media-test-token",
+    const html = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("<!doctype html><title>Not a media service</title>", { headers: { "content-type": "text/html" } }) });
+    for (const variant of ["rich", "off", "wrong-service"] as const) {
+      const rich = variant !== "off";
+      const folder = await mkdtemp(join(tmpdir(), "openox-voice-")), env = { ...Bun.env, OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "", OPENOX_MEDIA_URL: variant === "wrong-service" ? `http://127.0.0.1:${html.port}` : `http://127.0.0.1:${media.port}`, OPENOX_MEDIA_TOKEN: "media-test-token",
         OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_ASSISTANT_VOICE: "1", ...(rich ? { OPENOX_RICH_ANSWERS: "1" } : {}) };
       const child = Bun.spawn([process.execPath, `${ROOT}/apps/linux/src/main.ts`, "serve", "--data", folder, "--port", "0", "--name", "voice"], { stdout: "pipe", stderr: "ignore", env });
       const reader = child.stdout.getReader(); let output = "", port = 0;
@@ -303,6 +305,25 @@ test("Voice settings VA-01–05 with rich pages, Settings → Voice and avatar l
       const settle = async <T>(read: () => T | Promise<T>, want: T) => { const end = Date.now() + 10_000; let value = await read(); while (value !== want && Date.now() < end) { await Bun.sleep(150); value = await read(); } return value; };
       const spokenWith = () => mediaRequests.filter(entry => entry.path === "/v1/audio/speech").at(-1)?.json?.voice ?? null;
       try {
+        if (variant === "wrong-service") {
+          const failed = await call("/api/media/voices");
+          expect(failed.status).toBe(502);
+          expect(JSON.stringify(await failed.json())).not.toContain("JSON Parse");
+          const page = await browser.newPage({ viewport: { width: 390, height: 860 }, serviceWorkers: "block" });
+          await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+          const pair = await (await call("/api/devices/pairing", { method: "POST" })).json() as { code: string };
+          await page.goto(origin); await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill("Voice down"); await page.getByTestId("pair-submit").click();
+          const start = page.getByTestId("onboarding-start");
+          if (await start.waitFor({ timeout: 5_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+          await page.goto(`${origin}/#/settings/voice`);
+          await page.getByTestId("voice-unavailable").waitFor({ timeout: 15_000 });
+          const text = await page.getByTestId("settings-body").innerText();
+          expect(text).toContain("isn't answering");
+          expect(text).not.toContain("JSON");
+          expect(await page.getByTestId("voice-retry").count()).toBe(1);
+          if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "voice-settings-down-390.png") });
+          await page.close(); continue;
+        }
         if (!rich) {
           expect((await call("/api/media/voices")).status).toBe(404);
           await call("/api/media/speech", { method: "POST", json: { text: "hello" } });
@@ -351,8 +372,9 @@ test("Voice settings VA-01–05 with rich pages, Settings → Voice and avatar l
         }
       } finally { child.kill("SIGTERM"); await child.exited; await rm(folder, { recursive: true, force: true }); }
     }
+    html.stop(true);
   } finally { await browser.close(); }
-}, 180_000);
+}, 240_000);
 
 test("Request bodies stop at each route's limit, even without a length", async () => {
   const endless = () => {
