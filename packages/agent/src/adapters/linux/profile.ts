@@ -1995,7 +1995,7 @@ export class LinuxProfile {
     const summary = await this.summary(id);
     const live = this.live(id);
     const entries = await this.entries(reference);
-    const { blocks, messages } = transcript(entries, { partial: live.partial, steps: live.steps, prompt: live.prompt,
+    const { blocks, messages } = transcript(entries, { partial: live.partial, steps: live.steps, prompt: live.prompt, settled: !this.busy(id) && !live.error,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
       toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools }, await this.messageMarks(id), this.options.retainMovedReferences);
     const messageActions = this.options.messageActionsEpoch && !summary.temporary ? await this.messageActionsOwner().project(id, entries, this.options.messageActionsEpoch()) : undefined;

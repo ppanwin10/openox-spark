@@ -994,8 +994,8 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
   .shell[data-collapsed="true"] .sidebar { visibility: visible; }
   .sidebar { position: fixed; z-index: 40; inset: 0 auto 0 0; width: min(320px, 86vw); background: var(--drawer-bg); border-right: 0; transform: translateX(-102%); transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.3s; }
   .shell[data-drawer="open"] .sidebar { transform: none; box-shadow: 0 0 48px rgba(0, 0, 0, 0.3); }
-  .scrim { position: fixed; z-index: 35; inset: 0; display: block; background: var(--scrim); opacity: 0; pointer-events: none; transition: opacity 0.3s; }
-  .shell[data-drawer="open"] .scrim { opacity: 1; pointer-events: auto; }
+  .scrim { position: fixed; z-index: 35; inset: 0; display: block; background: var(--scrim); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.3s, visibility 0s 0.3s; }
+  .shell[data-drawer="open"] .scrim { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity 0.3s; }
   .sidebar-head { height: calc(56px + var(--safe-top)); padding: 0 10px 0 12px; }
   .brand-name { font-size: 18px; }
   .sidebar-nav { padding: 4px 8px 6px; }
@@ -2113,3 +2113,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .muse-shell:not([data-agent="open"]) .chat-stage > .agent-presence { position: relative; top: auto; left: auto; transform: none; align-self: center; flex: none; order: -1; margin: 4px 0 0; }
   .muse-shell:not([data-agent="open"]) .chat-stage:has(> .agent-presence) .transcript { padding-top: 8px; }
 }
+
+/* iOS gives the invisible model <select> a wider intrinsic size than its chip, which pushed the side-chat page 30 px wider than the phone (found on the iPhone Simulator) */
+.model-chip { min-width: 0; overflow: hidden; }
+.model-select { min-width: 0; max-width: 100%; -webkit-appearance: none; appearance: none; }

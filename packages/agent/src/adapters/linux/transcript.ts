@@ -22,6 +22,8 @@ export interface LiveTranscript {
   toolStops?: boolean;
   publicApprovalReceipts?: boolean;
   partial?: AssistantMessage;
+  /** Nothing is running and no error is shown: a turn that ended on a tool result was stopped before the agent's next reply. */
+  settled?: boolean;
   steps: ReadonlyMap<string, Step[]>;
   prompt?: LivePrompt;
 }
@@ -231,6 +233,7 @@ class Blocks {
     }
   }
   at(milliseconds: number | undefined) { if (milliseconds) this.time = milliseconds; }
+  stopped(seed: string) { this.closeTrace(); this.item(`${seed}:aborted`, { text: "Stopped." }, true); }
   finish() { this.closeTrace(); return this.blocks; }
 }
 
@@ -260,6 +263,9 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
       } else if (message.role !== "system") messages.push(message);
     });
   }
+  const lastShown = messages.filter(message => message.role !== "system").at(-1);
+  if (live.settled && live.toolStops && !live.partial && lastShown?.role === "toolResult" && !(lastShown as ToolResultMessage).isError)
+    builder.stopped(`tr:${lastShown.timestamp ?? 0}`);
   if (live.partial && !seeds.has(assistantSeed(live.partial))) { builder.at(Date.now()); builder.assistant(live.partial, unique(assistantSeed(live.partial)), true, undefined, publicMode); }
   builder.liveSteps();
   return { blocks: builder.finish(), messages };

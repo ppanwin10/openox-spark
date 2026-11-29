@@ -98,6 +98,10 @@ const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const body = await request.json() as { messages: { role: string; content: unknown }[] };
   const last = body.messages.at(-1)!;
   const script = /SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(last.content))?.[1];
+  if (last.role === "tool" && plain(last.content).includes("HOLD_AFTER_TOOL")) {
+    await new Promise<void>(resolve => { const timer = setTimeout(resolve, 60_000); request.signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }); });
+    return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+  }
   const events = last.role === "tool" ? text(`RESULT ${plain(last.content)}`) : script ? call("Use the browser", Buffer.from(script, "base64").toString()) : text("No script.");
   return new Response(events.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
 } });
@@ -446,6 +450,26 @@ test("Browser settings BS-01–04 with rich pages, Settings → Browser shows th
     }
   } finally { await browser.close(); }
 }, 240_000);
+
+test("Stop between a finished step and the agent's next reply still leaves a visible Stopped line", async () => {
+  const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1" });
+  try {
+    const id = (await (await api(host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;
+    expect((await api(host, `/api/conversations/${id}/messages`, { method: "POST", body: JSON.stringify({ text: `SCRIPT:${Buffer.from('return "HOLD_AFTER_TOOL";').toString("base64")}` }) })).status).toBe(202);
+    for (const until = Date.now() + 20_000; Date.now() < until; await Bun.sleep(100)) {
+      const view = await (await api(host, `/api/conversations/${id}`)).json() as View;
+      if (view.messages.some(message => message.role === "toolResult")) break;
+    }
+    await Bun.sleep(500);
+    expect((await api(host, `/api/conversations/${id}/stop`, { method: "POST" })).status).toBe(200);
+    let view = await (await api(host, `/api/conversations/${id}`)).json() as View;
+    for (const until = Date.now() + 15_000; view.busy && Date.now() < until; await Bun.sleep(100)) view = await (await api(host, `/api/conversations/${id}`)).json() as View;
+    expect(view.busy).toBe(false);
+    const kinds = view.blocks.map(block => block.kind as { type: string; failure?: boolean; items?: { text?: string }[] });
+    const visible = kinds.filter(kind => kind.type === "toolStopped" || kind.type === "agentContent" && kind.failure && kind.items?.[0]?.text === "Stopped.");
+    expect(visible.length).toBe(1);
+  } finally { await stopHost(host); }
+}, 60_000);
 
 test("Browser jobs BJ-13 with parity permissions, an approved job page loads third-party resources, follows redirects to other sites and opens popups; without jobs they stay blocked", async () => {
   const script = `
