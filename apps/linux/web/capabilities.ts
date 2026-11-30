@@ -143,7 +143,8 @@ export function keepFocus(root: ParentNode) {
   };
 }
 
-export type SkillRow = { name: string; description: string; source: string; path: string; services: string[]; enabled: boolean; lastUsedAt: number | null; deletable: boolean; builtIn?: boolean };
+export type SkillRow = { name: string; description: string; source: string; path: string; services: string[]; enabled: boolean; lastUsedAt: number | null; deletable: boolean; builtIn?: boolean;
+  learned?: { site: string; at: string } };
 
 function newSkill(refresh: () => void, protectDraft = false) {
   return formDialog({ title: t("newSkill"), testID: "skill-dialog", confirm: t("save"), protectDraft, fields: [
@@ -165,10 +166,15 @@ function skillRow(skill: SkillRow, refresh: () => void, protectDraft = false) {
       h("div", { className: "row-text" }, h("div", { className: "row-name" }, skill.name), h("div", { className: "muted small clamp" }, skill.description),
         h("div", { className: "faint small", "data-testid": "skill-used" }, skill.lastUsedAt ? t("lastUsed", { time: relativeTime(skill.lastUsedAt) }) : t("notUsed")))),
     h("div", { className: "row-actions" }, protectDraft ? h("label", { className: "management-switch", "data-testid": "skill-toggle-target" }, toggle) : toggle,
-      skill.deletable ? more(skill.name, "skill-menu", () => [{ label: t("delete"), icon: "trash", destructive: true, testID: "skill-delete", run: async () => {
-      if (await ask({ title: t("deleteSkillTitle", { name: skill.name }), message: t("deleteSkillBody"), confirm: t("delete"), destructive: true }) !== "confirm") return;
-      await api(`/api/skills/${encodeURIComponent(skill.name)}`, { method: "DELETE" }).then(refresh, failed);
-    } }]) : h("span", { className: "icon-spacer", "aria-hidden": "true" })));
+      skill.deletable ? more(skill.name, "skill-menu", () => [deleteSkill(skill, refresh)]) : h("span", { className: "icon-spacer", "aria-hidden": "true" })));
+  bindSkillToggle(toggle, row, skill);
+  return row;
+}
+
+// "Just now" reads mid-sentence after "Learned", so lower-case it in languages with case.
+const learnedWhen = (at: string) => { const value = relativeTime(Date.parse(at)); return value === t("justNow") ? value.toLocaleLowerCase(locale) : value; };
+
+function bindSkillToggle(toggle: HTMLInputElement, row: HTMLElement, skill: SkillRow) {
   let saving = false;
   toggle.addEventListener("change", async () => {
     if (saving) { toggle.checked = skill.enabled; return; }
@@ -180,7 +186,60 @@ function skillRow(skill: SkillRow, refresh: () => void, protectDraft = false) {
     saving = false;
     toggle.removeAttribute("aria-busy");
   });
-  return row;
+}
+
+const deleteSkill = (skill: SkillRow, refresh: () => void): MenuItem => ({ label: t("delete"), icon: "trash", destructive: true, testID: "skill-delete", run: async () => {
+  if (await ask({ title: t("deleteSkillTitle", { name: skill.name }), message: t(skill.learned ? "deleteLearnedSkillBody" : "deleteSkillBody"), confirm: t("delete"), destructive: true }) !== "confirm") return;
+  await api(`/api/skills/${encodeURIComponent(skill.name)}`, { method: "DELETE" }).then(refresh, failed);
+} });
+
+function skillUpload(refresh: () => void) {
+  const picker = h("input", { type: "file", accept: ".md,.skill,text/markdown", hidden: true, "data-testid": "skill-upload-input" });
+  picker.addEventListener("change", () => {
+    const file = picker.files?.[0];
+    picker.value = "";
+    if (file) void api<SkillRow>("/api/skills/import", { method: "POST", body: file }).then(skill => { toast(t("skillAdded", { name: skill.name })); refresh(); }, failed);
+  });
+  return picker;
+}
+
+/** Rich pages: Settings → Skills, every skill the agent can use in Muse-style sections, with learned skills first. */
+export async function skillsSettings(options: { live(): boolean; refresh(): void }) {
+  const skills = (await api<{ skills: SkillRow[] }>("/api/skills")).skills;
+  if (!options.live()) return null;
+  const sorted = [...skills].sort((a, b) => a.name.localeCompare(b.name));
+  const groups = new Map<string, SkillRow[]>();
+  for (const skill of sorted) {
+    const key = skill.learned ? "learned" : skill.source;
+    groups.set(key, [...groups.get(key) ?? [], skill]);
+  }
+  const repositories = [...groups.keys()].filter(key => !["learned", "profile", "system"].includes(key)).sort();
+  const title = (key: string) => key === "learned" ? t("learnedSkills") : key === "profile" ? t("yourSkills") : key === "system" ? t("builtInSkills") : key === "local" ? t("localRepository") : key;
+  const note = (key: string) => key === "learned" ? t("learnedSkillsBody") : key === "system" ? t("builtInSkillsBody") : null;
+  const row = (skill: SkillRow) => {
+    const toggle = h("input", { type: "checkbox", className: "switch", role: "switch", checked: skill.enabled, "aria-label": t("skillToggle", { name: skill.name }), "data-testid": "skill-toggle" });
+    const meta = skill.learned ? t("skillLearnedMeta", { site: skill.learned.site, time: learnedWhen(skill.learned.at) })
+      : skill.lastUsedAt ? t("lastUsed", { time: relativeTime(skill.lastUsedAt) }) : t("notUsed");
+    const element = h("div", { className: `permission-row skill-row${skill.enabled ? "" : " off"}`, "data-testid": "skill-row", "data-skill": skill.name },
+      h("button", { type: "button", className: "skill-open permission-row-text", "data-testid": "skill-open", onclick: () => openSkillDetails(skill.name, options.refresh) },
+        h("span", { className: "permission-row-title" }, skill.name), skill.description ? h("small", { className: "clamp" }, skill.description) : null,
+        h("small", { className: "skill-meta", "data-testid": "skill-used" }, meta)),
+      toggle, skill.deletable ? more(skill.name, "skill-menu", () => [deleteSkill(skill, options.refresh)]) : h("span", { className: "icon-spacer", "aria-hidden": "true" }));
+    bindSkillToggle(toggle, element, skill);
+    return element;
+  };
+  const section = (key: string, rows: Node[]) => h("section", { className: "permission-page permission-section skills-section", "data-testid": "skills-section", "data-section": key },
+    h("h3", {}, title(key)), note(key) ? h("p", { className: "skills-note" }, note(key)) : null, h("div", { className: "permission-card" }, ...rows));
+  const picker = skillUpload(options.refresh);
+  return h("div", { className: "skills-settings", "data-testid": "skills-settings" },
+    h("div", { className: "skills-head" }, h("p", { className: "settings-intro" }, t("skillsBody")),
+      h("div", { className: "setting-actions" },
+        h("button", { type: "button", className: "button secondary small", "data-testid": "skill-upload", onclick: () => picker.click() }, icon("upload", 16), h("span", {}, t("uploadSkill"))),
+        h("button", { type: "button", className: "button primary small", "data-testid": "skill-new", onclick: () => void newSkill(options.refresh) }, icon("plus", 16), h("span", {}, t("newSkill"))), picker)),
+    ...groups.has("learned") ? [section("learned", groups.get("learned")!.map(row))] : [],
+    section("profile", groups.has("profile") ? groups.get("profile")!.map(row) : [h("div", { className: "permission-row" }, h("small", { "data-testid": "skills-empty" }, t("noSkills")))]),
+    ...repositories.map(key => section(key, groups.get(key)!.map(row))),
+    ...groups.has("system") ? [section("system", groups.get("system")!.map(row))] : []);
 }
 
 export async function skillsContent(options: { live(): boolean; refresh(): void; group(title: string, rows: Node[]): Node; protectDraft?: boolean }) {
@@ -190,12 +249,7 @@ export async function skillsContent(options: { live(): boolean; refresh(): void;
   for (const skill of [...skills].sort((a, b) => a.name.localeCompare(b.name))) groups.set(skill.source, [...groups.get(skill.source) ?? [], skill]);
   const order = ["profile", ...[...groups.keys()].filter(source => source !== "profile" && source !== "system").sort(), "system"];
   const title = (source: string) => source === "profile" ? t("yourSkills") : source === "system" ? t("systemSkills") : source === "local" ? t("localRepository") : source;
-  const picker = h("input", { type: "file", accept: ".md,.skill,text/markdown", hidden: true, "data-testid": "skill-upload-input" });
-  picker.addEventListener("change", () => {
-    const file = picker.files?.[0];
-    picker.value = "";
-    if (file) void api<SkillRow>("/api/skills/import", { method: "POST", body: file }).then(skill => { toast(t("skillAdded", { name: skill.name })); options.refresh(); }, failed);
-  });
+  const picker = skillUpload(options.refresh);
   const actions = h("div", { className: "setting-actions" },
     h("button", { type: "button", className: "button primary small", "data-testid": "skill-new", onclick: () => void newSkill(options.refresh, options.protectDraft) }, icon("plus", 16), h("span", {}, t("newSkill"))),
     h("button", { type: "button", className: "button secondary small", "data-testid": "skill-upload", onclick: () => picker.click() }, icon("upload", 16), h("span", {}, t("uploadSkill"))), picker);
@@ -380,7 +434,7 @@ export function openSkillDetails(name: string, onClose?: () => void, protectDraf
   const view = sheet({ testID: "skill-details", className: `skill-sheet${protectDraft ? " personal-management-sheet" : ""}`, label: `/${name}`, onClose: () => { stop(); onClose?.(); } });
   const path = `/api/skills/${encodeURIComponent(name)}`;
   const render = (detail: SkillDetail | null | undefined) => {
-    const signature = JSON.stringify(detail === undefined ? "loading" : detail && [detail.description, detail.instructions, detail.editable, detail.revision]);
+    const signature = JSON.stringify(detail === undefined ? "loading" : detail && [detail.description, detail.instructions, detail.editable, detail.revision, detail.learned?.at]);
     if (!view.open() || signature === shown) return;
     shown = signature;
     const restore = keepFocus(view.dialog);
@@ -391,6 +445,7 @@ export function openSkillDetails(name: string, onClose?: () => void, protectDraf
       : detail === null ? sheetGroup(null, sheetRow(t("skillUnavailable"), { testID: "skill-unavailable", muted: true }))
       : h("div", { className: "skill-detail" },
         detail.description ? h("p", { className: "skill-description", "data-testid": "skill-description" }, detail.description) : null,
+        detail.learned ? h("p", { className: "skill-learned", "data-testid": "skill-learned" }, t("skillLearnedFrom", { site: detail.learned.site, time: learnedWhen(detail.learned.at) })) : null,
         h("div", { className: "markdown", "data-testid": "skill-instructions" }, markdown(detail.instructions, () => undefined, t("copyReply"))));
     view.dialog.replaceChildren(
       h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title", "data-testid": "skill-title" }, `/${name}`),

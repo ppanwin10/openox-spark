@@ -2313,3 +2313,22 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-rich-pages] .muse-agent > .muse-agent-tabs { margin-top: 4px; }
 }
 @media (max-width: 599px) and (prefers-reduced-motion: reduce) { :root[data-rich-pages] .shell.muse-shell > .muse-agent { animation: none; } }
+
+/* Rich pages: Settings → Skills (SK-02) and the Identity tab's Skills card (SK-03). */
+.skills-settings { display: flex; flex-direction: column; gap: 0; }
+.skills-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0 0 20px; }
+.skills-head .settings-intro { margin: 0; flex: 1; min-width: 0; }
+.skills-head .setting-actions { margin: 0; padding: 0; flex: none; gap: 8px; justify-content: flex-start; }
+.skills-section h3 { margin: 0 0 4px; font-size: 14px; line-height: 20px; font-weight: 500; }
+.skills-note { margin: 0 0 10px; color: var(--text-secondary); font-size: 12px; line-height: 17px; }
+.skills-section h3 + .permission-card { margin-top: 8px; }
+.skills-section .permission-row { gap: 10px; padding: 10px 8px 10px 18px; min-height: 60px; }
+.skills-section .skill-open { appearance: none; -webkit-appearance: none; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.skills-section .skill-open .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.skills-section .skill-meta { color: var(--text-secondary); }
+.skills-section .skill-row.off .permission-row-title, .skills-section .skill-row.off .skill-open small { opacity: 0.75; }
+.skills-section .icon-button { width: 32px; height: 32px; flex: none; }
+.skills-section .icon-spacer { width: 32px; }
+.skill-learned, .dialog p.skill-learned { margin: 0; padding: 10px 12px; border-radius: 12px; background: light-dark(#EAEAEA, #414344); color: var(--text); font-size: 13px; line-height: 18px; }
+@media (max-width: 599px) { .skills-head { flex-direction: column; gap: 12px; } }
+.muse-file-card.skills { grid-column: 1 / -1; height: 104px; background: radial-gradient(ellipse at 75% 100%, #1F9D74, #0B6B4D 70%); }

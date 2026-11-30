@@ -11216,6 +11216,90 @@ test("Dialog review DR-01 with rich pages every dialog and menu on Feed, Ideas, 
   } finally { await browser.close(); }
 }, true)), 600_000);
 
+const skillsBrowser = async (work: (open: (width: number, theme: "light" | "dark") => Promise<import("../../../../../apps/linux/node_modules/playwright-core").Page>) => Promise<void>) => {
+  const base = `http://127.0.0.1:${host!.port}`;
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    await work(async (width, theme) => {
+      const context = await browser.newContext({ viewport: { width, height: width > 600 ? 860 : 844 }, serviceWorkers: "block", colorScheme: theme, locale: "en-US", hasTouch: width < 600 });
+      const page = await context.newPage();
+      await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+      const pair = await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string };
+      await page.goto(base); await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill(`SK ${theme} ${width}`); await page.getByTestId("pair-submit").click();
+      await page.getByTestId("onboarding-start").click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" });
+      await page.evaluate(value => localStorage.setItem("ox.theme", value), theme);
+      return page;
+    });
+  } finally { await browser.close(); }
+};
+
+test("Skills SK-01..03 with rich pages Settings lists learned, your and built-in skills with switches, delete and details, and Identity shows a Skills card", async () => withRich(() => withLearnedSkills(() => dataControlsFixture(async () => {
+  await learnProvider();
+  await evidenceTurn(await conversation(), "EB-learn Find the SEA to LAS fares for two adults.");
+  expect((await api("/api/skills", { method: "POST", json: { name: "trip-packing", description: "Use for packing lists before a trip.", instructions: "List clothes, documents and chargers." } })).status).toBe(201);
+  const listed = (await read<{ skills: { name: string; learned?: { site: string; at: string } }[] }>("/api/skills")).skills;
+  expect(listed.find(skill => skill.name === "fixture-fares")?.learned?.site).toBeTruthy();
+  expect(Date.parse(listed.find(skill => skill.name === "fixture-fares")!.learned!.at)).toBeGreaterThan(0);
+  expect(listed.find(skill => skill.name === "trip-packing")?.learned).toBeUndefined();
+  const site = listed.find(skill => skill.name === "fixture-fares")!.learned!.site;
+  const out = process.env.OPENOX_TEST_ARTIFACTS, problems: string[] = [];
+  const base = `http://127.0.0.1:${host!.port}`;
+  await skillsBrowser(async open => {
+    for (const theme of ["light", "dark"] as const) for (const width of [1280, 390]) {
+      const page = await open(width, theme);
+      await page.goto(`${base}/#/settings/skills`); await page.reload();
+      await page.getByTestId("skills-settings").waitFor();
+      const sections = await page.locator("[data-testid=skills-section]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-section")));
+      expect(sections.slice(0, 3)).toEqual(["learned", "profile", "system"]);
+      const learned = page.locator("[data-testid=skill-row][data-skill=fixture-fares]");
+      expect(await learned.textContent()).toContain(site);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      for (const failure of await page.evaluate(contrastAudit, "[data-testid=skills-settings]")) problems.push(`${theme} ${width}: "${failure.text}" ${failure.color} = ${failure.ratio}`);
+      if (out) await page.screenshot({ path: join(out, `sk-${theme}-${width}-settings.png`), animations: "disabled" });
+      await learned.getByTestId("skill-open").click();
+      await page.getByTestId("skill-learned").waitFor();
+      expect(await page.getByTestId("skill-learned").textContent()).toContain(site);
+      for (const failure of await page.evaluate(contrastAudit, "[data-testid=skill-details]")) problems.push(`${theme} ${width} sheet: "${failure.text}" ${failure.color} = ${failure.ratio}`);
+      if (out) await page.screenshot({ path: join(out, `sk-${theme}-${width}-details.png`), animations: "disabled" });
+      await page.keyboard.press("Escape"); await page.getByTestId("skill-details").waitFor({ state: "hidden" });
+      if (theme === "light" && width === 1280) {
+        await page.locator("[data-testid=skill-row][data-skill=checkout]").getByTestId("skill-toggle").click();
+        const enabled = async () => (await read<{ skills: { name: string; enabled: boolean }[] }>("/api/skills")).skills.find(skill => skill.name === "checkout")?.enabled;
+        for (let i = 0; i < 40 && await enabled() !== false; i++) await Bun.sleep(100);
+        expect(await enabled()).toBe(false);
+        await page.locator("[data-testid=skill-row][data-skill=trip-packing]").getByTestId("skill-menu").click();
+        await page.getByTestId("skill-delete").click();
+        await page.getByRole("button", { name: "Delete" }).last().click();
+        await page.locator("[data-testid=skill-row][data-skill=trip-packing]").waitFor({ state: "detached" });
+        await page.goto(`${base}/#/`); await page.getByTestId("muse-agent-open").click(); await page.getByTestId("muse-agent-identity").click();
+        const card = page.getByTestId("muse-skills");
+        await card.waitFor();
+        expect(await card.textContent()).toMatch(/5 skills · 1 learned/);
+        if (out) await page.screenshot({ path: join(out, `sk-${theme}-${width}-identity.png`), animations: "disabled" });
+        await card.click();
+        await page.getByTestId("skills-settings").waitFor();
+        expect(page.url()).toContain("#/settings/skills");
+      }
+      await page.context().close();
+    }
+  });
+  expect(problems).toEqual([]);
+}, true))), 300_000);
+
+test("Skills SK-04 without rich pages Settings has no Skills section and Identity has no Skills card", async () => dataControlsFixture(async () => {
+  const base = `http://127.0.0.1:${host!.port}`;
+  await skillsBrowser(async open => {
+    const page = await open(1280, "light");
+    await page.goto(`${base}/#/settings/general`); await page.reload();
+    await page.getByTestId("settings-tab-general").waitFor();
+    expect(await page.getByTestId("settings-tab-skills").count()).toBe(0);
+    await page.goto(`${base}/#/`); await page.getByTestId("muse-agent-open").click(); await page.getByTestId("muse-agent-identity").click();
+    await page.getByTestId("muse-memory").waitFor();
+    expect(await page.getByTestId("muse-skills").count()).toBe(0);
+  });
+}), 120_000);
+
 test("Rich answers RA-14 like Muse, where-is-it-cheapest questions get an early first answer with the stores still to check, and the follow-up checks stores' live prices in a visible search-only browser job", async () => {
   const { continuationPrompt } = await import("../../../../../packages/agent/src/adapters/linux/evidence");
   const follow = continuationPrompt("KitchenAid, Target and Best Buy live prices", true);

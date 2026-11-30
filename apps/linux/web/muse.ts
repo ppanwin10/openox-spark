@@ -461,8 +461,10 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
   else draw();
 }
 async function renderIdentity(body: HTMLElement, host: MuseHost, active: () => boolean) {
-  const [identity, state] = await Promise.all([host.identityAvailable() ? readIdentity(host) : undefined,
-    api<{ memory: { text: string; revision: string } }>("/api/review")]);
+  const rich = document.documentElement.hasAttribute("data-rich-pages");
+  const [identity, state, skills] = await Promise.all([host.identityAvailable() ? readIdentity(host) : undefined,
+    api<{ memory: { text: string; revision: string } }>("/api/review"),
+    rich ? api<{ skills: { name: string; learned?: unknown }[] }>("/api/skills").then(value => Array.isArray(value.skills) ? value.skills : null, () => null) : null]);
   if (!state.memory || typeof state.memory.text !== "string" || typeof state.memory.revision !== "string") throw new Error(t("personalDataInvalid"));
   if (!active()) return;
   const memory = h("button", { type: "button", className: "muse-file-card memory", "data-testid": "muse-memory",
@@ -475,7 +477,15 @@ async function renderIdentity(body: HTMLElement, host: MuseHost, active: () => b
   body.replaceChildren(h("div", { className: "muse-identity-summary", "data-testid": "muse-identity-summary" },
     h("p", {}, t(identity ? "museIdentitySummary" : "museIdentityPending")),
     identity ? h("button", { type: "button", className: "muse-identity-edit", "data-testid": "muse-identity-edit",
-      onclick: () => void openIdentityEditor(host).catch(failed) }, icon("pencil", 16), t("edit")) : null), h("div", { className: "muse-file-cards" }, soul, memory));
+      onclick: () => void openIdentityEditor(host).catch(failed) }, icon("pencil", 16), t("edit")) : null), h("div", { className: "muse-file-cards" }, soul, memory, skills ? skillsCard(skills, host) : null));
+}
+/** Rich pages: the skills the agent can use, below SOUL and MEMORY; opens Settings → Skills. */
+function skillsCard(skills: { name: string; learned?: unknown }[], host: MuseHost) {
+  const learned = skills.filter(skill => skill.learned).length;
+  const count = [skills.length === 1 ? t("museSkillsOne") : t("skillsCount", { count: skills.length }), learned ? t("museSkillsLearned", { count: learned }) : null].filter(Boolean).join(" · ");
+  return h("button", { type: "button", className: "muse-file-card skills", "data-testid": "muse-skills", "aria-label": `${t("skills")}. ${count}`,
+    onclick: () => host.navigate("#/settings/skills") }, h("strong", {}, t("skills").toUpperCase()), h("span", {}, count),
+    h("small", {}, skills.map(skill => skill.name).slice(0, 5).join(", ") || t("museSkillsBody")), icon("tools", 20));
 }
 function editIdentity(source: AgentIdentity, host: MuseHost, avatarFocus: boolean, documentAvailable: boolean) {
   placeToasts().querySelectorAll(".toast.info").forEach(element => element.remove());

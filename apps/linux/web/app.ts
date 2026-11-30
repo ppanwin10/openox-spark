@@ -3151,6 +3151,7 @@ function settingsLocation() {
   const [name, tab] = location.hash.replace(/^#\/?/, "").split("/");
   if (name !== "settings") return null;
   const allowed = museMode() ? [...settingsTabs, ...museSettingsTabs, ...state.settings?.features?.richPages ? richSettingsTabs : []] : settingsTabs;
+  if (tab === "skills" && !(allowed as string[]).includes(tab)) return { tab: "profile" as SettingsTab };
   return { tab: (allowed as string[]).includes(tab ?? "") ? tab as SettingsTab : null };
 }
 
@@ -3214,7 +3215,9 @@ function canonicalHash() {
   if (local) { localWorkspaceGrant = local[1]!; history.replaceState(null, "", local[2] ? "#/home" : "#/"); }
   const pairing = /^#\/pair\/([A-Za-z0-9-]{4,16})(?:\?host=[A-Za-z0-9-]+&ca=[a-f0-9]{64})?$/.exec(location.hash);
   if (pairing) { linkedCode = pairing[1]!.toUpperCase(); history.replaceState(null, "", "#/"); }
-  if (/^#\/?(?:skills|settings\/(?:skills|personalization))\/?$/.test(location.hash)) history.replaceState(null, "", "#/settings/profile");
+  if (/^#\/?(?:skills|settings\/personalization)\/?$/.test(location.hash)) history.replaceState(null, "", "#/settings/profile");
+  // Rich pages have their own Settings → Skills section; otherwise it stays part of Profile.
+  if (/^#\/?settings\/skills\/?$/.test(location.hash) && state.settings && !(museMode() && state.settings.features?.richPages)) history.replaceState(null, "", "#/settings/profile");
   if (/^#\/?services\/?$/.test(location.hash)) history.replaceState(null, "", "#/settings/services");
   return !!pairing;
 }

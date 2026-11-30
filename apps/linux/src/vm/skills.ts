@@ -13,7 +13,16 @@ const scriptPart = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const content = ({ name, description, instructions, services, resources }: SkillContent): SkillContent => ({ name, description, instructions, services, resources });
 const result = (skill: SkillContent, source?: string) => ({ name: skill.name, description: skill.description, services: skill.services,
   path: `skills/${skill.name}/SKILL.md`, ...(source !== undefined ? { source } : {}) });
-const row = (skill: ResolvedSkill, preferences: SkillPreferences) => ({ name: skill.name, description: skill.description, source: skill.owner.kind === "repository" ? skill.owner.id : skill.owner.kind,
+// A learned skill (written by the agent while reading a site) keeps references/learned.json with the site it reads.
+const learnedOf = (skill: ResolvedSkill) => {
+  const text = skill.owner.kind === "profile" ? skill.resources["references/learned.json"] : undefined;
+  if (!text) return {};
+  try {
+    const meta = JSON.parse(text) as { site?: unknown; updatedAt?: unknown };
+    return typeof meta.site === "string" && typeof meta.updatedAt === "string" ? { learned: { site: meta.site, at: meta.updatedAt } } : {};
+  } catch { return {}; }
+};
+const row = (skill: ResolvedSkill, preferences: SkillPreferences) => ({ ...learnedOf(skill), name: skill.name, description: skill.description, source: skill.owner.kind === "repository" ? skill.owner.id : skill.owner.kind,
   path: skill.owner.kind === "repository" ? `repositories/${skill.owner.id}/skills/${skill.name}/SKILL.md` : `skills/${skill.name}/SKILL.md`, services: skill.services,
   enabled: preferences.enabled(skill.name), lastUsedAt: preferences.lastUsed(skill.name), deletable: skill.owner.kind === "profile", builtIn: skill.owner.kind === "system" });
 const revisionOf = (skill: SkillContent) => new Bun.CryptoHasher("sha256").update(serializeSkill(skill)).digest("hex").slice(0, 16);
