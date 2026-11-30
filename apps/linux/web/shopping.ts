@@ -31,9 +31,6 @@ export async function shoppingSettings(options: { live(): boolean; refresh(): vo
     onchange: () => { const value = (postcode as HTMLInputElement).value.trim(); if (/^(\d{5})?$/.test(value)) void save({ postcode: value }); else toast(t("shopPostcodeInvalid")); } });
   return h("div", { className: "skills-settings shopping-settings", "data-testid": "shopping-settings" },
     h("p", { className: "settings-intro" }, t("shopBody")),
-    h("section", { className: "permission-page permission-section skills-section" }, h("h3", {}, t("shopSearch")),
-      h("div", { className: "permission-card" }, h("a", { className: "permission-row", href: "#/settings/websearch", "data-testid": "shop-search" }, icon("search", 18),
-        h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, t("webSearch")), h("small", {}, t("shopSearchBody"))), icon("chevron", 14)))),
     h("section", { className: "permission-page permission-section skills-section" }, h("h3", {}, t("shopRetailers")),
       h("div", { className: "permission-card" }, ...retailers.map(row)), h("p", { className: "settings-note" }, t("shopKeysNote"))),
     h("section", { className: "permission-page permission-section skills-section" }, h("h3", {}, t("shopLocation")),
