@@ -281,6 +281,14 @@ export class Providers {
     return isLocalProvider(provider.id) ? this.machines.has(provider.id) : !excluded.has(provider.id) && !!provider.auth.apiKey && !!provider.baseUrl;
   }
 
+  /** This Host's own Gemini access for Google Search: the Vertex login, else a saved Gemini API key. */
+  async googleAccess(): Promise<{ project: string; location: string; keyFile: string } | { apiKey: string } | undefined> {
+    const info = this.credentials.adcInfo();
+    if (info?.project && info.location && info.credentialState === "available" && this.credentials.adcFile) return { project: info.project, location: info.location, keyFile: this.credentials.adcFile };
+    const key = await this.credentials.read("google");
+    return key?.type === "api_key" && typeof key.key === "string" && key.key ? { apiKey: key.key } : undefined;
+  }
+
   configured(providerId: string) {
     if (this.usesADC(providerId)) {
       const info = this.credentials.adcInfo();

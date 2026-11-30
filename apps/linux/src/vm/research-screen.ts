@@ -8,7 +8,7 @@ const idle = 30_000;
 export const researchScreenModule: VMFactory = (context: VMContext) => {
   if (!visibleResearchEnabled()) return {};
   const timers = new Map<number, ReturnType<typeof setTimeout>>();
-  const show = (call: FunctionCall, url: string) => {
+  const show = (call: FunctionCall, url?: string) => {
     const id = call.conversationId;
     clearTimeout(timers.get(id));
     // Stays on screen while the chat is working (long thinking included), then closes after a quiet spell.
@@ -17,6 +17,7 @@ export const researchScreenModule: VMFactory = (context: VMContext) => {
       timers.delete(id); void context.browser.closeReading(id);
     }, idle));
     arm();
+    if (!url) return;
     // Fire and forget: the view never delays or affects the read itself.
     void context.browser.showReading(id, url).catch(error => context.logs.warning("browser", `research view failed: ${error instanceof Error ? error.message : String(error)}`));
   };
@@ -25,6 +26,8 @@ export const researchScreenModule: VMFactory = (context: VMContext) => {
       if (call.name === "ox.web.fetch" && typeof call.args.url === "string") show(call, call.args.url);
       else if (call.name === "ox.web.search" && typeof call.args.query === "string" && call.args.query.trim())
         show(call, `https://duckduckgo.com/?q=${encodeURIComponent(call.args.query.trim())}`);
+      // Google search pages are drawn by the search module; this keeps the tab's quiet-spell close.
+      else if (call.name === "ox.web.googleSearch" || call.name === "ox.shop.search") show(call);
     },
     conversationRemoved: async id => { clearTimeout(timers.get(id)); timers.delete(id); await context.browser.closeReading(id); },
   };

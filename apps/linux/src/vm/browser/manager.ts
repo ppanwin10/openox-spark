@@ -269,8 +269,30 @@ export class BrowserManager {
   // Visible research (OPENOX_VISIBLE_RESEARCH): one view-only tab per chat in its own anonymous context (no cookies, no logins), following the
   // pages the assistant searches and reads so the chat's Computer screen shows them. The assistant's Browser functions never control it.
   private readers = new Map<number, { context: BrowserContext; live: LivePage; url: string }>();
+  /** Shows a page the Host made (a Google search's results) in the chat's view-only reading tab. */
+  async showReadingContent(conversationId: number, title: string, html: string) {
+    const reader = await this.reader(conversationId);
+    if (!reader) return;
+    reader.url = `content:${title}`; reader.live.usedAt = Date.now();
+    await reader.live.page.setContent(html, { waitUntil: "domcontentloaded", timeout: 10_000 }).catch(() => {});
+  }
+
   async showReading(conversationId: number, url: string) {
     if (this.closed || !/^https?:/i.test(url) || !await resolvesPublic(url).catch(() => false)) return;
+    const reader = await this.reader(conversationId);
+    if (!reader) return;
+    if (reader.url === url) return;
+    reader.url = url; reader.live.usedAt = Date.now();
+    const page = reader.live.page, response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => null);
+    // Sites that turn away an anonymous browser would otherwise show Chrome's error page; show what's being read instead.
+    if (reader.url === url && !page.isClosed() && (!response || response.status() >= 400 || page.url().startsWith("chrome-error:"))) {
+      const host = new URL(url).hostname.replace(/^www\./, ""), escape = (text: string) => text.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+      await page.setContent(`<!doctype html><html><head><meta charset="utf-8"><title>${escape(host)}</title></head><body style="margin:0;height:100vh;display:grid;place-items:center;background:#f5f5f7;font:15px -apple-system,Helvetica,Arial,sans-serif;color:#1d1d1f"><div style="text-align:center;max-width:70%"><div style="font-size:22px;font-weight:600;margin-bottom:8px">Reading ${escape(host)}</div><div style="color:#6e6e73;overflow-wrap:anywhere">${escape(url.slice(0, 200))}</div></div></body></html>`).catch(() => {});
+    }
+  }
+
+  private async reader(conversationId: number) {
+    if (this.closed) return undefined;
     let reader = this.readers.get(conversationId);
     if (!reader || reader.live.page.isClosed()) {
       const browser = (await this.context()).browser();
@@ -291,14 +313,7 @@ export class BrowserManager {
       this.readers.set(conversationId, reader);
       this.publicReads.add(context);
     }
-    if (reader.url === url) return;
-    reader.url = url; reader.live.usedAt = Date.now();
-    const page = reader.live.page, response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => null);
-    // Sites that turn away an anonymous browser would otherwise show Chrome's error page; show what's being read instead.
-    if (reader.url === url && !page.isClosed() && (!response || response.status() >= 400 || page.url().startsWith("chrome-error:"))) {
-      const host = new URL(url).hostname.replace(/^www\./, ""), escape = (text: string) => text.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-      await page.setContent(`<!doctype html><html><head><meta charset="utf-8"><title>${escape(host)}</title></head><body style="margin:0;height:100vh;display:grid;place-items:center;background:#f5f5f7;font:15px -apple-system,Helvetica,Arial,sans-serif;color:#1d1d1f"><div style="text-align:center;max-width:70%"><div style="font-size:22px;font-weight:600;margin-bottom:8px">Reading ${escape(host)}</div><div style="color:#6e6e73;overflow-wrap:anywhere">${escape(url.slice(0, 200))}</div></div></body></html>`).catch(() => {});
-    }
+    return reader;
   }
   async closeReading(conversationId: number) {
     const reader = this.readers.get(conversationId);

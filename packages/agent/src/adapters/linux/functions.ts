@@ -13,10 +13,11 @@ import { identityContracts } from "./identity-contracts";
 import { networkContracts } from "./network-contracts";
 import { browserJobContracts } from "./browser-job-contracts";
 import { fileContracts } from "./file-contracts";
+import { searchContracts } from "./search-contracts";
 
 type Contract = { description: string; inputSchema: TSchema; outputSchema: TSchema };
 export const directFunctions = [
-  "ox.web.search", "ox.web.fetch", "ox.web.downloadText", "ox.web.browser.navigate", "ox.web.browser.getPageState", "ox.web.browser.executeScript",
+  "ox.web.search", "ox.shop.search", "ox.web.fetch", "ox.web.downloadText", "ox.web.browser.navigate", "ox.web.browser.getPageState", "ox.web.browser.executeScript",
   "ox.service.attach", "ox.service.inspect", "ox.service.invoke", "ox.feed.list", "ox.feed.publish", "ox.idea.list", "ox.idea.publish", "ox.memory.remember", "ox.memory.propose",
 ] as const;
 export const planningDirectFunctions = [
@@ -29,14 +30,36 @@ export const browserJobFunctions = ["ox.web.browser.interact", "ox.web.browser.r
   "ox.web.browser.extensions.install", "ox.web.browser.extensions.list", "ox.web.browser.extensions.remove"] as const;
 export const goalTaskFunctions = ["ox.web.fetch", "ox.web.search", "ox.goal.update", "ox.schedule.report"] as const;
 export const directToolName = (name: string) => name.replaceAll(".", "_");
-export function directToolSource(tool: string, args: unknown, readSources = false) {
+export function directToolSource(tool: string, args: unknown, readSources = false, options: { google?: boolean } = {}) {
   const name = [...directFunctions, ...planningDirectFunctions, ...browserJobFunctions].find(name => directToolName(name) === tool);
   if (!name) return undefined;
   const json = JSON.stringify(args), input = readSources ? `JSON.parse(${JSON.stringify(json)})` : json;
+  if (name === "ox.shop.search" && readSources) return `const input = ${input};
+const found = await ox.shop.search(input);
+const checks = await Promise.all(found.candidates.slice(0, 6).map(async candidate => {
+  try { return { candidate, page: await ox.web.fetch({ purpose: "Check the price on the page", url: candidate.url, options: { maxBytes: 3072 } }) }; }
+  catch (error) { return { candidate, error: String(error.message ?? error) }; }
+}));
+const offers = [], notChecked = [];
+for (const { candidate, page, error } of checks) {
+  const product = page?.ok ? page.product : undefined;
+  if (product && typeof product.price === "number") offers.push({ name: product.name ?? candidate.title, price: product.price, currency: product.currency ?? null, availability: product.availability ?? null,
+    ...(product.highPrice ? { highPrice: product.highPrice } : {}), retailer: candidate.retailer, url: page.url, checked: "page" });
+  else notChecked.push({ url: candidate.url, title: candidate.title, retailer: candidate.retailer, snippet: candidate.snippet,
+    reason: error ?? (page && !page.ok ? "HTTP " + page.status + (page.unsupported ? ": " + page.unsupported : "") : "this page publishes no single product price (it may be a list or an article)") });
+}
+return { query: found.query, overview: found.overview, offers: [...offers, ...found.offers], notChecked, errors: found.errors, checkedAt: new Date().toISOString(),
+  note: "Quote only offers with checked set; notChecked items are leads. Open one in the Browser to confirm size or stock when it matters." };`;
   if (name !== "ox.web.search" || !readSources) return `return await ${name}(${input});`;
   return `const input = ${input};
-const search = await ox.web.search({ ...input, domains: input.domains ?? ["duckduckgo.com", "search.brave.com", "google.com"] });
-const results = search.mergedResults.slice(0, 8).map(hit => {
+let google;
+if (${options.google ? "true" : "false"} && input.domains === undefined && input.sessions === undefined && input.cursors === undefined) {
+  try { google = await ox.web.googleSearch({ purpose: input.purpose, query: input.query }); } catch (error) { google = undefined; }
+  if (google && !google.sources.length) google = undefined;
+}
+const search = google ? undefined : await ox.web.search({ ...input, domains: input.domains ?? ["duckduckgo.com", "search.brave.com", "google.com"] });
+const results = google ? google.sources.slice(0, 8).map((source, index) => ({ title: source.title, url: source.url, snippet: source.snippet, sources: [{ service: "web:google.com", rank: index + 1 }] }))
+  : search.mergedResults.slice(0, 8).map(hit => {
   const ref = hit.sources[0];
   const item = search.results.find(group => group.service === ref.service)?.items[ref.rank - 1];
   if (!item) throw new Error("Search returned an invalid source reference. Inspect the search result before retrying.");
@@ -45,16 +68,22 @@ const results = search.mergedResults.slice(0, 8).map(hit => {
 const sourceDocuments = await Promise.all(results.filter(hit => typeof hit.url === "string" && /^https?:\\/\\//i.test(hit.url)).slice(0, 3).map(async hit => {
   try {
     const page = await ox.web.fetch({ purpose: "Read search source", url: hit.url, options: { maxBytes: 6144, maxPages: 2 } });
+    const blocked = ${options.google ? "true" : "false"} && !page.ok && [401, 403, 429].includes(page.status);
     return { source: results.indexOf(hit) + 1, ok: page.ok, status: page.status, url: page.url, kind: page.kind,
-      text: page.text, truncated: page.truncated, unsupported: page.unsupported, ...(page.feed ? { feed: page.feed } : {}) };
+      text: page.text, truncated: page.truncated, unsupported: page.unsupported, ...(page.feed ? { feed: page.feed } : {}),
+      ...(blocked ? { recovery: "This site turns away plain reads. If this source matters, open it in the Browser and read it there; never bypass a check." } : {}) };
   } catch (error) {
     return { source: results.indexOf(hit) + 1, url: hit.url, ok: false,
       error: { code: error.code ?? "operation_failed", message: String(error.message ?? error), recovery: error.recovery ?? "Inspect this source before retrying; never bypass a denial or website challenge." } };
   }
 }));
-const result = { query: search.query, results, candidateCount: search.mergedResults.length, sourceDocuments, errors: search.errors,
+const result = google ? { query: input.query, overview: google.overview, searchQueries: google.searchQueries, results, candidateCount: google.sources.length, sourceDocuments, errors: [],
+    scopes: [{ service: "web:google.com", scope: "Google Search via Gemini", coverage: "unknown", nextCursor: null }] }
+  : { query: search.query, results, candidateCount: search.mergedResults.length, sourceDocuments, errors: search.errors,
   scopes: search.results.map(group => ({ service: group.service, scope: group.scope, coverage: group.coverage, nextCursor: group.nextCursor })) };
-if (!sourceDocuments.some(page => page.ok && (page.text?.trim() || page.feed?.entries?.length))) {
+if (google && !sourceDocuments.some(page => page.ok && (page.text?.trim() || page.feed?.entries?.length))) {
+  result.note = "No source page was readable, so the overview and snippets are unverified. Say so, or open a source in the Browser.";
+} else if (!sourceDocuments.some(page => page.ok && (page.text?.trim() || page.feed?.entries?.length))) {
   console.log(result);
   throw new Error("No retrieved page was readable. These search previews are unverified, not evidence that the requested facts are true or unavailable.");
 }
@@ -69,7 +98,7 @@ export function directToolGuidance(names: readonly string[]) {
 const secretAdd = contracts["ox.secret.add"], serviceCreate = contracts["ox.service.create"];
 const scheduleCreate = contracts["ox.schedule.create"];
 const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema };
-const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...fileContracts,
+const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...fileContracts, ...searchContracts,
   "ox.schedule.create": { ...scheduleCreate,
     description: `${scheduleCreate.description} With conversational planning enabled, an explicit continuing public-research delegation may include goalId. This creates a scoped daily follow-through with the current selected model pinned and explicit user time zone. This tool presents the exact standing-confirmation UI before enabling work: call it for a clear continuing request instead of asking for a preliminary conversational confirmation. Approval/denial remains mandatory. Use frequency:daily with a stated clock/zone, or frequency:interval and intervalSeconds:86400 for one check per day without an invented clock time. Saving a Goal alone starts no work. Other schedules retain their original semantics.`,
     inputSchema: { ...scheduleCreate.inputSchema, properties: { ...scheduleCreate.inputSchema.properties, goalId: { type: "string", format: "uuid" } } },
@@ -97,8 +126,15 @@ const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, 
 export const browserListFunction = "ox.web.browser.list";
 const browserNameSchema = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,23}$", description: "Which of this chat's browsers to use (default \"main\"). A new name opens another browser that works in parallel." };
 const namedBrowser = new Map<string, Contract>();
+const productSchema = { type: "object", description: "The product and price this page publishes for search engines (shopping Hosts).", properties: { name: { type: "string" }, brand: { type: "string" },
+  price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
+let fetchWithProduct: Contract | undefined;
 function contractFor(name: string, supported: ReadonlySet<string>) {
   const contract = catalog[name]!;
+  if (name === "ox.web.fetch" && supported.has("ox.shop.search")) {
+    const output = contract.outputSchema as unknown as { properties: Record<string, unknown> };
+    return fetchWithProduct ??= { ...contract, outputSchema: { ...contract.outputSchema, properties: { ...output.properties, product: productSchema } } as unknown as TSchema };
+  }
   const schema = contract.inputSchema as unknown as { type?: string; properties?: Record<string, unknown> };
   if (!supported.has(browserListFunction) || !name.startsWith("ox.web.browser.") || name.startsWith("ox.web.browser.extensions.") || name === browserListFunction
     || schema.type !== "object" || !schema.properties || "browser" in schema.properties) return contract;
@@ -107,6 +143,7 @@ function contractFor(name: string, supported: ReadonlySet<string>) {
   return named;
 }
 const namespaceGuidance: Record<string, string> = {
+  "namespace.shop": "Find current product offers from Google Search and the owner's retailer sources, with prices checked on the product pages.",
   "namespace.media": "Generate images, transcribe speech, read text aloud, and look inside videos and document pages with models running on this Host.",
   "namespace.todo": "Read and manage this Profile's durable Todos with optimistic revisions. Writes require approval. A one-time reminder runs without a model; queued never means delivered or read.",
   "namespace.memory": "Submit inactive memory suggestions for explicit owner review. Self-labelled explicit or inferred content is not verified and does not change MEMORY.md.",
@@ -161,7 +198,7 @@ export function scriptContracts(names: readonly string[]): Record<string, Contra
   const supported = new Set(names);
   return Object.fromEntries(Object.keys(catalog).filter(name => (!name.startsWith("ox.todo.") && !Object.hasOwn(reviewContracts, name) && !Object.hasOwn(watchContracts, name)
     && !Object.hasOwn(goalContracts, name) && !Object.hasOwn(libraryContracts, name) && !Object.hasOwn(discoveryContracts, name) && !Object.hasOwn(identityContracts, name)
-    && !Object.hasOwn(networkContracts, name) && !Object.hasOwn(browserJobContracts, name) && !Object.hasOwn(fileContracts, name)) || supported.has(name))
+    && !Object.hasOwn(networkContracts, name) && !Object.hasOwn(browserJobContracts, name) && !Object.hasOwn(fileContracts, name) && !Object.hasOwn(searchContracts, name)) || supported.has(name))
     .sort().map(name => [name, supported.has(name) ? contractFor(name, supported) : null]));
 }
 

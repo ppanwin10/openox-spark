@@ -18,7 +18,7 @@ interface Run { tools: string[]; result: Record<string, any> | undefined; prompt
 async function journey(gates: Record<string, string>, call: { name: string; arguments: object }, options: { fail?: boolean; before?: (api: Run["api"]) => Promise<void> } = {}) {
   const data = await mkdtemp(join(tmpdir(), "openox-google-search-"));
   const env: Record<string, string> = { OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_EVIDENCE_ONLY: "0", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
-    OPENOX_GOOGLE_SEARCH: "0", OPENOX_SHOPPING: "0", OPENOX_BROWSER_JOBS: "1", OPENOX_VISIBLE_RESEARCH: "1", OX_HOST_TEST_ORIGINS: "https://duckduckgo.com,https://search.brave.com,https://www.google.com", ...gates };
+    OPENOX_GOOGLE_SEARCH: "0", OPENOX_SHOPPING: "0", OPENOX_BROWSER_JOBS: "0", OPENOX_VISIBLE_RESEARCH: "0", OPENOX_IMPLICIT_PUBLIC_READS: "1", OX_HOST_TEST_ORIGINS: "https://duckduckgo.com,https://search.brave.com,https://www.google.com,https://www.uscis.gov,https://law.example,https://shop.example,https://vertexaisearch.cloud.google.com", ...gates };
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
   const native = globalThis.fetch, generate = googleSearchBackend.generate, run: Run = { tools: [], result: undefined, prompts: [], engine: [], reading: [], requests: [], api: async () => undefined };
@@ -101,7 +101,7 @@ async function journey(gates: Record<string, string>, call: { name: string; argu
 const search = { name: "ox_web_search", arguments: { purpose: "Search the web", query: "USCIS I-765 fee" } };
 
 test("GS-01/04/05: search uses Google Search first, reads its resolved sources and shows a Google Search page", async () => {
-  const run = await journey({ OPENOX_GOOGLE_SEARCH: "1" }, search);
+  const run = await journey({ OPENOX_GOOGLE_SEARCH: "1", OPENOX_BROWSER_JOBS: "1", OPENOX_VISIBLE_RESEARCH: "1" }, search);
   expect(run.prompts.length).toBe(1);
   expect(run.engine).toEqual([]);
   const result = run.result!;

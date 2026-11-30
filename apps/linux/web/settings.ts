@@ -2,6 +2,7 @@ import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, menu
 import { h, icon, type IconName } from "./dom";
 import { hostText, languagePreference, locale, t } from "./i18n";
 import { foldersSettings } from "./folders";
+import { shoppingSettings } from "./shopping";
 import { avatar, connectRepositoryForm, importServiceFile, keepFocus, repositoryRow, serviceRow, skillsContent, skillsSettings, type RepositoryRow, type SecretRow, type ServiceRow } from "./capabilities";
 import { qrCode } from "./qr";
 import { openWhatsNew } from "./onboarding";
@@ -17,10 +18,10 @@ export type Provider = { id: string; name: string; configured: boolean; custom: 
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
-  features?: { folders?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean } };
+  features?: { folders?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 export type SettingsTab = "general" | "connections" | "models" | "profile" | "security" | "about" | "permissions" | "services" | "repositories" | "secrets"
-  | "wallet" | "channels" | "data" | "voice" | "help" | "legal" | "browser" | "skills" | "folders";
+  | "wallet" | "channels" | "data" | "voice" | "help" | "legal" | "browser" | "skills" | "folders" | "shopping";
 export type Theme = "system" | "light" | "dark";
 type MediaFeature = { id: "transcription" | "speech" | "image"; model: string; state: string };
 type ServedModel = { weights: string; ids: string[]; added: string[]; contextLength: number | null };
@@ -50,9 +51,9 @@ const deferredTabs: SettingsTab[] = ["wallet", "channels", "voice"];
 export const settingsTabs: SettingsTab[] = [...primaryTabs, ...capabilityTabs, ...deferredTabs];
 export const museSettingsTabs: SettingsTab[] = ["general", "services", "secrets", "permissions", "security", "data", "help", "legal"];
 /** Rich pages add Muse's Browser section after General, then Skills (Muse has none; the owner asked to see and manage them). */
-export const richSettingsTabs: SettingsTab[] = ["browser", "skills", "folders"];
+export const richSettingsTabs: SettingsTab[] = ["browser", "skills", "folders", "shopping"];
 const richSettings = () => host?.settings()?.features?.richPages === true && host?.settings()?.features?.permissions === true;
-const museTabs = (): SettingsTab[] => richSettings() ? ["general", "browser", "skills", ...host?.settings()?.features?.folders ? ["folders" as SettingsTab] : [], ...museSettingsTabs.slice(1).flatMap(tab => tab === "help" ? ["voice", tab] as SettingsTab[] : [tab])] : museSettingsTabs;
+const museTabs = (): SettingsTab[] => richSettings() ? ["general", "browser", "skills", ...host?.settings()?.features?.folders ? ["folders" as SettingsTab] : [], ...host?.settings()?.features?.shopping ? ["shopping" as SettingsTab] : [], ...museSettingsTabs.slice(1).flatMap(tab => tab === "help" ? ["voice", tab] as SettingsTab[] : [tab])] : museSettingsTabs;
 const tabs: Record<SettingsTab, { icon: IconName; label: () => string }> = {
   general: { icon: "gear", label: () => t("settingsGeneral") },
   connections: { icon: "host", label: () => t("hostConnections") },
@@ -73,6 +74,7 @@ const tabs: Record<SettingsTab, { icon: IconName; label: () => string }> = {
   browser: { icon: "globe", label: () => t("museBrowser") },
   skills: { icon: "tools", label: () => t("skills") },
   folders: { icon: "folder", label: () => t("folders") },
+  shopping: { icon: "dollar", label: () => t("shopping") },
 };
 const museLabels: Partial<Record<SettingsTab, () => string>> = { services: () => t("museConnectors"), secrets: () => t("museSecureStore"), security: () => t("devices") };
 const museIcons: Partial<Record<SettingsTab, IconName>> = { services: "grid", secrets: "safe", permissions: "hand", security: "devices",
@@ -292,7 +294,8 @@ function renderBody() {
   const target = body;
   const run = { general: museSettings() ? museGeneral : general, connections, models, profile, security: museSettings() ? museDevices : security, about,
     permissions, services, repositories, secrets, wallet: museExternal, channels: museExternal, data: museData, voice: richSettings() ? museVoice : museExternal, help: museHelp, legal: museLegal,
-    browser: richSettings() ? museBrowser : (() => host.show(null)), skills: richSettings() ? museSkills : profile, folders: richSettings() && host.settings()?.features?.folders ? museFolders : profile }[current];
+    browser: richSettings() ? museBrowser : (() => host.show(null)), skills: richSettings() ? museSkills : profile, folders: richSettings() && host.settings()?.features?.folders ? museFolders : profile,
+    shopping: richSettings() && host.settings()?.features?.shopping ? museShopping : profile }[current];
   return Promise.resolve(run(target, settings, live)).catch(error => {
     if (!live()) return;
     const message = museSettings() && error instanceof TypeError && (error.message === "Failed to fetch" || error.message === "Load failed")
@@ -906,6 +909,11 @@ function heading(title: string, sub: boolean) {
 
 async function museFolders(target: HTMLElement, _settings: Settings, live: () => boolean) {
   const page = await foldersSettings({ live, refresh: () => refreshSettings("folders") });
+  if (page && live()) swap(target, page);
+}
+
+async function museShopping(target: HTMLElement, _settings: Settings, live: () => boolean) {
+  const page = await shoppingSettings({ live, refresh: () => refreshSettings("shopping") });
   if (page && live()) swap(target, page);
 }
 

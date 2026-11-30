@@ -4,10 +4,11 @@ import { Approvals } from "../approvals";
 import type { VMContext } from "../context";
 import { fetchResource, webURL } from "./client";
 import { htmlMarkdown, yahooQuoteText } from "./defuddle";
+import { pageProduct, productLine } from "./product";
 import { parseFeed } from "./feed";
 import { kindOf, limits, webFilename } from "./media";
 import { limitText } from "./text";
-import { blockedPagesEnabled, evidenceOnlyEnabled, fetchFindEnabled, renderedReadsEnabled } from "../../config";
+import { blockedPagesEnabled, evidenceOnlyEnabled, fetchFindEnabled, renderedReadsEnabled, shoppingEnabled } from "../../config";
 
 export const botCheck = [/<title>\s*(just a moment\.{0,3}|attention required!?\s*\|\s*cloudflare|access denied|are you a robot\??|security check)\s*<\/title>/i,
   /\/cdn-cgi\/challenge-platform\/(h|orchestrate)\//i, /captcha-delivery\.com/i, /\bpx-captcha\b/i, /enable javascript and cookies to continue/i, /sorry, you have been blocked/i];
@@ -129,7 +130,9 @@ export async function webFetch(call: FunctionCall, context: VMContext, quoteSymb
     if (markdown === undefined && result.ok) {
       throw new OxError("operation_failed", `${call.name}: HTML document has no readable content`, "The page may need JavaScript or be empty. Try the site's feed, API or another page.");
     }
-    return { ...result, ...(renderedURL ? { url: renderedURL, redirected: renderedURL !== response.requested } : {}), ...limitText(pick(markdown ?? ""), maxBytes) };
+    const product = shoppingEnabled() && result.ok ? pageProduct(html) : undefined;
+    return { ...result, ...(renderedURL ? { url: renderedURL, redirected: renderedURL !== response.requested } : {}),
+      ...limitText((product ? productLine(product) : "") + pick(markdown ?? ""), maxBytes), ...(product ? { product } : {}) };
   }
   if (kind === "text") {
     const decoded = decodeText(response.data, response.headers["content-type"]);
