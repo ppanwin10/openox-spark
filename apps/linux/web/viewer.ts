@@ -8,7 +8,7 @@ type Contact = { id: number; x: number; y: number };
 type Gesture = { kind: "start" | "move" | "end" | "cancel"; points: Contact[]; at: number };
 type MouseInput = { type: "mouse"; kind: "move" | "down" | "up" | "cancel"; x: number; y: number; button: "none" | "left" | "middle" | "right"; buttons: number; clicks: number; modifiers: number };
 type Input = { type: "tap"; x: number; y: number } | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number } | { type: "text"; text: string }
-  | MouseInput | { type: "key"; key: string } | { type: "back" } | { type: "forward" } | { type: "reload" } | { type: "touch"; events: Gesture[] };
+  | MouseInput | { type: "key"; key: string } | { type: "back" } | { type: "forward" } | { type: "reload" } | { type: "touch"; events: Gesture[] } | { type: "navigate"; url: string };
 const coarse = matchMedia("(pointer: coarse)"), gestureLimit = 200;
 
 const specialKeys = new Set(["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Delete", "Home", "End", "PageUp", "PageDown", "Space"]);
@@ -20,10 +20,10 @@ export async function refreshOpenPages() {
 }
 export const isPageOpen = (id: string) => openIDs.has(id);
 export function pagesChanged() { void current?.refresh(); }
-export function openViewer(id: string, handoff?: Handoff, container?: HTMLElement, focusPage = true) {
+export function openViewer(id: string, handoff?: Handoff, container?: HTMLElement, focusPage = true, options: { address?: boolean } = {}) {
   const replacing = !!current;
   current?.close(false);
-  current = new Viewer(id, handoff, container, focusPage, replacing && !!(history.state as { oxViewer?: string } | null)?.oxViewer);
+  current = new Viewer(id, handoff, container, focusPage, replacing && !!(history.state as { oxViewer?: string } | null)?.oxViewer, options);
   return current;
 }
 export const viewerOpenIn = (container: HTMLElement) => !!current && current.within(container);
@@ -57,7 +57,7 @@ class Viewer {
   private onResize = () => { clearTimeout(this.resizing); this.resizing = setTimeout(() => this.connect(), 300); };
   private onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && document.activeElement !== this.stage) { event.preventDefault(); this.close(); } };
 
-  constructor(id: string, handoff?: Handoff, container: HTMLElement = document.body, focusPage = true, replace = false) {
+  constructor(id: string, handoff?: Handoff, container: HTMLElement = document.body, focusPage = true, replace = false, options: { address?: boolean } = {}) {
     this.id = id;
     this.handoff = handoff;
     this.previousFocus = document.activeElement;
@@ -86,6 +86,14 @@ class Viewer {
               this.keys.hidden = !this.keys.hidden;
               if (!this.keys.hidden) text.focus();
             } }, icon("keyboard", 18)))),
+        // Browsers tab: the owner can type an address into the agent's browser.
+        options.address ? h("form", { className: "viewer-address", "data-testid": "viewer-address", onsubmit: (event: Event) => {
+          event.preventDefault();
+          const field = (event.currentTarget as HTMLFormElement).querySelector("input")!, value = field.value.trim();
+          if (!value) return;
+          const url = /^https?:\/\//i.test(value) ? value : /^[\w-]+(\.[\w-]+)+(\/|$)/.test(value) ? `https://${value}` : `https://duckduckgo.com/?q=${encodeURIComponent(value)}`;
+          this.send({ type: "navigate", url }); field.blur();
+        } }, h("input", { className: "field", type: "text", inputmode: "url", placeholder: t("browserAddress"), "aria-label": t("browserAddress"), autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-testid": "viewer-address-input" })) : null,
         this.tabs, this.stage, this.keys,
         handoff ? h("div", { className: "viewer-handoff", "data-testid": "viewer-handoff" },
           h("div", { className: "viewer-handoff-text" }, h("div", { className: "label" }, t("waitingForYou")), h("p", {}, handoff.body)),

@@ -19,6 +19,8 @@ export function folderBackend(grants: () => FolderGrant[]): FileBackend {
   const locate = (path: string, mutation = false) => {
     const parts = path.split("/").filter(Boolean);
     if (parts.some(part => part === "." || part === ".." || part.includes("\0"))) throw new FileError("invalid", "Invalid folder path", path);
+    // Hidden files (.git, .env, .vscode…) stay out of reach, as in listings: writing them could run code on the owner's computer.
+    if (parts.slice(1).some(hidden)) throw new FileError("permission_denied", "Hidden files in shared folders are not available to the agent", path);
     const [id, ...rest] = parts;
     if (!id) return { grant: undefined, directory: "", rest };
     const grant = grants().find(item => item.id === id);

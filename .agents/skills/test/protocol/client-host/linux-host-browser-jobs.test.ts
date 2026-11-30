@@ -1048,11 +1048,14 @@ test("Agent presence SS-01 with presence and rich pages, the assistant's live sc
   const out = process.env.OPENOX_TEST_ARTIFACTS;
   try {
     const desktop = await session.open(1280, 860);
+    let pageChecks = 0;
+    desktop.on("request", request => { if (/\/api\/pages\?conversation=/.test(request.url())) pageChecks++; });
     // A page left from an earlier job doesn't open the column on its own; a new job does.
     expect(await desktop.getByTestId("muse-agent").count()).toBe(0);
     expect((await session.send(session.id, `await ox.web.browser.navigate({ purpose: "Check the cart", url: BASE + "/cart" });\nreturn "checked";`)).status).toBe(202);
     await desktop.getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
     await session.settle(session.id);
+    expect(pageChecks).toBeLessThan(12);
     expect(await desktop.getByTestId("muse-agent-screen").isVisible()).toBe(true);
     if (out) await desktop.screenshot({ path: join(out, "ss-1280.png"), animations: "disabled" });
     await desktop.close();
@@ -1118,6 +1121,81 @@ test("Phone sizes MP-25 with rich pages the phone uses Muse's sizes (52 px tab b
   } finally { await session.browser.close(); await stopHost(session.host); }
 }, 150_000);
 
+test("Visible research VR-01 with the gate, pages the assistant reads show on the chat's Computer screen in a view-only tab it doesn't control; without the gate nothing opens", async () => {
+  for (const gate of [true, false]) {
+    const session = await presenceSession(true, true, gate ? { OPENOX_VISIBLE_RESEARCH: "1", OPENOX_MULTI_BROWSER: "1" } : {});
+    const out = process.env.OPENOX_TEST_ARTIFACTS;
+    try {
+      const chat = (await (await api(session.host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;
+      await session.send(chat, `const page = await ox.web.fetch({ purpose: "Read the cart", url: BASE + "/cart" });
+const browsers = typeof ox.web.browser.list === "function" ? (await ox.web.browser.list({ purpose: "List" })).browsers.length : -1;
+return "read " + page.status + " browsers " + browsers;`);
+      await session.settle(chat);
+      const owners = async () => (await (await api(session.host, `/api/pages?conversation=${chat}`)).json() as { pages: { owner: string; url: string }[] }).pages;
+      if (!gate) { expect(await owners()).toEqual([]); continue; }
+      for (let i = 0; i < 50 && !(await owners()).some(page => page.owner === `browser:${chat}#reading` && page.url.endsWith("/cart")); i++) await Bun.sleep(100);
+      expect((await owners()).map(page => page.owner)).toEqual([`browser:${chat}#reading`]);
+      const view = (await (await api(session.host, `/api/conversations/${chat}`)).json()) as { blocks: { kind: { type: string; items?: { text?: string }[] } }[] };
+      expect(view.blocks.filter(block => block.kind.type === "agentContent").flatMap(block => (block.kind.items ?? []).map(item => item.text ?? "")).join("\n")).toContain("browsers 0");
+      const desktop = await session.open(1280, 860);
+      await desktop.goto(desktop.url().replace(/#.*$/, `#/c/${chat}`));
+      if (!await desktop.getByTestId("muse-agent").isVisible()) await desktop.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
+      await desktop.getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
+      expect(await desktop.getByTestId("browser-panel-site").textContent()).toContain("127.0.0.1");
+      if (out) await desktop.screenshot({ path: join(out, "vr-1280.png"), animations: "disabled" });
+      await desktop.close();
+    } finally { await session.browser.close(); await stopHost(session.host); }
+  }
+}, 240_000);
+
+test("Browsers tab BT-01 with rich pages and several browsers, the agent's Browsers tab lists every open browser; + starts one the owner drives from an address bar, and the agent can be asked to take over", async () => {
+  const session = await presenceSession(true, true, { OPENOX_MULTI_BROWSER: "1" });
+  const out = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    for (const [width, height] of [[390, 844], [1280, 860]] as const) {
+      const page = await session.open(width, height);
+      if (!await page.getByTestId("muse-agent").isVisible()) await page.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
+      await page.getByTestId("muse-agent-browsers").click();
+      await page.getByTestId("browser-row").first().waitFor();
+      const before = await page.getByTestId("browser-row").count();
+      expect(await page.getByTestId("browsers-count").textContent()).toBe(before === 1 ? "1 browser task" : `${before} browser tasks`);
+      expect(await page.getByTestId("browser-row").first().textContent()).toContain("127.0.0.1");
+      await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>("[data-testid=browser-row] img")].every(image => image.complete && image.naturalWidth > 0), undefined, { timeout: 10_000 });
+      expect(await page.getByTestId("muse-agent-screen").isVisible().catch(() => false)).toBe(false);
+      if (out) await page.screenshot({ path: join(out, `bt-${width}-list.png`), animations: "disabled" });
+      if (width === 390) {
+        await page.getByTestId("browsers-new").click();
+        await page.getByTestId("viewer-address-input").waitFor();
+        await page.getByTestId("viewer-address-input").fill(`${base}/login`);
+        await page.getByTestId("viewer-address-input").press("Enter");
+        for (let i = 0; i < 50; i++) {
+          const pages = (await (await api(session.host, "/api/pages")).json() as { pages: { url: string }[] }).pages;
+          if (pages.some(item => item.url.endsWith("/login"))) break;
+          await Bun.sleep(100);
+        }
+        expect((await (await api(session.host, "/api/pages")).json() as { pages: { url: string }[] }).pages.some(item => item.url.endsWith("/login"))).toBe(true);
+        if (out) await page.screenshot({ path: join(out, `bt-${width}-viewer.png`), animations: "disabled" });
+        await page.getByTestId("viewer-close").click();
+        await page.waitForFunction(count => document.querySelectorAll("[data-testid=browser-row]").length === count + 1, before, { timeout: 10_000 });
+      }
+      const row = page.getByTestId("browser-row").first();
+      await row.getByTestId("browser-take-over").click();
+      await page.waitForFunction(id => location.hash === `#/c/${id}`, session.id);
+      await page.getByTestId("composer-input").or(page.locator("textarea").first()).waitFor();
+      expect(await page.locator("textarea").first().inputValue()).toContain("Take over the browser I opened on 127.0.0.1");
+      await page.close();
+    }
+    const plain = await presenceSession(true, true);
+    try {
+      const page = await plain.open(1280, 860);
+      if (!await page.getByTestId("muse-agent").isVisible()) await page.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
+      await page.getByTestId("muse-agent-activity").waitFor();
+      expect(await page.getByTestId("muse-agent-browsers").count()).toBe(0);
+      await page.close();
+    } finally { await plain.browser.close(); await stopHost(plain.host); }
+  } finally { await session.browser.close(); await stopHost(session.host); }
+}, 240_000);
+
 test("Agent presence AP-07 with rich answers the status under the avatar is a short Muse-style label (two to four words, the site it's on), not the step's full purpose", async () => {
   const { host, browser, id, open, send, settle } = await presenceSession(true, true);
   try {
@@ -1167,6 +1245,13 @@ test("Agent presence AP-08 with rich answers on a phone the avatar opens the age
     expect(layout.tabsTop! - layout.agent![1]).toBeLessThan(60);
     expect(layout.page).toBeLessThanOrEqual(390);
     if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "agent-sheet-390.png"), animations: "disabled" });
+    // Keyboard and screen readers: the handle is a labelled Close button, and Escape closes the sheet.
+    expect(await page.getByTestId("muse-agent-handle").getAttribute("aria-label")).toBe("Close");
+    await page.keyboard.press("Escape");
+    await agent.waitFor({ state: "detached" });
+    await page.getByTestId("agent-presence-avatar").click();
+    await agent.waitFor();
+    await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))));
     await page.mouse.click(195, 30);
     await agent.waitFor({ state: "detached" });
     const fresh = (await (await api(host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;

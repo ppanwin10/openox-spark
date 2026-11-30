@@ -2319,7 +2319,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-rich-pages] .muse-agent-screen .browser-panel-site:not([hidden]) { display: block; }
   :root[data-rich-pages] .muse-agent-screen .browser-panel[data-variant="column"] .browser-panel-stage { order: 1; width: 100%; height: auto; aspect-ratio: 16 / 10; border-radius: 12px; }
   :root[data-rich-pages] .muse-agent-screen .browser-panel-actions { order: 2; }
-  :root[data-rich-pages] .muse-agent-handle { display: block; flex: none; position: relative; width: 48px; height: 4px; margin: 12px auto 12px; border-radius: 2px; background: var(--text-tertiary); touch-action: none; }
+  :root[data-rich-pages] .muse-agent-handle { display: block; flex: none; position: relative; width: 48px; height: 4px; margin: 12px auto 12px; padding: 0; border: 0; border-radius: 2px; background: var(--text-tertiary); touch-action: none; appearance: none; -webkit-appearance: none; cursor: grab; }
+  :root[data-rich-pages] .muse-agent-handle:focus-visible { outline: 2px solid var(--accent, #1893FF); outline-offset: 6px; }
   :root[data-rich-pages] .muse-agent-handle::before { content: ""; position: absolute; inset: -14px -60px; }
   :root[data-rich-pages] .muse-agent > .muse-agent-tabs { margin-top: 4px; }
 }
@@ -2384,3 +2385,19 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-rich-pages] .muse-shell .agent-presence-status { font-size: 12px; line-height: 16px; }
   :root[data-rich-pages] .muse-shell .chat-stage > .scroller[data-scrolled] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 48px); mask-image: linear-gradient(to bottom, transparent 0, #000 48px); }
 }
+
+/* Rich pages, several browsers: the agent's Browsers tab (Muse app) and the viewer's address bar. */
+.muse-browsers-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 12px; }
+.muse-browsers-head .muse-section-heading { margin: 0; }
+.muse-browsers-add { width: 36px; height: 36px; border-radius: 50%; background: var(--surface-secondary); }
+.muse-browser-row { display: flex; align-items: center; gap: 8px; min-height: 64px; }
+.muse-browser-open { appearance: none; display: flex; flex: 1; min-width: 0; align-items: center; gap: 14px; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.muse-browser-thumb { flex: none; width: 80px; height: 52px; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-secondary); }
+.muse-browser-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.muse-browser-text { display: flex; flex-direction: column; min-width: 0; }
+.muse-browser-text strong { font-size: 15px; line-height: 20px; font-weight: 500; }
+.muse-browser-text small { overflow: hidden; color: var(--text-secondary); font-size: 14px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-address { display: flex; padding: 0 12px 8px; }
+.viewer-address .field { flex: 1; min-width: 0; height: 36px; font-size: 16px; }
+/* The Browsers tab is the list of screens, so the single Computer box above it is hidden there (like Muse). */
+:root[data-rich-pages] .muse-agent[data-tab="browsers"] > .muse-agent-screen { display: none; }

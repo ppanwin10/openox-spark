@@ -1,7 +1,8 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { crc32, deflateRaw, inflateRaw } from "node:zlib";
+import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 import { OxError, type FunctionCall } from "@openox/agent/linux";
 import type { VMContext, VMFactory } from "./context";
@@ -15,8 +16,11 @@ const stemOf = (path: string) => basename(path, extname(path));
 const textDoc = new Set(["docx", "doc", "odt", "rtf"]), sheet = new Set(["xlsx", "xls", "ods"]), slides = new Set(["pptx", "ppt", "odp"]);
 const markup = new Set(["md", "markdown", "txt", "html", "htm"]), tables = new Set(["csv", "tsv", "json"]);
 const escape = (text: string) => text.replace(/[&<>"]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]!);
-const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
-const crc32 = (data: Uint8Array) => { let c = ~0; for (const byte of data) c = crcTable[(c ^ byte) & 0xFF]! ^ (c >>> 8); return ~c >>> 0; };
+// zlib on its thread pool, so packing or unpacking a large archive doesn't stall the Host.
+const deflate = promisify(deflateRaw), inflate = promisify(inflateRaw) as (data: Uint8Array, options: { maxOutputLength: number }) => Promise<Buffer>;
+const hiddenPart = (path: string) => path.split("/").some(part => part.startsWith(".") || part === "Icon\r");
+// LibreOffice's HTML import loads remote images; drop remote URLs so a converted file can't send data anywhere.
+const offline = (html: string) => html.replace(/\b(src|href|srcset|background|poster|data)\s*=\s*(["']?)\s*(?:https?:|\/\/|ftp:)[^"'\s>]*\2/gi, "").replace(/url\(\s*(["']?)\s*(?:https?:|\/\/)[^)]*\)/gi, "none").replace(/@import[^;]+;/gi, "");
 const page = (body: string, title: string) => `<!doctype html><html><head><meta charset="utf-8"><title>${escape(title)}</title><style>
 body{font:15px/1.5 -apple-system,"Segoe UI",Helvetica,Arial,"PingFang SC","Noto Sans CJK SC",sans-serif;color:#1d1d1f;margin:40px auto;max-width:760px;padding:0 24px}
 h1{font-size:26px;margin:0 0 16px}h2{font-size:20px;margin:24px 0 8px}h3{font-size:16px}table{border-collapse:collapse;margin:12px 0}th,td{border:1px solid #d0d0d0;padding:6px 10px;text-align:left}
@@ -29,11 +33,19 @@ function fail(call: FunctionCall, message: string, recovery = "Check the file an
 
 async function run(tool: string, args: string[], signal: AbortSignal, timeout = 180_000, env: Record<string, string> = {}) {
   const child = Bun.spawn([tool, ...args], { stdout: "pipe", stderr: "ignore", stdin: "ignore", detached: true, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env } });
+  let timedOut = false;
   const kill = () => { try { process.kill(-child.pid, "SIGKILL"); } catch {} };
-  const timer = setTimeout(kill, timeout);
+  const timer = setTimeout(() => { timedOut = true; kill(); }, timeout);
   signal.addEventListener("abort", kill, { once: true });
-  try { const output = await new Response(child.stdout).text(); return { code: await child.exited, output }; }
+  try { const output = await new Response(child.stdout).text(); return { code: await child.exited, output, timedOut }; }
   finally { clearTimeout(timer); signal.removeEventListener("abort", kill); kill(); }
+}
+/** A helper tool's result, or the reason it failed: stopped, timed out or a non-zero exit (damaged or protected input). */
+function checked(call: FunctionCall, result: { code: number; output: string; timedOut: boolean }, what: string) {
+  if (call.signal.aborted) throw new OxError("cancelled", `${call.name}: stopped`, "Stop. Do not retry unless the user asks.");
+  if (result.timedOut) throw new OxError("timeout", `${call.name}: ${what} took too long`, "Try a smaller file or fewer pages.");
+  if (result.code !== 0) throw new OxError("operation_failed", `${call.name}: ${what} failed; the file may be damaged or protected`, "Don't retry the same file unchanged.");
+  return result;
 }
 
 // LibreOffice runs with the Host's own profile (never the user's), one conversion at a time because a profile can't be shared.
@@ -49,8 +61,7 @@ async function officeOnce(call: FunctionCall, scratch: string, input: string, ta
   const out = join(scratch, `out-${crypto.randomUUID()}`);
   await mkdir(out, { recursive: true, mode: 0o700 });
   await run(tool, ["--headless", "--norestore", "--nolockcheck", "--nodefault", `-env:UserInstallation=${pathToFileURL(officeProfile || join(scratch, "lo-profile")).href}`,
-    ...infilter ? [`--infilter=${infilter}`] : [], "--convert-to", target, "--outdir", out, input], call.signal, 180_000, { HOME: scratch });
-  if (call.signal.aborted) throw new OxError("cancelled", `${call.name}: stopped`, "Stop. Do not retry unless the user asks.");
+    ...infilter ? [`--infilter=${infilter}`] : [], "--convert-to", target, "--outdir", out, input], call.signal, 180_000, { HOME: scratch }).then(result => checked(call, result, "LibreOffice"));
   const files = (await readdir(out)).sort().map(name => join(out, name));
   if (!files.length) throw new OxError("operation_failed", `${call.name}: LibreOffice could not convert ${basename(input)}`, "The file may be damaged or protected; don't retry it unchanged.");
   return files;
@@ -137,10 +148,10 @@ ${text("PH", "30pt", 'fo:font-weight="bold" fo:color="#1d1d1f"', 'fo:text-align=
 <office:master-styles><style:master-page style:name="Default" style:page-layout-name="PM" draw:style-name="DP"/></office:master-styles><office:body><office:presentation>${pages}</office:presentation></office:body></office:document>`;
 }
 
-function zipArchive(entries: { name: string; data: Uint8Array }[]) {
+async function zipArchive(entries: { name: string; data: Uint8Array }[]) {
   const parts: Uint8Array[] = [], central: Uint8Array[] = []; let offset = 0;
   for (const entry of entries) {
-    const name = new TextEncoder().encode(entry.name), packed = deflateRawSync(entry.data), crc = crc32(entry.data);
+    const name = new TextEncoder().encode(entry.name), packed = await deflate(entry.data), crc = crc32(entry.data);
     const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x0800, 6); local.writeUInt16LE(8, 8);
     local.writeUInt32LE(crc, 14); local.writeUInt32LE(packed.length, 18); local.writeUInt32LE(entry.data.length, 22); local.writeUInt16LE(name.length, 26);
     const head = Buffer.alloc(46); head.writeUInt32LE(0x02014b50, 0); head.writeUInt16LE(20, 4); head.writeUInt16LE(20, 6); head.writeUInt16LE(0x0800, 8); head.writeUInt16LE(8, 10);
@@ -151,7 +162,11 @@ function zipArchive(entries: { name: string; data: Uint8Array }[]) {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
   return new Uint8Array(Buffer.concat([...parts, directory, end]));
 }
-function unzipArchive(call: FunctionCall, bytes: Uint8Array) {
+async function unzipArchive(call: FunctionCall, bytes: Uint8Array) {
+  try { return await readArchive(call, bytes); }
+  catch (error) { if (error instanceof RangeError) fail(call, "the zip is damaged"); throw error; }
+}
+async function readArchive(call: FunctionCall, bytes: Uint8Array) {
   const data = Buffer.from(bytes), entries: { name: string; data: Uint8Array }[] = [];
   let end = -1;
   for (let i = data.length - 22; i >= Math.max(0, data.length - 65_557); i--) if (data.readUInt32LE(i) === 0x06054b50) { end = i; break; }
@@ -160,17 +175,21 @@ function unzipArchive(call: FunctionCall, bytes: Uint8Array) {
   for (let n = data.readUInt16LE(end + 10); n > 0; n--) {
     if (data.readUInt32LE(at) !== 0x02014b50) fail(call, "the zip's directory is damaged");
     const method = data.readUInt16LE(at + 10), packed = data.readUInt32LE(at + 20), size = data.readUInt32LE(at + 24), nameLength = data.readUInt16LE(at + 28);
-    const extra = data.readUInt16LE(at + 30), comment = data.readUInt16LE(at + 32), local = data.readUInt32LE(at + 42), flags = data.readUInt16LE(at + 8);
+    const extra = data.readUInt16LE(at + 30), comment = data.readUInt16LE(at + 32), local = data.readUInt32LE(at + 42), flags = data.readUInt16LE(at + 8), crc = data.readUInt32LE(at + 16);
     const name = data.subarray(at + 46, at + 46 + nameLength).toString(flags & 0x800 ? "utf8" : "latin1");
     at += 46 + nameLength + extra + comment;
-    if (name.endsWith("/") || name.startsWith("__MACOSX/") || basename(name) === ".DS_Store") continue;
+    if (name.endsWith("/") || name.startsWith("__MACOSX/") || hiddenPart(name.replaceAll("\\", "/"))) continue;
     if (name.startsWith("/") || name.split(/[\\/]/).some(part => part === ".." || part === "")) continue;
     if (data.readUInt16LE(local + 6) & 1) fail(call, "the zip is password-protected", "Ask the user for an unprotected copy.");
     const start = local + 30 + data.readUInt16LE(local + 26) + data.readUInt16LE(local + 28), raw = data.subarray(start, start + packed);
-    total += size;
-    if (entries.length >= entryLimit || total > sizeLimit) throw new OxError("resource_limit", `${call.name}: the zip has more than ${entryLimit} files or 200 MB`, "Ask the user for a smaller archive.");
+    if (start + packed > data.length) fail(call, `${name} runs past the end of the zip`);
+    // The header's size is the archive's claim: cap the inflate there and check the real size and CRC, so a crafted entry can't expand without bound.
+    if (entries.length >= entryLimit || total + size > sizeLimit) throw new OxError("resource_limit", `${call.name}: the zip has more than ${entryLimit} files or 200 MB`, "Ask the user for a smaller archive.");
     if (method !== 0 && method !== 8) fail(call, `${name} uses an unsupported compression method`);
-    entries.push({ name: name.replaceAll("\\", "/"), data: method === 8 ? new Uint8Array(inflateRawSync(raw)) : new Uint8Array(raw) });
+    const content = method === 8 ? new Uint8Array(await inflate(raw, { maxOutputLength: Math.max(1, size) }).catch(() => fail(call, `${name} is damaged or larger than it claims`))) : new Uint8Array(raw);
+    if (content.length !== size || crc32(content) !== crc) fail(call, `${name} is damaged`);
+    total += content.length;
+    entries.push({ name: name.replaceAll("\\", "/"), data: content });
   }
   return entries;
 }
@@ -217,11 +236,11 @@ export const fileToolsModule: VMFactory = (context: VMContext) => {
         await writeFile(local, input.data, { mode: 0o600 });
         if (to === "txt") {
           const tool = Bun.which("pdftotext"); if (!tool) throw new OxError("not_supported", `${call.name}: needs pdftotext on this Host`, "Read the PDF with ox.fs.read instead.");
-          const result = await run(tool, ["-layout", local, "-"], call.signal);
+          const result = checked(call, await run(tool, ["-layout", local, "-"], call.signal), "pdftotext");
           files = [await save(call, await destination(call, toPath, ["txt"]), result.output)];
         } else {
           const tool = Bun.which("pdftoppm"); if (!tool) throw new OxError("not_supported", `${call.name}: needs pdftoppm (poppler) on this Host`, "Tell the user this conversion isn't available.");
-          await run(tool, ["-r", "150", "-png", "-f", "1", "-l", String(pageLimit), local, join(scratch, "page")], call.signal);
+          checked(call, await run(tool, ["-r", "150", "-png", "-f", "1", "-l", String(pageLimit), local, join(scratch, "page")], call.signal), "pdftoppm");
           const pages = (await readdir(scratch)).filter(name => /^page-\d+\.png$/.test(name)).sort((a, b) => Number(/\d+/.exec(a)![0]) - Number(/\d+/.exec(b)![0]));
           if (!pages.length) throw new OxError("operation_failed", `${call.name}: the PDF could not be rendered`, "The file may be damaged; don't retry it unchanged.");
           const base = toPath.replace(/\.png$/i, "");
@@ -232,7 +251,7 @@ export const fileToolsModule: VMFactory = (context: VMContext) => {
         await writeFile(local, input.data, { mode: 0o600 });
         const pdf = await office(call, scratch, local, "pdf"), tool = Bun.which("pdftoppm");
         if (!tool) throw new OxError("not_supported", `${call.name}: needs pdftoppm (poppler) on this Host`, "Convert to .pdf instead.");
-        await run(tool, ["-r", "150", "-png", "-f", "1", "-l", String(pageLimit), pdf[0]!, join(scratch, "page")], call.signal);
+        checked(call, await run(tool, ["-r", "150", "-png", "-f", "1", "-l", String(pageLimit), pdf[0]!, join(scratch, "page")], call.signal), "pdftoppm");
         const pages = (await readdir(scratch)).filter(name => /^page-\d+\.png$/.test(name)).sort((a, b) => Number(/\d+/.exec(a)![0]) - Number(/\d+/.exec(b)![0]));
         const base = toPath.replace(/\.png$/i, "");
         files = [];
@@ -256,7 +275,7 @@ export const fileToolsModule: VMFactory = (context: VMContext) => {
         else files = await one(await viaOffice(csvText(table), "csv", to, "Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,true,false,false"));
       } else if (markup.has(from) && ["docx", "odt", "rtf", "doc", "html"].includes(to)) {
         if (to === "html") files = [await save(call, await destination(call, toPath, ["html"]), html())];
-        else files = await one(await viaOffice(html(), "html", to === "docx" ? "docx:MS Word 2007 XML" : to, "HTML (StarWriter)"));
+        else files = await one(await viaOffice(offline(html()), "html", to === "docx" ? "docx:MS Word 2007 XML" : to, "HTML (StarWriter)"));
       } else if ((from === "md" || from === "markdown" || from === "txt") && ["pptx", "odp"].includes(to)) {
         files = await one(await viaOffice(outlineSlides(text(), title), "fodp", to === "pptx" ? "pptx:Impress MS PowerPoint 2007 XML" : to));
       } else fail(call, `converting .${from} to .${to} isn't supported`, "Use a supported pair from ox.fs.convert's description, for example write CSV or Markdown first, then convert it.");
@@ -286,7 +305,7 @@ export const fileToolsModule: VMFactory = (context: VMContext) => {
         for (const item of call.args.paths as string[]) await collect(call, profilePath(item, call.conversationId), "", entries, total);
         const names = new Set<string>();
         for (const entry of entries) { let name = entry.name, n = 2; while (names.has(name)) name = entry.name.replace(/(\.[^./]+)?$/, ` (${n++})$1`); names.add(entry.name = name); }
-        const archive = zipArchive(entries);
+        const archive = await zipArchive(entries);
         await save(call, to, archive);
         context.logs.info("files", `zip entries=${entries.length} bytes=${archive.length}`);
         return { path: to, entries: entries.length, bytes: archive.length };
@@ -296,7 +315,7 @@ export const fileToolsModule: VMFactory = (context: VMContext) => {
         if (!folder || reserved.has(folder.split("/")[0]!) || /\/(conversation\.json|turns\.jsonl)$/.test(folder)) throw new OxError("permission_denied", `${call.name}: files can't be extracted there`, "Extract into this chat's folder or a shared folder.");
         if (await exists(call, folder) && (await call.profile.listFiles(folder)).length) throw new OxError("already_exists", `${call.name}: ${folder} isn't empty`, "Choose a new folder name.");
         const files: string[] = [];
-        for (const entry of unzipArchive(call, archive.data)) files.push(await save(call, `${folder}/${entry.name}`, entry.data));
+        for (const entry of await unzipArchive(call, archive.data)) files.push(await save(call, `${folder}/${entry.name}`, entry.data));
         context.logs.info("files", `unzip entries=${files.length}`);
         return { path: folder, files };
       }),

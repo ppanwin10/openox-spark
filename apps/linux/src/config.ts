@@ -33,6 +33,8 @@ export const browserJobsEnabled = () => process.env.OPENOX_BROWSER_JOBS === "1";
 export const fileToolsEnabled = () => process.env.OPENOX_FILE_TOOLS === "1";
 /** Folders on this computer the owner shares with the agent, under mounts/<name>/. */
 export const folderAccessEnabled = () => process.env.OPENOX_FOLDER_ACCESS === "1";
+/** A view-only tab follows the pages the assistant searches and reads, so the Computer screen shows its research (like Muse). */
+export const visibleResearchEnabled = () => browserJobsEnabled() && process.env.OPENOX_VISIBLE_RESEARCH === "1";
 export const multiBrowserEnabled = () => browserJobsEnabled() && process.env.OPENOX_MULTI_BROWSER === "1";
 export const richAnswersEnabled = () => assistantVoiceEnabled() && process.env.OPENOX_RICH_ANSWERS === "1";
 export const agentPresenceEnabled = () => museParityEnabled() && process.env.OPENOX_AGENT_PRESENCE === "1";

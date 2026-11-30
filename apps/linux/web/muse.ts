@@ -13,7 +13,7 @@ import { withRailTooltip } from "./rail-tooltip";
 import { spaceIcon, type SpaceIcon } from "./space-icon";
 import { onShowScheduledTasks, openAllTasks, openTaskDialog, taskRow, type ScheduledTask } from "./scheduled-tasks";
 
-export type AgentTab = "activity" | "approvals" | "identity";
+export type AgentTab = "activity" | "approvals" | "browsers" | "identity";
 type Chat = { id: number; title: string; unread: boolean };
 export interface MuseHost extends SearchHost {
   conversations(): Chat[];
@@ -39,6 +39,10 @@ export interface MuseHost extends SearchHost {
   computerAvailable(): boolean;
   renderComputer(body: HTMLElement): () => void;
   navigate(hash: string): void;
+  browsersAvailable?(): boolean;
+  openBrowser?(pageId: string): void;
+  draftIn?(conversationId: number, text: string): void;
+  newChat?(): Promise<number>;
 }
 let panel: { element: HTMLElement; host: MuseHost; tab: AgentTab; attentionLimit: number; tasksExpanded: boolean; lifetime: AbortController } | undefined;
 let generation = 0, portraitRequest = 0, refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -303,16 +307,21 @@ export function museAgent(host: MuseHost, tab: AgentTab) {
   if (document.documentElement.hasAttribute("data-rich-pages")) {
     // Phones: Muse opens the agent as a bottom sheet over the chat; drag the handle down or tap outside to close it
     const phone = () => matchMedia("(max-width: 599px)").matches, close = () => host.openAgent(null, true);
-    const handle = h("span", { className: "muse-agent-handle", "aria-hidden": "true", "data-testid": "muse-agent-handle" });
+    // The handle is also the sheet's labelled Close button for keyboards and screen readers (the hero with the X is hidden on phones).
+    const handle = h("button", { type: "button", className: "muse-agent-handle", "aria-label": t("close"), title: t("close"), "data-testid": "muse-agent-handle", onclick: () => { if (!dragged) close(); } });
+    let dragged = false;
     let start: number | null = null;
-    handle.addEventListener("pointerdown", event => { start = event.clientY; handle.setPointerCapture(event.pointerId); });
+    handle.addEventListener("pointerdown", event => { start = event.clientY; dragged = false; handle.setPointerCapture(event.pointerId); });
     handle.addEventListener("pointermove", event => { if (start !== null) element.style.transform = `translateY(${Math.max(0, event.clientY - start)}px)`; });
-    const end = (event: PointerEvent) => { if (start === null) return; const moved = event.clientY - start; start = null; element.style.transform = ""; if (moved > 80) close(); };
+    const end = (event: PointerEvent) => { if (start === null) return; const moved = event.clientY - start; start = null; element.style.transform = ""; dragged = Math.abs(moved) > 6; if (moved > 80) close(); };
     handle.addEventListener("pointerup", end); handle.addEventListener("pointercancel", end);
     element.append(handle);
     const signal = panel.lifetime.signal;
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && phone() && element.isConnected && !document.querySelector("dialog[open], .menu, .viewer")) { event.preventDefault(); close(); }
+    }, { signal, capture: true });
     setTimeout(() => document.addEventListener("pointerdown", event => {
-      if (!phone() || !element.isConnected || element.contains(event.target as Node) || (event.target as Element).closest?.("dialog, .menu")) return;
+      if (!phone() || !element.isConnected || element.contains(event.target as Node) || (event.target as Element).closest?.("dialog, .menu, .viewer")) return;
       event.preventDefault(); close();
     }, { signal, capture: true }), 0);
   }
@@ -329,7 +338,8 @@ export function museAgent(host: MuseHost, tab: AgentTab) {
       h("span", { className: "muse-connection-dot", "aria-hidden": "true" }, icon("spark", 10)), t(host.online() ? "museConnected" : "museDisconnected")),
     h("span", { className: "muse-agent-identity-status", hidden: true, "data-testid": "muse-identity-status" }));
   const tabs: { id: AgentTab; name: IconName; label: string }[] = [
-    { id: "activity", name: "activity", label: t("museActivity") }, { id: "approvals", name: "shieldCheck", label: t("museApprovals") }, { id: "identity", name: "identity", label: t("museIdentity") }];
+    { id: "activity", name: "activity", label: t("museActivity") }, { id: "approvals", name: "shieldCheck", label: t("museApprovals") },
+    ...browsersAvailable(host) ? [{ id: "browsers" as const, name: "monitor" as const, label: t("museBrowsers") }] : [], { id: "identity", name: "identity", label: t("museIdentity") }];
   const body = h("div", { id: "muse-agent-content", className: "muse-agent-body", role: "tabpanel",
     "aria-labelledby": `muse-tab-${tab}`, "data-testid": "muse-agent-body" });
   const screen = host.computerAvailable() ? h("section", { className: "muse-agent-screen", "aria-label": t("computerTitle"), "data-testid": "muse-agent-screen" }) : null;
@@ -362,6 +372,7 @@ async function renderAgentBody(element: HTMLElement, host: MuseHost, tab: AgentT
   try {
     if (tab === "activity") await renderActivity(body, host, active);
     else if (tab === "identity") await renderIdentity(body, host, active);
+    else if (tab === "browsers" && browsersAvailable(host)) await renderBrowsers(body, host, active);
     else if (host.approvalHistoryAvailable()) await renderHistory(body, host, active);
     else body.replaceChildren(h("h3", { className: "muse-section-heading" }, t("museApprovalsHistory")),
       h("p", { className: "muse-panel-note", "data-testid": "muse-approvals-unavailable" }, t("museApprovalsUnavailable")));
@@ -461,6 +472,37 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
   if (notices.warning) body.append(h("p", { className: "form-error", role: "alert", "data-testid": "muse-attention-warning" }, hostText(notices.warning)));
   if (!notices.notifications.length) updates.append(h("p", { className: "muse-panel-note", "data-testid": "muse-attention-empty" }, t("museAttentionEmpty")));
   else draw();
+}
+// Rich pages with several browsers: Muse's Browsers tab lists every browser the agent has open, working or not; the owner can open one,
+// drive it, start a new one with +, and ask the agent to take it over.
+const browsersAvailable = (host: MuseHost) => document.documentElement.hasAttribute("data-rich-pages") && host.computerAvailable() && host.browsersAvailable?.() === true;
+type BrowserPage = { id: string; owner: string; label: string; conversationId: number | null; url: string; title: string };
+const siteOf = (url: string) => { try { return new URL(url).host.replace(/^www\./, ""); } catch { return ""; } };
+async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => boolean) {
+  const { pages } = await api<{ pages: BrowserPage[] }>("/api/pages");
+  if (!active()) return;
+  const browsers = pages.filter(page => page.conversationId !== null && /^browser:\d+(:[a-z0-9-]+)?$/.test(page.owner));
+  const stamp = Date.now();
+  const add = h("button", { type: "button", className: "icon-button muse-browsers-add", "aria-label": t("browserNew"), title: t("browserNew"), "data-testid": "browsers-new", onclick: async () => {
+    add.disabled = true;
+    try {
+      const chat = await host.newChat!();
+      const { page } = await api<{ page: BrowserPage }>("/api/pages", { method: "POST", json: { conversation: chat } });
+      host.openBrowser!(page.id);
+    } catch (error) { failed(error); } finally { add.disabled = false; }
+  } }, icon("plus", 18)) as HTMLButtonElement;
+  const row = (page: BrowserPage) => {
+    const site = siteOf(page.url) || page.title || "";
+    return h("div", { className: "muse-browser-row", "data-testid": "browser-row", "data-page": page.id },
+      h("button", { type: "button", className: "muse-browser-open", "data-testid": "browser-open", "aria-label": `${page.label}${site ? `, ${site}` : ""}`, onclick: () => host.openBrowser!(page.id) },
+        h("span", { className: "muse-browser-thumb" }, h("img", { src: `/api/pages/${encodeURIComponent(page.id)}/snapshot?t=${stamp}`, alt: "" })),
+        h("span", { className: "muse-browser-text" }, h("strong", {}, page.label), h("small", {}, site))),
+      h("button", { type: "button", className: "icon-button", "aria-label": t("browserTakeOver"), title: t("browserTakeOver"), "data-testid": "browser-take-over",
+        onclick: () => host.draftIn?.(page.conversationId!, t("browserTakeOverDraft", { site: site || page.label })) }, icon("chat", 18)));
+  };
+  body.replaceChildren(h("div", { className: "muse-browsers-head" },
+    h("h3", { className: "muse-section-heading", "data-testid": "browsers-count" }, t(browsers.length === 1 ? "browserTasksOne" : "browserTasks", { count: browsers.length })), add),
+    ...browsers.length ? browsers.map(row) : [h("p", { className: "muse-panel-note", "data-testid": "browsers-empty" }, t("browsersEmpty"))]);
 }
 async function renderIdentity(body: HTMLElement, host: MuseHost, active: () => boolean) {
   const rich = document.documentElement.hasAttribute("data-rich-pages");

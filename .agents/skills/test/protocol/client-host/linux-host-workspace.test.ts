@@ -11113,6 +11113,14 @@ test("Goal dialog GD-01 with rich pages a goal opens Muse's dialog over the Goal
     await page.goto(`${base}/#/goals/${goal.id}`);
     await page.getByTestId("goal-dialog").waitFor();
     expect(await page.locator(".goal-create").isVisible()).toBe(true);
+    // The link opens its dialog once: after closing, the route is #/goals and later goal changes don't reopen it.
+    await page.keyboard.press("Escape");
+    await page.getByTestId("goal-dialog").waitFor({ state: "detached" });
+    await page.waitForFunction(() => location.hash === "#/goals");
+    const current = ((await dcRead(await api("/api/goals"))).goals as { id: string; revision: string }[]).find(item => item.id === goal.id)!;
+    await dcRead(await api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: current.revision, headline: "Checked again", status: "Still on track." } }));
+    await page.waitForTimeout(1_500);
+    expect(await page.getByTestId("goal-dialog").count()).toBe(0);
     await context.close();
   } finally { await browser.close(); }
 }, false, false, true)), 120_000);
@@ -11314,6 +11322,37 @@ test("File tools FT-05 with rich pages a reply's saved files show as file cards 
   expect(problems).toEqual([]);
 }))), 300_000);
 
+test("File tools FT-06 a crafted zip can't expand past what it claims, hidden entries aren't extracted, and a damaged PDF fails instead of saving empty text", async () => withFileTools(() => dataControlsFixture(async () => {
+  await learnProvider();
+  const id = await conversation();
+  const { deflateRawSync, crc32 } = await import("node:zlib");
+  const entry = (name: string, data: Buffer, claimed = data.length) => ({ name: Buffer.from(name), data, packed: deflateRawSync(data), claimed });
+  const zip = (entries: ReturnType<typeof entry>[]) => {
+    const parts: Buffer[] = [], central: Buffer[] = []; let offset = 0;
+    for (const item of entries) {
+      const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 8); local.writeUInt32LE(crc32(item.data), 14);
+      local.writeUInt32LE(item.packed.length, 18); local.writeUInt32LE(item.claimed, 22); local.writeUInt16LE(item.name.length, 26);
+      const head = Buffer.alloc(46); head.writeUInt32LE(0x02014b50, 0); head.writeUInt16LE(20, 4); head.writeUInt16LE(20, 6); head.writeUInt16LE(8, 10); head.writeUInt32LE(crc32(item.data), 16);
+      head.writeUInt32LE(item.packed.length, 20); head.writeUInt32LE(item.claimed, 24); head.writeUInt16LE(item.name.length, 28); head.writeUInt32LE(offset, 42);
+      parts.push(local, item.name, item.packed); central.push(head, item.name); offset += 30 + item.name.length + item.packed.length;
+    }
+    const directory = Buffer.concat(central), end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...parts, directory, end]);
+  };
+  const put = (path: string, body: Uint8Array | string) => api(`/api/files/content?path=${encodeURIComponent(path)}&overwrite=1`, { method: "PUT", body });
+  await put("in/bomb.zip", zip([entry("big.txt", Buffer.alloc(1_000_000, 65), 1_000)]));
+  await put("in/hidden.zip", zip([entry("notes.txt", Buffer.from("ok")), entry(".git/config", Buffer.from("[core]\n\tfsmonitor = touch /tmp/pwned\n")), entry("app/.env", Buffer.from("KEY=1"))]));
+  await put("in/broken.pdf", "%PDF-1.7\nthis is not really a pdf\n");
+  const { result } = await value<Record<string, unknown>>(id, `const out = {};
+out.bomb = await ox.fs.unzip({ purpose: "Unzip", from: "/in/bomb.zip", to: "/out/bomb" }).then(value => value.files.length, error => error.code);
+out.hidden = await ox.fs.unzip({ purpose: "Unzip", from: "/in/hidden.zip", to: "/out/hidden" }).then(value => value.files.join(","), error => error.code + " " + error.message);
+out.pdf = await ox.fs.convert({ purpose: "Convert", from: "/in/broken.pdf", to: "/out/broken.txt" }).then(value => value.path, error => error.code);
+return JSON.stringify(out);`);
+  expect(result).toEqual({ bomb: "invalid_argument", hidden: "out/hidden/notes.txt", pdf: "operation_failed" });
+  for (const path of ["out/bomb/big.txt", "out/broken.txt", "out/hidden/.git/config"]) expect({ path, status: (await api(`/api/files/content?path=${encodeURIComponent(path)}`)).status }).toEqual({ path, status: 404 });
+})), 120_000);
+
 test("File tools FT-04 without the gate there are no convert, zip or unzip functions", async () => dataControlsFixture(async () => {
   await learnProvider();
   const { result } = await value<{ convert: string; zip: string }>(await conversation(), `return JSON.stringify({ convert: typeof ox.fs.convert, zip: typeof ox.fs.zip });`);
@@ -11324,7 +11363,7 @@ test("Folder access FA-01..03 with the gate the owner shares a folder in their h
   const home = await mkdtemp(join(tmpdir(), "openox-home-")), previous = { HOME: process.env.HOME, gate: process.env.OPENOX_FOLDER_ACCESS };
   await mkdir(join(home, "Taxes/2026"), { recursive: true }); await mkdir(join(home, "Library")); await mkdir(join(home, ".secret"));
   await writeFile(join(home, "Taxes/summary.txt"), "Total due: $420\n"); await writeFile(join(home, "Taxes/2026/w2.csv"), "Employer,Wages\nContoso,98000\n");
-  await writeFile(join(home, "outside.txt"), "not shared"); await symlink(join(home, "outside.txt"), join(home, "Taxes/link.txt"));
+  await writeFile(join(home, "outside.txt"), "not shared"); await writeFile(join(home, "Taxes/.env"), "SECRET=1"); await symlink(join(home, "outside.txt"), join(home, "Taxes/link.txt"));
   process.env.HOME = home; process.env.OPENOX_FOLDER_ACCESS = "1";
   try {
     await withFileTools(() => dataControlsFixture(async () => {
@@ -11342,6 +11381,7 @@ out.csv = (await ox.fs.read({ purpose: "Read", path: "/mounts/Taxes/2026/w2.csv"
 out.write = await ox.fs.write({ purpose: "Write", path: "/mounts/Taxes/new.txt", content: "x" }).then(() => "written", error => error.code);
 out.remove = await ox.fs.rm({ purpose: "Remove", path: "/mounts/Taxes/summary.txt" }).then(() => "removed", error => error.code);
 out.link = await ox.fs.read({ purpose: "Read", path: "/mounts/Taxes/link.txt" }).then(() => "read", error => error.code);
+out.hiddenRead = await ox.fs.read({ purpose: "Read", path: "/mounts/Taxes/.env" }).then(() => "read", error => error.code);
 out.convert = await ox.fs.convert({ purpose: "Convert", from: "/mounts/Taxes/2026/w2.csv", to: "w2.xlsx" }).then(value => value.path, error => error.code + " " + error.message);
 return JSON.stringify(out);`);
       expect(result.list).toBe("2026,summary.txt");
@@ -11350,11 +11390,15 @@ return JSON.stringify(out);`);
       expect(result.write).not.toBe("written");
       expect(result.remove).not.toBe("removed");
       expect(result.link).not.toBe("read");
+      expect(result.hiddenRead).not.toBe("read");
       expect(result.convert).toBe(`conversations/${id}/w2.xlsx`);
       expect(await readFile(join(home, "Taxes/summary.txt"), "utf8")).toBe("Total due: $420\n");
       expect((await api("/api/folders", { method: "POST", json: { path: "~/Taxes", access: "readWrite" } })).status).toBe(200);
-      const edit = await value<{ write: string }>(id, `return JSON.stringify({ write: await ox.fs.write({ purpose: "Write", path: "/mounts/Taxes/notes.md", content: "# Notes" }).then(() => "written", error => error.code) });`);
+      const edit = await value<{ write: string; git: string }>(id, `return JSON.stringify({ write: await ox.fs.write({ purpose: "Write", path: "/mounts/Taxes/notes.md", content: "# Notes" }).then(() => "written", error => error.code),
+  git: await ox.fs.write({ purpose: "Write", path: "/mounts/Taxes/.git/config", content: "[core]" }).then(() => "written", error => error.code) });`);
       expect(edit.result.write).toBe("written");
+      expect(edit.result.git).not.toBe("written");
+      expect(await readFile(join(home, "Taxes/.git/config"), "utf8").catch(() => "absent")).toBe("absent");
       expect(await readFile(join(home, "Taxes/notes.md"), "utf8")).toBe("# Notes");
       expect((await api("/api/folders/Taxes", { method: "DELETE" })).status).toBe(200);
       const gone = await value<{ read: string }>(id, `return JSON.stringify({ read: await ox.fs.read({ purpose: "Read", path: "/mounts/Taxes/summary.txt" }).then(() => "read", error => error.code) });`);

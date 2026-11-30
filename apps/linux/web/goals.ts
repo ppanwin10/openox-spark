@@ -18,6 +18,11 @@ export function refreshGoals() {
 }
 const describe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch" ? t("requestResultUnavailable") : hostText(error instanceof Error ? error.message : String(error));
 const goalHash = (id: string) => `#/goals/${encodeURIComponent(id)}`;
+// A #/goals/<id> link opens its dialog once; afterwards the route returns to #/goals (firing hashchange, so the app's route updates too) and re-renders don't reopen it.
+function leaveGoalLink() {
+  if (activeView) activeView.id = null;
+  if (location.hash !== "#/goals") location.replace("#/goals");
+}
 
 function progressNotes(goal: Goal, schedules: ScheduleRow[]) {
   const sources = new Set(schedules.flatMap(({ lastReport }) => lastReport?.goalRevision === goal.revision
@@ -178,7 +183,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
         if (document.activeElement === document.body) returnFocus(focused);
       }
     }
-    if (completed && here()) { if (success) success(); else void renderGoals(context, id); }
+    if (completed && here()) { if (success) success(); else void renderGoals(context, activeView?.context === context ? activeView.id : id); }
   };
   const complete = (goal: Goal, detail = false) => {
     const input = h("input", { type: "checkbox", checked: goal.completed, "data-testid": detail ? "goal-complete" : `goal-complete-${goal.id}`,
@@ -290,7 +295,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
           { at: goal.createdAt, kind: "created" as const, headline: "", detail: lines[0] ?? "" }];
       };
       const openGoal = (goal: Goal) => {
-        const view = sheet({ testID: "goal-dialog", className: "goal-dialog", label: goal.title, onClose: () => { if (location.hash !== "#/goals") history.replaceState(null, "", "#/goals"); } });
+        const view = sheet({ testID: "goal-dialog", className: "goal-dialog", label: goal.title, onClose: leaveGoalLink });
         view.dialog.setAttribute("role", "dialog");
         const actions: HTMLButtonElement = h("button", { type: "button", className: "icon-button goal-dialog-tool", "aria-label": t("goalActions"), title: t("goalActions"), "data-testid": "goal-dialog-menu",
           onclick: () => menu(actions, goalActions(goal, () => view.close())) }, icon("more", 18));
@@ -342,7 +347,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
           } }, icon(name, 22), h("span", {}, area), icon("chevron", 18)); })),
         progressNotice, error, reload);
       const linked = id ? state.goals.find(item => item.id === id) : undefined;
-      if (id && !linked) { history.replaceState(null, "", "#/goals"); toast(t("goalGone")); }
+      if (id && !linked) { leaveGoalLink(); toast(t("goalGone")); }
       if (linked) queueMicrotask(() => { if (here() && !document.querySelector('[data-testid="goal-dialog"]')) openGoal(linked); });
     } else {
       const more = h("button", { type: "button", className: "icon-button muse-goals-menu", "aria-label": t("moreOptions"), "data-testid": "goals-menu",

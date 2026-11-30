@@ -1,4 +1,4 @@
-import { browserJobsEnabled } from "./config";
+import { browserJobsEnabled, multiBrowserEnabled } from "./config";
 import type { Host } from "./host";
 import { HTTPError, json, payload } from "./http";
 import { isPageKey } from "./vm/browser/manager";
@@ -40,6 +40,7 @@ function input(body: Record<string, unknown>): PageInput {
     case "text": if (typeof body.text === "string" && body.text) return { type: "text", text: body.text }; break;
     case "key": if (typeof body.key === "string" && isPageKey(body.key)) return { type: "key", key: body.key }; break;
     case "back": case "forward": case "reload": return { type: body.type };
+    case "navigate": if (multiBrowserEnabled() && typeof body.url === "string" && body.url.length <= 2_048 && /^https?:\/\//i.test(body.url)) return { type: "navigate", url: body.url }; break;
   }
   throw new HTTPError(400, "Unsupported page input");
 }
@@ -95,6 +96,14 @@ export async function pagesRoute(host: Host, request: Request, url: URL, parts: 
     const conversation = url.searchParams.get("conversation");
     const pages = host.browser.list().filter(page => conversation === null || String(page.conversationId) === conversation);
     return json({ pages: await Promise.all(pages.map(page => host.browser.state(page))) });
+  }
+  if (!id && request.method === "POST" && multiBrowserEnabled()) {
+    const body = await payload<{ conversation?: unknown; url?: unknown }>(request);
+    const conversation = Number(body.conversation), url = typeof body.url === "string" && body.url ? body.url : undefined;
+    if (!Number.isSafeInteger(conversation) || conversation <= 0) throw new HTTPError(400, "Send the chat to open the browser in");
+    await host.profile.summary(conversation).catch(() => { throw new HTTPError(404, "Chat not found"); });
+    const live = await host.browser.openForOwner(conversation, url).catch(error => { throw new HTTPError(400, error instanceof Error ? error.message : String(error)); });
+    return json({ page: await host.browser.state(live) }, { status: 201 });
   }
   const live = id ? host.browser.find(id) : undefined;
   if (!live) throw new HTTPError(404, "This page is no longer open");

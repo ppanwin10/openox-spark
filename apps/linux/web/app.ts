@@ -29,10 +29,10 @@ function showComputer() {
   else if (!computerDismissed && state.settings?.features?.richPages) void openForLivePage();
 }
 // Rich pages with presence: like Muse, the column opens to the live screen while the assistant is working with a page in this chat.
-let livePageCheck = false;
+let livePageCheck = false, busyChecked: number | null = null;
 async function openForLivePage() {
   const id = chatID();
-  if (id === null || livePageCheck || state.view?.summary.id !== id || !state.view.busy) return;
+  if (id === null || livePageCheck || state.agent || computerDismissed || !wide.matches || state.view?.summary.id !== id || !state.view.busy) return;
   livePageCheck = true;
   try {
     const { pages } = await api<{ pages: { conversationId: number | null; owner: string }[] }>(`/api/pages?conversation=${id}`).catch(() => ({ pages: [] }));
@@ -986,6 +986,7 @@ function connectEvents() {
     pagesChanged();
     browserPanel?.refresh(); computerView?.refresh();
     if (!state.agent && state.route.name === "chat") showComputer();
+    if (state.agent === "browsers") refreshMuseAgent();
 
     void refreshOpenPages().then(() => {
       if (state.route.name !== "chat" || !state.view?.blocks.some(block => JSON.stringify(block.kind).includes('"page"'))) return;
@@ -1579,6 +1580,21 @@ const museHost: MuseHost = {
     showAgentPanel(tab, true);
   },
   navigate: hash => go(hash),
+  // Browsers tab (rich pages, several browsers): open a live browser with an address bar; draft a take-over message in its chat; start a chat for a new browser.
+  browsersAvailable: () => state.settings?.features?.multiBrowser === true,
+  openBrowser: (pageId: string) => { openViewer(pageId, undefined, undefined, true, { address: true }); },
+  draftIn: (conversationId: number, text: string) => {
+    const key = String(conversationId);
+    if (!state.drafts.get(key)) state.drafts.set(key, text);
+    if (!wide.matches) museHost.openAgent(null);
+    // Already in that chat: put the message in the composer now, since the route doesn't change.
+    if (chatID() === conversationId && composerRefs) {
+      const field = composerRefs.textarea;
+      if (!field.value.trim()) { field.value = text; field.dispatchEvent(new Event("input", { bubbles: true })); }
+      field.focus();
+    } else go(`#/c/${conversationId}`);
+  },
+  newChat: async () => { const { id } = await api<{ id: number }>("/api/conversations", { method: "POST", json: {} }); scheduleList(); return id; },
 };
 
 function promptContext(pending: boolean): PromptContext {
@@ -2700,7 +2716,12 @@ function renderConversation(initial = false) {
   const view = state.view;
   if (!view || view.summary.id !== shownId()) return false;
   browserPanel?.update(view); computerView?.update(view); updatePresence(view);
-  if (view?.busy && !state.agent && museMode() && presenceMode() && state.settings?.features?.richPages && state.settings.features.browserJobs) void openForLivePage();
+  // Once per busy period; later pages arrive through the "pages" event.
+  if (!view?.busy) busyChecked = null;
+  else if (busyChecked !== view.summary.id && !state.agent && museMode() && presenceMode() && state.settings?.features?.richPages && state.settings.features.browserJobs) {
+    busyChecked = view.summary.id;
+    void openForLivePage();
+  }
   const users = userCount(view);
   if (state.optimistic && (state.optimistic.id !== view.summary.id || users > state.optimistic.users)) state.optimistic = null;
   const resolve = resolver(view.summary.id);

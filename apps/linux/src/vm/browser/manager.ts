@@ -24,6 +24,7 @@ export interface Gesture { kind: "start" | "move" | "end" | "cancel"; points: Co
 export interface PageState { id: string; owner: string; label: string; conversationId: number | null; url: string; title: string; viewport: { width: number; height: number } }
 export interface MouseInput { type: "mouse"; kind: "move" | "down" | "up" | "cancel"; x: number; y: number; button: "none" | "left" | "middle" | "right"; buttons: number; clicks: number; modifiers: number }
 export type PageInput =
+  | { type: "navigate"; url: string }
   | { type: "tap"; x: number; y: number }
   | MouseInput
   | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number }
@@ -263,6 +264,43 @@ export class BrowserManager {
       await isolated.close();
       this.publicReads.delete(isolated);
     }
+  }
+
+  // Visible research (OPENOX_VISIBLE_RESEARCH): one view-only tab per chat in its own anonymous context (no cookies, no logins), following the
+  // pages the assistant searches and reads so the chat's Computer screen shows them. The assistant's Browser functions never control it.
+  private readers = new Map<number, { context: BrowserContext; live: LivePage; url: string }>();
+  async showReading(conversationId: number, url: string) {
+    if (this.closed || !/^https?:/i.test(url) || !await resolvesPublic(url).catch(() => false)) return;
+    let reader = this.readers.get(conversationId);
+    if (!reader || reader.live.page.isClosed()) {
+      const browser = (await this.context()).browser();
+      if (!browser) return;
+      const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: false, viewport: defaultViewport, locale: "en-US",
+        ...(this.userAgent ? { userAgent: this.userAgent } : {}), proxy: { server: await this.proxy.url(), bypass: "<-loopback>" } });
+      await context.route("**/*", async route => {
+        const request = route.request(), target = request.url(), scheme = target.slice(0, target.indexOf(":") + 1).toLowerCase();
+        if (["data:", "blob:", "about:"].includes(scheme)) return route.fallback();
+        if (request.method() !== "GET" || !["http:", "https:"].includes(scheme) || ["media", "font", "websocket"].includes(request.resourceType()) || !await resolvesPublic(target).catch(() => false))
+          return route.abort("blockedbyclient");
+        return route.fallback();
+      });
+      await context.routeWebSocket(/.*/, socket => socket.close({ code: 1008, reason: "View-only research tab" }));
+      const page = await context.newPage();
+      context.on("page", popup => { if (popup !== page) void popup.close().catch(() => {}); });
+      reader = { context, live: this.register(page, `browser:${conversationId}#reading`, "Reading", conversationId), url: "" };
+      this.readers.set(conversationId, reader);
+      this.publicReads.add(context);
+    }
+    if (reader.url === url) return;
+    reader.url = url; reader.live.usedAt = Date.now();
+    await reader.live.page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+  }
+  async closeReading(conversationId: number) {
+    const reader = this.readers.get(conversationId);
+    if (!reader) return;
+    this.readers.delete(conversationId); this.publicReads.delete(reader.context);
+    await reader.context.close().catch(() => {});
+    this.pages.delete(reader.live.id); this.options.onChange();
   }
 
   async readPublic(url: string, selector: string | null, signal: AbortSignal) {
@@ -648,7 +686,22 @@ export class BrowserManager {
       case "back": await page.goBack({ timeout: 15_000 }).catch(() => null); return;
       case "forward": await page.goForward({ timeout: 15_000 }).catch(() => null); return;
       case "reload": await page.reload({ timeout: 15_000 }).catch(() => null); return;
+      case "navigate":
+        // The owner typing an address into one of the agent's browsers (Browsers tab); public web addresses only.
+        if (!await resolvesPublic(input.url).catch(() => false)) throw new Error("Only public web addresses can be opened");
+        await page.goto(input.url, { waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => null);
+        return;
     }
+  }
+  /** Rich pages, several browsers: open a browser the owner starts for a chat (Browsers tab "+"); its agent can take it over by name. */
+  async openForOwner(conversationId: number, url?: string) {
+    if (url !== undefined && (!/^https?:/i.test(url) || !await resolvesPublic(url).catch(() => false))) throw new Error("Only public web addresses can be opened");
+    const owners = [`browser:${conversationId}`, ...[2, 3, 4].map(n => `browser:${conversationId}:tab${n}`)];
+    const owner = owners.find(candidate => !this.byOwner(candidate));
+    if (!owner) throw new Error("This chat already has four browsers");
+    const live = await this.open(owner, owner.includes(":tab") ? `Browser ${owner.split(":tab")[1]}` : "Browser", conversationId);
+    if (url) await live.page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => null);
+    return live;
   }
 
   async shutdown() {
