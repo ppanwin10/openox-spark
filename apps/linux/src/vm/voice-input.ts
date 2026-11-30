@@ -1,0 +1,93 @@
+import { chmod, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { OxError } from "@openox/agent/linux";
+import { voiceInputEnabled } from "../config";
+import { HTTPError, json, payload } from "../http";
+import type { MediaClient } from "../media";
+import type { VMContext } from "./context";
+import { geminiClient } from "./web-search";
+
+export type VoiceEngine = "gemini" | "openai" | "media" | "browser";
+type Choice = VoiceEngine | "auto";
+const engines: VoiceEngine[] = ["gemini", "openai", "media", "browser"];
+const providerEngines: Record<string, VoiceEngine> = { google: "gemini", "google-vertex": "gemini", openai: "openai" };
+const instruction = "Transcribe this recording exactly as spoken, in the language spoken. Write Chinese and Japanese without spaces between characters. Return only the transcript, or nothing if no one speaks.";
+
+/** Gemini transcription on this Host's own Gemini access. Tests replace these. */
+export const voiceInputBackend = {
+  model: () => process.env.OPENOX_VOICE_INPUT_GEMINI_MODEL || "gemini-3.5-flash-lite",
+  async geminiAvailable(context: VMContext) { return !!await context.providers.googleAccess(); },
+  async transcribeGemini(context: VMContext, audio: Uint8Array, type: string, signal?: AbortSignal) {
+    const ai = await geminiClient(context, "Voice input");
+    const response = await ai.models.generateContent({ model: voiceInputBackend.model(),
+      contents: [{ role: "user", parts: [{ inlineData: { mimeType: type, data: Buffer.from(audio).toString("base64") } }, { text: instruction }] }],
+      config: { thinkingConfig: { thinkingBudget: 0 }, ...(signal ? { abortSignal: signal } : {}) } });
+    return response.text ?? "";
+  },
+};
+
+const cjk = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}";
+const spaced = new RegExp(`(?<=[${cjk}])\\s+(?=[${cjk}\\d，。！？、；：）」』])|(?<=[\\d（「『])\\s+(?=[${cjk}])`, "gu");
+/** Models sometimes space out Chinese words; written Chinese has none. */
+export const tidyTranscript = (text: string) => text.trim().replace(spaced, "");
+const baseType = (type: string) => { const value = type.split(";", 1)[0]!.trim().toLowerCase(); return value === "audio/x-m4a" || value === "audio/m4a" ? "audio/mp4" : value || "audio/webm"; };
+
+export function voiceInput(context: VMContext, media: MediaClient) {
+  const file = join(context.paths.state, "voice-input.json");
+  const load = async (): Promise<{ engine?: Choice }> => { try { return JSON.parse(await readFile(file, "utf8")); } catch { return {}; } };
+  const ready = async (): Promise<Record<VoiceEngine, boolean>> => {
+    const health = await media.health();
+    return { gemini: await voiceInputBackend.geminiAvailable(context), openai: !!await context.providers.apiKey("openai"),
+      media: health.reachable && health.capabilities.some(item => item.id === "transcription" && item.state !== "not_installed"), browser: true };
+  };
+  // Automatic: the chat model's own provider (it already has this chat), else the OpenOx speech service, else the device itself; never another AI provider unasked.
+  const choose = async (conversation: number | undefined): Promise<VoiceEngine> => {
+    const [settings, available] = await Promise.all([load(), ready()]);
+    if (settings.engine && settings.engine !== "auto") return available[settings.engine] ? settings.engine : "browser";
+    const choice = conversation !== undefined ? await context.profile().modelChoice(conversation).catch(() => undefined) : undefined;
+    const own = providerEngines[(choice ?? context.defaultModel())?.provider ?? ""];
+    if (own && available[own]) return own;
+    return available.media ? "media" : "browser";
+  };
+  const conversationOf = (url: URL) => { const id = Number(url.searchParams.get("conversation")); return Number.isInteger(id) && id > 0 ? id : undefined; };
+  return {
+    enabled: voiceInputEnabled(),
+    engine: async (url: URL) => json({ engine: await choose(conversationOf(url)) }),
+    async transcribe(url: URL, audio: Uint8Array, type: string, mediaTranscribe: () => Promise<{ text: string; language: string | null }>) {
+      const engine = await choose(conversationOf(url)), started = Date.now();
+      if (engine === "browser") throw new HTTPError(409, "Voice input on this Host uses this device's speech recognition.");
+      let text: string;
+      try {
+        if (engine === "media") text = (await mediaTranscribe()).text;
+        else if (engine === "gemini") text = await voiceInputBackend.transcribeGemini(context, audio, baseType(type), AbortSignal.timeout(60_000));
+        else {
+          const form = new FormData();
+          form.set("file", new File([new Uint8Array(audio)], `recording.${baseType(type).includes("mp4") ? "m4a" : "webm"}`, { type: baseType(type) }));
+          form.set("model", process.env.OPENOX_VOICE_INPUT_OPENAI_MODEL || "gpt-4o-mini-transcribe");
+          const response = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", body: form, credentials: "omit", signal: AbortSignal.timeout(60_000),
+            headers: { authorization: `Bearer ${await context.providers.apiKey("openai")}` } });
+          if (!response.ok) throw new OxError("operation_failed", `OpenAI couldn't transcribe this (HTTP ${response.status})`, "Try again, or choose another voice input engine.");
+          text = String((await response.json() as { text?: unknown }).text ?? "");
+        }
+      } catch (error) {
+        if (error instanceof HTTPError) throw error;
+        throw new HTTPError(502, error instanceof Error ? error.message : String(error));
+      }
+      text = tidyTranscript(text);
+      context.logs.info("media", `dictation engine=${engine} bytes=${audio.length} chars=${text.length} ms=${Date.now() - started}`);
+      return json({ text, language: null, engine });
+    },
+    async settings(request: Request) {
+      const view = async () => {
+        const [settings, available] = await Promise.all([load(), ready()]);
+        return { engine: settings.engine ?? "auto", engines: engines.map(id => ({ id, ready: available[id] })) };
+      };
+      if (request.method === "GET") return json(await view());
+      if (request.method !== "PUT") throw new HTTPError(405, "Use GET or PUT");
+      const body = await payload<{ engine?: unknown }>(request);
+      if (typeof body.engine !== "string" || !(body.engine === "auto" || (engines as string[]).includes(body.engine))) throw new HTTPError(400, "Unknown voice input engine");
+      await writeFile(file, JSON.stringify({ engine: body.engine }), { mode: 0o600 }); await chmod(file, 0o600);
+      return json(await view());
+    },
+  };
+}

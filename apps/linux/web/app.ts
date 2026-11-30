@@ -1883,7 +1883,8 @@ function renderComposer(id: number | null) {
   };
   const ready = () => !isBusy() && !editingHere() && !state.sending && state.uploading === 0 && !!state.settings?.providers.some(provider => provider.configured);
   const mic = canDictate() ? dictationButton(row, textarea, { key: draftKey, insert: (text, key) => { insert(text, key); }, hold: () => touch.matches, area: () => box,
-    canHold: () => state.uploading === 0, send: (text, key) => { if (insert(text, key) && ready()) void send(); } }) : null;
+    canHold: () => state.uploading === 0, send: (text, key) => { if (insert(text, key) && ready()) void send(); },
+    conversation: () => state.route.name === "chat" && typeof state.route.id === "number" ? state.route.id : null }) : null;
   textarea.addEventListener("paste", event => {
     const data = event.clipboardData;
     const text = !!data?.types.includes("text/plain");

@@ -11556,6 +11556,7 @@ test("Settings ST-01..04 with rich pages Settings has Muse's 10 pages; Search an
           for (const [row, pageID] of [["browser-search", "web-search-settings"], ["browser-shopping", "shopping-settings"]] as const) {
             await page.getByTestId(row).click();
             await page.getByTestId(pageID).waitFor();
+            if (width > 600) expect(await page.getByTestId("settings-tab-browser").getAttribute("aria-current")).toBe("page");
             expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
             for (const failure of await page.evaluate(contrastAudit, `[data-testid=${pageID}]`)) problems.push(`${theme} ${width} ${pageID}: "${failure.text}" ${failure.color} = ${failure.ratio}`);
             if (out) await page.screenshot({ path: join(out, `st-${theme}-${width}-${pageID}.png`), animations: "disabled" });
@@ -11616,6 +11617,52 @@ test("Settings ST-05 with rich pages every page only drills into its own sub-pag
       expect(found).toEqual([]);
     }));
   } finally { for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } }
+}, 300_000);
+
+test("Voice input VI-06/07 with rich pages Voice and avatar has a Voice input sub-page, and the mic dictates with this device's speech recognition when the Host has no engine", async () => {
+  const previous = process.env.OPENOX_VOICE_INPUT; process.env.OPENOX_VOICE_INPUT = "1";
+  const out = process.env.OPENOX_TEST_ARTIFACTS, problems: string[] = [];
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`;
+      await skillsBrowser(async open => {
+        for (const theme of ["light", "dark"] as const) for (const width of [1280, 390]) {
+          const page = await open(width, theme);
+          await page.goto(`${base}/#/settings/voice`); await page.reload();
+          await page.getByTestId("voice-input-row").waitFor();
+          await page.getByTestId("voice-input-engine").waitFor();
+          expect(await page.getByTestId("voice-input-engine").textContent()).toBe("Automatic");
+          if (out) await page.screenshot({ path: join(out, `vi-${theme}-${width}-voice.png`), animations: "disabled" });
+          await page.getByTestId("voice-input-row").click();
+          await page.getByTestId("voice-input-settings").waitFor();
+          if (width > 600) expect(await page.getByTestId("settings-tab-voice").getAttribute("aria-current")).toBe("page");
+          expect(await page.locator("[data-testid=voice-input-browser] input").isDisabled()).toBe(false);
+          expect(await page.locator("[data-testid=voice-input-gemini] input").isDisabled()).toBe(true);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+          for (const failure of await page.evaluate(contrastAudit, "[data-testid=voice-input-settings]")) problems.push(`${theme} ${width}: "${failure.text}" ${failure.color} = ${failure.ratio}`);
+          if (out) await page.screenshot({ path: join(out, `vi-${theme}-${width}-input.png`), animations: "disabled" });
+          await page.locator("[data-testid=settings-back]:visible").click();
+          await page.getByTestId("voice-input-row").waitFor();
+          await page.context().close();
+        }
+        const page = await open(1280, "light");
+        await page.addInitScript(() => {
+          class Fake { lang = ""; continuous = false; interimResults = false; onresult: any = null; onerror: any = null; onend: any = null;
+            start() { setTimeout(() => this.onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript: "Book a table for two on Friday" }], { isFinal: true })] }), 200); }
+            stop() { setTimeout(() => this.onend?.(), 50); } abort() { setTimeout(() => this.onend?.(), 50); } }
+          (window as any).SpeechRecognition = Fake;
+        });
+        await page.goto(`${base}/#/`); await page.reload();
+        await page.getByTestId("dictate").click();
+        await page.getByTestId("recording-heard").filter({ hasText: "Book a table" }).waitFor();
+        if (out) await page.screenshot({ path: join(out, "vi-listening.png"), animations: "disabled" });
+        await page.getByTestId("dictation-done").click();
+        await page.getByTestId("recording").waitFor({ state: "detached" });
+        expect(await page.getByTestId("composer-input").inputValue()).toBe("Book a table for two on Friday");
+      });
+    }));
+  } finally { if (previous === undefined) delete process.env.OPENOX_VOICE_INPUT; else process.env.OPENOX_VOICE_INPUT = previous; }
+  expect(problems).toEqual([]);
 }, 300_000);
 
 test("Rich answers RA-14 like Muse, where-is-it-cheapest questions get an early first answer with the stores still to check, and the follow-up checks stores' live prices in a visible search-only browser job", async () => {

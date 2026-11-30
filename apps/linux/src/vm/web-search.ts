@@ -22,20 +22,25 @@ const providerEngines: Record<string, EngineID> = { google: "gemini", "google-ve
 const keyEngines = ["brave", "tavily", "searxng"] as const;
 
 const clients = new Map<string, GoogleGenAI>();
+/** A Gemini client on this Host's own Gemini access (Vertex login, else a Gemini API key), shared by search and voice input. */
+export async function geminiClient(context: VMContext, purpose: string) {
+  const access = await context.providers.googleAccess();
+  if (!access) throw new OxError("not_supported", `${purpose} needs this Host's Gemini access`, "Connect Gemini in Models settings, or choose another engine.");
+  const key = JSON.stringify(access);
+  let ai = clients.get(key);
+  if (!ai) {
+    ai = "apiKey" in access ? new GoogleGenAI({ apiKey: access.apiKey })
+      : new GoogleGenAI({ vertexai: true, project: access.project, location: access.location, googleAuthOptions: { keyFile: access.keyFile, scopes: ["https://www.googleapis.com/auth/cloud-platform"] } });
+    clients.clear(); clients.set(key, ai);
+  }
+  return ai;
+}
 /** Gemini with its Google Search tool, on this Host's own Gemini access. Tests replace generate. */
 export const googleSearchBackend = {
   model: () => process.env.OPENOX_GOOGLE_SEARCH_MODEL || "gemini-3.5-flash-lite",
   async available(context: VMContext) { return !!await context.providers.googleAccess(); },
   async generate(context: VMContext, prompt: string, signal?: AbortSignal): Promise<GroundedResponse> {
-    const access = await context.providers.googleAccess();
-    if (!access) throw new OxError("not_supported", "Google Search needs this Host's Gemini access", "Connect Gemini in Models settings, or choose another search engine.");
-    const key = JSON.stringify(access);
-    let ai = clients.get(key);
-    if (!ai) {
-      ai = "apiKey" in access ? new GoogleGenAI({ apiKey: access.apiKey })
-        : new GoogleGenAI({ vertexai: true, project: access.project, location: access.location, googleAuthOptions: { keyFile: access.keyFile, scopes: ["https://www.googleapis.com/auth/cloud-platform"] } });
-      clients.clear(); clients.set(key, ai);
-    }
+    const ai = await geminiClient(context, "Google Search");
     return await ai.models.generateContent({ model: googleSearchBackend.model(), contents: prompt,
       config: { tools: [{ googleSearch: {} }], thinkingConfig: { thinkingBudget: 0 }, ...(signal ? { abortSignal: signal } : {}) } }) as GroundedResponse;
   },

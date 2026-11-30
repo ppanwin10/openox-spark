@@ -19,10 +19,10 @@ export type Provider = { id: string; name: string; configured: boolean; custom: 
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
-  features?: { folders?: boolean; webSearch?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean } };
+  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 export type SettingsTab = "general" | "connections" | "models" | "profile" | "security" | "about" | "permissions" | "services" | "repositories" | "secrets"
-  | "wallet" | "channels" | "data" | "voice" | "help" | "legal" | "browser" | "skills" | "folders" | "websearch" | "shopping";
+  | "wallet" | "channels" | "data" | "voice" | "help" | "legal" | "browser" | "skills" | "folders" | "websearch" | "shopping" | "voiceinput";
 export type Theme = "system" | "light" | "dark";
 type MediaFeature = { id: "transcription" | "speech" | "image"; model: string; state: string };
 type ServedModel = { weights: string; ids: string[]; added: string[]; contextLength: number | null };
@@ -52,7 +52,7 @@ const deferredTabs: SettingsTab[] = ["wallet", "channels", "voice"];
 export const settingsTabs: SettingsTab[] = [...primaryTabs, ...capabilityTabs, ...deferredTabs];
 export const museSettingsTabs: SettingsTab[] = ["general", "services", "secrets", "permissions", "security", "data", "help", "legal"];
 /** Rich pages add Muse's Browser section after General, then Skills (Muse has none; the owner asked to see and manage them). */
-export const richSettingsTabs: SettingsTab[] = ["browser", "skills", "folders", "websearch", "shopping"];
+export const richSettingsTabs: SettingsTab[] = ["browser", "skills", "folders", "websearch", "shopping", "voiceinput"];
 const richSettings = () => host?.settings()?.features?.richPages === true && host?.settings()?.features?.permissions === true;
 // Like Muse: Skills open from the agent's Identity, Search and Shopping from Browser, and Folders sit in Connectors.
 const museTabs = (): SettingsTab[] => richSettings() ? ["general", "browser", ...museSettingsTabs.slice(1).flatMap(tab => tab === "help" ? ["voice", tab] as SettingsTab[] : [tab])] : museSettingsTabs;
@@ -77,6 +77,7 @@ const tabs: Record<SettingsTab, { icon: IconName; label: () => string }> = {
   skills: { icon: "tools", label: () => t("skills") },
   folders: { icon: "folder", label: () => t("folders") },
   websearch: { icon: "search", label: () => t("webSearch") },
+  voiceinput: { icon: "mic", label: () => t("voiceInput") },
   shopping: { icon: "dollar", label: () => t("shopping") },
 };
 const museLabels: Partial<Record<SettingsTab, () => string>> = { services: () => t("museConnectors"), secrets: () => t("museSecureStore"), security: () => t("devices") };
@@ -279,8 +280,11 @@ function render() {
   renderBody();
 }
 
+// Sub-pages that belong to a page other than General (rich pages).
+const subPageParents: Partial<Record<SettingsTab, SettingsTab>> = { websearch: "browser", shopping: "browser", voiceinput: "voice" };
 function tabButton(id: SettingsTab) {
-  const selected = id === current || museSettings() && id === "general" && advanced(current);
+  const parent = current && richSettings() ? subPageParents[current] : undefined;
+  const selected = id === current || id === parent || museSettings() && id === "general" && advanced(current) && !parent;
   return h("button", { type: "button", className: "settings-tab", "aria-current": selected ? "page" : null, "aria-selected": String(selected), "data-testid": `settings-tab-${id}`,
     onclick: () => { permissionAdvanced = false; permissionView = { level: "root" }; serviceView = null; deviceView = null; voiceList = false; host.show(id); } }, icon(museSettings() ? museIcons[id] ?? tabs[id].icon : tabs[id].icon, 18), h("span", {}, tabLabel(id)),
     h("span", { className: "settings-tab-value", "data-tab-value": id }, summaries[id] ?? ""), h("span", { className: "chevron" }, icon("chevron", 16)));
@@ -299,7 +303,8 @@ function renderBody() {
     permissions, services, repositories, secrets, wallet: museExternal, channels: museExternal, data: museData, voice: richSettings() ? museVoice : museExternal, help: museHelp, legal: museLegal,
     browser: richSettings() ? museBrowser : (() => host.show(null)), skills: richSettings() ? museSkills : profile, folders: richSettings() && host.settings()?.features?.folders ? museFolders : profile,
     websearch: richSettings() && host.settings()?.features?.webSearch ? museWebSearch : profile,
-    shopping: richSettings() && host.settings()?.features?.shopping ? museShopping : profile }[current];
+    shopping: richSettings() && host.settings()?.features?.shopping ? museShopping : profile,
+    voiceinput: richSettings() && host.settings()?.features?.voiceInput ? museVoiceInput : profile }[current];
   return Promise.resolve(run(target, settings, live)).catch(error => {
     if (!live()) return;
     const message = museSettings() && error instanceof TypeError && (error.message === "Failed to fetch" || error.message === "Load failed")
@@ -476,13 +481,38 @@ const voiceSamples: Record<string, string> = { en: "Hi, this is how I sound when
 const languageName = (code: string) => { try { return new Intl.DisplayNames([locale], { type: "language" }).of(code) ?? code; } catch { return code; } };
 
 /** Rich pages: Muse's Voice and avatar, using the Host's real speech voices; Preview and the choice are separate actions. */
+const voiceEngineName = (id: string) => t(id === "auto" ? "searchAuto" : id === "gemini" ? "voiceInputGemini" : id === "openai" ? "voiceInputOpenAI" : id === "media" ? "voiceInputMedia" : "voiceInputBrowser");
+// Voice input gate: a row on Voice and avatar opening its own sub-page.
+function voiceInputRow() {
+  if (!host.settings()?.features?.voiceInput) return null;
+  const row = drill(t("voiceInput"), "", () => host.show("voiceinput"), "voice-input-row");
+  void api<{ engine: string }>("/api/voice-input").then(view => { const value = row.querySelector(".setting-value"); if (value) value.textContent = voiceEngineName(view.engine);
+    else row.insertBefore(h("span", { className: "setting-value", "data-testid": "voice-input-engine" }, voiceEngineName(view.engine)), row.lastChild); }, () => {});
+  return group(null, row);
+}
+
+async function museVoiceInput(target: HTMLElement, _settings: Settings, live: () => boolean) {
+  heading(t("voiceInput"), true);
+  const view = await api<{ engine: string; engines: { id: string; ready: boolean }[] }>("/api/voice-input");
+  if (!live()) return;
+  const save = (engine: string) => void api("/api/voice-input", { method: "PUT", json: { engine } }).then(() => { toast(t("saved")); renderBody(); }, failed);
+  const detail = (id: string, ready: boolean) => id === "auto" ? t("voiceInputAutoBody") : id === "browser" ? t("voiceInputBrowserBody")
+    : id === "media" ? t(ready ? "voiceInputMediaReady" : "voiceInputMediaMissing") : t(ready ? "searchProviderReady" : "searchProviderMissing", { name: id === "gemini" ? "Gemini" : "OpenAI" });
+  const choice = (id: string, ready: boolean) => h("label", { className: `permission-row search-choice${ready ? "" : " disabled"}`, "data-testid": `voice-input-${id}` },
+    h("input", { type: "radio", name: "voice-input-engine", value: id, checked: view.engine === id, disabled: !ready && view.engine !== id, onchange: () => save(id) }),
+    h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, voiceEngineName(id)), h("small", {}, detail(id, ready))));
+  swap(target, h("div", { className: "web-search-settings voice-input-settings", "data-testid": "voice-input-settings" }, h("p", { className: "settings-intro" }, t("voiceInputBody")),
+    h("section", { className: "permission-page permission-section skills-section" }, h("div", { className: "permission-card", role: "radiogroup", "aria-label": t("voiceInput") },
+      choice("auto", true), ...view.engines.map(engine => choice(engine.id, engine.ready))))));
+}
+
 async function museVoice(target: HTMLElement, _settings: Settings, live: () => boolean) {
   let data: { voices: Voice[]; selected: string | null };
   try { data = await api<{ voices: Voice[]; selected: string | null }>("/api/media/voices"); }
   catch {
     if (!live()) return;
     heading(t("museVoiceAvatar"), false);
-    swap(target, h("div", { className: "voice-settings", "data-testid": "voice-unavailable" }, h("p", { className: "settings-intro", role: "status" }, t("voiceServiceDown")),
+    swap(target, h("div", { className: "voice-settings", "data-testid": "voice-unavailable" }, voiceInputRow(), h("p", { className: "settings-intro", role: "status" }, t("voiceServiceDown")),
       button(t("museRetry"), "voice-retry", renderBody)));
     return;
   }
@@ -493,6 +523,7 @@ async function museVoice(target: HTMLElement, _settings: Settings, live: () => b
   if (!voiceList) {
     heading(t("museVoiceAvatar"), false);
     swap(target, h("div", { className: "voice-settings", "data-testid": "voice-settings" },
+      voiceInputRow(),
       group(null, drill(t("voiceVoice"), chosen ? voiceName(chosen.id) : t("voiceUnavailable"), () => { voiceList = true; renderBody(); }, "voice-row")),
       data.voices.length ? null : h("p", { className: "settings-intro" }, t("voiceNone"))));
     return;
@@ -891,6 +922,7 @@ function drill(title: string, value: string, open: () => void, testID: string) {
 function goBack() {
   if (current === "browser") return host.show(null);
   if (richSettings() && (current === "websearch" || current === "shopping")) return host.show("browser");
+  if (richSettings() && current === "voiceinput") return host.show("voice");
   if (current === "voice" && richSettings()) { if (voiceList) { voiceList = false; renderBody(); } else host.show(null); return; }
   if (current === "permissions" && permissionPage) { if (!permissionPage.back()) host.show(null); return; }
   if (current === "permissions" && permissionAdvanced && permissionView.level === "root") { permissionAdvanced = false; renderBody(); return; }

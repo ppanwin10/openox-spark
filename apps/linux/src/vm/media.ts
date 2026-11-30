@@ -7,6 +7,7 @@ import { richAnswersEnabled } from "../config";
 import type { VMContext, VMFactory } from "./context";
 import { profilePath, readProfileFile } from "./web/attach";
 import { mimeTypeFor } from "./web/media";
+import { voiceInput } from "./voice-input";
 
 const fileLimit = 200 * 1024 * 1024;
 const recordingLimit = 25 * 1024 * 1024;
@@ -114,7 +115,7 @@ async function pages(context: VMContext, call: FunctionCall) {
 }
 
 export const mediaModule: VMFactory = (context: VMContext) => {
-  const media = new MediaClient();
+  const media = new MediaClient(), voice = voiceInput(context, media);
   const handlers: Record<string, (call: FunctionCall) => Promise<unknown>> = {
     "ox.media.generateImage": async call => {
       const size = typeof call.args.size === "string" ? call.args.size : shapes[String(call.args.aspectRatio)] ?? "1024x1024";
@@ -164,8 +165,11 @@ export const mediaModule: VMFactory = (context: VMContext) => {
     handlers,
     limitations: ["Audio and video attachments are not sent to the model directly: transcribe audio with ox.media.transcribe and look at videos with ox.media.inspectVideo. Images you generate with ox.media.generateImage are saved in the conversation folder."],
     routes: {
-      media: async (request, _url, parts) => {
-        if (!parts.length && request.method === "GET") return json(await media.health());
+      ...(voice.enabled ? { "voice-input": (request: Request) => voice.settings(request) } : {}),
+      media: async (request, url, parts) => {
+        // Voice input gate: the mic shows on any Host; where speech becomes text is decided per chat (see voice-input.ts).
+        if (!parts.length && request.method === "GET") return json({ ...await media.health(), ...(voice.enabled ? { dictation: true } : {}) });
+        if (voice.enabled && parts.length === 1 && parts[0] === "dictation" && request.method === "GET") return voice.engine(url);
         const call = async <T>(work: () => Promise<T>) => {
           try { return await work(); }
           catch (error) {
@@ -178,6 +182,7 @@ export const mediaModule: VMFactory = (context: VMContext) => {
           if (!data.length) throw new HTTPError(400, "The recording is empty");
           const type = (request.headers.get("content-type") ?? "audio/webm").split(";", 1)[0]!.trim();
           const extension = type.includes("mp4") || type.includes("m4a") || type.includes("aac") ? "m4a" : type.includes("ogg") ? "ogg" : type.includes("wav") ? "wav" : "webm";
+          if (voice.enabled) return voice.transcribe(url, data, type, () => call(() => media.transcribe(data, `recording.${extension}`, type)));
           const result = await call(() => media.transcribe(data, `recording.${extension}`, type));
           context.logs.info("media", `dictation bytes=${data.length} chars=${result.text.length}`);
           return json(result);

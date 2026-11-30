@@ -38,6 +38,8 @@ export const visibleResearchEnabled = () => browserJobsEnabled() && process.env.
 /** Search engines (Settings → Search): search through the chat model's own provider (Gemini, OpenAI, Anthropic), a search key the owner adds
  * (Brave, Tavily, SearXNG), or, with neither, DuckDuckGo and Brave in the Host's browser. The top pages are then read. */
 export const searchEnginesEnabled = () => process.env.OPENOX_SEARCH_ENGINES === "1";
+/** Voice input on any Host: the chat model's provider (Gemini, OpenAI), else the OpenOx speech service, else the device's own speech recognition. */
+export const voiceInputEnabled = () => process.env.OPENOX_VOICE_INPUT === "1";
 /** ox.shop.search: current offers from the search engine and the owner's own retailer keys, each price checked on its product page. */
 export const shoppingEnabled = () => searchEnginesEnabled() && process.env.OPENOX_SHOPPING === "1";
 export const multiBrowserEnabled = () => browserJobsEnabled() && process.env.OPENOX_MULTI_BROWSER === "1";
