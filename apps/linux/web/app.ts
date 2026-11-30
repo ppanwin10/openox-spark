@@ -1634,6 +1634,8 @@ function renderChat() {
   workingDot = h("div", { className: "working", "data-testid": "working", role: "status" }, loader(16), h("span", { className: "shimmer" }, t("working")));
   const scroller = h("div", { className: "scroller" }, transcriptRoot);
   scroller.addEventListener("scroll", updateJump, { passive: true });
+  // Rich pages: older messages fade out under the top edge once the chat is scrolled, like Muse.
+  scroller.addEventListener("scroll", () => scroller.toggleAttribute("data-scrolled", scroller.scrollTop > 4), { passive: true });
   jump = h("button", { type: "button", className: "jump", "aria-label": t("scrollToBottom"), title: t("scrollToBottom"), "data-testid": "scroll-bottom", onclick: () => scrollToEnd(true) }, icon("down", 18));
   browserPanel?.dispose(); browserPanel = undefined;
   const stage = h("div", { className: "chat-stage" }, scroller, jump);

@@ -11234,6 +11234,196 @@ const skillsBrowser = async (work: (open: (width: number, theme: "light" | "dark
   } finally { await browser.close(); }
 };
 
+const withFileTools = async (work: () => Promise<void>) => {
+  const previous = process.env.OPENOX_FILE_TOOLS; process.env.OPENOX_FILE_TOOLS = "1";
+  try { await work(); } finally { if (previous === undefined) delete process.env.OPENOX_FILE_TOOLS; else process.env.OPENOX_FILE_TOOLS = previous; }
+};
+
+test("File tools FT-01..03 with the gate the Host converts Markdown, CSV, HTML, SVG and Office files, zips and unzips, and keeps existing files unless asked", async () => withFileTools(() => dataControlsFixture(async () => {
+  await learnProvider();
+  const id = await conversation();
+  const put = (path: string, body: string) => api(`/api/files/content?path=${encodeURIComponent(path)}&overwrite=1`, { method: "PUT", body });
+  await put("reports/notes.md", "# Q3 notes\n\n- Revenue **25,050**\n- Owner: Priya\n\n| Region | Revenue |\n| --- | --- |\n| West | 11850 |\n");
+  await put("reports/outline.md", "# Q3 results\n- On-time delivery 94.2%\n# Next steps\n- Second supplier by Jan 31\n# Thanks\n");
+  await put("reports/sales.csv", "Region,Revenue\nWest,11850\nEast,13200\nTotal,25050\n");
+  await put("reports/chart.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="120"><rect x="10" y="20" width="120" height="80" fill="#1893FF"/><text x="150" y="70">West</text></svg>');
+  const result: Record<string, unknown> = {};
+  const pairs = [["reports/notes.md", "reports/notes.docx"], ["reports/notes.docx", "reports/notes.pdf"], ["reports/sales.csv", "reports/sales.xlsx"], ["reports/sales.xlsx", "reports/sales-copy.csv"],
+    ["reports/outline.md", "reports/deck.pptx"], ["reports/notes.md", "reports/notes-print.pdf"], ["reports/chart.svg", "reports/chart.png"], ["reports/notes.pdf", "reports/notes-page.png"]];
+  for (const [from, to] of pairs) Object.assign(result, (await value<Record<string, unknown>>(id, `return JSON.stringify({ [${JSON.stringify(to)}]: await ox.fs.convert({ purpose: "Convert", from: "/${from}", to: "/${to}" })
+  .then(value => value.files.length, error => error.code + ": " + error.message) });`)).result);
+  Object.assign(result, (await value<Record<string, unknown>>(id, `const out = {};
+out.again = await ox.fs.convert({ purpose: "Convert", from: "/reports/sales.csv", to: "/reports/sales.xlsx" }).then(() => "replaced", error => error.code);
+out.zip = await ox.fs.zip({ purpose: "Zip", paths: ["/reports"], to: "/bundle.zip" }).then(value => value.entries, error => error.code + ": " + error.message);
+out.unzip = await ox.fs.unzip({ purpose: "Unzip", from: "/bundle.zip", to: "/unpacked" }).then(value => value.files.length, error => error.code + ": " + error.message);
+out.bad = await ox.fs.convert({ purpose: "Convert", from: "/reports/chart.svg", to: "/reports/chart.xlsx" }).then(() => "made", error => error.code);
+return JSON.stringify(out);`)).result);
+  const converted = ["reports/notes.docx", "reports/notes.pdf", "reports/sales.xlsx", "reports/sales-copy.csv", "reports/deck.pptx", "reports/notes-print.pdf", "reports/chart.png", "reports/notes-page.png"];
+  for (const path of converted) expect({ path, files: result[path] }).toEqual({ path, files: 1 });
+  expect(result.again).toBe("already_exists");
+  expect(result.zip).toBe(12);
+  expect(result.unzip).toBe(12);
+  expect(result.bad).toBe("invalid_argument");
+  const bytes = async (path: string) => new Uint8Array(await (await api(`/api/files/content?path=${encodeURIComponent(path)}`)).arrayBuffer());
+  const magic = async (path: string) => String.fromCharCode(...(await bytes(path)).slice(0, 4));
+  for (const path of ["reports/notes.docx", "reports/sales.xlsx", "reports/deck.pptx", "bundle.zip"]) expect(await magic(path)).toBe("PK\u0003\u0004");
+  for (const path of ["reports/notes.pdf", "reports/notes-print.pdf"]) expect(await magic(path)).toBe("%PDF");
+  for (const path of ["reports/chart.png", "reports/notes-page.png"]) expect(await magic(path)).toBe("\u0089PNG");
+  expect(new TextDecoder().decode(await bytes("reports/sales-copy.csv"))).toContain("East,13200");
+  const read = async (path: string) => (await value<{ text: string }>(id, `return JSON.stringify(await ox.fs.read({ purpose: "Read", path: "/${path}" }));`)).result.text;
+  expect(await read("reports/notes.docx")).toContain("Priya");
+  expect(await read("reports/deck.pptx")).toContain("Second supplier by Jan 31");
+  expect(await read("reports/notes-print.pdf")).toContain("25,050");
+  expect(new TextDecoder().decode(await bytes("unpacked/reports/sales.csv"))).toBe("Region,Revenue\nWest,11850\nEast,13200\nTotal,25050\n");
+})), 300_000);
+
+test("File tools FT-05 with rich pages a reply's saved files show as file cards (type and name), images inline, and each opens the file; light and dark, desktop and phone", async () => withRich(() => withFileTools(() => dataControlsFixture(async () => {
+  await learnProvider();
+  const id = await conversation();
+  await api(`/api/files/content?path=${encodeURIComponent(`conversations/${id}/sales.csv`)}&overwrite=1`, { method: "PUT", body: "Region,Revenue\nWest,11850\nEast,13200\n" });
+  await api(`/api/files/content?path=${encodeURIComponent(`conversations/${id}/notes.md`)}&overwrite=1`, { method: "PUT", body: "# Notes\n\n- Priya: forecast by Dec 2\n" });
+  await api(`/api/files/content?path=${encodeURIComponent(`conversations/${id}/chart.svg`)}&overwrite=1`, { method: "PUT", body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160"><rect width="320" height="160" fill="#fff"/><rect x="20" y="40" width="80" height="100" fill="#1893FF"/><rect x="120" y="70" width="80" height="70" fill="#107C41"/></svg>' });
+  for (const [from, to] of [["sales.csv", "sales.xlsx"], ["notes.md", "notes.docx"], ["notes.md", "notes.pdf"], ["chart.svg", "chart.png"]])
+    await value(id, `return JSON.stringify(await ox.fs.convert({ purpose: "Convert", from: ${JSON.stringify(from)}, to: ${JSON.stringify(to)} }));`);
+  await turn(id, `return "Here are your files.\\n\\n[sales.xlsx](sales.xlsx)\\n\\n[notes.docx](notes.docx)\\n\\n[Q3 notes.pdf](notes.pdf)\\n\\n![Revenue chart](chart.png)\\n\\nThe raw data is in [sales.csv](sales.csv) if you need it.";`);
+  const out = process.env.OPENOX_TEST_ARTIFACTS, problems: string[] = [], base = `http://127.0.0.1:${host!.port}`;
+  await skillsBrowser(async open => {
+    for (const theme of ["light", "dark"] as const) for (const width of [1280, 390]) {
+      const page = await open(width, theme);
+      await page.goto(`${base}/#/c/${id}`); await page.reload();
+      const cards = page.locator("a.file-card-link");
+      await cards.nth(2).waitFor({ timeout: 15_000 });
+      expect(await cards.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-ext")))).toEqual(["xlsx", "docx", "pdf"]);
+      expect(await page.locator("a.file-link:not(.file-card-link)").evaluateAll(nodes => nodes.map(node => node.textContent))).toEqual(["sales.csv"]);
+      const box = (await cards.first().boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(56);
+      expect(box.width).toBeLessThanOrEqual(Math.min(420, width));
+      await page.locator(".inline-image img").first().waitFor();
+      expect(await page.locator(".inline-image img").first().evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(300);
+      if (theme === "light" && width === 1280) for (const [index, magic] of [[0, "PK"], [1, "PK"], [2, "%PDF"]] as const) {
+        const href = await cards.nth(index).getAttribute("href");
+        const response = await page.request.get(new URL(href!, base).href);
+        expect({ index, status: response.status(), magic: (await response.body()).subarray(0, magic.length).toString("latin1") }).toEqual({ index, status: 200, magic });
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      for (const failure of await page.evaluate(contrastAudit, ".transcript")) problems.push(`${theme} ${width}: "${failure.text}" ${failure.color} = ${failure.ratio}`);
+      if (out) await page.screenshot({ path: join(out, `ft-${theme}-${width}-cards.png`), animations: "disabled" });
+      await page.context().close();
+    }
+  });
+  expect(problems).toEqual([]);
+}))), 300_000);
+
+test("File tools FT-04 without the gate there are no convert, zip or unzip functions", async () => dataControlsFixture(async () => {
+  await learnProvider();
+  const { result } = await value<{ convert: string; zip: string }>(await conversation(), `return JSON.stringify({ convert: typeof ox.fs.convert, zip: typeof ox.fs.zip });`);
+  expect(result).toEqual({ convert: "undefined", zip: "undefined" });
+}), 60_000);
+
+test("Folder access FA-01..03 with the gate the owner shares a folder in their home read-only, the agent reads it (and converts from it) but can't change it until allowed; nothing outside home", async () => {
+  const home = await mkdtemp(join(tmpdir(), "openox-home-")), previous = { HOME: process.env.HOME, gate: process.env.OPENOX_FOLDER_ACCESS };
+  await mkdir(join(home, "Taxes/2026"), { recursive: true }); await mkdir(join(home, "Library")); await mkdir(join(home, ".secret"));
+  await writeFile(join(home, "Taxes/summary.txt"), "Total due: $420\n"); await writeFile(join(home, "Taxes/2026/w2.csv"), "Employer,Wages\nContoso,98000\n");
+  await writeFile(join(home, "outside.txt"), "not shared"); await symlink(join(home, "outside.txt"), join(home, "Taxes/link.txt"));
+  process.env.HOME = home; process.env.OPENOX_FOLDER_ACCESS = "1";
+  try {
+    await withFileTools(() => dataControlsFixture(async () => {
+      await learnProvider();
+      const browse = await read<{ path: string; folders: { name: string }[] }>("/api/folders/browse?path=~");
+      expect(browse.folders.map(folder => folder.name)).toEqual(["Taxes"]);
+      for (const path of ["/etc", "~/Library", "~/.secret", "~/../"]) expect({ path, status: (await api("/api/folders", { method: "POST", json: { path, access: "readOnly" } })).status }).toEqual({ path, status: 403 });
+      const grant = await (await api("/api/folders", { method: "POST", json: { path: "~/Taxes", access: "readOnly" } })).json() as { id: string; mount: string; display: string };
+      expect(grant).toMatchObject({ id: "Taxes", mount: "mounts/Taxes", display: "~/Taxes" });
+      const id = await conversation();
+      const { result } = await value<Record<string, unknown>>(id, `const out = {};
+out.list = (await ox.fs.list({ purpose: "List", path: "/mounts/Taxes" })).items.map(item => item.name).sort().join(",");
+out.text = (await ox.fs.read({ purpose: "Read", path: "/mounts/Taxes/summary.txt" })).text.trim();
+out.csv = (await ox.fs.read({ purpose: "Read", path: "/mounts/Taxes/2026/w2.csv" })).text.includes("98000");
+out.write = await ox.fs.write({ purpose: "Write", path: "/mounts/Taxes/new.txt", content: "x" }).then(() => "written", error => error.code);
+out.remove = await ox.fs.rm({ purpose: "Remove", path: "/mounts/Taxes/summary.txt" }).then(() => "removed", error => error.code);
+out.link = await ox.fs.read({ purpose: "Read", path: "/mounts/Taxes/link.txt" }).then(() => "read", error => error.code);
+out.convert = await ox.fs.convert({ purpose: "Convert", from: "/mounts/Taxes/2026/w2.csv", to: "w2.xlsx" }).then(value => value.path, error => error.code + " " + error.message);
+return JSON.stringify(out);`);
+      expect(result.list).toBe("2026,summary.txt");
+      expect(result.text).toBe("Total due: $420");
+      expect(result.csv).toBe(true);
+      expect(result.write).not.toBe("written");
+      expect(result.remove).not.toBe("removed");
+      expect(result.link).not.toBe("read");
+      expect(result.convert).toBe(`conversations/${id}/w2.xlsx`);
+      expect(await readFile(join(home, "Taxes/summary.txt"), "utf8")).toBe("Total due: $420\n");
+      expect((await api("/api/folders", { method: "POST", json: { path: "~/Taxes", access: "readWrite" } })).status).toBe(200);
+      const edit = await value<{ write: string }>(id, `return JSON.stringify({ write: await ox.fs.write({ purpose: "Write", path: "/mounts/Taxes/notes.md", content: "# Notes" }).then(() => "written", error => error.code) });`);
+      expect(edit.result.write).toBe("written");
+      expect(await readFile(join(home, "Taxes/notes.md"), "utf8")).toBe("# Notes");
+      expect((await api("/api/folders/Taxes", { method: "DELETE" })).status).toBe(200);
+      const gone = await value<{ read: string }>(id, `return JSON.stringify({ read: await ox.fs.read({ purpose: "Read", path: "/mounts/Taxes/summary.txt" }).then(() => "read", error => error.code) });`);
+      expect(gone.result.read).not.toBe("read");
+    }));
+  } finally {
+    if (previous.HOME === undefined) delete process.env.HOME; else process.env.HOME = previous.HOME;
+    if (previous.gate === undefined) delete process.env.OPENOX_FOLDER_ACCESS; else process.env.OPENOX_FOLDER_ACCESS = previous.gate;
+    await rm(home, { recursive: true, force: true });
+  }
+}, 180_000);
+
+test("Folder access FA-05 with rich pages Settings → Folders shares a folder through the picker, lists it with its access, and stops sharing", async () => {
+  const home = await mkdtemp(join(tmpdir(), "openox-home-")), previous = { HOME: process.env.HOME, gate: process.env.OPENOX_FOLDER_ACCESS };
+  for (const folder of ["Documents/Taxes", "Documents/Receipts", "Desktop", "Library"]) await mkdir(join(home, folder), { recursive: true });
+  process.env.HOME = home; process.env.OPENOX_FOLDER_ACCESS = "1";
+  const out = process.env.OPENOX_TEST_ARTIFACTS, problems: string[] = [];
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`;
+      await skillsBrowser(async open => {
+        for (const theme of ["light", "dark"] as const) for (const width of [1280, 390]) {
+          const page = await open(width, theme);
+          await page.goto(`${base}/#/settings/folders`); await page.reload();
+          await page.getByTestId("folders-settings").waitFor();
+          if (theme === "light" && width === 1280) {
+            await page.getByTestId("folder-add").click();
+            await page.locator("[data-testid=folder-entry][data-name=Documents]").click();
+            await page.locator("[data-testid=folder-entry][data-name=Taxes]").waitFor();
+            expect(await page.getByTestId("folder-where").textContent()).toBe("~/Documents");
+            if (out) await page.screenshot({ path: join(out, `fa-${theme}-${width}-picker.png`), animations: "disabled" });
+            await page.locator("[data-testid=folder-entry][data-name=Taxes]").click();
+            await page.getByTestId("folder-where").filter({ hasText: "~/Documents/Taxes" }).waitFor();
+            await page.getByTestId("folder-share").click();
+            await page.locator("[data-testid=folder-row][data-folder=Taxes]").waitFor();
+          } else await page.locator("[data-testid=folder-row][data-folder=Taxes]").waitFor();
+          expect(await page.locator("[data-testid=folder-row][data-folder=Taxes]").textContent()).toContain("~/Documents/Taxes · Read only");
+          if (width === 390 && theme === "dark") {
+            await page.getByTestId("folder-add").click(); await page.locator("[data-testid=folder-entry]").first().waitFor();
+            for (const failure of await page.evaluate(contrastAudit, "[data-testid=folder-picker]")) problems.push(`${theme} ${width} picker: "${failure.text}" ${failure.color} = ${failure.ratio}`);
+            if (out) await page.screenshot({ path: join(out, `fa-${theme}-${width}-picker.png`), animations: "disabled" });
+            await page.keyboard.press("Escape");
+          }
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+          for (const failure of await page.evaluate(contrastAudit, "[data-testid=folders-settings]")) problems.push(`${theme} ${width}: "${failure.text}" ${failure.color} = ${failure.ratio}`);
+          if (out) await page.screenshot({ path: join(out, `fa-${theme}-${width}-settings.png`), animations: "disabled" });
+          await page.context().close();
+        }
+        const page = await open(1280, "light");
+        await page.goto(`${base}/#/settings/folders`); await page.reload();
+        await page.locator("[data-testid=folder-row][data-folder=Taxes]").getByTestId("folder-menu").click();
+        await page.getByTestId("folder-stop").click();
+        await page.getByRole("button", { name: "Stop sharing" }).last().click();
+        await page.getByTestId("folders-empty").waitFor();
+      });
+      expect((await read<{ folders: unknown[] }>("/api/folders")).folders).toEqual([]);
+    }));
+  } finally {
+    if (previous.HOME === undefined) delete process.env.HOME; else process.env.HOME = previous.HOME;
+    if (previous.gate === undefined) delete process.env.OPENOX_FOLDER_ACCESS; else process.env.OPENOX_FOLDER_ACCESS = previous.gate;
+    await rm(home, { recursive: true, force: true });
+  }
+  expect(problems).toEqual([]);
+}, 300_000);
+
+test("Folder access FA-04 without the gate there is no folders API and no mounts", async () => dataControlsFixture(async () => {
+  expect((await api("/api/folders")).status).toBe(404);
+}), 60_000);
+
 test("Skills SK-01..03 with rich pages Settings lists learned, your and built-in skills with switches, delete and details, and Identity shows a Skills card", async () => withRich(() => withLearnedSkills(() => dataControlsFixture(async () => {
   await learnProvider();
   await evidenceTurn(await conversation(), "EB-learn Find the SEA to LAS fares for two adults.");

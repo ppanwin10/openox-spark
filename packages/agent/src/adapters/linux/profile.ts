@@ -177,6 +177,14 @@ const checkSkill = (text: unknown, name: string) => {
 };
 
 const readFunctions = new Set(["ox.web.fetch", "ox.web.search", "ox.space.source.read", "ox.web.browser.readText"]);
+const fileWorkGuidance = [
+  "When the user asks you to make, create, export, convert, save or bundle a file (CSV, Excel, Word, PowerPoint, PDF, image, Markdown, HTML, JSON, calendar, zip), save it as a real file and link it in your reply on its own line with its full path, for example [customers.xlsx](/Work/Q3/customers.xlsx), or embed an image as ![Revenue chart](/Work/Q3/revenue.png). Don't only paste its content into the chat or ask whether to save it.",
+  "Save it in the folder the user named, otherwise next to the source file they mentioned, otherwise in this chat's folder, with a short descriptive name. Make the file once: put drafts and checks in /tmp, never leave test copies or several versions in the user's folders, and never change the original.",
+  "For Excel, Word, PowerPoint, PDF, PNG or JPG, write CSV, Markdown, HTML or SVG and convert it with ox.fs.convert; use ox.fs.zip for archives and ox.fs.unzip to read one. Don't build Office or zip files by hand or open websites to make them. These tools work as described: convert once to the final path, without trial conversions, test files or image checks of the result.",
+  "Reading the user's files needs no website, logs or Library lookups: use ox.fs.list, ox.fs.read, ox.media.renderPages and ox.vision.analyze, and compute totals in a script from the whole file.",
+  "Paths: a folder the user names, such as Work/Q3, is at the Profile root (/Work/Q3); a path without a leading slash is in this chat's folder; folders shared from the computer are under /mounts/. Use these directly: don't write test files to check paths, and don't read other chats or app files to see how earlier replies were made.",
+].join("\n");
+
 export class LinuxProfile {
   readonly id: string;
   readonly content: string;
@@ -746,6 +754,8 @@ export class LinuxProfile {
       ...(this.directNames.length ? [section("direct_tools", ({ conversationId }) => directToolGuidance(this.options.functions?.goalTask?.(conversationId)
         ? this.directNames.filter(name => goalTaskFunctions.some(permitted => permitted === name)) : this.directNames))] : []),
       ...(this.limitations ? [section("host_limits", () => this.limitations)] : []),
+      // File tools gate (the Host registers ox.fs.convert): requested files are saved as files, made once, without clutter.
+      ...(this.names.includes("ox.fs.convert") ? [section("file_work", () => fileWorkGuidance)] : []),
       section("memory", ({ conversationId }) => this.options.functions?.goalTask?.(conversationId) ? "" : this.memory),
       ...(this.options.assistantVoice && this.options.richAnswers && this.options.planning ? [section("tracked_goals", async ({ conversationId }) =>
         this.options.functions?.goalTask?.(conversationId) ? "" : await this.trackedGoals().catch(() => ""))] : []),
@@ -2153,10 +2163,25 @@ export class LinuxProfile {
   }
 
   async listFiles(path: string): Promise<StoredFile[]> {
+    const shared = this.sharedFolder(path);
+    if (shared) return (await shared.backend.list(shared.inner, BACKGROUND_CONTEXT)).map(entry => ({ path: `mounts/${canonical(entry.path)}`.replace(/\/$/, ""), name: entry.name,
+      kind: entry.kind === "directory" ? "directory" : "file", size: entry.size, modified: entry.mtimeMs ?? 0 }));
     const entries = await this.runtime.files.list(canonical(path));
     return entries.map(entry => ({ path: canonical(entry.path), name: entry.name, kind: entry.kind === "directory" ? "directory" : "file", size: entry.size, modified: entry.mtimeMs ?? 0 }));
   }
+  // Folders shared from the user's computer are a VM mount at mounts/, outside the Profile's own storage.
+  private sharedFolder(path: string) {
+    const target = canonical(path);
+    if (target !== "mounts" && !target.startsWith("mounts/")) return undefined;
+    const mount = (this.options.functions?.mounts ?? []).find(item => item.path === "mounts" && item.source.kind === "backend");
+    return mount && mount.source.kind === "backend" ? { backend: mount.source.backend, target, inner: target.slice("mounts".length).replace(/^\//, "") } : undefined;
+  }
   async statFile(path: string): Promise<StoredFile> {
+    const shared = this.sharedFolder(path);
+    if (shared) {
+      const entry = await shared.backend.info(shared.inner, BACKGROUND_CONTEXT);
+      return { path: shared.target, name: shared.target.split("/").at(-1) ?? "", kind: entry.kind === "directory" ? "directory" : "file", size: entry.size, modified: entry.mtimeMs ?? 0 };
+    }
     const entry = await this.runtime.files.info(canonical(path));
     return { path: canonical(entry.path), name: entry.name, kind: entry.kind === "directory" ? "directory" : "file", size: entry.size, modified: entry.mtimeMs ?? 0 };
   }
@@ -2166,6 +2191,13 @@ export class LinuxProfile {
     return target;
   }
   async writeFile(path: string, content: string | Uint8Array, expected?: string) {
+    const shared = this.sharedFolder(path);
+    if (shared) {
+      if (!shared.backend.write) throw new FileError("permission_denied", "This folder can't be written", shared.target);
+      shared.backend.assertWritable?.(shared.inner);
+      await shared.backend.write(shared.inner, content, BACKGROUND_CONTEXT, expected);
+      return this.statFile(shared.target);
+    }
     const target = this.writable(path);
     await this.fileSerial(() => this.runtime.files.write(target, content, expected));
     if (target === "MEMORY.md") await this.loadMemory();
@@ -2173,9 +2205,15 @@ export class LinuxProfile {
   }
   async makeDirectory(path: string) { await this.runtime.files.mkdir(this.writable(path), true); return this.statFile(path); }
   async moveFile(from: string, to: string) { await this.fileSerial(() => this.runtime.files.move(canonical(from), this.writable(to))); return this.statFile(to); }
-  async openFile(path: string) {
+  async openFile(path: string): Promise<{ entry: StoredFile; file: Blob }> {
     const entry = await this.statFile(path);
     if (entry.kind !== "file") throw new FileError("is_directory", "Expected a file", path);
+    // Folders shared from the user's computer live in a mount, not the Profile's own storage.
+    const shared = this.sharedFolder(entry.path);
+    if (shared) {
+      const content = await shared.backend.read(shared.inner, BACKGROUND_CONTEXT);
+      return { entry, file: new Blob([typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content)]) };
+    }
     return { entry, file: Bun.file(await diskPath(this.content, entry.path)) };
   }
   async removeFile(path: string) {

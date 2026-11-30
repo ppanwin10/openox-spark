@@ -180,15 +180,17 @@ function navEntry(host: MuseHost, key: NavKey, current: Current) {
   }[key as "feed" | "ideas" | "goals" | "library"];
   return { id: key, tabID: page.tabID, href: page.href, label: page.label, glyph: (size: number) => icon(page.glyph as IconName, size), selected: page.selected, space: false };
 }
+// Muse's phone tab bar: 21 px icons in a 52 px bar.
+const tabIcon = 21;
 /** Rich pages (decision 0041): on phones Muse uses a bottom tab bar instead of the side rail. */
 function tabbar(host: MuseHost, current: Current) {
   const element = h("div", { className: "muse-tabbar", "data-testid": "muse-tabbar" });
   const tab = (href: string, glyph: Node, label: string, id: string, selected: boolean) => h("a", { href, className: `muse-tab${selected ? " selected" : ""}`, "aria-label": label, title: label,
     "aria-current": selected ? "page" : null, "data-testid": id }, glyph);
-  const draw = () => element.replaceChildren(tab("#/main", icon("chat", 26), t("museChat"), "tab-chat", current.chat),
-    ...navOrder(host).slice(0, tabSlots).map(key => { const entry = navEntry(host, key, current); return tab(entry.href, entry.glyph(26), entry.label, entry.tabID, entry.selected); }),
+  const draw = () => element.replaceChildren(tab("#/main", icon("chat", tabIcon), t("museChat"), "tab-chat", current.chat),
+    ...navOrder(host).slice(0, tabSlots).map(key => { const entry = navEntry(host, key, current); return tab(entry.href, entry.glyph(tabIcon), entry.label, entry.tabID, entry.selected); }),
     h("button", { type: "button", className: "muse-tab", "aria-label": t("moreOptions"), title: t("moreOptions"), "aria-haspopup": "dialog", "data-testid": "tab-menu",
-      onclick: () => openMoreSheet(host, current, draw) }, icon("menu", 26)));
+      onclick: () => openMoreSheet(host, current, draw) }, icon("menu", tabIcon)));
   draw();
   return element;
 }

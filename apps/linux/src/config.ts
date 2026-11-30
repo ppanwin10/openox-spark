@@ -29,6 +29,10 @@ export const checkedSpacesEnabled = () => museParityEnabled() && process.env.OPE
 export const fetchFindEnabled = () => process.env.OPENOX_EVIDENCE_GOAL_CHECKS === "1";
 export const browserJobsEnabled = () => process.env.OPENOX_BROWSER_JOBS === "1";
 /** Several named browsers per chat, all shown in the agent's Screens. */
+/** ox.fs.convert / zip / unzip: Office, PDF, image and archive files made on this Host. */
+export const fileToolsEnabled = () => process.env.OPENOX_FILE_TOOLS === "1";
+/** Folders on this computer the owner shares with the agent, under mounts/<name>/. */
+export const folderAccessEnabled = () => process.env.OPENOX_FOLDER_ACCESS === "1";
 export const multiBrowserEnabled = () => browserJobsEnabled() && process.env.OPENOX_MULTI_BROWSER === "1";
 export const richAnswersEnabled = () => assistantVoiceEnabled() && process.env.OPENOX_RICH_ANSWERS === "1";
 export const agentPresenceEnabled = () => museParityEnabled() && process.env.OPENOX_AGENT_PRESENCE === "1";

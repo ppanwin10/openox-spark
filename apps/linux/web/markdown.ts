@@ -8,6 +8,12 @@ export { copyText };
 
 export type Resolve = (target: string) => { href: string; file: boolean; image: boolean; internal?: true; say?: string; product?: { price: string; was?: string; site: string; image?: string }; media?: "audio" | "video"; embed?: (title: string) => Node } | undefined;
 
+// A file link's type (xlsx, pdf…) for the rich-pages file card.
+const extensionOf = (href: string) => {
+  const path = /[?&]path=([^&#]+)/.exec(href)?.[1] ?? href.split(/[?#]/)[0]!;
+  return /\.([a-z0-9]{1,5})$/i.exec(decodeURIComponent(path))?.[1]?.toLowerCase() ?? "file";
+};
+
 function player(kind: "audio" | "video", href: string, label: string) {
   return h("span", { className: `media-player ${kind}` }, h(kind, { controls: true, preload: "metadata", src: href, "aria-label": label }),
     label ? h("a", { href, target: "_blank", rel: "noopener noreferrer", className: "file-link media-label" }, label) : null);
@@ -39,7 +45,7 @@ function link(target: string, children: Node[], resolve: Resolve) {
     return [h("button", { type: "button", className: "say-chip", "data-testid": "say-chip", onclick: () => window.dispatchEvent(new CustomEvent("ox-say", { detail: text })) }, ...children)];
   }
   if (resolved.internal) return [h("a", { href: resolved.href, className: "space-link" }, ...children)];
-  return [h("a", { href: resolved.href, target: "_blank", rel: "noopener noreferrer", className: resolved.file ? "file-link" : null }, ...children)];
+  return [h("a", { href: resolved.href, target: "_blank", rel: "noopener noreferrer", className: resolved.file ? "file-link" : null, ...resolved.file ? { "data-ext": extensionOf(resolved.href) } : {} }, ...children)];
 }
 
 function image(alt: string, target: string, resolve: Resolve) {
@@ -51,7 +57,7 @@ function image(alt: string, target: string, resolve: Resolve) {
       h("img", { src: resolved.href, alt, loading: "lazy" }))];
   }
   if (resolved.file && resolved.embed) return [resolved.embed(alt)];
-  return [h("a", { href: resolved.href, target: "_blank", rel: "noopener noreferrer", className: resolved.file ? "file-link" : null }, alt || target)];
+  return [h("a", { href: resolved.href, target: "_blank", rel: "noopener noreferrer", className: resolved.file ? "file-link" : null, ...resolved.file ? { "data-ext": extensionOf(resolved.href) } : {} }, alt || target)];
 }
 
 export function inline(text: string, resolve: Resolve, sourceText = false): Node[] {
@@ -106,6 +112,9 @@ function paragraph(lines: string[], resolve: Resolve, sourceText = false) {
     if (position) element.append(h("br"));
     element.append(...inline(line.trim(), resolve, sourceText));
   });
+  // A file link alone in its paragraph is a saved file the reply hands over; rich pages show it as a card.
+  const only = element.childNodes.length === 1 ? element.firstChild : null;
+  if (only instanceof HTMLAnchorElement && only.classList.contains("file-link")) only.classList.add("file-card-link");
   return element;
 }
 

@@ -2343,3 +2343,44 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .skill-learned, .dialog p.skill-learned { margin: 0; padding: 10px 12px; border-radius: 12px; background: light-dark(#EAEAEA, #414344); color: var(--text); font-size: 13px; line-height: 18px; }
 @media (max-width: 599px) { .skills-head { flex-direction: column; gap: 12px; } }
 .muse-file-card.skills { grid-column: 1 / -1; height: 104px; background: radial-gradient(ellipse at 75% 100%, #1F9D74, #0B6B4D 70%); }
+
+/* Folder access gate: Settings → Folders and its folder picker. */
+.folder-row > svg, .folder-entry > svg:first-child { flex: none; color: var(--text-secondary); }
+.folder-row .icon-button { width: 32px; height: 32px; flex: none; }
+.folder-picker-body { display: flex; flex-direction: column; gap: 12px; }
+.folder-path { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.folder-where { overflow: hidden; font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.folder-list { max-height: min(46vh, 360px); overflow-y: auto; }
+.permission-page .folder-list, .folder-picker .folder-list { border-radius: 16px; background: light-dark(#EAEAEA, #414344); }
+.folder-entry { appearance: none; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.folder-entry .permission-row-title { flex: 1; min-width: 0; }
+.folder-access-group { display: flex; flex-direction: column; gap: 8px; }
+.folder-access { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 20px; cursor: pointer; }
+.folder-access input { accent-color: var(--accent, #1893FF); }
+.folder-actions { display: flex; justify-content: flex-end; }
+
+/* Rich pages: a file link on its own line is a file card (type badge, name), like a saved attachment. */
+:root[data-rich-pages] a.file-link.file-card-link { display: inline-flex; align-items: center; gap: 12px; max-width: min(100%, 420px); min-height: 56px; padding: 10px 16px 10px 10px;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--surface); color: var(--text); font-size: 14px; font-weight: 500; line-height: 20px; text-decoration: none; overflow-wrap: anywhere; }
+:root[data-rich-pages] a.file-link.file-card-link:hover { background: var(--surface-secondary); }
+:root[data-rich-pages] a.file-link.file-card-link::before { content: attr(data-ext); flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px;
+  background: #5F6368; color: #FFF; font-size: 10px; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; }
+:root[data-rich-pages] a.file-link.file-card-link:is([data-ext="xlsx"], [data-ext="xls"], [data-ext="csv"], [data-ext="ods"], [data-ext="tsv"])::before { background: #107C41; }
+:root[data-rich-pages] a.file-link.file-card-link:is([data-ext="docx"], [data-ext="doc"], [data-ext="odt"], [data-ext="rtf"])::before { background: #185ABD; }
+:root[data-rich-pages] a.file-link.file-card-link:is([data-ext="pptx"], [data-ext="ppt"], [data-ext="odp"])::before { background: #C43E1C; }
+:root[data-rich-pages] a.file-link.file-card-link[data-ext="pdf"]::before { background: #B30B00; }
+:root[data-rich-pages] a.file-link.file-card-link:is([data-ext="zip"], [data-ext="ics"], [data-ext="json"], [data-ext="md"])::before { background: #4A5563; }
+
+/* Rich pages, phones: Muse's sizes (52 px tab bar with 21 px icons, 40 px header buttons, 44 px avatar), and older messages fade out at the top of the chat instead of being cut off. */
+@media (max-width: 599px) {
+  :root[data-rich-pages] .shell.muse-shell .muse-tabbar { height: calc(52px + env(safe-area-inset-bottom)); }
+  :root[data-rich-pages] .shell.muse-shell > .main { padding-bottom: 52px; }
+  :root[data-rich-pages] .muse-shell > .sidebar { bottom: 52px; }
+  :root[data-rich-pages] .shell.muse-shell .muse-tab { width: 44px; height: 44px; }
+  :root[data-rich-pages] .muse-shell .topbar .icon-button { width: 40px; height: 40px; }
+  :root[data-rich-pages] .muse-shell .topbar .icon-button svg { width: 20px; height: 20px; }
+  :root[data-rich-pages] .muse-shell .agent-presence-avatar, :root[data-rich-pages] .muse-shell .agent-presence-avatar img { width: 44px; height: 44px; }
+  :root[data-rich-pages] .muse-shell .agent-presence-pill { margin-top: -4px; padding: 2px 10px; font-size: 13px; line-height: 18px; }
+  :root[data-rich-pages] .muse-shell .agent-presence-status { font-size: 12px; line-height: 16px; }
+  :root[data-rich-pages] .muse-shell .chat-stage > .scroller[data-scrolled] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 48px); mask-image: linear-gradient(to bottom, transparent 0, #000 48px); }
+}

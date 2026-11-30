@@ -1096,6 +1096,28 @@ return b + " | " + list;`);
   }
 }, 240_000);
 
+test("Phone sizes MP-25 with rich pages the phone uses Muse's sizes (52 px tab bar, 21 px tab icons, 40 px header buttons, 44 px avatar) and older messages fade out at the top once scrolled", async () => {
+  const session = await presenceSession(true, true);
+  const out = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    await session.send(session.id, `return ${JSON.stringify(Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of a long answer so the chat scrolls.`).join("\\n\\n"))};`);
+    await session.settle(session.id);
+    const page = await session.open(390, 844);
+    const sizes = await page.evaluate(() => {
+      const box = (selector: string) => { const r = document.querySelector(selector)?.getBoundingClientRect(); return r ? [Math.round(r.width), Math.round(r.height)] : null; };
+      return { bar: box(".muse-tabbar"), icon: box(".muse-tab svg"), button: box(".topbar .icon-button"), avatar: box("[data-testid=agent-presence-avatar]") };
+    });
+    expect(sizes).toEqual({ bar: [390, 52], icon: [21, 21], button: [40, 40], avatar: [44, 44] });
+    const mask = () => page.locator(".chat-stage > .scroller").evaluate(element => getComputedStyle(element).webkitMaskImage || getComputedStyle(element).maskImage);
+    await page.locator(".chat-stage > .scroller").evaluate(element => { element.scrollTop = 0; element.dispatchEvent(new Event("scroll")); });
+    expect(await mask()).toBe("none");
+    await page.locator(".chat-stage > .scroller").evaluate(element => { element.scrollTop = 600; element.dispatchEvent(new Event("scroll")); });
+    expect(await mask()).toContain("linear-gradient");
+    if (out) await page.screenshot({ path: join(out, "mp25-390.png"), animations: "disabled" });
+    await page.close();
+  } finally { await session.browser.close(); await stopHost(session.host); }
+}, 150_000);
+
 test("Agent presence AP-07 with rich answers the status under the avatar is a short Muse-style label (two to four words, the site it's on), not the step's full purpose", async () => {
   const { host, browser, id, open, send, settle } = await presenceSession(true, true);
   try {
