@@ -1,0 +1,156 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Host } from "../../../../../apps/linux/src/host";
+import { startServer } from "../../../../../apps/linux/src/server";
+import { googleSearchBackend } from "../../../../../apps/linux/src/vm/google-search";
+
+const redirect = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", official = "https://www.uscis.gov/g-1055", blocked = "https://law.example/fee";
+const product = "https://shop.example/p1", listing = "https://shop.example/p2";
+const grounded = (text: string, chunks: { uri: string; title: string }[], supports: { text: string; chunks: number[] }[] = []) => ({ candidates: [{ content: { parts: [{ text }] }, groundingMetadata: {
+  webSearchQueries: ["fixture query"], groundingChunks: chunks.map(web => ({ web })), searchEntryPoint: { renderedContent: "<div class=\"chips\">fixture query</div>" },
+  groundingSupports: supports.map(s => ({ segment: { text: s.text }, groundingChunkIndices: s.chunks })) } }] });
+const ld = (offer: object) => `<html><head><title>Shoe</title><script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "Product", name: "Court Shoe Pro", brand: { name: "Nike" }, offers: offer })}</script></head><body><h1>Court Shoe Pro</h1><p>Great shoe for clay and hard courts.</p></body></html>`;
+
+interface Run { tools: string[]; result: Record<string, any> | undefined; prompts: string[]; engine: string[]; reading: string[]; requests: string[]; api: (path: string, method?: string, body?: object) => Promise<any> }
+
+async function journey(gates: Record<string, string>, call: { name: string; arguments: object }, options: { fail?: boolean; before?: (api: Run["api"]) => Promise<void> } = {}) {
+  const data = await mkdtemp(join(tmpdir(), "openox-google-search-"));
+  const env: Record<string, string> = { OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_EVIDENCE_ONLY: "0", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
+    OPENOX_GOOGLE_SEARCH: "0", OPENOX_SHOPPING: "0", OPENOX_BROWSER_JOBS: "1", OPENOX_VISIBLE_RESEARCH: "1", OX_HOST_TEST_ORIGINS: "https://duckduckgo.com,https://search.brave.com,https://www.google.com", ...gates };
+  const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const native = globalThis.fetch, generate = googleSearchBackend.generate, run: Run = { tools: [], result: undefined, prompts: [], engine: [], reading: [], requests: [], api: async () => undefined };
+  googleSearchBackend.generate = async (_context, prompt) => {
+    run.prompts.push(prompt);
+    if (options.fail) throw new Error("Google Search unavailable");
+    return /offers|deals|for sale/i.test(prompt) ? grounded("Court Shoe Pro is about $80 at Shop Example.", [{ uri: product, title: "shop.example" }, { uri: listing, title: "shop.example" }])
+      : grounded("The paper filing fee is $520 and online is $470.", [{ uri: redirect, title: "uscis.gov" }, { uri: blocked, title: "law.example" }], [{ text: "The paper filing fee is $520", chunks: [0, 1] }]);
+  };
+  let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined, step = 0;
+  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === "/v1/models") return Response.json({ data: [{ id: "fixture" }] });
+    const raw = await request.text(), b = JSON.parse(raw) as { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
+    run.requests.push(raw);
+    run.tools = (b.tools ?? []).map(t => t.function.name);
+    const last = b.messages.at(-1)!;
+    if (last.role === "tool") { const text = typeof last.content === "string" ? last.content : JSON.stringify(last.content); try { run.result = JSON.parse(text); } catch { run.result = { raw: text }; } }
+    const use = last.role === "user" && step++ === 0 && run.tools.includes(call.name);
+    const chunk = (d: object, finish: string | null) => `data: ${JSON.stringify({ id: "f", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta: d, finish_reason: finish }] })}\n\n`;
+    const delta = use ? { tool_calls: [{ index: 0, id: "call_" + crypto.randomUUID(), type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] } : { content: "Done." };
+    return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, use ? "tool_calls" : "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+  } });
+  try {
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === "127.0.0.1") return native(input, init);
+      if (url.href === `${env.OPENOX_MEDIA_URL}/health`) return new Response(null, { status: 503 });
+      if (url.href === redirect) return new Response(null, { status: 302, headers: { location: official } });
+      if (url.href === official) return new Response("Form I-765 fee: $520 paper, $470 online.", { headers: { "content-type": "text/plain" } });
+      if (url.href === blocked) return new Response("Forbidden", { status: 403, headers: { "content-type": "text/plain" } });
+      if (url.href === product) return new Response(ld({ "@type": "Offer", price: "79.94", priceCurrency: "USD", availability: "https://schema.org/InStock" }), { headers: { "content-type": "text/html" } });
+      if (url.href === listing) return new Response("<html><head><title>Sale</title></head><body><h1>Tennis sale</h1><p>Many shoes on sale this week across brands.</p></body></html>", { headers: { "content-type": "text/html" } });
+      if (url.hostname === "api.bestbuy.com") {
+        expect(url.searchParams.get("apiKey")).toBe("bb-secret-key");
+        return Response.json({ products: [{ sku: 1, name: "Court Shoe Lite", salePrice: 59.99, regularPrice: 75, url: "https://www.bestbuy.com/site/1.p", onlineAvailability: true }] });
+      }
+      throw new Error("Unplanned test request: " + url.href);
+    }, { preconnect: native.preconnect });
+    host = await Host.open({ data, hostID: "Google search fixture", version: "test", quiet: true });
+    const anonymous = host.browser.withAnonymousPage.bind(host.browser);
+    host.browser.withAnonymousPage = (url, domain, signal, work) => anonymous(url, domain, signal, async tab => {
+      await tab.route("**/*", route => {
+        if (route.request().url() !== url) return route.abort();
+        run.engine.push(domain);
+        return route.fulfill({ contentType: "text/html", body: `<article class="result" data-type="web"><a class="result__a" href="${official}"><span class="search-snippet-title">USCIS fee</span></a></article>` });
+      });
+      return work(tab);
+    });
+    host.browser.showReading = async (_id, url) => { run.reading.push(url); };
+    host.browser.showReadingContent = async (_id, title, html) => { run.reading.push(`content:${title}:${html}`); };
+    server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
+    const base = `http://127.0.0.1:${server.port}`, { token } = await host.devices.add("Fixture reader", "cli");
+    run.api = async (path: string, method = "GET", body?: object) => {
+      const res = await native(base + path, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      if (!res.ok) return { status: res.status, error: await res.text() };
+      return res.json();
+    };
+    await host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] });
+    await options.before?.(run.api);
+    const { id } = await run.api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } }) as { id: number };
+    await run.api(`/api/conversations/${id}/messages`, "POST", { text: "Please look this up for me", requestId: crypto.randomUUID() });
+    const seen = new Set<string>(), deadline = Date.now() + 25_000;
+    for (;;) {
+      if (Date.now() > deadline) throw new Error("Turn did not settle");
+      const view = await run.api(`/api/conversations/${id}`) as { busy: boolean; pendingPrompt?: { id: string } };
+      const p = view.pendingPrompt;
+      if (p && !seen.has(p.id)) { seen.add(p.id); await run.api(`/api/conversations/${id}/respond`, "POST", { promptId: p.id, answer: "Approve" }); }
+      else if (!view.busy && !p) break;
+      await Bun.sleep(45);
+    }
+    return run;
+  } finally {
+    googleSearchBackend.generate = generate;
+    server?.stop(true); await host?.close(); model.stop(true); globalThis.fetch = native;
+    for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(data, { recursive: true, force: true });
+  }
+}
+
+const search = { name: "ox_web_search", arguments: { purpose: "Search the web", query: "USCIS I-765 fee" } };
+
+test("GS-01/04/05: search uses Google Search first, reads its resolved sources and shows a Google Search page", async () => {
+  const run = await journey({ OPENOX_GOOGLE_SEARCH: "1" }, search);
+  expect(run.prompts.length).toBe(1);
+  expect(run.engine).toEqual([]);
+  const result = run.result!;
+  expect(result.overview).toContain("$520");
+  expect(result.searchQueries).toEqual(["fixture query"]);
+  expect(result.results.map((r: { url: string }) => r.url)).toEqual([official, blocked]);
+  expect(result.results[0].snippet).toContain("$520");
+  expect(result.sourceDocuments[0]).toMatchObject({ ok: true, url: official });
+  expect(result.sourceDocuments[1]).toMatchObject({ ok: false, status: 403 });
+  expect(result.sourceDocuments[1].recovery).toMatch(/Browser/);
+  const page = run.reading.find(r => r.startsWith("content:"))!;
+  expect(page).toContain("USCIS I-765 fee");
+  expect(page).toContain("class=\"chips\"");
+  expect(page).toContain("uscis.gov");
+}, 60_000);
+
+test("GS-02: falls back to DuckDuckGo and Brave when Google Search fails", async () => {
+  const run = await journey({ OPENOX_GOOGLE_SEARCH: "1" }, search, { fail: true });
+  expect(run.prompts.length).toBe(1);
+  expect(run.engine.length).toBeGreaterThan(0);
+  expect(run.result!.overview).toBeUndefined();
+  expect(run.result!.results[0].url).toBe(official);
+}, 60_000);
+
+test("GS-03: without the gate, search is unchanged", async () => {
+  const run = await journey({}, search);
+  expect(run.prompts).toEqual([]);
+  expect(run.engine.length).toBeGreaterThan(0);
+}, 60_000);
+
+const shop = { name: "ox_shop_search", arguments: { purpose: "Find deals", query: "men's tennis shoes size 9" } };
+
+test("SH-01: shopping search checks each candidate's price on its page", async () => {
+  const run = await journey({ OPENOX_GOOGLE_SEARCH: "1", OPENOX_SHOPPING: "1" }, shop);
+  expect(run.tools).toContain("ox_shop_search");
+  const result = run.result!;
+  expect(result.offers).toEqual([expect.objectContaining({ name: "Court Shoe Pro", price: 79.94, currency: "USD", availability: "InStock", url: product, retailer: "shop.example", checked: "page" })]);
+  expect(result.notChecked.map((r: { url: string }) => r.url)).toEqual([listing]);
+  expect(result.overview).toContain("$80");
+}, 60_000);
+
+test("SH-02/04: a Best Buy key adds its offers and never leaves the Host; no shopping without the gate", async () => {
+  const run = await journey({ OPENOX_GOOGLE_SEARCH: "1", OPENOX_SHOPPING: "1" }, shop, { before: async api => {
+    const saved = await api("/api/shopping", "PUT", { sources: { bestbuy: { enabled: true, key: "bb-secret-key" } }, postcode: "98052" });
+    expect(saved).toMatchObject({ postcode: "98052", sources: { bestbuy: { enabled: true, keySaved: true } } });
+    expect(JSON.stringify(saved) + JSON.stringify(await api("/api/shopping"))).not.toContain("bb-secret-key");
+  } });
+  expect(run.result!.offers).toContainEqual(expect.objectContaining({ name: "Court Shoe Lite", price: 59.99, retailer: "Best Buy", checked: "retailer" }));
+  expect(run.requests.join("\n")).not.toContain("bb-secret-key");
+  const off = await journey({}, search);
+  expect(off.tools).not.toContain("ox_shop_search");
+}, 90_000);
