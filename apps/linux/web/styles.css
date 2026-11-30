@@ -2401,3 +2401,57 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .viewer-address .field { flex: 1; min-width: 0; height: 36px; font-size: 16px; }
 /* The Browsers tab is the list of screens, so the single Computer box above it is hidden there (like Muse). */
 :root[data-rich-pages] .muse-agent[data-tab="browsers"] > .muse-agent-screen { display: none; }
+
+/* Rich pages with presence: Muse's floating Browser pill at the top of the chat (thumbnail, "Browser · Working", Stop task); tap the thumbnail to watch or take over. */
+:root[data-rich-pages] .browser-panel[data-variant="aside"][data-pill] { position: absolute; top: calc(var(--browser-panel-top, 52px) + 8px); left: 50%; right: auto; bottom: auto; z-index: 7;
+  transform: translateX(-50%); display: flex; flex-direction: row; align-items: center; gap: 12px; width: min(380px, calc(100% - 24px)); height: 60px; padding: 6px 8px 6px 6px;
+  border: 1px solid var(--border); border-radius: 18px; background: var(--surface); box-shadow: 0 6px 20px rgb(0 0 0 / 10%); }
+:root[data-rich-pages] .browser-panel[data-pill][hidden] { display: none; }
+:root[data-rich-pages] .browser-panel[data-pill] .browser-panel-stage { order: 1; flex: none; width: 72px; height: 46px; border-radius: 10px; }
+:root[data-rich-pages] .browser-panel[data-pill] .browser-panel-head { order: 2; flex: 1; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; }
+:root[data-rich-pages] .browser-panel[data-pill] .browser-panel-head > svg, :root[data-rich-pages] .browser-panel[data-pill] .browser-panel-site,
+:root[data-rich-pages] .browser-panel[data-pill] .browser-panel-toggle, :root[data-rich-pages] .browser-panel[data-pill] .browser-panel-tabs { display: none; }
+:root[data-rich-pages] .browser-panel[data-pill] .browser-panel-heading strong { font-size: 14px; line-height: 19px; font-weight: 500; }
+:root[data-rich-pages] .browser-panel[data-pill] .browser-panel-status { padding: 0; background: none; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+:root[data-rich-pages] .browser-panel[data-pill] .browser-panel-actions { order: 3; flex: none; }
+:root[data-rich-pages] .browser-panel[data-pill] .browser-panel-actions [hidden] { display: none; }
+:root[data-rich-pages] .browser-panel-stop { border: 0; background: rgb(255 59 48 / 12%); color: light-dark(#C4251B, #FF6B61); }
+:root[data-rich-pages] .main[data-browser]:has(> .browser-panel[data-pill]) { --browser-panel-width: 0px; }
+:root[data-rich-pages] .main[data-browser]:has(> .browser-panel[data-pill]) > .chat-stage { padding-top: 76px; margin-right: 0; }
+:root[data-rich-pages] .main[data-browser]:has(> .browser-panel[data-pill]) > .composer-wrap { margin-right: 0; }
+@media (min-width: 600px) {
+  /* With the pill showing, the floating avatar moves aside like Muse's. */
+  :root[data-rich-pages] .main:has(> .browser-panel[data-pill]:not([hidden])) > .chat-stage > .agent-presence { left: calc(50% + 250px); top: 8px; }
+  :root[data-rich-pages] .main[data-browser]:has(> .browser-panel[data-pill]) > .chat-stage { padding-top: 0; }
+}
+
+/* Rich pages: Muse's browser view — dark header ("You're in control" with ✓, or "Browser · Working · site"), address row when in control,
+   a floating "<name> is working / finished · Take over" banner while watching, and a Stop task pill. */
+.muse-viewer .viewer-sheet { position: relative; background: #000; color: #fff; }
+.muse-viewer-bar { display: grid; grid-template-columns: 56px minmax(0, 1fr) 56px; align-items: center; gap: 8px; padding: calc(10px + var(--safe-top, 0px)) 12px 10px; }
+.muse-viewer-bar .viewer-heading { padding: 0; text-align: center; }
+.muse-viewer-bar .viewer-title { color: #fff; font-size: 17px; line-height: 22px; font-weight: 500; }
+.muse-viewer-bar .viewer-host { color: #A1A1A6; font-size: 14px; line-height: 19px; }
+.muse-viewer-round { display: grid; place-items: center; width: 48px; height: 48px; border: 0; border-radius: 50%; background: #2C2C2E; color: #fff; cursor: pointer; }
+.muse-viewer-end { display: flex; justify-content: flex-end; }
+.muse-viewer[data-mode="watch"] .muse-viewer-end > * { visibility: hidden; }
+.muse-viewer-nav { display: flex; align-items: center; gap: 2px; padding: 0 8px 12px; }
+.muse-viewer[data-mode="watch"] .muse-viewer-nav { display: none; }
+.muse-viewer-flat { display: grid; place-items: center; flex: none; width: 40px; height: 44px; border: 0; background: none; color: #fff; cursor: pointer; }
+.muse-viewer-address { flex: 1; min-width: 0; height: 44px; margin: 0 6px; padding: 0 18px; border: 0; border-radius: 22px; background: #2C2C2E; color: #fff; font: inherit; font-size: 16px; outline: none; }
+.muse-viewer-address::placeholder { color: #8E8E93; }
+.muse-viewer-body { position: relative; display: flex; flex: 1; min-height: 0; background: #fff; }
+.muse-viewer-body > .viewer-stage { flex: 1; background: #fff; }
+.muse-viewer-banner { position: absolute; top: 12px; left: 12px; right: 12px; z-index: 2; display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 32px; background: rgb(28 28 30 / 94%); color: #fff; font-size: 17px; line-height: 22px; }
+.muse-viewer-banner img { flex: none; width: 44px; height: 44px; border-radius: 50%; object-fit: cover; background: #fff; }
+.muse-viewer-banner > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.muse-viewer-takeover { flex: none; height: 44px; padding: 0 20px; border: 0; border-radius: 22px; background: #1893FF; color: #fff; font: inherit; font-size: 17px; font-weight: 500; cursor: pointer; }
+.muse-viewer[data-mode="control"] .muse-viewer-banner { display: none; }
+.muse-viewer .viewer-keys { background: #000; border-top: 0; }
+.muse-viewer-stop { position: absolute; left: 16px; right: 16px; bottom: calc(16px + var(--safe-bottom, 0px)); z-index: 2; height: 56px; border: 0; border-radius: 28px; background: #2C2C2E; color: #fff; font: inherit; font-size: 17px; cursor: pointer; box-shadow: 0 4px 16px rgb(0 0 0 / 25%); }
+.muse-viewer-stop[hidden] { display: none; }
+.muse-viewer-round:focus-visible, .muse-viewer-flat:focus-visible, .muse-viewer-takeover:focus-visible, .muse-viewer-stop:focus-visible { outline: 2px solid #1893FF; outline-offset: 2px; }
+@media (max-width: 599px) {
+  .muse-viewer { place-items: stretch; }
+  .muse-viewer .viewer-sheet { width: 100vw; height: 100dvh; border-radius: 0; }
+}

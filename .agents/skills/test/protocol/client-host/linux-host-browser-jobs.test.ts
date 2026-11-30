@@ -1050,17 +1050,21 @@ test("Agent presence SS-01 with presence and rich pages, the assistant's live sc
     const desktop = await session.open(1280, 860);
     let pageChecks = 0;
     desktop.on("request", request => { if (/\/api\/pages\?conversation=/.test(request.url())) pageChecks++; });
-    // A page left from an earlier job doesn't open the column on its own; a new job does.
+    // Like Muse, the live browser shows as a floating pill at the top of the chat (thumbnail, "Browser", status); the column doesn't open by itself.
     expect(await desktop.getByTestId("muse-agent").count()).toBe(0);
+    const pill = desktop.locator(".browser-panel[data-pill]");
     expect((await session.send(session.id, `await ox.web.browser.navigate({ purpose: "Check the cart", url: BASE + "/cart" });\nreturn "checked";`)).status).toBe(202);
-    await desktop.getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
+    await pill.getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
     await session.settle(session.id);
     expect(pageChecks).toBeLessThan(12);
-    expect(await desktop.getByTestId("muse-agent-screen").isVisible()).toBe(true);
+    expect(await desktop.getByTestId("muse-agent").count()).toBe(0);
+    const box = (await pill.boundingBox())!;
+    expect({ width: box.width <= 380, height: Math.round(box.height), centred: Math.abs(box.x + box.width / 2 - (312 + (1280 - 312) / 2)) < 4 }).toEqual({ width: true, height: 60, centred: true });
+    expect(await pill.textContent()).toContain("Browser");
     if (out) await desktop.screenshot({ path: join(out, "ss-1280.png"), animations: "disabled" });
     await desktop.close();
     const phone = await session.open(390, 844);
-    await phone.getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
+    await phone.locator(".browser-panel[data-pill]").getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
     if (out) await phone.screenshot({ path: join(out, "ss-390.png"), animations: "disabled" });
     await phone.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
     await phone.getByTestId("muse-agent").waitFor();
@@ -1140,8 +1144,9 @@ return "read " + page.status + " browsers " + browsers;`);
       const desktop = await session.open(1280, 860);
       await desktop.goto(desktop.url().replace(/#.*$/, `#/c/${chat}`));
       if (!await desktop.getByTestId("muse-agent").isVisible()) await desktop.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
-      await desktop.getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
-      expect(await desktop.getByTestId("browser-panel-site").textContent()).toContain("127.0.0.1");
+      await desktop.getByTestId("muse-agent-screen").getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
+      expect(await desktop.getByTestId("muse-agent-screen").getByTestId("browser-panel-site").textContent()).toContain("127.0.0.1");
+      await desktop.locator(".browser-panel[data-pill]").getByTestId("browser-panel-image").waitFor({ state: "visible" });
       if (out) await desktop.screenshot({ path: join(out, "vr-1280.png"), animations: "disabled" });
       await desktop.close();
     } finally { await session.browser.close(); await stopHost(session.host); }
@@ -1166,6 +1171,13 @@ test("Browsers tab BT-01 with rich pages and several browsers, the agent's Brows
       if (width === 390) {
         await page.getByTestId("browsers-new").click();
         await page.getByTestId("viewer-address-input").waitFor();
+        // Like Muse: the owner's new browser opens "You're in control" on a start page with the agent's portrait and "<name> Browser".
+        expect(await page.getByTestId("page-viewer").getAttribute("data-mode")).toBe("control");
+        expect(await page.locator(".muse-viewer-bar .viewer-title").textContent()).toBe("You're in control");
+        for (let i = 0; i < 30 && !((await (await api(session.host, "/api/pages")).json() as { pages: { title: string }[] }).pages.some(item => / Browser$/.test(item.title))); i++) await Bun.sleep(100);
+        expect(((await (await api(session.host, "/api/pages")).json() as { pages: { title: string }[] }).pages.some(item => / Browser$/.test(item.title)))).toBe(true);
+        await page.locator(".viewer-frame[src]").waitFor({ timeout: 10_000 });
+        if (out) await page.screenshot({ path: join(out, `bt-${width}-start.png`), animations: "disabled" });
         await page.getByTestId("viewer-address-input").fill(`${base}/login`);
         await page.getByTestId("viewer-address-input").press("Enter");
         for (let i = 0; i < 50; i++) {
@@ -1178,6 +1190,22 @@ test("Browsers tab BT-01 with rich pages and several browsers, the agent's Brows
         await page.getByTestId("viewer-close").click();
         await page.waitForFunction(count => document.querySelectorAll("[data-testid=browser-row]").length === count + 1, before, { timeout: 10_000 });
       }
+      // The agent's browser opens to watch: "<name> finished" with Take over; input starts only after taking over.
+      await page.getByTestId("browser-row").filter({ hasNot: page.locator("x") }).last().getByTestId("browser-open").click();
+      const viewer = page.getByTestId("page-viewer");
+      await viewer.waitFor();
+      if (width === 1280) {
+        await page.getByTestId("viewer-banner").waitFor();
+        expect(await viewer.getAttribute("data-mode")).toBe("watch");
+        await page.waitForFunction(() => / finished$/.test(document.querySelector("[data-testid=viewer-banner-text]")?.textContent ?? "")
+          && (document.querySelector(".muse-viewer-bar .viewer-host")?.textContent ?? "").includes("Completed · 127.0.0.1"), undefined, { timeout: 10_000 });
+        await page.locator(".viewer-frame[src]").waitFor({ timeout: 10_000 });
+        if (out) await page.screenshot({ path: join(out, `bt-${width}-watch.png`), animations: "disabled" });
+        await page.getByTestId("viewer-take-over").click();
+        expect(await viewer.getAttribute("data-mode")).toBe("control");
+      }
+      await page.getByTestId("viewer-close").click();
+      await viewer.waitFor({ state: "detached" });
       const row = page.getByTestId("browser-row").first();
       await row.getByTestId("browser-take-over").click();
       await page.waitForFunction(id => location.hash === `#/c/${id}`, session.id);

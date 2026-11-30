@@ -1,5 +1,5 @@
 import { api, APIError, failed } from "./client";
-import { h, icon } from "./dom";
+import { h, icon, type IconName } from "./dom";
 import { t } from "./i18n";
 import { host, type Handoff } from "./prompts";
 
@@ -20,7 +20,10 @@ export async function refreshOpenPages() {
 }
 export const isPageOpen = (id: string) => openIDs.has(id);
 export function pagesChanged() { void current?.refresh(); }
-export function openViewer(id: string, handoff?: Handoff, container?: HTMLElement, focusPage = true, options: { address?: boolean } = {}) {
+/** Rich pages: Muse's browser view. control = the owner drives it (address bar, ✓); otherwise watch the agent's browser until Take over. */
+export type MuseViewer = { control: boolean; agentName(): string; avatar(): string; busy(conversationId: number): boolean; stop(conversationId: number): void };
+type ViewerOptions = { address?: boolean; muse?: MuseViewer };
+export function openViewer(id: string, handoff?: Handoff, container?: HTMLElement, focusPage = true, options: ViewerOptions = {}) {
   const replacing = !!current;
   current?.close(false);
   current = new Viewer(id, handoff, container, focusPage, replacing && !!(history.state as { oxViewer?: string } | null)?.oxViewer, options);
@@ -57,7 +60,12 @@ class Viewer {
   private onResize = () => { clearTimeout(this.resizing); this.resizing = setTimeout(() => this.connect(), 300); };
   private onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && document.activeElement !== this.stage) { event.preventDefault(); this.close(); } };
 
-  constructor(id: string, handoff?: Handoff, container: HTMLElement = document.body, focusPage = true, replace = false, options: { address?: boolean } = {}) {
+  private muse?: MuseViewer;
+  private watching = false;
+  private conversationId: number | null = null;
+  private site = "";
+  private tick?: ReturnType<typeof setInterval>;
+  constructor(id: string, handoff?: Handoff, container: HTMLElement = document.body, focusPage = true, replace = false, options: ViewerOptions = {}) {
     this.id = id;
     this.handoff = handoff;
     this.previousFocus = document.activeElement;
@@ -76,6 +84,37 @@ class Viewer {
       h("button", { type: "button", className: "icon-button", "aria-label": t("eraseKey"), title: t("eraseKey"), onclick: () => this.send({ type: "key", key: "Backspace" }) }, icon("erase", 18)));
     const action = (name: "back" | "forward" | "reload", iconName: "back" | "forward" | "reload", label: string) =>
       h("button", { type: "button", className: "icon-button", "aria-label": label, title: label, "data-testid": `viewer-${name}`, onclick: () => this.send({ type: name }) }, icon(iconName, 18));
+    if (options.muse && !handoff) {
+      const muse = this.muse = options.muse;
+      this.watching = !muse.control;
+      const address = h("input", { className: "muse-viewer-address", type: "text", inputmode: "url", placeholder: t("browserAddress"), "aria-label": t("browserAddress"),
+        autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-testid": "viewer-address-input" }) as HTMLInputElement;
+      const go = (event: Event) => {
+        event.preventDefault();
+        const value = address.value.trim();
+        if (!value) return;
+        this.send({ type: "navigate", url: /^https?:\/\//i.test(value) ? value : /^[\w-]+(\.[\w-]+)+(\/|$)/.test(value) ? `https://${value}` : `https://duckduckgo.com/?q=${encodeURIComponent(value)}` });
+        address.blur();
+      };
+      const round = (name: IconName, label: string, testID: string, run: () => void) => h("button", { type: "button", className: "muse-viewer-round", "aria-label": label, title: label, "data-testid": testID, onclick: run }, icon(name, 22));
+      const flat = (name: "back" | "forward" | "reload", iconName: IconName, label: string) => h("button", { type: "button", className: "muse-viewer-flat", "aria-label": label, title: label, "data-testid": `viewer-${name}`, onclick: () => this.send({ type: name }) }, icon(iconName, 22));
+      const takeOver = h("button", { type: "button", className: "muse-viewer-takeover", "data-testid": "viewer-take-over", onclick: () => this.setControl(true) }, t("viewerTakeOver"));
+      this.root = h("div", { className: "viewer muse-viewer", role: "dialog", "aria-modal": "true", "aria-label": t("livePage"), "data-testid": "page-viewer", "data-mode": muse.control ? "control" : "watch" },
+        h("div", { className: "viewer-sheet" },
+          h("header", { className: "muse-viewer-bar" },
+            round("close", t("closePage"), "viewer-close", () => this.close()),
+            this.heading,
+            h("span", { className: "muse-viewer-end" }, round("check", t("done"), "viewer-done-control", () => this.close()))),
+          h("form", { className: "muse-viewer-nav", "data-testid": "viewer-address", onsubmit: go }, flat("back", "back", t("pageBack")), flat("forward", "forward", t("pageForward")), address,
+            flat("reload", "reload", t("pageReload")),
+            h("button", { type: "button", className: "muse-viewer-flat", "aria-label": t("keyboard"), title: t("keyboard"), "data-testid": "viewer-keyboard", onclick: () => { this.keys.hidden = !this.keys.hidden; if (!this.keys.hidden) text.focus(); } }, icon("keyboard", 22))),
+          this.tabs,
+          h("div", { className: "muse-viewer-body" }, this.stage,
+            h("div", { className: "muse-viewer-banner", "data-testid": "viewer-banner" }, h("img", { src: muse.avatar(), alt: "", width: 44, height: 44 }), h("span", { "data-testid": "viewer-banner-text" }), takeOver)),
+          this.keys,
+          h("button", { type: "button", className: "muse-viewer-stop", hidden: true, "data-testid": "viewer-stop", onclick: () => { if (this.conversationId !== null) muse.stop(this.conversationId); } }, t("browserStopTask"))));
+      this.tick = setInterval(() => this.museState(), 2_000);
+    } else
     this.root = h("div", { className: "viewer", role: "dialog", "aria-modal": "true", "aria-label": t("livePage"), "data-testid": "page-viewer" },
       h("div", { className: "viewer-sheet" },
         h("header", { className: "viewer-bar" },
@@ -99,6 +138,7 @@ class Viewer {
           h("div", { className: "viewer-handoff-text" }, h("div", { className: "label" }, t("waitingForYou")), h("p", {}, handoff.body)),
           h("button", { type: "button", className: "button primary", "data-testid": "viewer-done", onclick: () => void this.finish() }, handoff.done === "Done" ? t("done") : handoff.done)) : null));
     this.bindInput();
+    if (this.muse) this.museState();
     container.append(this.root);
     document.body.classList.add("viewer-open");
     if (replace) history.replaceState({ oxViewer: id }, "", location.href); else history.pushState({ oxViewer: id }, "", location.href);
@@ -124,7 +164,9 @@ class Viewer {
     if (this.closed) return;
     try {
       const { page, related } = await api<{ page: PageState; related: PageState[] }>(`/api/pages/${encodeURIComponent(this.id)}`);
-      this.heading.replaceChildren(h("div", { className: "viewer-title" }, page.title || page.label), h("div", { className: "viewer-host" }, host(page.url)));
+      this.conversationId = page.conversationId ?? null; this.site = host(page.url);
+      if (this.muse) this.museState();
+      else this.heading.replaceChildren(h("div", { className: "viewer-title" }, page.title || page.label), h("div", { className: "viewer-host" }, host(page.url)));
       this.tabs.hidden = related.length < 2;
       this.tabs.replaceChildren(...related.map(item => h("button", { type: "button", className: `viewer-tab${item.id === this.id ? " active" : ""}`,
         onclick: () => { if (item.id !== this.id) this.switchTo(item.id); } }, item.title || host(item.url) || item.label)));
@@ -291,8 +333,29 @@ class Viewer {
     if (this.typed) { this.send({ type: "text", text: this.typed }); this.typed = ""; }
   }
 
+  private setControl(control: boolean) {
+    this.watching = !control;
+    this.root.dataset.mode = control ? "control" : "watch";
+    this.museState();
+    if (control) this.stage.focus({ preventScroll: true });
+  }
+  // Muse's header and banner: "You're in control", or "Browser · Working/Completed · site" with "<name> is working/finished" and Take over.
+  private museState() {
+    const muse = this.muse;
+    if (!muse || this.closed) return;
+    const busy = this.conversationId !== null && muse.busy(this.conversationId), name = muse.agentName();
+    this.heading.replaceChildren(h("div", { className: "viewer-title" }, this.watching ? t("browserPill") : t("viewerInControl")),
+      ...this.watching ? [h("div", { className: "viewer-host" }, [t(busy ? "browserPillWorking" : "viewerCompleted"), this.site].filter(Boolean).join(" · "))] : []);
+    const banner = this.root.querySelector<HTMLElement>("[data-testid=viewer-banner-text]");
+    if (banner) banner.textContent = t(busy ? "viewerAgentWorking" : "viewerAgentFinished", { name });
+    const stop = this.root.querySelector<HTMLButtonElement>("[data-testid=viewer-stop]");
+    if (stop) stop.hidden = !busy;
+  }
+
   private send(input: Input) {
     if (this.gone || this.closed) return;
+    // Watching the agent's browser: the owner's input starts only after Take over.
+    if (this.watching) return;
     const tail = this.outbox.at(-1);
     if (tail?.type === "touch" && input.type === "touch" && tail.events.length + input.events.length <= gestureLimit) tail.events.push(...input.events);
     else if (tail?.type === "scroll" && input.type === "scroll") Object.assign(tail, { x: input.x, y: input.y, deltaX: tail.deltaX + input.deltaX, deltaY: tail.deltaY + input.deltaY });
@@ -340,6 +403,7 @@ class Viewer {
   }
 
   close(fromUser = true) {
+    clearInterval(this.tick);
     if (this.closed) return;
     this.closed = true;
     this.flushText();

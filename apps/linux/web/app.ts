@@ -9,7 +9,7 @@ import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, type Device, type ModelChoice, type Settings,
   type SettingsHost, type SettingsTab } from "./settings";
 import { approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
-import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff } from "./viewer";
+import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
 import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./browser-panel";
 let browserPanel: BrowserPanel | undefined, computerView: BrowserPanel | undefined;
 let computerDismissed = false;
@@ -26,9 +26,15 @@ function showComputer() {
   if (!museMode() || !wide.matches || state.settings?.features?.browserJobs !== true) return;
   if (state.agent) remountComputer();
   else if (!computerDismissed && !presenceMode()) showAgentPanel("activity", false);
-  else if (!computerDismissed && state.settings?.features?.richPages) void openForLivePage();
+  else if (!computerDismissed && state.settings?.features?.richPages && !richPill()) void openForLivePage();
 }
 // Rich pages with presence: like Muse, the column opens to the live screen while the assistant is working with a page in this chat.
+// Rich pages: Muse's browser view; browsers the owner started here open in control, the agent's open to watch with Take over.
+const ownBrowsers = new Set<string>();
+const museViewer = (control: boolean): MuseViewer => ({ control, agentName: () => museAgentName(museHost), avatar: () => avatarURL(museHost),
+  busy: id => state.conversations.find(chat => chat.id === id)?.busy ?? false,
+  stop: id => void api(`/api/conversations/${id}/stop`, { method: "POST" }).then(() => scheduleView(), failed) });
+const richPill = () => museMode() && presenceMode() && !!state.settings?.features?.richPages && state.settings.features.browserJobs === true;
 let livePageCheck = false, busyChecked: number | null = null;
 async function openForLivePage() {
   const id = chatID();
@@ -1582,7 +1588,7 @@ const museHost: MuseHost = {
   navigate: hash => go(hash),
   // Browsers tab (rich pages, several browsers): open a live browser with an address bar; draft a take-over message in its chat; start a chat for a new browser.
   browsersAvailable: () => state.settings?.features?.multiBrowser === true,
-  openBrowser: (pageId: string) => { openViewer(pageId, undefined, undefined, true, { address: true }); },
+  openBrowser: (pageId: string, control?: boolean) => { if (control) ownBrowsers.add(pageId); openViewer(pageId, undefined, undefined, true, { muse: museViewer(control ?? ownBrowsers.has(pageId)) }); },
   draftIn: (conversationId: number, text: string) => {
     const key = String(conversationId);
     if (!state.drafts.get(key)) state.drafts.set(key, text);
@@ -1659,7 +1665,9 @@ function renderChat() {
   main!.replaceChildren(header, stage, renderComposer(id));
   if (state.settings?.features?.browserJobs === true) showComputer();
   if (id !== null && state.settings?.features?.browserJobs === true) {
-    if (!(museMode() && wide.matches)) browserPanel = mountBrowserPanel(main!, header, id);
+    // Rich pages with presence: Muse's floating Browser pill on every width; otherwise the phone bar only.
+    if (richPill()) browserPanel = mountBrowserPanel(main!, header, id, undefined, { stop: () => void stop(), open: page => openViewer(page, undefined, undefined, true, { muse: museViewer(ownBrowsers.has(page)) }) });
+    else if (!(museMode() && wide.matches)) browserPanel = mountBrowserPanel(main!, header, id);
   }
   const pending = state.view?.summary.id === PENDING;
   main!.classList.toggle("empty", id === null && !pending);
@@ -2718,7 +2726,7 @@ function renderConversation(initial = false) {
   browserPanel?.update(view); computerView?.update(view); updatePresence(view);
   // Once per busy period; later pages arrive through the "pages" event.
   if (!view?.busy) busyChecked = null;
-  else if (busyChecked !== view.summary.id && !state.agent && museMode() && presenceMode() && state.settings?.features?.richPages && state.settings.features.browserJobs) {
+  else if (busyChecked !== view.summary.id && !state.agent && museMode() && presenceMode() && state.settings?.features?.richPages && state.settings.features.browserJobs && !richPill()) {
     busyChecked = view.summary.id;
     void openForLivePage();
   }

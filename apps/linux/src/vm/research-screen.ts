@@ -2,7 +2,7 @@ import type { FunctionCall } from "@openox/agent/linux";
 import { visibleResearchEnabled } from "../config";
 import type { VMContext, VMFactory } from "./context";
 
-const idle = 45_000;
+const idle = 30_000;
 
 /** Visible research: mirrors the assistant's public searches and page reads into a view-only tab on the chat's Computer screen, closed after a quiet spell. */
 export const researchScreenModule: VMFactory = (context: VMContext) => {
@@ -11,7 +11,12 @@ export const researchScreenModule: VMFactory = (context: VMContext) => {
   const show = (call: FunctionCall, url: string) => {
     const id = call.conversationId;
     clearTimeout(timers.get(id));
-    timers.set(id, setTimeout(() => { timers.delete(id); void context.browser.closeReading(id); }, idle));
+    // Stays on screen while the chat is working (long thinking included), then closes after a quiet spell.
+    const arm = () => timers.set(id, setTimeout(() => {
+      if (context.profile().busy(id)) { arm(); return; }
+      timers.delete(id); void context.browser.closeReading(id);
+    }, idle));
+    arm();
     // Fire and forget: the view never delays or affects the read itself.
     void context.browser.showReading(id, url).catch(error => context.logs.warning("browser", `research view failed: ${error instanceof Error ? error.message : String(error)}`));
   };

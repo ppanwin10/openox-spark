@@ -293,7 +293,12 @@ export class BrowserManager {
     }
     if (reader.url === url) return;
     reader.url = url; reader.live.usedAt = Date.now();
-    await reader.live.page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+    const page = reader.live.page, response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => null);
+    // Sites that turn away an anonymous browser would otherwise show Chrome's error page; show what's being read instead.
+    if (reader.url === url && !page.isClosed() && (!response || response.status() >= 400 || page.url().startsWith("chrome-error:"))) {
+      const host = new URL(url).hostname.replace(/^www\./, ""), escape = (text: string) => text.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+      await page.setContent(`<!doctype html><html><head><meta charset="utf-8"><title>${escape(host)}</title></head><body style="margin:0;height:100vh;display:grid;place-items:center;background:#f5f5f7;font:15px -apple-system,Helvetica,Arial,sans-serif;color:#1d1d1f"><div style="text-align:center;max-width:70%"><div style="font-size:22px;font-weight:600;margin-bottom:8px">Reading ${escape(host)}</div><div style="color:#6e6e73;overflow-wrap:anywhere">${escape(url.slice(0, 200))}</div></div></body></html>`).catch(() => {});
+    }
   }
   async closeReading(conversationId: number) {
     const reader = this.readers.get(conversationId);
@@ -367,7 +372,8 @@ export class BrowserManager {
 
   async state(live: LivePage): Promise<PageState> {
     const viewport = live.page.viewportSize() ?? defaultViewport;
-    return { id: live.id, owner: live.owner, label: live.label, conversationId: live.conversationId ?? null, url: live.page.url(),
+    const reading = live.owner.endsWith("#reading") && live.conversationId !== undefined ? this.readers.get(live.conversationId) : undefined;
+    return { id: live.id, owner: live.owner, label: live.label, conversationId: live.conversationId ?? null, url: reading?.url || live.page.url(),
       title: await live.page.title().catch(() => ""), viewport };
   }
 

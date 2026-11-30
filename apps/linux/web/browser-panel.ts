@@ -11,8 +11,9 @@ const siteOf = (url: string) => { try { return new URL(url).host; } catch { retu
 export interface BrowserPanel { update(view: PanelView | null): void; refresh(): void; dispose(): void }
 type Placement = { variant: "aside"; main: HTMLElement; header: HTMLElement } | { variant: "column"; container: HTMLElement };
 
-export function mountBrowserPanel(main: HTMLElement, header: HTMLElement, conversationId: number, onPages?: (count: number) => void): BrowserPanel {
-  return mountBrowserView({ variant: "aside", main, header }, conversationId, onPages);
+/** pill: Muse's floating "Browser · Working" pill at the top of the chat, with Stop task while the assistant works. */
+export function mountBrowserPanel(main: HTMLElement, header: HTMLElement, conversationId: number, onPages?: (count: number) => void, pill?: { stop(): void; open?(page: string): void }): BrowserPanel {
+  return mountBrowserView({ variant: "aside", main, header }, conversationId, onPages, pill);
 }
 
 export function mountComputerView(container: HTMLElement, conversationId: number | null): BrowserPanel {
@@ -23,7 +24,7 @@ export function mountComputerView(container: HTMLElement, conversationId: number
   return mountBrowserView({ variant: "column", container }, conversationId);
 }
 
-function mountBrowserView(placement: Placement, conversationId: number, onPages?: (count: number) => void): BrowserPanel {
+function mountBrowserView(placement: Placement, conversationId: number, onPages?: (count: number) => void, pill?: { stop(): void; open?(page: string): void }): BrowserPanel {
   const column = placement.variant === "column", main = placement.variant === "aside" ? placement.main : undefined, header = placement.variant === "aside" ? placement.header : undefined;
   let pages: PageState[] = [], selected: string | undefined, events: EventSource | undefined, streaming: string | undefined, disposed = false;
   let handoff = false, busy = false, collapsed = !column && localStorage.getItem(collapsedKey) === "1";
@@ -33,16 +34,19 @@ function mountBrowserView(placement: Placement, conversationId: number, onPages?
   const tabs = h("div", { className: "browser-panel-tabs" });
   const takeover = h("button", { type: "button", className: "button secondary small", "data-testid": "browser-panel-takeover", onclick: () => open() }) as HTMLButtonElement;
   const toggle = h("button", { type: "button", className: "icon-button browser-panel-toggle", "data-testid": "browser-panel-toggle", onclick: () => setCollapsed(!collapsed) }) as HTMLButtonElement;
+  const stopTask = h("button", { type: "button", className: "button small browser-panel-stop", hidden: true, "data-testid": "browser-panel-stop", onclick: () => pill?.stop() }, t("browserStopTask")) as HTMLButtonElement;
   const stage = h("button", { type: "button", className: "browser-panel-stage", "aria-label": t("browserPanelOpen"), onclick: () => open() }, image);
   const idle = idleScreen(); idle.hidden = true;
   const root = h(column ? "section" : "aside", { className: "browser-panel", "data-testid": "browser-panel", "data-variant": placement.variant, "aria-label": t("browserPanelTitle"), hidden: !column },
-    h("div", { className: "browser-panel-head" }, icon(column ? "monitor" : "globe", 16), h("div", { className: "browser-panel-heading" }, h("strong", {}, t("computerTitle")), site), status, column ? null : toggle),
-    tabs, stage, h("div", { className: "browser-panel-actions" }, takeover), idle);
+    h("div", { className: "browser-panel-head" }, icon(column ? "monitor" : "globe", 16), h("div", { className: "browser-panel-heading" }, h("strong", {}, t(pill ? "browserPill" : "computerTitle")), site), status, column ? null : toggle),
+    tabs, stage, h("div", { className: "browser-panel-actions" }, pill ? stopTask : null, takeover), idle);
+  if (pill) { root.dataset.pill = ""; stage.setAttribute("aria-label", t("browserPanelOpen")); }
   if (placement.variant === "aside") placement.header.after(root); else placement.container.replaceChildren(root);
 
   function open() {
     const card = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="pending-page"] [data-testid="open-handoff-page"]')].at(-1);
     if (handoff && card) card.click();
+    else if (selected && pill?.open) pill.open(selected);
     else if (selected) openViewer(selected);
   }
   function setCollapsed(value: boolean) {
@@ -78,10 +82,13 @@ function mountBrowserView(placement: Placement, conversationId: number, onPages?
     if (header) root.style.setProperty("--browser-panel-top", `${header.offsetHeight}px`);
     if (page) {
       site.textContent = siteOf(page.url) || page.title;
-      status.textContent = t(handoff ? "browserPanelYourTurn" : busy ? "browserPanelWorking" : "browserPanelIdle");
+      status.textContent = pill ? t(handoff ? "browserPillTurn" : busy ? "browserPillWorking" : "browserPillIdle") : t(handoff ? "browserPanelYourTurn" : busy ? "browserPanelWorking" : "browserPanelIdle");
       root.dataset.state = handoff ? "handoff" : busy ? "working" : "idle";
       takeover.textContent = t(handoff ? "browserPanelTakeOver" : "browserPanelOpen");
       takeover.className = `button ${handoff ? "primary" : "secondary"} small`;
+      // The pill opens the live view from its thumbnail; while the assistant works it offers Stop task instead of Open.
+      stopTask.hidden = !pill || !busy || handoff;
+      takeover.hidden = !!pill && busy && !handoff;
       toggle.replaceChildren(icon(collapsed ? "chevron" : "close", 16));
       toggle.setAttribute("aria-label", t(collapsed ? "browserPanelShow" : "browserPanelHide"));
       tabs.hidden = pages.length < 2;

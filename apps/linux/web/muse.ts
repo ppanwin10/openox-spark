@@ -40,7 +40,7 @@ export interface MuseHost extends SearchHost {
   renderComputer(body: HTMLElement): () => void;
   navigate(hash: string): void;
   browsersAvailable?(): boolean;
-  openBrowser?(pageId: string): void;
+  openBrowser?(pageId: string, control?: boolean): void;
   draftIn?(conversationId: number, text: string): void;
   newChat?(): Promise<number>;
 }
@@ -488,7 +488,7 @@ async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => b
     try {
       const chat = await host.newChat!();
       const { page } = await api<{ page: BrowserPage }>("/api/pages", { method: "POST", json: { conversation: chat } });
-      host.openBrowser!(page.id);
+      host.openBrowser!(page.id, true);
     } catch (error) { failed(error); } finally { add.disabled = false; }
   } }, icon("plus", 18)) as HTMLButtonElement;
   const row = (page: BrowserPage) => {

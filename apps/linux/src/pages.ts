@@ -7,6 +7,23 @@ import type { Frame, Gesture, LivePage, PageInput, SignIn } from "./vm/browser/m
 const encoder = new TextEncoder();
 const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value);
 
+const escapeHTML = (text: string) => text.replace(/[&<>"]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]!);
+/** The start page of a browser the owner opens (like Muse's): the agent's portrait and "<name> Browser". */
+async function startPage(host: Host) {
+  const identity = await host.profile.identity.get().catch(() => undefined), name = identity?.name || "OpenOx";
+  let image = "";
+  try {
+    if (identity?.avatarPath) {
+      const { entry, file } = await host.profile.openFile(identity.avatarPath);
+      if (entry.size <= 4 * 1024 * 1024) image = `data:${file.type || "image/png"};base64,${Buffer.from(await file.arrayBuffer()).toString("base64")}`;
+    }
+  } catch {}
+  if (!image) image = `data:image/svg+xml;base64,${Buffer.from(await Bun.file(new URL("../web/icon.svg", import.meta.url)).arrayBuffer()).toString("base64")}`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHTML(name)} Browser</title></head>
+<body style="margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;background:#fff;font-family:-apple-system,Helvetica,Arial,sans-serif;color:#1f2a24">
+<img src="${image}" alt="" style="width:min(46vw,240px);height:min(46vw,240px);object-fit:cover;border-radius:50%"><div style="font-size:clamp(28px,6vw,40px);font-weight:500">${escapeHTML(name)} Browser</div></body></html>`;
+}
+
 function input(body: Record<string, unknown>): PageInput {
   switch (body.type) {
     case "tap": if (finite(body.x) && finite(body.y)) return { type: "tap", x: body.x as number, y: body.y as number }; break;
@@ -103,6 +120,7 @@ export async function pagesRoute(host: Host, request: Request, url: URL, parts: 
     if (!Number.isSafeInteger(conversation) || conversation <= 0) throw new HTTPError(400, "Send the chat to open the browser in");
     await host.profile.summary(conversation).catch(() => { throw new HTTPError(404, "Chat not found"); });
     const live = await host.browser.openForOwner(conversation, url).catch(error => { throw new HTTPError(400, error instanceof Error ? error.message : String(error)); });
+    if (!url) await live.page.setContent(await startPage(host)).catch(() => {});
     return json({ page: await host.browser.state(live) }, { status: 201 });
   }
   const live = id ? host.browser.find(id) : undefined;
