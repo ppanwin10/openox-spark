@@ -34,6 +34,34 @@ const ownBrowsers = new Set<string>();
 const museViewer = (control: boolean): MuseViewer => ({ control, agentName: () => museAgentName(museHost), avatar: () => avatarURL(museHost),
   busy: id => state.conversations.find(chat => chat.id === id)?.busy ?? false,
   stop: id => void api(`/api/conversations/${id}/stop`, { method: "POST" }).then(() => scheduleView(), failed) });
+// Rich pages: the chat shows a Browser card in the current turn for each live browser the assistant has open there (like Muse's).
+let chatBrowsers: { chat: number; pages: { id: string; owner: string; url: string; title: string }[] } = { chat: -1, pages: [] };
+let browsersLoading = 0;
+function loadChatBrowsers(chat: number) {
+  if (!richPill()) return;
+  const request = ++browsersLoading;
+  void api<{ pages: { id: string; owner: string; url: string; title: string; conversationId: number | null }[] }>(`/api/pages?conversation=${chat}`).then(result => {
+    if (request !== browsersLoading) return;
+    const pages = result.pages.filter(page => page.conversationId === chat && /^browser:\d+(:[a-z0-9-]+|#reading)?$/.test(page.owner));
+    if (chat === chatBrowsers.chat && JSON.stringify(pages) === JSON.stringify(chatBrowsers.pages)) return;
+    chatBrowsers = { chat, pages };
+    renderConversation();
+  }, () => {});
+}
+function browserCard(page: { id: string; url: string; title: string }, busy: boolean) {
+  const site = (() => { try { return new URL(page.url).host.replace(/^www\./, ""); } catch { return ""; } })();
+  return h("div", { className: "chat-browser-card", "data-testid": "chat-browser-card" },
+    h("button", { type: "button", className: "chat-browser-open", "aria-label": `${t("browserPill")}${site ? `, ${site}` : ""}`,
+      onclick: () => openViewer(page.id, undefined, undefined, true, { muse: museViewer(ownBrowsers.has(page.id)) }) },
+      h("span", { className: "chat-browser-thumb" }, h("img", { src: `/api/pages/${encodeURIComponent(page.id)}/snapshot?t=${Math.floor(Date.now() / 5000)}`, alt: "" })),
+      h("span", { className: "chat-browser-text" }, h("strong", {}, t("browserPill")), h("small", {}, [t(busy ? "browserPillWorking" : "viewerCompleted"), site].filter(Boolean).join(" · "))),
+      h("span", { className: "chat-browser-action" }, t("browserPanelOpen"))));
+}
+function mountChatBrowser(id: number, header: HTMLElement) {
+  loadChatBrowsers(id);
+  if (richPill()) browserPanel = mountBrowserPanel(main!, header, id, undefined, { stop: () => void stop(), open: page => openViewer(page, undefined, undefined, true, { muse: museViewer(ownBrowsers.has(page)) }) });
+  else if (!(museMode() && wide.matches)) browserPanel = mountBrowserPanel(main!, header, id);
+}
 const richPill = () => museMode() && presenceMode() && !!state.settings?.features?.richPages && state.settings.features.browserJobs === true;
 let livePageCheck = false, busyChecked: number | null = null;
 async function openForLivePage() {
@@ -993,6 +1021,8 @@ function connectEvents() {
     browserPanel?.refresh(); computerView?.refresh();
     if (!state.agent && state.route.name === "chat") showComputer();
     if (state.agent === "browsers") refreshMuseAgent();
+    const shown = chatID() ?? (state.view?.summary.id ?? null);
+    if (shown !== null) loadChatBrowsers(shown);
 
     void refreshOpenPages().then(() => {
       if (state.route.name !== "chat" || !state.view?.blocks.some(block => JSON.stringify(block.kind).includes('"page"'))) return;
@@ -1666,8 +1696,7 @@ function renderChat() {
   if (state.settings?.features?.browserJobs === true) showComputer();
   if (id !== null && state.settings?.features?.browserJobs === true) {
     // Rich pages with presence: Muse's floating Browser pill on every width; otherwise the phone bar only.
-    if (richPill()) browserPanel = mountBrowserPanel(main!, header, id, undefined, { stop: () => void stop(), open: page => openViewer(page, undefined, undefined, true, { muse: museViewer(ownBrowsers.has(page)) }) });
-    else if (!(museMode() && wide.matches)) browserPanel = mountBrowserPanel(main!, header, id);
+    mountChatBrowser(id, header);
   }
   const pending = state.view?.summary.id === PENDING;
   main!.classList.toggle("empty", id === null && !pending);
@@ -2723,6 +2752,9 @@ function renderConversation(initial = false) {
   if (!transcriptRoot || state.route.name !== "chat" || main?.classList.contains("empty")) return false;
   const view = state.view;
   if (!view || view.summary.id !== shownId()) return false;
+  // The main chat (#/main) learns its id after its first render; mount its browser once the view arrives.
+  const header = main?.querySelector<HTMLElement>(":scope > .conversation-header");
+  if (!browserPanel && view && header && state.route.name === "chat" && state.settings?.features?.browserJobs === true) mountChatBrowser(view.summary.id, header);
   browserPanel?.update(view); computerView?.update(view); updatePresence(view);
   // Once per busy period; later pages arrive through the "pages" event.
   if (!view?.busy) busyChecked = null;
@@ -2783,6 +2815,14 @@ function renderConversation(initial = false) {
     if (typeof kind.source === "string") element.dataset.searchSource = kind.source;
     if (kind.type === "confirm" && (kind as PromptKind).promptId && !element.isConnected) newPrompt = element;
     elements.push(element);
+    if (kind.type === "thinking" && index > turnStart && richPill() && chatBrowsers.chat === view.summary.id && chatBrowsers.pages.length
+      && !view.blocks.slice(index + 1).some(next => next.kind.type === "thinking")) {
+      for (const page of chatBrowsers.pages) {
+        const key = `browser:${page.id}`, busy = view.busy;
+        seen.add(key);
+        elements.push(cachedBlock({ id: key, createdAt: 0, kind: { type: "browser" } }, `${page.url}:${busy}:${Math.floor(Date.now() / 5000)}`, () => browserCard(page, busy)));
+      }
+    }
     if (kind.type === "thinking") {
       for (const created of createdSchedules(block)) {
         const key = `schedule:${block.id}:${created.id}`;

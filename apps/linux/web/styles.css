@@ -2455,3 +2455,15 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .muse-viewer { place-items: stretch; }
   .muse-viewer .viewer-sheet { width: 100vw; height: 100dvh; border-radius: 0; }
 }
+
+/* Rich pages: Muse's Browser card in the chat (thumbnail, "Browser", status · site, Open). */
+.chat-browser-card { margin: 8px 0 12px; }
+.chat-browser-open { appearance: none; display: flex; align-items: center; gap: 12px; width: min(100%, 420px); padding: 8px 12px 8px 8px; border: 1px solid var(--border); border-radius: 16px;
+  background: var(--surface); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.chat-browser-open:hover { background: var(--surface-secondary); }
+.chat-browser-thumb { flex: none; width: 88px; height: 56px; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-secondary); }
+.chat-browser-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.chat-browser-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.chat-browser-text strong { font-size: 14px; line-height: 20px; font-weight: 500; }
+.chat-browser-text small { overflow: hidden; color: var(--text-secondary); font-size: 13px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.chat-browser-action { flex: none; padding: 6px 14px; border-radius: 999px; background: var(--surface-secondary); font-size: 14px; font-weight: 500; }

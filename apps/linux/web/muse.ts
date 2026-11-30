@@ -342,7 +342,8 @@ export function museAgent(host: MuseHost, tab: AgentTab) {
     ...browsersAvailable(host) ? [{ id: "browsers" as const, name: "monitor" as const, label: t("museBrowsers") }] : [], { id: "identity", name: "identity", label: t("museIdentity") }];
   const body = h("div", { id: "muse-agent-content", className: "muse-agent-body", role: "tabpanel",
     "aria-labelledby": `muse-tab-${tab}`, "data-testid": "muse-agent-body" });
-  const screen = host.computerAvailable() ? h("section", { className: "muse-agent-screen", "aria-label": t("computerTitle"), "data-testid": "muse-agent-screen" }) : null;
+  // With the Browsers tab, browsers live there (like Muse), not as a screen above the tabs.
+  const screen = host.computerAvailable() && !browsersAvailable(host) ? h("section", { className: "muse-agent-screen", "aria-label": t("computerTitle"), "data-testid": "muse-agent-screen" }) : null;
   if (screen) element.classList.add("with-computer");
   element.append(hero, ...(screen ? [screen] : []), h("div", { className: "muse-agent-tabs", role: "tablist", "aria-label": t("museAgent") },
     ...tabs.map((item, index) => h("button", { type: "button", role: "tab", id: `muse-tab-${item.id}`, className: item.id === tab ? "selected" : "",
@@ -481,7 +482,7 @@ const siteOf = (url: string) => { try { return new URL(url).host.replace(/^www\.
 async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => boolean) {
   const { pages } = await api<{ pages: BrowserPage[] }>("/api/pages");
   if (!active()) return;
-  const browsers = pages.filter(page => page.conversationId !== null && /^browser:\d+(:[a-z0-9-]+)?$/.test(page.owner));
+  const browsers = pages.filter(page => page.conversationId !== null && /^browser:\d+(:[a-z0-9-]+|#reading)?$/.test(page.owner));
   const stamp = Date.now();
   const add = h("button", { type: "button", className: "icon-button muse-browsers-add", "aria-label": t("browserNew"), title: t("browserNew"), "data-testid": "browsers-new", onclick: async () => {
     add.disabled = true;

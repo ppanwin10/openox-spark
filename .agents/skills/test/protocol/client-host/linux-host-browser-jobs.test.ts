@@ -1143,10 +1143,9 @@ return "read " + page.status + " browsers " + browsers;`);
       expect(view.blocks.filter(block => block.kind.type === "agentContent").flatMap(block => (block.kind.items ?? []).map(item => item.text ?? "")).join("\n")).toContain("browsers 0");
       const desktop = await session.open(1280, 860);
       await desktop.goto(desktop.url().replace(/#.*$/, `#/c/${chat}`));
-      if (!await desktop.getByTestId("muse-agent").isVisible()) await desktop.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
-      await desktop.getByTestId("muse-agent-screen").getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
-      expect(await desktop.getByTestId("muse-agent-screen").getByTestId("browser-panel-site").textContent()).toContain("127.0.0.1");
-      await desktop.locator(".browser-panel[data-pill]").getByTestId("browser-panel-image").waitFor({ state: "visible" });
+      await desktop.locator(".browser-panel[data-pill]").getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
+      await desktop.getByTestId("chat-browser-card").first().waitFor({ timeout: 10_000 });
+      expect(await desktop.getByTestId("chat-browser-card").first().textContent()).toContain("127.0.0.1");
       if (out) await desktop.screenshot({ path: join(out, "vr-1280.png"), animations: "disabled" });
       await desktop.close();
     } finally { await session.browser.close(); await stopHost(session.host); }
@@ -1160,6 +1159,8 @@ test("Browsers tab BT-01 with rich pages and several browsers, the agent's Brows
     for (const [width, height] of [[390, 844], [1280, 860]] as const) {
       const page = await session.open(width, height);
       if (!await page.getByTestId("muse-agent").isVisible()) await page.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
+      // With the Browsers tab, no screen sits above the agent's tabs (like Muse).
+      expect(await page.getByTestId("muse-agent-screen").count()).toBe(0);
       await page.getByTestId("muse-agent-browsers").click();
       await page.getByTestId("browser-row").first().waitFor();
       const before = await page.getByTestId("browser-row").count();
@@ -1223,6 +1224,27 @@ test("Browsers tab BT-01 with rich pages and several browsers, the agent's Brows
     } finally { await plain.browser.close(); await stopHost(plain.host); }
   } finally { await session.browser.close(); await stopHost(session.host); }
 }, 240_000);
+
+test("Agent presence SS-02 the main chat shows the Browser pill too while the assistant uses a page there", async () => {
+  const session = await presenceSession(true, true);
+  try {
+    const main = (await (await api(session.host, "/api/conversations/main")).json() as { id: number | null }).id
+      ?? (await (await api(session.host, "/api/conversations/main", { method: "POST", body: "{}" })).json() as { id: number }).id;
+    await session.send(main, `return "hello";`); await session.settle(main);
+    const page = await session.open(1280, 860);
+    await page.goto(page.url().replace(/#.*$/, "#/main")); await page.reload();
+    await page.locator("[data-testid=transcript]").waitFor();
+    await session.send(main, `await ox.web.browser.navigate({ purpose: "Open the cart", url: BASE + "/cart" });\nreturn "opened";`);
+    await session.settle(main);
+    await page.locator(".browser-panel[data-pill]").getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
+    // Like Muse, the chat also shows a Browser card in the turn, and the agent panel lists it under Browsers rather than as a screen above the tabs.
+    await page.getByTestId("chat-browser-card").first().waitFor({ timeout: 10_000 });
+    expect(await page.getByTestId("chat-browser-card").first().textContent()).toContain("127.0.0.1");
+    await session.settle(main);
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "ss02-main.png"), animations: "disabled" });
+    await page.close();
+  } finally { await session.browser.close(); await stopHost(session.host); }
+}, 150_000);
 
 test("Agent presence AP-07 with rich answers the status under the avatar is a short Muse-style label (two to four words, the site it's on), not the step's full purpose", async () => {
   const { host, browser, id, open, send, settle } = await presenceSession(true, true);
