@@ -1067,3 +1067,31 @@ test("Agent presence AP-07 with rich answers the status under the avatar is a sh
     await page.close();
   } finally { await browser.close(); await stopHost(host); }
 }, 150_000);
+
+test("Agent presence AP-08 with rich answers on a phone the avatar opens the agent as Muse's bottom sheet (full width, about 85% tall, tabs first) over the full-width chat, never a squeezed column; tapping outside closes it", async () => {
+  const { host, browser, open } = await presenceSession(true, true);
+  try {
+    const page = await open(390, 844);
+    await page.getByTestId("agent-presence-avatar").click();
+    const agent = page.getByTestId("muse-agent");
+    await agent.waitFor();
+    await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))));
+    const layout = await page.evaluate(() => {
+      const box = (selector: string) => { const r = document.querySelector(selector)?.getBoundingClientRect(); return r ? [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] : null; };
+      const sidebar = document.querySelector<HTMLElement>(".muse-shell > .sidebar");
+      return { agent: box('[data-testid="muse-agent"]'), main: box(".muse-shell > .main"), sidebarShown: !!sidebar && sidebar.getBoundingClientRect().right > 1 && getComputedStyle(sidebar).visibility !== "hidden",
+        tabsTop: box(".muse-agent-tabs")?.[1] ?? null, page: document.documentElement.scrollWidth };
+    });
+    expect(layout.agent![0]).toBe(0); expect(layout.agent![2]).toBe(390);
+    expect(layout.agent![1] + layout.agent![3]).toBe(844);
+    expect(layout.agent![1]).toBeGreaterThan(60); expect(layout.agent![1]).toBeLessThan(200);
+    expect(layout.main![2]).toBe(390);
+    expect(layout.sidebarShown).toBe(false);
+    expect(layout.tabsTop! - layout.agent![1]).toBeLessThan(60);
+    expect(layout.page).toBeLessThanOrEqual(390);
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "agent-sheet-390.png"), animations: "disabled" });
+    await page.mouse.click(195, 30);
+    await agent.waitFor({ state: "detached" });
+    await page.close();
+  } finally { await browser.close(); await stopHost(host); }
+}, 150_000);

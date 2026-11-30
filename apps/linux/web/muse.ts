@@ -298,6 +298,22 @@ export function museAgent(host: MuseHost, tab: AgentTab) {
   if (panel) closeMuseAgent();
   const element = h("aside", { className: "muse-agent", "aria-label": t("museAgent"), "data-testid": "muse-agent", "data-tab": tab });
   panel = { element, host, tab, attentionLimit: 30, tasksExpanded: true, lifetime: new AbortController() };
+  if (document.documentElement.hasAttribute("data-rich-pages")) {
+    // Phones: Muse opens the agent as a bottom sheet over the chat; drag the handle down or tap outside to close it
+    const phone = () => matchMedia("(max-width: 599px)").matches, close = () => host.openAgent(null, true);
+    const handle = h("span", { className: "muse-agent-handle", "aria-hidden": "true", "data-testid": "muse-agent-handle" });
+    let start: number | null = null;
+    handle.addEventListener("pointerdown", event => { start = event.clientY; handle.setPointerCapture(event.pointerId); });
+    handle.addEventListener("pointermove", event => { if (start !== null) element.style.transform = `translateY(${Math.max(0, event.clientY - start)}px)`; });
+    const end = (event: PointerEvent) => { if (start === null) return; const moved = event.clientY - start; start = null; element.style.transform = ""; if (moved > 80) close(); };
+    handle.addEventListener("pointerup", end); handle.addEventListener("pointercancel", end);
+    element.append(handle);
+    const signal = panel.lifetime.signal;
+    setTimeout(() => document.addEventListener("pointerdown", event => {
+      if (!phone() || !element.isConnected || element.contains(event.target as Node) || (event.target as Element).closest?.("dialog, .menu")) return;
+      event.preventDefault(); close();
+    }, { signal, capture: true }), 0);
+  }
   const hero = h("header", { className: "muse-agent-hero" },
     h("button", { type: "button", className: "icon-button muse-agent-close", "aria-label": t("close"), "data-testid": "muse-agent-close", onclick: () => host.openAgent(null, true) }, icon("close", 20)),
     h("div", { className: "muse-agent-avatar" }, h("img", { src: avatarURL(host), alt: "", width: 128, height: 128, "data-muse-avatar": "", "data-testid": "muse-agent-avatar-image" }),

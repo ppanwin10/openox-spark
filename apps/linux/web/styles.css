@@ -2296,3 +2296,18 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-rich-pages] .dialog.sheet:is(.goal-dialog, .task-dialog)::before { content: ""; position: absolute; top: 10px; left: 50%; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--text-tertiary); }
   :root[data-rich-pages] .dialog.sheet.task-dialog .task-close { top: 22px; }
 }
+
+/* Rich pages, phones: like Muse, the agent opens as a bottom sheet over the full-width chat (85% tall, 24 px top corners, handle, tabs first); the chat layout never switches to desktop columns */
+.muse-agent-handle { display: none; }
+@media (max-width: 599px) {
+  :root[data-rich-pages] .shell.muse-shell[data-agent="open"], :root[data-rich-pages] .shell.muse-shell[data-agent="open"]:has(.muse-agent),
+  :root[data-rich-pages] .shell.muse-shell[data-collapsed="true"][data-agent="open"]:has(.muse-agent) { grid-template-columns: minmax(0, 1fr); }
+  :root[data-rich-pages] .shell.muse-shell > .muse-agent { position: fixed; z-index: 40; inset: auto 0 0 0; width: 100vw; height: 85dvh; border: 0; border-radius: 24px 24px 0 0;
+    background: var(--page-bg); box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.3); overflow: hidden; animation: more-sheet-up 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  :root[data-rich-pages] .muse-agent > .muse-agent-hero { display: none; }
+  :root[data-rich-pages] .shell.muse-shell > .muse-agent > .muse-agent-screen { display: none; }
+  :root[data-rich-pages] .muse-agent-handle { display: block; flex: none; position: relative; width: 48px; height: 4px; margin: 12px auto 12px; border-radius: 2px; background: var(--text-tertiary); touch-action: none; }
+  :root[data-rich-pages] .muse-agent-handle::before { content: ""; position: absolute; inset: -14px -60px; }
+  :root[data-rich-pages] .muse-agent > .muse-agent-tabs { margin-top: 4px; }
+}
+@media (max-width: 599px) and (prefers-reduced-motion: reduce) { :root[data-rich-pages] .shell.muse-shell > .muse-agent { animation: none; } }
