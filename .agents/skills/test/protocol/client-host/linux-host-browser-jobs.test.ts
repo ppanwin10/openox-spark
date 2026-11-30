@@ -1092,6 +1092,14 @@ test("Agent presence AP-08 with rich answers on a phone the avatar opens the age
     if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "agent-sheet-390.png"), animations: "disabled" });
     await page.mouse.click(195, 30);
     await agent.waitFor({ state: "detached" });
+    const fresh = (await (await api(host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;
+    await page.goto(`http://127.0.0.1:${host.port}/#/c/${fresh}`); await page.reload();
+    await page.getByTestId("agent-presence-avatar").click();
+    await agent.waitFor();
+    const idle = await page.evaluate(() => ({ main: Math.round(document.querySelector(".muse-shell > .main")!.getBoundingClientRect().width),
+      columns: getComputedStyle(document.querySelector(".shell.muse-shell")!).gridTemplateColumns.split(" ").length,
+      live: !!document.querySelector(".muse-agent-screen[data-live]") }));
+    expect(idle).toEqual({ main: 390, columns: 1, live: false });
     await page.close();
   } finally { await browser.close(); await stopHost(host); }
 }, 150_000);
