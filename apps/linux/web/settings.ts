@@ -4,7 +4,7 @@ import { hostText, languagePreference, locale, t } from "./i18n";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
 import { webSearchSettings } from "./web-search";
-import { avatar, connectRepositoryForm, importServiceFile, keepFocus, repositoryRow, serviceRow, skillsContent, skillsSettings, type RepositoryRow, type SecretRow, type ServiceRow } from "./capabilities";
+import { avatar, connectRepositoryForm, importServiceFile, keepFocus, openSkillsSheet, repositoryRow, serviceRow, skillsContent, type RepositoryRow, type SecretRow, type ServiceRow } from "./capabilities";
 import { qrCode } from "./qr";
 import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
@@ -54,7 +54,8 @@ export const museSettingsTabs: SettingsTab[] = ["general", "services", "secrets"
 /** Rich pages add Muse's Browser section after General, then Skills (Muse has none; the owner asked to see and manage them). */
 export const richSettingsTabs: SettingsTab[] = ["browser", "skills", "folders", "websearch", "shopping"];
 const richSettings = () => host?.settings()?.features?.richPages === true && host?.settings()?.features?.permissions === true;
-const museTabs = (): SettingsTab[] => richSettings() ? ["general", "browser", "skills", ...host?.settings()?.features?.folders ? ["folders" as SettingsTab] : [], ...host?.settings()?.features?.webSearch ? ["websearch" as SettingsTab] : [], ...host?.settings()?.features?.shopping ? ["shopping" as SettingsTab] : [], ...museSettingsTabs.slice(1).flatMap(tab => tab === "help" ? ["voice", tab] as SettingsTab[] : [tab])] : museSettingsTabs;
+// Like Muse: Skills open from the agent's Identity, Search and Shopping from Browser, and Folders sit in Connectors.
+const museTabs = (): SettingsTab[] => richSettings() ? ["general", "browser", ...museSettingsTabs.slice(1).flatMap(tab => tab === "help" ? ["voice", tab] as SettingsTab[] : [tab])] : museSettingsTabs;
 const tabs: Record<SettingsTab, { icon: IconName; label: () => string }> = {
   general: { icon: "gear", label: () => t("settingsGeneral") },
   connections: { icon: "host", label: () => t("hostConnections") },
@@ -888,6 +889,7 @@ function drill(title: string, value: string, open: () => void, testID: string) {
 
 function goBack() {
   if (current === "browser") return host.show(null);
+  if (richSettings() && (current === "websearch" || current === "shopping")) return host.show("browser");
   if (current === "voice" && richSettings()) { if (voiceList) { voiceList = false; renderBody(); } else host.show(null); return; }
   if (current === "permissions" && permissionPage) { if (!permissionPage.back()) host.show(null); return; }
   if (current === "permissions" && permissionAdvanced && permissionView.level === "root") { permissionAdvanced = false; renderBody(); return; }
@@ -910,25 +912,23 @@ function heading(title: string, sub: boolean) {
   dialog?.toggleAttribute("data-sub", sub);
 }
 
-async function museFolders(target: HTMLElement, _settings: Settings, live: () => boolean) {
-  const page = await foldersSettings({ live, refresh: () => refreshSettings("folders") });
-  if (page && live()) swap(target, page);
-}
+// Folders now sit in Connectors; an old Settings → Folders link lands there.
+async function museFolders() { host.show("services"); }
 
 async function museWebSearch(target: HTMLElement, _settings: Settings, live: () => boolean) {
+  heading(t("webSearch"), true);
   const page = await webSearchSettings({ live, refresh: () => refreshSettings("websearch") });
   if (page && live()) swap(target, page);
 }
 
 async function museShopping(target: HTMLElement, _settings: Settings, live: () => boolean) {
+  heading(t("shopStores"), true);
   const page = await shoppingSettings({ live, refresh: () => refreshSettings("shopping") });
   if (page && live()) swap(target, page);
 }
 
-async function museSkills(target: HTMLElement, _settings: Settings, live: () => boolean) {
-  const page = await skillsSettings({ live, refresh: () => refreshSettings("skills") });
-  if (page && live()) swap(target, page);
-}
+// Skills open from the agent's Identity as a sheet; an old Settings → Skills link opens that sheet.
+async function museSkills() { host.close(); openSkillsSheet(); }
 
 /** Rich pages: Muse's Settings → Browser, the Browser permission rules plus clearing the Host browser's cookies. */
 async function museBrowser(target: HTMLElement, settings: Settings, live: () => boolean) {
@@ -940,7 +940,16 @@ async function museBrowser(target: HTMLElement, settings: Settings, live: () => 
     catch (error) { failed(error); }
     finally { clear.disabled = false; }
   } }, t("browserClear"));
-  swap(target, h("div", { className: "browser-settings", "data-testid": "browser-settings" }, rules,
+  const features = settings.features ?? {}, engine = h("span", { className: "setting-value", "data-testid": "browser-search-engine" });
+  const web = richSettings() && features.webSearch ? h("section", { className: "permission-page permission-section browser-web" }, h("h3", {}, t("browserWeb")), h("div", { className: "permission-card" },
+    h("button", { type: "button", className: "permission-row link-row", "data-testid": "browser-search", onclick: () => host.show("websearch") }, icon("search", 18),
+      h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, t("webSearch")), h("small", {}, t("browserSearchBody"))), engine, icon("chevron", 14)),
+    features.shopping ? h("button", { type: "button", className: "permission-row link-row", "data-testid": "browser-shopping", onclick: () => host.show("shopping") }, icon("dollar", 18),
+      h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, t("shopStores")), h("small", {}, t("browserShoppingBody"))), icon("chevron", 14)) : null)) : null;
+  if (web) void api<{ engine: string; engines: { id: string; name: string }[] }>("/api/web-search").then(view => {
+    if (live()) engine.textContent = view.engine === "auto" ? t("searchAuto") : view.engine === "browser" ? t("searchBrowser") : view.engines.find(item => item.id === view.engine)?.name ?? "";
+  }, () => {});
+  swap(target, h("div", { className: "browser-settings", "data-testid": "browser-settings" }, web, rules,
     h("section", { className: "permission-page permission-section browser-cookies" }, h("h3", {}, t("browserCookies")), h("div", { className: "permission-card" },
       h("div", { className: "permission-row" }, h("div", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, t("browserClearCookies")),
         h("small", {}, t("browserClearHint"))), clear)))));
@@ -1082,7 +1091,11 @@ async function serviceDetail(target: HTMLElement, domain: string, live: () => bo
 
 async function services(target: HTMLElement, settings: Settings, live: () => boolean) {
   if (museSettings() && !serviceAdvanced) {
-    connectorPage = mountConnectors(target, settings, { live, heading, advanced: () => { serviceAdvanced = true; renderBody(); }, presentPage: id => host.presentPage(id) });
+    connectorPage = mountConnectors(target, settings, { live, heading, advanced: () => { serviceAdvanced = true; renderBody(); }, presentPage: id => host.presentPage(id),
+      ...(richSettings() && settings.features?.folders ? { extra: async () => {
+        const page = await foldersSettings({ live, refresh: () => connectorPage?.refresh() });
+        return page && h("section", { className: "connector-folders", "data-testid": "connector-folders" }, h("h3", { className: "connector-section-title" }, t("foldersOnMac")), page);
+      } } : {}) });
     return;
   }
   if (serviceView) return serviceDetail(target, serviceView, live);

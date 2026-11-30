@@ -15,7 +15,7 @@ type Inventory = { available: boolean; coverage: "complete" | "incomplete"; tota
 type Intent = { requestId: string; domain: string };
 type Result = { requestId: string; state: string; replayed?: boolean; fields?: Detail["setup"]["fields"]; page?: { id: string }; sessions?: { id: string; label: string }[];
   authorization?: { issuer: string; resource: string; scopes: string[]; registration: string }; authorizationUrl?: string; connector?: Detail; error?: string; local?: string; revocation?: string };
-type Bridge = { live(): boolean; heading(title: string, sub: boolean): void; advanced(): void; presentPage(id: string): void };
+type Bridge = { live(): boolean; heading(title: string, sub: boolean): void; advanced(): void; presentPage(id: string): void; extra?(): Promise<Node | null> };
 const categoryKeys: Record<Category, StringKey> = { productivity: "cnProductivity", social: "cnSocial", health: "cnHealth", business: "cnBusiness", other: "cnOther" };
 const categoryIcons: Record<Category, IconName> = { productivity: "clock", social: "chat", health: "heart", business: "cube", other: "plug" };
 const policyScopeKeys = new Map<string, StringKey>([["action", "cnPolicyAction"], ["source", "cnPolicySource"],
@@ -127,8 +127,11 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
             matches.some(item => item.category === id) ? null : note(t("cnEmpty"))))));
     }
     search.addEventListener("input", draw);
+    // Other things the agent can reach on this Host (folders on this Mac) sit under the connectors.
+    const extra = h("div", { className: "connector-extra", "data-testid": "connector-extra" });
     frame("directory", h("div", { className: "connector-directory", "data-testid": "connector-directory" }, h("label", { className: "connector-search" }, icon("search", 20), search),
-      segments, lists, inventory.coverage === "incomplete" ? note(t("cnInventoryIncomplete"), "connector-incomplete") : null, note(t("cnBoundary")), advanced()));
+      segments, lists, extra, inventory.coverage === "incomplete" ? note(t("cnInventoryIncomplete"), "connector-incomplete") : null, note(t("cnBoundary")), advanced()));
+    void bridge.extra?.().then(node => { if (node && active()) extra.replaceChildren(node); }, () => {});
     draw(); restore();
   }
   async function openDetail(domain: string, setup = false) {

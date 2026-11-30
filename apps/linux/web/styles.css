@@ -2481,3 +2481,13 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .web-search-settings .search-choice { cursor: pointer; }
 .web-search-settings .search-choice input { margin: 0 4px 0 2px; accent-color: var(--primary-bg); }
 .web-search-settings .search-choice.disabled { opacity: .55; cursor: default; }
+
+/* Folders on this Mac, under Connectors (folder access gate) */
+.connector-folders { margin-top: 22px; }
+.connector-folders .connector-section-title { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+.connector-folders .permission-section h3 { display: none; }
+.browser-web .link-row { width: 100%; text-align: left; background: none; border: 0; font: inherit; color: inherit; cursor: pointer; }
+.browser-web .setting-value { color: var(--text-secondary); font-size: 14px; margin-left: auto; }
+
+/* Skills sheet (from Identity): same readable secondary text as Settings cards */
+:root[data-rich-pages] .skills-sheet :is(.settings-card, .permission-card) { --text-secondary: light-dark(#5C5C5C, #B4B6B9); --text-tertiary: var(--text-secondary); }

@@ -204,6 +204,23 @@ function skillUpload(refresh: () => void) {
 }
 
 /** Rich pages: Settings → Skills, every skill the agent can use in Muse-style sections, with learned skills first. */
+/** Rich pages: the agent's skills in a sheet, opened from Identity → Skills (Muse has no Skills page in Settings). */
+export function openSkillsSheet(onClose?: () => void) {
+  const view = sheet({ testID: "skills-sheet", className: "skills-sheet", label: t("skills"), ...(onClose ? { onClose } : {}) });
+  const body = h("div", { className: "sheet-body skills-sheet-body" });
+  view.dialog.replaceChildren(
+    h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, t("skills")),
+      h("div", { className: "sheet-tools" }, h("button", { type: "button", className: "icon-button", "aria-label": t("close"), title: t("close"), onclick: () => view.close() }, icon("close", 20)))), body);
+  let token = 0;
+  const draw = async () => {
+    const mine = ++token, live = () => mine === token && view.dialog.isConnected;
+    try { const page = await skillsSettings({ live, refresh: () => void draw() }); if (page && live()) body.replaceChildren(page); }
+    catch (error) { if (live()) failed(error); }
+  };
+  void draw();
+  return view;
+}
+
 export async function skillsSettings(options: { live(): boolean; refresh(): void }) {
   const skills = (await api<{ skills: SkillRow[] }>("/api/skills")).skills;
   if (!options.live()) return null;

@@ -11468,7 +11468,7 @@ test("Folder access FA-04 without the gate there is no folders API and no mounts
   expect((await api("/api/folders")).status).toBe(404);
 }), 60_000);
 
-test("Skills SK-01..03 with rich pages Settings lists learned, your and built-in skills with switches, delete and details, and Identity shows a Skills card", async () => withRich(() => withLearnedSkills(() => dataControlsFixture(async () => {
+test("Skills SK-01..03 with rich pages the Skills sheet (from Identity) lists learned, your and built-in skills with switches, delete and details, and Identity shows a Skills card", async () => withRich(() => withLearnedSkills(() => dataControlsFixture(async () => {
   await learnProvider();
   await evidenceTurn(await conversation(), "EB-learn Find the SEA to LAS fares for two adults.");
   expect((await api("/api/skills", { method: "POST", json: { name: "trip-packing", description: "Use for packing lists before a trip.", instructions: "List clothes, documents and chargers." } })).status).toBe(201);
@@ -11482,8 +11482,9 @@ test("Skills SK-01..03 with rich pages Settings lists learned, your and built-in
   await skillsBrowser(async open => {
     for (const theme of ["light", "dark"] as const) for (const width of [1280, 390]) {
       const page = await open(width, theme);
-      await page.goto(`${base}/#/settings/skills`); await page.reload();
-      await page.getByTestId("skills-settings").waitFor();
+      await page.goto(`${base}/#/`); await page.reload();
+      await page.evaluate(() => { location.hash = "#/settings/skills"; });
+      await page.getByTestId("skills-sheet").getByTestId("skills-settings").waitFor();
       const sections = await page.locator("[data-testid=skills-section]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-section")));
       expect(sections.slice(0, 3)).toEqual(["learned", "profile", "system"]);
       const learned = page.locator("[data-testid=skill-row][data-skill=fixture-fares]");
@@ -11506,14 +11507,14 @@ test("Skills SK-01..03 with rich pages Settings lists learned, your and built-in
         await page.getByTestId("skill-delete").click();
         await page.getByRole("button", { name: "Delete" }).last().click();
         await page.locator("[data-testid=skill-row][data-skill=trip-packing]").waitFor({ state: "detached" });
+        await page.keyboard.press("Escape"); await page.getByTestId("skills-sheet").waitFor({ state: "detached" });
         await page.goto(`${base}/#/`); await page.getByTestId("muse-agent-open").click(); await page.getByTestId("muse-agent-identity").click();
         const card = page.getByTestId("muse-skills");
         await card.waitFor();
         expect(await card.textContent()).toMatch(/5 skills · 1 learned/);
         if (out) await page.screenshot({ path: join(out, `sk-${theme}-${width}-identity.png`), animations: "disabled" });
         await card.click();
-        await page.getByTestId("skills-settings").waitFor();
-        expect(page.url()).toContain("#/settings/skills");
+        await page.getByTestId("skills-sheet").getByTestId("skills-settings").waitFor();
       }
       await page.context().close();
     }
@@ -11574,7 +11575,8 @@ test("Settings ST-01..04 with rich pages Settings has Muse's 10 pages; Search an
         await page.getByTestId("folder-where").filter({ hasText: "~/Documents/Taxes" }).waitFor();
         await page.getByTestId("folder-share").click();
         await page.locator("[data-testid=folder-row][data-folder=Taxes]").waitFor();
-        if (out) await page.screenshot({ path: join(out, "st-connectors-folders.png"), animations: "disabled", fullPage: true });
+        await page.getByTestId("connector-folders").scrollIntoViewIfNeeded(); await page.waitForTimeout(3500);
+        if (out) await page.screenshot({ path: join(out, "st-connectors-folders.png"), animations: "disabled" });
         await page.goto(`${base}/#/`); await page.getByTestId("muse-agent-open").click(); await page.getByTestId("muse-agent-identity").click();
         await page.getByTestId("muse-skills").click();
         await page.getByTestId("skills-sheet").getByTestId("skills-settings").waitFor();
