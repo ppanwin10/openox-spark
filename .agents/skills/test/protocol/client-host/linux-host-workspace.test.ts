@@ -11594,6 +11594,30 @@ test("Settings ST-01..04 with rich pages Settings has Muse's 10 pages; Search an
   expect(problems).toEqual([]);
 }, 300_000);
 
+test("Settings ST-05 with rich pages every page only drills into its own sub-pages: no links to another Settings page", async () => {
+  const keys = ["OPENOX_FOLDER_ACCESS", "OPENOX_SEARCH_ENGINES", "OPENOX_SHOPPING"] as const, previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  Object.assign(process.env, { OPENOX_FOLDER_ACCESS: "1", OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" });
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`, found: string[] = [];
+      await skillsBrowser(async open => {
+        const page = await open(1280, "light");
+        const pages = ["general", "browser", "services", "secrets", "permissions", "security", "data", "voice", "help", "legal",
+          "models", "connections", "profile", "repositories", "about", "websearch", "shopping"];
+        for (const tab of pages) {
+          await page.goto(`${base}/#/settings/${tab}`); await page.reload();
+          await page.locator(".settings-body, [data-testid=settings-body]").first().waitFor();
+          await page.waitForTimeout(1200);
+          const links = await page.evaluate(() => [...document.querySelectorAll(".settings-body a[href^='#/settings'], [data-testid=shop-search], [data-testid=connection-workspace-settings], [data-testid=connection-models]")]
+            .map(node => node.getAttribute("data-testid") ?? node.getAttribute("href")));
+          for (const link of links) found.push(`${tab} -> ${link}`);
+        }
+      });
+      expect(found).toEqual([]);
+    }));
+  } finally { for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } }
+}, 300_000);
+
 test("Rich answers RA-14 like Muse, where-is-it-cheapest questions get an early first answer with the stores still to check, and the follow-up checks stores' live prices in a visible search-only browser job", async () => {
   const { continuationPrompt } = await import("../../../../../packages/agent/src/adapters/linux/evidence");
   const follow = continuationPrompt("KitchenAid, Target and Best Buy live prices", true);
