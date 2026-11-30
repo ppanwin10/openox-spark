@@ -4,7 +4,7 @@ import { Approvals } from "../approvals";
 import type { VMContext } from "../context";
 import { fetchResource, webURL } from "./client";
 import { htmlMarkdown, yahooQuoteText } from "./defuddle";
-import { pageProduct, productLine } from "./product";
+import { pageProducts, productLines } from "./product";
 import { parseFeed } from "./feed";
 import { kindOf, limits, webFilename } from "./media";
 import { limitText } from "./text";
@@ -130,9 +130,10 @@ export async function webFetch(call: FunctionCall, context: VMContext, quoteSymb
     if (markdown === undefined && result.ok) {
       throw new OxError("operation_failed", `${call.name}: HTML document has no readable content`, "The page may need JavaScript or be empty. Try the site's feed, API or another page.");
     }
-    const product = shoppingEnabled() && result.ok ? pageProduct(html) : undefined;
+    const products = shoppingEnabled() && result.ok ? pageProducts(html, renderedURL ?? response.url) : [];
+    const published = products.length === 1 ? { product: products[0] } : products.length ? { products } : {};
     return { ...result, ...(renderedURL ? { url: renderedURL, redirected: renderedURL !== response.requested } : {}),
-      ...limitText((product ? productLine(product) : "") + pick(markdown ?? ""), maxBytes), ...(product ? { product } : {}) };
+      ...limitText((products.length ? productLines(products) : "") + pick(markdown ?? ""), maxBytes), ...published };
   }
   if (kind === "text") {
     const decoded = decodeText(response.data, response.headers["content-type"]);

@@ -7,7 +7,7 @@ import { startServer } from "../../../../../apps/linux/src/server";
 import { googleSearchBackend } from "../../../../../apps/linux/src/vm/google-search";
 
 const redirect = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", official = "https://www.uscis.gov/g-1055", blocked = "https://law.example/fee";
-const product = "https://shop.example/p1", listing = "https://shop.example/p2";
+const product = "https://shop.example/p1", listing = "https://shop.example/p2", catalog = "https://shop.example/list";
 const grounded = (text: string, chunks: { uri: string; title: string }[], supports: { text: string; chunks: number[] }[] = []) => ({ candidates: [{ content: { parts: [{ text }] }, groundingMetadata: {
   webSearchQueries: ["fixture query"], groundingChunks: chunks.map(web => ({ web })), searchEntryPoint: { renderedContent: "<div class=\"chips\">fixture query</div>" },
   groundingSupports: supports.map(s => ({ segment: { text: s.text }, groundingChunkIndices: s.chunks })) } }] });
@@ -25,7 +25,7 @@ async function journey(gates: Record<string, string>, call: { name: string; argu
   googleSearchBackend.generate = async (_context, prompt) => {
     run.prompts.push(prompt);
     if (options.fail) throw new Error("Google Search unavailable");
-    return /offers|deals|for sale/i.test(prompt) ? grounded("Court Shoe Pro is about $80 at Shop Example.", [{ uri: product, title: "shop.example" }, { uri: listing, title: "shop.example" }])
+    return /offers|deals|for sale/i.test(prompt) ? grounded("Court Shoe Pro is about $80 at Shop Example.", [{ uri: product, title: "shop.example" }, { uri: listing, title: "shop.example" }, { uri: catalog, title: "shop.example" }])
       : grounded("The paper filing fee is $520 and online is $470.", [{ uri: redirect, title: "uscis.gov" }, { uri: blocked, title: "law.example" }], [{ text: "The paper filing fee is $520", chunks: [0, 1] }]);
   };
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined, step = 0;
@@ -51,6 +51,8 @@ async function journey(gates: Record<string, string>, call: { name: string; argu
       if (url.href === official) return new Response("Form I-765 fee: $520 paper, $470 online.", { headers: { "content-type": "text/plain" } });
       if (url.href === blocked) return new Response("Forbidden", { status: 403, headers: { "content-type": "text/plain" } });
       if (url.href === product) return new Response(ld({ "@type": "Offer", price: "79.94", priceCurrency: "USD", availability: "https://schema.org/InStock" }), { headers: { "content-type": "text/html" } });
+      if (url.href === catalog) return new Response(`<html><head><title>Men's shoes</title>${[["Baseline Runner", "64.00", "/p/runner"], ["Slice &amp; Dice", "88.50", "/p/slice"]].map(([name, price, path]) =>
+        `<script type="application/ld+json">${JSON.stringify({ "@type": "Product", name, offers: { "@type": "Offer", price, priceCurrency: "USD", availability: "https://schema.org/InStock", url: path } })}</script>`).join("")}</head><body><h1>Men's shoes</h1><p>All the tennis shoes in stock now.</p></body></html>`, { headers: { "content-type": "text/html" } });
       if (url.href === listing) return new Response("<html><head><title>Sale</title></head><body><h1>Tennis sale</h1><p>Many shoes on sale this week across brands.</p></body></html>", { headers: { "content-type": "text/html" } });
       if (url.hostname === "api.bestbuy.com") {
         expect(url.searchParams.get("apiKey")).toBe("bb-secret-key");
@@ -139,7 +141,9 @@ test("SH-01: shopping search checks each candidate's price on its page", async (
   const run = await journey({ OPENOX_GOOGLE_SEARCH: "1", OPENOX_SHOPPING: "1" }, shop);
   expect(run.tools).toContain("ox_shop_search");
   const result = run.result!;
-  expect(result.offers).toEqual([expect.objectContaining({ name: "Court Shoe Pro", price: 79.94, currency: "USD", availability: "InStock", url: product, retailer: "shop.example", checked: "page" })]);
+  expect(result.offers).toEqual([expect.objectContaining({ name: "Court Shoe Pro", price: 79.94, currency: "USD", availability: "InStock", url: product, retailer: "shop.example", checked: "page" }),
+    expect.objectContaining({ name: "Baseline Runner", price: 64, url: "https://shop.example/p/runner", checked: "page", listedOn: catalog }),
+    expect.objectContaining({ name: "Slice & Dice", price: 88.5, url: "https://shop.example/p/slice", checked: "page", listedOn: catalog })]);
   expect(result.notChecked.map((r: { url: string }) => r.url)).toEqual([listing]);
   expect(result.overview).toContain("$80");
 }, 60_000);

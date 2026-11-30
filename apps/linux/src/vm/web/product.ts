@@ -1,12 +1,15 @@
 /** The product and price a page publishes for search engines (schema.org Product/Offer in JSON-LD, else Open Graph product tags). */
-export interface PageProduct { name?: string; brand?: string; price: number; currency?: string; availability?: string; highPrice?: number; offers?: number }
+export interface PageProduct { name?: string; brand?: string; price: number; currency?: string; availability?: string; highPrice?: number; offers?: number; url?: string }
 
 const types = (node: Record<string, unknown>) => ([] as unknown[]).concat(node["@type"] ?? []).map(String);
 const number = (value: unknown) => {
   const n = typeof value === "number" ? value : typeof value === "string" ? Number(value.replace(/[^0-9.]/g, "")) : NaN;
   return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : undefined;
 };
-const text = (value: unknown): string | undefined => typeof value === "string" ? value.trim().slice(0, 200) || undefined
+const entities: Record<string, string> = { amp: "&", apos: "'", quot: '"', lt: "<", gt: ">", nbsp: " " };
+const decode = (value: string) => value.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, code: string) => code[0] === "#"
+  ? String.fromCodePoint(parseInt(code.slice(code[1] === "x" || code[1] === "X" ? 2 : 1), code[1] === "x" || code[1] === "X" ? 16 : 10)) : entities[code.toLowerCase()] ?? match);
+const text = (value: unknown): string | undefined => typeof value === "string" ? decode(value.trim()).slice(0, 200) || undefined
   : value && typeof value === "object" && typeof (value as { name?: unknown }).name === "string" ? text((value as { name: string }).name) : undefined;
 
 function* nodes(value: unknown, depth = 0): Generator<Record<string, unknown>> {
@@ -18,7 +21,7 @@ function* nodes(value: unknown, depth = 0): Generator<Record<string, unknown>> {
   for (const key of ["@graph", "mainEntity"]) if (key in node) yield* nodes(node[key], depth + 1);
 }
 
-function offerOf(node: Record<string, unknown>): Omit<PageProduct, "name" | "brand"> | undefined {
+function offerOf(node: Record<string, unknown>): Omit<PageProduct, "name" | "brand" | "url"> & { url?: string } | undefined {
   const list = ([] as unknown[]).concat(node.offers ?? []).filter((o): o is Record<string, unknown> => !!o && typeof o === "object");
   for (const offer of list) {
     const aggregate = types(offer).includes("AggregateOffer");
@@ -27,11 +30,16 @@ function offerOf(node: Record<string, unknown>): Omit<PageProduct, "name" | "bra
     if (price === undefined) continue;
     const currency = text(offer.priceCurrency ?? spec?.priceCurrency), availability = text(offer.availability)?.replace(/^https?:\/\/schema\.org\//i, "");
     const high = aggregate ? number(offer.highPrice) : undefined, count = aggregate ? number(offer.offerCount) : undefined;
-    return { price, ...(currency ? { currency } : {}), ...(availability ? { availability } : {}), ...(high && high > price ? { highPrice: high } : {}), ...(count ? { offers: count } : {}) };
+    const url = text(offer.url);
+    return { price, ...(url ? { url } : {}), ...(currency ? { currency } : {}), ...(availability ? { availability } : {}), ...(high && high > price ? { highPrice: high } : {}), ...(count ? { offers: count } : {}) };
   }
 }
 
-export function pageProduct(html: string): PageProduct | undefined {
+const absolute = (value: string | undefined, base: string) => { try { const url = value ? new URL(value, base) : undefined; return url && /^https?:$/.test(url.protocol) ? url.href : undefined; } catch { return undefined; } };
+
+/** Products a page publishes: one for a product page, several (each with its own link) for a store's listing page. */
+export function pageProducts(html: string, base: string): PageProduct[] {
+  const found: PageProduct[] = [], seen = new Set<string>();
   for (const match of html.matchAll(/<script[^>]*type=["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/gi)) {
     let data: unknown;
     try { data = JSON.parse(match[1]!.trim()); } catch { continue; }
@@ -40,17 +48,23 @@ export function pageProduct(html: string): PageProduct | undefined {
       const variants = types(node).includes("ProductGroup") ? ([] as unknown[]).concat(node.hasVariant ?? []).filter((v): v is Record<string, unknown> => !!v && typeof v === "object") : [];
       const offer = offerOf(node) ?? variants.map(offerOf).find(Boolean);
       if (!offer) continue;
-      const name = text(node.name), brand = text(node.brand);
-      return { ...(name ? { name } : {}), ...(brand ? { brand } : {}), ...offer };
+      const name = text(node.name), brand = text(node.brand), url = absolute(offer.url ?? text(node.url), base), key = `${name}|${offer.price}|${url}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      found.push({ ...(name ? { name } : {}), ...(brand ? { brand } : {}), ...offer, ...(url ? { url } : {}) });
+      if (found.length >= 12) return found;
     }
   }
+  if (found.length) return found;
   const meta = (property: string) => new RegExp(`<meta[^>]+(?:property|name)=["']${property}["'][^>]*content=["']([^"']+)["']|<meta[^>]+content=["']([^"']+)["'][^>]*(?:property|name)=["']${property}["']`, "i").exec(html);
   const amount = meta("(?:product|og):price:amount"), price = number(amount?.[1] ?? amount?.[2]);
-  if (price === undefined) return;
+  if (price === undefined) return [];
   const currency = meta("(?:product|og):price:currency"), title = meta("og:title");
-  return { ...(title ? { name: (title[1] ?? title[2])!.slice(0, 200) } : {}), price, ...(currency ? { currency: currency[1] ?? currency[2] } : {}) };
+  return [{ ...(title ? { name: decode((title[1] ?? title[2])!).slice(0, 200) } : {}), price, ...(currency ? { currency: currency[1] ?? currency[2] } : {}) }];
 }
 
-/** One line the agent (and source checks) can read alongside the page text. */
-export const productLine = (product: PageProduct) => `[Price published on this page] ${product.name ? `${product.name}: ` : ""}${product.price}${product.highPrice ? `–${product.highPrice}` : ""} ${product.currency ?? ""}`.trimEnd()
-  + `${product.availability ? `, ${product.availability}` : ""}\n\n`;
+const line = (product: PageProduct) => `${product.name ? `${product.name}: ` : ""}${product.price}${product.highPrice ? `–${product.highPrice}` : ""} ${product.currency ?? ""}`.trimEnd()
+  + `${product.availability ? `, ${product.availability}` : ""}`;
+/** Lines the agent (and source checks) read alongside the page text. */
+export const productLines = (products: PageProduct[]) => products.length === 1 ? `[Price published on this page] ${line(products[0]!)}\n\n`
+  : `[Products and prices published on this page]\n${products.map(p => `- ${line(p)}${p.url ? ` (${p.url})` : ""}`).join("\n")}\n\n`;

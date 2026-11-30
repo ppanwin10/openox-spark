@@ -42,14 +42,16 @@ const checks = await Promise.all(found.candidates.slice(0, 6).map(async candidat
 }));
 const offers = [], notChecked = [];
 for (const { candidate, page, error } of checks) {
-  const product = page?.ok ? page.product : undefined;
+  const product = page?.ok ? page.product : undefined, listed = page?.ok && Array.isArray(page.products) ? page.products : [];
   if (product && typeof product.price === "number") offers.push({ name: product.name ?? candidate.title, price: product.price, currency: product.currency ?? null, availability: product.availability ?? null,
     ...(product.highPrice ? { highPrice: product.highPrice } : {}), retailer: candidate.retailer, url: page.url, checked: "page" });
+  else if (listed.length) for (const item of listed) offers.push({ name: item.name ?? candidate.title, price: item.price, currency: item.currency ?? null, availability: item.availability ?? null,
+    retailer: candidate.retailer, url: item.url ?? page.url, listedOn: page.url, checked: "page" });
   else notChecked.push({ url: candidate.url, title: candidate.title, retailer: candidate.retailer, snippet: candidate.snippet,
     reason: error ?? (page && !page.ok ? "HTTP " + page.status + (page.unsupported ? ": " + page.unsupported : "") : "this page publishes no single product price (it may be a list or an article)") });
 }
 return { query: found.query, overview: found.overview, offers: [...offers, ...found.offers], notChecked, errors: found.errors, checkedAt: new Date().toISOString(),
-  note: "Quote only offers with checked set; notChecked items are leads. Open one in the Browser to confirm size or stock when it matters." };`;
+  note: "Quote only checked offers; notChecked items are leads. Offers with listedOn come from a store's listing page and may include unrelated items: keep only matching ones, and cite the listedOn page for their prices. Size stock usually isn't published: confirm it only for the one or two you recommend, then answer." };`;
   if (name !== "ox.web.search" || !readSources) return `return await ${name}(${input});`;
   return `const input = ${input};
 let google;
@@ -126,14 +128,15 @@ const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, 
 export const browserListFunction = "ox.web.browser.list";
 const browserNameSchema = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,23}$", description: "Which of this chat's browsers to use (default \"main\"). A new name opens another browser that works in parallel." };
 const namedBrowser = new Map<string, Contract>();
-const productSchema = { type: "object", description: "The product and price this page publishes for search engines (shopping Hosts).", properties: { name: { type: "string" }, brand: { type: "string" },
+const productSchema = { type: "object", description: "The product and price this page publishes for search engines (shopping Hosts).", properties: { name: { type: "string" }, brand: { type: "string" }, url: { type: "string" },
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
 function contractFor(name: string, supported: ReadonlySet<string>) {
   const contract = catalog[name]!;
   if (name === "ox.web.fetch" && supported.has("ox.shop.search")) {
     const output = contract.outputSchema as unknown as { properties: Record<string, unknown> };
-    return fetchWithProduct ??= { ...contract, outputSchema: { ...contract.outputSchema, properties: { ...output.properties, product: productSchema } } as unknown as TSchema };
+    return fetchWithProduct ??= { ...contract, outputSchema: { ...contract.outputSchema, properties: { ...output.properties, product: productSchema,
+      products: { type: "array", maxItems: 12, description: "Products a store's listing page publishes, each with its own link.", items: productSchema } } } as unknown as TSchema };
   }
   const schema = contract.inputSchema as unknown as { type?: string; properties?: Record<string, unknown> };
   if (!supported.has(browserListFunction) || !name.startsWith("ox.web.browser.") || name.startsWith("ox.web.browser.extensions.") || name === browserListFunction
