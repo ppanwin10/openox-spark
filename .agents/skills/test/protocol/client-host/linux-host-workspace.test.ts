@@ -11534,6 +11534,64 @@ test("Skills SK-04 without rich pages Settings has no Skills section and Identit
   });
 }), 120_000);
 
+test("Settings ST-01..04 with rich pages Settings has Muse's 10 pages; Search and Shopping open from Browser, Folders sit in Connectors, Skills open from the agent's Identity", async () => {
+  const home = await mkdtemp(join(tmpdir(), "openox-home-"));
+  await mkdir(join(home, "Documents/Taxes"), { recursive: true });
+  const keys = ["HOME", "OPENOX_FOLDER_ACCESS", "OPENOX_SEARCH_ENGINES", "OPENOX_SHOPPING"] as const, previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  Object.assign(process.env, { HOME: home, OPENOX_FOLDER_ACCESS: "1", OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" });
+  const out = process.env.OPENOX_TEST_ARTIFACTS, problems: string[] = [];
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`;
+      await skillsBrowser(async open => {
+        for (const theme of ["light", "dark"] as const) for (const width of [1280, 390]) {
+          const page = await open(width, theme);
+          await page.goto(`${base}/#/settings/browser`); await page.reload();
+          await page.getByTestId("browser-settings").waitFor();
+          const tabs = await page.locator(".settings-tabs [data-testid^=settings-tab-]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-testid")!.replace("settings-tab-", "")));
+          expect(tabs).toEqual(["general", "browser", "services", "secrets", "permissions", "security", "data", "voice", "help", "legal"]);
+          expect(await page.getByTestId("browser-search").textContent()).toContain("Automatic");
+          if (out) await page.screenshot({ path: join(out, `st-${theme}-${width}-browser.png`), animations: "disabled" });
+          for (const [row, pageID] of [["browser-search", "web-search-settings"], ["browser-shopping", "shopping-settings"]] as const) {
+            await page.getByTestId(row).click();
+            await page.getByTestId(pageID).waitFor();
+            expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+            for (const failure of await page.evaluate(contrastAudit, `[data-testid=${pageID}]`)) problems.push(`${theme} ${width} ${pageID}: "${failure.text}" ${failure.color} = ${failure.ratio}`);
+            if (out) await page.screenshot({ path: join(out, `st-${theme}-${width}-${pageID}.png`), animations: "disabled" });
+            await page.locator("[data-testid=settings-back]:visible").click();
+            await page.getByTestId("browser-settings").waitFor();
+          }
+          await page.context().close();
+        }
+        const page = await open(1280, "light");
+        await page.goto(`${base}/#/settings/folders`); await page.reload();
+        await page.getByTestId("folders-settings").waitFor();
+        expect(page.url()).toContain("#/settings/services");
+        await page.getByTestId("connector-directory").waitFor();
+        await page.getByTestId("folder-add").click();
+        await page.locator("[data-testid=folder-entry][data-name=Documents]").click();
+        await page.locator("[data-testid=folder-entry][data-name=Taxes]").click();
+        await page.getByTestId("folder-where").filter({ hasText: "~/Documents/Taxes" }).waitFor();
+        await page.getByTestId("folder-share").click();
+        await page.locator("[data-testid=folder-row][data-folder=Taxes]").waitFor();
+        if (out) await page.screenshot({ path: join(out, "st-connectors-folders.png"), animations: "disabled", fullPage: true });
+        await page.goto(`${base}/#/`); await page.getByTestId("muse-agent-open").click(); await page.getByTestId("muse-agent-identity").click();
+        await page.getByTestId("muse-skills").click();
+        await page.getByTestId("skills-sheet").getByTestId("skills-settings").waitFor();
+        expect(page.url()).not.toContain("#/settings");
+        if (out) await page.screenshot({ path: join(out, "st-skills-sheet.png"), animations: "disabled" });
+        await page.keyboard.press("Escape"); await page.getByTestId("skills-sheet").waitFor({ state: "detached" });
+        await page.goto(`${base}/#/settings/skills`);
+        await page.getByTestId("skills-sheet").getByTestId("skills-settings").waitFor();
+      });
+    }));
+  } finally {
+    for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; }
+    await rm(home, { recursive: true, force: true });
+  }
+  expect(problems).toEqual([]);
+}, 300_000);
+
 test("Rich answers RA-14 like Muse, where-is-it-cheapest questions get an early first answer with the stores still to check, and the follow-up checks stores' live prices in a visible search-only browser job", async () => {
   const { continuationPrompt } = await import("../../../../../packages/agent/src/adapters/linux/evidence");
   const follow = continuationPrompt("KitchenAid, Target and Best Buy live prices", true);
