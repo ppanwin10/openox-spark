@@ -1131,13 +1131,15 @@ test("Visible research VR-01 with the gate, pages the assistant reads show on th
     const out = process.env.OPENOX_TEST_ARTIFACTS;
     try {
       const chat = (await (await api(session.host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;
-      await session.send(chat, `const page = await ox.web.fetch({ purpose: "Read the cart", url: BASE + "/cart" });
+      // Parallel reads (a search reads its top pages at once) share one reading tab.
+      await session.send(chat, `const [page] = await Promise.all(["/cart", "/cart?a", "/cart?b"].map(path => ox.web.fetch({ purpose: "Read the cart", url: BASE + path })));
 const browsers = typeof ox.web.browser.list === "function" ? (await ox.web.browser.list({ purpose: "List" })).browsers.length : -1;
 return "read " + page.status + " browsers " + browsers;`);
       await session.settle(chat);
       const owners = async () => (await (await api(session.host, `/api/pages?conversation=${chat}`)).json() as { pages: { owner: string; url: string }[] }).pages;
       if (!gate) { expect(await owners()).toEqual([]); continue; }
-      for (let i = 0; i < 50 && !(await owners()).some(page => page.owner === `browser:${chat}#reading` && page.url.endsWith("/cart")); i++) await Bun.sleep(100);
+      for (let i = 0; i < 50 && !(await owners()).some(page => page.owner === `browser:${chat}#reading` && /\/cart/.test(page.url)); i++) await Bun.sleep(100);
+      await Bun.sleep(1500);
       expect((await owners()).map(page => page.owner)).toEqual([`browser:${chat}#reading`]);
       const view = (await (await api(session.host, `/api/conversations/${chat}`)).json()) as { blocks: { kind: { type: string; items?: { text?: string }[] } }[] };
       expect(view.blocks.filter(block => block.kind.type === "agentContent").flatMap(block => (block.kind.items ?? []).map(item => item.text ?? "")).join("\n")).toContain("browsers 0");

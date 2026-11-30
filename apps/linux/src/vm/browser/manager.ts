@@ -269,6 +269,8 @@ export class BrowserManager {
   // Visible research (OPENOX_VISIBLE_RESEARCH): one view-only tab per chat in its own anonymous context (no cookies, no logins), following the
   // pages the assistant searches and reads so the chat's Computer screen shows them. The assistant's Browser functions never control it.
   private readers = new Map<number, { context: BrowserContext; live: LivePage; url: string }>();
+  // Parallel reads share one reading tab per chat.
+  private openingReaders = new Map<number, Promise<{ context: BrowserContext; live: LivePage; url: string } | undefined>>();
   /** Shows a page the Host made (a Google search's results) in the chat's view-only reading tab. */
   async showReadingContent(conversationId: number, title: string, html: string) {
     const reader = await this.reader(conversationId);
@@ -293,8 +295,20 @@ export class BrowserManager {
 
   private async reader(conversationId: number) {
     if (this.closed) return undefined;
-    let reader = this.readers.get(conversationId);
-    if (!reader || reader.live.page.isClosed()) {
+    const existing = this.readers.get(conversationId);
+    if (existing && !existing.live.page.isClosed()) return existing;
+    let opening = this.openingReaders.get(conversationId);
+    if (!opening) {
+      opening = this.openReader(conversationId).finally(() => this.openingReaders.delete(conversationId));
+      this.openingReaders.set(conversationId, opening);
+    }
+    return opening;
+  }
+
+  private async openReader(conversationId: number) {
+    const stale = this.readers.get(conversationId);
+    if (stale) { this.readers.delete(conversationId); this.publicReads.delete(stale.context); void stale.context.close().catch(() => {}); }
+    {
       const browser = (await this.context()).browser();
       if (!browser) return;
       const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: false, viewport: defaultViewport, locale: "en-US",
@@ -309,11 +323,11 @@ export class BrowserManager {
       await context.routeWebSocket(/.*/, socket => socket.close({ code: 1008, reason: "View-only research tab" }));
       const page = await context.newPage();
       context.on("page", popup => { if (popup !== page) void popup.close().catch(() => {}); });
-      reader = { context, live: this.register(page, `browser:${conversationId}#reading`, "Reading", conversationId), url: "" };
+      const reader = { context, live: this.register(page, `browser:${conversationId}#reading`, "Reading", conversationId), url: "" };
       this.readers.set(conversationId, reader);
       this.publicReads.add(context);
+      return reader;
     }
-    return reader;
   }
   async closeReading(conversationId: number) {
     const reader = this.readers.get(conversationId);
