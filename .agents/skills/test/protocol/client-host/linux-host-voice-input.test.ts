@@ -8,7 +8,7 @@ import { voiceInputBackend } from "../../../../../apps/linux/src/vm/voice-input"
 
 const recording = new Uint8Array([26, 69, 223, 163, 1, 2, 3, 4, 5, 6, 7, 8]);
 
-interface Run { api: (path: string, init?: { method?: string; json?: object; body?: BodyInit; type?: string }) => Promise<{ status: number; body: any; text: string }>; host: Host; gemini: { type: string; bytes: number }[]; openai: string[]; media: number; chat: number }
+interface Run { api: (path: string, init?: { method?: string; json?: object; body?: BodyInit; type?: string }) => Promise<{ status: number; body: any; text: string }>; host: Host; gemini: { type: string; bytes: number; language?: string }[]; openai: string[]; media: number; chat: number }
 
 async function session(gates: Record<string, string>, setup: { provider: "gemini" | "custom"; media?: boolean; geminiText?: string }, work: (run: Run) => Promise<void>) {
   const data = await mkdtemp(join(tmpdir(), "openox-voice-input-"));
@@ -25,7 +25,7 @@ async function session(gates: Record<string, string>, setup: { provider: "gemini
   const native = globalThis.fetch, saved = { ...voiceInputBackend };
   const run = { gemini: [], openai: [], media: 0, chat: 0 } as unknown as Run;
   voiceInputBackend.geminiAvailable = async () => true;
-  voiceInputBackend.transcribeGemini = async (_context, audio, type) => { run.gemini.push({ type, bytes: audio.length }); return setup.geminiText ?? "Remind me to call the dentist."; };
+  voiceInputBackend.transcribeGemini = async (_context, audio, type, language) => { run.gemini.push({ type, bytes: audio.length, ...(language ? { language } : {}) }); return setup.geminiText ?? "Remind me to call the dentist."; };
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ data: [{ id: "fixture" }] }) });
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined;
   try {
@@ -66,15 +66,21 @@ async function session(gates: Record<string, string>, setup: { provider: "gemini
   }
 }
 
-const transcribe = (run: Run, type = "audio/webm;codecs=opus") => run.api(`/api/media/transcriptions?conversation=${run.chat}`, { body: recording, type });
+const transcribe = (run: Run, type = "audio/webm;codecs=opus", language = "") => run.api(`/api/media/transcriptions?conversation=${run.chat}${language ? `&language=${language}` : ""}`, { body: recording, type });
 
 test("VI-01: a chat on Gemini transcribes with Gemini; Chinese comes back without spaces between characters", async () => {
   await session({ OPENOX_VOICE_INPUT: "1" }, { provider: "gemini", geminiText: "明天 上午 9 点 提醒 我 给 牙医 打 电话 。 Call Dr. Lee" }, async run => {
     expect((await run.api(`/api/media/dictation?conversation=${run.chat}`)).body).toMatchObject({ engine: "gemini" });
-    const result = await transcribe(run);
+    const result = await transcribe(run, "audio/webm;codecs=opus", "zh-Hans");
     expect(result.status).toBe(200);
     expect(result.body.text).toBe("明天上午9点提醒我给牙医打电话。 Call Dr. Lee");
-    expect(run.gemini).toEqual([{ type: "audio/webm", bytes: recording.length }]);
+    expect(run.gemini).toEqual([{ type: "audio/webm", bytes: recording.length, language: "zh-Hans" }]);
+  });
+}, 60_000);
+
+test("VI-01b: formatting a model adds (quote marks, bold, code fences) is removed from the transcript", async () => {
+  await session({ OPENOX_VOICE_INPUT: "1" }, { provider: "gemini", geminiText: "```\n>**Remind me to call the *dentist* tomorrow.**\n```" }, async run => {
+    expect((await transcribe(run)).body.text).toBe("Remind me to call the dentist tomorrow.");
   });
 }, 60_000);
 

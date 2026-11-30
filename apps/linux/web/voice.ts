@@ -1,6 +1,6 @@
 import { api, APIError, toast } from "./client";
 import { h, icon } from "./dom";
-import { hostText, t } from "./i18n";
+import { hostText, locale, t } from "./i18n";
 
 export type MediaFeature = { id: string; model: string; state: string };
 export type MediaStatus = { reachable: boolean; capabilities: MediaFeature[]; dictation?: boolean };
@@ -36,7 +36,7 @@ type HoldGesture = { id: number; x: number; y: number; holding: boolean; started
 
 export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement, options: { key(): string; insert(text: string, key: string): void;
   send(text: string, key: string): void; hold(): boolean; area(): HTMLElement | null; canHold(): boolean; conversation?(): number | null }) {
-  const chat = () => { const id = options.conversation?.(); return id ? `?conversation=${id}` : ""; };
+  const chat = () => { const id = options.conversation?.(); return `?${id ? `conversation=${id}&` : ""}language=${encodeURIComponent(locale)}`; };
   const button = h("button", { type: "button", className: "icon-button composer-mic", "data-testid": "dictate" }, icon("mic", 20));
   const label = () => {
     const hold = options.hold();

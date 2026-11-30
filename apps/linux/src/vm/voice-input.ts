@@ -11,25 +11,34 @@ export type VoiceEngine = "gemini" | "openai" | "media" | "browser";
 type Choice = VoiceEngine | "auto";
 const engines: VoiceEngine[] = ["gemini", "openai", "media", "browser"];
 const providerEngines: Record<string, VoiceEngine> = { google: "gemini", "google-vertex": "gemini", openai: "openai" };
-const instruction = "Transcribe this recording exactly as spoken, in the language spoken. Write Chinese and Japanese without spaces between characters. Return only the transcript, or nothing if no one speaks.";
+const instruction = "Transcribe this recording exactly as spoken, in the language spoken. Write Chinese and Japanese without spaces between characters. Return only the transcript as plain text with no formatting, quotes or labels, or nothing if no one speaks.";
 
 /** Gemini transcription on this Host's own Gemini access. Tests replace these. */
 export const voiceInputBackend = {
   model: () => process.env.OPENOX_VOICE_INPUT_GEMINI_MODEL || "gemini-3.5-flash-lite",
   async geminiAvailable(context: VMContext) { return !!await context.providers.googleAccess(); },
-  async transcribeGemini(context: VMContext, audio: Uint8Array, type: string, signal?: AbortSignal) {
+  async transcribeGemini(context: VMContext, audio: Uint8Array, type: string, language?: string, signal?: AbortSignal) {
     const ai = await geminiClient(context, "Voice input");
     const response = await ai.models.generateContent({ model: voiceInputBackend.model(),
-      contents: [{ role: "user", parts: [{ inlineData: { mimeType: type, data: Buffer.from(audio).toString("base64") } }, { text: instruction }] }],
+      contents: [{ role: "user", parts: [{ inlineData: { mimeType: type, data: Buffer.from(audio).toString("base64") } }, { text: instruction + languageHint(language) }] }],
       config: { thinkingConfig: { thinkingBudget: 0 }, ...(signal ? { abortSignal: signal } : {}) } });
     return response.text ?? "";
   },
 };
 
+const languageNames: Record<string, string> = { en: "English", zh: "Simplified Chinese", "zh-hans": "Simplified Chinese", "zh-cn": "Simplified Chinese", "zh-hant": "Traditional Chinese", "zh-tw": "Traditional Chinese", "zh-hk": "Traditional Chinese", ja: "Japanese" };
+// The app's language: a hint for script and spelling, not a guess about what the speaker said.
+const languageHint = (language?: string) => {
+  const name = language ? languageNames[language.toLowerCase()] ?? languageNames[language.toLowerCase().split("-")[0]!] : undefined;
+  return name ? ` The speaker's app is set to ${name}.${name.includes("Chinese") ? ` If they speak Chinese, use ${name.startsWith("Traditional") ? "traditional" : "simplified"} characters.` : ""}` : "";
+};
 const cjk = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}";
 const spaced = new RegExp(`(?<=[${cjk}])\\s+(?=[${cjk}\\d，。！？、；：）」』])|(?<=[\\d（「『])\\s+(?=[${cjk}])`, "gu");
 /** Models sometimes space out Chinese words; written Chinese has none. */
-export const tidyTranscript = (text: string) => text.trim().replace(spaced, "");
+// Models sometimes wrap a transcript in Markdown; dictated text is plain.
+const unformat = (text: string) => text.replace(/^```[a-z]*\s*|\s*```$/gi, "").split("\n").map(line => line.replace(/^\s*(?:>\s*)+/, "")).join("\n")
+  .replace(/(\*\*|__)(.+?)\1/g, "$2").replace(/(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])/g, "$1");
+export const tidyTranscript = (text: string) => unformat(text.trim()).trim().replace(spaced, "");
 const baseType = (type: string) => { const value = type.split(";", 1)[0]!.trim().toLowerCase(); return value === "audio/x-m4a" || value === "audio/m4a" ? "audio/mp4" : value || "audio/webm"; };
 
 export function voiceInput(context: VMContext, media: MediaClient) {
@@ -54,16 +63,18 @@ export function voiceInput(context: VMContext, media: MediaClient) {
     enabled: voiceInputEnabled(),
     engine: async (url: URL) => json({ engine: await choose(conversationOf(url)) }),
     async transcribe(url: URL, audio: Uint8Array, type: string, mediaTranscribe: () => Promise<{ text: string; language: string | null }>) {
+      const language = /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(url.searchParams.get("language") ?? "") ? url.searchParams.get("language")! : undefined;
       const engine = await choose(conversationOf(url)), started = Date.now();
       if (engine === "browser") throw new HTTPError(409, "Voice input on this Host uses this device's speech recognition.");
       let text: string;
       try {
         if (engine === "media") text = (await mediaTranscribe()).text;
-        else if (engine === "gemini") text = await voiceInputBackend.transcribeGemini(context, audio, baseType(type), AbortSignal.timeout(60_000));
+        else if (engine === "gemini") text = await voiceInputBackend.transcribeGemini(context, audio, baseType(type), language, AbortSignal.timeout(60_000));
         else {
           const form = new FormData();
           form.set("file", new File([new Uint8Array(audio)], `recording.${baseType(type).includes("mp4") ? "m4a" : "webm"}`, { type: baseType(type) }));
           form.set("model", process.env.OPENOX_VOICE_INPUT_OPENAI_MODEL || "gpt-4o-mini-transcribe");
+          if (language) form.set("language", language.split("-")[0]!.toLowerCase());
           const response = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", body: form, credentials: "omit", signal: AbortSignal.timeout(60_000),
             headers: { authorization: `Bearer ${await context.providers.apiKey("openai")}` } });
           if (!response.ok) throw new OxError("operation_failed", `OpenAI couldn't transcribe this (HTTP ${response.status})`, "Try again, or choose another voice input engine.");
