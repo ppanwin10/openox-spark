@@ -4,7 +4,7 @@ import type { VMFactory } from "../context";
 import { SiteApprovals } from "./approvals";
 import { BrowserSession } from "./session";
 import { Approvals } from "../approvals";
-import { browserJobsEnabled } from "../../config";
+import { browserJobsEnabled, multiBrowserEnabled } from "../../config";
 import { join } from "node:path";
 import { BrowserExtensions, validExtensionID } from "./extensions";
 import { sameOrigin } from "../../auth";
@@ -12,7 +12,9 @@ import { json } from "../../http";
 
 export const browserModule: VMFactory = context => {
   const approvals = new SiteApprovals(context.paths.state, url => context.familiarWebVisit(url));
-  const sessions = new Map<number, BrowserSession>();
+  // Keyed by chat, or chat:name for a chat's extra named browsers (multiBrowserEnabled).
+  const sessions = new Map<string, BrowserSession>();
+  const browserLimit = 4;
   const extensions = new BrowserExtensions(join(context.paths.root, "browser-extensions"));
   const approveOnce = async (call: FunctionCall, title: string, body: string) => {
     const answer = await call.ask({ kind: "approval", title, body, options: ["Approve once", "Deny"] });
@@ -22,10 +24,14 @@ export const browserModule: VMFactory = context => {
   let unsubscribe: (() => void) | undefined;
   const session = (call: FunctionCall) => {
     if (call.args.service !== undefined) throw new OxError("not_supported", "Targeting a service page with Browser operations is not available on this Linux Host.", "Use the service's actions or the Browser's top-level page.");
-    let found = sessions.get(call.conversationId);
+    const name = typeof call.args.browser === "string" && call.args.browser !== "main" ? call.args.browser : undefined;
+    const key = name ? `${call.conversationId}:${name}` : String(call.conversationId);
+    let found = sessions.get(key);
     if (!found) {
-      found = new BrowserSession(call.conversationId, context.browser, approvals, context.logs, site => context.savedLogin?.(site) ?? Promise.resolve(undefined));
-      sessions.set(call.conversationId, found);
+      if (name && 1 + [...sessions.keys()].filter(item => item.startsWith(`${call.conversationId}:`)).length >= browserLimit)
+        throw new OxError("resource_limit", `This chat already has ${browserLimit} browsers.`, "Reuse one of them by name (see ox.web.browser.list) instead of opening another.");
+      found = new BrowserSession(call.conversationId, context.browser, approvals, context.logs, site => context.savedLogin?.(site) ?? Promise.resolve(undefined), name);
+      sessions.set(key, found);
     }
     return found;
   };
@@ -51,6 +57,11 @@ export const browserModule: VMFactory = context => {
       "ox.web.browser.listCapturedEvents": async call => session(call).listCapturedEvents(call),
       "ox.web.browser.readCapturedEvent": async call => session(call).readCapturedEvent(call),
       "ox.web.browser.stopCapture": async call => session(call).stopCapture(call),
+      ...(multiBrowserEnabled() ? {
+        "ox.web.browser.list": async (call: FunctionCall) => ({ browsers: await Promise.all(context.browser.list()
+          .filter(page => page.conversationId === call.conversationId && (page.owner === `browser:${call.conversationId}` || page.owner.startsWith(`browser:${call.conversationId}:`)))
+          .map(async page => { const state = await context.browser.state(page); return { name: page.owner.split(":")[2] ?? "main", url: state.url, title: state.title }; })) }),
+      } : {}),
       ...(browserJobsEnabled() ? {
         "ox.web.browser.interact": async (call: FunctionCall) => session(call).interact(call),
         "ox.web.browser.readText": async (call: FunctionCall) => session(call).readText(call),
@@ -93,9 +104,10 @@ export const browserModule: VMFactory = context => {
       return json({ error: "Not found" }, { status: 404 });
     } } } : {}),
     conversationRemoved: async id => {
-      const found = sessions.get(id);
-      sessions.delete(id);
-      await (found ? found.close() : context.browser.closeOwner(`browser:${id}`));
+      const found = [...sessions].filter(([key]) => key === String(id) || key.startsWith(`${id}:`));
+      for (const [key] of found) sessions.delete(key);
+      for (const [, session] of found) await session.close();
+      await context.browser.closeOwner(`browser:${id}`);
     },
     start: async () => { unsubscribe ??= Approvals.for(context.paths.state).onBrowserRevoke(async () => { for (const session of sessions.values()) await session.revoke(); }); },
     close: async () => { unsubscribe?.(); unsubscribe = undefined; for (const session of sessions.values()) await session.close(); sessions.clear(); },

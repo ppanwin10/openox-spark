@@ -218,10 +218,12 @@ export class BrowserSession {
   private destinationSite: string | null = null;
 
   private readonly savedLogin: (site: string) => Promise<{ username: string; password: string } | undefined>;
-  constructor(conversationId: number, browser: BrowserManager, approvals: SiteApprovals, logs: Logger, savedLogin: (site: string) => Promise<{ username: string; password: string } | undefined> = async () => undefined) {
+  private readonly label: string;
+  constructor(conversationId: number, browser: BrowserManager, approvals: SiteApprovals, logs: Logger, savedLogin: (site: string) => Promise<{ username: string; password: string } | undefined> = async () => undefined, name?: string) {
     this.savedLogin = savedLogin;
     this.conversationId = conversationId;
-    this.owner = `browser:${conversationId}`;
+    this.owner = name ? `browser:${conversationId}:${name}` : `browser:${conversationId}`;
+    this.label = name ? `Browser ${name}` : "Browser";
     this.browser = browser;
     this.approvals = approvals;
     this.logs = logs;
@@ -254,7 +256,7 @@ export class BrowserSession {
 
   private async attach() {
     const permissions = this.permissionGeneration;
-    const live = await this.browser.open(this.owner, "Browser", this.conversationId);
+    const live = await this.browser.open(this.owner, this.label, this.conversationId);
     const page = live.page;
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Page.enable");

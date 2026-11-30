@@ -85,7 +85,26 @@ const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, 
     description: "Show Browser's actual live page in this Linux Host's web client. Presentation proves neither interaction nor correctness. This Host does not accept instructions here or create an automatic follow-up turn; use ox.web.browser.waitForUserInteraction for an explicit Done/Cancel acknowledgment. It does not stop capture or clear injected scripts. Use ox.service.showPage for a service action's prepared page." },
   "ox.service.showPage": { ...contracts["ox.service.showPage"],
     description: "Show a web action's existing prepared live page in this Host's web client. Preserve its qualified name, input, session and pageUrl; this never invokes, navigates, reloads or replaces the action. Missing, busy, changed or closed pages fail. The awaiting_user status means presentation only: this Linux Host does not add native Done/Cancel controls or an automatic follow-up turn. Explain the person's step, finish the turn and wait for their explicit message; inspect fresh state before continuing and never replay a write to obtain a page. Use the website's login action for its human sign-in handoff. Presentation proves neither interaction nor completion." },
+  "ox.web.browser.list": {
+    description: "List this chat's browsers: `await ox.web.browser.list({ purpose })`. Every Browser function also takes an optional `browser` name (default \"main\"); naming a new one opens another browser with its own page, so up to four browsers can work in parallel (for example one per store with Promise.all). Each keeps its own page and history; in the chat's Computer view each browser is a tab.",
+    inputSchema: { type: "object", additionalProperties: false, required: ["purpose"], properties: { purpose: { type: "string", minLength: 1, maxLength: 80, description: "Short (<10 words) description shown to the user as the step label." } } },
+    outputSchema: { type: "object", additionalProperties: false, required: ["browsers"], properties: { browsers: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "url", "title"],
+      properties: { name: { type: "string" }, url: { type: "string" }, title: { type: "string" } } } } } },
+  } as unknown as Contract,
 } as Record<string, Contract>;
+// With several browsers per chat (the Host registers ox.web.browser.list), Browser functions accept an optional browser name.
+export const browserListFunction = "ox.web.browser.list";
+const browserNameSchema = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,23}$", description: "Which of this chat's browsers to use (default \"main\"). A new name opens another browser that works in parallel." };
+const namedBrowser = new Map<string, Contract>();
+function contractFor(name: string, supported: ReadonlySet<string>) {
+  const contract = catalog[name]!;
+  const schema = contract.inputSchema as unknown as { type?: string; properties?: Record<string, unknown> };
+  if (!supported.has(browserListFunction) || !name.startsWith("ox.web.browser.") || name.startsWith("ox.web.browser.extensions.") || name === browserListFunction
+    || schema.type !== "object" || !schema.properties || "browser" in schema.properties) return contract;
+  let named = namedBrowser.get(name);
+  if (!named) namedBrowser.set(name, named = { ...contract, inputSchema: { ...contract.inputSchema, properties: { ...schema.properties, browser: browserNameSchema } } as unknown as TSchema });
+  return named;
+}
 const namespaceGuidance: Record<string, string> = {
   "namespace.media": "Generate images, transcribe speech, read text aloud, and look inside videos and document pages with models running on this Host.",
   "namespace.todo": "Read and manage this Profile's durable Todos with optimistic revisions. Writes require approval. A one-time reminder runs without a model; queued never means delivered or read.",
@@ -142,13 +161,13 @@ export function scriptContracts(names: readonly string[]): Record<string, Contra
   return Object.fromEntries(Object.keys(catalog).filter(name => (!name.startsWith("ox.todo.") && !Object.hasOwn(reviewContracts, name) && !Object.hasOwn(watchContracts, name)
     && !Object.hasOwn(goalContracts, name) && !Object.hasOwn(libraryContracts, name) && !Object.hasOwn(discoveryContracts, name) && !Object.hasOwn(identityContracts, name)
     && !Object.hasOwn(networkContracts, name) && !Object.hasOwn(browserJobContracts, name)) || supported.has(name))
-    .sort().map(name => [name, supported.has(name) ? catalog[name] : null]));
+    .sort().map(name => [name, supported.has(name) ? contractFor(name, supported) : null]));
 }
 
 export function checkedCall(name: string, args: unknown, supported: ReadonlySet<string>) {
   if (!catalog[name]) throw new OxError("invalid_argument", `Unknown function: ${name}`, "Use only functions listed by ox.help().");
   if (!supported.has(name)) throw new OxError("not_supported", `${name} is not available on this Linux Host`, "Tell the user this capability is unavailable on this Host, or continue with the functions listed by ox.help().");
-  const schema = catalog[name]!.inputSchema;
+  const schema = contractFor(name, supported).inputSchema;
   if (!Value.Check(schema, args)) {
     const errors = [...Value.Errors(schema, args)].slice(0, 5).map(error => `${error.instancePath || "/"} ${error.message}`).join("; ");
     throw new OxError("invalid_argument", `${name}: ${errors}`, `Retry with arguments that match this input schema: ${JSON.stringify(schema)}`);

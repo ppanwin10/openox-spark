@@ -728,9 +728,9 @@ test("Browser jobs BJ-24 while a reply is in progress the chat list only changes
   } finally { await browser.close(); await stopHost(host); }
 }, 150_000);
 
-async function presenceSession(gate: boolean, rich = false) {
+async function presenceSession(gate: boolean, rich = false, extra: Record<string, string> = {}) {
   const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_PROACTIVE_AGENT: "1", ...(gate ? { OPENOX_AGENT_PRESENCE: "1" } : {}),
-    ...(rich ? { OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1" } : {}) });
+    ...(rich ? { OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1" } : {}), ...extra });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const browser = await chromium.launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`;
@@ -1066,6 +1066,35 @@ test("Agent presence SS-01 with presence and rich pages, the assistant's live sc
     await phone.close();
   } finally { await session.browser.close(); await stopHost(session.host); }
 }, 150_000);
+
+const scriptText = async (host: Host, chat: number) => {
+  const view = (await (await api(host, `/api/conversations/${chat}`)).json()) as { blocks: { kind: { type: string; items?: { text?: string }[] } }[] };
+  return view.blocks.filter(block => block.kind.type === "agentContent").flatMap(block => (block.kind.items ?? []).map(item => item.text ?? "")).join("\n");
+};
+
+test("Multiple browsers MB-01 with the gate one chat drives two browsers in parallel and lists them; without it the browser field is rejected", async () => {
+  for (const gate of [true, false]) {
+    const session = await presenceSession(true, true, gate ? { OPENOX_MULTI_BROWSER: "1" } : {});
+    try {
+      const chat = (await (await api(session.host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;
+      await session.send(chat, `const [a, b] = await Promise.all([
+  ox.web.browser.navigate({ purpose: "Open the cart", url: BASE + "/cart" }),
+  ox.web.browser.navigate({ purpose: "Open sign-in", url: BASE + "/login", browser: "second" }).then(() => "second ok", error => "second " + error.code)]);
+const list = typeof ox.web.browser.list !== "function" ? "not_supported" : await ox.web.browser.list({ purpose: "List browsers" }).then(value => value.browsers.map(item => item.name + "=" + item.url.replace(/^https?:\\/\\/[^/]+/, "")).sort().join(","), error => error.code);
+return b + " | " + list;`);
+      await session.settle(chat);
+      const pages = (await (await api(session.host, `/api/pages?conversation=${chat}`)).json() as { pages: { owner: string; url: string }[] }).pages;
+      const text = await scriptText(session.host, chat);
+      if (gate) {
+        expect(text).toContain("second ok | main=/cart,second=/login");
+        expect(pages.map(page => page.owner).sort()).toEqual([`browser:${chat}`, `browser:${chat}:second`]);
+      } else {
+        expect(text).toContain("second invalid_argument | not_supported");
+        expect(pages.map(page => page.owner)).toEqual([`browser:${chat}`]);
+      }
+    } finally { await session.browser.close(); await stopHost(session.host); }
+  }
+}, 240_000);
 
 test("Agent presence AP-07 with rich answers the status under the avatar is a short Muse-style label (two to four words, the site it's on), not the step's full purpose", async () => {
   const { host, browser, id, open, send, settle } = await presenceSession(true, true);
