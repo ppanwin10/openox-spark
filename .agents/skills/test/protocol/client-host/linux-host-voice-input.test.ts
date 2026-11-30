@@ -1,0 +1,119 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Host } from "../../../../../apps/linux/src/host";
+import { startServer } from "../../../../../apps/linux/src/server";
+import { voiceInputBackend } from "../../../../../apps/linux/src/vm/voice-input";
+
+const recording = new Uint8Array([26, 69, 223, 163, 1, 2, 3, 4, 5, 6, 7, 8]);
+
+interface Run { api: (path: string, init?: { method?: string; json?: object; body?: BodyInit; type?: string }) => Promise<{ status: number; body: any; text: string }>; host: Host; gemini: { type: string; bytes: number }[]; openai: string[]; media: number; chat: number }
+
+async function session(gates: Record<string, string>, setup: { provider: "gemini" | "custom"; media?: boolean; geminiText?: string }, work: (run: Run) => Promise<void>) {
+  const data = await mkdtemp(join(tmpdir(), "openox-voice-input-"));
+  const media = setup.media ? Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === "/health") return Response.json({ capabilities: { transcription: { model: "fixture-asr", state: "ready" } } });
+    if (path === "/v1/audio/transcriptions") { run.media++; return Response.json({ text: "From the speech service." }); }
+    return new Response("missing", { status: 404 });
+  } }) : undefined;
+  const env: Record<string, string> = { OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_VERTEX_ADC: "0", OPENOX_VOICE_INPUT: "0",
+    OPENOX_MEDIA_URL: media ? `http://127.0.0.1:${media.port}` : "http://127.0.0.1:9", OPENOX_MEDIA_TOKEN: "fixture", ...gates };
+  const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const native = globalThis.fetch, saved = { ...voiceInputBackend };
+  const run = { gemini: [], openai: [], media: 0, chat: 0 } as unknown as Run;
+  voiceInputBackend.geminiAvailable = async () => true;
+  voiceInputBackend.transcribeGemini = async (_context, audio, type) => { run.gemini.push({ type, bytes: audio.length }); return setup.geminiText ?? "Remind me to call the dentist."; };
+  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ data: [{ id: "fixture" }] }) });
+  let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined;
+  try {
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === "127.0.0.1") return native(input, init);
+      if (url.href === "https://api.openai.com/v1/audio/transcriptions") {
+        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sk-openai-fixture");
+        const form = init?.body as FormData;
+        run.openai.push(String(form.get("model")));
+        expect((form.get("file") as File).size).toBe(recording.length);
+        return Response.json({ text: "From OpenAI." });
+      }
+      throw new Error("Unplanned test request: " + url.href);
+    }, { preconnect: native.preconnect });
+    host = await Host.open({ data, hostID: "Voice input fixture", version: "test", quiet: true });
+    server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
+    const base = `http://127.0.0.1:${server.port}`, { token } = await host.devices.add("Fixture", "cli");
+    run.host = host;
+    run.api = async (path, init = {}) => {
+      const response = await native(base + path, { method: init.method ?? (init.json || init.body ? "POST" : "GET"),
+        headers: { authorization: `Bearer ${token}`, "content-type": init.json ? "application/json" : init.type ?? "application/octet-stream" },
+        ...(init.json ? { body: JSON.stringify(init.json) } : init.body ? { body: init.body } : {}) });
+      const text = await response.text();
+      let body: unknown; try { body = JSON.parse(text); } catch { body = undefined; }
+      return { status: response.status, body, text };
+    };
+    if (setup.provider === "gemini") await host.providers.setKey("google", "gemini-fixture-key");
+    await host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] });
+    const choice = setup.provider === "gemini" ? { provider: "google", modelId: "gemini-2.5-flash" } : { provider: "custom", modelId: "fixture" };
+    run.chat = (await run.api("/api/conversations", { json: { model: choice } })).body.id;
+    await work(run);
+  } finally {
+    Object.assign(voiceInputBackend, saved);
+    server?.stop(true); await host?.close(); model.stop(true); media?.stop(true); globalThis.fetch = native;
+    for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(data, { recursive: true, force: true });
+  }
+}
+
+const transcribe = (run: Run, type = "audio/webm;codecs=opus") => run.api(`/api/media/transcriptions?conversation=${run.chat}`, { body: recording, type });
+
+test("VI-01: a chat on Gemini transcribes with Gemini; Chinese comes back without spaces between characters", async () => {
+  await session({ OPENOX_VOICE_INPUT: "1" }, { provider: "gemini", geminiText: "明天 上午 9 点 提醒 我 给 牙医 打 电话 。 Call Dr. Lee" }, async run => {
+    expect((await run.api(`/api/media/dictation?conversation=${run.chat}`)).body).toMatchObject({ engine: "gemini" });
+    const result = await transcribe(run);
+    expect(result.status).toBe(200);
+    expect(result.body.text).toBe("明天上午9点提醒我给牙医打电话。 Call Dr. Lee");
+    expect(run.gemini).toEqual([{ type: "audio/webm", bytes: recording.length }]);
+  });
+}, 60_000);
+
+test("VI-02: with OpenAI chosen, OpenAI transcribes and its key stays on the Host", async () => {
+  await session({ OPENOX_VOICE_INPUT: "1" }, { provider: "custom" }, async run => {
+    await run.host.providers.setKey("openai", "sk-openai-fixture");
+    const saved = await run.api("/api/voice-input", { method: "PUT", json: { engine: "openai" } });
+    expect(saved.body).toMatchObject({ engine: "openai" });
+    expect(saved.text).not.toContain("sk-openai-fixture");
+    const result = await transcribe(run);
+    expect(result.body.text).toBe("From OpenAI.");
+    expect(run.openai).toEqual(["gpt-4o-mini-transcribe"]);
+    expect(run.gemini).toEqual([]);
+  });
+}, 60_000);
+
+test("VI-03/04: Automatic with a custom chat model never uses Gemini; it uses the speech service, else this device", async () => {
+  await session({ OPENOX_VOICE_INPUT: "1" }, { provider: "custom" }, async run => {
+    expect((await run.api(`/api/media/dictation?conversation=${run.chat}`)).body).toMatchObject({ engine: "browser" });
+    const refused = await transcribe(run);
+    expect(refused.status).toBe(409);
+    expect(run.gemini).toEqual([]);
+    const health = (await run.api("/api/media")).body;
+    expect(health.dictation).toBe(true);
+  });
+  await session({ OPENOX_VOICE_INPUT: "1" }, { provider: "custom", media: true }, async run => {
+    expect((await run.api(`/api/media/dictation?conversation=${run.chat}`)).body).toMatchObject({ engine: "media" });
+    expect((await transcribe(run)).body.text).toBe("From the speech service.");
+    expect(run.media).toBe(1);
+    expect(run.gemini).toEqual([]);
+  });
+}, 60_000);
+
+test("VI-05: without the gate voice input is unchanged (speech service only)", async () => {
+  await session({}, { provider: "gemini" }, async run => {
+    expect((await transcribe(run)).status).toBe(503);
+    expect(run.gemini).toEqual([]);
+    expect((await run.api(`/api/media/dictation?conversation=${run.chat}`)).status).toBe(404);
+    expect((await run.api("/api/voice-input")).status).toBe(404);
+    expect((await run.api("/api/media")).body.dictation).toBeUndefined();
+  });
+}, 60_000);
