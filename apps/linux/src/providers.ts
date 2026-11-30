@@ -289,6 +289,13 @@ export class Providers {
     return key?.type === "api_key" && typeof key.key === "string" && key.key ? { apiKey: key.key } : undefined;
   }
 
+  /** A saved API key for a built-in provider (for its own search tool), never a custom endpoint's. */
+  async apiKey(providerId: string) {
+    if (this.saved.has(providerId) || isLocalProvider(providerId)) return undefined;
+    const key = await this.credentials.read(providerId);
+    return key?.type === "api_key" && typeof key.key === "string" && key.key ? key.key : undefined;
+  }
+
   configured(providerId: string) {
     if (this.usesADC(providerId)) {
       const info = this.credentials.adcInfo();

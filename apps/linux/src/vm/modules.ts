@@ -6,7 +6,7 @@ import { mediaModule } from "./media";
 import { fileToolsModule } from "./file-tools";
 import { foldersModule } from "./folders";
 import { researchScreenModule } from "./research-screen";
-import { googleSearchModule } from "./google-search";
+import { webSearchModule } from "./web-search";
 import { modelsModule } from "./models";
 import { schedulesModule } from "./schedules";
 import { servicesModule } from "./services/index";
@@ -21,4 +21,4 @@ import { discoveryModule } from "./discovery";
 import { identityModule } from "./identity";
 import { directNetworkModule } from "./direct-network";
 
-export const factories: VMFactory[] = [approvalsModule, webModule, browserModule, servicesModule, skillsModule, schedulesModule, conversationsModule, modelsModule, mediaModule, fileToolsModule, foldersModule, researchScreenModule, googleSearchModule, personalAgentModule, reviewModule, watchesModule, goalsModule, libraryModule, discoveryModule, identityModule, directNetworkModule];
+export const factories: VMFactory[] = [approvalsModule, webModule, browserModule, servicesModule, skillsModule, schedulesModule, conversationsModule, modelsModule, mediaModule, fileToolsModule, foldersModule, researchScreenModule, webSearchModule, personalAgentModule, reviewModule, watchesModule, goalsModule, libraryModule, discoveryModule, identityModule, directNetworkModule];

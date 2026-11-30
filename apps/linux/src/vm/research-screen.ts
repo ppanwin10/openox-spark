@@ -26,8 +26,8 @@ export const researchScreenModule: VMFactory = (context: VMContext) => {
       if (call.name === "ox.web.fetch" && typeof call.args.url === "string") show(call, call.args.url);
       else if (call.name === "ox.web.search" && typeof call.args.query === "string" && call.args.query.trim())
         show(call, `https://duckduckgo.com/?q=${encodeURIComponent(call.args.query.trim())}`);
-      // Google search pages are drawn by the search module; this keeps the tab's quiet-spell close.
-      else if (call.name === "ox.web.googleSearch" || call.name === "ox.shop.search") show(call);
+      // Search engine pages are drawn by the search module; this keeps the tab's quiet-spell close.
+      else if (call.name === "ox.web.engineSearch" || call.name === "ox.shop.search") show(call);
     },
     conversationRemoved: async id => { clearTimeout(timers.get(id)); timers.delete(id); await context.browser.closeReading(id); },
   };

@@ -35,10 +35,11 @@ export const fileToolsEnabled = () => process.env.OPENOX_FILE_TOOLS === "1";
 export const folderAccessEnabled = () => process.env.OPENOX_FOLDER_ACCESS === "1";
 /** A view-only tab follows the pages the assistant searches and reads, so the Computer screen shows its research (like Muse). */
 export const visibleResearchEnabled = () => browserJobsEnabled() && process.env.OPENOX_VISIBLE_RESEARCH === "1";
-/** Search asks Gemini's Google Search tool first (this Host's own Gemini access), then reads the top pages. */
-export const googleSearchEnabled = () => process.env.OPENOX_GOOGLE_SEARCH === "1";
-/** ox.shop.search: current offers from Google Search and the owner's own retailer keys, each price checked on its product page. */
-export const shoppingEnabled = () => googleSearchEnabled() && process.env.OPENOX_SHOPPING === "1";
+/** Search engines (Settings → Search): search through the chat model's own provider (Gemini, OpenAI, Anthropic), a search key the owner adds
+ * (Brave, Tavily, SearXNG), or, with neither, DuckDuckGo and Brave in the Host's browser. The top pages are then read. */
+export const searchEnginesEnabled = () => process.env.OPENOX_SEARCH_ENGINES === "1";
+/** ox.shop.search: current offers from the search engine and the owner's own retailer keys, each price checked on its product page. */
+export const shoppingEnabled = () => searchEnginesEnabled() && process.env.OPENOX_SHOPPING === "1";
 export const multiBrowserEnabled = () => browserJobsEnabled() && process.env.OPENOX_MULTI_BROWSER === "1";
 export const richAnswersEnabled = () => assistantVoiceEnabled() && process.env.OPENOX_RICH_ANSWERS === "1";
 export const agentPresenceEnabled = () => museParityEnabled() && process.env.OPENOX_AGENT_PRESENCE === "1";

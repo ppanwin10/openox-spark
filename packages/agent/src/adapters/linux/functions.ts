@@ -30,7 +30,7 @@ export const browserJobFunctions = ["ox.web.browser.interact", "ox.web.browser.r
   "ox.web.browser.extensions.install", "ox.web.browser.extensions.list", "ox.web.browser.extensions.remove"] as const;
 export const goalTaskFunctions = ["ox.web.fetch", "ox.web.search", "ox.goal.update", "ox.schedule.report"] as const;
 export const directToolName = (name: string) => name.replaceAll(".", "_");
-export function directToolSource(tool: string, args: unknown, readSources = false, options: { google?: boolean } = {}) {
+export function directToolSource(tool: string, args: unknown, readSources = false, options: { engine?: boolean } = {}) {
   const name = [...directFunctions, ...planningDirectFunctions, ...browserJobFunctions].find(name => directToolName(name) === tool);
   if (!name) return undefined;
   const json = JSON.stringify(args), input = readSources ? `JSON.parse(${JSON.stringify(json)})` : json;
@@ -55,12 +55,12 @@ return { query: found.query, overview: found.overview, offers: [...offers, ...fo
   if (name !== "ox.web.search" || !readSources) return `return await ${name}(${input});`;
   return `const input = ${input};
 let google;
-if (${options.google ? "true" : "false"} && input.domains === undefined && input.sessions === undefined && input.cursors === undefined) {
-  try { google = await ox.web.googleSearch({ purpose: input.purpose, query: input.query }); } catch (error) { google = undefined; }
+if (${options.engine ? "true" : "false"} && input.domains === undefined && input.sessions === undefined && input.cursors === undefined) {
+  try { google = await ox.web.engineSearch({ purpose: input.purpose, query: input.query }); } catch (error) { google = undefined; }
   if (google && !google.sources.length) google = undefined;
 }
 const search = google ? undefined : await ox.web.search({ ...input, domains: input.domains ?? ["duckduckgo.com", "search.brave.com", "google.com"] });
-const results = google ? google.sources.slice(0, 8).map((source, index) => ({ title: source.title, url: source.url, snippet: source.snippet, sources: [{ service: "web:google.com", rank: index + 1 }] }))
+const results = google ? google.sources.slice(0, 8).map((source, index) => ({ title: source.title, url: source.url, snippet: source.snippet, sources: [{ service: "engine:" + google.engine.id, rank: index + 1 }] }))
   : search.mergedResults.slice(0, 8).map(hit => {
   const ref = hit.sources[0];
   const item = search.results.find(group => group.service === ref.service)?.items[ref.rank - 1];
@@ -70,7 +70,7 @@ const results = google ? google.sources.slice(0, 8).map((source, index) => ({ ti
 const sourceDocuments = await Promise.all(results.filter(hit => typeof hit.url === "string" && /^https?:\\/\\//i.test(hit.url)).slice(0, 3).map(async hit => {
   try {
     const page = await ox.web.fetch({ purpose: "Read search source", url: hit.url, options: { maxBytes: 6144, maxPages: 2 } });
-    const blocked = ${options.google ? "true" : "false"} && !page.ok && [401, 403, 429].includes(page.status);
+    const blocked = ${options.engine ? "true" : "false"} && !page.ok && [401, 403, 429].includes(page.status);
     return { source: results.indexOf(hit) + 1, ok: page.ok, status: page.status, url: page.url, kind: page.kind,
       text: page.text, truncated: page.truncated, unsupported: page.unsupported, ...(page.feed ? { feed: page.feed } : {}),
       ...(blocked ? { recovery: "This site turns away plain reads. If this source matters, open it in the Browser and read it there; never bypass a check." } : {}) };
@@ -79,8 +79,8 @@ const sourceDocuments = await Promise.all(results.filter(hit => typeof hit.url =
       error: { code: error.code ?? "operation_failed", message: String(error.message ?? error), recovery: error.recovery ?? "Inspect this source before retrying; never bypass a denial or website challenge." } };
   }
 }));
-const result = google ? { query: input.query, overview: google.overview, searchQueries: google.searchQueries, results, candidateCount: google.sources.length, sourceDocuments, errors: [],
-    scopes: [{ service: "web:google.com", scope: "Google Search via Gemini", coverage: "unknown", nextCursor: null }] }
+const result = google ? { query: input.query, engine: google.engine.name, overview: google.overview, searchQueries: google.searchQueries, results, candidateCount: google.sources.length, sourceDocuments, errors: [],
+    scopes: [{ service: "engine:" + google.engine.id, scope: google.engine.name, coverage: "unknown", nextCursor: null }] }
   : { query: search.query, results, candidateCount: search.mergedResults.length, sourceDocuments, errors: search.errors,
   scopes: search.results.map(group => ({ service: group.service, scope: group.scope, coverage: group.coverage, nextCursor: group.nextCursor })) };
 if (google && !sourceDocuments.some(page => page.ok && (page.text?.trim() || page.feed?.entries?.length))) {

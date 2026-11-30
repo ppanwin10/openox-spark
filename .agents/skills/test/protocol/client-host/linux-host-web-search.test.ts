@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
-import { googleSearchBackend } from "../../../../../apps/linux/src/vm/google-search";
+import { googleSearchBackend } from "../../../../../apps/linux/src/vm/web-search";
 
 const redirect = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", official = "https://www.uscis.gov/g-1055", blocked = "https://law.example/fee";
 const product = "https://shop.example/p1", listing = "https://shop.example/p2", catalog = "https://shop.example/list";
@@ -15,13 +15,14 @@ const ld = (offer: object) => `<html><head><title>Shoe</title><script type="appl
 
 interface Run { tools: string[]; seen: string[]; result: Record<string, any> | undefined; prompts: string[]; engine: string[]; reading: string[]; requests: string[]; api: (path: string, method?: string, body?: object) => Promise<any> }
 
-async function journey(gates: Record<string, string>, call: { name: string; arguments: object }, options: { fail?: boolean; before?: (api: Run["api"]) => Promise<void> } = {}) {
+async function journey(gates: Record<string, string>, call: { name: string; arguments: object }, options: { fail?: boolean; engine?: string; before?: (api: Run["api"], host: Host) => Promise<void> } = {}) {
   const data = await mkdtemp(join(tmpdir(), "openox-google-search-"));
   const env: Record<string, string> = { OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_EVIDENCE_ONLY: "0", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
-    OPENOX_GOOGLE_SEARCH: "0", OPENOX_SHOPPING: "0", OPENOX_BROWSER_JOBS: "0", OPENOX_VISIBLE_RESEARCH: "0", OPENOX_IMPLICIT_PUBLIC_READS: "1", OX_HOST_TEST_ORIGINS: "https://duckduckgo.com,https://search.brave.com,https://www.google.com,https://www.uscis.gov,https://law.example,https://shop.example,https://vertexaisearch.cloud.google.com", ...gates };
+    OPENOX_SEARCH_ENGINES: "0", OPENOX_SHOPPING: "0", OPENOX_BROWSER_JOBS: "0", OPENOX_VISIBLE_RESEARCH: "0", OPENOX_IMPLICIT_PUBLIC_READS: "1", OX_HOST_TEST_ORIGINS: "https://duckduckgo.com,https://search.brave.com,https://www.google.com,https://www.uscis.gov,https://law.example,https://shop.example,https://vertexaisearch.cloud.google.com", ...gates };
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
-  const native = globalThis.fetch, generate = googleSearchBackend.generate, run: Run = { tools: [], seen: [], result: undefined, prompts: [], engine: [], reading: [], requests: [], api: async () => undefined };
+  const native = globalThis.fetch, generate = googleSearchBackend.generate, available = googleSearchBackend.available, run: Run = { tools: [], seen: [], result: undefined, prompts: [], engine: [], reading: [], requests: [], api: async () => undefined };
+  googleSearchBackend.available = async () => true;
   googleSearchBackend.generate = async (_context, prompt) => {
     run.prompts.push(prompt);
     if (options.fail) throw new Error("Google Search unavailable");
@@ -54,6 +55,22 @@ async function journey(gates: Record<string, string>, call: { name: string; argu
       if (url.href === catalog) return new Response(`<html><head><title>Men's shoes</title>${[["Baseline Runner", "64.00", "/p/runner"], ["Slice &amp; Dice", "88.50", "/p/slice"]].map(([name, price, path]) =>
         `<script type="application/ld+json">${JSON.stringify({ "@type": "Product", name, offers: { "@type": "Offer", price, priceCurrency: "USD", availability: "https://schema.org/InStock", url: path } })}</script>`).join("")}</head><body><h1>Men's shoes</h1><p>All the tennis shoes in stock now.</p></body></html>`, { headers: { "content-type": "text/html" } });
       if (url.href === listing) return new Response("<html><head><title>Sale</title></head><body><h1>Tennis sale</h1><p>Many shoes on sale this week across brands.</p></body></html>", { headers: { "content-type": "text/html" } });
+      if (url.hostname === "api.openai.com") {
+        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sk-openai-fixture");
+        return Response.json({ output: [{ type: "web_search_call", action: { query: "i-765 fee", sources: [{ url: official }] } }, { type: "message", content: [{ type: "output_text",
+          text: "The paper fee is $520. ([uscis.gov](https://www.uscis.gov/g-1055))", annotations: [{ type: "url_citation", url: official, title: "Fee Schedule", start_index: 0, end_index: 23 }] }] }] });
+      }
+      if (url.hostname === "api.anthropic.com") {
+        expect(new Headers(init?.headers).get("x-api-key")).toBe("sk-ant-fixture");
+        return Response.json({ content: [{ type: "server_tool_use", input: { query: "i-765 fee" } }, { type: "web_search_tool_result", content: [{ type: "web_search_result", url: official, title: "Fee Schedule" }] },
+          { type: "text", text: "The paper fee is $520.", citations: [{ type: "web_search_result_location", url: official, title: "Fee Schedule", cited_text: "Form I-765 fee: $520 paper" }] }] });
+      }
+      if (url.hostname === "api.search.brave.com") {
+        expect(new Headers(init?.headers).get("x-subscription-token")).toBe("brave-fixture");
+        return Response.json({ web: { results: [{ url: official, title: "Fee Schedule", description: "Form I-765 fee: <strong>$520</strong> paper" }] } });
+      }
+      if (url.hostname === "api.tavily.com") return Response.json({ answer: "The paper fee is $520.", results: [{ url: official, title: "Fee Schedule", content: "Form I-765 fee: $520 paper" }] });
+      if (url.origin === "https://searx.example") return Response.json({ results: [{ url: official, title: "Fee Schedule", content: "Form I-765 fee: $520 paper" }] });
       if (url.hostname === "api.bestbuy.com") {
         expect(url.searchParams.get("apiKey")).toBe("bb-secret-key");
         return Response.json({ products: [{ sku: 1, name: "Court Shoe Lite", salePrice: 59.99, regularPrice: 75, url: "https://www.bestbuy.com/site/1.p", onlineAvailability: true }] });
@@ -80,7 +97,8 @@ async function journey(gates: Record<string, string>, call: { name: string; argu
       return res.json();
     };
     await host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] });
-    await options.before?.(run.api);
+    if (options.engine) await run.api("/api/web-search", "PUT", { engine: options.engine });
+    await options.before?.(run.api, host);
     const { id } = await run.api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } }) as { id: number };
     await run.api(`/api/conversations/${id}/messages`, "POST", { text: "Please look this up for me", requestId: crypto.randomUUID() });
     const seen = new Set<string>(), deadline = Date.now() + 25_000;
@@ -94,7 +112,7 @@ async function journey(gates: Record<string, string>, call: { name: string; argu
     }
     return run;
   } finally {
-    googleSearchBackend.generate = generate;
+    googleSearchBackend.generate = generate; googleSearchBackend.available = available;
     server?.stop(true); await host?.close(); model.stop(true); globalThis.fetch = native;
     for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     await rm(data, { recursive: true, force: true });
@@ -103,8 +121,8 @@ async function journey(gates: Record<string, string>, call: { name: string; argu
 
 const search = { name: "ox_web_search", arguments: { purpose: "Search the web", query: "USCIS I-765 fee" } };
 
-test("GS-01/04/05: search uses Google Search first, reads its resolved sources and shows a Google Search page", async () => {
-  const run = await journey({ OPENOX_GOOGLE_SEARCH: "1", OPENOX_BROWSER_JOBS: "1", OPENOX_VISIBLE_RESEARCH: "1" }, search);
+test("GS-01/04/05: with Google Search chosen, search reads its resolved sources and shows a Google Search page", async () => {
+  const run = await journey({ OPENOX_SEARCH_ENGINES: "1", OPENOX_BROWSER_JOBS: "1", OPENOX_VISIBLE_RESEARCH: "1" }, search, { engine: "gemini" });
   expect(run.prompts.length).toBe(1);
   expect(run.engine).toEqual([]);
   const result = run.result!;
@@ -122,7 +140,7 @@ test("GS-01/04/05: search uses Google Search first, reads its resolved sources a
 }, 60_000);
 
 test("GS-02: falls back to DuckDuckGo and Brave when Google Search fails", async () => {
-  const run = await journey({ OPENOX_GOOGLE_SEARCH: "1" }, search, { fail: true });
+  const run = await journey({ OPENOX_SEARCH_ENGINES: "1" }, search, { fail: true, engine: "gemini" });
   expect(run.prompts.length).toBe(1);
   expect(run.engine.length).toBeGreaterThan(0);
   expect(run.result!.overview).toBeUndefined();
@@ -138,7 +156,7 @@ test("GS-03: without the gate, search is unchanged", async () => {
 const shop = { name: "ox_shop_search", arguments: { purpose: "Find deals", query: "men's tennis shoes size 9" } };
 
 test("SH-01: shopping search checks each candidate's price on its page", async () => {
-  const run = await journey({ OPENOX_GOOGLE_SEARCH: "1", OPENOX_SHOPPING: "1" }, shop);
+  const run = await journey({ OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" }, shop, { engine: "gemini" });
   expect(run.tools).toContain("ox_shop_search");
   const result = run.result!;
   expect(result.offers).toEqual([expect.objectContaining({ name: "Court Shoe Pro", price: 79.94, currency: "USD", availability: "InStock", url: product, retailer: "shop.example", checked: "page" }),
@@ -149,7 +167,7 @@ test("SH-01: shopping search checks each candidate's price on its page", async (
 }, 60_000);
 
 test("SH-02/04: a Best Buy key adds its offers and never leaves the Host; no shopping without the gate", async () => {
-  const run = await journey({ OPENOX_GOOGLE_SEARCH: "1", OPENOX_SHOPPING: "1" }, shop, { before: async api => {
+  const run = await journey({ OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" }, shop, { engine: "gemini", before: async api => {
     const saved = await api("/api/shopping", "PUT", { sources: { bestbuy: { enabled: true, key: "bb-secret-key" } }, postcode: "98052" });
     expect(saved).toMatchObject({ postcode: "98052", sources: { bestbuy: { enabled: true, keySaved: true } } });
     expect(JSON.stringify(saved) + JSON.stringify(await api("/api/shopping"))).not.toContain("bb-secret-key");
@@ -161,7 +179,41 @@ test("SH-02/04: a Best Buy key adds its offers and never leaves the Host; no sho
 }, 90_000);
 
 test("SH-05: evidence-only Hosts offer shopping search as ox_evidence_shop", async () => {
-  const run = await journey({ OPENOX_GOOGLE_SEARCH: "1", OPENOX_SHOPPING: "1", OPENOX_EVIDENCE_ONLY: "1" }, { name: "ox_evidence_route", arguments: { language: "en", kind: "public" } }).catch(error => ({ error }));
+  const run = await journey({ OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1", OPENOX_EVIDENCE_ONLY: "1" }, { name: "ox_evidence_route", arguments: { language: "en", kind: "public" } }).catch(error => ({ error }));
   if ("error" in run) throw run.error;
   expect(run.seen).toContain("ox_evidence_shop");
 }, 60_000);
+
+test("GS-06: each search engine (OpenAI, Claude, Brave, Tavily, SearXNG) returns sources the agent then reads", async () => {
+  const setups: Record<string, (api: Run["api"], host: Host) => Promise<void>> = {
+    openai: async (_api, host) => { await host.providers.setKey("openai", "sk-openai-fixture"); },
+    anthropic: async (_api, host) => { await host.providers.setKey("anthropic", "sk-ant-fixture"); },
+    brave: async api => { await api("/api/web-search", "PUT", { brave: "brave-fixture" }); },
+    tavily: async api => { await api("/api/web-search", "PUT", { tavily: "tavily-fixture" }); },
+    searxng: async api => { await api("/api/web-search", "PUT", { searxng: "https://searx.example" }); },
+  };
+  for (const [engine, before] of Object.entries(setups)) {
+    const run = await journey({ OPENOX_SEARCH_ENGINES: "1" }, search, { engine, before });
+    expect(run.prompts).toEqual([]);
+    expect(run.engine).toEqual([]);
+    expect(run.result!.results[0]).toMatchObject({ url: official });
+    expect(run.result!.results[0].snippet).toContain("$520");
+    expect(run.result!.sourceDocuments[0]).toMatchObject({ ok: true, url: official });
+    expect(run.requests.join("\n")).not.toMatch(/sk-openai-fixture|sk-ant-fixture|brave-fixture|tavily-fixture/);
+  }
+}, 120_000);
+
+test("GS-07: Automatic uses the chat model's own provider or a search key, never another AI provider unasked", async () => {
+  // The chat runs on a custom model; Gemini access is present (the stub) but isn't the chat's provider.
+  const keyless = await journey({ OPENOX_SEARCH_ENGINES: "1" }, search);
+  expect(keyless.prompts).toEqual([]);
+  expect(keyless.engine.length).toBeGreaterThan(0);
+  const keyed = await journey({ OPENOX_SEARCH_ENGINES: "1" }, search, { before: async api => {
+    const view = await api("/api/web-search", "PUT", { brave: "brave-fixture" });
+    expect(view).toMatchObject({ engine: "auto", keys: { brave: true, tavily: false } });
+    expect(JSON.stringify(view)).not.toContain("brave-fixture");
+  } });
+  expect(keyed.prompts).toEqual([]);
+  expect(keyed.engine).toEqual([]);
+  expect(keyed.result!.engine).toBe("Brave Search");
+}, 90_000);
