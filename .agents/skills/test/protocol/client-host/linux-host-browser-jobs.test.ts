@@ -1043,11 +1043,37 @@ test("Browser jobs CO-01 with rich pages the agent column looks like Muse's whil
   } finally { await browser.close(); await stopHost(host); }
 }, 150_000);
 
+test("Agent presence SS-01 with presence and rich pages, the assistant's live screen is visible while it uses a page: the desktop agent column opens to it, phones show the Computer bar", async () => {
+  const session = await presenceSession(true, true);
+  const out = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    const desktop = await session.open(1280, 860);
+    // A page left from an earlier job doesn't open the column on its own; a new job does.
+    expect(await desktop.getByTestId("muse-agent").count()).toBe(0);
+    expect((await session.send(session.id, `await ox.web.browser.navigate({ purpose: "Check the cart", url: BASE + "/cart" });\nreturn "checked";`)).status).toBe(202);
+    await desktop.getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
+    await session.settle(session.id);
+    expect(await desktop.getByTestId("muse-agent-screen").isVisible()).toBe(true);
+    if (out) await desktop.screenshot({ path: join(out, "ss-1280.png"), animations: "disabled" });
+    await desktop.close();
+    const phone = await session.open(390, 844);
+    await phone.getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
+    if (out) await phone.screenshot({ path: join(out, "ss-390.png"), animations: "disabled" });
+    await phone.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
+    await phone.getByTestId("muse-agent").waitFor();
+    await phone.getByTestId("muse-agent-screen").waitFor({ state: "visible", timeout: 5_000 });
+    if (out) await phone.screenshot({ path: join(out, "ss-390-sheet.png"), animations: "disabled" });
+    await phone.close();
+  } finally { await session.browser.close(); await stopHost(session.host); }
+}, 150_000);
+
 test("Agent presence AP-07 with rich answers the status under the avatar is a short Muse-style label (two to four words, the site it's on), not the step's full purpose", async () => {
   const { host, browser, id, open, send, settle } = await presenceSession(true, true);
   try {
     const page = await open(1280, 860);
     await page.getByTestId("agent-presence").waitFor();
+    // Closing the column keeps it closed when the job's live screen starts (SS-01), so the status stays under the avatar.
+    await page.getByTestId("agent-presence-avatar").click(); await page.getByTestId("muse-agent-close").click(); await page.getByTestId("muse-agent").waitFor({ state: "detached" });
     await page.evaluate(() => {
       const w = window as unknown as { seen: string[] };
       const el = document.querySelector('[data-testid="agent-presence"]')!;

@@ -26,6 +26,19 @@ function showComputer() {
   if (!museMode() || !wide.matches || state.settings?.features?.browserJobs !== true) return;
   if (state.agent) remountComputer();
   else if (!computerDismissed && !presenceMode()) showAgentPanel("activity", false);
+  else if (!computerDismissed && state.settings?.features?.richPages) void openForLivePage();
+}
+// Rich pages with presence: like Muse, the column opens to the live screen while the assistant is working with a page in this chat.
+let livePageCheck = false;
+async function openForLivePage() {
+  const id = chatID();
+  if (id === null || livePageCheck || state.view?.summary.id !== id || !state.view.busy) return;
+  livePageCheck = true;
+  try {
+    const { pages } = await api<{ pages: { conversationId: number | null; owner: string }[] }>(`/api/pages?conversation=${id}`).catch(() => ({ pages: [] }));
+    if (chatID() !== id || state.agent || computerDismissed || !wide.matches || !state.view?.busy) return;
+    if (pages.some(page => page.conversationId === id && page.owner.startsWith(`browser:${id}`))) showAgentPanel("activity", false);
+  } finally { livePageCheck = false; }
 }
 import { cancelDictation, canDictate, canSpeak, dictationButton, loadMedia, readAloudButton } from "./voice";
 import { closeNoticeDetails, closePersonalView, loadNotices, loadPersonalSummary, openNoticeDetails, personalTimeline, refreshNoticeDetails, renderPersonal, validNotice, type PersonalSummary } from "./personal-agent";
@@ -972,6 +985,7 @@ function connectEvents() {
   events.addEventListener("pages", () => {
     pagesChanged();
     browserPanel?.refresh(); computerView?.refresh();
+    if (!state.agent && state.route.name === "chat") showComputer();
 
     void refreshOpenPages().then(() => {
       if (state.route.name !== "chat" || !state.view?.blocks.some(block => JSON.stringify(block.kind).includes('"page"'))) return;
@@ -1326,7 +1340,7 @@ function updatePresence(view: View | null) {
   let label = "";
   if (view?.busy) {
     const running = view.blocks.flatMap(block => block.kind.type === "thinking" ? (block.kind.trace as Trace).entries.flatMap(entry => entry.invocation && "running" in entry.invocation.outcome ? [entry.invocation] : []) : []).at(-1);
-    label = running ? (richPagesOn() ? shortStatus(running) : running.purpose || running.name) : t("museAgentWorking");
+    label = running ? (richPagesOn() ? shortStatus(running) : running.purpose || running.name) : t(richPagesOn() ? "statusThinking" : "museAgentWorking");
   }
   const text = stageStatus.lastElementChild!;
   if (text.textContent !== label) text.textContent = label;
@@ -2684,6 +2698,7 @@ function renderConversation(initial = false) {
   const view = state.view;
   if (!view || view.summary.id !== shownId()) return false;
   browserPanel?.update(view); computerView?.update(view); updatePresence(view);
+  if (view?.busy && !state.agent && museMode() && presenceMode() && state.settings?.features?.richPages && state.settings.features.browserJobs) void openForLivePage();
   const users = userCount(view);
   if (state.optimistic && (state.optimistic.id !== view.summary.id || users > state.optimistic.users)) state.optimistic = null;
   const resolve = resolver(view.summary.id);

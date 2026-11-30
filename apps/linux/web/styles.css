@@ -2307,7 +2307,18 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-rich-pages] .shell.muse-shell > .muse-agent { position: fixed; z-index: 40; inset: auto 0 0 0; width: 100vw; height: 85dvh; border: 0; border-radius: 24px 24px 0 0;
     background: var(--page-bg); box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.3); overflow: hidden; animation: more-sheet-up 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
   :root[data-rich-pages] .muse-agent > .muse-agent-hero { display: none; }
-  :root[data-rich-pages] .shell.muse-shell > .muse-agent > .muse-agent-screen { display: none; }
+  :root[data-rich-pages] .shell.muse-shell > .muse-agent > .muse-agent-screen:not([data-live]) { display: none; }
+  :root[data-rich-pages] .shell.muse-shell > .muse-agent > .muse-agent-screen[data-live] { order: 2; margin: 12px 16px 0; }
+  :root[data-rich-pages] .shell.muse-shell > .muse-agent > .muse-agent-handle { order: 0; }
+  :root[data-rich-pages] .shell.muse-shell > .muse-agent > .muse-agent-tabs { order: 1; }
+  :root[data-rich-pages] .shell.muse-shell > .muse-agent > .muse-agent-body { order: 3; }
+  /* The live screen in the sheet keeps the desktop column layout, not the phone top bar's thumbnail. */
+  :root[data-rich-pages] .muse-agent-screen .browser-panel[data-variant="column"] { flex-direction: column; align-items: stretch; height: auto; padding: 0; gap: 8px; }
+  :root[data-rich-pages] .muse-agent-screen .browser-panel-head { order: 0; flex-direction: row; align-items: center; gap: 8px; }
+  :root[data-rich-pages] .muse-agent-screen .browser-panel-head > svg { display: block; }
+  :root[data-rich-pages] .muse-agent-screen .browser-panel-site:not([hidden]) { display: block; }
+  :root[data-rich-pages] .muse-agent-screen .browser-panel[data-variant="column"] .browser-panel-stage { order: 1; width: 100%; height: auto; aspect-ratio: 16 / 10; border-radius: 12px; }
+  :root[data-rich-pages] .muse-agent-screen .browser-panel-actions { order: 2; }
   :root[data-rich-pages] .muse-agent-handle { display: block; flex: none; position: relative; width: 48px; height: 4px; margin: 12px auto 12px; border-radius: 2px; background: var(--text-tertiary); touch-action: none; }
   :root[data-rich-pages] .muse-agent-handle::before { content: ""; position: absolute; inset: -14px -60px; }
   :root[data-rich-pages] .muse-agent > .muse-agent-tabs { margin-top: 4px; }
