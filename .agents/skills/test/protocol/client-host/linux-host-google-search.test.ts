@@ -13,7 +13,7 @@ const grounded = (text: string, chunks: { uri: string; title: string }[], suppor
   groundingSupports: supports.map(s => ({ segment: { text: s.text }, groundingChunkIndices: s.chunks })) } }] });
 const ld = (offer: object) => `<html><head><title>Shoe</title><script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "Product", name: "Court Shoe Pro", brand: { name: "Nike" }, offers: offer })}</script></head><body><h1>Court Shoe Pro</h1><p>Great shoe for clay and hard courts.</p></body></html>`;
 
-interface Run { tools: string[]; result: Record<string, any> | undefined; prompts: string[]; engine: string[]; reading: string[]; requests: string[]; api: (path: string, method?: string, body?: object) => Promise<any> }
+interface Run { tools: string[]; seen: string[]; result: Record<string, any> | undefined; prompts: string[]; engine: string[]; reading: string[]; requests: string[]; api: (path: string, method?: string, body?: object) => Promise<any> }
 
 async function journey(gates: Record<string, string>, call: { name: string; arguments: object }, options: { fail?: boolean; before?: (api: Run["api"]) => Promise<void> } = {}) {
   const data = await mkdtemp(join(tmpdir(), "openox-google-search-"));
@@ -21,7 +21,7 @@ async function journey(gates: Record<string, string>, call: { name: string; argu
     OPENOX_GOOGLE_SEARCH: "0", OPENOX_SHOPPING: "0", OPENOX_BROWSER_JOBS: "0", OPENOX_VISIBLE_RESEARCH: "0", OPENOX_IMPLICIT_PUBLIC_READS: "1", OX_HOST_TEST_ORIGINS: "https://duckduckgo.com,https://search.brave.com,https://www.google.com,https://www.uscis.gov,https://law.example,https://shop.example,https://vertexaisearch.cloud.google.com", ...gates };
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
-  const native = globalThis.fetch, generate = googleSearchBackend.generate, run: Run = { tools: [], result: undefined, prompts: [], engine: [], reading: [], requests: [], api: async () => undefined };
+  const native = globalThis.fetch, generate = googleSearchBackend.generate, run: Run = { tools: [], seen: [], result: undefined, prompts: [], engine: [], reading: [], requests: [], api: async () => undefined };
   googleSearchBackend.generate = async (_context, prompt) => {
     run.prompts.push(prompt);
     if (options.fail) throw new Error("Google Search unavailable");
@@ -34,6 +34,7 @@ async function journey(gates: Record<string, string>, call: { name: string; argu
     const raw = await request.text(), b = JSON.parse(raw) as { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
     run.requests.push(raw);
     run.tools = (b.tools ?? []).map(t => t.function.name);
+    run.seen = [...new Set([...run.seen, ...run.tools])];
     const last = b.messages.at(-1)!;
     if (last.role === "tool") { const text = typeof last.content === "string" ? last.content : JSON.stringify(last.content); try { run.result = JSON.parse(text); } catch { run.result = { raw: text }; } }
     const use = last.role === "user" && step++ === 0 && run.tools.includes(call.name);
@@ -154,3 +155,9 @@ test("SH-02/04: a Best Buy key adds its offers and never leaves the Host; no sho
   const off = await journey({}, search);
   expect(off.tools).not.toContain("ox_shop_search");
 }, 90_000);
+
+test("SH-05: evidence-only Hosts offer shopping search as ox_evidence_shop", async () => {
+  const run = await journey({ OPENOX_GOOGLE_SEARCH: "1", OPENOX_SHOPPING: "1", OPENOX_EVIDENCE_ONLY: "1" }, { name: "ox_evidence_route", arguments: { language: "en", kind: "public" } }).catch(error => ({ error }));
+  if ("error" in run) throw run.error;
+  expect(run.seen).toContain("ox_evidence_shop");
+}, 60_000);

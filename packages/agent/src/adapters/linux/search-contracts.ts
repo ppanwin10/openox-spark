@@ -13,7 +13,7 @@ export const searchContracts = {
       properties: { query: { type: "string" }, overview: { type: "string" }, searchQueries: { type: "array", items: { type: "string" } }, sources: { type: "array", items: source }, suggestions: { type: "string" } } },
   },
   "ox.shop.search": {
-    description: "Find current offers for a product: `await ox.shop.search({ purpose, query })`. Put the shopper's details in query (size, colour, budget, brand). "
+    description: "Find current offers for a product: `await ox.shop.search({ purpose, query })`. Use this first whenever the user wants to buy something, or asks for deals or prices of products; one call usually answers it. Put the shopper's details in query (size, colour, budget, brand). "
       + "Google Search finds candidate product pages; the owner's retailer sources (Best Buy, eBay) add their own listings. The direct tool then checks each candidate page for the price the page publishes, "
       + "returning offers checked on the page or by the retailer, and candidates it couldn't check. Quote only checked prices; open a candidate in the Browser to confirm size or stock when it matters.",
     inputSchema: { type: "object", additionalProperties: false, required: ["purpose", "query"], properties: { purpose, query } },
