@@ -11,6 +11,8 @@ const keys = [
 ] as const;
 
 /** Rich pages, search engines gate: Settings → Search, how the agent searches the web. Keys stay on this Host and are only shown as saved. */
+// The AI providers' search engines read in the app's language; product names (Brave, Tavily, SearXNG) stay as they are.
+const engineName = (engine: Engine) => engine.id === "gemini" ? t("searchEngineGemini") : engine.id === "openai" ? t("searchEngineOpenAI") : engine.id === "anthropic" ? t("searchEngineClaude") : engine.name;
 export async function webSearchSettings(options: { live(): boolean; refresh(): void }) {
   const settings = await api<WebSearch>("/api/web-search");
   if (!options.live()) return null;
@@ -40,7 +42,7 @@ export async function webSearchSettings(options: { live(): boolean; refresh(): v
     h("section", { className: "permission-page permission-section skills-section" }, h("h3", {}, t("searchWith")),
       h("div", { className: "permission-card", role: "radiogroup", "aria-label": t("searchWith") },
         choice("auto", t("searchAuto"), t("searchAutoBody")),
-        ...settings.engines.map(engine => choice(engine.id, engine.name, hint(engine), engine.ready || settings.engine === engine.id)),
+        ...settings.engines.map(engine => choice(engine.id, engineName(engine), hint(engine), engine.ready || settings.engine === engine.id)),
         choice("browser", t("searchBrowser"), t("searchBrowserBody")))),
     h("section", { className: "permission-page permission-section skills-section" }, h("h3", {}, t("searchKeys")),
       h("div", { className: "permission-card" }, ...keys.map(keyRow)), h("p", { className: "settings-note" }, t("searchCostNote"))));

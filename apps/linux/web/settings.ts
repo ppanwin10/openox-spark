@@ -436,7 +436,7 @@ async function museDevices(target: HTMLElement, _settings: Settings, live: () =>
   if (deviceView) {
     const device = devices.find(item => item.id === deviceView);
     if (!device) throw new Error(t("consoleGone"));
-    const revoke = button(t("revoke"), "device-revoke", async () => {
+    const revoke = button(t(richSettings() ? "revokeAccess" : "revoke"), "device-revoke", async () => {
       if (revoke.disabled || !live()) return;
       if (await ask({ title: t("revokeTitle", { name: device.name }), message: t("revokeBody"), confirm: t("revoke"), destructive: true }) !== "confirm" || !live()) return;
       revoke.disabled = true;
@@ -452,13 +452,14 @@ async function museDevices(target: HTMLElement, _settings: Settings, live: () =>
         revoke.removeAttribute("aria-busy");
       }
     });
+    if (richSettings()) revoke.classList.replace("secondary", "danger");
     heading(device.name, true);
     const details = group(null, row({ title: t("museDevice"), control: h("span", { className: "setting-value" }, device.name) }),
       row({ title: t("museLastSeen"), control: h("span", { className: "setting-value" }, device.lastSeenAt ? relativeTime(Date.parse(device.lastSeenAt)) : t("never")) }),
       row({ title: "OS", control: h("span", { className: "setting-value" }, t("museOSNotReported")), testID: "muse-device-os" }));
     details.classList.add("muse-device-details");
     swap(target, details,
-    device.id === me ? null : group(null, row({ title: t("revoke"), control: revoke })));
+    device.id === me ? null : group(null, row(richSettings() ? { title: t("revokeAccess"), description: t("revokeBody"), control: revoke } : { title: t("revoke"), control: revoke })));
     return;
   }
   heading(t("devices"), false);

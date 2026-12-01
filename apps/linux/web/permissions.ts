@@ -1,4 +1,4 @@
-import { api, APIError, ask, menu } from "./client";
+import { api, APIError, ask, menu, toast } from "./client";
 import { h, icon, loader, type IconName } from "./dom";
 import { hostText, t, type StringKey } from "./i18n";
 import { keepFocus } from "./capabilities";
@@ -110,6 +110,8 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
       if (result.requestId !== request.requestId || result.inputApplied !== true || result.replayed !== false || !Number.isSafeInteger(result.revision)
         || result.revision <= request.expectedRevision) { unknown(); return; }
       remember(); busy = false; await load();
+      // Rich pages: confirm the change like other Settings pages do.
+      if (active() && document.documentElement.hasAttribute("data-rich-pages")) toast(t("saved"));
       if (active() && group === location.group && object === location.object
         && (document.activeElement === document.body || target.contains(document.activeElement))) {
         target.scrollTop = scroll;

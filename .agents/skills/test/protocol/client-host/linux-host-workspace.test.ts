@@ -11966,6 +11966,30 @@ test("Settings ST-11 with rich pages a Connectors category's See all page shows 
   } finally { if (previous === undefined) delete process.env.OPENOX_FOLDER_ACCESS; else process.env.OPENOX_FOLDER_ACCESS = previous; }
 }, 120_000);
 
+test("Settings ST-12 with rich pages a permission change says Saved, and Web search reads natively in Chinese without assuming the Host is a Mac", async () => {
+  const previous = process.env.OPENOX_SEARCH_ENGINES; process.env.OPENOX_SEARCH_ENGINES = "1";
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`;
+      await skillsBrowser(async open => {
+        const page = await open(1280, "light");
+        await page.goto(`${base}/#/settings/permissions`); await page.reload();
+        await page.getByTestId("permission-default-web-ask").click();
+        await page.getByTestId("toast-info").waitFor({ state: "visible" });
+        expect((await page.getByTestId("toast-info").textContent())?.trim()).toBe("Saved");
+        await page.evaluate(() => localStorage.setItem("ox.language", "zh-Hans"));
+        await page.goto(`${base}/#/settings/websearch`); await page.reload();
+        await page.getByTestId("search-choice-gemini").waitFor();
+        expect(await page.getByTestId("search-choice-gemini").textContent()).toContain("谷歌搜索（Gemini）");
+        expect(await page.getByTestId("search-choice-openai").textContent()).toContain("OpenAI 联网搜索");
+        const browser = await page.getByTestId("search-choice-browser").textContent();
+        expect(browser).toContain("主机浏览器"); expect(browser).not.toContain("Mac");
+        await page.context().close();
+      });
+    }));
+  } finally { if (previous === undefined) delete process.env.OPENOX_SEARCH_ENGINES; else process.env.OPENOX_SEARCH_ENGINES = previous; }
+}, 120_000);
+
 test("Settings ST-05 with rich pages every page only drills into its own sub-pages: no links to another Settings page", async () => {
   const keys = ["OPENOX_FOLDER_ACCESS", "OPENOX_SEARCH_ENGINES", "OPENOX_SHOPPING"] as const, previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   Object.assign(process.env, { OPENOX_FOLDER_ACCESS: "1", OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" });
