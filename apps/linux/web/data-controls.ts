@@ -17,7 +17,7 @@ const labels: Record<string, StringKey> = { conversations: "dcChats", tasks: "dc
   review: "dcReview", watches: "dcWatches", goals: "museGoals", spaces: "museLibrary", discoveryItems: "dcDiscovery", approvalHistory: "museApprovals",
   schedules: "dcSchedules", credentials: "dcCredentials", profileIdentity: "dcWorkspaceIdentity", HostSettings: "dcSettings", devices: "devices", reviewSettings: "dcReviewSettings" };
 
-export function mountDataControls(target: HTMLElement, settings: Settings, live: () => boolean) {
+export function mountDataControls(target: HTMLElement, settings: Settings, live: () => boolean, nav?: { title(text: string | null): void }) {
   const recoveryKey = `ox.data-controls.request.${settings.host.id}.${settings.profile.id}`;
   let intent: Intent | undefined, mode: "root" | "use" | "import" | "export" | "reset" | "proof" = "root", disposed = false, busy = false, view = 0;
   let stageId: string | undefined;
@@ -44,10 +44,15 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
   const frame = (kind: typeof mode, ...nodes: Node[]) => {
     if (!active()) return;
     mode = kind; view++;
+    if (kind === "root") nav?.title(null);
     target.replaceChildren(h("div", { className: `muse-data-page data-${kind}` }, ...nodes));
     target.scrollTop = 0;
   };
-  const subhead = (title: string) => h("div", { className: "data-subhead" }, button(t("back"), "data-back", () => void root(false)), h("h3", {}, title));
+  // With Settings navigation (rich pages), a sub-page's title and back arrow are the Settings header's; otherwise it has its own.
+  const subhead = (title: string) => {
+    if (nav) { nav.title(title); return document.createComment(title); }
+    return h("div", { className: "data-subhead" }, button(t("back"), "data-back", () => void root(false)), h("h3", {}, title));
+  };
   const list = (title: string, text: string) => h("section", { className: "data-scope-section" }, h("h4", {}, title), note(text));
   const counts = (values: Record<string, number>, testID: string) => {
     if (!values || Object.values(values).some(value => !Number.isSafeInteger(value) || value < 0)) throw new Error(t("personalDataInvalid"));
@@ -270,6 +275,6 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
   }
 
   void root();
-  return { target, refresh: () => { if (mode === "root" && !busy) void root(); },
+  return { target, refresh: () => { if (mode === "root" && !busy) void root(); }, back: () => { if (mode === "root") return false; void root(false); return true; },
     dispose: () => { disposed = true; for (const abort of controllers) abort.abort(); controllers.clear(); cancelStage(); target.querySelectorAll<HTMLInputElement>("input").forEach(input => { input.value = ""; }); } };
 }

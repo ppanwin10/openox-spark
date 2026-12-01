@@ -562,7 +562,7 @@ function museExternal(target: HTMLElement) {
 }
 
 function museData(target: HTMLElement, settings: Settings, live: () => boolean) {
-  if (settings.features?.dataControls === true) { dataPage = mountDataControls(target, settings, live); return; }
+  if (settings.features?.dataControls === true) { dataPage = mountDataControls(target, settings, live, richSettings() ? { title: text => heading(text ?? tabLabel("data"), !!text) } : undefined); return; }
   swap(target, group(null, row({ title: t("museDataOwner"), description: t("museDataOwnerBody") })),
     group(null, row({ title: t("museDataIncomplete"), description: t("museDataIncompleteBody") }),
       drill(t("settingsProfile"), "", () => host.show("profile"), "muse-data-profile")),
@@ -836,8 +836,9 @@ async function profile(target: HTMLElement, settings: Settings, live: () => bool
       control: button(t("manage"), "memory-manage", () => void formDialog({ title: t("memory"), message: t("memoryBody"), testID: "memory-dialog",
         fields: [{ name: "text", label: t("memory"), kind: "textarea", rows: 12, value: memory.text, testID: "memory-input" }],
         submit: async values => { await api("/api/settings/memory", { method: "PUT", json: { text: values.text } }); toast(t("saved")); renderBody(); } })) }),
-    ...(host.reviewAvailable?.() ? [linkRow(t("reviewTitle"), t("memoryManageIntro"), "#/memory", "settings-review")] : []),
-    linkRow(t("files"), t("filesBody"), "#/files", "settings-files"),
+    // Rich pages: no rows that leave Settings (Memory is edited above, Skills open from Identity, Files are in Library).
+    ...(host.reviewAvailable?.() && !richSettings() ? [linkRow(t("reviewTitle"), t("memoryManageIntro"), "#/memory", "settings-review")] : []),
+    ...(richSettings() ? [] : [linkRow(t("files"), t("filesBody"), "#/files", "settings-files")]),
     row({ title: t("importConversation"), description: t("importConversationBody"), testID: "import-conversation-row",
       control: h("label", { className: "button secondary small file-button", "data-testid": "import-conversation" }, t("chooseFile"),
         h("input", { type: "file", accept: ".conversation,.chat", hidden: true, "data-testid": "import-conversation-input", onchange: (event: Event) => {
@@ -921,6 +922,7 @@ function drill(title: string, value: string, open: () => void, testID: string) {
 
 function goBack() {
   if (current === "browser") return host.show(null);
+  if (richSettings() && current === "data" && dataPage?.back()) return;
   if (richSettings() && (current === "websearch" || current === "shopping")) return host.show("browser");
   if (richSettings() && current === "voiceinput") return host.show("voice");
   if (current === "voice" && richSettings()) { if (voiceList) { voiceList = false; renderBody(); } else host.show(null); return; }

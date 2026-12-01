@@ -11679,6 +11679,31 @@ test("Settings ST-01..04 with rich pages Settings has Muse's 10 pages; Search an
   expect(problems).toEqual([]);
 }, 300_000);
 
+test("Settings ST-06 with rich pages Data controls sub-pages use the Settings header and its back arrow returns to Data controls", async () => withRich(() => dataControlsFixture(async () => {
+  const base = `http://127.0.0.1:${host!.port}`;
+  await skillsBrowser(async open => {
+    for (const width of [390, 1280]) {
+      const page = await open(width, "light");
+      await page.goto(`${base}/#/settings/data`); await page.reload();
+      await page.getByTestId("muse-data-import").click();
+      await page.locator(".muse-data-page.data-import").waitFor();
+      // One back control: the header's, titled with the sub-page.
+      expect(await page.getByTestId("data-back").count()).toBe(0);
+      expect((await page.locator("#settings-title").textContent())?.trim()).toBe("Import memory");
+      await page.locator("[data-testid=settings-back]:visible").click();
+      await page.getByTestId("muse-data-import").waitFor();
+      expect(await page.evaluate(() => location.hash)).toBe("#/settings/data");
+      // Settings rows don't leave Settings: Memory is edited in place, Skills open from Identity and Files live in Library.
+      for (const tab of ["general", "profile"]) {
+        await page.goto(`${base}/#/settings/${tab}`); await page.reload();
+        await page.locator(".settings-body, [data-testid=settings-body]").first().waitFor();
+        expect(await page.locator("[data-testid=settings-review], [data-testid=settings-files]").count()).toBe(0);
+      }
+      await page.context().close();
+    }
+  });
+})), 120_000);
+
 test("Settings ST-05 with rich pages every page only drills into its own sub-pages: no links to another Settings page", async () => {
   const keys = ["OPENOX_FOLDER_ACCESS", "OPENOX_SEARCH_ENGINES", "OPENOX_SHOPPING"] as const, previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   Object.assign(process.env, { OPENOX_FOLDER_ACCESS: "1", OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" });
