@@ -2503,3 +2503,19 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 /* Composer buttons share one 44px tap target (rich pages); Send keeps its 36px circle inside it, idle and while recording */
 .muse-shell .composer .send-button, .muse-shell .composer .dictation-send { width: 44px; height: 44px; padding: 4px; background-clip: content-box; }
 .muse-shell .composer .dictation-send:hover { background-clip: content-box; }
+
+/* Agent replies in Muse's grey bubbles (rich pages): one bubble per paragraph, list, heading, quote, code block or table.
+   Bubbles in a run sit 4px apart and share tight 6px inner corners; widgets (cards, files, pages) stay outside bubbles. */
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown > :is(p, ul, ol, blockquote, h3, h4, h5, h6, pre, .table) {
+  width: fit-content; max-width: min(602px, 100%); box-sizing: border-box; margin: 12px 0 0; padding: 11px 15px;
+  border-radius: 22px; background: light-dark(#E9EAEB, #1F1F20); color: var(--text); font-size: 16px; line-height: 24px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown > :first-child { margin-top: 0; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown > :is(p, ul, ol, blockquote, h3, h4, h5, h6, pre, .table) + :is(p, ul, ol, blockquote, h3, h4, h5, h6, pre, .table) {
+  margin-top: 4px; border-top-left-radius: 6px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown > :is(p, ul, ol, blockquote, h3, h4, h5, h6, pre, .table):has(+ :is(p, ul, ol, blockquote, h3, h4, h5, h6, pre, .table)) {
+  border-bottom-left-radius: 6px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown > :is(ul, ol) { padding-left: 34px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown > :is(ul, ol) li + li { margin-top: 2px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown > :is(h3, h4, h5, h6) { font-weight: 600; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown > :is(pre, .table) { overflow-x: auto; border: 0; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown > blockquote { border-left: 0; }

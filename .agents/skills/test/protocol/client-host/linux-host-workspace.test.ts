@@ -716,7 +716,9 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         }
         return receipts;`)
       : publication ? call(publication)
-      : reply(latest.includes("MR fixture") ? "MR fixture received the original quoted request." : "Hello from the scripted model.");
+      : reply(latest.includes("MR fixture") ? "MR fixture received the original quoted request."
+        : latest.includes("BA fixture") ? "The GP Challenge Pro is the best deal at $79.94.\n\nIt runs half a size small.\n\n- Tennis Warehouse\n- Tennis Express\n\n| Shoe | Price |\n| --- | --- |\n| GP Challenge Pro | $79.94 |\n\nWant me to watch the price?"
+        : "Hello from the scripted model.");
     return new Response(events.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
 }
@@ -11754,6 +11756,40 @@ test("Voice input VI-10 composer buttons share one size, and a silent recording 
     }));
   } finally { if (previous === undefined) delete process.env.OPENOX_VOICE_INPUT; else process.env.OPENOX_VOICE_INPUT = previous; }
 }, 300_000);
+
+test("Bubbles BA-01 with rich pages agent replies sit in Muse's grey bubbles, one per paragraph, grouped with tight inner corners", async () => withRich(() => dataControlsFixture(async () => {
+  await learnProvider();
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  await skillsBrowser(async open => {
+    for (const theme of ["light", "dark"] as const) for (const width of [390, 1280]) {
+      const page = await open(width, theme);
+      const chat = await conversation();
+      await page.goto(`${base}/#/c/${chat}`); await page.reload();
+      await page.getByTestId("composer-input").fill("BA fixture: show me the deals"); await page.getByTestId("send").click();
+      await page.getByTestId("agent-message").filter({ hasText: "watch the price" }).waitFor({ timeout: 20_000 }).catch(async error => { console.log("DEBUG", (await page.locator(".transcript, [data-testid=transcript]").first().innerText().catch(() => "none")).slice(0, 600)); throw error; });
+      await page.waitForTimeout(800);
+      const bubbles = await page.getByTestId("agent-message").last().evaluate(root => [...root.querySelectorAll(".markdown > *")].map(node => {
+        const style = getComputedStyle(node), box = node.getBoundingClientRect(), previous = node.previousElementSibling?.getBoundingClientRect();
+        return { tag: node.tagName, bg: style.backgroundColor, radius: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius].join(" "),
+          padding: style.padding, font: style.fontSize, gap: previous ? Math.round(box.top - previous.bottom) : null, width: Math.round(box.width), left: Math.round(box.left) };
+      }));
+      const grey = theme === "light" ? "rgb(233, 234, 235)" : "rgb(31, 31, 32)";
+      expect(bubbles.map(b => b.tag)).toEqual(["P", "P", "UL", "DIV", "P"]);
+      for (const b of bubbles) { expect(b.bg).toBe(grey); expect(b.font).toBe("16px"); }
+      expect(bubbles[0]!.radius).toBe("22px 22px 22px 6px");
+      expect(bubbles[1]!.radius).toBe("6px 22px 22px 6px");
+      expect(bubbles.at(-1)!.radius).toBe("6px 22px 22px 22px");
+      for (const b of bubbles.slice(1)) expect(b.gap).toBe(4);
+      expect(bubbles[0]!.padding).toBe("11px 15px");
+      // Short paragraphs hug their text, like Muse.
+      expect(bubbles[1]!.width).toBeLessThan(bubbles[0]!.width + 1);
+      expect(new Set(bubbles.map(b => b.left)).size).toBe(1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      if (out) await page.screenshot({ path: join(out, `ba-${theme}-${width}.png`), animations: "disabled" });
+      await page.context().close();
+    }
+  });
+})), 300_000);
 
 test("Rich answers RA-14 like Muse, where-is-it-cheapest questions get an early first answer with the stores still to check, and the follow-up checks stores' live prices in a visible search-only browser job", async () => {
   const { continuationPrompt } = await import("../../../../../packages/agent/src/adapters/linux/evidence");
