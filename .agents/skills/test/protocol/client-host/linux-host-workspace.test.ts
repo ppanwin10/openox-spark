@@ -721,6 +721,7 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         return receipts;`)
       : publication ? call(publication)
       : reply(latest.includes("MR fixture") ? "MR fixture received the original quoted request."
+        : latest.includes("BA list fixture") ? "各渠道现状与价格：\n\n- **Wilson US Open 网球（比赛球）**：作为官方比赛球属于硬通货，各专业网球渠道基本不给额外打折。\n- **Walmart（休闲/青少儿球拍）**：成人休闲款售价为 $64.99；青少儿款售价为 $40.00。\n\n1. First step\n2. Second step\n\n```ox-cards\n" + JSON.stringify({ l: "list", g: "Rackets", items: [{ t: "Wilson US Open GS 105", u: "https://example.com/w", h: "walmart.com", v: "$64.99" }, { t: "Wilson US Open Jr 23", u: "https://example.com/j", h: "walmart.com", v: "$40.00" }] }) + "\n```"
         : latest.includes("RB chips fixture") ? "Two good deals:\n\n```ox-cards\n" + JSON.stringify({ l: "list", g: "Tennis shoes", items: [{ t: "GP Challenge Pro", u: "https://example.com/gp", h: "example.com", v: "$79.94" }, { t: "Gel Dedicate 9", u: "https://example.com/gd", h: "example.com", v: "$79.95" }] }) + "\n```\n\n[Check again tomorrow](#/say?t=Check%20again%20tomorrow) [Compare more sellers](#/say?t=Compare%20more%20sellers)"
         : latest.includes("RB choices fixture") ? "Which email should I sign up with?\n\n```ox-choices\n" + JSON.stringify(["Use the Gmail alias", "Use my other email"]) + "\n```"
         : latest.includes("BA place fixture") ? "Closest office:\n\n```ox-cards\n" + JSON.stringify({ l: "list", g: "Offices", items: [{ t: "USCIS Seattle Field Office", u: "https://example.com/uscis", h: "example.com", r: "3.3", a: "12500 Tukwila International Blvd, Seattle, WA", o: "Open until 4 PM" }] }) + "\n```"
@@ -11989,6 +11990,30 @@ test("Bubbles BA-03 with rich pages opening a card shows a Muse-style product pa
     await panel.getByTestId("product-more").waitFor({ state: "detached" });
     if (out) await page.screenshot({ path: join(out, "ba3-place-light-1280.png"), animations: "disabled" });
     await page.context().close();
+  });
+})), 300_000);
+
+test("Bubbles BA-04 with rich pages list markers stay inside the bubble, also in a reply with a card list", async () => withRich(() => dataControlsFixture(async () => {
+  await learnProvider();
+  const chat = await conversation();
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  await skillsBrowser(async open => {
+    for (const [theme, width] of [["light", 390], ["dark", 1280]] as const) {
+      const page = await open(width, theme);
+      await page.goto(`${base}/#/c/${chat}`); await page.reload();
+      if (theme === "light") { await page.getByTestId("composer-input").fill("BA list fixture: prices?"); await page.getByTestId("send").click(); }
+      await page.getByTestId("ox-cards").first().waitFor({ timeout: 20_000 });
+      await page.waitForFunction(() => document.querySelectorAll(".turn.agent .markdown > ol > li").length === 2);
+      // Markers sit outside each li's box: the list's own padding must leave room for them inside its grey background.
+      const lists = await page.locator(".turn.agent .markdown > :is(ul, ol)").evaluateAll(nodes => nodes.map(list => {
+        const box = list.getBoundingClientRect(), item = list.querySelector("li")!.getBoundingClientRect(), css = getComputedStyle(list);
+        return { tag: list.tagName, room: Math.round(item.left - box.left), bg: css.backgroundColor, position: getComputedStyle(list.querySelector("li")!).listStylePosition };
+      }));
+      expect(lists.map(list => list.tag)).toEqual(["UL", "OL"]);
+      for (const list of lists) { expect(list.bg).not.toBe("rgba(0, 0, 0, 0)"); expect(list.position).toBe("outside"); expect(list.room).toBeGreaterThanOrEqual(36); }
+      if (out) await page.screenshot({ path: join(out, `ba4-${theme}-${width}.png`), animations: "disabled" });
+      await page.context().close();
+    }
   });
 })), 300_000);
 
