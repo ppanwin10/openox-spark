@@ -2627,3 +2627,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   radial-gradient(farthest-side at 0 50%, rgba(0, 0, 0, 0.18), transparent) left center / 10px 100% no-repeat scroll,
   radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, 0.18), transparent) right center / 10px 100% no-repeat scroll; }
 @media (max-width: 600px) { :root[data-rich-pages] .turn.agent .markdown .table :is(th, td) { min-width: 6.5em; } }
+
+/* Reminder banner (rich pages): its own spot near the top (under the phone header, clear of the composer and tab bar), outside dialogs. */
+.proactive-alerts { position: fixed; z-index: 60; left: 50%; top: calc(12px + var(--safe-top, 0px)); transform: translateX(-50%); width: min(480px, calc(100vw - 24px)); display: grid; gap: 8px; }
+.proactive-alerts:empty { display: none; }
+.proactive-alerts .toast.proactive-alert { box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16); }
+@media (max-width: 700px) { .proactive-alerts { top: calc(60px + var(--safe-top, 0px)); } }

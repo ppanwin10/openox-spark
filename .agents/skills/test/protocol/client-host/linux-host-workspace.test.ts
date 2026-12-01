@@ -1895,6 +1895,38 @@ test("J08 reopening a timed task does not promise a reminder until the owner set
   } finally { await browser.close(); }
 }, false, false, true), 60_000);
 
+test("Reminder alert PA-01 with rich pages the reminder banner sits above the phone tab bar, stays out of dialogs and stays dismissed after reload", async () => withRich(() => dataControlsFixture(async () => {
+  expect((await api("/api/settings/providers/custom", { method: "PUT",
+    json: { name: "Local reminder queue", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } })).status).toBe(200);
+  const chat = await conversation();
+  const { result } = await value<{ todo: PlanningTodo }>(chat, `return await ox.todo.create({purpose:"Save one reading reminder",title:"Read the Cedar index"});`, approve);
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  await skillsBrowser(async open => {
+    const page = await open(390, "light");
+    await page.goto(`${base}/#/feed`); await page.reload();
+    await page.getByTestId("feed-prompt").waitFor();
+    expect((await api(`/api/todos/${result.todo.id}`, { method: "PATCH", json: { expectedRevision: result.todo.revision,
+      dueAt: new Date(Date.now() + 350).toISOString(), timeZone: "America/Los_Angeles" } })).status).toBe(200);
+    const alert = page.getByTestId("proactive-alert");
+    await alert.waitFor({ timeout: 15_000 });
+    const box = (await alert.boundingBox())!, bar = (await page.locator(".muse-tabbar").boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(bar.y);
+    if (out) await page.screenshot({ path: join(out, "pa1-feed-390.png"), animations: "disabled" });
+    // A dialog opened on top doesn't take the banner in.
+    await page.goto(`${base}/#/settings/general`);
+    await page.locator("dialog[open]").first().waitFor();
+    await page.waitForTimeout(300);
+    expect(await alert.evaluate(node => node.closest("dialog") === null)).toBe(true);
+    await page.goto(`${base}/#/feed`);
+    await alert.getByTestId("proactive-alert-dismiss").click();
+    await page.reload();
+    await page.getByTestId("feed-prompt").waitFor();
+    await page.waitForTimeout(2_000);
+    expect(await alert.count()).toBe(0);
+    await page.context().close();
+  });
+}, false, false, true)), 120_000);
+
 test("J08 dismissing a reminder on Feed reveals the other waiting notice without reading either", async () => dataControlsFixture(async () => {
   expect((await api("/api/settings/providers/custom", { method: "PUT",
     json: { name: "Local reminder queue", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } })).status).toBe(200);

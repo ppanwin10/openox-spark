@@ -8,6 +8,13 @@ type Support = "ready" | "homeScreen" | "insecure" | "unsupported";
 type PushState = { publicKey: string; subscribed: boolean };
 const worker = "/api/push/worker.js";
 const dismissed = new Set<string>();
+// Rich pages: a dismissed banner stays dismissed after a reload (the last 50).
+const dismissedKey = "ox.dismissed-alerts";
+const richPages = () => document.documentElement.hasAttribute("data-rich-pages");
+const savedDismissals = () => { try { const value = JSON.parse(localStorage.getItem(dismissedKey) ?? "[]"); return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []; } catch { return []; } };
+const saveDismissal = (id: string) => { try { localStorage.setItem(dismissedKey, JSON.stringify([...savedDismissals().filter(item => item !== id), id].slice(-50))); } catch {} };
+// Rich pages: the banner has its own spot (above the phone tab bar, at the top on desktop), never inside a dialog.
+const alertRegion = () => document.querySelector<HTMLElement>(".proactive-alerts") ?? document.body.appendChild(h("div", { className: "proactive-alerts" }));
 
 export function clearForegroundNotices() {
   document.querySelectorAll("[data-proactive-alert]").forEach(element => element.remove());
@@ -15,7 +22,8 @@ export function clearForegroundNotices() {
 }
 
 export function showForegroundNotices(notices: InboxNotice[], open: (notice: InboxNotice) => void, refresh: () => void) {
-  const notice = notices.find(item => noticeTask(item.tag) && !item.readAt && !item.cancelledAt && !dismissed.has(item.id));
+  const kept = richPages() ? new Set(savedDismissals()) : new Set<string>();
+  const notice = notices.find(item => noticeTask(item.tag) && !item.readAt && !item.cancelledAt && !dismissed.has(item.id) && !kept.has(item.id));
   const existing = document.querySelector<HTMLElement>("[data-proactive-alert]");
   if (existing?.dataset.proactiveAlert === notice?.id) return;
   existing?.remove();
@@ -29,8 +37,8 @@ export function showForegroundNotices(notices: InboxNotice[], open: (notice: Inb
     !todo && body.trim() && body.trim() !== title.trim() ? h("p", { className: "proactive-alert-finding" }, body) : null,
     h("button", { type: "button", className: "button secondary small", "data-testid": "proactive-alert-open", onclick: () => open(notice) }, t("pfOpen")),
     h("button", { type: "button", className: "toast-close", "aria-label": t("dismiss"), title: t("dismiss"), "data-testid": "proactive-alert-dismiss",
-      onclick: () => { dismissed.add(notice.id); alert.remove(); refresh(); } }, icon("close", 16)));
-  placeToasts().append(alert);
+      onclick: () => { dismissed.add(notice.id); if (richPages()) saveDismissal(notice.id); alert.remove(); refresh(); } }, icon("close", 16)));
+  (richPages() ? alertRegion() : placeToasts()).append(alert);
 }
 
 const apple = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
