@@ -11883,6 +11883,26 @@ test("Settings ST-10 with rich pages form errors say what to do: an empty API ke
   });
 })), 120_000);
 
+test("Settings ST-11 with rich pages a Connectors category's See all page shows just that category, not the main page's Folders and Advanced footer", async () => {
+  const previous = process.env.OPENOX_FOLDER_ACCESS; process.env.OPENOX_FOLDER_ACCESS = "1";
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`;
+      await skillsBrowser(async open => {
+        const page = await open(1280, "light");
+        await page.goto(`${base}/#/settings/services`); await page.reload();
+        await page.getByTestId("connector-directory").waitFor();
+        expect(await page.getByTestId("connector-advanced").count()).toBe(1);
+        await page.locator("[data-testid^=connector-see-all-]").first().click();
+        await page.waitForTimeout(300);
+        expect(await page.getByTestId("connector-advanced").count()).toBe(0);
+        expect(await page.getByTestId("connector-extra").count()).toBe(0);
+        await page.context().close();
+      });
+    }));
+  } finally { if (previous === undefined) delete process.env.OPENOX_FOLDER_ACCESS; else process.env.OPENOX_FOLDER_ACCESS = previous; }
+}, 120_000);
+
 test("Settings ST-05 with rich pages every page only drills into its own sub-pages: no links to another Settings page", async () => {
   const keys = ["OPENOX_FOLDER_ACCESS", "OPENOX_SEARCH_ENGINES", "OPENOX_SHOPPING"] as const, previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   Object.assign(process.env, { OPENOX_FOLDER_ACCESS: "1", OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" });

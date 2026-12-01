@@ -129,8 +129,9 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
     search.addEventListener("input", draw);
     // Other things the agent can reach on this Host (folders on this Mac) sit under the connectors.
     const extra = h("div", { className: "connector-extra", "data-testid": "connector-extra" });
+    // A category's See all page shows just that category; the main page's footer (folders, boundary note, advanced) stays on the main page.
     frame("directory", h("div", { className: "connector-directory", "data-testid": "connector-directory" }, h("label", { className: "connector-search" }, icon("search", 20), search),
-      segments, lists, extra, inventory.coverage === "incomplete" ? note(t("cnInventoryIncomplete"), "connector-incomplete") : null, note(t("cnBoundary")), advanced()));
+      segments, lists, ...category ? [] : [extra, inventory.coverage === "incomplete" ? note(t("cnInventoryIncomplete"), "connector-incomplete") : null, note(t("cnBoundary")), advanced()]));
     void bridge.extra?.().then(node => { if (node && active()) extra.replaceChildren(node); }, () => {});
     draw(); restore();
   }
