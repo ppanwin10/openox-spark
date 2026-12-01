@@ -494,10 +494,12 @@ async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => b
   } }, icon("plus", 18)) as HTMLButtonElement;
   const row = (page: BrowserPage) => {
     const site = siteOf(page.url) || page.title || "";
+    // Named by the page's own title, so two tasks on the same site don't read as duplicate "Browser" rows.
+    const name = page.title.trim() || page.label;
     return h("div", { className: "muse-browser-row", "data-testid": "browser-row", "data-page": page.id },
-      h("button", { type: "button", className: "muse-browser-open", "data-testid": "browser-open", "aria-label": `${page.label}${site ? `, ${site}` : ""}`, onclick: () => host.openBrowser!(page.id) },
+      h("button", { type: "button", className: "muse-browser-open", "data-testid": "browser-open", "aria-label": `${name}${site ? `, ${site}` : ""}`, onclick: () => host.openBrowser!(page.id) },
         h("span", { className: "muse-browser-thumb" }, h("img", { src: `/api/pages/${encodeURIComponent(page.id)}/snapshot?t=${stamp}`, alt: "" })),
-        h("span", { className: "muse-browser-text" }, h("strong", {}, page.label), h("small", {}, site))),
+        h("span", { className: "muse-browser-text" }, h("strong", {}, name), h("small", {}, site))),
       h("button", { type: "button", className: "icon-button", "aria-label": t("browserTakeOver"), title: t("browserTakeOver"), "data-testid": "browser-take-over",
         onclick: () => host.draftIn?.(page.conversationId!, t("browserTakeOverDraft", { site: site || page.label })) }, icon("chat", 18)));
   };

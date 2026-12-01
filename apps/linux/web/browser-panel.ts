@@ -40,7 +40,11 @@ function mountBrowserView(placement: Placement, conversationId: number, onPages?
   const root = h(column ? "section" : "aside", { className: "browser-panel", "data-testid": "browser-panel", "data-variant": placement.variant, "aria-label": t("browserPanelTitle"), hidden: !column },
     h("div", { className: "browser-panel-head" }, icon(column ? "monitor" : "globe", 16), h("div", { className: "browser-panel-heading" }, h("strong", {}, t(pill ? "browserPill" : "computerTitle")), site), status, column ? null : toggle),
     tabs, stage, h("div", { className: "browser-panel-actions" }, pill ? stopTask : null, takeover), idle);
-  if (pill) { root.dataset.pill = ""; stage.setAttribute("aria-label", t("browserPanelOpen")); }
+  if (pill) {
+    root.dataset.pill = ""; stage.setAttribute("aria-label", t("browserPanelOpen"));
+    // The title opens the live view too; the thumbnail stays the keyboard/screen-reader control.
+    root.querySelector<HTMLElement>(".browser-panel-head")!.addEventListener("click", () => open());
+  }
   if (placement.variant === "aside") placement.header.after(root); else placement.container.replaceChildren(root);
 
   function open() {

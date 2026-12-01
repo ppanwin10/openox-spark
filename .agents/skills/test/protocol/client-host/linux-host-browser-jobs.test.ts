@@ -1061,6 +1061,11 @@ test("Agent presence SS-01 with presence and rich pages, the assistant's live sc
     const box = (await pill.boundingBox())!;
     expect({ width: box.width <= 380, height: Math.round(box.height), centred: Math.abs(box.x + box.width / 2 - (312 + (1280 - 312) / 2)) < 4 }).toEqual({ width: true, height: 60, centred: true });
     expect(await pill.textContent()).toContain("Browser");
+    // The avatar's "Using the browser" line sits beside the pill, never on top of it.
+    const status = desktop.getByTestId("agent-presence-status");
+    await status.waitFor({ state: "visible", timeout: 10_000 });
+    const [line, face] = [(await status.boundingBox())!, (await desktop.getByTestId("agent-presence-avatar").boundingBox())!];
+    for (const other of [line, face]) expect(other.x >= box.x + box.width || other.y >= box.y + box.height || other.x + other.width <= box.x || other.y + other.height <= box.y).toBe(true);
     if (out) await desktop.screenshot({ path: join(out, "ss-1280.png"), animations: "disabled" });
     // Once the task is done the pill goes away (the owner, 2026-11-30): it only shows while the assistant is working or waiting for the user.
     await session.settle(session.id);
@@ -1071,6 +1076,11 @@ test("Agent presence SS-01 with presence and rich pages, the assistant's live sc
     expect((await session.send(session.id, held)).status).toBe(202);
     await phone.locator(".browser-panel[data-pill]").getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
     if (out) await phone.screenshot({ path: join(out, "ss-390.png"), animations: "disabled" });
+    // The pill's title opens the live view, like its thumbnail.
+    await phone.locator(".browser-panel[data-pill] .browser-panel-heading").click();
+    await phone.getByTestId("viewer-stage").waitFor({ state: "visible", timeout: 5_000 });
+    await phone.keyboard.press("Escape");
+    await phone.getByTestId("viewer-stage").waitFor({ state: "detached", timeout: 5_000 });
     await phone.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
     await phone.getByTestId("muse-agent").waitFor();
     await phone.getByTestId("muse-agent-screen").waitFor({ state: "visible", timeout: 5_000 });
@@ -1207,6 +1217,12 @@ test("Browsers tab BT-01 with rich pages and several browsers, the agent's Brows
       const before = await page.getByTestId("browser-row").count();
       expect(await page.getByTestId("browsers-count").textContent()).toBe(before === 1 ? "1 browser task" : `${before} browser tasks`);
       expect(await page.getByTestId("browser-row").first().textContent()).toContain("127.0.0.1");
+      // Each row is named by its page's own title (falling back to "Browser"), so two tasks don't read as duplicates.
+      const listed = ((await (await api(session.host, "/api/pages")).json()) as { pages: { id: string; title: string; label: string }[] }).pages;
+      expect(await page.getByTestId("browser-row").evaluateAll((rows, listed) => rows.map(row => {
+        const item = listed.find(entry => entry.id === row.getAttribute("data-page"))!;
+        return row.querySelector("strong")!.textContent === (item.title.trim() || item.label);
+      }), listed)).not.toContain(false);
       await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>("[data-testid=browser-row] img")].every(image => image.complete && image.naturalWidth > 0), undefined, { timeout: 10_000 });
       expect(await page.getByTestId("muse-agent-screen").isVisible().catch(() => false)).toBe(false);
       if (out) await page.screenshot({ path: join(out, `bt-${width}-list.png`), animations: "disabled" });
