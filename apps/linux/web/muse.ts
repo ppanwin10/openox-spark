@@ -459,7 +459,8 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
         h("button", { type: "button", className: "muse-task-row", "data-testid": `muse-attention-open-${notice.id}`,
           onclick: () => { if (linked) host.openChat(target!); else host.openNotice(notice.id); } }, icon(linked ? "chat" : "activity", 16),
         h("span", {}, h("strong", {}, notice.title[locale]), h("small", { className: "clamp" }, notice.body[locale]),
-          h("small", {}, context, " · ", h("time", { datetime: notice.createdAt, title: when(notice.createdAt) }, relativeTime(Date.parse(notice.createdAt))))),
+          // Rich pages: a notice that isn't from a chat just shows its time.
+          h("small", {}, ...(target === null && document.documentElement.hasAttribute("data-rich-pages") ? [] : [context, " · "]), h("time", { datetime: notice.createdAt, title: when(notice.createdAt) }, relativeTime(Date.parse(notice.createdAt))))),
         unread ? h("span", { className: "dot unread", role: "img", "aria-label": t("noticeUnread") }) : null),
         h("button", { type: "button", className: "icon-button", "aria-label": t("museAttentionDetail"), title: t("museAttentionDetail"),
           "data-testid": `muse-attention-detail-${notice.id}`, onclick: () => host.openNotice(notice.id) }, icon("more", 16)));

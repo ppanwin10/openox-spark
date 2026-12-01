@@ -77,7 +77,7 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
     const queued = await store().queueDue((todo, id) => {
       if (todo.dueAt === null) throw new OxError("unavailable", "This Todo reminder has no deadline.");
       return { id, tag: `todo-${todo.id}`, targetUrl: planning && todo.conversationId !== undefined ? `/#/c/${todo.conversationId}` : `/#/todos/${todo.id}`, urgency: "normal",
-        title: { en: "Todo reminder", "zh-Hans": "待办提醒" }, body: { en: todo.title, "zh-Hans": todo.title }, occurredAt: todo.dueAt };
+        title: { en: "Reminder", "zh-Hans": "提醒" }, body: { en: todo.title, "zh-Hans": todo.title }, occurredAt: todo.dueAt };
     });
     for (const { todo, notice } of queued) {
       context.logs.info("todos", `reminder queued id=${todo.id}`);
