@@ -37,6 +37,15 @@ const canonicalRef = (ref: MessageRef): MessageRef => ({ profileId: ref.profileI
 const submissionDigest = (text: string, files: string[], reply?: MessageRef) => digest(JSON.stringify([text, files, reply ? canonicalRef(reply) : null]));
 const conflict = () => new OxError("conflict", "This message or its owner changed. Select the current original message again; nothing was applied.");
 const unavailable = () => new OxError("unavailable", "Original message-action storage is unavailable or invalid. No empty replacement or automatic replay was made.");
+/** The user's current reactions in a conversation, newest message first (for the agent's context). */
+export function reactedSources(fields: JsonObject | undefined) {
+  if (!fields) return [];
+  try {
+    return Object.entries(stateOf(fields).reactions).filter((pair): pair is [string, ReactionEmoji] => pair[1] !== null)
+      .sort((a, b) => Number(b[0].split(":")[0]) - Number(a[0].split(":")[0]));
+  } catch { return []; }
+}
+
 function stateOf(fields: JsonObject): ActionState {
   if (fields.messageActions === undefined) return { version: 1, revision: 0, reactions: {}, requests: {} };
   if (!Value.Check(stateSchema, fields.messageActions)) throw unavailable();

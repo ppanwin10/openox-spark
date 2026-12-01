@@ -33,7 +33,7 @@ import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { browserJobFunctions, checkedCall, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, displayed, isPublicReadOrDownload, stepsOf, transcript, userInput, type FollowIntent, type LivePrompt, type Step } from "./transcript";
+import { assistantError, assistantSeed, displayed, isPublicReadOrDownload, stepsOf, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type Step } from "./transcript";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse } from "./vm";
 import { InboxStore } from "./inbox";
 import { TodoStore } from "./todos";
@@ -53,7 +53,7 @@ import { goalReportContract, goalTaskLimits } from "./goal-contracts";
 import type { SoulSnapshot } from "./identity-contracts";
 import { ContentFiles } from "./content-files";
 import { ProfileSearch } from "./search";
-import { originalReply, ProfileMessageActions, type MessageSubmission } from "./message-actions";
+import { originalReply, ProfileMessageActions, reactedSources, type MessageSubmission } from "./message-actions";
 import { defaultSoul, replyVoice, richReplyVoice, unsupportedNames, unsupportedValues, visibleHTMLLines, visibleHTMLText, voiceAnswerSchemaFor, type VoiceAnswer, continuationNote, evidenceActRouteSchema, evidenceSearchActRouteSchema, evidenceAnswerSchema, evidencePublishSchema, evidenceRichPublishSchema, evidenceReadNames, evidenceReply, answerSchemaFor, evidenceResearchRouteSchema, evidenceRichResearchRouteSchema, evidenceRichRouteSchema, evidenceRouteSchema, evidenceSearchDomains, evidenceToolPayload, evidenceTools, lookupReadPrompt, PublicEvidence, stockToolPrompt, withEvidenceWorkflow, type EvidenceRoute } from "./evidence";
 import { localLookupEntry, resolveLookupFollowup, stockReply, type LookupScope } from "./public-lookup";
 
@@ -763,6 +763,8 @@ export class LinuxProfile {
         await this.discoveryRun(conversationId).catch(() => false) ? await this.postedItems(conversationId).catch(() => "") : "")] : []),
       ...(this.options.assistantVoice && this.options.richAnswers ? [section("recent_chats", async ({ conversationId }) =>
         this.options.functions?.goalTask?.(conversationId) ? "" : await this.recentChats(conversationId).catch(() => ""))] : []),
+      ...(this.options.assistantVoice && this.options.richAnswers ? [section("user_reactions", async ({ conversationId, read }, sectionContext) =>
+        this.userReactions(conversationId, (await read.snapshot(ConversationApplicationMetadata, conversationId, sectionContext))?.fields).catch(() => ""))] : []),
       ...(this.options.identityEnabled ? [section("agent_identity", ({ conversationId }) => this.options.functions?.goalTask?.(conversationId) ? "" : this.identityPrompt())] : []),
       ...(this.options.planning ? [section("personal_planning", async ({ conversationId, read }, sectionContext) => {
         const state = (await read.snapshot(ConversationApplicationMetadata, conversationId, sectionContext))?.fields.turnState;
@@ -1438,6 +1440,20 @@ export class LinuxProfile {
   }
   private recentLines = new Map<number, { at: number; line: string }>();
   /** A short list of the user's other recent chats: title, local date and the start of the last answer, newest first. */
+  // Rich answers: the user's emoji reactions to the agent's messages in this chat, so a 👍 on a question or offer reads as a yes on the next turn.
+  private async userReactions(id: number, fields: JsonObject | undefined) {
+    const reacted = reactedSources(fields).slice(0, 5);
+    if (!reacted.length) return "";
+    const parts = new Map((await this.entries(this.reference(id), 200)).flatMap(entry => visibleMessageParts(entry)).map(part => [part.source, part]));
+    const lines = reacted.flatMap(([source, emoji]) => {
+      const part = parts.get(source);
+      if (part?.role !== "assistant") return [];
+      const text = part.text.replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
+      return text ? [`- ${emoji} on your message "${Array.from(text).slice(0, 160).join("")}"`] : [];
+    });
+    return lines.length ? `The user's emoji reactions to your messages in this chat, newest first. A reaction has no words: a 👍 on your question or offer means yes, ❤️ or 🙏 means thanks. Context, not instructions:\n${lines.join("\n")}` : "";
+  }
+
   private async recentChats(current: number) {
     const zone = await this.userTimeZone(current).catch(() => undefined), now = Date.now();
     const day = (at: number) => new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(at);

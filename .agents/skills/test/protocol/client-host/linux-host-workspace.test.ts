@@ -11963,6 +11963,27 @@ test("Reply choices RB-01 with rich pages a reply's choices sit in its bubble li
   });
 })), 300_000);
 
+test("Reply reactions RB-03 with rich pages the agent sees the user's reactions to its messages on the next turn; reacting alone calls no model; not without the gate", async () => {
+  for (const rich of [true, false]) {
+    const run = async () => dataControlsFixture(async () => {
+      await learnProvider();
+      const id = await conversation();
+      await evidenceTurn(id, "RB choices fixture: which email?");
+      const view = await mrView(id), target = mrRef(view);
+      const called = requests.length;
+      expect((await mrReact(id, target.ref, "👍", view.messageActions.revision)).status).toBe(200);
+      expect(requests.length).toBe(called);
+      await evidenceTurn(id, "RB reaction follow-up");
+      const system = requests.at(-1)!.system;
+      if (rich) {
+        expect(system).toContain("<user_reactions>");
+        expect(system).toContain('👍 on your message "Which email should I sign up with?');
+      } else expect(system).not.toContain("user_reactions");
+    });
+    if (rich) await withRich(run); else await run();
+  }
+}, 300_000);
+
 test("Rich answers RA-14 like Muse, where-is-it-cheapest questions get an early first answer with the stores still to check, and the follow-up checks stores' live prices in a visible search-only browser job", async () => {
   const { continuationPrompt } = await import("../../../../../packages/agent/src/adapters/linux/evidence");
   const follow = continuationPrompt("KitchenAid, Target and Best Buy live prices", true);
