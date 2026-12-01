@@ -56,7 +56,8 @@ return { query: found.query, overview: found.overview, offers: [...offers, ...fo
   return `const input = ${input};
 let google;
 if (${options.engine ? "true" : "false"} && input.domains === undefined && input.sessions === undefined && input.cursors === undefined) {
-  try { google = await ox.web.engineSearch({ purpose: input.purpose, query: input.query }); } catch (error) { google = undefined; }
+  try { google = await ox.web.engineSearch({ purpose: input.purpose, query: input.query }); }
+  catch (error) { if (error && (error.code === "permission_denied" || error.code === "cancelled")) throw error; google = undefined; }
   if (google && !google.sources.length) google = undefined;
 }
 const search = google ? undefined : await ox.web.search({ ...input, domains: input.domains ?? ["duckduckgo.com", "search.brave.com", "google.com"] });

@@ -13,9 +13,9 @@ const grounded = (text: string, chunks: { uri: string; title: string }[], suppor
   groundingSupports: supports.map(s => ({ segment: { text: s.text }, groundingChunkIndices: s.chunks })) } }] });
 const ld = (offer: object) => `<html><head><title>Shoe</title><script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "Product", name: "Court Shoe Pro", brand: { name: "Nike" }, image: ["/img/court-shoe-pro.jpg"], offers: offer })}</script></head><body><h1>Court Shoe Pro</h1><p>Great shoe for clay and hard courts.</p></body></html>`;
 
-interface Run { tools: string[]; seen: string[]; result: Record<string, any> | undefined; prompts: string[]; engine: string[]; reading: string[]; requests: string[]; api: (path: string, method?: string, body?: object) => Promise<any> }
+interface Run { cards?: number; tools: string[]; seen: string[]; result: Record<string, any> | undefined; prompts: string[]; engine: string[]; reading: string[]; requests: string[]; api: (path: string, method?: string, body?: object) => Promise<any> }
 
-async function journey(gates: Record<string, string>, call: { name: string; arguments: object }, options: { fail?: boolean; engine?: string; before?: (api: Run["api"], host: Host) => Promise<void> } = {}) {
+async function journey(gates: Record<string, string>, call: { name: string; arguments: object }, options: { fail?: boolean; engine?: string; answer?: string; before?: (api: Run["api"], host: Host) => Promise<void> } = {}) {
   const data = await mkdtemp(join(tmpdir(), "openox-google-search-"));
   const env: Record<string, string> = { OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_EVIDENCE_ONLY: "0", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
     OPENOX_SEARCH_ENGINES: "0", OPENOX_SHOPPING: "0", OPENOX_BROWSER_JOBS: "0", OPENOX_VISIBLE_RESEARCH: "0", OPENOX_IMPLICIT_PUBLIC_READS: "1", OX_HOST_TEST_ORIGINS: "https://duckduckgo.com,https://search.brave.com,https://www.google.com,https://www.uscis.gov,https://law.example,https://shop.example,https://vertexaisearch.cloud.google.com", ...gates };
@@ -106,7 +106,7 @@ async function journey(gates: Record<string, string>, call: { name: string; argu
       if (Date.now() > deadline) throw new Error("Turn did not settle");
       const view = await run.api(`/api/conversations/${id}`) as { busy: boolean; pendingPrompt?: { id: string } };
       const p = view.pendingPrompt;
-      if (p && !seen.has(p.id)) { seen.add(p.id); await run.api(`/api/conversations/${id}/respond`, "POST", { promptId: p.id, answer: "Approve" }); }
+      if (p && !seen.has(p.id)) { seen.add(p.id); run.cards = seen.size; await run.api(`/api/conversations/${id}/respond`, "POST", { promptId: p.id, answer: options.answer ?? "Approve" }); }
       else if (!view.busy && !p) break;
       await Bun.sleep(45);
     }
@@ -231,3 +231,10 @@ test("GS-08: with \"Search the web\" blocked in Permissions, neither engine sear
   const shopped = await journey({ OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" }, shop, { engine: "gemini", before: block });
   expect(shopped.prompts).toEqual([]);
 }, 90_000);
+
+test("GS-09: denying the \"Search the web\" card stops that search; it doesn't come back through the older search path", async () => {
+  const ask = async (api: Run["api"]) => { await api("/api/permissions", "PUT", { scope: "action", id: "ox.web.search", policy: "ask" }); };
+  const run = await journey({ OPENOX_SEARCH_ENGINES: "1" }, search, { engine: "gemini", before: ask, answer: "Deny" });
+  expect(run.cards).toBe(1);
+  expect(run.prompts).toEqual([]);
+}, 60_000);

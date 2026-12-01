@@ -578,7 +578,7 @@ export class Approvals {
       await check();
       if (answer.kind !== "answer") { await record("cancelled"); throw fail("cancelled", "The permission request was cancelled."); }
       if (!(options.connection || options.standing ? ["Approve"] : ["Approve", "Approve for this task", "Always approve"]).includes(answer.text)) {
-        if (call.name === "ox.web.search" && snapshot.task && !snapshot.task.schedule && !call.page) this.declinedSearches.add(call);
+        if (["ox.web.search", "ox.web.engineSearch", "ox.shop.search"].includes(call.name) && snapshot.task && !snapshot.task.schedule && !call.page) this.declinedSearches.add(call);
         await record("denied", "once");
         await this.serial.run(async () => {
           if (!snapshot.task) return;
