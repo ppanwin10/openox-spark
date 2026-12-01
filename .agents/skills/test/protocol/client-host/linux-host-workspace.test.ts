@@ -4788,6 +4788,17 @@ test("Tasks TD-01 with rich pages Tasks has no preview leftovers and its buttons
       expect((a! + 0.05) / (b! + 0.05)).toBeGreaterThanOrEqual(4.5);
       await page.context().close();
     }
+    // Deleting a task from the list: focus stays on the page, not the body.
+    const extra = await value<{ todo: PlanningTodo }>(chat, `return await ox.todo.create({purpose:"Save a task",title:"Call the bank"});`, approve);
+    const page = await open(1280, "light");
+    await page.goto(`${base}/#/todos`); await page.reload();
+    await page.getByTestId(`todo-delete-${extra.result.todo.id}`).focus();
+    await page.keyboard.press("Enter");
+    await page.locator("dialog[open] [data-testid=dialog-confirm], dialog[open] button.danger").first().click({ timeout: 3_000 }).catch(() => {});
+    await page.getByTestId(`todo-open-${extra.result.todo.id}`).waitFor({ state: "detached" });
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => document.activeElement === document.body || document.activeElement === null)).toBe(false);
+    await page.context().close();
   });
 })), 120_000);
 

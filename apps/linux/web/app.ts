@@ -3499,6 +3499,19 @@ function syncChoices() {
     markChosen([...group.querySelectorAll<HTMLElement>("[data-testid=ox-choice]")], userAnswer(group.closest<HTMLElement>(".turn")!, turns) || undefined);
   }
 }
+// Rich pages: when the focused control disappears (a deleted row, a refreshed list), keep focus on the page instead of the document body.
+let lastFocused: HTMLElement | null = null;
+document.addEventListener("focusin", event => { lastFocused = event.target instanceof HTMLElement ? event.target : null; });
+new MutationObserver(() => {
+  if (!richPagesOn() || !lastFocused || lastFocused.isConnected || document.activeElement && document.activeElement !== document.body) return;
+  const scope = [...document.querySelectorAll<HTMLElement>("dialog[open]")].at(-1) ?? document.querySelector<HTMLElement>(".main") ?? document.body;
+  // The first visible control that takes focus; while the page is still redrawing there may be none yet, so try again on the next change.
+  for (const candidate of scope.querySelectorAll<HTMLElement>("[data-testid$=-menu], .personal-back, button:not([disabled]), a[href]")) {
+    if (!candidate.getClientRects().length) continue;
+    candidate.focus({ preventScroll: true });
+    if (document.activeElement === candidate) { lastFocused = null; break; }
+  }
+}).observe(document.body, { childList: true, subtree: true });
 let choicesQueued = false;
 new MutationObserver(() => { if (choicesQueued || !richPagesOn()) return; choicesQueued = true; requestAnimationFrame(() => { choicesQueued = false; if (richPagesOn()) syncChoices(); }); })
   .observe(document.body, { childList: true, subtree: true });
