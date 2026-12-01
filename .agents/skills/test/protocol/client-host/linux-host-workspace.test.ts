@@ -11790,25 +11790,31 @@ test("Bubbles BA-01 with rich pages an agent message sits in one Muse grey bubbl
   });
 })), 300_000);
 
-test("Bubbles BA-02 with rich pages a message with product cards keeps its text in a bubble and its cards outside, like Muse's widgets", async () => withRich(() => dataControlsFixture(async () => {
+test("Bubbles BA-02 with rich pages a message with cards is one Muse bubble with the cards inside it, on a lighter surface", async () => withRich(() => dataControlsFixture(async () => {
   await learnProvider();
   const cards = await conversation();
   const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
   await skillsBrowser(async open => {
-    for (const width of [390, 1280]) {
-      const page = await open(width, "light");
+    for (const theme of ["light", "dark"] as const) for (const width of [390, 1280]) {
+      const page = await open(width, theme);
       await page.goto(`${base}/#/c/${cards}`); await page.reload();
-      if (width === 390) { await page.getByTestId("composer-input").fill("BA cards fixture: deals?"); await page.getByTestId("send").click(); }
+      if (theme === "light" && width === 390) { await page.getByTestId("composer-input").fill("BA cards fixture: deals?"); await page.getByTestId("send").click(); }
       await page.getByTestId("ox-cards").first().waitFor({ timeout: 20_000 });
       const view = await page.getByTestId("agent-message").last().evaluate(root => {
-        const grey = (node: Element | null) => !!node && getComputedStyle(node).backgroundColor === "rgb(233, 234, 235)";
-        const card = root.querySelector("[data-testid=ox-cards]")!;
-        let inside = false; for (let node = card.parentElement; node && node !== root; node = node.parentElement) if (grey(node)) inside = true;
-        const text = [...root.querySelectorAll(".markdown > p")];
-        return { cardInBubble: inside, textGrey: text.length > 0 && text.every(grey), hug: text.every(p => p.getBoundingClientRect().width < 400) };
+        const md = root.querySelector(".markdown")!, style = getComputedStyle(md), card = root.querySelector("[data-testid=ox-card]")!;
+        return { bg: style.backgroundColor, radius: style.borderRadius, cardsInside: md.contains(card), kids: [...md.children].map(node => getComputedStyle(node).backgroundColor),
+          card: getComputedStyle(card).backgroundColor, width: Math.round(md.getBoundingClientRect().width) };
       });
-      expect(view).toEqual({ cardInBubble: false, textGrey: true, hug: true });
-      if (out) await page.screenshot({ path: join(out, `ba2-${width}.png`), animations: "disabled", fullPage: true });
+      const grey = theme === "light" ? "rgb(233, 234, 235)" : "rgb(31, 31, 32)";
+      expect(view.bg).toBe(grey);
+      expect(view.radius).toBe("22px");
+      expect(view.cardsInside).toBe(true);
+      for (const kid of view.kids) expect(kid).toBe("rgba(0, 0, 0, 0)");
+      expect(view.card).not.toBe(grey);
+      expect(view.card).not.toBe("rgba(0, 0, 0, 0)");
+      expect(view.width).toBeLessThanOrEqual(602);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      if (out) await page.screenshot({ path: join(out, `ba2-${theme}-${width}.png`), animations: "disabled" });
       await page.context().close();
     }
   });

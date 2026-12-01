@@ -2504,11 +2504,13 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .muse-shell .composer .send-button, .muse-shell .composer .dictation-send { width: 44px; height: 44px; padding: 4px; background-clip: content-box; }
 .muse-shell .composer .dictation-send:hover { background-clip: content-box; }
 
-/* Agent messages in Muse's grey bubbles (rich pages): one bubble per message, holding all its paragraphs, lists, headings,
-   quotes and tables. Widgets (cards, code blocks, charts, files) stay outside; text around a widget forms its own bubble. */
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown { --reply-bubble: light-dark(#E9EAEB, #1F1F20); font-size: 16px; line-height: 24px; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:not(:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr))) {
-  width: fit-content; max-width: min(602px, 100%); box-sizing: border-box; padding: 11px 15px; border-radius: 22px; background: var(--reply-bubble); }
+/* Agent messages in Muse's grey bubbles (rich pages): one bubble per message, holding everything in it: paragraphs, lists,
+   headings, quotes, tables and its cards, places, tables and charts (on a lighter surface inside the grey, like Muse's widgets). */
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown { --reply-bubble: light-dark(#E9EAEB, #1F1F20); --reply-surface: light-dark(#FFFFFF, #2B2C2E);
+  width: fit-content; max-width: min(602px, 100%); box-sizing: border-box; padding: 11px 15px; border-radius: 22px; background: var(--reply-bubble);
+  font-size: 16px; line-height: 24px; }
+/* With a widget inside, the bubble takes the message width so cards have room. */
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) { width: min(602px, 100%); }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > * { margin: 0; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > * + * { margin-top: 8px; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > :is(ul, ol) { padding-left: 22px; }
@@ -2517,17 +2519,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > .table { overflow-x: auto; border: 0; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > blockquote { color: var(--text); border-left: 3px solid light-dark(#C4C6C8, #4A4B4D); padding-left: 12px; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) code { color: var(--text); }
-/* A message with widgets: each run of text between them reads as one bubble (same width, outer corners and padding only at its ends). */
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) {
-  width: min(602px, 100%); box-sizing: border-box; padding: 4px 15px; background: var(--reply-bubble); }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) + :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) { margin-top: 0; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(:is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) + *) {
-  padding-top: 11px; border-top-left-radius: 22px; border-top-right-radius: 22px; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(:has(+ :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr))) {
-  padding-bottom: 11px; border-bottom-left-radius: 22px; border-bottom-right-radius: 22px; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) { margin-top: 12px; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(:first-child):not(:is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) + *) { margin-top: 12px; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(:is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) + *):not(:has(+ :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr))) {
-  width: fit-content; max-width: min(602px, 100%); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown :is(.ox-card, .product-card, .code-block, .ox-table, .ox-timeline) { background: var(--reply-surface); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown > .ox-cards { margin-top: 8px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards.list .ox-cards-items { grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); }
 /* Separate messages (an early answer, then the follow-up) are separate bubbles, 16px apart. */
 :root[data-rich-pages] .turn.agent:not(.failure) > * + * { margin-top: 16px; }
