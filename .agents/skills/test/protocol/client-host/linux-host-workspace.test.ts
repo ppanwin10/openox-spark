@@ -4827,6 +4827,28 @@ test("Polish PL-01 with rich pages Completed goals brings the section into view,
   });
 })), 120_000);
 
+test("Polish PL-02 with rich pages secondary text passes 4.5:1 contrast: the app menu's shortcut hints and Activity's Code toggle, light and dark", async () => withRich(() => dataControlsFixture(async () => {
+  const base = `http://127.0.0.1:${host!.port}`, problems: string[] = [];
+  await skillsBrowser(async open => {
+    for (const theme of ["light", "dark"] as const) {
+      const page = await open(1280, theme);
+      await page.goto(`${base}/#/main`); await page.reload();
+      await page.getByTestId("muse-menu").click();
+      await page.locator(".muse-app-menu kbd").first().waitFor();
+      for (const failure of await page.evaluate(contrastAudit, ".muse-app-menu")) problems.push(`${theme} menu: "${failure.text}" ${failure.color} = ${failure.ratio}`);
+      await page.keyboard.press("Escape");
+      await page.evaluate(() => {
+        const step = document.createElement("div"); step.className = "activity"; step.id = "pl02";
+        step.innerHTML = '<div class="step"><div class="step-body"><details class="code"><summary>Code</summary><pre><code>1+1</code></pre></details></div></div>';
+        document.querySelector("main")!.append(step);
+      });
+      for (const failure of await page.evaluate(contrastAudit, "#pl02")) problems.push(`${theme} activity: "${failure.text}" ${failure.color} = ${failure.ratio}`);
+      await page.context().close();
+    }
+  });
+  expect(problems).toEqual([]);
+})), 120_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;
