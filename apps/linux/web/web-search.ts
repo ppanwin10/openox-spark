@@ -1,6 +1,6 @@
-import { api, failed, menu, sheet, toast } from "./client";
+import { api, ask, failed, menu, sheet, toast } from "./client";
 import { h, icon } from "./dom";
-import { t } from "./i18n";
+import { hostText, t } from "./i18n";
 
 type Engine = { id: string; name: string; ready: boolean; kind: "provider" | "key"; problem?: string };
 type WebSearch = { engine: string; searxng: string; keys: { brave: boolean; tavily: boolean }; engines: Engine[] };
@@ -14,7 +14,8 @@ const keys = [
 export async function webSearchSettings(options: { live(): boolean; refresh(): void }) {
   const settings = await api<WebSearch>("/api/web-search");
   if (!options.live()) return null;
-  const save = (json: object) => api("/api/web-search", { method: "PUT", json }).then(() => { toast(t("saved")); options.refresh(); }, failed);
+  const put = (json: object) => api("/api/web-search", { method: "PUT", json }).then(() => { toast(t("saved")); options.refresh(); });
+  const save = (json: object) => put(json).catch(failed);
   const hint = (engine: Engine) => engine.problem ? engine.problem
     : engine.kind === "provider" ? t(engine.ready ? "searchProviderReady" : "searchProviderMissing", { name: engine.id === "gemini" ? "Gemini" : engine.id === "openai" ? "OpenAI" : "Anthropic" })
     : t(engine.id === "searxng" ? engine.ready ? "searchServerReady" : "searchKeyMissing" : engine.ready ? "searchKeyReady" : "searchKeyMissing");
@@ -25,9 +26,11 @@ export async function webSearchSettings(options: { live(): boolean; refresh(): v
     const saved = item.id === "searxng" ? !!settings.searxng : settings.keys[item.id];
     const more = h("button", { type: "button", className: "icon-button", "aria-label": `${t("moreOptions")}: ${item.name}`, title: t("moreOptions"), "data-testid": `search-key-menu-${item.id}`,
       onclick: () => menu(more, [
-        { label: item.field === "address" ? t(saved ? "searchChangeAddress" : "searchAddAddress") : t(saved ? "shopChangeKey" : "shopAddKey"), testID: "search-key-edit", run: () => keySheet(item, save) },
+        { label: item.field === "address" ? t(saved ? "searchChangeAddress" : "searchAddAddress") : t(saved ? "shopChangeKey" : "shopAddKey"), testID: "search-key-edit", run: () => keySheet(item, put) },
         { label: item.field === "address" ? t("searchAbout") : t("shopGetKey"), testID: "search-get-key", run: () => void window.open(item.link, "_blank", "noopener") },
-        ...saved ? [{ label: t(item.field === "address" ? "searchRemoveAddress" : "shopRemoveKey"), icon: "trash" as const, destructive: true, separatorBefore: true, testID: "search-key-remove", run: () => void save({ [item.id]: null }) }] : []]) }, icon("more", 18));
+        ...saved ? [{ label: t(item.field === "address" ? "searchRemoveAddress" : "shopRemoveKey"), icon: "trash" as const, destructive: true, separatorBefore: true, testID: "search-key-remove", run: async () => {
+          if (await ask({ title: t("searchRemoveTitle", { name: item.name }), message: t("searchRemoveBody", { name: item.name }), confirm: t("remove"), destructive: true, testID: "search-remove-confirm" }) === "confirm") await save({ [item.id]: null });
+        } }] : []]) }, icon("more", 18));
     return h("div", { className: "permission-row", "data-testid": `search-key-${item.id}` }, icon(item.field === "address" ? "host" : "key", 18),
       h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, item.name),
         h("small", {}, item.id === "searxng" ? settings.searxng || t("searxngBody") : saved ? t("shopKeySaved") : t(`${item.id}Body` as "braveBody"))), more);
@@ -48,18 +51,20 @@ function keySheet(item: typeof keys[number], save: (json: object) => Promise<unk
   const address = item.field === "address";
   const input = h("input", { type: address ? "url" : "password", autocomplete: "off", spellcheck: false, className: "shop-key-input", placeholder: address ? "https://searx.example.org" : "",
     "aria-label": address ? t("searchAddress") : t("shopKey"), "data-testid": "search-key-field" }) as HTMLInputElement;
+  const problem = h("p", { className: "form-error", role: "alert", hidden: true, "data-testid": "search-key-error" });
   const done = h("button", { type: "button", className: "button primary", "data-testid": "search-key-save", onclick: async () => {
     const value = input.value.trim();
-    if (!value) { toast(t("shopKeyMissing")); return; }
+    if (!value) { problem.textContent = t("shopKeyMissing"); problem.hidden = false; input.focus(); return; }
     done.disabled = true;
-    await save({ [item.id]: value }).finally(() => { done.disabled = false; });
-    view.close();
+    try { await save({ [item.id]: value }); view.close(); }
+    catch (failure) { problem.textContent = hostText(failure instanceof Error ? failure.message : String(failure)); problem.hidden = false; input.focus(); }
+    finally { done.disabled = false; }
   } }, t("save")) as HTMLButtonElement;
   view.dialog.replaceChildren(
     h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, item.name),
       h("div", { className: "sheet-tools" }, h("button", { type: "button", className: "icon-button", "aria-label": t("close"), title: t("close"), onclick: () => view.close() }, icon("close", 20)))),
     h("div", { className: "sheet-body shop-key-body" }, h("p", { className: "settings-intro" }, address ? t("searxngSheet") : t("searchKeySheet", { name: item.name })),
-      h("label", { className: "shop-key-field" }, h("span", {}, address ? t("searchAddress") : t("shopKey")), input),
+      h("label", { className: "shop-key-field" }, h("span", {}, address ? t("searchAddress") : t("shopKey")), input), problem,
       h("a", { href: item.link, target: "_blank", rel: "noopener", className: "shop-get-key" }, address ? t("searchAbout") : t("shopGetKey")),
       h("div", { className: "folder-actions" }, done)));
   input.focus();

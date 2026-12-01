@@ -1,6 +1,6 @@
-import { api, failed, menu, sheet, toast } from "./client";
+import { api, ask, failed, menu, sheet, toast } from "./client";
 import { h, icon } from "./dom";
-import { t } from "./i18n";
+import { hostText, t } from "./i18n";
 
 type Source = { enabled: boolean; keySaved: boolean };
 type Shopping = { postcode: string; sources: { bestbuy: Source; ebay: Source }; status: Record<string, string> };
@@ -13,7 +13,8 @@ const retailers = [
 export async function shoppingSettings(options: { live(): boolean; refresh(): void }) {
   const settings = await api<Shopping>("/api/shopping");
   if (!options.live()) return null;
-  const save = (json: object) => api("/api/shopping", { method: "PUT", json }).then(() => { toast(t("saved")); options.refresh(); }, failed);
+  const put = (json: object) => api("/api/shopping", { method: "PUT", json }).then(() => { toast(t("saved")); options.refresh(); });
+  const save = (json: object) => put(json).catch(failed);
   const row = (retailer: typeof retailers[number]) => {
     const source = settings.sources[retailer.id], problem = settings.status[retailer.status];
     const state = !source.keySaved ? t("shopNotSetUp") : problem && problem !== "ready" ? problem : source.enabled ? t("shopReady") : t("shopOff");
@@ -21,9 +22,11 @@ export async function shoppingSettings(options: { live(): boolean; refresh(): vo
       onchange: () => void save({ sources: { [retailer.id]: { enabled: (toggle as HTMLInputElement).checked } } }) });
     const more = h("button", { type: "button", className: "icon-button", "aria-label": `${t("moreOptions")}: ${retailer.name}`, title: t("moreOptions"), "data-testid": `shop-menu-${retailer.id}`,
       onclick: () => menu(more, [
-        { label: source.keySaved ? t("shopChangeKey") : t("shopAddKey"), testID: "shop-key", run: () => keySheet(retailer, save) },
+        { label: source.keySaved ? t("shopChangeKey") : t("shopAddKey"), testID: "shop-key", run: () => keySheet(retailer, put) },
         { label: t("shopGetKey"), testID: "shop-get-key", run: () => void window.open(retailer.link, "_blank", "noopener") },
-        ...source.keySaved ? [{ label: t("shopRemoveKey"), icon: "trash", destructive: true, separatorBefore: true, testID: "shop-remove", run: () => void save({ sources: { [retailer.id]: { enabled: false, ...Object.fromEntries(retailer.fields.map(f => [f.id, null])) } } }) }] : []]) }, icon("more", 18));
+        ...source.keySaved ? [{ label: t("shopRemoveKey"), icon: "trash", destructive: true, separatorBefore: true, testID: "shop-remove", run: async () => {
+          if (await ask({ title: t("searchRemoveTitle", { name: retailer.name }), message: t("shopRemoveBody", { name: retailer.name }), confirm: t("remove"), destructive: true, testID: "shop-remove-confirm" }) === "confirm") await save({ sources: { [retailer.id]: { enabled: false, ...Object.fromEntries(retailer.fields.map(f => [f.id, null])) } } });
+        } }] : []]) }, icon("more", 18));
     return h("div", { className: "permission-row shop-row", "data-testid": `shop-row-${retailer.id}` }, icon("dollar", 18),
       h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, retailer.name), h("small", { "data-testid": `shop-state-${retailer.id}` }, source.keySaved ? `${t("shopKeySaved")} · ${state}` : state)), more, toggle);
   };
@@ -41,18 +44,20 @@ export async function shoppingSettings(options: { live(): boolean; refresh(): vo
 function keySheet(retailer: typeof retailers[number], save: (json: object) => Promise<unknown>) {
   const view = sheet({ testID: "shop-key-sheet", className: "shop-key-sheet", label: retailer.name });
   const inputs = retailer.fields.map(field => ({ id: field.id, input: h("input", { type: "password", autocomplete: "off", spellcheck: false, className: "shop-key-input", "aria-label": field.label(), "data-testid": `shop-field-${field.id}` }) as HTMLInputElement, label: field.label() }));
+  const problem = h("p", { className: "form-error", role: "alert", hidden: true, "data-testid": "shop-key-error" });
   const done = h("button", { type: "button", className: "button primary", "data-testid": "shop-key-save", onclick: async () => {
     const values = Object.fromEntries(inputs.map(item => [item.id, item.input.value.trim()]));
-    if (Object.values(values).some(value => !value)) { toast(t("shopKeyMissing")); return; }
+    if (Object.values(values).some(value => !value)) { problem.textContent = t("shopKeyMissing"); problem.hidden = false; inputs.find(item => !item.input.value.trim())?.input.focus(); return; }
     done.disabled = true;
-    await save({ sources: { [retailer.id]: { enabled: true, ...values } } }).finally(() => { done.disabled = false; });
-    view.close();
+    try { await save({ sources: { [retailer.id]: { enabled: true, ...values } } }); view.close(); }
+    catch (failure) { problem.textContent = hostText(failure instanceof Error ? failure.message : String(failure)); problem.hidden = false; inputs[0]?.input.focus(); }
+    finally { done.disabled = false; }
   } }, t("save")) as HTMLButtonElement;
   view.dialog.replaceChildren(
     h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, retailer.name),
       h("div", { className: "sheet-tools" }, h("button", { type: "button", className: "icon-button", "aria-label": t("close"), title: t("close"), onclick: () => view.close() }, icon("close", 20)))),
     h("div", { className: "sheet-body shop-key-body" }, h("p", { className: "settings-intro" }, t("shopKeyBody", { name: retailer.name })),
-      ...inputs.map(item => h("label", { className: "shop-key-field" }, h("span", {}, item.label), item.input)),
+      ...inputs.map(item => h("label", { className: "shop-key-field" }, h("span", {}, item.label), item.input)), problem,
       h("a", { href: retailer.link, target: "_blank", rel: "noopener", className: "shop-get-key" }, t("shopGetKey")),
       h("div", { className: "folder-actions" }, done)));
   inputs[0]?.input.focus();

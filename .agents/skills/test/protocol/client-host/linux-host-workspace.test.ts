@@ -11704,6 +11704,35 @@ test("Settings ST-06 with rich pages Data controls sub-pages use the Settings he
   });
 })), 120_000);
 
+test("Settings ST-07 with rich pages a rejected search address keeps the sheet and what you typed with an inline error; removing it asks first", async () => {
+  const previous = process.env.OPENOX_SEARCH_ENGINES; process.env.OPENOX_SEARCH_ENGINES = "1";
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`;
+      await skillsBrowser(async open => {
+        const page = await open(1280, "light");
+        await page.goto(`${base}/#/settings/websearch`); await page.reload();
+        const openSheet = async () => { await page.getByTestId("search-key-menu-searxng").click(); await page.getByTestId("search-key-edit").click(); await page.getByTestId("search-key-sheet").waitFor(); };
+        await openSheet();
+        await page.getByTestId("search-key-field").fill("ftp://not-a-search-server");
+        await page.getByTestId("search-key-save").click();
+        await page.getByTestId("search-key-error").waitFor();
+        expect(await page.getByTestId("search-key-sheet").isVisible()).toBe(true);
+        expect(await page.getByTestId("search-key-field").inputValue()).toBe("ftp://not-a-search-server");
+        await page.getByTestId("search-key-field").fill("https://searx.example.org");
+        await page.getByTestId("search-key-save").click();
+        await page.getByTestId("search-key-sheet").waitFor({ state: "detached" });
+        // Removing asks; Cancel keeps it.
+        await page.getByTestId("search-key-menu-searxng").click(); await page.getByTestId("search-key-remove").click();
+        await page.getByTestId("search-remove-confirm").waitFor();
+        await page.getByTestId("search-remove-confirm").getByRole("button", { name: "Cancel" }).click();
+        expect((await (await api("/api/web-search")).json() as { searxng?: string }).searxng).toMatch(/^https:\/\/searx\.example\.org\/?$/);
+        await page.context().close();
+      });
+    }));
+  } finally { if (previous === undefined) delete process.env.OPENOX_SEARCH_ENGINES; else process.env.OPENOX_SEARCH_ENGINES = previous; }
+}, 120_000);
+
 test("Settings ST-05 with rich pages every page only drills into its own sub-pages: no links to another Settings page", async () => {
   const keys = ["OPENOX_FOLDER_ACCESS", "OPENOX_SEARCH_ENGINES", "OPENOX_SHOPPING"] as const, previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   Object.assign(process.env, { OPENOX_FOLDER_ACCESS: "1", OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" });
