@@ -38,23 +38,26 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
   send(text: string, key: string): void; hold(): boolean; area(): HTMLElement | null; canHold(): boolean; conversation?(): number | null }) {
   const chat = () => { const id = options.conversation?.(); return `?${id ? `conversation=${id}&` : ""}language=${encodeURIComponent(locale)}`; };
   const button = h("button", { type: "button", className: "icon-button composer-mic", "data-testid": "dictate" }, icon("mic", 20));
+  // Voice input gate, like Muse: a tap records hands-free (Cancel, Stop to edit, or Send); there's no hold-to-talk.
+  const handsFree = () => mediaStatus.dictation === true;
+  const holding = () => options.hold() && !handsFree();
   const label = () => {
-    const hold = options.hold();
+    const hold = holding();
     button.classList.toggle("hold", hold);
-    button.setAttribute("aria-label", hold ? t("holdToTalk") : t("dictate"));
-    button.title = hold ? t("holdToTalkHint") : t("dictate");
+    button.setAttribute("aria-label", hold ? t("holdToTalk") : handsFree() ? t("dictateMessage") : t("dictate"));
+    button.title = hold ? t("holdToTalkHint") : handsFree() ? t("dictateMessage") : t("dictate");
   };
   label();
   button.addEventListener("click", event => {
     label();
-    if (options.hold() && event.detail !== 0) return;
+    if (holding() && event.detail !== 0) return;
     if (!active && !starting && !transcribing) void record({ kind: "tap" });
   });
-  button.addEventListener("contextmenu", event => { if (options.hold()) event.preventDefault(); });
+  button.addEventListener("contextmenu", event => { if (holding()) event.preventDefault(); });
   let gesture: HoldGesture | null = null;
   button.addEventListener("pointerdown", event => {
     label();
-    if (!options.hold() || active || starting || transcribing || gesture || event.button !== 0) return;
+    if (!holding() || active || starting || transcribing || gesture || event.button !== 0) return;
     if (!options.canHold()) { event.preventDefault(); return; }
     event.preventDefault();
     try { button.setPointerCapture(event.pointerId); } catch {}
@@ -102,9 +105,14 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
     const status = h("span", { className: "recording-status", "data-testid": "recording-status" }, t("releaseToSend"));
     const cancel = h("button", { type: "button", className: "icon-button", "aria-label": t("cancelDictation"), title: t("cancelDictation"), "data-testid": "dictation-cancel" }, icon("close", 20));
     const done = h("button", { type: "button", className: "icon-button dictation-done", "aria-label": t("stopDictation"), title: t("stopDictation"), "data-testid": "dictation-done" }, icon("check", 20));
-    const strip = mode.kind === "tap"
+    let sendAfter = false;
+    const free = handsFree() && mode.kind === "tap", controls = free ? museControls(cancel) : undefined;
+    const strip = free
+      ? h("div", { className: "recording-strip hands-free", role: "status", "aria-label": t("recording"), "data-testid": "recording" }, cancel, clock, h("span", { className: "level", "aria-hidden": "true" }, ...bars), controls!.stop, controls!.send)
+      : mode.kind === "tap"
       ? h("div", { className: "recording-strip", role: "status", "aria-label": t("recording"), "data-testid": "recording" }, cancel, h("span", { className: "level", "aria-hidden": "true" }, ...bars), clock, done)
       : h("div", { className: "recording-strip holding", role: "status", "aria-live": "polite", "data-testid": "recording" }, status, h("span", { className: "level", "aria-hidden": "true" }, ...bars));
+    if (free) fitRow(strip);
     row.classList.add("recording");
     if (mode.kind === "hold") { row.classList.add("holding"); button.classList.add("active"); }
     row.insertBefore(strip, row.firstChild);
@@ -153,8 +161,11 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
     };
     const transcribe = async (blob: Blob) => {
       transcribing = true;
-      strip.setAttribute("aria-label", t(mode.kind === "hold" ? "transcribingAndSending" : "transcribing"));
-      strip.replaceChildren(h("span", { className: "spinner small", "aria-hidden": "true" }),
+      const sending = mode.kind === "hold" || sendAfter;
+      strip.setAttribute("aria-label", t(sending ? "transcribingAndSending" : "transcribing"));
+      // Hands-free keeps the strip (same height) and shows the spinner on Stop, like Muse.
+      if (controls) controls.finishing();
+      else strip.replaceChildren(h("span", { className: "spinner small", "aria-hidden": "true" }),
         h("span", { className: "recording-time", "data-testid": "recording-status" }, mode.kind === "hold" ? t("transcribingAndSending") : t("transcribing")));
       try {
         const response = await fetch(`/api/media/transcriptions${chat()}`, { method: "POST", body: blob, headers: { "content-type": blob.type }, credentials: "same-origin" });
@@ -162,7 +173,7 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
         if (!response.ok) throw new APIError(response.status, body.error ?? `HTTP ${response.status}`);
         const text = body.text?.trim();
         if (!text) toast(mode.kind === "hold" ? t("noSpeechSent") : t("nothingHeard"), "error");
-        else if (mode.kind === "hold") options.send(text, key);
+        else if (mode.kind === "hold" || sendAfter) options.send(text, key);
         else options.insert(text, key);
       } catch (error) { toast(message(error), "error"); }
       finally { reset(); }
@@ -178,6 +189,8 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
     }, { once: true });
     cancel.addEventListener("click", () => finish(false));
     done.addEventListener("click", () => finish(true));
+    controls?.stop.addEventListener("click", () => finish(true));
+    controls?.send.addEventListener("click", () => { sendAfter = true; finish(true); });
     active = { cancel: () => finish(false) };
     if (mode.kind === "hold") mode.gesture.session = {
       move: (x, y) => {
@@ -204,7 +217,18 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
       toast(message(error), "error");
       return;
     }
-    if (mode.kind === "tap") done.focus({ preventScroll: true });
+    if (mode.kind === "tap") (controls?.stop ?? done).focus({ preventScroll: true });
+  }
+
+  // The recording strip takes the composer row's place at the same height, so the composer doesn't jump (like Muse).
+  function fitRow(strip: HTMLElement) { const height = Math.round(row.getBoundingClientRect().height); if (height) { strip.style.height = `${height}px`; strip.style.minHeight = "0"; } }
+
+  // Muse's recording controls on the right: Stop (spinner while finishing) and Send.
+  function museControls(cancel: HTMLElement) {
+    cancel.setAttribute("aria-label", t("cancelRecording")); cancel.title = t("cancelRecording");
+    const stop = h("button", { type: "button", className: "icon-button dictation-stop", "aria-label": t("stopRecording"), title: t("stopRecording"), "data-testid": "dictation-stop" }, icon("stop", 18)) as HTMLButtonElement;
+    const send = h("button", { type: "button", className: "icon-button dictation-send", "aria-label": t("send"), title: t("send"), "data-testid": "dictation-send" }, icon("send", 18)) as HTMLButtonElement;
+    return { stop, send, finishing: () => { stop.disabled = send.disabled = true; (cancel as HTMLButtonElement).disabled = true; stop.replaceChildren(h("span", { className: "spinner small", "aria-hidden": "true" })); } };
   }
 
   // This device's speech recognition (Safari, Chrome): it listens live and hands back the final text.
@@ -221,8 +245,12 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
     const cancel = h("button", { type: "button", className: "icon-button", "aria-label": t("cancelDictation"), title: t("cancelDictation"), "data-testid": "dictation-cancel" }, icon("close", 20));
     const done = h("button", { type: "button", className: "icon-button dictation-done", "aria-label": t("stopDictation"), title: t("stopDictation"), "data-testid": "dictation-done" }, icon("check", 20));
     const label = h("span", { className: "recording-status", "data-testid": "recording-status" }, t("releaseToSend"));
-    const strip = mode.kind === "tap" ? h("div", { className: "recording-strip listening", role: "status", "aria-label": t("recording"), "data-testid": "recording" }, cancel, heard, clock, done)
+    let sendAfter = false;
+    const controls = handsFree() && mode.kind === "tap" ? museControls(cancel) : undefined;
+    const strip = controls ? h("div", { className: "recording-strip hands-free listening", role: "status", "aria-label": t("recording"), "data-testid": "recording" }, cancel, clock, heard, controls.stop, controls.send)
+      : mode.kind === "tap" ? h("div", { className: "recording-strip listening", role: "status", "aria-label": t("recording"), "data-testid": "recording" }, cancel, heard, clock, done)
       : h("div", { className: "recording-strip holding listening", role: "status", "aria-live": "polite", "data-testid": "recording" }, label, heard);
+    if (controls) fitRow(strip);
     row.classList.add("recording"); if (mode.kind === "hold") { row.classList.add("holding"); button.classList.add("active"); }
     row.insertBefore(strip, row.firstChild);
     const started = performance.now();
@@ -247,12 +275,14 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
       const text = (finals + (keep ? interim : "")).trim();
       if (failed) toast(failed, "error");
       else if (keep && !text) toast(mode.kind === "hold" ? t("noSpeechSent") : t("nothingHeard"), "error");
-      else if (keep && mode.kind === "hold") options.send(text, key);
+      else if (keep && (mode.kind === "hold" || sendAfter)) options.send(text, key);
       else if (keep) options.insert(text, key);
       if (mode.kind === "tap" && textarea.isConnected) textarea.focus({ preventScroll: true });
     };
     cancel.addEventListener("click", () => finish(false));
     done.addEventListener("click", () => finish(true));
+    controls?.stop.addEventListener("click", () => finish(true));
+    controls?.send.addEventListener("click", () => { sendAfter = true; finish(true); });
     active = { cancel: () => finish(false) };
     if (mode.kind === "hold") mode.gesture.session = {
       move: (x, y) => {
@@ -266,7 +296,7 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
       interrupt: () => { if (!stopping) toast(t("recordingInterrupted"), "error"); finish(false); },
     };
     try { recognition.start(); } catch { recognition.onend?.(); return; }
-    if (mode.kind === "tap") done.focus({ preventScroll: true });
+    if (mode.kind === "tap") (controls?.stop ?? done).focus({ preventScroll: true });
   }
   return button;
 }

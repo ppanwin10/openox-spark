@@ -11656,13 +11656,62 @@ test("Voice input VI-06/07 with rich pages Voice and avatar has a Voice input su
         await page.getByTestId("dictate").click();
         await page.getByTestId("recording-heard").filter({ hasText: "Book a table" }).waitFor();
         if (out) await page.screenshot({ path: join(out, "vi-listening.png"), animations: "disabled" });
-        await page.getByTestId("dictation-done").click();
+        await page.getByTestId("dictation-stop").click();
         await page.getByTestId("recording").waitFor({ state: "detached" });
         expect(await page.getByTestId("composer-input").inputValue()).toBe("Book a table for two on Friday");
       });
     }));
   } finally { if (previous === undefined) delete process.env.OPENOX_VOICE_INPUT; else process.env.OPENOX_VOICE_INPUT = previous; }
   expect(problems).toEqual([]);
+}, 300_000);
+
+test("Voice input VI-08 like Muse, tapping the mic records hands-free in the same composer height (no hold hint): Cancel, Stop to edit, or Send", async () => {
+  const previous = process.env.OPENOX_VOICE_INPUT; process.env.OPENOX_VOICE_INPUT = "1";
+  const out = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      await learnProvider();
+      const base = `http://127.0.0.1:${host!.port}`;
+      await skillsBrowser(async open => {
+        for (const width of [390, 1280]) {
+          const page = await open(width, "light");
+          await page.addInitScript(() => {
+            class Fake { lang = ""; continuous = false; interimResults = false; onresult: any = null; onerror: any = null; onend: any = null;
+              start() { setTimeout(() => this.onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript: "Book a table for two" }], { isFinal: true })] }), 200); }
+              stop() { setTimeout(() => this.onend?.(), 50); } abort() { setTimeout(() => this.onend?.(), 50); } }
+            (window as any).SpeechRecognition = Fake;
+          });
+          await page.goto(`${base}/#/`); await page.reload();
+          const composer = page.getByTestId("composer"), mic = page.getByTestId("dictate");
+          await mic.waitFor();
+          expect(await mic.getAttribute("aria-label")).toBe("Dictate a message");
+          const before = (await composer.boundingBox())!.height;
+          // A plain tap starts recording; no "hold to talk" hint.
+          await mic.tap().catch(() => mic.click());
+          await page.getByTestId("recording").waitFor();
+          expect(await page.locator(".toast").filter({ hasText: /hold/i }).count()).toBe(0);
+          for (const id of ["dictation-cancel", "recording-time", "dictation-stop", "dictation-send"]) await page.getByTestId(id).waitFor();
+          await page.getByTestId("recording-heard").filter({ hasText: "Book a table" }).waitFor();
+          if (out) await page.screenshot({ path: join(out, `vi8-${width}-recording.png`), animations: "disabled" });
+          expect(Math.abs((await composer.boundingBox())!.height - before)).toBeLessThanOrEqual(2);
+          // Cancel keeps nothing.
+          await page.getByTestId("dictation-cancel").click(); await page.getByTestId("recording").waitFor({ state: "detached" });
+          expect(await page.getByTestId("composer-input").inputValue()).toBe("");
+          // Stop puts the words in the composer to edit.
+          await mic.click(); await page.getByTestId("recording-heard").filter({ hasText: "Book a table" }).waitFor();
+          await page.getByTestId("dictation-stop").click(); await page.getByTestId("recording").waitFor({ state: "detached" });
+          expect(await page.getByTestId("composer-input").inputValue()).toBe("Book a table for two");
+          await page.getByTestId("composer-input").fill("");
+          // Send stops and sends in one tap.
+          await mic.click(); await page.getByTestId("recording-heard").filter({ hasText: "Book a table" }).waitFor();
+          const posted = page.waitForRequest(request => request.method() === "POST" && /\/api\/conversations\/\d+\/messages$/.test(new URL(request.url()).pathname), { timeout: 10_000 });
+          await page.getByTestId("dictation-send").click(); await page.getByTestId("recording").waitFor({ state: "detached" });
+          expect(JSON.parse((await posted).postData() ?? "{}").text).toBe("Book a table for two");
+          await page.context().close();
+        }
+      });
+    }));
+  } finally { if (previous === undefined) delete process.env.OPENOX_VOICE_INPUT; else process.env.OPENOX_VOICE_INPUT = previous; }
 }, 300_000);
 
 test("Rich answers RA-14 like Muse, where-is-it-cheapest questions get an early first answer with the stores still to check, and the follow-up checks stores' live prices in a visible search-only browser job", async () => {

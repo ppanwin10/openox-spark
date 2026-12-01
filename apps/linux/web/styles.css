@@ -2491,3 +2491,11 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 
 /* Skills sheet (from Identity): same readable secondary text as Settings cards */
 :root[data-rich-pages] .skills-sheet :is(.settings-card, .permission-card) { --text-secondary: light-dark(#5C5C5C, #B4B6B9); --text-tertiary: var(--text-secondary); }
+
+/* Hands-free dictation like Muse (voice input gate): Cancel | timer + waveform | Stop | Send, same height as the composer row */
+.recording-strip.hands-free { gap: 8px; padding-left: 0; }
+.recording-strip.hands-free .level { justify-content: flex-start; }
+.recording-strip.hands-free .recording-heard { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
+.dictation-stop { color: var(--text); }
+.dictation-send, .dictation-send:hover { background: var(--primary-bg); color: var(--primary-text); }
+.dictation-stop:disabled, .dictation-send:disabled { opacity: .6; }
