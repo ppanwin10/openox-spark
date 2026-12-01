@@ -4738,7 +4738,8 @@ test("Muse pages MP-16 with rich answers a Feed post has Muse's hover toolbar: R
     await page.locator(".feed-reactions button", { hasText: "👍" }).click();
     await post.locator(".feed-post-reaction").waitFor();
     expect(await post.locator(".feed-post-reaction").innerText()).toBe("👍");
-    const lastID = before.at(-1)!.slice("feed-post-".length);
+    const reacted = (await post.getAttribute("data-testid"))!;
+    const lastID = before.filter(id => id !== reacted).at(-1)!.slice("feed-post-".length);
     const listed = await (await api("/api/feed?limit=60")).json() as { items: { id: string; revision: number }[] };
     const last = listed.items.find(item => item.id === lastID)!;
     expect((await api(`/api/feed/items/${lastID}`, { method: "PATCH", json: { expectedRevision: last.revision, reaction: "😮" } })).status).toBe(200);
