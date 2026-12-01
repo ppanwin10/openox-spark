@@ -38,7 +38,9 @@ const spaced = new RegExp(`(?<=[${cjk}])\\s+(?=[${cjk}\\d，。！？、；：�
 // Models sometimes wrap a transcript in Markdown; dictated text is plain.
 const unformat = (text: string) => text.replace(/^```[a-z]*\s*|\s*```$/gi, "").split("\n").map(line => line.replace(/^\s*(?:>\s*)+/, "")).join("\n")
   .replace(/(\*\*|__)(.+?)\1/g, "$2").replace(/(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])/g, "$1");
-export const tidyTranscript = (text: string) => unformat(text.trim()).trim().replace(spaced, "");
+// Asked about silence, models sometimes answer with a timestamp ("00:00") or dots; that isn't speech.
+const nothingSaid = /^[\s\d:.,;\-–—()[\]…]*$/;
+export const tidyTranscript = (text: string) => { const tidy = unformat(text.trim()).trim().replace(spaced, ""); return nothingSaid.test(tidy) ? "" : tidy; };
 const baseType = (type: string) => { const value = type.split(";", 1)[0]!.trim().toLowerCase(); return value === "audio/x-m4a" || value === "audio/m4a" ? "audio/mp4" : value || "audio/webm"; };
 
 export function voiceInput(context: VMContext, media: MediaClient) {

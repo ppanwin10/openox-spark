@@ -84,6 +84,12 @@ test("VI-01b: formatting a model adds (quote marks, bold, code fences) is remove
   });
 }, 60_000);
 
+test("VI-09: a silent recording that a model answers with only a timestamp comes back empty", async () => {
+  for (const said of ["00:00", " 00:00:00.000 ", "[00:00]", "..."]) await session({ OPENOX_VOICE_INPUT: "1" }, { provider: "gemini", geminiText: said }, async run => {
+    expect((await transcribe(run)).body.text).toBe("");
+  });
+}, 60_000);
+
 test("VI-02: with OpenAI chosen, OpenAI transcribes and its key stays on the Host", async () => {
   await session({ OPENOX_VOICE_INPUT: "1" }, { provider: "custom" }, async run => {
     await run.host.providers.setKey("openai", "sk-openai-fixture");

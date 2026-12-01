@@ -2047,7 +2047,9 @@ const memoryVisits = new WeakSet<object>();
 function memoryIntent() {
   const route = state.route;
   const skill = cachedSkills()?.find(row => row.name === "import-memory");
-  if (route.name !== "chat" || route.id !== null || state.temporaryDraft || !composerRefs || composerRefs.textarea.value || state.attachments.length || state.uploading
+  // Rich pages: once shown on this visit, the chip stays while typing or dictating, so the chat box doesn't jump.
+  const typing = !!composerRefs?.textarea.value && !(state.settings?.features?.richPages && memoryVisits.has(route));
+  if (route.name !== "chat" || route.id !== null || state.temporaryDraft || !composerRefs || typing || state.attachments.length || state.uploading
     || state.pendingServices.length || isBusy() || state.sending || editingHere() || !skill?.builtIn || !skill.enabled || !state.settings?.providers.some(provider => provider.configured)) return false;
   if (memoryVisits.has(route)) return true;
   if (document.querySelector("dialog[open]")) return false;

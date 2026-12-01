@@ -11714,6 +11714,47 @@ test("Voice input VI-08 like Muse, tapping the mic records hands-free in the sam
   } finally { if (previous === undefined) delete process.env.OPENOX_VOICE_INPUT; else process.env.OPENOX_VOICE_INPUT = previous; }
 }, 300_000);
 
+test("Voice input VI-10 composer buttons share one size, and a silent recording leaves the composer empty with Send off", async () => {
+  const previous = process.env.OPENOX_VOICE_INPUT; process.env.OPENOX_VOICE_INPUT = "1";
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      await learnProvider();
+      const base = `http://127.0.0.1:${host!.port}`;
+      await skillsBrowser(async open => {
+        for (const width of [390, 1280]) {
+          const page = await open(width, "light");
+          // A recogniser that hears nothing, then ends.
+          await page.addInitScript(() => {
+            class Silent { lang = ""; continuous = false; interimResults = false; onresult: any = null; onerror: any = null; onend: any = null;
+              start() {} stop() { setTimeout(() => this.onend?.(), 50); } abort() { setTimeout(() => this.onend?.(), 50); } }
+            (window as any).SpeechRecognition = Silent;
+          });
+          await page.goto(`${base}/#/`); await page.reload();
+          const sizes = async () => page.evaluate(() => [...document.querySelectorAll("[data-testid=composer] .composer-row button")].filter(b => b.getClientRects().length)
+            .map(b => { const r = b.getBoundingClientRect(); return `${Math.round(r.width)}x${Math.round(r.height)}`; }));
+          // The chat box keeps its height while typing, even with a suggestion chip showing.
+          const height = async () => Math.round((await page.getByTestId("composer").boundingBox())!.height);
+          await page.getByTestId("composer-input").click(); const empty = await height();
+          await page.getByTestId("composer-input").fill("Hello");
+          expect(await height()).toBe(empty);
+          expect(new Set(await sizes()).size).toBe(1);
+          await page.getByTestId("composer-input").fill("");
+          await page.getByTestId("dictate").click(); await page.getByTestId("recording").waitFor();
+          expect(new Set(await sizes()).size).toBe(1);
+          expect(await height()).toBe(empty);
+          for (const finish of ["dictation-cancel", "dictation-stop"]) {
+            if (finish === "dictation-stop") { await page.getByTestId("dictate").click(); await page.getByTestId("recording").waitFor(); }
+            await page.getByTestId(finish).click(); await page.getByTestId("recording").waitFor({ state: "detached" });
+            expect(await page.getByTestId("composer-input").inputValue()).toBe("");
+            expect(await page.locator("[data-testid=send]:visible:enabled").count()).toBe(0);
+          }
+          await page.context().close();
+        }
+      });
+    }));
+  } finally { if (previous === undefined) delete process.env.OPENOX_VOICE_INPUT; else process.env.OPENOX_VOICE_INPUT = previous; }
+}, 300_000);
+
 test("Rich answers RA-14 like Muse, where-is-it-cheapest questions get an early first answer with the stores still to check, and the follow-up checks stores' live prices in a visible search-only browser job", async () => {
   const { continuationPrompt } = await import("../../../../../packages/agent/src/adapters/linux/evidence");
   const follow = continuationPrompt("KitchenAid, Target and Best Buy live prices", true);

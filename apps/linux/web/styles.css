@@ -2499,3 +2499,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .dictation-stop { color: var(--text); }
 .dictation-send, .dictation-send:hover { background: var(--primary-bg); color: var(--primary-text); }
 .dictation-stop:disabled, .dictation-send:disabled { opacity: .6; }
+
+/* Composer buttons share one 44px tap target (rich pages); Send keeps its 36px circle inside it, idle and while recording */
+.muse-shell .composer .send-button, .muse-shell .composer .dictation-send { width: 44px; height: 44px; padding: 4px; background-clip: content-box; }
+.muse-shell .composer .dictation-send:hover { background-clip: content-box; }

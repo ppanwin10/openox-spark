@@ -123,6 +123,7 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
     audio.createMediaStreamSource(stream).connect(analyser);
     const samples = new Uint8Array(analyser.fftSize);
     const levels: number[] = [];
+    let loudest = 0;
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const started = performance.now();
     let save = true, stopping = false, cancelling = false;
@@ -136,6 +137,7 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
       analyser.getByteTimeDomainData(samples);
       let sum = 0;
       for (const sample of samples) sum += ((sample - 128) / 128) ** 2;
+      loudest = Math.max(loudest, Math.min(1, Math.sqrt(sum / samples.length) * 4));
       if (!reducedMotion.matches) {
         levels.push(Math.min(1, Math.sqrt(sum / samples.length) * 4));
         if (levels.length > bars.length) levels.shift();
@@ -184,7 +186,9 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
       for (const track of stream.getTracks()) track.stop();
       void audio.close().catch(() => {});
       active = null;
-      if (save && chunks.length) void transcribe(new Blob(chunks, { type: recorder.mimeType || type || "audio/webm" }));
+      // Hands-free: a recording that stayed near silence isn't sent anywhere (models invent text for silence).
+      if (save && chunks.length && free && loudest < 0.04) { toast(t("nothingHeard"), "error"); reset(); }
+      else if (save && chunks.length) void transcribe(new Blob(chunks, { type: recorder.mimeType || type || "audio/webm" }));
       else reset();
     }, { once: true });
     cancel.addEventListener("click", () => finish(false));
