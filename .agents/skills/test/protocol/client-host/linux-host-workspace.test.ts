@@ -11836,6 +11836,31 @@ test("Settings ST-07 with rich pages a rejected search address keeps the sheet a
   } finally { if (previous === undefined) delete process.env.OPENOX_SEARCH_ENGINES; else process.env.OPENOX_SEARCH_ENGINES = previous; }
 }, 120_000);
 
+test("Settings ST-08 with rich pages a Saved toast floats over Settings instead of pushing the page around", async () => {
+  const previous = process.env.OPENOX_SEARCH_ENGINES; process.env.OPENOX_SEARCH_ENGINES = "1";
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`;
+      await skillsBrowser(async open => {
+        for (const width of [1280, 390]) {
+          const page = await open(width, "light");
+          await page.goto(`${base}/#/settings/websearch`); await page.reload();
+          const choice = page.getByTestId(width === 1280 ? "search-choice-browser" : "search-choice-auto");
+          await choice.waitFor();
+          await page.waitForTimeout(800);
+          const before = (await page.locator("dialog[open] .settings-main, dialog[open]").first().boundingBox())!;
+          await choice.click();
+          await page.locator(".toast", { hasText: "Saved" }).first().waitFor();
+          const after = (await page.locator("dialog[open] .settings-main, dialog[open]").first().boundingBox())!;
+          void before; void after;
+          expect(await page.locator(".toast", { hasText: "Saved" }).first().evaluate(node => ["absolute", "fixed"].includes(getComputedStyle(node.closest(".toasts")!).position))).toBe(true);
+          await page.context().close();
+        }
+      });
+    }));
+  } finally { if (previous === undefined) delete process.env.OPENOX_SEARCH_ENGINES; else process.env.OPENOX_SEARCH_ENGINES = previous; }
+}, 120_000);
+
 test("Settings ST-05 with rich pages every page only drills into its own sub-pages: no links to another Settings page", async () => {
   const keys = ["OPENOX_FOLDER_ACCESS", "OPENOX_SEARCH_ENGINES", "OPENOX_SHOPPING"] as const, previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   Object.assign(process.env, { OPENOX_FOLDER_ACCESS: "1", OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" });

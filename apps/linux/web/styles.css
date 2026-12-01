@@ -2639,3 +2639,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 @media (max-width: 700px) { .proactive-alerts { top: calc(60px + var(--safe-top, 0px)); } }
 /* Browser viewer (watch): the page starts below the "<name> is working" banner instead of under it. */
 .muse-viewer:not([data-mode="control"]) .muse-viewer-body > .viewer-stage { margin-top: 72px; }
+/* Settings (rich pages): feedback floats at the bottom of the dialog instead of taking room from the page. */
+:root[data-rich-pages] .settings-dialog > .toasts { position: absolute; z-index: 5; left: 50%; bottom: calc(16px + var(--safe-bottom, 0px)); transform: translateX(-50%);
+  width: min(420px, calc(100% - 32px)); max-height: none; padding: 0; overflow: visible; pointer-events: none; }
+:root[data-rich-pages] .settings-dialog > .toasts > * { pointer-events: auto; }
