@@ -2073,6 +2073,10 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .feed-post-tools .icon-button { width: 32px; height: 32px; }
 .feed-post:hover .feed-post-tools, .feed-post:focus-within .feed-post-tools { opacity: 1; pointer-events: auto; }
 @media (hover: none) { .feed-post-tools { display: none; } }
+@media (hover: none), (pointer: coarse) {
+  .feed-post.show-tools .feed-post-tools { display: flex; opacity: 1; pointer-events: auto; }
+  .feed-post-tools .icon-button { width: 44px; height: 44px; }
+}
 .feed-reactions { position: absolute; top: -50px; right: 116px; z-index: 3; display: flex; gap: 4px; padding: 6px 8px; border-radius: 24px; background: var(--surface-secondary); box-shadow: 0 4px 16px rgb(0 0 0 / 0.3); }
 .feed-reactions button { width: 36px; height: 36px; border: 0; border-radius: 50%; background: transparent; font-size: 24px; line-height: 36px; cursor: pointer; }
 .feed-reactions button:hover, .feed-reactions button[aria-pressed="true"] { background: var(--surface); }

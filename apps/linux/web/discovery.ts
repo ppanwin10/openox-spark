@@ -213,7 +213,9 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
         } }, icon("smile", 18));
       const tools = h("div", { className: "feed-post-tools", hidden: stale }, reactButton,
         h("button", { type: "button", className: "icon-button", "aria-label": t("feedReply"), title: t("feedReply"), onclick: () => host.discuss(item) }, icon("reply", 18)));
-      return h("article", { className: `feed-post${item.hidden ? " hidden-item" : ""}`, "data-testid": `feed-post-${item.id}` }, tools,
+      // Touch screens have no hover: a tap on the post shows React and Reply.
+      return h("article", { className: `feed-post${item.hidden ? " hidden-item" : ""}`, "data-testid": `feed-post-${item.id}`,
+        onclick: (event: Event) => { if (matchMedia("(hover: none), (pointer: coarse)").matches && !(event.target as Element).closest("a, button")) (event.currentTarget as HTMLElement).classList.toggle("show-tools"); } }, tools,
         h("span", { className: "feed-post-icon", "aria-hidden": "true" }, item.icon),
         h("div", { className: "feed-post-main" },
           h("header", { className: "feed-post-heading" }, h("h2", {}, item.name), h("small", {}, relativeTime(Date.parse(item.updatedAt))), options),

@@ -4731,6 +4731,24 @@ test("Muse pages MP-16 with rich answers a Feed post has Muse's hover toolbar: R
     await page.getByTestId("composer-input").waitFor();
     expect(await page.getByTestId("composer-input").inputValue()).toContain("Hisense");
     await context.close();
+    // Touch screens: a tap on the post shows React and Reply (there's no hover).
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block", hasTouch: true, isMobile: true });
+    const touch = await phone.newPage();
+    await touch.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+    const code = (await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string }).code;
+    await touch.goto(base); await touch.getByTestId("pair-code").fill(code); await touch.getByTestId("pair-name").fill("Touch"); await touch.getByTestId("pair-submit").click();
+    await touch.getByTestId("onboarding-start").click(); await touch.getByTestId("onboarding").waitFor({ state: "hidden" });
+    await touch.goto(`${base}/#/feed`); await touch.reload();
+    const tapped = touch.locator('[data-testid^="feed-post-"]').filter({ hasText: "Hisense" });
+    await tapped.locator("h2").tap();
+    const react = tapped.getByRole("button", { name: "React", exact: true });
+    await react.waitFor({ state: "visible" });
+    const size = (await react.boundingBox())!;
+    expect(size.width).toBeGreaterThanOrEqual(44); expect(size.height).toBeGreaterThanOrEqual(44);
+    await react.tap();
+    expect(await touch.locator(".feed-reactions button").count()).toBe(6);
+    if (process.env.OPENOX_TEST_ARTIFACTS) await touch.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "feed-react-390.png"), animations: "disabled" });
+    await phone.close();
   } finally { await browser.close(); }
 }, true)), 120_000);
 
