@@ -11818,8 +11818,8 @@ test("Bubbles BA-02 with rich pages a card list is its own Muse bubble, one card
       expect(view.list.width).toBe(Math.min(370, width - 32));
       expect(new Set(view.rows.map(row => row.left)).size).toBe(1);
       expect(view.rows[1]!.top).toBeGreaterThan(view.rows[0]!.top);
-      // Every card has its image spot, like Muse; without a photo it's a neutral tile.
-      for (const row of view.rows) { expect(row.bg).toBe("rgba(0, 0, 0, 0)"); expect(row.border).toBe("0px"); expect(row.media).toBe("104x104"); }
+      // These cards have no photo, so there is no empty image tile.
+      for (const row of view.rows) { expect(row.bg).toBe("rgba(0, 0, 0, 0)"); expect(row.border).toBe("0px"); expect(row.media).toBe("0x0"); }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
       if (out) await page.screenshot({ path: join(out, `ba2-${theme}-${width}.png`), animations: "disabled" });
       await page.context().close();
@@ -11865,6 +11865,7 @@ test("Bubbles BA-03 with rich pages opening a card shows a Muse-style product pa
       if (out) await page.screenshot({ path: join(out, `ba3-${theme}-${width}.png`), animations: "disabled" });
       // More like this switches the panel to the other card in the list.
       expect(await panel.getByTestId("product-more").count()).toBe(1);
+      expect(await panel.locator(".product-more-image").count()).toBe(0);
       await panel.getByTestId("product-more").click();
       expect((await panel.getByTestId("product-title").textContent())?.trim()).toBe("Gel Dedicate 9");
       if (theme === "dark" && width === 1280) {

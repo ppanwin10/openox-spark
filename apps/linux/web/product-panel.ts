@@ -53,7 +53,7 @@ export function openProductPanel(card: HTMLElement, act: PanelActions) {
           h("div", { className: "product-panel-more-items" }, ...others.map(other => {
             const it = itemOf(other);
             return h("button", { type: "button", className: "product-more", "data-testid": "product-more", onclick: () => show(other) },
-              h("span", { className: `product-more-image${it.image ? "" : " placeholder"}` }, it.image ? h("img", { src: it.image, alt: "" }) : null),
+              it.image ? h("span", { className: "product-more-image" }, h("img", { src: it.image, alt: "" })) : null,
               h("span", { className: "product-more-title" }, it.title), it.price ? h("span", { className: "product-more-price" }, it.price) : null);
           }))) : null));
     view.dialog.querySelector<HTMLElement>(".product-panel-body")!.scrollTop = 0;
