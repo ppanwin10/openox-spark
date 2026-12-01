@@ -1242,6 +1242,9 @@ test("Browsers tab BT-01 with rich pages and several browsers, the agent's Brows
         await page.waitForFunction(() => / finished$/.test(document.querySelector("[data-testid=viewer-banner-text]")?.textContent ?? "")
           && (document.querySelector(".muse-viewer-bar .viewer-host")?.textContent ?? "").includes("Completed · 127.0.0.1"), undefined, { timeout: 10_000 });
         await page.locator(".viewer-frame[src]").waitFor({ timeout: 10_000 });
+        // The page shows below the banner, not under it.
+        const [banner, stage] = await Promise.all([page.getByTestId("viewer-banner").boundingBox(), page.getByTestId("viewer-stage").boundingBox()]);
+        expect(stage!.y).toBeGreaterThanOrEqual(banner!.y + banner!.height);
         if (out) await page.screenshot({ path: join(out, `bt-${width}-watch.png`), animations: "disabled" });
         await page.getByTestId("viewer-take-over").click();
         expect(await viewer.getAttribute("data-mode")).toBe("control");

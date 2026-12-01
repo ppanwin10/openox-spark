@@ -2637,3 +2637,5 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .proactive-alerts:empty { display: none; }
 .proactive-alerts .toast.proactive-alert { box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16); }
 @media (max-width: 700px) { .proactive-alerts { top: calc(60px + var(--safe-top, 0px)); } }
+/* Browser viewer (watch): the page starts below the "<name> is working" banner instead of under it. */
+.muse-viewer:not([data-mode="control"]) .muse-viewer-body > .viewer-stage { margin-top: 72px; }
