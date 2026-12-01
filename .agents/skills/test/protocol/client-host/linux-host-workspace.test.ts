@@ -12056,6 +12056,9 @@ test("Settings ST-13 with rich pages an invalid ZIP code is flagged under the fi
       await skillsBrowser(async open => {
         const page = await open(390, "light");
         await page.goto(`${base}/#/settings/browser`); await page.reload();
+        await page.getByTestId("browser-settings").waitFor();
+        // On a phone Settings opens without a ringed back button: focus is on the dialog, not the first control.
+        expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("settings");
         await page.getByTestId("browser-shopping").click();
         await page.getByTestId("shopping-settings").waitFor();
         // Phones: a switch's touch area is at least 44pt tall, though it looks the same size.

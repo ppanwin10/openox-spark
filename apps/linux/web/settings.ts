@@ -212,7 +212,7 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
   if (!dialog.open) dialog.showModal();
   placeToasts();
   [dialog.querySelector<HTMLElement>(current ? richSettings() ? '.settings-tab[aria-current="page"]' : `[data-testid="settings-tab-${current}"]` : ".settings-tab"),
-    dialog.querySelector<HTMLElement>('[data-testid="settings-back"]'), dialog].find(element => element?.getClientRects().length)?.focus({ preventScroll: true });
+    richSettings() ? null : dialog.querySelector<HTMLElement>('[data-testid="settings-back"]'), dialog].find(element => element?.getClientRects().length)?.focus({ preventScroll: true });
 }
 
 export function closeSettings() {

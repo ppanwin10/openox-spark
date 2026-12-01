@@ -2663,3 +2663,4 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-rich-pages] .switch { border: 10px solid transparent; background-clip: padding-box; width: 60px; height: 44px; margin: -10px; }
   :root[data-rich-pages] .permission-protocol .switch { border-width: 11px 10px; width: 56px; height: 44px; margin: -11px -10px; }
 }
+.settings-dialog:focus-visible { outline: none; }
