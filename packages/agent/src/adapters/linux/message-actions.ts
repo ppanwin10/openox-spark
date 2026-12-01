@@ -23,10 +23,11 @@ export const reactionSchema = Type.Object({ ref: messageRefSchema, emoji: emojiS
   requestId: Type.String({ pattern: uuid }) }, { additionalProperties: false });
 const stateSchema = Type.Object({ version: Type.Literal(1), revision: integer,
   reactions: Type.Record(Type.String({ pattern: sourcePattern, maxLength: 80 }), emojiSchema),
+  agent: Type.Optional(Type.Record(Type.String({ pattern: sourcePattern, maxLength: 80 }), emojiSchema)),
   requests: Type.Record(Type.String({ pattern: uuid }), Type.Object({ owner: Type.String({ pattern: uuid }), proof: revision,
     source: Type.String({ pattern: sourcePattern, maxLength: 80 }), sourceRevision: revision, revision: integer }, { additionalProperties: false })),
 }, { additionalProperties: false });
-type ActionState = { version: 1; revision: number; reactions: Record<string, ReactionEmoji | null>;
+type ActionState = { version: 1; revision: number; reactions: Record<string, ReactionEmoji | null>; agent?: Record<string, ReactionEmoji | null>;
   requests: Record<string, { owner: string; proof: string; source: string; sourceRevision: string; revision: number }> };
 type Admission = SubmissionProof & { submission: number };
 export type MessageSubmission = { owner: string; epoch: number; reply?: MessageRef;
@@ -122,7 +123,7 @@ export class ProfileMessageActions {
         if (Buffer.byteLength(JSON.stringify(entry)) > limits.sourceBytes) { limited = true; continue; }
         for (const part of await this.parts(tx, id, metadata.fields, entry)) {
           const target = { ref: { profileId: this.profileId, conversationId: id, source: part.source, revision: digest(part.text), epoch },
-            role: part.role, emoji: state.reactions[part.source] ?? null };
+            role: part.role, emoji: state.reactions[part.source] ?? null, ...state.agent?.[part.source] ? { agentEmoji: state.agent[part.source]! } : {} };
           const bytes = Buffer.byteLength(JSON.stringify([part.source, target]));
           if (count >= limits.targets || size + bytes > limits.projectionBytes - 128) return { revision: state.revision, targets, limited: true };
           targets[part.source] = target;
@@ -165,6 +166,23 @@ export class ProfileMessageActions {
       if (Buffer.byteLength(JSON.stringify(next)) > limits.metadataBytes) throw new OxError("limit_exceeded", "Original message-action metadata is full; nothing was pruned.");
       metadata.fields.messageActions = next as unknown as JsonObject;
       return { ...this.reactionProof(next, input.requestId), replayed: false, inputApplied: true };
+    });
+  }
+  /** The agent's own reaction to one of the user's messages (rich answers). Separate from the user's reactions and their revision, so it never conflicts with a user's save. */
+  async agentReact(id: number, source: string, emoji: ReactionEmoji) {
+    if (!reactionEmojis.includes(emoji)) throw new OxError("invalid_argument", "Choose one of the six reaction emoji.");
+    return this.commit(async tx => {
+      const { metadata, state } = await this.current(tx, id);
+      const entryId = Number(source.split(":")[0]);
+      const entry = Number.isSafeInteger(entryId) ? (await tx.scanEntries({ conversationId: id as ConversationId, minEntryId: entryId as EntryId, maxEntryId: entryId as EntryId }, 1)).items[0] : undefined;
+      const part = entry ? (await this.parts(tx, id, metadata.fields, entry)).find(candidate => candidate.source === source) : undefined;
+      if (part?.role !== "user") throw conflict();
+      if (!Object.hasOwn(state.agent ?? {}, source) && Object.keys(state.agent ?? {}).length >= limits.targets) throw new OxError("limit_exceeded", "Original message-action metadata is full; nothing was pruned.");
+      const next = Value.Clone(state);
+      next.agent = { ...next.agent, [source]: emoji };
+      if (Buffer.byteLength(JSON.stringify(next)) > limits.metadataBytes) throw new OxError("limit_exceeded", "Original message-action metadata is full; nothing was pruned.");
+      metadata.fields.messageActions = next as unknown as JsonObject;
+      return { source, emoji };
     });
   }
   async reactionStatus(id: number, requestId: string, owner: string, epoch: number) {

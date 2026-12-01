@@ -54,6 +54,7 @@ import type { SoulSnapshot } from "./identity-contracts";
 import { ContentFiles } from "./content-files";
 import { ProfileSearch } from "./search";
 import { originalReply, ProfileMessageActions, reactedSources, type MessageSubmission } from "./message-actions";
+import { reactionEmojis, type ReactionEmoji } from "./message-actions-contract";
 import { defaultSoul, replyVoice, richReplyVoice, unsupportedNames, unsupportedValues, visibleHTMLLines, visibleHTMLText, voiceAnswerSchemaFor, type VoiceAnswer, continuationNote, evidenceActRouteSchema, evidenceSearchActRouteSchema, evidenceAnswerSchema, evidencePublishSchema, evidenceRichPublishSchema, evidenceReadNames, evidenceReply, answerSchemaFor, evidenceResearchRouteSchema, evidenceRichResearchRouteSchema, evidenceRichRouteSchema, evidenceRouteSchema, evidenceSearchDomains, evidenceToolPayload, evidenceTools, lookupReadPrompt, PublicEvidence, stockToolPrompt, withEvidenceWorkflow, type EvidenceRoute } from "./evidence";
 import { localLookupEntry, resolveLookupFollowup, stockReply, type LookupScope } from "./public-lookup";
 
@@ -949,7 +950,18 @@ export class LinuxProfile {
         } }),
       ...(this.options.learnedSkills && this.options.renderPage ? this.learnedSkillTools() : []),
     ] : [];
-    return defineExtension({ name: "ox-linux", sections, tools: [...this.directNames.map(name => native(name)), execute, ...evidence],
+    // Rich answers, like Muse: the agent can put a quick emoji on the user's latest message (a 👍 for "ok", a code sent, "done").
+    const react = this.options.assistantVoice && this.options.richAnswers ? [defineTool({ name: "ox_react",
+      description: "React to the user's latest message with one emoji, the way a person would in a chat: 👍 when they confirm, agree, send what you asked for or say they're done; ❤️ or 🙏 for thanks. "
+        + "Optional and silent; still reply when they need an answer or an update. At most once per user message.",
+      parameters: Type.Object({ emoji: Type.Union(reactionEmojis.map(value => Type.Literal(value))) }, { additionalProperties: false }), replay: "unsafe", executionMode: "sequential",
+      execute: async (args, api): Promise<ToolExecutionResult> => {
+        const latest = (await this.entries(this.reference(api.conversationId), 40)).flatMap(entry => visibleMessageParts(entry)).filter(part => part.role === "user").at(-1);
+        if (!latest) return { output: [{ type: "text", text: "There is no user message to react to." }], isError: true };
+        await this.messageActionsOwner().agentReact(api.conversationId, latest.source, args.emoji as ReactionEmoji);
+        return { output: [{ type: "text", text: `Reacted ${args.emoji} to the user's message.` }] };
+      } })] : [];
+    return defineExtension({ name: "ox-linux", sections, tools: [...this.directNames.map(name => native(name)), execute, ...evidence, ...react],
       ...(this.options.evidenceOnly || this.options.planning || this.options.publicLookup ? { hooks: [hook(GenerationTask, {
         beforeRequest: (request, api) => {
           const lookup = this.options.publicLookup?.(api.conversationId);

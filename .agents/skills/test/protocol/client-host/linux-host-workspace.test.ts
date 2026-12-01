@@ -705,6 +705,7 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
       ? callFunction("ox_feed_publish", { purpose: "Save a different independent note",
         items: [{ name: "Independent native note", body: "A distinct explicitly approved input.", sources: [{ name: "Owned source", url: "https://example.com/independent" }] }] })
       : last.role === "tool" ? reply(`OUTPUT ${textOf(last.content)}`)
+      : latest.includes("RB react fixture") && last.role === "user" ? callFunction("ox_react", { emoji: "👍" })
       : direct ? callFunction(direct.name, direct.args)
       : encoded ? call(Buffer.from(encoded, "base64").toString("utf8"))
       : generation?.[1] === "feed" && latest.includes("FI successive approved batches") ? call(`
@@ -11982,6 +11983,51 @@ test("Reply reactions RB-03 with rich pages the agent sees the user's reactions 
     });
     if (rich) await withRich(run); else await run();
   }
+}, 300_000);
+
+test("Reply reactions RB-04 with rich pages the agent can react to the user's message like Muse; the pill sits on the bubble's corner and stays after reload; not without the gate", async () => {
+  await withRich(() => dataControlsFixture(async () => {
+    await learnProvider();
+    const chat = await conversation();
+    const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+    await skillsBrowser(async open => {
+      for (const [theme, width] of [["light", 390], ["dark", 1280]] as const) {
+        const page = await open(width, theme);
+        await page.goto(`${base}/#/c/${chat}`); await page.reload();
+        if (theme === "light") { await page.getByTestId("composer-input").fill("RB react fixture: ok了"); await page.getByTestId("send").click(); }
+        const pill = page.getByTestId("agent-reaction").first();
+        await pill.waitFor({ timeout: 20_000 });
+        const view = await pill.evaluate(node => {
+          const bubble = node.closest(".bubble")!, b = bubble.getBoundingClientRect(), p = node.getBoundingClientRect(), css = getComputedStyle(node);
+          return { text: node.textContent, label: node.getAttribute("aria-label"), height: Math.round(p.height), overlap: Math.round(b.bottom - p.top), inset: Math.round(b.right - p.right),
+            radius: css.borderRadius, border: css.borderTopWidth, words: [...bubble.childNodes].filter(child => child.nodeType === Node.TEXT_NODE).map(child => child.textContent).join("") };
+        });
+        expect(view).toMatchObject({ text: "👍", label: "Assistant reaction: 👍", height: 28, overlap: 8, border: "2px", words: "RB react fixture: ok了" });
+        expect(view.inset).toBeGreaterThanOrEqual(0); expect(view.inset).toBeLessThanOrEqual(6);
+        // Nothing overlaps the pill: the message's controls and the next turn start below it.
+        const clear = await pill.evaluate(node => { const p = node.getBoundingClientRect(), turn = node.closest(".turn")!;
+          const below = [...turn.querySelectorAll(".user-actions")].map(item => item.getBoundingClientRect()).filter(box => box.height > 0);
+          const next = turn.nextElementSibling?.getBoundingClientRect();
+          return below.every(box => box.top >= p.bottom - 1) && (!next || next.top >= p.bottom); });
+        expect(clear).toBe(true);
+        // The reaction isn't an activity step.
+        expect(await page.getByText(/Activity · \d+ step/).count()).toBe(0);
+        if (out) await page.screenshot({ path: join(out, `rb4-${theme}-${width}.png`), animations: "disabled" });
+        await page.context().close();
+      }
+    });
+    // The agent's reaction doesn't take the user's reaction slot or revision.
+    const view = await mrView(chat), user = mrRef(view, "user");
+    expect(user.agentEmoji).toBe("👍");
+    expect(user.emoji).toBeNull();
+    expect((await mrReact(chat, mrRef(view).ref, "❤️", view.messageActions.revision)).status).toBe(200);
+  }));
+  await dataControlsFixture(async () => {
+    await learnProvider();
+    const chat = await conversation();
+    await evidenceTurn(chat, "RB react fixture: ok");
+    expect(mrRef(await mrView(chat), "user")?.agentEmoji).toBeUndefined();
+  });
 }, 300_000);
 
 test("Rich answers RA-14 like Muse, where-is-it-cheapest questions get an early first answer with the stores still to check, and the follow-up checks stores' live prices in a visible search-only browser job", async () => {

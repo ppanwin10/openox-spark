@@ -1,7 +1,7 @@
 export const reactionEmojis = ["👍", "❤️", "😂", "🎉", "😮", "🙏"] as const;
 export type ReactionEmoji = typeof reactionEmojis[number];
 export type MessageRef = { profileId: string; conversationId: number; source: string; revision: string; epoch: number };
-export type MessageTarget = { ref: MessageRef; role: "user" | "assistant"; emoji: ReactionEmoji | null };
+export type MessageTarget = { ref: MessageRef; role: "user" | "assistant"; emoji: ReactionEmoji | null; agentEmoji?: ReactionEmoji };
 export type MessageActionsView = { revision: number; targets: Record<string, MessageTarget>; limited: boolean };
 export type MessageSource = MessageTarget & { text: string; excerpt: string; truncated: boolean; actionRevision: number };
 export type SubmissionProof = { requestId: string; status: string; replayed: boolean; inputApplied: boolean };

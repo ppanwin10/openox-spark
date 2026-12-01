@@ -2810,6 +2810,7 @@ function renderConversation(initial = false) {
       : cachedBlock(block, signature, () => blockElement(block, resolve, pending, liveTrace, editable));
     if (museMode() && kind.type === "userText") {
       blockCache.set(block.id, { signature, element, content });
+      if (typeof kind.source === "string") showAgentReaction(element, messageActionHost.current(kind.source)?.target.agentEmoji);
       if (typeof kind.source === "string" && messageActionHost.current(kind.source)) {
         let actions = element.querySelector<HTMLElement>(".user-actions");
         if (!actions) { actions = h("div", { className: "user-actions", "data-testid": "user-actions" }); element.append(actions); }
@@ -3475,12 +3476,19 @@ window.addEventListener("ox-say", event => {
   composerRefs.textarea.value = text;
   void send();
 });
+// The agent's reaction to a user message, like Muse: a small pill on the bubble's bottom corner.
+function showAgentReaction(turn: HTMLElement, emoji: string | undefined) {
+  const bubble = turn.querySelector<HTMLElement>(".bubble"), pill = bubble?.querySelector<HTMLElement>(".agent-reaction");
+  if (!bubble || (pill?.textContent ?? "") === (emoji ?? "")) return;
+  pill?.remove();
+  if (emoji) bubble.append(h("span", { className: "agent-reaction", role: "img", "aria-label": t("agentReaction", { emoji }), "data-testid": "agent-reaction" }, emoji));
+}
 // Reply choices, like Muse: once the user's next message is one of the choices, that one shows as chosen and the set can't be used again.
 function syncChoices() {
   const turns = [...document.querySelectorAll<HTMLElement>(".turn")];
   for (const group of document.querySelectorAll<HTMLElement>(".turn.agent [data-testid=ox-choices]")) {
     const turn = group.closest<HTMLElement>(".turn")!, next = turns.slice(turns.indexOf(turn) + 1).find(candidate => candidate.classList.contains("user"));
-    const answer = next?.querySelector(".bubble")?.textContent?.replace(/\s+/g, " ").trim();
+    const answer = [...next?.querySelector(".bubble")?.childNodes ?? []].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join("").replace(/\s+/g, " ").trim();
     const buttons = [...group.querySelectorAll<HTMLButtonElement>("[data-testid=ox-choice]")];
     const chosen = buttons.find(button => button.textContent?.replace(/\s+/g, " ").trim() === answer);
     for (const button of buttons) {

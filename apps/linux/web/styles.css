@@ -2595,3 +2595,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .ox-choice[data-selected=true] { margin: -1px; width: calc(100% + 2px); min-height: 44px; border: 2px solid var(--text); font-weight: 500; opacity: 1; }
 .ox-choice svg { flex: none; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > .ox-choices { margin-top: 12px; }
+
+/* The agent's reaction on a user message, like Muse: a pill overlapping the bubble's bottom corner by 8px, with room left below it. */
+.turn.user .bubble:has(> .agent-reaction) { position: relative; margin-bottom: 20px; }
+.agent-reaction { position: absolute; right: 3px; bottom: -20px; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 44px; height: 28px; padding: 0 8.5px;
+  border: 2px solid var(--page-bg, var(--bg)); border-radius: 999px; background: light-dark(#FFFFFF, #1F1F20); box-shadow: light-dark(0 1px 3px rgba(0, 0, 0, 0.16), none); font-size: 16px; line-height: 16px; pointer-events: none; }

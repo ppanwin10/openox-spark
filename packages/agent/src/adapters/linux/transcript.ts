@@ -188,7 +188,8 @@ class Blocks {
         trace.sealedAt = sealedAt;
       } else if (part.type === "text" && part.text && !hideText && !isEvidenceModelMessage(message)) {
         this.item(`${seed}:t${index}`, { text: part.text, ref: `${seed}:${index}`, ...(source ? { source: `${source}:${index}` } : {}) });
-      } else if (part.type === "toolCall") {
+      } else if (part.type === "toolCall" && part.name !== "ox_react") {
+        // An emoji reaction (ox_react) shows on the user's message, not as an activity step.
         const trace = this.openTrace(seed, start);
         const args = part.arguments as Record<string, unknown>;
         const source = preview(typeof args.source === "string" ? args.source : JSON.stringify(args));
