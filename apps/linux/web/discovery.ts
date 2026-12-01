@@ -221,7 +221,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
         onclick: (event: Event) => { if (matchMedia("(hover: none), (pointer: coarse)").matches && !(event.target as Element).closest("a, button")) (event.currentTarget as HTMLElement).classList.toggle("show-tools"); } }, tools,
         h("span", { className: "feed-post-icon", "aria-hidden": "true" }, item.icon),
         h("div", { className: "feed-post-main" },
-          h("header", { className: "feed-post-heading" }, h("h2", {}, item.name), h("small", {}, relativeTime(Date.parse(item.updatedAt))), options),
+          h("header", { className: "feed-post-heading" }, h("h2", {}, item.name), h("small", {}, relativeTime(Date.parse(item.createdAt ?? item.updatedAt))), options),
           body,
           item.images?.length ? h("div", { className: "feed-post-images" }, ...item.images.map(url => h("button", { type: "button", className: "feed-post-image", "aria-label": t("feedViewImage"),
             onclick: () => viewImage(`/api/product-image?u=${encodeURIComponent(url)}`, item.name) }, h("img", { src: `/api/product-image?u=${encodeURIComponent(url)}`, alt: "", loading: "lazy", referrerpolicy: "no-referrer" })))) : null,
@@ -250,7 +250,8 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       list.replaceChildren(...(fresh.length ? [h("section", { className: "ideas-group" }, ...fresh.map(ideaRow))] : []),
         ...ordered.map(name => h("section", { className: "ideas-group" }, h("h2", {}, categoryLabel(name)), ...groups.get(name)!.map(ideaRow))));
     } else
-    list.replaceChildren(...state.items.map(item => {
+    // Rich pages: a reaction or love updates updatedAt; Feed keeps the order (and time) posts arrived in.
+    list.replaceChildren(...(richPages() && kind === "feed" ? [...state.items].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id)) : state.items).map(item => {
       if (richPages() && kind === "feed" && (item as RichItem).actionKind) return post(item as RichItem);
       const local = item.provenance !== "modelProvided";
       const body = h("div", { className: "markdown discovery-item-body" }, local ? h("p", {}, item.body) : markdown(item.body,

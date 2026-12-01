@@ -4719,6 +4719,10 @@ test("Muse pages MP-16 with rich answers a Feed post has Muse's hover toolbar: R
     await page.goto(`${base}/#/feed`); await page.reload();
     const post = page.locator('[data-testid^="feed-post-"]').filter({ hasText: "Hisense" });
     await post.waitFor();
+    // Reacting must not move the post or re-date it: Feed reads in the order posts arrived.
+    const order = async () => page.locator('[data-testid^="feed-post-"]').evaluateAll(items => items.map(item => item.getAttribute("data-testid")!));
+    const before = await order();
+    expect(before.length).toBeGreaterThan(1);
     await post.hover();
     expect(await post.locator(".feed-post-tools button").evaluateAll(items => items.map(item => item.getAttribute("aria-label")))).toEqual(["React", "Reply"]);
     await post.getByRole("button", { name: "React" }).click();
@@ -4727,6 +4731,12 @@ test("Muse pages MP-16 with rich answers a Feed post has Muse's hover toolbar: R
     await page.locator(".feed-reactions button", { hasText: "👍" }).click();
     await post.locator(".feed-post-reaction").waitFor();
     expect(await post.locator(".feed-post-reaction").innerText()).toBe("👍");
+    const lastID = before.at(-1)!.slice("feed-post-".length);
+    const listed = await (await api("/api/feed?limit=60")).json() as { items: { id: string; revision: number }[] };
+    const last = listed.items.find(item => item.id === lastID)!;
+    expect((await api(`/api/feed/items/${lastID}`, { method: "PATCH", json: { expectedRevision: last.revision, reaction: "😮" } })).status).toBe(200);
+    await page.reload(); await post.waitFor();
+    expect(await order()).toEqual(before);
     const items = (await read<{ items: { name: string; reaction?: string }[] }>("/api/feed")).items;
     expect(items.find(item => item.name.includes("Hisense"))!.reaction).toBe("👍");
     await post.hover();
