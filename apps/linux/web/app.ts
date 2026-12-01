@@ -2761,7 +2761,16 @@ function renderConversation(initial = false) {
       elements.push(cachedBlock({ id: key, createdAt: 0, kind: { type: "proactive" } }, event.signature, event.render));
     }
   };
+  // Rich pages: automatic retries each leave a failure; show only the turn's last one.
+  const laterFailure = (index: number) => {
+    for (const next of view.blocks.slice(index + 1)) {
+      if (next.kind.type === "userText") return false;
+      if (next.kind.type === "agentContent") return !!next.kind.failure;
+    }
+    return false;
+  };
   view.blocks.forEach((block, index) => {
+    if (richPagesOn() && block.kind.type === "agentContent" && block.kind.failure && laterFailure(index)) return;
     if (block.kind.type === "userText") appendEventsBefore((block.createdAt + 978307200) * 1000);
     revealFrom = !initial && view.busy && index > turnStart ? 0 : Number.POSITIVE_INFINITY;
     seen.add(block.id);
@@ -2793,6 +2802,15 @@ function renderConversation(initial = false) {
     }
     if (typeof kind.source === "string") element.dataset.searchSource = kind.source;
     if (kind.type === "confirm" && (kind as PromptKind).promptId && !element.isConnected) newPrompt = element;
+    // Rich pages: the latest failed reply offers Try again, which reruns the turn.
+    const problem = element.querySelector<HTMLElement>("[data-testid=run-error]");
+    if (problem) {
+      const retry = richPagesOn() && kind.type === "agentContent" && !view.busy && turnEntry !== undefined && index > turnStart ? turnEntry : undefined;
+      const button = problem.querySelector<HTMLButtonElement>("[data-testid=retry-reply]");
+      if (retry === undefined) button?.remove();
+      else if (!button) problem.append(h("button", { type: "button", className: "button secondary small retry-reply", "data-testid": "retry-reply",
+        onclick: () => void rerunFrom(view.summary.id, retry).catch(error => failed(error, t("rerunResultUnknown"))) }, t("retryReply")));
+    }
     elements.push(element);
     if (kind.type === "thinking") {
       for (const created of createdSchedules(block)) {

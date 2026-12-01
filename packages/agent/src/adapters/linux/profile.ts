@@ -2078,7 +2078,7 @@ export class LinuxProfile {
     const entries = await this.entries(reference);
     const { blocks, messages } = transcript(entries, { partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
-      toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools }, await this.messageMarks(id), this.options.retainMovedReferences);
+      toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools, stopMarks: this.options.richAnswers }, await this.messageMarks(id), this.options.retainMovedReferences);
     const messageActions = this.options.messageActionsEpoch && !summary.temporary ? await this.messageActionsOwner().project(id, entries, this.options.messageActionsEpoch()) : undefined;
     return { summary, blocks, messages, busy: this.busy(id), pendingPrompt: this.pendingPrompt(id), follow: live.follow,
       error: live.error ?? (!this.busy(id) ? assistantError(messages.at(-1)) : undefined) ?? null,

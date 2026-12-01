@@ -53,6 +53,7 @@ let afterGalleryRead: (() => Promise<void>) | undefined;
 let inspectIdeaSource: (() => Promise<void>) | undefined;
 const directWireRequests: { marker: string; names: string[] }[] = [];
 const jobCart: string[] = [];
+const rbFailures = { count: 0 };
 const evidenceRequests: { marker: string; names: string[]; system: string; messages: Message[]; tools: string }[] = [];
 const evidenceReads: (string | null)[] = [];
 const planningRequests: { marker: string; names: string[]; system: string; user: string; messages: Message[] }[] = [];
@@ -692,6 +693,8 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
       : marker === "MU-AT native-search" ? { name: "ox_web_search", args: { purpose: "Research owned public sources", query: "Owned evidence", domains: ["research.localhost"], limit: 4 } }
       : marker === "MU-AT native-invalid" ? { name: "ox_feed_publish", args: { purpose: "Reject invalid native note", items: [{ name: "Invalid without a body" }] } } : undefined;
     if (generation && last.role === "user" && latest.includes("FI controlled failure")) return Response.json({ error: { message: "Controlled generation failure" } }, { status: 503 });
+    if (last.role === "user" && latest.includes("RB fail fixture") && rbFailures.count++ < 3) return Response.json({ error: { message: "Controlled failure" } }, { status: 503 });
+    if (last.role === "user" && latest.includes("RB slow fixture")) await Bun.sleep(8_000);
     if (generation && last.role === "user" && latest.includes("FI held generation")) await Bun.sleep(2_500);
     const publication = generation && !latest.includes("FI no publication") ? latest.includes("FI no updates")
       ? `return await ox.feed.publish({purpose:"Explicitly report no updates",generationId:${JSON.stringify(generation[2])},items:[]});` : generation[1] === "feed"
@@ -721,6 +724,7 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         return receipts;`)
       : publication ? call(publication)
       : reply(latest.includes("MR fixture") ? "MR fixture received the original quoted request."
+        : latest.includes("RB fail fixture") ? "Recovered reply."
         : latest.includes("BA list fixture") ? "各渠道现状与价格：\n\n- **Wilson US Open 网球（比赛球）**：作为官方比赛球属于硬通货，各专业网球渠道基本不给额外打折。\n- **Walmart（休闲/青少儿球拍）**：成人休闲款售价为 $64.99；青少儿款售价为 $40.00。\n\n1. First step\n2. Second step\n\n```ox-cards\n" + JSON.stringify({ l: "list", g: "Rackets", items: [{ t: "Wilson US Open GS 105", u: "https://example.com/w", h: "walmart.com", v: "$64.99" }, { t: "Wilson US Open Jr 23", u: "https://example.com/j", h: "walmart.com", v: "$40.00" }] }) + "\n```"
         : latest.includes("RB chips fixture") ? "Two good deals:\n\n```ox-cards\n" + JSON.stringify({ l: "list", g: "Tennis shoes", items: [{ t: "GP Challenge Pro", u: "https://example.com/gp", h: "example.com", v: "$79.94" }, { t: "Gel Dedicate 9", u: "https://example.com/gd", h: "example.com", v: "$79.95" }] }) + "\n```\n\n[Check again tomorrow](#/say?t=Check%20again%20tomorrow) [Compare more sellers](#/say?t=Compare%20more%20sellers)"
         : latest.includes("RB choices fixture") ? "Which email should I sign up with?\n\n```ox-choices\n" + JSON.stringify(["Use the Gmail alias", "Use my other email"]) + "\n```"
@@ -12014,6 +12018,35 @@ test("Bubbles BA-04 with rich pages list markers stay inside the bubble, also in
       if (out) await page.screenshot({ path: join(out, `ba4-${theme}-${width}.png`), animations: "disabled" });
       await page.context().close();
     }
+  });
+})), 300_000);
+
+test("Reply failures RB-09 with rich pages a failed reply shows one card with Try again (not one per retry), and stopping before a reply leaves Stopped.", async () => withRich(() => dataControlsFixture(async () => {
+  await learnProvider();
+  rbFailures.count = 0;
+  const chat = await conversation();
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  await skillsBrowser(async open => {
+    const page = await open(390, "light");
+    await page.goto(`${base}/#/c/${chat}`); await page.reload();
+    await page.getByTestId("composer-input").fill("RB fail fixture: hi"); await page.getByTestId("send").click();
+    await page.getByTestId("run-error").first().waitFor({ timeout: 30_000 });
+    await page.waitForFunction(() => !document.querySelector("[data-testid=composer] .send-button.stop, .send-button[aria-label=Stop]"), undefined, { timeout: 20_000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+    expect(await page.getByTestId("run-error").count()).toBe(1);
+    if (out) await page.screenshot({ path: join(out, "rb9-failure.png"), animations: "disabled" });
+    await page.getByTestId("retry-reply").click();
+    await page.getByText("Recovered reply.").waitFor({ timeout: 20_000 });
+    expect(await page.getByTestId("run-error").count()).toBe(0);
+    // Stop before any reply: the turn says Stopped., also after reload.
+    await page.getByTestId("composer-input").fill("RB slow fixture: wait"); await page.getByTestId("send").click();
+    await page.waitForTimeout(1200);
+    await page.getByTestId("send").click();
+    await page.locator(".turn.agent", { hasText: "Stopped." }).last().waitFor({ timeout: 10_000 });
+    await page.reload();
+    await page.locator(".turn.agent", { hasText: "Stopped." }).last().waitFor({ timeout: 10_000 });
+    if (out) await page.screenshot({ path: join(out, "rb9-stopped.png"), animations: "disabled" });
+    await page.context().close();
   });
 })), 300_000);
 

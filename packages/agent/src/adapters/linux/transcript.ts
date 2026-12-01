@@ -24,6 +24,8 @@ export interface LiveTranscript {
   partial?: AssistantMessage;
   /** When the user stopped this chat (nothing running now); a turn stopped between a finished step and the next reply gets a "Stopped." line. */
   stoppedAt?: number;
+  /** Rich answers: a stop before any reply also leaves "Stopped." */
+  stopMarks?: boolean;
   steps: ReadonlyMap<string, Step[]>;
   prompt?: LivePrompt;
 }
@@ -267,6 +269,7 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
   const lastShown = messages.filter(message => message.role !== "system").at(-1), lastUser = [...messages].reverse().find(message => message.role === "user");
   if (live.stoppedAt && live.toolStops && !live.partial && lastShown?.role === "toolResult" && !(lastShown as ToolResultMessage).isError
     && lastUser && live.stoppedAt >= (lastUser.timestamp ?? 0)) builder.stopped(`tr:${lastShown.timestamp ?? 0}`);
+  else if (live.stoppedAt && live.stopMarks && !live.partial && lastShown?.role === "user" && live.stoppedAt >= (lastShown.timestamp ?? 0)) builder.stopped(`user:${lastShown.timestamp ?? 0}`);
   if (live.partial && !seeds.has(assistantSeed(live.partial))) { builder.at(Date.now()); builder.assistant(live.partial, unique(assistantSeed(live.partial)), true, undefined, publicMode); }
   builder.liveSteps();
   return { blocks: builder.finish(), messages };
