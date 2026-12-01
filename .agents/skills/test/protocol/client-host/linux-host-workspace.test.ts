@@ -717,6 +717,7 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         return receipts;`)
       : publication ? call(publication)
       : reply(latest.includes("MR fixture") ? "MR fixture received the original quoted request."
+        : latest.includes("BA cards fixture") ? "Two good deals this weekend:\n\n```ox-cards\n" + JSON.stringify({ l: "grid", g: "Tennis shoes", items: [{ t: "GP Challenge Pro", u: "https://example.com/gp", h: "example.com", v: "$79.94" }, { t: "Gel Dedicate 9", u: "https://example.com/gd", h: "example.com", v: "$79.95" }] }) + "\n```\n\nWant me to watch them?"
         : latest.includes("BA fixture") ? "The GP Challenge Pro is the best deal at $79.94.\n\nIt runs half a size small.\n\n- Tennis Warehouse\n- Tennis Express\n\n| Shoe | Price |\n| --- | --- |\n| GP Challenge Pro | $79.94 |\n\nWant me to watch the price?"
         : "Hello from the scripted model.");
     return new Response(events.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
@@ -11757,7 +11758,7 @@ test("Voice input VI-10 composer buttons share one size, and a silent recording 
   } finally { if (previous === undefined) delete process.env.OPENOX_VOICE_INPUT; else process.env.OPENOX_VOICE_INPUT = previous; }
 }, 300_000);
 
-test("Bubbles BA-01 with rich pages agent replies sit in Muse's grey bubbles, one per paragraph, grouped with tight inner corners", async () => withRich(() => dataControlsFixture(async () => {
+test("Bubbles BA-01 with rich pages an agent message sits in one Muse grey bubble with all its paragraphs, lists and tables", async () => withRich(() => dataControlsFixture(async () => {
   await learnProvider();
   const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
   await skillsBrowser(async open => {
@@ -11766,26 +11767,48 @@ test("Bubbles BA-01 with rich pages agent replies sit in Muse's grey bubbles, on
       const chat = await conversation();
       await page.goto(`${base}/#/c/${chat}`); await page.reload();
       await page.getByTestId("composer-input").fill("BA fixture: show me the deals"); await page.getByTestId("send").click();
-      await page.getByTestId("agent-message").filter({ hasText: "watch the price" }).waitFor({ timeout: 20_000 }).catch(async error => { console.log("DEBUG", (await page.locator(".transcript, [data-testid=transcript]").first().innerText().catch(() => "none")).slice(0, 600)); throw error; });
+      await page.getByTestId("agent-message").filter({ hasText: "watch the price" }).waitFor({ timeout: 20_000 });
       await page.waitForTimeout(800);
-      const bubbles = await page.getByTestId("agent-message").last().evaluate(root => [...root.querySelectorAll(".markdown > *")].map(node => {
-        const style = getComputedStyle(node), box = node.getBoundingClientRect(), previous = node.previousElementSibling?.getBoundingClientRect();
-        return { tag: node.tagName, bg: style.backgroundColor, radius: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius].join(" "),
-          padding: style.padding, font: style.fontSize, gap: previous ? Math.round(box.top - previous.bottom) : null, width: Math.round(box.width), left: Math.round(box.left) };
-      }));
-      const grey = theme === "light" ? "rgb(233, 234, 235)" : "rgb(31, 31, 32)";
-      expect(bubbles.map(b => b.tag)).toEqual(["P", "P", "UL", "DIV", "P"]);
-      for (const b of bubbles) { expect(b.bg).toBe(grey); expect(b.font).toBe("16px"); }
-      expect(bubbles[0]!.radius).toBe("22px 22px 22px 6px");
-      expect(bubbles[1]!.radius).toBe("6px 22px 22px 6px");
-      expect(bubbles.at(-1)!.radius).toBe("6px 22px 22px 22px");
-      for (const b of bubbles.slice(1)) expect(b.gap).toBe(4);
-      expect(bubbles[0]!.padding).toBe("11px 15px");
-      // Short paragraphs hug their text, like Muse.
-      expect(bubbles[1]!.width).toBeLessThan(bubbles[0]!.width + 1);
-      expect(new Set(bubbles.map(b => b.left)).size).toBe(1);
+      const view = await page.getByTestId("agent-message").last().evaluate(root => {
+        const md = root.querySelector(".markdown")!, style = getComputedStyle(md), box = md.getBoundingClientRect();
+        const kids = [...md.children].map(node => ({ tag: node.tagName, bg: getComputedStyle(node).backgroundColor }));
+        return { bg: style.backgroundColor, radius: style.borderRadius, padding: style.padding, font: style.fontSize, width: Math.round(box.width), kids,
+          gaps: [...md.children].slice(1).map(node => Math.round(node.getBoundingClientRect().top - node.previousElementSibling!.getBoundingClientRect().bottom)) };
+      });
+      expect(view.bg).toBe(theme === "light" ? "rgb(233, 234, 235)" : "rgb(31, 31, 32)");
+      expect(view.radius).toBe("22px");
+      expect(view.padding).toBe("11px 15px");
+      expect(view.font).toBe("16px");
+      expect(view.width).toBeLessThanOrEqual(602);
+      expect(view.kids.map(kid => kid.tag)).toEqual(["P", "P", "UL", "DIV", "P"]);
+      for (const kid of view.kids) expect(kid.bg).toBe("rgba(0, 0, 0, 0)");
+      for (const gap of view.gaps) expect(gap).toBe(8);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
       if (out) await page.screenshot({ path: join(out, `ba-${theme}-${width}.png`), animations: "disabled" });
+      await page.context().close();
+    }
+  });
+})), 300_000);
+
+test("Bubbles BA-02 with rich pages a message with product cards keeps its text in a bubble and its cards outside, like Muse's widgets", async () => withRich(() => dataControlsFixture(async () => {
+  await learnProvider();
+  const cards = await conversation();
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  await skillsBrowser(async open => {
+    for (const width of [390, 1280]) {
+      const page = await open(width, "light");
+      await page.goto(`${base}/#/c/${cards}`); await page.reload();
+      if (width === 390) { await page.getByTestId("composer-input").fill("BA cards fixture: deals?"); await page.getByTestId("send").click(); }
+      await page.getByTestId("ox-cards").first().waitFor({ timeout: 20_000 });
+      const view = await page.getByTestId("agent-message").last().evaluate(root => {
+        const grey = (node: Element | null) => !!node && getComputedStyle(node).backgroundColor === "rgb(233, 234, 235)";
+        const card = root.querySelector("[data-testid=ox-cards]")!;
+        let inside = false; for (let node = card.parentElement; node && node !== root; node = node.parentElement) if (grey(node)) inside = true;
+        const text = [...root.querySelectorAll(".markdown > p")];
+        return { cardInBubble: inside, textGrey: text.length > 0 && text.every(grey), hug: text.every(p => p.getBoundingClientRect().width < 400) };
+      });
+      expect(view).toEqual({ cardInBubble: false, textGrey: true, hug: true });
+      if (out) await page.screenshot({ path: join(out, `ba2-${width}.png`), animations: "disabled", fullPage: true });
       await page.context().close();
     }
   });
