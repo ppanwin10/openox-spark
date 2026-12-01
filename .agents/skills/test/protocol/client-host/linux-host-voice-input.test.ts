@@ -103,14 +103,16 @@ test("VI-02: with OpenAI chosen, OpenAI transcribes and its key stays on the Hos
   });
 }, 60_000);
 
-test("VI-03/04: Automatic with a custom chat model never uses Gemini; it uses the speech service, else this device", async () => {
+test("VI-03/04: Automatic with a custom chat model never uses Gemini; it uses the speech service, else asks the owner to choose (the device's recognition may send audio to Apple or Google, so only when chosen)", async () => {
   await session({ OPENOX_VOICE_INPUT: "1" }, { provider: "custom" }, async run => {
-    expect((await run.api(`/api/media/dictation?conversation=${run.chat}`)).body).toMatchObject({ engine: "browser" });
+    expect((await run.api(`/api/media/dictation?conversation=${run.chat}`)).body).toMatchObject({ engine: "none", reason: "unset" });
     const refused = await transcribe(run);
     expect(refused.status).toBe(409);
     expect(run.gemini).toEqual([]);
     const health = (await run.api("/api/media")).body;
     expect(health.dictation).toBe(true);
+    expect((await run.api("/api/voice-input", { method: "PUT", json: { engine: "browser" } })).body).toMatchObject({ engine: "browser" });
+    expect((await run.api(`/api/media/dictation?conversation=${run.chat}`)).body).toMatchObject({ engine: "browser" });
   });
   await session({ OPENOX_VOICE_INPUT: "1" }, { provider: "custom", media: true }, async run => {
     expect((await run.api(`/api/media/dictation?conversation=${run.chat}`)).body).toMatchObject({ engine: "media" });
@@ -127,5 +129,15 @@ test("VI-05: without the gate voice input is unchanged (speech service only)", a
     expect((await run.api(`/api/media/dictation?conversation=${run.chat}`)).status).toBe(404);
     expect((await run.api("/api/voice-input")).status).toBe(404);
     expect((await run.api("/api/media")).body.dictation).toBeUndefined();
+  });
+}, 60_000);
+
+test("VI-11: an engine the owner chose that isn't available is reported, never swapped for another", async () => {
+  await session({ OPENOX_VOICE_INPUT: "1" }, { provider: "gemini" }, async run => {
+    expect((await run.api("/api/voice-input", { method: "PUT", json: { engine: "openai" } })).body).toMatchObject({ engine: "openai" });
+    expect((await run.api(`/api/media/dictation?conversation=${run.chat}`)).body).toMatchObject({ engine: "none", reason: "unavailable" });
+    expect((await transcribe(run)).status).toBe(409);
+    expect(run.gemini).toEqual([]);
+    expect(run.openai).toEqual([]);
   });
 }, 60_000);

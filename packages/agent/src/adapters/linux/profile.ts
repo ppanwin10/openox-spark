@@ -813,7 +813,8 @@ export class LinuxProfile {
               return { output, details: { ...details, sourceReply }, isError: true, control: { terminate: true } };
             }
           }
-          const source = directToolSource(directToolName(name), args, true, { engine: this.supported.has("ox.web.engineSearch") });
+          // Goal checks keep to their public-research scope (anonymous search sites), so they don't try the configured search engine.
+          const source = directToolSource(directToolName(name), args, true, { engine: this.supported.has("ox.web.engineSearch") && !this.options.functions?.goalTask?.(api.conversationId) });
           if (!source) throw new Error(`Missing direct function: ${name}`);
           if (source.length > executionSourceLimit) throw new OxError("limit_exceeded", "Direct tool arguments exceed this execution's input limit.", "Narrow the input or split independent bounded operations.");
           const result = await execute.execute({ purpose: args.purpose, source }, api, toolContext);

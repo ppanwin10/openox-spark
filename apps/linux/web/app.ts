@@ -3482,7 +3482,7 @@ function syncChoices() {
   }
 }
 let choicesQueued = false;
-new MutationObserver(() => { if (choicesQueued) return; choicesQueued = true; requestAnimationFrame(() => { choicesQueued = false; syncChoices(); }); })
+new MutationObserver(() => { if (choicesQueued || !richPagesOn()) return; choicesQueued = true; requestAnimationFrame(() => { choicesQueued = false; if (richPagesOn()) syncChoices(); }); })
   .observe(document.body, { childList: true, subtree: true });
 // Rich pages, like Muse: a card in a reply opens its details panel; the panel's link still opens the site.
 document.addEventListener("click", event => {

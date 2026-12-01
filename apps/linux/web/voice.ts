@@ -83,8 +83,9 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
     const key = options.key();
     // Voice input gate: this chat's engine may be the device's own speech recognition rather than the Host.
     if (mediaStatus.dictation) {
-      const engine = await api<{ engine: string }>(`/api/media/dictation${chat()}`).then(value => value.engine, () => "host");
+      const { engine, reason } = await api<{ engine: string; reason?: string }>(`/api/media/dictation${chat()}`).catch(() => ({ engine: "host", reason: undefined }));
       if (engine === "browser") { starting = false; return listen(mode, key); }
+      if (engine === "none") { starting = false; toast(t(reason === "unavailable" ? "voiceInputEngineUnavailable" : "voiceInputChooseEngine"), "error"); return; }
     }
     let stream: MediaStream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }

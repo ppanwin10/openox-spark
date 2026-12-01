@@ -5,6 +5,7 @@ import { OxError, type FunctionCall } from "@openox/agent/linux";
 import { searchEnginesEnabled, shoppingEnabled, visibleResearchEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMContext, VMFactory } from "./context";
+import { Approvals } from "./approvals";
 
 interface Grounding {
   webSearchQueries?: string[];
@@ -229,12 +230,16 @@ export const webSearchModule: VMFactory = (context: VMContext) => {
     handlers: {
       "ox.web.engineSearch": async call => {
         const query = String(call.args.query ?? "").trim();
+        // The owner's "Search the web" rule (Allow, Ask or Block), task scope and earlier denials apply to every search engine.
+        await Approvals.for(context.paths.state).require(call, "ox.web.search", "allow", { args: { query } });
         const result = await failing(call, () => engineSearch(call, query, `Today is ${today()}. Search the web and answer briefly with the key facts, figures and dates, naming official sources where they exist. Question: ${query}`));
         show(call, result);
         return result;
       },
       ...(shoppingEnabled() ? { "ox.shop.search": async (call: FunctionCall) => {
-        const query = String(call.args.query ?? "").trim(), settings = await shopStore.load(), errors: { source: string; message: string }[] = [];
+        const query = String(call.args.query ?? "").trim();
+        await Approvals.for(context.paths.state).require(call, "ox.web.search", "allow", { args: { query } });
+        const settings = await shopStore.load(), errors: { source: string; message: string }[] = [];
         const keyed: Promise<RetailerOffer[]>[] = [];
         const keyedSource = (name: string, work: () => Promise<RetailerOffer[]>) => keyed.push(work().then(offers => { status.set(name, "ready"); return offers; },
           error => { const message = error instanceof Error ? error.message : String(error); status.set(name, message); errors.push({ source: name, message }); return []; }));

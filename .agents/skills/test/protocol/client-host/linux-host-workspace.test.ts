@@ -292,6 +292,9 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
           ox.goal.update({purpose:"Forbidden other goal",id:"11111111-1111-4111-8111-111111111111",expectedRevision:1,notes:"Must not change"})
         ]);`));
         if (mode === "budget") return respond(call("return {checking:true};"));
+        if (mode === "search-any") return respond(outputs.length >= 2 ? reply(`SEARCH-ANY ${outputs.map(output => textOf(output.content).slice(0, 300)).join(" | ")}`)
+          : outputs.length ? callFunction("ox_schedule_report", { purpose: "Nothing new this time", outcome: "no_change" })
+          : callFunction("ox_web_search", { purpose: "Search public news", query: "public documentation revision" }));
         if (mode === "many") {
           const spent = outputs.findIndex(output => textOf(output.content).includes("source budget"));
           if (spent < 0) return respond(callFunction("ox_web_fetch", { purpose: "Read another public page", url: `http://127.0.0.1:${model.port}/goal-public-source`, options: { maxBytes: 6144 } }));
@@ -2067,6 +2070,20 @@ test("Follow-ups RB-05 with rich pages the agent sets and cancels its own one-ti
   } finally { if (prior === undefined) delete process.env.OPENOX_IMPLICIT_PLANNING; else process.env.OPENOX_IMPLICIT_PLANNING = prior; }
 }, 180_000);
 
+test("Follow-ups RB-05b four one-time checks created at once still get only three without a card", async () => {
+  const prior = process.env.OPENOX_IMPLICIT_PLANNING;
+  process.env.OPENOX_IMPLICIT_PLANNING = "1";
+  try {
+    await withRich(() => goalFollowFixture(async () => {
+      const id = await conversation(), titles: string[] = [];
+      const approve = (prompt: Pending) => { titles.push(prompt.prompt); return { answer: "Approve" }; };
+      const fireAt = (hours: number) => JSON.stringify(new Date(Date.now() + hours * 3_600_000).toISOString());
+      await value(id, `return await Promise.all([1, 2, 3, 4].map(n => ox.schedule.create({purpose:"Check back for the user",name:"RB parallel " + n,prompt:"Check and report here.",frequency:"once",fireAt:[${[2, 3, 4, 5].map(fireAt).join(",")}][n - 1],conversation:"current"})));`, approve);
+      expect(titles.length).toBe(1);
+    }));
+  } finally { if (prior === undefined) delete process.env.OPENOX_IMPLICIT_PLANNING; else process.env.OPENOX_IMPLICIT_PLANNING = prior; }
+}, 120_000);
+
 test("J09 ST-01–04 a Goal watch started in chat shows a Scheduled task card that opens its details", async () => {
   const prior = process.env.OPENOX_IMPLICIT_PLANNING;
   process.env.OPENOX_IMPLICIT_PLANNING = "1";
@@ -2560,6 +2577,25 @@ test("Proactive PF-08 public Goal search uses an anonymous context rather than e
   expect(goalSource.searchCookies.length).toBeGreaterThan(0);
   expect(goalSource.searchCookies.every(cookie => cookie === null)).toBe(true);
 }), 60_000);
+
+test("Proactive PF-08b with search engines on, a Goal check's search stays within the Goal's public-research scope (no engine search there), so the check isn't failed by it", async () => {
+  const previous = process.env.OPENOX_SEARCH_ENGINES; process.env.OPENOX_SEARCH_ENGINES = "1";
+  // Keep the check offline: public search sites fail fast through a closed proxy; local fixtures bypass it.
+  const proxies = { HTTP_PROXY: process.env.HTTP_PROXY, HTTPS_PROXY: process.env.HTTPS_PROXY, NO_PROXY: process.env.NO_PROXY };
+  Object.assign(process.env, { HTTP_PROXY: "http://127.0.0.1:9", HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost,.localhost" });
+  try {
+    await goalFollowFixture(async () => {
+      const setup = await goalFollow("search-any"), schedule = JSON.parse(setup.result.output) as { id: string };
+      const ran = await runGoal(schedule.id) as GoalScheduleRow & { lastError?: string | null };
+      // The search ran through the Goal's own anonymous search sites; the engine was never tried, so the scope didn't fail on it.
+      expect(ran.lastError ?? "").not.toContain("engineSearch");
+      expect(ran.lastError ?? "").not.toContain("only permits anonymous public research");
+    });
+  } finally {
+    if (previous === undefined) delete process.env.OPENOX_SEARCH_ENGINES; else process.env.OPENOX_SEARCH_ENGINES = previous;
+    for (const [key, value] of Object.entries(proxies)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+}, 90_000);
 
 test("Muse usage MU-AT-01 native contracts return approved publication and public-read data through original owners", async () => dataControlsFixture(async () => {
   await api("/api/settings/providers/custom", { method: "PUT",
@@ -11654,7 +11690,7 @@ test("Settings ST-05 with rich pages every page only drills into its own sub-pag
   } finally { for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } }
 }, 300_000);
 
-test("Voice input VI-06/07 with rich pages Voice and avatar has a Voice input sub-page, and the mic dictates with this device's speech recognition when the Host has no engine", async () => {
+test("Voice input VI-06/07 with rich pages Voice and avatar has a Voice input sub-page, and the mic dictates with this device's speech recognition once the owner chooses it (Automatic asks first when the Host has no engine)", async () => {
   const previous = process.env.OPENOX_VOICE_INPUT; process.env.OPENOX_VOICE_INPUT = "1";
   const out = process.env.OPENOX_TEST_ARTIFACTS, problems: string[] = [];
   try {
@@ -11688,6 +11724,11 @@ test("Voice input VI-06/07 with rich pages Voice and avatar has a Voice input su
           (window as any).SpeechRecognition = Fake;
         });
         await page.goto(`${base}/#/`); await page.reload();
+        // With no engine on this Host, Automatic doesn't silently use the device's recognition (it may send audio to Apple or Google): it asks the owner to choose.
+        await page.getByTestId("dictate").click();
+        await page.getByText("Voice input needs an engine. Choose one in Settings → Voice and avatar.").waitFor();
+        expect(await page.getByTestId("recording").count()).toBe(0);
+        expect((await api("/api/voice-input", { method: "PUT", json: { engine: "browser" } })).status).toBe(200);
         await page.getByTestId("dictate").click();
         await page.getByTestId("recording-heard").filter({ hasText: "Book a table" }).waitFor();
         if (out) await page.screenshot({ path: join(out, "vi-listening.png"), animations: "disabled" });
@@ -11706,6 +11747,7 @@ test("Voice input VI-08 like Muse, tapping the mic records hands-free in the sam
   try {
     await withRich(() => dataControlsFixture(async () => {
       await learnProvider();
+      expect((await api("/api/voice-input", { method: "PUT", json: { engine: "browser" } })).status).toBe(200);
       const base = `http://127.0.0.1:${host!.port}`;
       await skillsBrowser(async open => {
         for (const width of [390, 1280]) {
@@ -11754,6 +11796,7 @@ test("Voice input VI-10 composer buttons share one size, and a silent recording 
   try {
     await withRich(() => dataControlsFixture(async () => {
       await learnProvider();
+      expect((await api("/api/voice-input", { method: "PUT", json: { engine: "browser" } })).status).toBe(200);
       const base = `http://127.0.0.1:${host!.port}`;
       await skillsBrowser(async open => {
         for (const width of [390, 1280]) {
@@ -12108,6 +12151,26 @@ test("Reply polish RB-06 with rich pages message actions wait for hover or a tap
     }
   });
 })), 300_000);
+
+test("Reply polish RB-08 without rich pages, suggestions behave as before: used ones stay tappable and get no check", async () => withVoice(() => dataControlsFixture(async () => {
+  await learnProvider();
+  const chat = await conversation();
+  const base = `http://127.0.0.1:${host!.port}`;
+  await skillsBrowser(async open => {
+    const page = await open(1280, "light");
+    await page.goto(`${base}/#/c/${chat}`); await page.reload();
+    await page.getByTestId("composer-input").fill("RB chips fixture: deals?"); await page.getByTestId("send").click();
+    const chip = page.locator("[data-testid=say-chip]", { hasText: "Compare more sellers" });
+    await chip.waitFor({ timeout: 20_000 });
+    const sent = await page.getByTestId("user-message").count();
+    await chip.click();
+    await page.waitForFunction(count => document.querySelectorAll("[data-testid=user-message]").length > count, sent);
+    await page.waitForTimeout(500);
+    expect(await page.locator("[data-testid=say-chip]").evaluateAll(nodes => nodes.map(node => [node.getAttribute("aria-disabled"), node.querySelector("svg") !== null, node.parentElement!.classList.contains("say-choices")])))
+      .toEqual([[null, false, false], [null, false, false]]);
+    await page.context().close();
+  });
+})), 120_000);
 
 test("Rich answers RA-14 like Muse, where-is-it-cheapest questions get an early first answer with the stores still to check, and the follow-up checks stores' live prices in a visible search-only browser job", async () => {
   const { continuationPrompt } = await import("../../../../../packages/agent/src/adapters/linux/evidence");

@@ -223,3 +223,11 @@ test("SH-06: a product page's declared photo is part of what the agent reads, so
   expect(run.result!.text).toContain("![Court Shoe Pro](https://shop.example/img/court-shoe-pro.jpg)");
   expect(run.result!.product).toMatchObject({ name: "Court Shoe Pro", image: "https://shop.example/img/court-shoe-pro.jpg" });
 }, 60_000);
+
+test("GS-08: with \"Search the web\" blocked in Permissions, neither engine search nor shopping search sends the query anywhere", async () => {
+  const block = async (api: Run["api"]) => { await api("/api/permissions", "PUT", { scope: "action", id: "ox.web.search", policy: "block" }); };
+  const searched = await journey({ OPENOX_SEARCH_ENGINES: "1" }, search, { engine: "gemini", before: block });
+  expect(searched.prompts).toEqual([]);
+  const shopped = await journey({ OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" }, shop, { engine: "gemini", before: block });
+  expect(shopped.prompts).toEqual([]);
+}, 90_000);

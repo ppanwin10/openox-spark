@@ -51,23 +51,25 @@ export function voiceInput(context: VMContext, media: MediaClient) {
     return { gemini: await voiceInputBackend.geminiAvailable(context), openai: !!await context.providers.apiKey("openai"),
       media: health.reachable && health.capabilities.some(item => item.id === "transcription" && item.state !== "not_installed"), browser: true };
   };
-  // Automatic: the chat model's own provider (it already has this chat), else the OpenOx speech service, else the device itself; never another AI provider unasked.
-  const choose = async (conversation: number | undefined): Promise<VoiceEngine> => {
+  // Automatic: the chat model's own provider (it already has this chat), else the OpenOx speech service; never another AI provider unasked.
+  // The device's own recognition (which may send audio to Apple or Google) is used only when the owner chooses it, and a chosen engine that isn't available is reported, not swapped.
+  const choose = async (conversation: number | undefined): Promise<{ engine: VoiceEngine } | { engine: "none"; reason: "unavailable" | "unset" }> => {
     const [settings, available] = await Promise.all([load(), ready()]);
-    if (settings.engine && settings.engine !== "auto") return available[settings.engine] ? settings.engine : "browser";
+    if (settings.engine && settings.engine !== "auto") return available[settings.engine] ? { engine: settings.engine } : { engine: "none", reason: "unavailable" };
     const choice = conversation !== undefined ? await context.profile().modelChoice(conversation).catch(() => undefined) : undefined;
     const own = providerEngines[(choice ?? context.defaultModel())?.provider ?? ""];
-    if (own && available[own]) return own;
-    return available.media ? "media" : "browser";
+    if (own && available[own]) return { engine: own };
+    return available.media ? { engine: "media" } : { engine: "none", reason: "unset" };
   };
   const conversationOf = (url: URL) => { const id = Number(url.searchParams.get("conversation")); return Number.isInteger(id) && id > 0 ? id : undefined; };
   return {
     enabled: voiceInputEnabled(),
-    engine: async (url: URL) => json({ engine: await choose(conversationOf(url)) }),
+    engine: async (url: URL) => json(await choose(conversationOf(url))),
     async transcribe(url: URL, audio: Uint8Array, type: string, mediaTranscribe: () => Promise<{ text: string; language: string | null }>) {
       const language = /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(url.searchParams.get("language") ?? "") ? url.searchParams.get("language")! : undefined;
-      const engine = await choose(conversationOf(url)), started = Date.now();
+      const { engine } = await choose(conversationOf(url)), started = Date.now();
       if (engine === "browser") throw new HTTPError(409, "Voice input on this Host uses this device's speech recognition.");
+      if (engine === "none") throw new HTTPError(409, "Choose a voice input engine in Settings → Voice and avatar.");
       let text: string;
       try {
         if (engine === "media") text = (await mediaTranscribe()).text;

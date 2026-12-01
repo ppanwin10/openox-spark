@@ -85,6 +85,15 @@ If it is false, finish this check without completing the schedule; Ox will check
 export const schedulesModule: VMFactory = (context: VMContext) => {
   const store = new ScheduleStore(context.paths.state, () => context.emit({ type: "schedules" }));
   const approvals = FunctionApprovals.for(context.paths.state);
+  // Rich answers: one chat's schedule creates run one at a time, so the pending-check count (and its approval) can't be raced by parallel calls.
+  const creating = new Map<number, Promise<unknown>>();
+  const serialCreate = <T>(call: FunctionCall, work: () => Promise<T>): Promise<T> => {
+    if (!(richAnswersEnabled() && assistantVoiceEnabled())) return work();
+    const next = (creating.get(call.conversationId) ?? Promise.resolve()).catch(() => {}).then(work), tail = next.catch(() => {});
+    creating.set(call.conversationId, tail);
+    void tail.then(() => { if (creating.get(call.conversationId) === tail) creating.delete(call.conversationId); });
+    return next;
+  };
   const permissions = Approvals.for(context.paths.state);
   const runs = new Map<number, { id: string; token: string; space?: SpaceScheduleBinding; goal?: GoalRun }>();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -316,7 +325,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
 
   return {
     handlers: {
-      "ox.schedule.create": async call => {
+      "ox.schedule.create": call => serialCreate(call, async () => {
         ready();
         const input = call.args as CreateInput;
         if (input.goalId !== undefined) {
@@ -394,7 +403,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         context.logs.info("schedules", `create id=${schedule.id} frequency=${input.frequency} conditional=${condition !== null}`);
         void refresh();
         return result(schedule);
-      },
+      }),
       "ox.schedule.complete": async call => {
         const run = runs.get(call.conversationId);
         if (!run) throw new OxError("invalid_state", "Only an active scheduled check can complete its own schedule.", "If the condition is false, finish this check without calling ox.schedule.complete.");
