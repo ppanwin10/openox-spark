@@ -29,9 +29,10 @@ function parseCards(source: string): Cards | undefined {
 
 function card(item: Card, thirdParty: string, mapLabel: string) {
   const image = item.i ? h("img", { className: "ox-card-image", src: `/api/product-image?u=${encodeURIComponent(item.i)}`, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : null;
-  image?.addEventListener("error", () => { image.closest(".ox-card")?.classList.remove("with-image"); image.parentElement?.remove(); }, { once: true });
+  // A missing or broken photo leaves a neutral tile (shown in rich pages' card lists, like Muse), so rows stay aligned.
+  image?.addEventListener("error", () => { image.closest(".ox-card")?.classList.remove("with-image"); image.parentElement?.classList.add("placeholder"); image.remove(); }, { once: true });
   return h("a", { href: item.u, target: "_blank", rel: "noopener noreferrer", className: `ox-card${image ? " with-image" : ""}`, "data-testid": "ox-card" },
-    image ? h("span", { className: "ox-card-media" }, image) : null,
+    h("span", { className: `ox-card-media${image ? "" : " placeholder"}`, "aria-hidden": image ? null : "true" }, image),
     h("span", { className: "ox-card-body" },
       item.r ? h("span", { className: "ox-card-head" }, h("span", { className: "ox-card-title" }, item.t), h("span", { className: "ox-card-rating" }, starred(item.r))) : h("span", { className: "ox-card-title" }, item.t),
       item.s ? h("span", { className: "ox-card-subtitle" }, item.s) : null,

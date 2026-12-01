@@ -11,7 +11,7 @@ const product = "https://shop.example/p1", listing = "https://shop.example/p2", 
 const grounded = (text: string, chunks: { uri: string; title: string }[], supports: { text: string; chunks: number[] }[] = []) => ({ candidates: [{ content: { parts: [{ text }] }, groundingMetadata: {
   webSearchQueries: ["fixture query"], groundingChunks: chunks.map(web => ({ web })), searchEntryPoint: { renderedContent: "<div class=\"chips\">fixture query</div>" },
   groundingSupports: supports.map(s => ({ segment: { text: s.text }, groundingChunkIndices: s.chunks })) } }] });
-const ld = (offer: object) => `<html><head><title>Shoe</title><script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "Product", name: "Court Shoe Pro", brand: { name: "Nike" }, offers: offer })}</script></head><body><h1>Court Shoe Pro</h1><p>Great shoe for clay and hard courts.</p></body></html>`;
+const ld = (offer: object) => `<html><head><title>Shoe</title><script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "Product", name: "Court Shoe Pro", brand: { name: "Nike" }, image: ["/img/court-shoe-pro.jpg"], offers: offer })}</script></head><body><h1>Court Shoe Pro</h1><p>Great shoe for clay and hard courts.</p></body></html>`;
 
 interface Run { tools: string[]; seen: string[]; result: Record<string, any> | undefined; prompts: string[]; engine: string[]; reading: string[]; requests: string[]; api: (path: string, method?: string, body?: object) => Promise<any> }
 
@@ -159,7 +159,7 @@ test("SH-01: shopping search checks each candidate's price on its page", async (
   const run = await journey({ OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" }, shop, { engine: "gemini" });
   expect(run.tools).toContain("ox_shop_search");
   const result = run.result!;
-  expect(result.offers).toEqual([expect.objectContaining({ name: "Court Shoe Pro", price: 79.94, currency: "USD", availability: "InStock", url: product, retailer: "shop.example", checked: "page" }),
+  expect(result.offers).toEqual([expect.objectContaining({ name: "Court Shoe Pro", price: 79.94, currency: "USD", availability: "InStock", url: product, retailer: "shop.example", checked: "page", image: "https://shop.example/img/court-shoe-pro.jpg" }),
     expect.objectContaining({ name: "Baseline Runner", price: 64, url: "https://shop.example/p/runner", checked: "page", listedOn: catalog }),
     expect.objectContaining({ name: "Slice & Dice", price: 88.5, url: "https://shop.example/p/slice", checked: "page", listedOn: catalog })]);
   expect(result.notChecked.map((r: { url: string }) => r.url)).toEqual([listing]);
@@ -217,3 +217,9 @@ test("GS-07: Automatic uses the chat model's own provider or a search key, never
   expect(keyed.engine).toEqual([]);
   expect(keyed.result!.engine).toBe("Brave Search");
 }, 90_000);
+
+test("SH-06: a product page's declared photo is part of what the agent reads, so cards can show it", async () => {
+  const run = await journey({ OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" }, { name: "ox_web_fetch", arguments: { purpose: "Read the product page", url: product } }, { engine: "gemini" });
+  expect(run.result!.text).toContain("![Court Shoe Pro](https://shop.example/img/court-shoe-pro.jpg)");
+  expect(run.result!.product).toMatchObject({ name: "Court Shoe Pro", image: "https://shop.example/img/court-shoe-pro.jpg" });
+}, 60_000);

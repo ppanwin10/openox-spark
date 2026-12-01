@@ -1,5 +1,5 @@
 /** The product and price a page publishes for search engines (schema.org Product/Offer in JSON-LD, else Open Graph product tags). */
-export interface PageProduct { name?: string; brand?: string; price: number; currency?: string; availability?: string; highPrice?: number; offers?: number; url?: string }
+export interface PageProduct { name?: string; brand?: string; price: number; currency?: string; availability?: string; highPrice?: number; offers?: number; url?: string; image?: string }
 
 const types = (node: Record<string, unknown>) => ([] as unknown[]).concat(node["@type"] ?? []).map(String);
 const number = (value: unknown) => {
@@ -35,6 +35,9 @@ function offerOf(node: Record<string, unknown>): Omit<PageProduct, "name" | "bra
   }
 }
 
+// schema.org image: a URL, a list of them, or an ImageObject.
+const imageOf = (value: unknown): string | undefined => typeof value === "string" ? value.trim() || undefined
+  : Array.isArray(value) ? value.map(imageOf).find(Boolean) : value && typeof value === "object" ? imageOf((value as { url?: unknown; contentUrl?: unknown }).url ?? (value as { contentUrl?: unknown }).contentUrl) : undefined;
 const absolute = (value: string | undefined, base: string) => { try { const url = value ? new URL(value, base) : undefined; return url && /^https?:$/.test(url.protocol) ? url.href : undefined; } catch { return undefined; } };
 
 /** Products a page publishes: one for a product page, several (each with its own link) for a store's listing page. */
@@ -49,22 +52,27 @@ export function pageProducts(html: string, base: string): PageProduct[] {
       const offer = offerOf(node) ?? variants.map(offerOf).find(Boolean);
       if (!offer) continue;
       const name = text(node.name), brand = text(node.brand), url = absolute(offer.url ?? text(node.url), base), key = `${name}|${offer.price}|${url}`;
+      const image = absolute(imageOf(node.image) ?? variants.map(variant => imageOf(variant.image)).find(Boolean), base);
       if (seen.has(key)) continue;
       seen.add(key);
-      found.push({ ...(name ? { name } : {}), ...(brand ? { brand } : {}), ...offer, ...(url ? { url } : {}) });
+      found.push({ ...(name ? { name } : {}), ...(brand ? { brand } : {}), ...offer, ...(url ? { url } : {}), ...(image ? { image } : {}) });
       if (found.length >= 12) return found;
     }
   }
-  if (found.length) return found;
   const meta = (property: string) => new RegExp(`<meta[^>]+(?:property|name)=["']${property}["'][^>]*content=["']([^"']+)["']|<meta[^>]+content=["']([^"']+)["'][^>]*(?:property|name)=["']${property}["']`, "i").exec(html);
+  const shown = meta("og:image(?::secure_url)?") ?? meta("twitter:image"), declared = shown ? absolute(decode((shown[1] ?? shown[2])!), base) : undefined;
+  // A product page's preview photo stands in when its product data names no image.
+  if (found.length) return found.length === 1 && !found[0]!.image && declared ? [{ ...found[0]!, image: declared }] : found;
   const amount = meta("(?:product|og):price:amount"), price = number(amount?.[1] ?? amount?.[2]);
   if (price === undefined) return [];
   const currency = meta("(?:product|og):price:currency"), title = meta("og:title");
-  return [{ ...(title ? { name: decode((title[1] ?? title[2])!).slice(0, 200) } : {}), price, ...(currency ? { currency: currency[1] ?? currency[2] } : {}) }];
+  return [{ ...(title ? { name: decode((title[1] ?? title[2])!).slice(0, 200) } : {}), price, ...(currency ? { currency: currency[1] ?? currency[2] } : {}), ...(declared ? { image: declared } : {}) }];
 }
 
 const line = (product: PageProduct) => `${product.name ? `${product.name}: ` : ""}${product.price}${product.highPrice ? `–${product.highPrice}` : ""} ${product.currency ?? ""}`.trimEnd()
   + `${product.availability ? `, ${product.availability}` : ""}`;
 /** Lines the agent (and source checks) read alongside the page text. */
-export const productLines = (products: PageProduct[]) => products.length === 1 ? `[Price published on this page] ${line(products[0]!)}\n\n`
-  : `[Products and prices published on this page]\n${products.map(p => `- ${line(p)}${p.url ? ` (${p.url})` : ""}`).join("\n")}\n\n`;
+// The product photo goes in as a Markdown image named after the product, so cards citing this page can show it.
+const photo = (product: PageProduct) => product.image && /^https?:/.test(product.image) && product.name ? `![${product.name.replace(/[[\]]/g, "")}](${product.image}) ` : "";
+export const productLines = (products: PageProduct[]) => products.length === 1 ? `${photo(products[0]!)}[Price published on this page] ${line(products[0]!)}\n\n`
+  : `[Products and prices published on this page]\n${products.map(p => `- ${photo(p)}${line(p)}${p.url ? ` (${p.url})` : ""}`).join("\n")}\n\n`;

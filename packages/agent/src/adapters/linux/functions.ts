@@ -44,9 +44,9 @@ const offers = [], notChecked = [];
 for (const { candidate, page, error } of checks) {
   const product = page?.ok ? page.product : undefined, listed = page?.ok && Array.isArray(page.products) ? page.products : [];
   if (product && typeof product.price === "number") offers.push({ name: product.name ?? candidate.title, price: product.price, currency: product.currency ?? null, availability: product.availability ?? null,
-    ...(product.highPrice ? { highPrice: product.highPrice } : {}), retailer: candidate.retailer, url: page.url, checked: "page" });
+    ...(product.highPrice ? { highPrice: product.highPrice } : {}), ...(product.image ? { image: product.image } : {}), retailer: candidate.retailer, url: page.url, checked: "page" });
   else if (listed.length) for (const item of listed) offers.push({ name: item.name ?? candidate.title, price: item.price, currency: item.currency ?? null, availability: item.availability ?? null,
-    retailer: candidate.retailer, url: item.url ?? page.url, listedOn: page.url, checked: "page" });
+    ...(item.image ? { image: item.image } : {}), retailer: candidate.retailer, url: item.url ?? page.url, listedOn: page.url, checked: "page" });
   else notChecked.push({ url: candidate.url, title: candidate.title, retailer: candidate.retailer, snippet: candidate.snippet,
     reason: error ?? (page && !page.ok ? "HTTP " + page.status + (page.unsupported ? ": " + page.unsupported : "") : "this page publishes no single product price (it may be a list or an article)") });
 }
@@ -128,7 +128,7 @@ const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, 
 export const browserListFunction = "ox.web.browser.list";
 const browserNameSchema = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,23}$", description: "Which of this chat's browsers to use (default \"main\"). A new name opens another browser that works in parallel." };
 const namedBrowser = new Map<string, Contract>();
-const productSchema = { type: "object", description: "The product and price this page publishes for search engines (shopping Hosts).", properties: { name: { type: "string" }, brand: { type: "string" }, url: { type: "string" },
+const productSchema = { type: "object", description: "The product and price this page publishes for search engines (shopping Hosts).", properties: { name: { type: "string" }, brand: { type: "string" }, url: { type: "string" }, image: { type: "string" },
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
 function contractFor(name: string, supported: ReadonlySet<string>) {

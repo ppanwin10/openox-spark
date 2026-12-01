@@ -11804,7 +11804,8 @@ test("Bubbles BA-02 with rich pages a card list is its own Muse bubble, one card
       const view = await page.getByTestId("agent-message").last().evaluate(root => {
         const md = root.querySelector(".markdown")!, list = md.querySelector("[data-testid=ox-cards]")!, style = getComputedStyle(list);
         const units = [...md.children].map(node => { const box = node.getBoundingClientRect(), css = getComputedStyle(node); return { tag: node.tagName, bg: css.backgroundColor, radius: css.borderRadius, top: Math.round(box.top), bottom: Math.round(box.bottom) }; });
-        const rows = [...list.querySelectorAll("[data-testid=ox-card]")].map(card => { const box = card.getBoundingClientRect(), css = getComputedStyle(card); return { left: Math.round(box.left), top: Math.round(box.top), bg: css.backgroundColor, border: css.borderTopWidth }; });
+        const rows = [...list.querySelectorAll("[data-testid=ox-card]")].map(card => { const box = card.getBoundingClientRect(), css = getComputedStyle(card), media = card.querySelector(".ox-card-media")?.getBoundingClientRect();
+          return { left: Math.round(box.left), top: Math.round(box.top), bg: css.backgroundColor, border: css.borderTopWidth, media: media ? `${Math.round(media.width)}x${Math.round(media.height)}` : null }; });
         return { mdBg: getComputedStyle(md).backgroundColor, units, list: { bg: style.backgroundColor, radius: style.borderRadius, padding: style.padding, width: Math.round(list.getBoundingClientRect().width) }, rows };
       });
       const grey = theme === "light" ? "rgb(233, 234, 235)" : "rgb(31, 31, 32)";
@@ -11816,7 +11817,8 @@ test("Bubbles BA-02 with rich pages a card list is its own Muse bubble, one card
       expect(view.list.width).toBe(Math.min(370, width - 32));
       expect(new Set(view.rows.map(row => row.left)).size).toBe(1);
       expect(view.rows[1]!.top).toBeGreaterThan(view.rows[0]!.top);
-      for (const row of view.rows) { expect(row.bg).toBe("rgba(0, 0, 0, 0)"); expect(row.border).toBe("0px"); }
+      // Every card has its image spot, like Muse; without a photo it's a neutral tile.
+      for (const row of view.rows) { expect(row.bg).toBe("rgba(0, 0, 0, 0)"); expect(row.border).toBe("0px"); expect(row.media).toBe("104x104"); }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
       if (out) await page.screenshot({ path: join(out, `ba2-${theme}-${width}.png`), animations: "disabled" });
       await page.context().close();
