@@ -18,7 +18,7 @@ export const searchOwnerLimits = { conversations: 5_000, files: 10_000, inventor
 export type SearchChat = { id: number; title: string; mainChat: boolean; at: number; latest: number | null; presentation: string };
 export type SearchFile = Pick<ProfileFileRecord, "id" | "aliases" | "path" | "size" | "sha256" | "mtime" | "owner"> & { physical: string };
 export type SearchInventory = { chats: SearchChat[]; files: SearchFile[]; unregistered: number; stamp: string };
-export type SearchPart = { source: string; text: string; entry: number };
+export type SearchPart = { source: string; text: string; entry: number; role?: "user" | "assistant" };
 const conflict = () => new OxError("conflict", "The original search source changed. Search again before opening it.");
 const limited = () => new OxError("limit_exceeded", "Search inventory exceeds 5,000 conversations, 10,000 files or 4 MiB of metadata. Narrowing cannot certify a complete inventory.");
 const physicalStamp = (info: Awaited<ReturnType<typeof lstat>>) => [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs, info.mode].join(":");
@@ -49,6 +49,8 @@ export class ProfileSearch {
           this.runtime.harness.commit(tx => tx.latestEntryId(record.id), context),
         ]);
         if (presentation?.visible !== true || metadata?.fields.temporary === true) continue;
+        // Feed/Ideas generation and background Goal chats hold internal instructions, not the user's conversations.
+        if (metadata?.fields.discoveryRun === true || typeof metadata?.fields.backgroundGoal === "string") continue;
         const created = metadata?.fields.createdAt;
         const chat = { id: record.id as number, title: presentation.title, mainChat: metadata?.fields.mainChat === true,
           at: indexed[String(record.id)]?.at ?? (typeof created === "number" ? (created + 978_307_200) * 1_000 : 0), latest: latest as number | undefined ?? null,

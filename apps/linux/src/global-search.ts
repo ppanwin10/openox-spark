@@ -116,7 +116,10 @@ export class GlobalSearch {
       }
       if (query.bytes >= globalSearchLimits.queryBytes) { issue(query, "scan-limit"); query.terminal = true; return null; }
       while (query.part < loaded.parts.length) {
-        const part = loaded.parts[query.part++]!, range = this.match(query, part.text);
+        const part = loaded.parts[query.part++]!;
+        // A Feed/Ideas request's text is the Host's internal instruction ("[OpenOx …"), shown in the chat as a short label; it isn't searchable.
+        if (part.role === "user" && part.text.startsWith("[OpenOx ")) continue;
+        const range = this.match(query, part.text);
         if (!range) continue;
         return { kind: "message", title: chat.title, ...searchSnippet(part.text, range), source: { conversationId: chat.id, mainChat: chat.mainChat },
           key: `message:${part.source}`, anchor: { kind: "message", conversationId: chat.id, source: part.source, entry: part.entry, revision: hash(part.text), range } };

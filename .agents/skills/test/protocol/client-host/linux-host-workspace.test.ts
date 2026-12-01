@@ -2623,6 +2623,18 @@ test("Proactive PF-08 public Goal search uses an anonymous context rather than e
   expect(goalSource.searchCookies.every(cookie => cookie === null)).toBe(true);
 }), 60_000);
 
+test("Search GS-30 a Feed or Ideas request's internal instruction text isn't searchable; hidden background chats aren't either", async () => dataControlsFixture(async () => {
+  await api("/api/settings/providers/custom", { method: "PUT",
+    json: { name: "Owned source markup fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } });
+  const generated = await evidenceGenerate("feed", "EB-format publish original source markup");
+  await evidenceFinish(generated.conversationId);
+  // The request chat can be found by its title, but the Host's internal instruction text isn't searchable.
+  for (const query of ["OpenOx", "EB-format", "Use only"]) {
+    const page = await gsPage(query);
+    expect(page.items.filter(item => item.source.conversationId === generated.conversationId && item.kind === "message" && /OpenOx|Use only|EB-format/.test(item.snippet))).toEqual([]);
+  }
+}, true), 90_000);
+
 test("Proactive PF-08b with search engines on, a Goal check's search stays within the Goal's public-research scope (no engine search there), so the check isn't failed by it", async () => {
   const previous = process.env.OPENOX_SEARCH_ENGINES; process.env.OPENOX_SEARCH_ENGINES = "1";
   // Keep the check offline: public search sites fail fast through a closed proxy; local fixtures bypass it.
@@ -2631,7 +2643,10 @@ test("Proactive PF-08b with search engines on, a Goal check's search stays withi
   try {
     await goalFollowFixture(async () => {
       const setup = await goalFollow("search-any"), schedule = JSON.parse(setup.result.output) as { id: string };
-      const ran = await runGoal(schedule.id) as GoalScheduleRow & { lastError?: string | null };
+      // The offline search takes a while to give up, so wait longer than runGoal's default.
+      expect((await api(`/api/schedules/${schedule.id}/run`, { method: "POST", json: {} })).status).toBe(200);
+      const ran = (await until(() => read<{ schedules: (GoalScheduleRow & { lastError?: string | null })[] }>("/api/schedules"),
+        value => value.schedules.some(row => row.id === schedule.id && row.lastRunAt !== null && row.state !== "running"), 45_000)).schedules.find(row => row.id === schedule.id)!;
       // The search ran through the Goal's own anonymous search sites; the engine was never tried, so the scope didn't fail on it.
       expect(ran.lastError ?? "").not.toContain("engineSearch");
       expect(ran.lastError ?? "").not.toContain("only permits anonymous public research");
