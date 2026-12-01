@@ -92,9 +92,30 @@ function timeline(source: string, thirdParty: string) {
 /** A bare rating such as "4.6", "4.6/5" or "4.6 (1,240)" gets a star so it reads as a rating; other forms are shown as written. */
 const starred = (rating: string) => /★|⭐|star/i.test(rating) ? rating : rating.replace(/^(\d(?:\.\d)?)(?:\s*\/\s*5)?(?=\s*\(|$)/, "$1★");
 
+/** Reply choices, like Muse: two to four things the user might answer; tapping one sends it as their message. */
+export function parseChoices(source: string) {
+  let data: unknown;
+  try { data = JSON.parse(source); } catch { return null; }
+  if (!Array.isArray(data) || data.length < 2 || data.length > 4) return null;
+  const options = data.map(value => typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "");
+  return options.every(option => option && Array.from(option).length <= 80) && new Set(options).size === options.length ? options : null;
+}
+
+function choices(source: string) {
+  const options = parseChoices(source);
+  if (!options) return null;
+  return h("div", { className: "ox-choices", role: "group", "data-testid": "ox-choices" }, ...options.map(option =>
+    h("button", { type: "button", className: "ox-choice", "data-testid": "ox-choice", "aria-disabled": "false", onclick: (event: Event) => {
+      const button = event.currentTarget as HTMLButtonElement;
+      if (button.getAttribute("aria-disabled") === "true") return;
+      window.dispatchEvent(new CustomEvent("ox-say", { detail: option }));
+    } }, h("span", {}, option))));
+}
+
 export function renderComponent(name: string, source: string, labels: { thirdParty: string; map: string }): HTMLElement | null {
   if (name === "ox-table") return table(source, labels.thirdParty);
   if (name === "ox-timeline") return timeline(source, labels.thirdParty);
+  if (name === "ox-choices") return choices(source);
   if (name !== "ox-cards") return null;
   const data = parseCards(source);
   if (!data) return null;

@@ -2510,7 +2510,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
    before and after it are bubbles too, 16px apart. */
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown { --reply-bubble: light-dark(#E9EAEB, #1F1F20); --reply-surface: light-dark(#FFFFFF, #2B2C2E); font-size: 16px; line-height: 24px;
   --text-secondary: light-dark(#5C5C5C, #B4B6B9); }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:not(:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr))) {
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:not(:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices))) {
   width: fit-content; max-width: min(602px, 100%); box-sizing: border-box; padding: 11px 15px; border-radius: 22px; background: var(--reply-bubble); }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > * { margin: 0; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > * + * { margin-top: 8px; }
@@ -2521,14 +2521,14 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > blockquote { color: var(--text); border-left: 3px solid light-dark(#C4C6C8, #4A4B4D); padding-left: 12px; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) code { color: var(--text); }
 /* With widgets: each run of text between widgets reads as one bubble; a single paragraph hugs its text. */
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) { width: min(602px, 100%); box-sizing: border-box; padding: 4px 15px; background: var(--reply-bubble); }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) + :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) { margin-top: 0; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(:is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) + *) { padding-top: 11px; border-top-left-radius: 22px; border-top-right-radius: 22px; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(:has(+ :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr))) { padding-bottom: 11px; border-bottom-left-radius: 22px; border-bottom-right-radius: 22px; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(:is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) + *):not(:has(+ :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr))) { width: fit-content; max-width: min(602px, 100%); }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr), :root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(:first-child):not(:is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) + *) { margin-top: 16px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices) { width: min(602px, 100%); box-sizing: border-box; padding: 4px 15px; background: var(--reply-bubble); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices) + :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices) { margin-top: 0; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices):not(:is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices) + *) { padding-top: 11px; border-top-left-radius: 22px; border-top-right-radius: 22px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices):not(:has(+ :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices))) { padding-bottom: 11px; border-bottom-left-radius: 22px; border-bottom-right-radius: 22px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices):not(:is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices) + *):not(:has(+ :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices))) { width: fit-content; max-width: min(602px, 100%); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices)) > :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices), :root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices):not(:first-child):not(:is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices) + *) { margin-top: 16px; }
 /* Other widgets (tables, timelines, charts, code) are their own bubble, with their content on a lighter surface. */
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(.ox-cards) { box-sizing: border-box; max-width: min(602px, 100%); padding: 8px; border-radius: 22px; background: var(--reply-bubble); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices)) > :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr, .ox-choices):not(.ox-cards) { box-sizing: border-box; max-width: min(602px, 100%); padding: 8px; border-radius: 22px; background: var(--reply-bubble); }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown :is(.code-block, .ox-table, .ox-timeline) { background: var(--reply-surface); }
 /* Card lists, like Muse: a 370px bubble, one card per row (104px image, title, site, price), no card borders. */
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > .ox-cards { box-sizing: border-box; width: min(370px, 100%); padding: 8px; border-radius: 22px; background: var(--reply-bubble); }
@@ -2584,3 +2584,14 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .dialog.sheet.product-panel[open] { animation-name: product-panel-in; }
   .dialog.sheet.product-panel::backdrop { background: transparent; }
 }
+
+/* Reply choices, like Muse: dashed rows inside the reply bubble; the chosen one gets a solid outline and a check, the rest fade. */
+.ox-choices { display: flex; flex-direction: column; gap: 10px; padding-bottom: 6px; }
+.markdown > * + .ox-choices { margin-top: 12px; }
+.ox-choice { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 42px; box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px dashed light-dark(rgba(0, 0, 0, 0.28), rgba(240, 246, 255, 0.31));
+  border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 15px; line-height: 24px; font-weight: 400; text-align: start; cursor: pointer; }
+.ox-choice:hover:not([aria-disabled=true]) { background: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.06)); }
+.ox-choice[aria-disabled=true] { cursor: default; opacity: 0.35; }
+.ox-choice[data-selected=true] { margin: -1px; width: calc(100% + 2px); min-height: 44px; border: 2px solid var(--text); font-weight: 500; opacity: 1; }
+.ox-choice svg { flex: none; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown > .ox-choices { margin-top: 12px; }

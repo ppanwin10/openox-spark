@@ -37,6 +37,7 @@ export function preview(text: string) {
   const named = (json: string, pick: (data: { g?: string; items?: { t: string }[] }) => string) => { try { return pick(JSON.parse(json)); } catch { return ""; } };
   const plain = text.replace(/```ox-cards\n([^\n]*)\n```/g, (_, json: string) => cards(json))
     .replace(/```ox-table\n([^\n]*)\n```/g, (_, json: string) => named(json, data => data.g ?? ""))
+    .replace(/```ox-choices\n([^\n]*)\n```/g, (_, json: string) => { try { const options = JSON.parse(json) as unknown; return Array.isArray(options) ? options.filter(option => typeof option === "string").join(" / ") : ""; } catch { return ""; } })
     .replace(/```ox-timeline\n([^\n]*)\n```/g, (_, json: string) => named(json, data => (data.items ?? []).map(item => item.t).join(", "))).replace(/\\([\\`*_{}[\]()#+\-.!|~>"'])/g, (_, char: string) => `\u0000${literal.push(char) - 1}\u0000`)
     .replace(/```[^\n]*\n?/g, "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/(^|\s)(_{1,2})([^_\n]+)\2(?=\W|$)/g, "$1$3")

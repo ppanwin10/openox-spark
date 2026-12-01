@@ -717,6 +717,7 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         return receipts;`)
       : publication ? call(publication)
       : reply(latest.includes("MR fixture") ? "MR fixture received the original quoted request."
+        : latest.includes("RB choices fixture") ? "Which email should I sign up with?\n\n```ox-choices\n" + JSON.stringify(["Use the Gmail alias", "Use my other email"]) + "\n```"
         : latest.includes("BA place fixture") ? "Closest office:\n\n```ox-cards\n" + JSON.stringify({ l: "list", g: "Offices", items: [{ t: "USCIS Seattle Field Office", u: "https://example.com/uscis", h: "example.com", r: "3.3", a: "12500 Tukwila International Blvd, Seattle, WA", o: "Open until 4 PM" }] }) + "\n```"
         : latest.includes("BA cards fixture") ? "Two good deals this weekend:\n\n```ox-cards\n" + JSON.stringify({ l: "grid", g: "Tennis shoes", items: [{ t: "GP Challenge Pro", u: "https://example.com/gp", h: "example.com", v: "$79.94", w: "$99.95" }, { t: "Gel Dedicate 9", u: "https://example.com/gd", h: "example.com", v: "$79.95" }] }) + "\n```\n\nWant me to watch them?"
         : latest.includes("BA fixture") ? "The GP Challenge Pro is the best deal at $79.94.\n\nIt runs half a size small.\n\n- Tennis Warehouse\n- Tennis Express\n\n| Shoe | Price |\n| --- | --- |\n| GP Challenge Pro | $79.94 |\n\nWant me to watch the price?"
@@ -3474,6 +3475,7 @@ test("Rich answers RA-07 the agent sees a short list of the user's recent chats 
           }
           expect(directSystem).toContain("give the complete, usable answer");
           expect(directSystem).toContain("give a handful (five to eight)");
+          expect(directSystem).toContain("as an ox-choices block");
           expect(answer).toContain("compare the three or four main options in a table");
           expect(answer).not.toContain("second look");
           expect(answer).not.toContain("```ox-cards");
@@ -11908,6 +11910,56 @@ test("Bubbles BA-03 with rich pages opening a card shows a Muse-style product pa
     await panel.getByTestId("product-more").waitFor({ state: "detached" });
     if (out) await page.screenshot({ path: join(out, "ba3-place-light-1280.png"), animations: "disabled" });
     await page.context().close();
+  });
+})), 300_000);
+
+test("Reply choices RB-01 with rich pages a reply's choices sit in its bubble like Muse; tapping one sends it, marks it chosen and disables the set, also after reload", async () => withRich(() => dataControlsFixture(async () => {
+  await learnProvider();
+  const chat = await conversation();
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  await skillsBrowser(async open => {
+    for (const [theme, width] of [["light", 390], ["dark", 1280]] as const) {
+      const page = await open(width, theme);
+      await page.goto(`${base}/#/c/${chat}`); await page.reload();
+      if (theme === "light") { await page.getByTestId("composer-input").fill("RB choices fixture: which email?"); await page.getByTestId("send").click(); }
+      const group = page.getByTestId("ox-choices").first();
+      await group.waitFor({ timeout: 20_000 });
+      const choices = group.getByTestId("ox-choice");
+      if (theme === "light") {
+        const view = await group.evaluate(node => {
+          const md = node.closest(".markdown")!, mbox = md.getBoundingClientRect(), gbox = node.getBoundingClientRect();
+          return { mdBg: getComputedStyle(md).backgroundColor, inside: gbox.left >= mbox.left && gbox.right <= mbox.right && gbox.bottom <= mbox.bottom,
+            rows: [...node.querySelectorAll("button")].map(button => { const css = getComputedStyle(button), box = button.getBoundingClientRect();
+              return { text: button.textContent, border: css.borderTop, radius: css.borderRadius, font: `${css.fontSize}/${css.lineHeight}`, height: Math.round(box.height), width: Math.round(box.width), disabled: button.getAttribute("aria-disabled") }; }),
+            gap: Math.round(node.querySelectorAll("button")[1]!.getBoundingClientRect().top - node.querySelectorAll("button")[0]!.getBoundingClientRect().bottom), groupWidth: Math.round(gbox.width) };
+        });
+        // One grey bubble holds the question and its choices.
+        expect(view.mdBg).toBe("rgb(233, 234, 235)");
+        expect(view.inside).toBe(true);
+        expect(view.rows.map(row => row.text)).toEqual(["Use the Gmail alias", "Use my other email"]);
+        for (const row of view.rows) { expect(row.border).toMatch(/^1px dashed/); expect(row.radius).toBe("10px"); expect(row.font).toBe("15px/24px"); expect(row.height).toBe(42); expect(row.width).toBe(view.groupWidth); expect(row.disabled).toBe("false"); }
+        expect(view.gap).toBe(10);
+        if (out) await page.screenshot({ path: join(out, `rb1-${theme}-${width}-open.png`), animations: "disabled" });
+        const sent = await page.getByTestId("user-message").count();
+        await choices.nth(1).click();
+        await page.waitForFunction(count => document.querySelectorAll("[data-testid=user-message]").length > count, sent);
+        expect((await page.getByTestId("user-message").last().locator(".bubble").textContent())?.trim()).toBe("Use my other email");
+      }
+      // Chosen: solid outline with a check; the whole set is disabled. Also after reload (and in the other theme/width).
+      await page.waitForFunction(() => document.querySelector("[data-testid=ox-choice][data-selected=true]") !== null);
+      const state = await group.evaluate(node => [...node.querySelectorAll("button")].map(button => { const css = getComputedStyle(button);
+        return { selected: button.dataset.selected ?? null, disabled: button.getAttribute("aria-disabled"), border: css.borderTop, opacity: css.opacity, check: button.querySelector("svg") !== null }; }));
+      expect(state[0]).toMatchObject({ selected: null, disabled: "true", opacity: "0.35", check: false });
+      expect(state[0]!.border).toMatch(/^1px dashed/);
+      expect(state[1]).toMatchObject({ selected: "true", disabled: "true", opacity: "1", check: true });
+      expect(state[1]!.border).toMatch(/^2px solid/);
+      const before = await page.getByTestId("user-message").count();
+      await choices.nth(0).click({ force: true });
+      await page.waitForTimeout(300);
+      expect(await page.getByTestId("user-message").count()).toBe(before);
+      if (out) await page.screenshot({ path: join(out, `rb1-${theme}-${width}-chosen.png`), animations: "disabled" });
+      await page.context().close();
+    }
   });
 })), 300_000);
 

@@ -3475,6 +3475,24 @@ window.addEventListener("ox-say", event => {
   composerRefs.textarea.value = text;
   void send();
 });
+// Reply choices, like Muse: once the user's next message is one of the choices, that one shows as chosen and the set can't be used again.
+function syncChoices() {
+  const turns = [...document.querySelectorAll<HTMLElement>(".turn")];
+  for (const group of document.querySelectorAll<HTMLElement>(".turn.agent [data-testid=ox-choices]")) {
+    const turn = group.closest<HTMLElement>(".turn")!, next = turns.slice(turns.indexOf(turn) + 1).find(candidate => candidate.classList.contains("user"));
+    const answer = next?.querySelector(".bubble")?.textContent?.replace(/\s+/g, " ").trim();
+    const buttons = [...group.querySelectorAll<HTMLButtonElement>("[data-testid=ox-choice]")];
+    const chosen = buttons.find(button => button.textContent?.replace(/\s+/g, " ").trim() === answer);
+    for (const button of buttons) {
+      button.setAttribute("aria-disabled", chosen ? "true" : "false");
+      if (button === chosen) { if (button.dataset.selected !== "true") { button.dataset.selected = "true"; button.append(icon("check", 20)); } }
+      else if (button.dataset.selected) { delete button.dataset.selected; button.querySelector("svg")?.remove(); }
+    }
+  }
+}
+let choicesQueued = false;
+new MutationObserver(() => { if (choicesQueued) return; choicesQueued = true; requestAnimationFrame(() => { choicesQueued = false; syncChoices(); }); })
+  .observe(document.body, { childList: true, subtree: true });
 // Rich pages, like Muse: a card in a reply opens its details panel; the panel's link still opens the site.
 document.addEventListener("click", event => {
   if (!richPagesOn() || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
