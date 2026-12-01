@@ -3499,6 +3499,12 @@ function syncChoices() {
     markChosen([...group.querySelectorAll<HTMLElement>("[data-testid=ox-choice]")], userAnswer(group.closest<HTMLElement>(".turn")!, turns) || undefined);
   }
 }
+// Rich pages: Escape closes the agent column when focus is in it (and no dialog is open).
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || event.defaultPrevented || !richPagesOn() || !state.agent || document.querySelector("dialog[open]")) return;
+  const column = document.querySelector('[data-testid="muse-agent"]');
+  if (column?.contains(document.activeElement)) { event.preventDefault(); museHost.openAgent(null, true); }
+});
 // Rich pages: when the focused control disappears (a deleted row, a refreshed list), keep focus on the page instead of the document body.
 let lastFocused: HTMLElement | null = null;
 document.addEventListener("focusin", event => { lastFocused = event.target instanceof HTMLElement ? event.target : null; });

@@ -264,7 +264,11 @@ export async function renderGoals(context: PageHost, id: string | null) {
         onclick: () => menu(more, [
           { label: t("goalShowSubtitles"), checked: prefs.subtitles, testID: "goals-subtitles", run: () => { localStorage.setItem("ox.goals.subtitles", prefs.subtitles ? "off" : "on"); rerender(); } },
           { label: t("goalSortAuto"), checked: prefs.sort, testID: "goals-sort", run: () => { localStorage.setItem("ox.goals.sort", prefs.sort ? "off" : "on"); rerender(); } },
-          { label: t("goalCompletedGoals"), testID: "goal-show-completed", run: () => { showCompleted = !showCompleted; rerender(); } },
+          { label: t("goalCompletedGoals"), testID: "goal-show-completed", run: () => {
+            showCompleted = !showCompleted;
+            // Bring the completed section into view; it sits below the active goals.
+            void renderGoals(context, null).then(() => { if (showCompleted) document.querySelector(".goal-completed-heading")?.scrollIntoView({ block: "start", behavior: "smooth" }); });
+          } },
         ]) }, icon("more"));
       const status = (goal: Goal) => goal.notes.split("\n").map(line => line.trim()).filter(Boolean).at(-1) ?? goal.outcome;
       const goalActions = (goal: Goal, before: () => void = () => {}, fromDialog = false): MenuItem[] => [

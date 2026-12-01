@@ -4802,6 +4802,31 @@ test("Tasks TD-01 with rich pages Tasks has no preview leftovers and its buttons
   });
 })), 120_000);
 
+test("Polish PL-01 with rich pages Completed goals brings the section into view, and Escape closes the agent column", async () => withRich(() => dataControlsFixture(async () => {
+  for (const title of ["Goal A", "Goal B", "Goal C", "Goal D", "Goal E", "Goal F", "Goal G", "Goal H"]) await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title, outcome: "An outcome" } });
+  const done = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Finished goal", outcome: "Done" } }), 201) as { goal: { id: string; revision: number } };
+  expect((await api(`/api/goals/${done.goal.id}`, { method: "PATCH", json: { expectedRevision: done.goal.revision, completed: true } })).status).toBe(200);
+  const base = `http://127.0.0.1:${host!.port}`;
+  await skillsBrowser(async open => {
+    const page = await open(1280, "light");
+    await page.goto(`${base}/#/goals`); await page.reload();
+    await page.getByTestId("goals-menu").click();
+    await page.getByTestId("goal-show-completed").click();
+    const heading = page.locator(".goal-completed-heading");
+    await heading.waitFor();
+    await page.waitForTimeout(400);
+    const box = (await heading.boundingBox())!;
+    expect(box.y).toBeLessThan(860);
+    // Escape closes the agent column when focus is in it.
+    await page.getByTestId("muse-agent-open").click();
+    await page.getByTestId("muse-agent").waitFor();
+    await page.getByTestId("muse-agent-close").focus();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("muse-agent").waitFor({ state: "detached" });
+    await page.context().close();
+  });
+})), 120_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;
