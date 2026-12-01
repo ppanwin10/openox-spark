@@ -2547,3 +2547,42 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-value s { font-size: 13px; }
 /* Separate messages (an early answer, then the follow-up) are separate bubbles, 16px apart. */
 :root[data-rich-pages] .turn.agent:not(.failure) > * + * { margin-top: 16px; }
+
+/* Product panel (rich pages): like Muse, a card opens its details on the right (a bottom sheet on phones) instead of leaving for the site. */
+.dialog.sheet.product-panel { --text: light-dark(#000000, #FFFFFF); --text-secondary: light-dark(#5C5C5C, #B4B6B9); --surface-secondary: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.12));
+  position: fixed; inset: auto 0 0 0; width: 100vw; max-width: none; height: auto; max-height: 92dvh; margin: 0; border-radius: 22px 22px 0 0;
+  background: light-dark(#FFFFFF, rgb(24, 24, 25)); color: var(--text); box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.18); }
+.dialog.sheet.product-panel[open] { display: flex; flex-direction: column; animation: product-panel-up 0.2s ease-out; }
+@keyframes product-panel-up { from { transform: translateY(24px); opacity: 0; } }
+@keyframes product-panel-in { from { transform: translateX(24px); opacity: 0; } }
+.product-panel-head { display: flex; align-items: center; gap: 4px; padding: 12px 12px 8px 16px; flex: none; }
+.product-panel-heading { flex: 1; min-width: 0; margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.product-panel-head .icon-button { width: 36px; height: 36px; border-radius: 50%; flex: none; }
+.product-panel-body { overflow-y: auto; padding: 0 16px 24px; overscroll-behavior: contain; }
+.product-panel-image { aspect-ratio: 1; border-radius: 16px; overflow: hidden; background: light-dark(#F2F2F3, #2A2A2C); display: grid; place-items: center; }
+.product-panel-image img { width: 100%; height: 100%; object-fit: contain; background: #FFFFFF; }
+.dialog .product-panel-image + .product-panel-site { margin-top: 16px; }
+.dialog .product-panel-site { margin: 4px 0 4px; font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+.product-panel-title { margin: 0; font-size: 24px; line-height: 31px; font-weight: 600; overflow-wrap: anywhere; }
+.dialog .product-panel-price { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; font-size: 16px; line-height: 22px; font-weight: 500; color: var(--text); }
+.product-panel-price s { color: var(--text-secondary); font-weight: 400; }
+.product-panel-actions { display: grid; gap: 8px; margin-top: 16px; }
+.product-panel-actions .button { width: 100%; height: 44px; font-size: 17px; font-weight: 500; text-decoration: none; }
+.product-panel-actions .button.primary { background: rgb(0, 100, 212); color: #FFFFFF; }
+.product-panel-actions .button.secondary { height: 36px; font-size: 15px; background: var(--surface-secondary); color: var(--text); }
+.product-panel-info, .product-panel-more { margin-top: 24px; }
+.product-panel-info h4, .product-panel-more h4 { margin: 0 0 8px; font-size: 13px; line-height: 18px; font-weight: 400; color: var(--text-secondary); }
+.dialog .product-panel-info p { margin: 0 0 6px; font-size: 16px; line-height: 26px; color: var(--text); }
+.product-panel-more-items { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 4px; }
+.product-more { flex: none; width: 178px; display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; color: var(--text); text-align: start; cursor: pointer; }
+.product-more-image { width: 178px; height: 178px; border-radius: 12px; overflow: hidden; background: light-dark(#F2F2F3, #2A2A2C); }
+.product-more-image.placeholder { height: 96px; }
+.product-more-image img { width: 100%; height: 100%; object-fit: contain; background: #FFFFFF; }
+.product-more-title { font-size: 14px; line-height: 20px; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.product-more-price { font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+:root[data-rich-pages] .turn.agent .ox-card { cursor: pointer; }
+@media (min-width: 700px) {
+  .dialog.sheet.product-panel { inset: 0 0 0 auto; width: 400px; height: 100dvh; max-height: none; border-radius: 0; box-shadow: -8px 0 32px rgba(0, 0, 0, 0.16); }
+  .dialog.sheet.product-panel[open] { animation-name: product-panel-in; }
+  .dialog.sheet.product-panel::backdrop { background: transparent; }
+}

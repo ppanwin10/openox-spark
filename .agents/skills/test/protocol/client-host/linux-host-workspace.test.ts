@@ -717,7 +717,8 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         return receipts;`)
       : publication ? call(publication)
       : reply(latest.includes("MR fixture") ? "MR fixture received the original quoted request."
-        : latest.includes("BA cards fixture") ? "Two good deals this weekend:\n\n```ox-cards\n" + JSON.stringify({ l: "grid", g: "Tennis shoes", items: [{ t: "GP Challenge Pro", u: "https://example.com/gp", h: "example.com", v: "$79.94" }, { t: "Gel Dedicate 9", u: "https://example.com/gd", h: "example.com", v: "$79.95" }] }) + "\n```\n\nWant me to watch them?"
+        : latest.includes("BA place fixture") ? "Closest office:\n\n```ox-cards\n" + JSON.stringify({ l: "list", g: "Offices", items: [{ t: "USCIS Seattle Field Office", u: "https://example.com/uscis", h: "example.com", r: "3.3", a: "12500 Tukwila International Blvd, Seattle, WA", o: "Open until 4 PM" }] }) + "\n```"
+        : latest.includes("BA cards fixture") ? "Two good deals this weekend:\n\n```ox-cards\n" + JSON.stringify({ l: "grid", g: "Tennis shoes", items: [{ t: "GP Challenge Pro", u: "https://example.com/gp", h: "example.com", v: "$79.94", w: "$99.95" }, { t: "Gel Dedicate 9", u: "https://example.com/gd", h: "example.com", v: "$79.95" }] }) + "\n```\n\nWant me to watch them?"
         : latest.includes("BA fixture") ? "The GP Challenge Pro is the best deal at $79.94.\n\nIt runs half a size small.\n\n- Tennis Warehouse\n- Tennis Express\n\n| Shoe | Price |\n| --- | --- |\n| GP Challenge Pro | $79.94 |\n\nWant me to watch the price?"
         : "Hello from the scripted model.");
     return new Response(events.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
@@ -11823,6 +11824,89 @@ test("Bubbles BA-02 with rich pages a card list is its own Muse bubble, one card
       if (out) await page.screenshot({ path: join(out, `ba2-${theme}-${width}.png`), animations: "disabled" });
       await page.context().close();
     }
+  });
+})), 300_000);
+
+test("Bubbles BA-03 with rich pages opening a card shows a Muse-style product panel with details and actions instead of leaving for the store", async () => withRich(() => dataControlsFixture(async () => {
+  await learnProvider();
+  const cards = await conversation();
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  await skillsBrowser(async open => {
+    for (const theme of ["light", "dark"] as const) for (const width of [390, 1280]) {
+      const page = await open(width, theme);
+      await page.goto(`${base}/#/c/${cards}`); await page.reload();
+      if (theme === "light" && width === 390) { await page.getByTestId("composer-input").fill("BA cards fixture: deals?"); await page.getByTestId("send").click(); }
+      await page.getByTestId("ox-cards").first().waitFor({ timeout: 20_000 });
+      let popups = 0; page.context().on("page", () => { popups++; });
+      await page.getByTestId("ox-card").first().click();
+      const panel = page.getByTestId("product-panel");
+      await panel.waitFor();
+      expect(popups).toBe(0);
+      expect(page.url()).toContain(`#/c/${cards}`);
+      expect((await panel.getByTestId("product-title").textContent())?.trim()).toBe("GP Challenge Pro");
+      expect((await panel.getByTestId("product-site").textContent())?.trim()).toBe("example.com");
+      expect(await panel.getByTestId("product-price").innerText()).toContain("$79.94");
+      expect((await panel.locator("[data-testid=product-price] s").textContent())?.trim()).toBe("$99.95");
+      // No photo on this card: no empty image block.
+      expect(await panel.getByTestId("product-image").count()).toBe(0);
+      const visit = panel.getByTestId("product-visit");
+      expect(await visit.getAttribute("href")).toBe("https://example.com/gp");
+      expect(await visit.getAttribute("target")).toBe("_blank");
+      await panel.getByTestId("product-buy").waitFor();
+      expect(await panel.getByTestId("product-close").evaluate(node => node === document.activeElement)).toBe(true);
+      await panel.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
+      const box = (await panel.boundingBox())!;
+      if (width === 1280) { expect(Math.round(box.width)).toBe(400); expect(Math.round(box.x + box.width)).toBe(width); expect(Math.round(box.height)).toBe(860); }
+      else { expect(Math.round(box.width)).toBe(width); expect(Math.round(box.y + box.height)).toBe(844); }
+      const contrast = await panel.evaluate(root => ({ bg: getComputedStyle(root).backgroundColor, color: getComputedStyle(root.querySelector("[data-testid=product-title]")!).color, price: getComputedStyle(root.querySelector("[data-testid=product-price] span")!).color }));
+      expect(contrast.price).toBe(contrast.color);
+      expect(contrast.bg).toBe(theme === "light" ? "rgb(255, 255, 255)" : "rgb(24, 24, 25)");
+      expect(contrast.color).toBe(theme === "light" ? "rgb(0, 0, 0)" : "rgb(255, 255, 255)");
+      if (out) await page.screenshot({ path: join(out, `ba3-${theme}-${width}.png`), animations: "disabled" });
+      // More like this switches the panel to the other card in the list.
+      expect(await panel.getByTestId("product-more").count()).toBe(1);
+      await panel.getByTestId("product-more").click();
+      expect((await panel.getByTestId("product-title").textContent())?.trim()).toBe("Gel Dedicate 9");
+      if (theme === "dark" && width === 1280) {
+        // Like Muse, Buy now hands the purchase to the agent, which re-checks prices and confirms before buying; here the request shows as a normal message.
+        await panel.getByTestId("product-ask").waitFor();
+        const sent = await page.getByTestId("user-message").count();
+        await panel.getByTestId("product-buy").click();
+        await panel.waitFor({ state: "detached" });
+        await page.waitForFunction(count => document.querySelectorAll("[data-testid=user-message]").length > count, sent);
+        expect(await page.getByTestId("user-message").last().innerText()).toContain("Buy Gel Dedicate 9 from example.com for me: https://example.com/gd");
+        expect(await page.getByTestId("user-message").last().innerText()).toContain("wait for my OK before buying");
+        expect(await page.getByTestId("composer-input").inputValue()).toBe("");
+      } else if (theme === "light" && width === 1280) {
+        // Ask about this puts a question starter in the composer.
+        await panel.getByTestId("product-ask").click();
+        await panel.waitFor({ state: "detached" });
+        expect(await page.getByTestId("composer-input").inputValue()).toBe("About Gel Dedicate 9 (https://example.com/gd): ");
+        await page.getByTestId("composer-input").fill("");
+      } else {
+        await page.keyboard.press("Escape");
+        await panel.waitFor({ state: "detached" });
+      }
+      expect(popups).toBe(0);
+      await page.context().close();
+    }
+    // A place card gets Directions and Website instead of Buy now.
+    const places = await conversation();
+    const page = await open(1280, "light");
+    await page.goto(`${base}/#/c/${places}`); await page.reload();
+    await page.getByTestId("composer-input").fill("BA place fixture: where?"); await page.getByTestId("send").click();
+    await page.getByTestId("ox-card").first().click();
+    const panel = page.getByTestId("product-panel");
+    expect((await panel.getByTestId("product-title").textContent())?.trim()).toBe("USCIS Seattle Field Office");
+    await panel.getByTestId("product-buy").waitFor({ state: "detached" });
+    await panel.getByTestId("product-price").waitFor({ state: "detached" });
+    expect(await panel.getByTestId("product-directions").getAttribute("href")).toContain("google.com/maps/search");
+    expect(await panel.getByTestId("product-visit").getAttribute("href")).toBe("https://example.com/uscis");
+    expect(await panel.locator(".product-panel-info").innerText()).toContain("12500 Tukwila International Blvd");
+    expect(await panel.locator(".product-panel-info").innerText()).toContain("Open until 4 PM");
+    await panel.getByTestId("product-more").waitFor({ state: "detached" });
+    if (out) await page.screenshot({ path: join(out, "ba3-place-light-1280.png"), animations: "disabled" });
+    await page.context().close();
   });
 })), 300_000);
 

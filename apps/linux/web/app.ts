@@ -11,6 +11,7 @@ import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSetti
 import { approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
 import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./browser-panel";
+import { openProductPanel } from "./product-panel";
 let browserPanel: BrowserPanel | undefined, computerView: BrowserPanel | undefined;
 let computerDismissed = false;
 // Like Muse, the agent column belongs to chat: leaving chat parks an open column and returning restores it.
@@ -3473,6 +3474,23 @@ window.addEventListener("ox-say", event => {
   if (!composerRefs || state.sending || typeof text !== "string" || !text) return;
   composerRefs.textarea.value = text;
   void send();
+});
+// Rich pages, like Muse: a card in a reply opens its details panel; the panel's link still opens the site.
+document.addEventListener("click", event => {
+  if (!richPagesOn() || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const card = (event.target as Element | null)?.closest?.(".turn.agent [data-testid=ox-card]") as HTMLElement | null;
+  const conversation = chatID();
+  if (!card || conversation === null) return;
+  event.preventDefault();
+  openProductPanel(card, {
+    draft: text => museHost.draftIn?.(conversation, text),
+    send: text => {
+      if (!composerRefs || chatID() !== conversation) return;
+      if (composerRefs.textarea.value.trim() || state.attachments.length || state.sending || editingHere() || state.replyDrafts.get(draftKey())) { toast(t("productComposerBusy")); composerRefs.textarea.focus(); return; }
+      composerRefs.textarea.value = text;
+      void send();
+    },
+  });
 });
 document.addEventListener("click", event => {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
