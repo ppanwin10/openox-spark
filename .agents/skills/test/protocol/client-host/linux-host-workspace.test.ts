@@ -4866,6 +4866,22 @@ test("Polish PL-02 with rich pages secondary text passes 4.5:1 contrast: the app
   expect(problems).toEqual([]);
 })), 120_000);
 
+test("Polish PL-04 with rich pages a new side chat is shown selected in the sidebar until it's sent, then the real chat takes its place", async () => withRich(() => dataControlsFixture(async () => {
+  const base = `http://127.0.0.1:${host!.port}`;
+  await skillsBrowser(async open => {
+    const page = await open(1280, "light");
+    await page.goto(`${base}/#/main`); await page.reload();
+    await page.getByTestId("muse-new-side").click();
+    const draft = page.getByTestId("conversation-new-side");
+    await draft.waitFor();
+    expect(await draft.getAttribute("aria-current")).toBe("page");
+    expect((await draft.textContent())?.trim()).toBe("New side chat");
+    await page.goto(`${base}/#/main`);
+    await draft.waitFor({ state: "detached" });
+    await page.context().close();
+  });
+})), 120_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;

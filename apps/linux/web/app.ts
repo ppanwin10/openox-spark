@@ -1296,6 +1296,10 @@ function renderSidebarList() {
       if (row !== at) list.insertBefore(row, at); else at = at.nextElementSibling;
     }
     for (const stale of existing.values()) stale.remove();
+    // Rich pages: an unsent new side chat is shown selected at the top until it's saved as a real chat.
+    if (richPagesOn() && state.route.name === "chat" && state.route.id === null && !state.route.main && !query)
+      list.prepend(h("a", { href: "#/side", className: "conversation-row active", "aria-current": "page", "data-testid": "conversation-new-side", onclick: () => closeDrawer() },
+        h("span", { className: "row-title" }, t("museNewSide"))));
     if (state.conversationsStatus === "failed" || state.conversationsStatus === "loading" && !conversationsLoaded) {
       const failed = state.conversationsStatus === "failed";
       list.prepend(h("div", { className: "list-status empty-list", role: failed ? "alert" : "status",
