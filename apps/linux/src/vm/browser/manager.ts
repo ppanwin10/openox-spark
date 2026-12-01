@@ -74,6 +74,12 @@ function jpegSize(data: string) {
   throw new Error("The browser sent an unreadable JPEG frame");
 }
 
+// Host-made HTML in a tab a website had: navigate away first so the site's window, timers and scripts are gone and can't read what's shown next.
+const freshContent = async (page: Page, html: string) => {
+  await page.goto("about:blank", { timeout: 10_000 }).catch(() => {});
+  await page.setContent(html, { waitUntil: "domcontentloaded", timeout: 10_000 }).catch(() => {});
+};
+
 export class BrowserManager {
   private options: BrowserOptions;
   private launching?: Promise<BrowserContext>;
@@ -276,7 +282,7 @@ export class BrowserManager {
     const reader = await this.reader(conversationId);
     if (!reader) return;
     reader.url = `content:${title}`; reader.live.usedAt = Date.now();
-    await reader.live.page.setContent(html, { waitUntil: "domcontentloaded", timeout: 10_000 }).catch(() => {});
+    await freshContent(reader.live.page, html);
   }
 
   async showReading(conversationId: number, url: string) {
@@ -289,7 +295,7 @@ export class BrowserManager {
     // Sites that turn away an anonymous browser would otherwise show Chrome's error page; show what's being read instead.
     if (reader.url === url && !page.isClosed() && (!response || response.status() >= 400 || page.url().startsWith("chrome-error:"))) {
       const host = new URL(url).hostname.replace(/^www\./, ""), escape = (text: string) => text.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-      await page.setContent(`<!doctype html><html><head><meta charset="utf-8"><title>${escape(host)}</title></head><body style="margin:0;height:100vh;display:grid;place-items:center;background:#f5f5f7;font:15px -apple-system,Helvetica,Arial,sans-serif;color:#1d1d1f"><div style="text-align:center;max-width:70%"><div style="font-size:22px;font-weight:600;margin-bottom:8px">Reading ${escape(host)}</div><div style="color:#6e6e73;overflow-wrap:anywhere">${escape(url.slice(0, 200))}</div></div></body></html>`).catch(() => {});
+      await freshContent(page, `<!doctype html><html><head><meta charset="utf-8"><title>${escape(host)}</title></head><body style="margin:0;height:100vh;display:grid;place-items:center;background:#f5f5f7;font:15px -apple-system,Helvetica,Arial,sans-serif;color:#1d1d1f"><div style="text-align:center;max-width:70%"><div style="font-size:22px;font-weight:600;margin-bottom:8px">Reading ${escape(host)}</div><div style="color:#6e6e73;overflow-wrap:anywhere">${escape(url.slice(0, 200))}</div></div></body></html>`).catch(() => {});
     }
   }
 

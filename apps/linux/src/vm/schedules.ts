@@ -391,8 +391,9 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         if (next === undefined || (deadline !== null && deadline <= next)) throw scheduleErrors.future();
         // Rich answers, like Muse: the agent's own one-time check in this chat runs without a card within 7 days and up to 3 pending; beyond that it asks.
         const pendingChecks = store.list().filter(item => item.conversationId === call.conversationId && item.recurrence.type === "once" && item.state === "active").length;
-        const beyondFollowUp = richAnswersEnabled() && assistantVoiceEnabled() && recurrence.type === "once" && input.conversation === "current"
-          && (next - now > 7 * 86_400_000 || pendingChecks >= 3);
+        // Anything else the agent creates (recurring without a Goal, for another chat) also asks; a Goal watch keeps its own designed scope.
+        const followUp = recurrence.type === "once" && input.conversation === "current" && next - now <= 7 * 86_400_000 && pendingChecks < 3;
+        const beyondFollowUp = richAnswersEnabled() && assistantVoiceEnabled() && input.goalId === undefined && !followUp;
         await approvals.require(call, { action: "ox.schedule.create", title: "Create a schedule", ...beyondFollowUp ? { explicit: true } : {},
           args: { ...call.args, ...(recurrence.type === "daily" || recurrence.type === "weekly" ? { timeZone: recurrence.timeZone } : {}) } });
         const { schedule } = await store.create({ name: input.name, prompt: input.prompt, services: input.services ?? [], condition, deadline,

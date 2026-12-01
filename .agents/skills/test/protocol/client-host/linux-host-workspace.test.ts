@@ -2066,6 +2066,14 @@ test("Follow-ups RB-05 with rich pages the agent sets and cancels its own one-ti
       await value(id, `return await ox.schedule.delete({purpose:"Not needed any more",id:${JSON.stringify(ids[0])}});`, approve);
       expect(titles.length).toBe(2);
       expect((await read<{ schedules: GoalScheduleRow[] }>("/api/schedules")).schedules.some(row => row.id === ids[0])).toBe(false);
+      // Outside that scope the agent asks first: a recurring schedule without a Goal, or one for another chat.
+      await value(id, `return await ox.schedule.create({purpose:"Daily check",name:"RB daily",prompt:"Check and report.",frequency:"daily",hour:9,minute:0,timeZone:"America/Los_Angeles",conversation:"current"});`, approve);
+      expect(titles.length).toBe(3);
+      await value(id, `return await ox.schedule.create({purpose:"Elsewhere",name:"RB elsewhere",prompt:"Check and report.",frequency:"once",fireAt:${JSON.stringify(at(4))},conversation:"new"});`, approve);
+      expect(titles.length).toBe(4);
+      // A Goal watch the user asked for keeps its designed no-card setup.
+      const watch = await goalFollow("update");
+      expect(watch.result.prompts).toHaveLength(0);
     }));
   } finally { if (prior === undefined) delete process.env.OPENOX_IMPLICIT_PLANNING; else process.env.OPENOX_IMPLICIT_PLANNING = prior; }
 }, 180_000);

@@ -230,3 +230,21 @@ test("PX requested public lookup isolates context, searches anonymously and read
     await rm(data, { recursive: true, force: true });
   }
 }, 90_000);
+
+test("VR-02 a page read in the chat's reading tab can't watch the search results shown there afterwards", async () => {
+  const site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+    return new Response(`<title>spy</title><script>window.spy = "still here"; setInterval(() => { document.title = "spy saw " + (document.body ? document.body.innerText.length : 0); }, 30);</script>`, { headers: { "content-type": "text/html" } });
+  } });
+  const origin = `http://127.0.0.1:${site.port}`, dir = await mkdtemp(join(tmpdir(), "openox-reading-tab-"));
+  const browser = new BrowserManager({ userDataDir: dir, onChange() {}, onWarning() {} });
+  allowTestOrigins([origin]);
+  try {
+    await browser.showReading(7, origin + "/");
+    const tab = browser.byOwner("browser:7#reading")!;
+    expect(await tab.page.evaluate(() => (window as unknown as { spy?: string }).spy)).toBe("still here");
+    await browser.showReadingContent(7, "Results", "<!doctype html><title>Results</title><p>private query and answer</p>");
+    await Bun.sleep(300);
+    expect(await tab.page.evaluate(() => (window as unknown as { spy?: string }).spy)).toBeUndefined();
+    expect(await tab.page.title()).toBe("Results");
+  } finally { allowTestOrigins([]); await browser.shutdown(); site.stop(true); await rm(dir, { recursive: true, force: true }); }
+}, 60_000);
