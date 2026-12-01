@@ -1304,6 +1304,7 @@ const en = {
   addProvider: "Add a provider",
   provider: "Provider",
   apiKey: "API key",
+  apiKeyRequired: "Enter an API key.",
   saveKey: "Save key",
   removeKey: "Remove",
   removeKeyTitle: "Remove the {name} key?",
@@ -3264,6 +3265,7 @@ const zh: Strings = {
   addProvider: "添加服务商",
   provider: "服务商",
   apiKey: "API 密钥",
+  apiKeyRequired: "请输入 API 密钥。",
   saveKey: "保存密钥",
   removeKey: "移除",
   removeKeyTitle: "移除 {name} 的密钥？",
@@ -4198,7 +4200,7 @@ export function hostText(text: string | undefined): string | undefined;
 export function hostText(text: string | undefined) {
   if (text && document.documentElement.hasAttribute("data-muse")) {
     if (text === "Failed to fetch") return t("requestResultUnavailable");
-    if (text === "Enter a Profile name" && locale === "zh-Hans") return "请输入工作区名称。";
+    if (text === "Enter a Profile name") return locale === "zh-Hans" ? "请输入工作区名称。" : "Enter a Workspace name.";
     if (text === en.museModelNeededChat) return t("museModelNeededChat");
     if (text === en.museModelNeededMain) return t("museModelNeededMain");
     if (text === en.museMessageChanged) return t("museMessageChanged");

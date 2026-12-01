@@ -719,7 +719,7 @@ function keyDialog(provider: Provider, live: () => boolean) {
     { name: "key", label: t("apiKey"), kind: "password", testID: "provider-key" }],
   submit: async values => {
     if (!live()) throw new Error(t("settingsCallerChanged"));
-    if (!String(values.key).trim()) throw new Error(t("apiKey"));
+    if (!String(values.key).trim()) throw new Error(t("apiKeyRequired"));
     const work = api(`/api/settings/providers/${encodeURIComponent(provider.id)}/key`, { method: "PUT", json: { key: values.key } }).catch(error => {
       if (museSettings() && error instanceof APIError && error.message === "Enter the provider's API key") throw new Error(t("providerKeyInvalid"));
       throw error;
@@ -830,7 +830,7 @@ async function profile(target: HTMLElement, settings: Settings, live: () => bool
   swap(target, h("p", { className: "settings-intro", "data-testid": "workspace-scope" }, t("workspaceSettingsBody", { host: settings.host.id })), group(null,
     row({ title: t("profileName"), description: settings.profile.name, testID: "profile-name-row",
       control: button(t("edit"), "profile-edit", () => void formDialog({ title: t("profileName"), testID: "profile-dialog",
-        fields: [{ name: "name", label: t("profileName"), value: settings.profile.name, testID: "profile-name" }],
+        fields: [{ name: "name", label: t("profileName"), value: settings.profile.name, testID: "profile-name", maxLength: 60 }],
         submit: async values => { await saved(api("/api/settings/profile", { method: "PUT", json: { name: values.name } })); toast(t("saved")); } })) }),
     row({ title: t("memory"), description: preview ? (preview.length > 140 ? `${preview.slice(0, 140)}…` : preview) : t("memoryEmpty"), testID: "memory-row",
       control: button(t("manage"), "memory-manage", () => void formDialog({ title: t("memory"), message: t("memoryBody"), testID: "memory-dialog",

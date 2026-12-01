@@ -11861,6 +11861,28 @@ test("Settings ST-08 with rich pages a Saved toast floats over Settings instead 
   } finally { if (previous === undefined) delete process.env.OPENOX_SEARCH_ENGINES; else process.env.OPENOX_SEARCH_ENGINES = previous; }
 }, 120_000);
 
+test("Settings ST-10 with rich pages form errors say what to do: an empty API key or Workspace name, and the name field stops at its 60-character limit", async () => withRich(() => dataControlsFixture(async () => {
+  const base = `http://127.0.0.1:${host!.port}`;
+  await skillsBrowser(async open => {
+    const page = await open(1280, "light");
+    await page.goto(`${base}/#/settings/profile`); await page.reload();
+    await page.getByTestId("profile-edit").click();
+    await page.getByTestId("profile-name").fill("   ");
+    await page.locator("dialog[open] button[type=submit]").click();
+    await page.getByTestId("dialog-error").waitFor({ state: "visible" });
+    expect((await page.getByTestId("dialog-error").textContent())?.trim()).toBe("Enter a Workspace name.");
+    expect(await page.getByTestId("profile-name").getAttribute("maxlength")).toBe("60");
+    await page.keyboard.press("Escape");
+    await page.goto(`${base}/#/settings/models`); await page.reload();
+    await page.locator("[data-testid^=provider-add-]").first().click();
+    await page.getByTestId("key-dialog").waitFor();
+    await page.locator("dialog[open] button[type=submit]").click();
+    await page.getByTestId("dialog-error").waitFor({ state: "visible" });
+    expect((await page.getByTestId("dialog-error").textContent())?.trim()).toBe("Enter an API key.");
+    await page.context().close();
+  });
+})), 120_000);
+
 test("Settings ST-05 with rich pages every page only drills into its own sub-pages: no links to another Settings page", async () => {
   const keys = ["OPENOX_FOLDER_ACCESS", "OPENOX_SEARCH_ENGINES", "OPENOX_SHOPPING"] as const, previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   Object.assign(process.env, { OPENOX_FOLDER_ACCESS: "1", OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" });

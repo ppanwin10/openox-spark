@@ -219,7 +219,7 @@ export function sheet(options: { testID: string; className?: string; label?: str
   return { dialog, close, retire, attempt, open: () => !closed };
 }
 
-export interface FormField { name: string; label: string; kind?: "text" | "password" | "url" | "textarea" | "switch"; value?: string; checked?: boolean;
+export interface FormField { name: string; label: string; kind?: "text" | "password" | "url" | "textarea" | "switch"; value?: string; checked?: boolean; maxLength?: number;
   placeholder?: string; help?: string; rows?: number; testID?: string }
 
 export function formDialog(options: { title: string; message?: string; content?: Node; fields?: FormField[]; confirm?: string | (() => string); destructive?: boolean;
@@ -238,7 +238,7 @@ export function formDialog(options: { title: string; message?: string; content?:
         return h("label", { className: "switch-row" }, h("span", { className: "switch-text" }, h("span", {}, field.label),
           field.help ? h("span", { className: "muted small" }, field.help) : null), input);
       }
-      const common = { className: "field", placeholder: field.placeholder ?? "", "aria-label": field.label, autocapitalize: "off", spellcheck: "false", "data-testid": field.testID ?? `field-${field.name}` };
+      const common = { className: "field", placeholder: field.placeholder ?? "", "aria-label": field.label, autocapitalize: "off", spellcheck: "false", "data-testid": field.testID ?? `field-${field.name}`, ...(field.maxLength ? { maxLength: field.maxLength } : {}) };
       const input = field.kind === "textarea" ? h("textarea", { ...common, rows: field.rows ?? 6 })
         : h("input", { ...common, type: field.kind === "password" ? "password" : field.kind === "url" ? "url" : "text", autocomplete: "off", ...(field.kind === "url" ? { inputmode: "url" } : {}) });
       input.value = field.value ?? "";
