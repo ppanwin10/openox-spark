@@ -2657,3 +2657,4 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   radial-gradient(farthest-side at 0 50%, light-dark(rgb(0 0 0 / 18%), rgb(255 255 255 / 16%)), transparent) left center / 12px 100% no-repeat scroll,
   radial-gradient(farthest-side at 100% 50%, light-dark(rgb(0 0 0 / 18%), rgb(255 255 255 / 16%)), transparent) right center / 12px 100% no-repeat scroll,
   var(--code-bg); }
+.shop-postcode-error { margin: 8px 4px 0; }

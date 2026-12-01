@@ -31,14 +31,21 @@ export async function shoppingSettings(options: { live(): boolean; refresh(): vo
       h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, retailer.name), h("small", { "data-testid": `shop-state-${retailer.id}` }, source.keySaved ? `${t("shopKeySaved")} · ${state}` : state)), more, toggle);
   };
   const postcode = h("input", { type: "text", inputMode: "numeric", maxLength: 5, className: "shop-postcode", value: settings.postcode, placeholder: "98052", "aria-label": t("shopPostcode"), "data-testid": "shop-postcode",
-    onchange: () => { const value = (postcode as HTMLInputElement).value.trim(); if (/^(\d{5})?$/.test(value)) void save({ postcode: value }); else toast(t("shopPostcodeInvalid")); } });
+    "aria-describedby": "shop-postcode-error",
+    onchange: () => {
+      const value = (postcode as HTMLInputElement).value.trim(), valid = /^(\d{5})?$/.test(value);
+      // The problem is shown under the field (a toast would read like a success and vanish).
+      zipProblem.hidden = valid;
+      if (valid) { postcode.removeAttribute("aria-invalid"); void save({ postcode: value }); } else postcode.setAttribute("aria-invalid", "true");
+    } });
+  const zipProblem = h("p", { className: "form-error shop-postcode-error", id: "shop-postcode-error", role: "alert", hidden: true, "data-testid": "shop-postcode-error" }, t("shopPostcodeInvalid"));
   return h("div", { className: "skills-settings shopping-settings", "data-testid": "shopping-settings" },
     h("p", { className: "settings-intro" }, t("shopBody")),
     h("section", { className: "permission-page permission-section skills-section" }, h("h3", {}, t("shopRetailers")),
       h("div", { className: "permission-card" }, ...retailers.map(row)), h("p", { className: "settings-note" }, t("shopKeysNote"))),
     h("section", { className: "permission-page permission-section skills-section" }, h("h3", {}, t("shopLocation")),
       h("div", { className: "permission-card" }, h("label", { className: "permission-row" }, icon("globe", 18),
-        h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, t("shopPostcode")), h("small", {}, t("shopPostcodeBody"))), postcode))));
+        h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, t("shopPostcode")), h("small", {}, t("shopPostcodeBody"))), postcode)), zipProblem));
 }
 
 function keySheet(retailer: typeof retailers[number], save: (json: object) => Promise<unknown>) {

@@ -12035,6 +12035,8 @@ test("Settings ST-12 with rich pages a permission change says Saved, and Web sea
         await page.evaluate(() => localStorage.setItem("ox.language", "zh-Hans"));
         await page.goto(`${base}/#/settings/websearch`); await page.reload();
         await page.getByTestId("search-choice-gemini").waitFor();
+        // Opening a sub-page puts focus on its highlighted page in the list (Browser), not a ringed back button.
+        expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("settings-tab-browser");
         expect(await page.getByTestId("search-choice-gemini").textContent()).toContain("谷歌搜索（Gemini）");
         expect(await page.getByTestId("search-choice-openai").textContent()).toContain("OpenAI 联网搜索");
         const browser = await page.getByTestId("search-choice-browser").textContent();
@@ -12043,6 +12045,35 @@ test("Settings ST-12 with rich pages a permission change says Saved, and Web sea
       });
     }));
   } finally { if (previous === undefined) delete process.env.OPENOX_SEARCH_ENGINES; else process.env.OPENOX_SEARCH_ENGINES = previous; }
+}, 120_000);
+
+test("Settings ST-13 with rich pages an invalid ZIP code is flagged under the field, not in a toast; a valid one clears it and saves", async () => {
+  const keys = ["OPENOX_SEARCH_ENGINES", "OPENOX_SHOPPING"] as const, previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  Object.assign(process.env, { OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1" });
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`;
+      await skillsBrowser(async open => {
+        const page = await open(390, "light");
+        await page.goto(`${base}/#/settings/browser`); await page.reload();
+        await page.getByTestId("browser-shopping").click();
+        await page.getByTestId("shopping-settings").waitFor();
+        const zip = page.getByTestId("shop-postcode");
+        await zip.fill("12ab"); await zip.press("Tab");
+        const problem = page.getByTestId("shop-postcode-error");
+        await problem.waitFor({ state: "visible" });
+        expect((await problem.textContent())?.trim()).toBe("Enter a 5-digit ZIP code.");
+        expect(await zip.getAttribute("aria-invalid")).toBe("true");
+        expect(await page.locator(".toast").count()).toBe(0);
+        if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "st13-zip-390.png"), animations: "disabled" });
+        await zip.fill("98052"); await zip.press("Tab");
+        await page.getByTestId("toast-info").waitFor({ state: "visible" });
+        expect(await problem.isVisible()).toBe(false);
+        expect(await zip.getAttribute("aria-invalid")).toBeNull();
+        await page.context().close();
+      });
+    }));
+  } finally { for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } }
 }, 120_000);
 
 test("Settings ST-05 with rich pages every page only drills into its own sub-pages: no links to another Settings page", async () => {
