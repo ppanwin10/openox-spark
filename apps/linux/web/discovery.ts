@@ -199,7 +199,10 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       for (const link of body.querySelectorAll<HTMLAnchorElement>("a[href]")) { link.target = "_blank"; link.rel = "noopener noreferrer"; link.referrerPolicy = "no-referrer"; }
       const options = richOptions(item, [
         ...(item.why ? [{ label: t("feedWhy"), icon: "spark" as const, testID: "feed-why", run: () => void formDialog({ title: t("feedWhyTitle"), message: item.why, confirm: t("ok"), cancel: false, testID: "feed-why-dialog" }) }] : []),
-        { label: t(item.hidden ? "discoveryRestore" : "delete"), icon: item.hidden ? "reload" : "trash", testID: item.hidden ? "discovery-restore" : "feed-delete", run: () => void hide(item) },
+        { label: t(item.hidden ? "discoveryRestore" : "delete"), icon: item.hidden ? "reload" : "trash", testID: item.hidden ? "discovery-restore" : "feed-delete", run: async () => {
+          if (!item.hidden && await ask({ title: t("feedDeleteTitle"), message: t("feedDeleteBody"), confirm: t("delete"), destructive: true, testID: "feed-delete-confirm" }) !== "confirm") return;
+          void hide(item);
+        } },
       ]);
       const react = (emoji: string | null) => void mutate(() => api(`${prefix}/items/${item.id}`, { method: "PATCH", json: { expectedRevision: item.revision, reaction: emoji } }));
       const reactButton: HTMLButtonElement = h("button", { type: "button", className: "icon-button", "aria-label": t("feedReact"), title: t("feedReact"), disabled: locked,

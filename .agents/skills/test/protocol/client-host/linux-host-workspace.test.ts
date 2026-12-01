@@ -4748,6 +4748,18 @@ test("Muse pages MP-16 with rich answers a Feed post has Muse's hover toolbar: R
     await react.tap();
     expect(await touch.locator(".feed-reactions button").count()).toBe(6);
     if (process.env.OPENOX_TEST_ARTIFACTS) await touch.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "feed-react-390.png"), animations: "disabled" });
+    // Deleting a post asks first; Cancel keeps it.
+    await touch.keyboard.press("Escape");
+    await tapped.locator(".discovery-item-more").click();
+    await touch.getByTestId("feed-delete").click();
+    await touch.getByTestId("feed-delete-confirm").waitFor();
+    await touch.getByTestId("feed-delete-confirm").getByRole("button", { name: "Cancel" }).click();
+    await touch.waitForTimeout(300);
+    expect(await tapped.count()).toBe(1);
+    await tapped.locator(".discovery-item-more").click();
+    await touch.getByTestId("feed-delete").click();
+    await touch.getByTestId("feed-delete-confirm").getByRole("button", { name: "Delete" }).click();
+    await tapped.waitFor({ state: "detached" });
     await phone.close();
   } finally { await browser.close(); }
 }, true)), 120_000);
