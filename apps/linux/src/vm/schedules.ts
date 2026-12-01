@@ -6,7 +6,7 @@ import { hostTimeZone, isoDate, nextOccurrence, parseISODate, recurrenceSummary,
 import { scheduleErrors, ScheduleStore, type Schedule, type ScheduleEdit, type ScheduleOutcome } from "./schedules-store";
 import { FunctionApprovals } from "./skills-approval";
 import { attentionTitle, preview } from "../notifications";
-import { assistantVoiceEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, goalSoftBudgetEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, goalSoftBudgetEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
 import { Approvals } from "./approvals";
 import { isObject, same } from "./services/support";
 
@@ -380,7 +380,11 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         if (!validRecurrence(recurrence)) throw scheduleErrors.invalidRecurrence();
         const next = nextOccurrence(recurrence, now);
         if (next === undefined || (deadline !== null && deadline <= next)) throw scheduleErrors.future();
-        await approvals.require(call, { action: "ox.schedule.create", title: "Create a schedule",
+        // Rich answers, like Muse: the agent's own one-time check in this chat runs without a card within 7 days and up to 3 pending; beyond that it asks.
+        const pendingChecks = store.list().filter(item => item.conversationId === call.conversationId && item.recurrence.type === "once" && item.state === "active").length;
+        const beyondFollowUp = richAnswersEnabled() && assistantVoiceEnabled() && recurrence.type === "once" && input.conversation === "current"
+          && (next - now > 7 * 86_400_000 || pendingChecks >= 3);
+        await approvals.require(call, { action: "ox.schedule.create", title: "Create a schedule", ...beyondFollowUp ? { explicit: true } : {},
           args: { ...call.args, ...(recurrence.type === "daily" || recurrence.type === "weekly" ? { timeZone: recurrence.timeZone } : {}) } });
         const { schedule } = await store.create({ name: input.name, prompt: input.prompt, services: input.services ?? [], condition, deadline,
           conversationId: input.conversation === "current" ? call.conversationId : null, recurrence }, Date.now());

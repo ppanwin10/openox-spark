@@ -2,7 +2,9 @@ import { OxError, type FunctionCall } from "@openox/agent/linux";
 import { Approvals, approvalAnswer, recordApproval } from "./approvals";
 import { museParityEnabled, proactiveAgentEnabled } from "../config";
 
-export interface ApprovalRequest { action: string; title: string; disclosure?: string; args?: Record<string, unknown>; detailLimit?: 4_000 | 32_768 }
+export interface ApprovalRequest { action: string; title: string; disclosure?: string; args?: Record<string, unknown>; detailLimit?: 4_000 | 32_768;
+  /** Always ask, even where implicit planning would otherwise allow it (for example a follow-up check beyond its scope). */
+  explicit?: boolean }
 
 const stores = new Map<string, FunctionApprovals>();
 const localPlanActions = new Set(["ox.todo.create", "ox.todo.update", "ox.goal.list", "ox.goal.create", "ox.goal.update"]);
@@ -31,7 +33,7 @@ export class FunctionApprovals {
             + "This does not allow deletion, marking tasks complete, permanent preferences, background runs, website/account access or global memory changes.\n\n" + body,
           ...(Object.keys(rest).length ? { detail: JSON.stringify(sorted(rest), null, 2).slice(0, request.detailLimit ?? 4000) } : {}) });
       }
-      return this.approvals.require(call, request.action, "ask", { title: request.title, body,
+      return this.approvals.require(call, request.action, "ask", { title: request.title, body, ...request.explicit ? { explicit: true } : {},
         ...(Object.keys(rest).length ? { detail: JSON.stringify(sorted(rest), null, 2).slice(0, request.detailLimit ?? 4000) } : {}) });
     }
     const { policy, scope } = this.approvals.resolution(request.action, "ask");

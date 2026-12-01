@@ -2040,6 +2040,32 @@ test("J09 an explicitly requested Goal, its daily watch and their removal need n
   expect(off.after).toEqual({ goals: 0, schedules: 0 });
 }, 120_000);
 
+test("Follow-ups RB-05 with rich pages the agent sets and cancels its own one-time checks in a chat without cards, within 7 days and up to 3 pending; beyond that it asks", async () => {
+  const prior = process.env.OPENOX_IMPLICIT_PLANNING;
+  process.env.OPENOX_IMPLICIT_PLANNING = "1";
+  try {
+    await withRich(() => goalFollowFixture(async () => {
+      const id = await conversation(), titles: string[] = [];
+      const approve = (prompt: Pending) => { titles.push(prompt.prompt); return { answer: "Approve" }; };
+      const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+      const check = (name: string, hours: number) => `return await ox.schedule.create({purpose:"Check back for the user",name:${JSON.stringify(name)},prompt:"Check whether the cashback email arrived and report here.",frequency:"once",fireAt:${JSON.stringify(at(hours))},conversation:"current"});`;
+      const ids: string[] = [];
+      for (const [index, hours] of [3, 24, 48].entries()) ids.push((await value<{ id: string }>(id, check(`RB check ${index}`, hours), approve)).result.id);
+      expect(titles).toEqual([]);
+      expect(requests.at(-1)!.system).toContain("set a one-time check yourself");
+      // A fourth pending check in this chat, or one more than 7 days out, asks first.
+      await value(id, check("RB check 3", 5), approve);
+      expect(titles.length).toBe(1);
+      await value(id, check("RB check far", 24 * 8), approve);
+      expect(titles.length).toBe(2);
+      // Cancelling the agent's own check once the matter resolves needs no card.
+      await value(id, `return await ox.schedule.delete({purpose:"Not needed any more",id:${JSON.stringify(ids[0])}});`, approve);
+      expect(titles.length).toBe(2);
+      expect((await read<{ schedules: GoalScheduleRow[] }>("/api/schedules")).schedules.some(row => row.id === ids[0])).toBe(false);
+    }));
+  } finally { if (prior === undefined) delete process.env.OPENOX_IMPLICIT_PLANNING; else process.env.OPENOX_IMPLICIT_PLANNING = prior; }
+}, 180_000);
+
 test("J09 ST-01–04 a Goal watch started in chat shows a Scheduled task card that opens its details", async () => {
   const prior = process.env.OPENOX_IMPLICIT_PLANNING;
   process.env.OPENOX_IMPLICIT_PLANNING = "1";

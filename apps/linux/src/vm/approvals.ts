@@ -20,7 +20,7 @@ export type PermissionChange = { operation: "default"; target: keyof RiskDefault
   | { operation: "protocol"; id: DirectProtocol; enabled: boolean; confirm: true }
   | { operation: "reset"; object: string; confirm: true };
 type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL?: string; detail?: string;
-  browser?: { site: string | null; capability: string; familiar: boolean }; anonymousSearch?: boolean; connection?: boolean; originalAction?: string; standing?: string };
+  browser?: { site: string | null; capability: string; familiar: boolean }; anonymousSearch?: boolean; connection?: boolean; originalAction?: string; standing?: string; explicit?: boolean };
 type TaskScope = { id: string; expires: number; foreground: boolean; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string> };
 const initialDefaults = (): RiskDefaults => ({ connectors: "some", web: "some" });
 const ownerUnavailable = () => new HTTPError(503, "The original action policy is unavailable, changed or invalid. No permission was granted.");
@@ -511,7 +511,7 @@ export class Approvals {
         && (options.anonymousSearch && this.defaults.connectors === "some" || publicRead && !(strictVisit && strictVisit.scope !== "fallback" && strictVisit.policy !== "allow"));
       const regularTurn = !!task && !task.schedule && !task.goal && !call.page && !options.connection;
       const implicitPlan = implicitPlanningEnabled() && regularTurn && !options.standing && resolved.scope === "fallback" && resolved.policy === "ask"
-        && implicitPlanActions.has(selected) && !Object.hasOwn(call.args, "completed");
+        && implicitPlanActions.has(selected) && !Object.hasOwn(call.args, "completed") && !options.explicit;
       const implicitStanding = implicitPlanningEnabled() && regularTurn && !!options.standing && this.defaults.web === "some"
         && resolved.scope === "fallback" && resolved.policy === "ask";
       const ordinaryVisit = options.browser?.capability === "publicPages" && this.singleBrowserResolution(site ?? null, "visit");
