@@ -183,7 +183,11 @@ export async function renderGoals(context: PageHost, id: string | null) {
         if (document.activeElement === document.body) returnFocus(focused);
       }
     }
-    if (completed && here()) { if (success) success(); else void renderGoals(context, activeView?.context === context ? activeView.id : id); }
+    if (completed && here()) {
+      if (success) success(); else await renderGoals(context, activeView?.context === context ? activeView.id : id);
+      // The control that started it may be gone (a deleted row, a closed menu): keep focus on the page.
+      if (!document.activeElement || document.activeElement === document.body) document.querySelector<HTMLElement>('[data-testid="goals-menu"], .goals-page h1')?.focus();
+    }
   };
   const complete = (goal: Goal, detail = false) => {
     const input = h("input", { type: "checkbox", checked: goal.completed, "data-testid": detail ? "goal-complete" : `goal-complete-${goal.id}`,
@@ -263,11 +267,13 @@ export async function renderGoals(context: PageHost, id: string | null) {
           { label: t("goalCompletedGoals"), testID: "goal-show-completed", run: () => { showCompleted = !showCompleted; rerender(); } },
         ]) }, icon("more"));
       const status = (goal: Goal) => goal.notes.split("\n").map(line => line.trim()).filter(Boolean).at(-1) ?? goal.outcome;
-      const goalActions = (goal: Goal, before: () => void = () => {}): MenuItem[] => [
+      const goalActions = (goal: Goal, before: () => void = () => {}, fromDialog = false): MenuItem[] => [
             { label: t("discoveryDiscuss"), icon: "chat", testID: "goal-discuss", run: () => { before(); context.draftChat(t("goalDelegateDraft", { id: goal.id, title: goal.title, outcome: goal.outcome })); } },
             { label: t("rename"), icon: "pencil", testID: "goal-rename", run: async () => {
               const title = await ask({ title: t("goalRename"), input: { value: goal.title, label: t("goalTitle") }, confirm: t("save") });
-              if (title?.trim() && title.trim() !== goal.title) { before(); await mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, title: title.trim() } })); }
+              // From the goal dialog, the dialog reopens with the new title (it used to close).
+              if (title?.trim() && title.trim() !== goal.title) await mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, title: title.trim() } }),
+                fromDialog ? () => { before(); void renderGoals(context, goal.id); } : undefined);
             } },
             { label: t("goalAddSubgoal"), icon: "plus", testID: "goal-subgoal", run: () => { before(); context.draftChat(t("goalSubgoalDraft", { title: goal.title })); } },
             { label: t(goal.completed ? "goalReopenShort" : "goalCompleteShort"), icon: "check", testID: "goal-complete-menu",
@@ -298,7 +304,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
         const view = sheet({ testID: "goal-dialog", className: "goal-dialog", label: goal.title, onClose: leaveGoalLink });
         view.dialog.setAttribute("role", "dialog");
         const actions: HTMLButtonElement = h("button", { type: "button", className: "icon-button goal-dialog-tool", "aria-label": t("goalActions"), title: t("goalActions"), "data-testid": "goal-dialog-menu",
-          onclick: () => menu(actions, goalActions(goal, () => view.close())) }, icon("more", 18));
+          onclick: () => menu(actions, goalActions(goal, () => view.close(), true)) }, icon("more", 18));
         const tasks = activeTasks(goal);
         const days = new Map<string, { label: string; entries: ReturnType<typeof activityOf> }>();
         for (const entry of activityOf(goal)) {

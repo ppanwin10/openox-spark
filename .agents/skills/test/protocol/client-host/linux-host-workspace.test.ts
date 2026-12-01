@@ -4764,6 +4764,32 @@ test("Muse pages MP-16 with rich answers a Feed post has Muse's hover toolbar: R
   } finally { await browser.close(); }
 }, true)), 120_000);
 
+test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
+  const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
+  const base = `http://127.0.0.1:${host!.port}`;
+  await skillsBrowser(async open => {
+    for (const width of [1280, 390]) {
+      const page = await open(width, "light");
+      await page.goto(`${base}/#/goals`); await page.reload();
+      await page.getByTestId(`goal-open-${created.goal.id}`).click();
+      await page.getByTestId("goal-dialog").waitFor();
+      await page.getByTestId("goal-dialog-menu").click(); await page.getByTestId("goal-rename").click();
+      await page.getByTestId("dialog-input").fill(width === 1280 ? "Master the backhand" : "Own the backhand"); await page.getByTestId("dialog-confirm").click();
+      await page.getByTestId("goal-dialog").locator("h2", { hasText: width === 1280 ? "Master the backhand" : "Own the backhand" }).waitFor();
+      await page.getByTestId("goal-dialog-close").click();
+      await page.getByTestId("goal-dialog").waitFor({ state: "detached" });
+      await page.context().close();
+    }
+    const page = await open(1280, "light");
+    await page.goto(`${base}/#/goals`); await page.reload();
+    await page.getByTestId(`goal-row-menu-${created.goal.id}`).click({ force: true }); await page.getByTestId("goal-delete-menu").click();
+    await page.getByTestId("dialog-confirm").click();
+    await page.getByTestId(`goal-open-${created.goal.id}`).waitFor({ state: "detached" });
+    expect(await page.evaluate(() => document.activeElement === document.body || document.activeElement === null)).toBe(false);
+    await page.context().close();
+  });
+})), 120_000);
+
 test("Muse pages MP-17 with rich answers phones get Muse's bottom tab bar (Chat, Feed, Ideas, Goals, Spaces, menu) and full-width pages; goal titles stay on one line", async () => withRich(() => dataControlsFixture(async () => {
   expect((await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() },
     json: { title: "A very long goal title that would wrap onto several lines on a phone screen", outcome: "Line one of the outcome. ".repeat(8) } })).status).toBe(201);
