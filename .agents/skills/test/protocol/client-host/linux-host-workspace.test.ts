@@ -12058,6 +12058,9 @@ test("Settings ST-13 with rich pages an invalid ZIP code is flagged under the fi
         await page.goto(`${base}/#/settings/browser`); await page.reload();
         await page.getByTestId("browser-shopping").click();
         await page.getByTestId("shopping-settings").waitFor();
+        // Phones: a switch's touch area is at least 44pt tall, though it looks the same size.
+        const toggle = (await page.getByTestId("shop-toggle-ebay").boundingBox())!;
+        expect(toggle.height).toBeGreaterThanOrEqual(44); expect(toggle.width).toBeGreaterThanOrEqual(44);
         const zip = page.getByTestId("shop-postcode");
         await zip.fill("12ab"); await zip.press("Tab");
         const problem = page.getByTestId("shop-postcode-error");

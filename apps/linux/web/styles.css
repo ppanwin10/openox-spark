@@ -2658,3 +2658,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   radial-gradient(farthest-side at 100% 50%, light-dark(rgb(0 0 0 / 18%), rgb(255 255 255 / 16%)), transparent) right center / 12px 100% no-repeat scroll,
   var(--code-bg); }
 .shop-postcode-error { margin: 8px 4px 0; }
+/* Rich pages on phones: switches keep their look but get a 44pt-tall touch area (a transparent border outside the painted track). */
+@media (max-width: 600px) {
+  :root[data-rich-pages] .switch { border: 10px solid transparent; background-clip: padding-box; width: 60px; height: 44px; margin: -10px; }
+  :root[data-rich-pages] .permission-protocol .switch { border-width: 11px 10px; width: 56px; height: 44px; margin: -11px -10px; }
+}
