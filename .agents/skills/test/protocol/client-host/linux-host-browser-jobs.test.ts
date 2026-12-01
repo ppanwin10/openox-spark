@@ -1080,6 +1080,31 @@ test("Agent presence SS-01 with presence and rich pages, the assistant's live sc
   } finally { await session.browser.close(); await stopHost(session.host); }
 }, 150_000);
 
+test("Browser idle BI-01 with rich pages the assistant's tab closes after it sits idle (the browser itself stays), never while the chat works or someone watches it, and the next task reopens it", async () => {
+  const session = await presenceSession(true, true, { OPENOX_BROWSER_IDLE_MS: "2000" });
+  try {
+    const pages = async () => (await (await api(session.host, `/api/pages?conversation=${session.id}`)).json() as { pages: { id: string; owner: string }[] }).pages
+      .filter(page => page.owner === `browser:${session.id}`);
+    // presenceSession left the assistant's tab open on the cart; someone watching it keeps it open past the idle time.
+    const [tab] = await pages();
+    expect(tab).toBeDefined();
+    const watching = new AbortController();
+    const stream = await api(session.host, `/api/pages/${encodeURIComponent(tab!.id)}/stream`, { signal: watching.signal });
+    expect(stream.status).toBe(200);
+    const reader = stream.body!.getReader(); void (async () => { try { for (;;) if ((await reader.read()).done) break; } catch {} })();
+    await Bun.sleep(5_000);
+    expect((await pages()).length).toBe(1);
+    watching.abort();
+    // Unwatched and idle: closed.
+    for (const until = Date.now() + 10_000; (await pages()).length && Date.now() < until;) await Bun.sleep(250);
+    expect((await pages()).length).toBe(0);
+    // The next task opens a tab again, with the same browser profile.
+    await session.send(session.id, `await ox.web.browser.navigate({ purpose: "Check the cart again", url: BASE + "/cart" });\nreturn "again";`);
+    await session.settle(session.id);
+    expect((await pages()).length).toBe(1);
+  } finally { await session.browser.close(); await stopHost(session.host); }
+}, 120_000);
+
 const scriptText = async (host: Host, chat: number) => {
   const view = (await (await api(host, `/api/conversations/${chat}`)).json()) as { blocks: { kind: { type: string; items?: { text?: string }[] } }[] };
   return view.blocks.filter(block => block.kind.type === "agentContent").flatMap(block => (block.kind.items ?? []).map(item => item.text ?? "")).join("\n");

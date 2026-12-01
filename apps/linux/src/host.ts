@@ -152,6 +152,13 @@ export class Host {
       ...(browserJobsEnabled() ? { extensions: () => new BrowserExtensions(join(root, "browser-extensions")).paths() } : {}),
       onChange: () => host.emit({ type: "pages" }), onWarning: message => logs.warning("browser", message) });
     await host.browser.prepare();
+    // Rich pages: the assistant's tabs close after 10 idle minutes (OPENOX_BROWSER_IDLE_MS), so finished tasks don't keep pages running; the browser and its logins stay.
+    if (richAnswersEnabled() && browserJobsEnabled()) {
+      const idleMs = Math.max(1_000, Number(process.env.OPENOX_BROWSER_IDLE_MS) || 10 * 60_000);
+      const sweep = setInterval(() => void host.browser?.closeIdle(idleMs, id => host.profile?.busy(id) ?? true).catch(error => logs.warning("browser", `idle close failed: ${String(error)}`)),
+        Math.min(60_000, Math.max(500, idleMs / 4)));
+      sweep.unref?.();
+    }
     const context: VMContext = {
       hostID: options.hostID, version: options.version, logs, providers, browser: host.browser,
       paths: { root, state: join(root, "state"), browser: join(root, "browser"), repositories: join(root, "repositories"), local: join(root, "repositories", "local"),
