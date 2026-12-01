@@ -11892,7 +11892,7 @@ test("Bubbles BA-02 with rich pages a card list is its own Muse bubble, one card
         const md = root.querySelector(".markdown")!, list = md.querySelector("[data-testid=ox-cards]")!, style = getComputedStyle(list);
         const units = [...md.children].map(node => { const box = node.getBoundingClientRect(), css = getComputedStyle(node); return { tag: node.tagName, bg: css.backgroundColor, radius: css.borderRadius, top: Math.round(box.top), bottom: Math.round(box.bottom) }; });
         const rows = [...list.querySelectorAll("[data-testid=ox-card]")].map(card => { const box = card.getBoundingClientRect(), css = getComputedStyle(card), media = card.querySelector(".ox-card-media")?.getBoundingClientRect();
-          return { left: Math.round(box.left), top: Math.round(box.top), bg: css.backgroundColor, border: css.borderTopWidth, media: media ? `${Math.round(media.width)}x${Math.round(media.height)}` : null }; });
+          return { left: Math.round(box.left), top: Math.round(box.top), width: Math.round(box.width), bg: css.backgroundColor, border: css.borderTopWidth, media: media ? `${Math.round(media.width)}x${Math.round(media.height)}` : null }; });
         return { mdBg: getComputedStyle(md).backgroundColor, units, list: { bg: style.backgroundColor, radius: style.borderRadius, padding: style.padding, width: Math.round(list.getBoundingClientRect().width) }, rows };
       });
       const grey = theme === "light" ? "rgb(233, 234, 235)" : "rgb(31, 31, 32)";
@@ -11903,6 +11903,8 @@ test("Bubbles BA-02 with rich pages a card list is its own Muse bubble, one card
       expect(view.list).toMatchObject({ bg: grey, radius: "22px", padding: "8px" });
       expect(view.list.width).toBe(Math.min(370, width - 32));
       expect(new Set(view.rows.map(row => row.left)).size).toBe(1);
+      // Every row spans the list's width (16px less for its padding), whatever its text.
+      for (const row of view.rows) expect(row.width).toBe(view.list.width - 16);
       expect(view.rows[1]!.top).toBeGreaterThan(view.rows[0]!.top);
       // These cards have no photo, so there is no empty image tile; each row sits on a lighter surface than the bubble (the owner, 2026-11-30).
       for (const row of view.rows) { expect(row.bg).toBe(theme === "light" ? "rgb(255, 255, 255)" : "rgb(51, 52, 54)"); expect(row.border).toBe("1px"); expect(row.media).toBe("0x0"); }
@@ -11943,6 +11945,8 @@ test("Bubbles BA-03 with rich pages opening a card shows a Muse-style product pa
       await panel.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
       const box = (await panel.boundingBox())!;
       if (width === 1280) { expect(Math.round(box.width)).toBe(400); expect(Math.round(box.x + box.width)).toBe(width); expect(Math.round(box.height)).toBe(860); }
+      // On desktop the chat makes room for the panel, so the composer isn't hidden under it.
+      if (width === 1280) expect(Math.round((await page.getByTestId("composer-input").boundingBox())!.x + (await page.getByTestId("composer-input").boundingBox())!.width)).toBeLessThanOrEqual(Math.round(box.x));
       else { expect(Math.round(box.width)).toBe(width); expect(Math.round(box.y + box.height)).toBe(844); }
       const contrast = await panel.evaluate(root => ({ bg: getComputedStyle(root).backgroundColor, color: getComputedStyle(root.querySelector("[data-testid=product-title]")!).color, price: getComputedStyle(root.querySelector("[data-testid=product-price] span")!).color }));
       expect(contrast.price).toBe(contrast.color);
@@ -11982,6 +11986,13 @@ test("Bubbles BA-03 with rich pages opening a card shows a Muse-style product pa
     const page = await open(1280, "light");
     await page.goto(`${base}/#/c/${places}`); await page.reload();
     await page.getByTestId("composer-input").fill("BA place fixture: where?"); await page.getByTestId("send").click();
+    // The Map link reads clearly on its row (WCAG 4.5:1).
+    const mapContrast = await page.getByTestId("ox-card-map").first().evaluate(link => {
+      const lum = (rgb: string) => { const [r, g, b] = rgb.match(/\d+(\.\d+)?/g)!.slice(0, 3).map(Number).map(v => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
+      const fg = lum(getComputedStyle(link).color), bg = lum(getComputedStyle(link.closest("[data-testid=ox-card]")!).backgroundColor);
+      return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+    });
+    expect(mapContrast).toBeGreaterThanOrEqual(4.5);
     await page.getByTestId("ox-card").first().click();
     const panel = page.getByTestId("product-panel");
     expect((await panel.getByTestId("product-title").textContent())?.trim()).toBe("USCIS Seattle Field Office");
@@ -12038,6 +12049,15 @@ test("Reply failures RB-09 with rich pages a failed reply shows one card with Tr
     await page.getByTestId("retry-reply").click();
     await page.getByText("Recovered reply.").waitFor({ timeout: 20_000 });
     expect(await page.getByTestId("run-error").count()).toBe(0);
+    // On phones, hidden message actions don't leave a big gap before the next message.
+    await page.getByTestId("composer-input").fill("next"); await page.getByTestId("send").click();
+    await page.getByText("Hello from the scripted model.").waitFor();
+    const gap = await page.evaluate(() => {
+      const reply = [...document.querySelectorAll(".turn.agent .markdown")].find(node => node.textContent?.includes("Recovered reply."))!.getBoundingClientRect();
+      const next = [...document.querySelectorAll("[data-testid=user-message] .bubble")].find(node => node.textContent?.trim() === "next")!.getBoundingClientRect();
+      return Math.round(next.top - reply.bottom);
+    });
+    expect(gap).toBeLessThanOrEqual(48);
     // Stop before any reply: the turn says Stopped., also after reload.
     await page.getByTestId("composer-input").fill("RB slow fixture: wait"); await page.getByTestId("send").click();
     await page.waitForTimeout(1200);

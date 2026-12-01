@@ -2535,8 +2535,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 /* Card lists, like Muse: a 370px bubble, one card per row (104px image, title, site, price), no card borders. */
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > .ox-cards { box-sizing: border-box; width: min(370px, 100%); padding: 8px; border-radius: 22px; background: var(--reply-bubble); }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards-title { margin: 4px 8px 4px; font-size: 14px; line-height: 20px; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-cards-items { display: flex; flex-direction: column; gap: 6px; overflow: visible; padding: 0; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card { flex: none; flex-direction: row; align-items: center; gap: 12px; max-width: none; padding: 10px 12px; border: 1px solid var(--row-edge); border-radius: 14px; background: var(--row-surface); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-cards-items { display: flex; flex-direction: column; align-items: stretch; gap: 6px; overflow: visible; padding: 0; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card { flex: none; width: auto; box-sizing: border-box; flex-direction: row; align-items: center; gap: 12px; max-width: none; padding: 10px 12px; border: 1px solid var(--row-edge); border-radius: 14px; background: var(--row-surface); }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card:hover { background: var(--row-hover); }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-media { width: 104px; height: 104px; margin: 0; aspect-ratio: auto; border-radius: 12px; overflow: hidden; background: light-dark(#DCDDDF, #28292B); }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-body { padding: 0; gap: 0; }
@@ -2585,6 +2585,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .dialog.sheet.product-panel { inset: 0 0 0 auto; width: 400px; height: 100dvh; max-height: none; border-radius: 0; box-shadow: -8px 0 32px rgba(0, 0, 0, 0.16); }
   .dialog.sheet.product-panel[open] { animation-name: product-panel-in; }
   .dialog.sheet.product-panel::backdrop { background: transparent; }
+  /* The chat makes room for the panel, like Muse, so the composer isn't hidden under it. */
+  body:has(> .dialog.product-panel[open]) .main { padding-right: 400px; }
 }
 
 /* Reply choices and suggestions: rows on a lighter surface than the reply bubble (the owner asked for clearer contrast than Muse's dashed rows);
@@ -2611,3 +2613,17 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages] .muse-message-actions .icon-button.action { opacity: 0; transition: opacity 0.12s ease; }
 :root[data-rich-pages] :is(.message-part, .turn.user):is(:hover, :focus-within, .show-actions) .muse-message-actions .icon-button.action,
 :root[data-rich-pages] .muse-message-actions .icon-button.action:is([aria-pressed=true], [aria-expanded=true]) { opacity: 1; }
+/* On phones the hidden actions take no room (a tap on the message shows them), so messages aren't spaced far apart; a reaction the user set stays. */
+@media (pointer: coarse) {
+  :root[data-rich-pages] :is(.message-part, .turn.user):not(.show-actions):not(:focus-within) .muse-message-actions .icon-button.action:not([aria-pressed=true]):not([aria-expanded=true]) { display: none; }
+  :root[data-rich-pages] :is(.message-part, .turn.user):not(.show-actions):not(:focus-within) .muse-message-actions:not(:has(.action[aria-pressed=true], .action[aria-expanded=true])) { margin: 0; }
+}
+/* Map link on card rows: a link blue that reads at 4.5:1 on the row surface in light and dark. */
+:root[data-rich-pages] .turn.agent .markdown a.ox-card-map { color: light-dark(#0062C4, #6CB6FF); }
+/* Wide tables on phones: columns keep a readable width and the table scrolls sideways, with a shadow at the edge that has more. */
+:root[data-rich-pages] .turn.agent .markdown .table { background:
+  linear-gradient(to right, var(--reply-bubble) 30%, transparent) left center / 24px 100% no-repeat local,
+  linear-gradient(to left, var(--reply-bubble) 30%, transparent) right center / 24px 100% no-repeat local,
+  radial-gradient(farthest-side at 0 50%, rgba(0, 0, 0, 0.18), transparent) left center / 10px 100% no-repeat scroll,
+  radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, 0.18), transparent) right center / 10px 100% no-repeat scroll; }
+@media (max-width: 600px) { :root[data-rich-pages] .turn.agent .markdown .table :is(th, td) { min-width: 6.5em; } }
