@@ -45,7 +45,8 @@ const localInput = (milliseconds: number) => {
   const date = new Date(milliseconds), pad = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
-const reminderText = (todo: Todo) => t(todo.reminder === "pending" ? "todoReminderPending" : todo.reminder === "queued" ? "todoReminderQueued" : "todoNoReminder");
+const reminderText = (todo: Todo) => t(todo.reminder === "pending" ? "todoReminderPending" : todo.reminder === "queued"
+  ? document.documentElement.hasAttribute("data-rich-pages") ? "todoReminderSent" : "todoReminderQueued" : "todoNoReminder");
 export async function loadTodoList() {
   const result = await api<TodoList>("/api/todos", { signal: AbortSignal.timeout(15_000) });
   if (result.available !== false && (result.available !== true || !Array.isArray(result.todos))) throw new Error(t("personalDataInvalid"));
@@ -488,7 +489,9 @@ export async function renderPersonal(context: PageHost, kind: PersonalPage, id: 
       const filters = h("div", { className: "personal-tabs", role: "group", "aria-label": t("todoFilters") },
         ...(["open", "completed", "all"] as const).map(filter => h("button", { type: "button", className: "personal-tab", "aria-pressed": String(taskFilter === filter),
           "data-testid": `todo-filter-${filter}`, onclick: () => { taskFilter = filter; refresh(); } }, t(filter === "open" ? "todoOpenFilter" : filter === "completed" ? "todoCompletedFilter" : "todoAllFilter"))));
-      shell(h("div", { className: "personal-intro" }, h("span", { className: "tag subtle" }, t("personalPreview")), note(t("todoIntro"))), filters,
+      // Rich pages: no preview labels or limits; reminders arrive in chat, not an Inbox.
+      const rich = document.documentElement.hasAttribute("data-rich-pages");
+      shell(h("div", { className: "personal-intro" }, rich ? null : h("span", { className: "tag subtle" }, t("personalPreview")), note(t("todoIntro"))), filters,
         ...(warning ? [warning] : []),
         shown.length ? h("div", { className: "group" }, ...shown.map(item => h("div", { className: `row todo-row${item.completed ? " completed" : ""}`, "data-testid": "todo-row", "data-todo": item.id },
           toggle(item), h("a", { href: `#/todos/${item.id}`, className: "personal-open", "aria-label": t("todoOpen", { name: item.title }), "data-testid": `todo-open-${item.id}` },
@@ -497,7 +500,7 @@ export async function renderPersonal(context: PageHost, kind: PersonalPage, id: 
             h("span", { className: "muted small", "data-testid": "todo-reminder-state" },
               [item.dueAt ? dateText(item.dueAt, item.timeZone) : plannedDateText(item), reminderText(item)].filter(Boolean).join(" · "))), remove(item))))
           : empty(t("todoEmpty"), t(result.todos.length ? "todoEmptyFilter" : "todoEmptyBody"), "check", "todos-empty"),
-        note(t("todoHostNote")), note(t("todoCount", { count: result.todos.length, limit: result.limit })));
+        note(t("todoHostNote")), ...rich ? [] : [note(t("todoCount", { count: result.todos.length, limit: result.limit }))]);
       return;
     }
     const result = await api<NoticeList>("/api/notifications", { signal: AbortSignal.timeout(15_000) });

@@ -4767,6 +4767,30 @@ test("Muse pages MP-16 with rich answers a Feed post has Muse's hover toolbar: R
   } finally { await browser.close(); }
 }, true)), 120_000);
 
+test("Tasks TD-01 with rich pages Tasks has no preview leftovers and its buttons read clearly", async () => withRich(() => dataControlsFixture(async () => {
+  expect((await api("/api/settings/providers/custom", { method: "PUT", json: { name: "Tasks fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } })).status).toBe(200);
+  const chat = await conversation();
+  const { result } = await value<{ todo: PlanningTodo }>(chat, `return await ox.todo.create({purpose:"Save a task",title:"Buy groceries"});`, approve);
+  const base = `http://127.0.0.1:${host!.port}`;
+  const luminance = (rgb: string) => { const [r, g, b] = rgb.match(/\d+(\.\d+)?/g)!.slice(0, 3).map(Number).map(v => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
+  await skillsBrowser(async open => {
+    for (const [theme, width] of [["dark", 390], ["light", 1280]] as const) {
+      const page = await open(width, theme);
+      await page.goto(`${base}/#/todos`); await page.reload();
+      await page.getByTestId(`todo-open-${result.todo.id}`).waitFor();
+      expect(await page.getByText("preview limit").count()).toBe(0);
+      expect(await page.locator(".personal-intro .tag").count()).toBe(0);
+      await page.getByTestId(`todo-open-${result.todo.id}`).click();
+      const edit = page.getByTestId("todo-edit");
+      await edit.waitFor();
+      const [fg, bg] = await edit.evaluate(node => [getComputedStyle(node).color, getComputedStyle(node).backgroundColor]);
+      const [a, b] = [luminance(fg), luminance(bg)].sort((x, y) => y - x);
+      expect((a! + 0.05) / (b! + 0.05)).toBeGreaterThanOrEqual(4.5);
+      await page.context().close();
+    }
+  });
+})), 120_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;

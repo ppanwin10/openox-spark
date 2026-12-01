@@ -2643,3 +2643,6 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages] .settings-dialog > .toasts { position: absolute; z-index: 5; left: 50%; bottom: calc(16px + var(--safe-bottom, 0px)); transform: translateX(-50%);
   width: min(420px, calc(100% - 32px)); max-height: none; padding: 0; overflow: visible; pointer-events: none; }
 :root[data-rich-pages] .settings-dialog > .toasts > * { pointer-events: auto; }
+
+/* Rich pages: secondary buttons in cards and groups are neutral (the orange tint with blue text read poorly). */
+:root[data-rich-pages] :is(.group, .settings-card) .button.secondary { background: var(--surface-secondary); color: var(--text); }
