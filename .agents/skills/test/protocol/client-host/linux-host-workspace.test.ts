@@ -3686,8 +3686,9 @@ test("Rich answers RA-04 cards render as list, grid and carousel rows with image
         expect(await page.locator(".markdown").filter({ hasText: "Two standouts" }).first().innerText()).toContain('65" Hisense');
         if (layout === "list") {
           expect(await first.locator(".ox-card-site").innerText()).toContain("third-party");
+          // Like Muse: a card list is one card per row at every width.
           const [a, b] = await group.getByTestId("ox-card").evaluateAll(cards => cards.slice(0, 2).map(card => card.getBoundingClientRect().top));
-          if (width === 1280) expect(a).toBe(b); else expect(b!).toBeGreaterThan(a!);
+          expect(b!).toBeGreaterThan(a!);
           expect(await first.locator(".ox-card-value .ox-card-badge").count()).toBe(1);
         }
         expect(await page.locator("pre code").filter({ hasText: "ox-cards" }).count()).toBe(0);
@@ -11790,7 +11791,7 @@ test("Bubbles BA-01 with rich pages an agent message sits in one Muse grey bubbl
   });
 })), 300_000);
 
-test("Bubbles BA-02 with rich pages a message with cards is one Muse bubble with the cards inside it, on a lighter surface", async () => withRich(() => dataControlsFixture(async () => {
+test("Bubbles BA-02 with rich pages a card list is its own Muse bubble, one card per row, between the text bubbles", async () => withRich(() => dataControlsFixture(async () => {
   await learnProvider();
   const cards = await conversation();
   const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
@@ -11801,18 +11802,21 @@ test("Bubbles BA-02 with rich pages a message with cards is one Muse bubble with
       if (theme === "light" && width === 390) { await page.getByTestId("composer-input").fill("BA cards fixture: deals?"); await page.getByTestId("send").click(); }
       await page.getByTestId("ox-cards").first().waitFor({ timeout: 20_000 });
       const view = await page.getByTestId("agent-message").last().evaluate(root => {
-        const md = root.querySelector(".markdown")!, style = getComputedStyle(md), card = root.querySelector("[data-testid=ox-card]")!;
-        return { bg: style.backgroundColor, radius: style.borderRadius, cardsInside: md.contains(card), kids: [...md.children].map(node => getComputedStyle(node).backgroundColor),
-          card: getComputedStyle(card).backgroundColor, width: Math.round(md.getBoundingClientRect().width) };
+        const md = root.querySelector(".markdown")!, list = md.querySelector("[data-testid=ox-cards]")!, style = getComputedStyle(list);
+        const units = [...md.children].map(node => { const box = node.getBoundingClientRect(), css = getComputedStyle(node); return { tag: node.tagName, bg: css.backgroundColor, radius: css.borderRadius, top: Math.round(box.top), bottom: Math.round(box.bottom) }; });
+        const rows = [...list.querySelectorAll("[data-testid=ox-card]")].map(card => { const box = card.getBoundingClientRect(), css = getComputedStyle(card); return { left: Math.round(box.left), top: Math.round(box.top), bg: css.backgroundColor, border: css.borderTopWidth }; });
+        return { mdBg: getComputedStyle(md).backgroundColor, units, list: { bg: style.backgroundColor, radius: style.borderRadius, padding: style.padding, width: Math.round(list.getBoundingClientRect().width) }, rows };
       });
       const grey = theme === "light" ? "rgb(233, 234, 235)" : "rgb(31, 31, 32)";
-      expect(view.bg).toBe(grey);
-      expect(view.radius).toBe("22px");
-      expect(view.cardsInside).toBe(true);
-      for (const kid of view.kids) expect(kid).toBe("rgba(0, 0, 0, 0)");
-      expect(view.card).not.toBe(grey);
-      expect(view.card).not.toBe("rgba(0, 0, 0, 0)");
-      expect(view.width).toBeLessThanOrEqual(602);
+      expect(view.mdBg).toBe("rgba(0, 0, 0, 0)");
+      expect(view.units.map(unit => unit.tag)).toEqual(["P", "SECTION", "P"]);
+      for (const unit of view.units) { expect(unit.bg).toBe(grey); expect(unit.radius).toBe("22px"); }
+      for (let index = 1; index < view.units.length; index++) expect(view.units[index]!.top - view.units[index - 1]!.bottom).toBe(16);
+      expect(view.list).toMatchObject({ bg: grey, radius: "22px", padding: "8px" });
+      expect(view.list.width).toBe(Math.min(370, width - 32));
+      expect(new Set(view.rows.map(row => row.left)).size).toBe(1);
+      expect(view.rows[1]!.top).toBeGreaterThan(view.rows[0]!.top);
+      for (const row of view.rows) { expect(row.bg).toBe("rgba(0, 0, 0, 0)"); expect(row.border).toBe("0px"); }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
       if (out) await page.screenshot({ path: join(out, `ba2-${theme}-${width}.png`), animations: "disabled" });
       await page.context().close();

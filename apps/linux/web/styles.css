@@ -2504,13 +2504,13 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .muse-shell .composer .send-button, .muse-shell .composer .dictation-send { width: 44px; height: 44px; padding: 4px; background-clip: content-box; }
 .muse-shell .composer .dictation-send:hover { background-clip: content-box; }
 
-/* Agent messages in Muse's grey bubbles (rich pages): one bubble per message, holding everything in it: paragraphs, lists,
-   headings, quotes, tables and its cards, places, tables and charts (on a lighter surface inside the grey, like Muse's widgets). */
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown { --reply-bubble: light-dark(#E9EAEB, #1F1F20); --reply-surface: light-dark(#FFFFFF, #2B2C2E);
-  width: fit-content; max-width: min(602px, 100%); box-sizing: border-box; padding: 11px 15px; border-radius: 22px; background: var(--reply-bubble);
-  font-size: 16px; line-height: 24px; }
-/* With a widget inside, the bubble takes the message width so cards have room. */
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) { width: min(602px, 100%); }
+/* Agent messages in Muse's grey bubbles (rich pages). A text message is one bubble with all its paragraphs, lists, headings,
+   quotes and tables. In a message with widgets, each widget is its own bubble (like Muse's widget messages) and the text
+   before and after it are bubbles too, 16px apart. */
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown { --reply-bubble: light-dark(#E9EAEB, #1F1F20); --reply-surface: light-dark(#FFFFFF, #2B2C2E); font-size: 16px; line-height: 24px;
+  --text-secondary: light-dark(#5C5C5C, #B4B6B9); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:not(:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr))) {
+  width: fit-content; max-width: min(602px, 100%); box-sizing: border-box; padding: 11px 15px; border-radius: 22px; background: var(--reply-bubble); }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > * { margin: 0; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > * + * { margin-top: 8px; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > :is(ul, ol) { padding-left: 22px; }
@@ -2519,8 +2519,29 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > .table { overflow-x: auto; border: 0; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > blockquote { color: var(--text); border-left: 3px solid light-dark(#C4C6C8, #4A4B4D); padding-left: 12px; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) code { color: var(--text); }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown :is(.ox-card, .product-card, .code-block, .ox-table, .ox-timeline) { background: var(--reply-surface); }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown > .ox-cards { margin-top: 8px; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards.list .ox-cards-items { grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); }
+/* With widgets: each run of text between widgets reads as one bubble; a single paragraph hugs its text. */
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) { width: min(602px, 100%); box-sizing: border-box; padding: 4px 15px; background: var(--reply-bubble); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) + :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) { margin-top: 0; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(:is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) + *) { padding-top: 11px; border-top-left-radius: 22px; border-top-right-radius: 22px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(:has(+ :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr))) { padding-bottom: 11px; border-bottom-left-radius: 22px; border-bottom-right-radius: 22px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(:is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) + *):not(:has(+ :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr))) { width: fit-content; max-width: min(602px, 100%); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr), :root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(:first-child):not(:is(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr) + *) { margin-top: 16px; }
+/* Other widgets (tables, timelines, charts, code) are their own bubble, with their content on a lighter surface. */
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown:has(> :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr)) > :not(p, ul, ol, blockquote, h3, h4, h5, h6, .table, hr):not(.ox-cards) { box-sizing: border-box; max-width: min(602px, 100%); padding: 8px; border-radius: 22px; background: var(--reply-bubble); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown :is(.code-block, .ox-table, .ox-timeline) { background: var(--reply-surface); }
+/* Card lists, like Muse: a 370px bubble, one card per row (104px image, title, site, price), no card borders. */
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown > .ox-cards { box-sizing: border-box; width: min(370px, 100%); padding: 8px; border-radius: 22px; background: var(--reply-bubble); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards-title { margin: 4px 8px 4px; font-size: 14px; line-height: 20px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-cards-items { display: flex; flex-direction: column; gap: 0; overflow: visible; padding: 0; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card { flex: none; flex-direction: row; align-items: center; gap: 12px; max-width: none; padding: 8px; border: 0; border-radius: 12px; background: transparent; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card:hover { background: light-dark(rgba(0, 0, 0, .04), rgba(255, 255, 255, .06)); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-media { width: 104px; height: 104px; margin: 0; aspect-ratio: auto; border-radius: 12px; overflow: hidden; background: light-dark(#DCDDDF, #28292B); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-body { padding: 0; gap: 0; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-title { font-size: 14px; line-height: 20px; -webkit-line-clamp: 3; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards :is(.ox-card-subtitle, .ox-card-note, .ox-card-site, .ox-card-hours, .ox-card-address) { font-size: 13px; line-height: 18px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-site { order: 1; margin-top: 0; padding-top: 0; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-value { order: 2; font-size: 13px; line-height: 18px; gap: 4px; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-value strong { font-weight: 600; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-value s { font-size: 13px; }
 /* Separate messages (an early answer, then the follow-up) are separate bubbles, 16px apart. */
 :root[data-rich-pages] .turn.agent:not(.failure) > * + * { margin-top: 16px; }
