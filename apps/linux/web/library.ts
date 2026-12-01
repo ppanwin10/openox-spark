@@ -127,6 +127,8 @@ async function removeOriginalFiles(rows: FileRow[], capability: RemovalCapabilit
 const title = (section: LibrarySection) => t(sections.find(item => item.id === section)!.label);
 export const libraryHash = (section: LibrarySection = "spaces") => `#/library/${section}`;
 export const spaceHash = (id: string) => `#/spaces/${encodeURIComponent(id)}`;
+let cameFrom = "";
+addEventListener("hashchange", event => { cameFrom = new URL((event as HashChangeEvent).oldURL).hash; });
 function spaceWorkbenchLink(current: string, next: string) {
   const [chat, from] = location.hash.split("?");
   return chat && /^#\/create-space\/c\/\d+$/.test(chat) && from === `from=${encodeURIComponent(current)}`
@@ -723,7 +725,11 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void)
         heading.className = "space-bar";
         heading.replaceChildren(...(discuss ? [h("button", { type: "button", className: "icon-button", "aria-label": t("discoveryOpenSide"), "data-testid": "space-discuss", onclick: discuss }, icon("sidebar", 20))] : []),
           h("h1", { "data-testid": "space-title" }, space.name), more,
-          h("a", { href: libraryHash(), className: "icon-button", "aria-label": t("close"), "data-testid": "space-close" }, icon("close")));
+          h("a", { href: libraryHash(), className: "icon-button", "aria-label": t("close"), "data-testid": "space-close", onclick: (event: Event) => {
+            // Close dismisses the Space: step back to the list it came from, or replace this entry, so Back doesn't reopen it.
+            event.preventDefault();
+            if (cameFrom === libraryHash()) history.back(); else location.replace(libraryHash());
+          } }, icon("close")));
       } else heading.replaceChildren(h("a", { href: libraryHash(), className: "icon-button", "aria-label": t("librarySpaces"), "data-testid": "space-back",
         onclick: (event: Event) => { (event.currentTarget as HTMLAnchorElement).href = spaceWorkbenchLink(spaceHash(id), libraryHash()); } }, icon("back")),
         h("h1", { "data-testid": "space-title" }, space.name), h("div", { className: "library-controls" },

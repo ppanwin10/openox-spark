@@ -4696,6 +4696,13 @@ test("Muse pages MP-13/15 with rich answers Spaces show a live page preview, the
       await page.getByTestId("space-menu").click();
       expect((await page.locator('[role="menuitem"]').allInnerTexts()).slice(0, 2)).toEqual(["Manage space", "Reload"]);
       await page.keyboard.press("Escape");
+      // Close returns to the Spaces list like dismissing a sheet: Back afterwards doesn't reopen the Space.
+      if (width === 390) continue;
+      await page.getByTestId("space-close").click();
+      await page.waitForURL(/#\/library\/spaces$/);
+      await page.goBack();
+      await page.waitForTimeout(400);
+      expect(page.url()).not.toMatch(/#\/spaces\//);
     }
     await page.getByTestId("space-discuss").click();
     await page.getByTestId("composer-input").waitFor();
