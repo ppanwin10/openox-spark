@@ -407,11 +407,11 @@ export class BrowserManager {
   }
 
   async close(id: string) { await this.find(id)?.page.close().catch(() => {}); }
-  /** Close the assistant's own tabs (and reading tabs) that have sat idle, unless their chat is working or someone is watching. The browser and its profile stay. */
+  /** Close the assistant's own tabs (main, named, extra and reading tabs) that have sat idle, unless their chat is working or someone is watching. The browser and its profile stay. */
   async closeIdle(idleMs: number, busy: (conversationId: number) => boolean) {
     const now = Date.now();
     for (const live of [...this.pages.values()]) {
-      const match = /^browser:(\d+)(#reading)?$/.exec(live.owner);
+      const match = /^browser:(\d+)(?::[a-z0-9-]+|(#reading))?$/.exec(live.owner);
       if (!match || live.page.isClosed() || now - live.usedAt < idleMs || (live.view?.listeners.size ?? 0) > 0 || busy(Number(match[1]))) continue;
       if (match[2]) await this.closeReading(Number(match[1]));
       else await live.page.close().catch(() => {});

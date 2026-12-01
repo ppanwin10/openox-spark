@@ -1081,7 +1081,7 @@ test("Agent presence SS-01 with presence and rich pages, the assistant's live sc
 }, 150_000);
 
 test("Browser idle BI-01 with rich pages the assistant's tab closes after it sits idle (the browser itself stays), never while the chat works or someone watches it, and the next task reopens it", async () => {
-  const session = await presenceSession(true, true, { OPENOX_BROWSER_IDLE_MS: "2000" });
+  const session = await presenceSession(true, true, { OPENOX_BROWSER_IDLE_MS: "2000", OPENOX_MULTI_BROWSER: "1" });
   try {
     const pages = async () => (await (await api(session.host, `/api/pages?conversation=${session.id}`)).json() as { pages: { id: string; owner: string }[] }).pages
       .filter(page => page.owner === `browser:${session.id}`);
@@ -1098,6 +1098,12 @@ test("Browser idle BI-01 with rich pages the assistant's tab closes after it sit
     // Unwatched and idle: closed.
     for (const until = Date.now() + 10_000; (await pages()).length && Date.now() < until;) await Bun.sleep(250);
     expect((await pages()).length).toBe(0);
+    // Named and extra tabs the assistant opened close the same way.
+    await session.send(session.id, `await ox.web.browser.navigate({ purpose: "Open a second browser", url: BASE + "/cart", browser: "compare" });\nreturn "named";`);
+    await session.settle(session.id);
+    const named = async () => (await (await api(session.host, `/api/pages?conversation=${session.id}`)).json() as { pages: { owner: string }[] }).pages.filter(page => page.owner.startsWith(`browser:${session.id}:`));
+    for (const until = Date.now() + 10_000; (await named()).length && Date.now() < until;) await Bun.sleep(250);
+    expect((await named()).length).toBe(0);
     // The next task opens a tab again, with the same browser profile.
     await session.send(session.id, `await ox.web.browser.navigate({ purpose: "Check the cart again", url: BASE + "/cart" });\nreturn "again";`);
     await session.settle(session.id);

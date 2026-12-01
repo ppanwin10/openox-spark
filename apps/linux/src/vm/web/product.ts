@@ -2,13 +2,24 @@
 export interface PageProduct { name?: string; brand?: string; price: number; currency?: string; availability?: string; highPrice?: number; offers?: number; url?: string; image?: string }
 
 const types = (node: Record<string, unknown>) => ([] as unknown[]).concat(node["@type"] ?? []).map(String);
+// A price string's last "." or "," followed by 1–2 digits is its decimal point; other separators group thousands. "1,299" (3 digits after one comma) is ambiguous and isn't guessed.
+const amount = (value: string) => {
+  const digits = value.replace(/[^0-9.,]/g, "");
+  if (!digits) return NaN;
+  const decimal = /[.,](\d{1,2})$/.exec(digits);
+  if (decimal) return Number(`${digits.slice(0, decimal.index).replace(/[.,]/g, "")}.${decimal[1]}`);
+  const groups = digits.split(/[.,]/);
+  if (groups.length === 1) return Number(digits);
+  return groups.length > 2 && groups.slice(1).every(group => group.length === 3) && new Set(digits.replace(/\d/g, "")).size === 1 ? Number(groups.join("")) : NaN;
+};
 const number = (value: unknown) => {
-  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value.replace(/[^0-9.]/g, "")) : NaN;
+  const n = typeof value === "number" ? value : typeof value === "string" ? amount(value) : NaN;
   return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : undefined;
 };
 const entities: Record<string, string> = { amp: "&", apos: "'", quot: '"', lt: "<", gt: ">", nbsp: " " };
 const decode = (value: string) => value.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, code: string) => code[0] === "#"
-  ? String.fromCodePoint(parseInt(code.slice(code[1] === "x" || code[1] === "X" ? 2 : 1), code[1] === "x" || code[1] === "X" ? 16 : 10)) : entities[code.toLowerCase()] ?? match);
+  ? ((point: number) => point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match)(parseInt(code.slice(code[1] === "x" || code[1] === "X" ? 2 : 1), code[1] === "x" || code[1] === "X" ? 16 : 10))
+  : entities[code.toLowerCase()] ?? match);
 const text = (value: unknown): string | undefined => typeof value === "string" ? decode(value.trim()).slice(0, 200) || undefined
   : value && typeof value === "object" && typeof (value as { name?: unknown }).name === "string" ? text((value as { name: string }).name) : undefined;
 

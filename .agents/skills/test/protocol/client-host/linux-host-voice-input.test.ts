@@ -36,6 +36,7 @@ async function session(gates: Record<string, string>, setup: { provider: "gemini
         expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sk-openai-fixture");
         const form = init?.body as FormData;
         run.openai.push(String(form.get("model")));
+        if (form.get("language") !== null) run.openai.push(`language=${String(form.get("language"))}`);
         expect((form.get("file") as File).size).toBe(recording.length);
         return Response.json({ text: "From OpenAI." });
       }
@@ -96,7 +97,8 @@ test("VI-02: with OpenAI chosen, OpenAI transcribes and its key stays on the Hos
     const saved = await run.api("/api/voice-input", { method: "PUT", json: { engine: "openai" } });
     expect(saved.body).toMatchObject({ engine: "openai" });
     expect(saved.text).not.toContain("sk-openai-fixture");
-    const result = await transcribe(run);
+    // The app's language is the UI's, not what was spoken, so OpenAI isn't told to expect it.
+    const result = await transcribe(run, undefined, "en");
     expect(result.body.text).toBe("From OpenAI.");
     expect(run.openai).toEqual(["gpt-4o-mini-transcribe"]);
     expect(run.gemini).toEqual([]);

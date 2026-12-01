@@ -78,7 +78,6 @@ export function voiceInput(context: VMContext, media: MediaClient) {
           const form = new FormData();
           form.set("file", new File([new Uint8Array(audio)], `recording.${baseType(type).includes("mp4") ? "m4a" : "webm"}`, { type: baseType(type) }));
           form.set("model", process.env.OPENOX_VOICE_INPUT_OPENAI_MODEL || "gpt-4o-mini-transcribe");
-          if (language) form.set("language", language.split("-")[0]!.toLowerCase());
           const response = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", body: form, credentials: "omit", signal: AbortSignal.timeout(60_000),
             headers: { authorization: `Bearer ${await context.providers.apiKey("openai")}` } });
           if (!response.ok) throw new OxError("operation_failed", `OpenAI couldn't transcribe this (HTTP ${response.status})`, "Try again, or choose another voice input engine.");
