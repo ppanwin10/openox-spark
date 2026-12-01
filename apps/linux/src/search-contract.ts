@@ -1,6 +1,8 @@
 export type SearchScope = "all" | "chats" | "files";
 export type SearchRange = { start: number; end: number };
 export type SearchResult = { id: string; kind: "conversation" | "message" | "file"; title: string; snippet: string; match: SearchRange | null;
+  /** A Feed or Ideas request message: shown by its label, not the Host's internal instruction text. */
+  request?: "feed" | "ideas";
   source: { conversationId: number; mainChat: boolean } | { fileId: string; path: string } };
 export type SearchPage = { available: true; epoch: number; requestId: string; query: string; scope: SearchScope; items: SearchResult[];
   nextCursor: string | null; complete: boolean; expiresAt: number; coverage: { sources: number; bytes: number; issues: { code: string; count: number }[] } };

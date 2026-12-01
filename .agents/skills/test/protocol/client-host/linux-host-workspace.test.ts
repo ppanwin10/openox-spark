@@ -2623,15 +2623,18 @@ test("Proactive PF-08 public Goal search uses an anonymous context rather than e
   expect(goalSource.searchCookies.every(cookie => cookie === null)).toBe(true);
 }), 60_000);
 
-test("Search GS-30 a Feed or Ideas request's internal instruction text isn't searchable; hidden background chats aren't either", async () => dataControlsFixture(async () => {
+test("Search GS-30 a Feed or Ideas request is found as a request, never by showing its internal instruction text; hidden background chats aren't listed", async () => dataControlsFixture(async () => {
   await api("/api/settings/providers/custom", { method: "PUT",
     json: { name: "Owned source markup fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } });
   const generated = await evidenceGenerate("feed", "EB-format publish original source markup");
   await evidenceFinish(generated.conversationId);
-  // The request chat can be found by its title, but the Host's internal instruction text isn't searchable.
-  for (const query of ["OpenOx", "EB-format", "Use only"]) {
+  // The request can be found (by its id), but Search shows it as a request, never the Host's internal instruction text.
+  for (const query of [generated.id, "OpenOx", "Use only"]) {
     const page = await gsPage(query);
-    expect(page.items.filter(item => item.source.conversationId === generated.conversationId && item.kind === "message" && /OpenOx|Use only|EB-format/.test(item.snippet))).toEqual([]);
+    for (const item of page.items.filter(item => item.source.conversationId === generated.conversationId && item.kind === "message")) {
+      expect(item).toMatchObject({ snippet: "", match: null, request: "feed" });
+    }
+    if (query === generated.id) expect(page.items.some(item => item.source.conversationId === generated.conversationId && item.kind === "message")).toBe(true);
   }
 }, true), 90_000);
 

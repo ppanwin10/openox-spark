@@ -107,14 +107,15 @@ export function openMuseSearch(host: SearchHost, query = "") {
     const list = h("div", { id: "muse-search-list", role: "listbox", "aria-label": t(input.value.trim() ? "museSearchResults" : "museRecents") });
     items.forEach((item, index) => {
       const title = "mainChat" in item.source && item.source.mainChat ? t("museMainChat") : item.title || t("untitled");
-      const details = item.kind === "message" || item.kind === "file" && item.snippet !== item.title ? item.snippet : "";
+      const details = item.request ? t(item.request === "feed" ? "feedUpdateRequested" : "ideasRequested")
+        : item.kind === "message" || item.kind === "file" && item.snippet !== item.title ? item.snippet : "";
       list.append(h("button", { type: "button", id: `muse-result-${index}`, className: "muse-search-result", role: "option", tabindex: "-1", disabled: busy,
         "aria-selected": String(index === selected), "data-testid": `muse-search-result-${item.id}`, "data-search-kind": item.kind,
         onclick: () => void open(item) },
         h("span", { className: "muse-search-result-icon", "aria-hidden": "true" }, icon(item.kind === "file" ? "file" : "chat", 16)),
         h("span", { className: "muse-search-copy" }, h("strong", {}, title),
           item.kind === "file" && "path" in item.source ? h("small", { className: "muse-search-path", title: item.source.path }, item.source.path) : null,
-          details ? h("small", { className: "muse-search-snippet" }, ...marked(details, item.match)) : null)));
+          details ? h("small", { className: "muse-search-snippet" }, ...marked(details, item.request ? null : item.match)) : null)));
     });
     results.replaceChildren(h("p", { className: "muse-search-label" }, t(input.value.trim() ? "museSearchResults" : "museRecents")), list);
     results.setAttribute("aria-busy", String(busy));
