@@ -48,6 +48,7 @@ const shop = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   if (url.hostname === "hop.localhost") { partnerHits.push(url.pathname + url.search); return url.pathname === "/pixel" ? new Response("ok") : page("Partner", `<h1>Partner landing</h1>`); }
   if (url.pathname === "/cross") return page("Cross", `<h1>Cross-site shop</h1><img src="${base.replace("127.0.0.1", "hop.localhost")}/pixel" alt="">
     <a href="/redirect">Continue to partner</a><button onclick="window.open('${base.replace("127.0.0.1", "hop.localhost")}/landing?popup=1')">Sign in with Partner</button>`);
+  if (url.pathname === "/slow") { await Bun.sleep(6_000); return page("Slow", "<h1>Slow page</h1>"); }
   if (url.pathname === "/redirect") return Response.redirect(`${base.replace("127.0.0.1", "hop.localhost")}/landing`, 303);
   if (url.pathname === `/store/${extensionID}.crx`) return new Response(extensionPackage, { headers: { "content-type": "application/x-chrome-extension" } });
   if (request.method === "POST" && url.pathname === "/order") { orders += 1; return Response.redirect(`${base}/done`, 303); }
@@ -1053,23 +1054,28 @@ test("Agent presence SS-01 with presence and rich pages, the assistant's live sc
     // Like Muse, the live browser shows as a floating pill at the top of the chat (thumbnail, "Browser", status); the column doesn't open by itself.
     expect(await desktop.getByTestId("muse-agent").count()).toBe(0);
     const pill = desktop.locator(".browser-panel[data-pill]");
-    expect((await session.send(session.id, `await ox.web.browser.navigate({ purpose: "Check the cart", url: BASE + "/cart" });\nreturn "checked";`)).status).toBe(202);
+    const held = `await ox.web.browser.navigate({ purpose: "Check the cart", url: BASE + "/cart" });\nawait ox.web.browser.navigate({ purpose: "Wait on a slow page", url: BASE + "/slow" });\nreturn "checked";`;
+    expect((await session.send(session.id, held)).status).toBe(202);
     await pill.getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
-    await session.settle(session.id);
-    expect(pageChecks).toBeLessThan(12);
     expect(await desktop.getByTestId("muse-agent").count()).toBe(0);
     const box = (await pill.boundingBox())!;
     expect({ width: box.width <= 380, height: Math.round(box.height), centred: Math.abs(box.x + box.width / 2 - (312 + (1280 - 312) / 2)) < 4 }).toEqual({ width: true, height: 60, centred: true });
     expect(await pill.textContent()).toContain("Browser");
     if (out) await desktop.screenshot({ path: join(out, "ss-1280.png"), animations: "disabled" });
+    // Once the task is done the pill goes away (the owner, 2026-11-30): it only shows while the assistant is working or waiting for the user.
+    await session.settle(session.id);
+    await pill.waitFor({ state: "hidden", timeout: 10_000 });
+    expect(pageChecks).toBeLessThan(12);
     await desktop.close();
     const phone = await session.open(390, 844);
+    expect((await session.send(session.id, held)).status).toBe(202);
     await phone.locator(".browser-panel[data-pill]").getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
     if (out) await phone.screenshot({ path: join(out, "ss-390.png"), animations: "disabled" });
     await phone.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
     await phone.getByTestId("muse-agent").waitFor();
     await phone.getByTestId("muse-agent-screen").waitFor({ state: "visible", timeout: 5_000 });
     if (out) await phone.screenshot({ path: join(out, "ss-390-sheet.png"), animations: "disabled" });
+    await session.settle(session.id);
     await phone.close();
   } finally { await session.browser.close(); await stopHost(session.host); }
 }, 150_000);
@@ -1145,9 +1151,11 @@ return "read " + page.status + " browsers " + browsers;`);
       expect(view.blocks.filter(block => block.kind.type === "agentContent").flatMap(block => (block.kind.items ?? []).map(item => item.text ?? "")).join("\n")).toContain("browsers 0");
       const desktop = await session.open(1280, 860);
       await desktop.goto(desktop.url().replace(/#.*$/, `#/c/${chat}`));
-      await desktop.locator(".browser-panel[data-pill]").getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
-      await desktop.getByTestId("chat-browser-card").first().waitFor({ timeout: 10_000 });
-      expect(await desktop.getByTestId("chat-browser-card").first().textContent()).toContain("127.0.0.1");
+      // The task is done: no Browser card in the chat and no pill on top (the owner, 2026-11-30); the reading tab is still listed above.
+      await desktop.getByTestId("transcript").waitFor();
+      await Bun.sleep(1500);
+      expect(await desktop.getByTestId("chat-browser-card").count()).toBe(0);
+      expect(await desktop.locator(".browser-panel[data-pill]").isVisible()).toBe(false);
       if (out) await desktop.screenshot({ path: join(out, "vr-1280.png"), animations: "disabled" });
       await desktop.close();
     } finally { await session.browser.close(); await stopHost(session.host); }
@@ -1227,7 +1235,7 @@ test("Browsers tab BT-01 with rich pages and several browsers, the agent's Brows
   } finally { await session.browser.close(); await stopHost(session.host); }
 }, 240_000);
 
-test("Agent presence SS-02 the main chat shows the Browser pill too while the assistant uses a page there", async () => {
+test("Agent presence SS-02 the main chat shows the Browser pill too while the assistant uses a page there, only then, and no second Browser card in the chat", async () => {
   const session = await presenceSession(true, true);
   try {
     const main = (await (await api(session.host, "/api/conversations/main")).json() as { id: number | null }).id
@@ -1236,13 +1244,21 @@ test("Agent presence SS-02 the main chat shows the Browser pill too while the as
     const page = await session.open(1280, 860);
     await page.goto(page.url().replace(/#.*$/, "#/main")); await page.reload();
     await page.locator("[data-testid=transcript]").waitFor();
-    await session.send(main, `await ox.web.browser.navigate({ purpose: "Open the cart", url: BASE + "/cart" });\nreturn "opened";`);
+    await session.send(main, `await ox.web.browser.navigate({ purpose: "Open the cart", url: BASE + "/cart" });\nawait ox.web.browser.navigate({ purpose: "Wait on a slow page", url: BASE + "/slow" });\nreturn "opened";`);
+    const pill = page.locator(".browser-panel[data-pill]");
+    // Approve the site, then watch the pill while the slow page keeps the task running.
+    for (const until = Date.now() + 20_000; Date.now() < until; await Bun.sleep(100)) {
+      const view = (await (await api(session.host, `/api/conversations/${main}`)).json()) as View;
+      if (view.pendingPrompt) await api(session.host, `/api/conversations/${main}/respond`, { method: "POST", body: JSON.stringify({ promptId: view.pendingPrompt.id,
+        answer: view.pendingPrompt.options.includes("Approve for this task") ? "Approve for this task" : "Approve" }) });
+      else if ((await (await api(session.host, `/api/pages?conversation=${main}`)).json() as { pages: unknown[] }).pages.length) break;
+    }
+    await pill.getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
+    // Only the pill on top shows the live browser, not a second Browser card in the chat (the owner, 2026-11-30).
+    expect(await page.getByTestId("chat-browser-card").count()).toBe(0);
     await session.settle(main);
-    await page.locator(".browser-panel[data-pill]").getByTestId("browser-panel-image").waitFor({ state: "visible", timeout: 15_000 });
-    // Like Muse, the chat also shows a Browser card in the turn, and the agent panel lists it under Browsers rather than as a screen above the tabs.
-    await page.getByTestId("chat-browser-card").first().waitFor({ timeout: 10_000 });
-    expect(await page.getByTestId("chat-browser-card").first().textContent()).toContain("127.0.0.1");
-    await session.settle(main);
+    await pill.waitFor({ state: "hidden", timeout: 10_000 });
+    expect(await page.getByTestId("chat-browser-card").count()).toBe(0);
     if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "ss02-main.png"), animations: "disabled" });
     await page.close();
   } finally { await session.browser.close(); await stopHost(session.host); }

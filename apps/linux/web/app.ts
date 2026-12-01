@@ -35,31 +35,7 @@ const ownBrowsers = new Set<string>();
 const museViewer = (control: boolean): MuseViewer => ({ control, agentName: () => museAgentName(museHost), avatar: () => avatarURL(museHost),
   busy: id => state.conversations.find(chat => chat.id === id)?.busy ?? false,
   stop: id => void api(`/api/conversations/${id}/stop`, { method: "POST" }).then(() => scheduleView(), failed) });
-// Rich pages: the chat shows a Browser card in the current turn for each live browser the assistant has open there (like Muse's).
-let chatBrowsers: { chat: number; pages: { id: string; owner: string; url: string; title: string }[] } = { chat: -1, pages: [] };
-let browsersLoading = 0;
-function loadChatBrowsers(chat: number) {
-  if (!richPill()) return;
-  const request = ++browsersLoading;
-  void api<{ pages: { id: string; owner: string; url: string; title: string; conversationId: number | null }[] }>(`/api/pages?conversation=${chat}`).then(result => {
-    if (request !== browsersLoading) return;
-    const pages = result.pages.filter(page => page.conversationId === chat && /^browser:\d+(:[a-z0-9-]+|#reading)?$/.test(page.owner));
-    if (chat === chatBrowsers.chat && JSON.stringify(pages) === JSON.stringify(chatBrowsers.pages)) return;
-    chatBrowsers = { chat, pages };
-    renderConversation();
-  }, () => {});
-}
-function browserCard(page: { id: string; url: string; title: string }, busy: boolean) {
-  const site = (() => { try { return new URL(page.url).host.replace(/^www\./, ""); } catch { return ""; } })();
-  return h("div", { className: "chat-browser-card", "data-testid": "chat-browser-card" },
-    h("button", { type: "button", className: "chat-browser-open", "aria-label": `${t("browserPill")}${site ? `, ${site}` : ""}`,
-      onclick: () => openViewer(page.id, undefined, undefined, true, { muse: museViewer(ownBrowsers.has(page.id)) }) },
-      h("span", { className: "chat-browser-thumb" }, h("img", { src: `/api/pages/${encodeURIComponent(page.id)}/snapshot?t=${Math.floor(Date.now() / 5000)}`, alt: "" })),
-      h("span", { className: "chat-browser-text" }, h("strong", {}, t("browserPill")), h("small", {}, [t(busy ? "browserPillWorking" : "viewerCompleted"), site].filter(Boolean).join(" · "))),
-      h("span", { className: "chat-browser-action" }, t("browserPanelOpen"))));
-}
 function mountChatBrowser(id: number, header: HTMLElement) {
-  loadChatBrowsers(id);
   if (richPill()) browserPanel = mountBrowserPanel(main!, header, id, undefined, { stop: () => void stop(), open: page => openViewer(page, undefined, undefined, true, { muse: museViewer(ownBrowsers.has(page)) }) });
   else if (!(museMode() && wide.matches)) browserPanel = mountBrowserPanel(main!, header, id);
 }
@@ -1022,8 +998,6 @@ function connectEvents() {
     browserPanel?.refresh(); computerView?.refresh();
     if (!state.agent && state.route.name === "chat") showComputer();
     if (state.agent === "browsers") refreshMuseAgent();
-    const shown = chatID() ?? (state.view?.summary.id ?? null);
-    if (shown !== null) loadChatBrowsers(shown);
 
     void refreshOpenPages().then(() => {
       if (state.route.name !== "chat" || !state.view?.blocks.some(block => JSON.stringify(block.kind).includes('"page"'))) return;
@@ -2820,14 +2794,6 @@ function renderConversation(initial = false) {
     if (typeof kind.source === "string") element.dataset.searchSource = kind.source;
     if (kind.type === "confirm" && (kind as PromptKind).promptId && !element.isConnected) newPrompt = element;
     elements.push(element);
-    if (kind.type === "thinking" && index > turnStart && richPill() && chatBrowsers.chat === view.summary.id && chatBrowsers.pages.length
-      && !view.blocks.slice(index + 1).some(next => next.kind.type === "thinking")) {
-      for (const page of chatBrowsers.pages) {
-        const key = `browser:${page.id}`, busy = view.busy;
-        seen.add(key);
-        elements.push(cachedBlock({ id: key, createdAt: 0, kind: { type: "browser" } }, `${page.url}:${busy}:${Math.floor(Date.now() / 5000)}`, () => browserCard(page, busy)));
-      }
-    }
     if (kind.type === "thinking") {
       for (const created of createdSchedules(block)) {
         const key = `schedule:${block.id}:${created.id}`;
@@ -2979,6 +2945,10 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
       : item.downloadedText && museMode() ? downloadedTextCard(item.downloadedText)
       : item.page ? pageItem(item.page, promptContext(pending)) : h("div");
     element.dataset.key = key;
+    // Rich pages, like Muse: on phones a tap on the message shows its actions (desktop shows them on hover).
+    if (actionable && text) element.addEventListener("click", event => {
+      if (touch.matches && richPagesOn() && !(event.target as Element).closest("a, button, summary, input, [role=button]")) element.classList.toggle("show-actions");
+    });
     if (item.ref && item.text && !live.has(item.ref) && revealFrom === 0) live.set(item.ref, { text: item.text, shown: 0, kind: "text" });
     if (item.text !== undefined) patchItem(element, item, resolve);
     if (current) root.replaceChild(element, current); else root.append(element);
@@ -3484,18 +3454,31 @@ function showAgentReaction(turn: HTMLElement, emoji: string | undefined) {
   if (emoji) bubble.append(h("span", { className: "agent-reaction", role: "img", "aria-label": t("agentReaction", { emoji }), "data-testid": "agent-reaction" }, emoji));
 }
 // Reply choices, like Muse: once the user's next message is one of the choices, that one shows as chosen and the set can't be used again.
+const userAnswer = (turn: HTMLElement, turns: HTMLElement[]) => {
+  const next = turns.slice(turns.indexOf(turn) + 1).find(candidate => candidate.classList.contains("user"));
+  return [...next?.querySelector(".bubble")?.childNodes ?? []].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join("").replace(/\s+/g, " ").trim();
+};
+const optionText = (button: Element) => [...button.childNodes].filter(node => node.nodeType === Node.TEXT_NODE || node.nodeName === "SPAN").map(node => node.textContent).join("").replace(/\s+/g, " ").trim();
+function markChosen(buttons: HTMLElement[], answer: string | undefined) {
+  const chosen = buttons.find(button => optionText(button) === answer);
+  for (const button of buttons) {
+    button.setAttribute("aria-disabled", chosen ? "true" : "false");
+    if (button === chosen) { if (button.dataset.selected !== "true") { button.dataset.selected = "true"; button.append(icon("check", 20)); } }
+    else if (button.dataset.selected) { delete button.dataset.selected; button.querySelector("svg")?.remove(); }
+  }
+}
 function syncChoices() {
   const turns = [...document.querySelectorAll<HTMLElement>(".turn")];
+  // Suggestions (say chips): a line of only suggestions reads as choice rows; a used set is marked and locked, like Muse's choices.
+  for (const turn of document.querySelectorAll<HTMLElement>(".turn.agent")) {
+    const chips = [...turn.querySelectorAll<HTMLElement>("[data-testid=say-chip]")];
+    if (!chips.length) continue;
+    for (const line of new Set(chips.map(chip => chip.parentElement!)))
+      line.classList.toggle("say-choices", line.tagName === "P" && [...line.childNodes].every(node => (node as Element).classList?.contains("say-chip") || !node.textContent?.trim()));
+    markChosen(chips, userAnswer(turn, turns) || undefined);
+  }
   for (const group of document.querySelectorAll<HTMLElement>(".turn.agent [data-testid=ox-choices]")) {
-    const turn = group.closest<HTMLElement>(".turn")!, next = turns.slice(turns.indexOf(turn) + 1).find(candidate => candidate.classList.contains("user"));
-    const answer = [...next?.querySelector(".bubble")?.childNodes ?? []].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join("").replace(/\s+/g, " ").trim();
-    const buttons = [...group.querySelectorAll<HTMLButtonElement>("[data-testid=ox-choice]")];
-    const chosen = buttons.find(button => button.textContent?.replace(/\s+/g, " ").trim() === answer);
-    for (const button of buttons) {
-      button.setAttribute("aria-disabled", chosen ? "true" : "false");
-      if (button === chosen) { if (button.dataset.selected !== "true") { button.dataset.selected = "true"; button.append(icon("check", 20)); } }
-      else if (button.dataset.selected) { delete button.dataset.selected; button.querySelector("svg")?.remove(); }
-    }
+    markChosen([...group.querySelectorAll<HTMLElement>("[data-testid=ox-choice]")], userAnswer(group.closest<HTMLElement>(".turn")!, turns) || undefined);
   }
 }
 let choicesQueued = false;

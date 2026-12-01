@@ -42,7 +42,7 @@ function link(target: string, children: Node[], resolve: Resolve) {
   }
   if (resolved.say !== undefined) {
     const text = resolved.say;
-    return [h("button", { type: "button", className: "say-chip", "data-testid": "say-chip", onclick: () => window.dispatchEvent(new CustomEvent("ox-say", { detail: text })) }, ...children)];
+    return [h("button", { type: "button", className: "say-chip", "data-testid": "say-chip", onclick: (event: Event) => { if ((event.currentTarget as HTMLElement).getAttribute("aria-disabled") !== "true") window.dispatchEvent(new CustomEvent("ox-say", { detail: text })); } }, ...children)];
   }
   if (resolved.internal) return [h("a", { href: resolved.href, className: "space-link" }, ...children)];
   return [h("a", { href: resolved.href, target: "_blank", rel: "noopener noreferrer", className: resolved.file ? "file-link" : null, ...resolved.file ? { "data-ext": extensionOf(resolved.href) } : {} }, ...children)];

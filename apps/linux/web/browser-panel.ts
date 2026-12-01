@@ -75,9 +75,11 @@ function mountBrowserView(placement: Placement, conversationId: number, onPages?
       idle.hidden = !!page;
       placement.container.toggleAttribute("data-live", !!page);
       for (const part of [stage, takeover.parentElement!, status, site]) (part as HTMLElement).hidden = !page;
-    } else root.hidden = !page;
-    main?.toggleAttribute("data-browser", !!page);
-    main?.toggleAttribute("data-browser-collapsed", !!page && collapsed);
+    } else root.hidden = !page || !!pill && !busy && !handoff;
+    // The pill only shows while the assistant works or waits for the user; once the task is done it goes away (the owner, 2026-11-30).
+    const shown = column || !root.hidden;
+    main?.toggleAttribute("data-browser", !!page && shown);
+    main?.toggleAttribute("data-browser-collapsed", !!page && shown && collapsed);
     root.toggleAttribute("data-collapsed", collapsed);
     if (header) root.style.setProperty("--browser-panel-top", `${header.offsetHeight}px`);
     if (page) {
@@ -112,9 +114,11 @@ function mountBrowserView(placement: Placement, conversationId: number, onPages?
   void refresh();
   return {
     update(view) {
+      const started = !busy && !!view?.busy;
       busy = !!view?.busy;
+      if (started && pill) void refresh();
       handoff = !!view?.pendingPrompt && !!view.blocks?.some(block => block.kind.promptKind === "page" && block.kind.promptId === (view.pendingPrompt as { id?: string }).id);
-      if (!root.hidden || column) render();
+      if (!root.hidden || column || pill) render();
     },
     refresh: () => void refresh(),
     dispose() {

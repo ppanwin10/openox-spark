@@ -2533,9 +2533,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 /* Card lists, like Muse: a 370px bubble, one card per row (104px image, title, site, price), no card borders. */
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > .ox-cards { box-sizing: border-box; width: min(370px, 100%); padding: 8px; border-radius: 22px; background: var(--reply-bubble); }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards-title { margin: 4px 8px 4px; font-size: 14px; line-height: 20px; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-cards-items { display: flex; flex-direction: column; gap: 0; overflow: visible; padding: 0; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card { flex: none; flex-direction: row; align-items: center; gap: 12px; max-width: none; padding: 8px; border: 0; border-radius: 12px; background: transparent; }
-:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card:hover { background: light-dark(rgba(0, 0, 0, .04), rgba(255, 255, 255, .06)); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-cards-items { display: flex; flex-direction: column; gap: 6px; overflow: visible; padding: 0; }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card { flex: none; flex-direction: row; align-items: center; gap: 12px; max-width: none; padding: 10px 12px; border: 1px solid var(--row-edge); border-radius: 14px; background: var(--row-surface); }
+:root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card:hover { background: var(--row-hover); }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-media { width: 104px; height: 104px; margin: 0; aspect-ratio: auto; border-radius: 12px; overflow: hidden; background: light-dark(#DCDDDF, #28292B); }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-body { padding: 0; gap: 0; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown .ox-cards .ox-card-title { font-size: 14px; line-height: 20px; -webkit-line-clamp: 3; }
@@ -2585,18 +2585,27 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .dialog.sheet.product-panel::backdrop { background: transparent; }
 }
 
-/* Reply choices, like Muse: dashed rows inside the reply bubble; the chosen one gets a solid outline and a check, the rest fade. */
-.ox-choices { display: flex; flex-direction: column; gap: 10px; padding-bottom: 6px; }
+/* Reply choices and suggestions: rows on a lighter surface than the reply bubble (the owner asked for clearer contrast than Muse's dashed rows);
+   the chosen one gets a solid outline and a check, the rest fade and lock. */
+:root { --row-surface: light-dark(#FFFFFF, #333436); --row-hover: light-dark(#F4F4F5, #3C3D40); --row-edge: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.08)); }
+.ox-choices { display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; }
 .markdown > * + .ox-choices { margin-top: 12px; }
-.ox-choice { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 42px; box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px dashed light-dark(rgba(0, 0, 0, 0.28), rgba(240, 246, 255, 0.31));
-  border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 15px; line-height: 24px; font-weight: 400; text-align: start; cursor: pointer; }
-.ox-choice:hover:not([aria-disabled=true]) { background: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.06)); }
-.ox-choice[aria-disabled=true] { cursor: default; opacity: 0.35; }
-.ox-choice[data-selected=true] { margin: -1px; width: calc(100% + 2px); min-height: 44px; border: 2px solid var(--text); font-weight: 500; opacity: 1; }
-.ox-choice svg { flex: none; }
+.ox-choice, :root[data-rich-pages] .say-choices > .say-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 42px; box-sizing: border-box; width: 100%; margin: 0;
+  padding: 8px 12px; border: 1px solid var(--row-edge); border-radius: 12px; background: var(--row-surface); color: var(--text); font: inherit; font-size: 15px; line-height: 24px; font-weight: 500; text-align: start; cursor: pointer; }
+:root[data-rich-pages] .say-choices { display: flex; flex-direction: column; gap: 8px; }
+:root[data-rich-pages] .turn.agent .say-chip { background: var(--row-surface); border: 1px solid var(--row-edge); }
+.ox-choice:hover:not([aria-disabled=true]), :root[data-rich-pages] .say-chip:hover:not([aria-disabled=true]) { background: var(--row-hover); }
+.ox-choice[aria-disabled=true], :root[data-rich-pages] .say-chip[aria-disabled=true] { cursor: default; opacity: 0.4; }
+.ox-choice[data-selected=true], :root[data-rich-pages] .say-chip[data-selected=true] { border: 2px solid var(--text); padding: 7px 11px; opacity: 1; }
+.ox-choice svg, .say-chip svg { flex: none; }
 :root[data-rich-pages] .turn.agent:not(.failure) .markdown > .ox-choices { margin-top: 12px; }
 
 /* The agent's reaction on a user message, like Muse: a pill overlapping the bubble's bottom corner by 8px, with room left below it. */
 .turn.user .bubble:has(> .agent-reaction) { position: relative; margin-bottom: 20px; }
 .agent-reaction { position: absolute; right: 3px; bottom: -20px; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 44px; height: 28px; padding: 0 8.5px;
   border: 2px solid var(--page-bg, var(--bg)); border-radius: 999px; background: light-dark(#FFFFFF, #1F1F20); box-shadow: light-dark(0 1px 3px rgba(0, 0, 0, 0.16), none); font-size: 16px; line-height: 16px; pointer-events: none; }
+
+/* Message actions wait for hover (desktop) or a tap on the message (phones), like Muse; a reaction the user set stays visible. */
+:root[data-rich-pages] .muse-message-actions .icon-button.action { opacity: 0; transition: opacity 0.12s ease; }
+:root[data-rich-pages] :is(.message-part, .turn.user):is(:hover, :focus-within, .show-actions) .muse-message-actions .icon-button.action,
+:root[data-rich-pages] .muse-message-actions .icon-button.action:is([aria-pressed=true], [aria-expanded=true]) { opacity: 1; }

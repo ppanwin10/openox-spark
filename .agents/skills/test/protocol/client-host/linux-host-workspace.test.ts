@@ -718,6 +718,7 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         return receipts;`)
       : publication ? call(publication)
       : reply(latest.includes("MR fixture") ? "MR fixture received the original quoted request."
+        : latest.includes("RB chips fixture") ? "Two good deals:\n\n```ox-cards\n" + JSON.stringify({ l: "list", g: "Tennis shoes", items: [{ t: "GP Challenge Pro", u: "https://example.com/gp", h: "example.com", v: "$79.94" }, { t: "Gel Dedicate 9", u: "https://example.com/gd", h: "example.com", v: "$79.95" }] }) + "\n```\n\n[Check again tomorrow](#/say?t=Check%20again%20tomorrow) [Compare more sellers](#/say?t=Compare%20more%20sellers)"
         : latest.includes("RB choices fixture") ? "Which email should I sign up with?\n\n```ox-choices\n" + JSON.stringify(["Use the Gmail alias", "Use my other email"]) + "\n```"
         : latest.includes("BA place fixture") ? "Closest office:\n\n```ox-cards\n" + JSON.stringify({ l: "list", g: "Offices", items: [{ t: "USCIS Seattle Field Office", u: "https://example.com/uscis", h: "example.com", r: "3.3", a: "12500 Tukwila International Blvd, Seattle, WA", o: "Open until 4 PM" }] }) + "\n```"
         : latest.includes("BA cards fixture") ? "Two good deals this weekend:\n\n```ox-cards\n" + JSON.stringify({ l: "grid", g: "Tennis shoes", items: [{ t: "GP Challenge Pro", u: "https://example.com/gp", h: "example.com", v: "$79.94", w: "$99.95" }, { t: "Gel Dedicate 9", u: "https://example.com/gd", h: "example.com", v: "$79.95" }] }) + "\n```\n\nWant me to watch them?"
@@ -11847,8 +11848,8 @@ test("Bubbles BA-02 with rich pages a card list is its own Muse bubble, one card
       expect(view.list.width).toBe(Math.min(370, width - 32));
       expect(new Set(view.rows.map(row => row.left)).size).toBe(1);
       expect(view.rows[1]!.top).toBeGreaterThan(view.rows[0]!.top);
-      // These cards have no photo, so there is no empty image tile.
-      for (const row of view.rows) { expect(row.bg).toBe("rgba(0, 0, 0, 0)"); expect(row.border).toBe("0px"); expect(row.media).toBe("0x0"); }
+      // These cards have no photo, so there is no empty image tile; each row sits on a lighter surface than the bubble (the owner, 2026-11-30).
+      for (const row of view.rows) { expect(row.bg).toBe(theme === "light" ? "rgb(255, 255, 255)" : "rgb(51, 52, 54)"); expect(row.border).toBe("1px"); expect(row.media).toBe("0x0"); }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
       if (out) await page.screenshot({ path: join(out, `ba2-${theme}-${width}.png`), animations: "disabled" });
       await page.context().close();
@@ -11964,8 +11965,9 @@ test("Reply choices RB-01 with rich pages a reply's choices sit in its bubble li
         expect(view.mdBg).toBe("rgb(233, 234, 235)");
         expect(view.inside).toBe(true);
         expect(view.rows.map(row => row.text)).toEqual(["Use the Gmail alias", "Use my other email"]);
-        for (const row of view.rows) { expect(row.border).toMatch(/^1px dashed/); expect(row.radius).toBe("10px"); expect(row.font).toBe("15px/24px"); expect(row.height).toBe(42); expect(row.width).toBe(view.groupWidth); expect(row.disabled).toBe("false"); }
-        expect(view.gap).toBe(10);
+        // Rows on a lighter surface than the bubble (the owner asked for clearer contrast than Muse's dashed rows).
+        for (const row of view.rows) { expect(row.border).toMatch(/^1px solid/); expect(row.radius).toBe("12px"); expect(row.font).toBe("15px/24px"); expect(row.height).toBe(42); expect(row.width).toBe(view.groupWidth); expect(row.disabled).toBe("false"); }
+        expect(view.gap).toBe(8);
         if (out) await page.screenshot({ path: join(out, `rb1-${theme}-${width}-open.png`), animations: "disabled" });
         const sent = await page.getByTestId("user-message").count();
         await choices.nth(1).click();
@@ -11976,8 +11978,8 @@ test("Reply choices RB-01 with rich pages a reply's choices sit in its bubble li
       await page.waitForFunction(() => document.querySelector("[data-testid=ox-choice][data-selected=true]") !== null);
       const state = await group.evaluate(node => [...node.querySelectorAll("button")].map(button => { const css = getComputedStyle(button);
         return { selected: button.dataset.selected ?? null, disabled: button.getAttribute("aria-disabled"), border: css.borderTop, opacity: css.opacity, check: button.querySelector("svg") !== null }; }));
-      expect(state[0]).toMatchObject({ selected: null, disabled: "true", opacity: "0.35", check: false });
-      expect(state[0]!.border).toMatch(/^1px dashed/);
+      expect(state[0]).toMatchObject({ selected: null, disabled: "true", opacity: "0.4", check: false });
+      expect(state[0]!.border).toMatch(/^1px solid/);
       expect(state[1]).toMatchObject({ selected: "true", disabled: "true", opacity: "1", check: true });
       expect(state[1]!.border).toMatch(/^2px solid/);
       const before = await page.getByTestId("user-message").count();
@@ -12055,6 +12057,57 @@ test("Reply reactions RB-04 with rich pages the agent can react to the user's me
     expect(mrRef(await mrView(chat), "user")?.agentEmoji).toBeUndefined();
   });
 }, 300_000);
+
+test("Reply polish RB-06 with rich pages message actions wait for hover or a tap, suggestion chips lock once used, and list and choice rows stand out from the bubble", async () => withRich(() => dataControlsFixture(async () => {
+  await learnProvider();
+  const chat = await conversation();
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  const luminance = (rgb: string) => { const [r, g, b] = rgb.match(/\d+(\.\d+)?/g)!.slice(0, 3).map(Number).map(v => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
+  const ratio = (a: string, b: string) => { const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m); return (x! + 0.05) / (y! + 0.05); };
+  await skillsBrowser(async open => {
+    for (const [theme, width] of [["light", 1280], ["dark", 390]] as const) {
+      const page = await open(width, theme);
+      await page.goto(`${base}/#/c/${chat}`); await page.reload();
+      if (theme === "light") { await page.getByTestId("composer-input").fill("RB chips fixture: deals?"); await page.getByTestId("send").click(); }
+      const reply = page.getByTestId("agent-message").filter({ hasText: "Two good deals" }).first();
+      await reply.locator("[data-testid=say-chip]", { hasText: "Compare more sellers" }).waitFor({ timeout: 20_000 });
+      await page.waitForFunction(() => document.querySelector(".say-choices") !== null);
+      await page.mouse.move(2, 2);
+      const actions = reply.locator(".muse-message-actions .icon-button.action").first();
+      // Actions wait for hover (desktop) or a tap (phone), like Muse.
+      expect(await actions.evaluate(node => getComputedStyle(node).opacity)).toBe("0");
+      if (width === 1280) await reply.locator(".message-part").first().hover(); else await reply.locator(".message-part p").first().tap();
+      await page.waitForFunction(node => getComputedStyle(node!).opacity === "1", await actions.elementHandle());
+      // Rows stand out from the grey bubble.
+      const colours = await reply.evaluate(root => {
+        const surface = (node: Element) => getComputedStyle(node).backgroundColor;
+        return { bubble: surface(root.querySelector(".ox-cards")!), card: surface(root.querySelector("[data-testid=ox-card]")!), chip: surface(root.querySelector("[data-testid=say-chip]")!),
+          chipText: getComputedStyle(root.querySelector("[data-testid=say-chip]")!).color, chipWidth: Math.round(root.querySelector("[data-testid=say-chip]")!.getBoundingClientRect().width),
+          groupWidth: (line => { const css = getComputedStyle(line); return Math.round(line.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)); })(root.querySelector("[data-testid=say-chip]")!.parentElement!) };
+      });
+      expect(ratio(colours.card, colours.bubble)).toBeGreaterThanOrEqual(1.15);
+      expect(ratio(colours.chip, colours.bubble)).toBeGreaterThanOrEqual(1.15);
+      expect(ratio(colours.chipText, colours.chip)).toBeGreaterThanOrEqual(7);
+      // A line of only suggestions reads as Muse-style choice rows, one per line.
+      expect(Math.abs(colours.chipWidth - colours.groupWidth)).toBeLessThanOrEqual(2);
+      if (out) await page.screenshot({ path: join(out, `rb6-${theme}-${width}.png`), animations: "disabled" });
+      if (theme === "light") {
+        const sent = await page.getByTestId("user-message").count();
+        await reply.locator("[data-testid=say-chip]", { hasText: "Compare more sellers" }).click();
+        await page.waitForFunction(count => document.querySelectorAll("[data-testid=user-message]").length > count, sent);
+      }
+      // Used suggestions lock: the chosen one is marked and none can be sent again (also after reload).
+      await page.waitForFunction(() => document.querySelector("[data-testid=say-chip][data-selected=true]") !== null);
+      expect(await reply.locator("[data-testid=say-chip]").evaluateAll(nodes => nodes.map(node => [node.textContent, node.getAttribute("aria-disabled"), (node as HTMLElement).dataset.selected ?? null])))
+        .toEqual([["Check again tomorrow", "true", null], ["Compare more sellers", "true", "true"]]);
+      const before = await page.getByTestId("user-message").count();
+      await reply.locator("[data-testid=say-chip]").first().click({ force: true });
+      await page.waitForTimeout(300);
+      expect(await page.getByTestId("user-message").count()).toBe(before);
+      await page.context().close();
+    }
+  });
+})), 300_000);
 
 test("Rich answers RA-14 like Muse, where-is-it-cheapest questions get an early first answer with the stores still to check, and the follow-up checks stores' live prices in a visible search-only browser job", async () => {
   const { continuationPrompt } = await import("../../../../../packages/agent/src/adapters/linux/evidence");
