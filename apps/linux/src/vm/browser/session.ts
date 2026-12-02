@@ -85,6 +85,8 @@ const texts = ["label", "frameURL", "method", "url", "error", "initiatorType", "
 const captureCoverage = "Main-document fetch/XHR hooks, form submissions, resource timing, and WebSocket creation; not a complete network trace. Frame documents, workers, WebSocket messages, and requests bypassing hooks are not inspected. Bodies are bounded and redacted; completeness is unknown.";
 
 class NavigationFailure extends Error {}
+/** Decision 0043: an address that is still part of signing in (Google's /signin/challenge/pk, a code or verify step). */
+const stillSigningIn = (url: string) => { try { const { pathname, search } = new URL(url); return /sign-?in|log-?in|challenge|verif|two-?factor|2fa|mfa|otp|passkey|webauthn|ServiceLogin/i.test(pathname + search); } catch { return false; } };
 const failed = (message: string) => new OxError("operation_failed", message, recovery);
 const cancelled = () => new OxError("cancelled", "The operation was cancelled.", "Stop. Do not repeat the operation unless the user asks; inspect any possible effects before retrying a write.");
 const invalidated = () => failed("Browser page navigated while the action was running");
@@ -702,7 +704,15 @@ export class BrowserSession {
           this.unchanged(tab, approval);
           const result = await this.browser.signIn(tab.live, { username: saved.username, password: saved.password }, shown).catch(() => ({ status: "none" as const, filled: [] }));
           this.logs.info("browser", `saved sign-in conversation=${this.conversationId} site=${site} status=${result.status}`);
-          if (result.status === "submitted") return outcome({ status: "signedIn", savedLogin: true });
+          // A page still in the sign-in flow (a passkey, code or "verify it's you" step) isn't signed in: hand it to the user below.
+          if (result.status === "submitted" && !(oneSignInEnabled() && stillSigningIn(tab.page.url()))) return outcome({ status: "signedIn", savedLogin: true });
+          if (oneSignInEnabled()) {
+            const finish = await call.ask({ kind: "page", title: `Finish signing in to ${site}`, body: "Your saved login was entered. Finish the last step on the page (for example a passkey, a code or a prompt on your phone), then choose Hand back.",
+              page: tab.live.id, done: "Hand back" });
+            if (finish.kind !== "answer") throw cancelled();
+            this.logs.info("browser", `sign-in finish handoff conversation=${this.conversationId} site=${site}`);
+            return outcome({ status: "handedOff", savedLogin: true });
+          }
         }
       }
       const handed = await call.ask({ kind: "page", title: `Sign in to ${site}`, body: "Sign in yourself on the page, or let OpenOx sign in for you with a login you type here (it can be saved on this Host for next time). Then choose Hand back.",

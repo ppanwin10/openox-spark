@@ -67,6 +67,16 @@ const shop = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (form.get("human") !== "yes") return page("Check", `<h1>Please check the box first</h1>`);
     return new Response(null, { status: 303, headers: { location: `${base}/cart`, "set-cookie": "human=1; Path=/" } });
   }
+  // Like Google: email and password, then a passkey step with no field (a person presses Continue), then signed in.
+  if (request.method === "POST" && url.pathname === "/login3") {
+    const form = new URLSearchParams(await request.text());
+    if (form.get("email") !== "ada@example.com" || form.get("password") !== "correct horse") return page("Sign in", `<h1>Sign in</h1><p>Wrong email or password.</p>`);
+    return Response.redirect(`${base}/login3/challenge/pk`, 303);
+  }
+  if (url.pathname === "/login3/challenge/pk") return page("Verify it's you", `<h1>Use your passkey</h1><p>Confirm it's you with your passkey.</p><form method="post" action="/login3/passkey"><button autofocus>Continue</button></form>`);
+  if (request.method === "POST" && url.pathname === "/login3/passkey") return new Response(null, { status: 303, headers: { location: `${base}/account`, "set-cookie": "shop-session=ada; Path=/; HttpOnly" } });
+  if (url.pathname === "/login3") return page("Sign in", `<h1>Sign in</h1><form method="post" action="/login3"><label>Email <input type="email" name="email" autocomplete="username"></label>
+      <label>Password <input type="password" name="password" autocomplete="current-password"></label><button>Sign in</button></form>`);
   if (request.method === "POST" && url.pathname === "/login") {
     const form = new URLSearchParams(await request.text());
     if (form.get("email") !== "ada@example.com" || form.get("password") !== "correct horse") return page("Sign in", `<h1>Sign in</h1><p>Wrong email or password.</p>`);
@@ -358,6 +368,72 @@ test("One sign-in OS-01 with the flag, a sign-in the user asked for shows one ca
   const plainTurn = await run(jobs, `return await attempt(() => ox.web.browser.signIn({ purpose: "Sign in", url: BASE + "/login" }));`, async () => ({ answer: "Approve" }));
   expect(plainTurn.result.code).toBe("invalid_argument");
 }, 120_000);
+
+test("One sign-in OS-02 through the UI: a saved login that lands on a passkey step hands the page to the user (not 'signed in'); after Hand back the agent reads the account without more cards, even where the user chose Always approve before", async () => {
+  const session = await presenceSession(true, true, { OPENOX_ONE_SIGN_IN: "1" });
+  const out = process.env.OPENOX_TEST_ARTIFACTS;
+  const chat = async () => (await (await api(session.host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;
+  const answerAll = async (id: number, answer: (prompt: Prompt, view: View) => Promise<Record<string, unknown> | null>) => {
+    for (const until = Date.now() + 40_000; Date.now() < until; await Bun.sleep(100)) {
+      const view = (await (await api(session.host, `/api/conversations/${id}`)).json()) as View;
+      if (view.pendingPrompt) {
+        const reply = await answer(view.pendingPrompt, view);
+        if (reply) await api(session.host, `/api/conversations/${id}/respond`, { method: "POST", body: JSON.stringify({ promptId: view.pendingPrompt.id, ...reply }) });
+      }
+      else if (!view.busy) return view;
+    }
+    throw new Error("script did not finish");
+  };
+  try {
+    // Earlier, the user chose Always approve for visiting and typing on this site (the owner's Google case).
+    const earlier = await chat();
+    await session.send(earlier, `await ox.web.browser.navigate({ purpose: "Open the shop", url: BASE + "/" });\nawait ox.web.browser.interact({ purpose: "Search", action: "type", target: { label: "Search" }, text: "x" });\nreturn "ok";`);
+    await answerAll(earlier, async prompt => ({ answer: prompt.options.includes("Always approve") ? "Always approve" : "Approve" }));
+    // And saved a login for it.
+    const saving = await chat();
+    await session.send(saving, `await ox.web.browser.signIn({ purpose: "Sign in", url: BASE + "/login" });\nawait ox.web.browser.navigate({ purpose: "Sign out", url: BASE + "/logout" });\nreturn "ok";`);
+    await answerAll(saving, async (prompt, view) => {
+      const card = view.blocks.map(block => block.kind).find(kind => kind.promptId === prompt.id);
+      if (card?.promptKind === "page") {
+        await api(session.host, `/api/pages/${encodeURIComponent(String(card.page))}/sign-in`, { method: "POST", body: JSON.stringify({ username: "ada@example.com", password: "correct horse", save: true }) });
+        return { answer: "Hand back" };
+      }
+      return { answer: "Approve" };
+    });
+    // Now the user's request, answered from the chat UI like a person would.
+    const id = await chat();
+    const page = await session.open(1280, 860);
+    await page.goto(page.url().replace(/#.*$/, `#/c/${id}`));
+    await page.getByTestId("transcript").waitFor();
+    expect((await session.send(id, `const signed = await ox.web.browser.signIn({ purpose: "Sign in to the shop", url: BASE + "/login3" });
+const state = await ox.web.browser.getPageState({ purpose: "Check after sign-in" });
+const account = await ox.web.browser.readText({ purpose: "Check the account" });
+return { signed, account: account.text };`)).status).toBe(202);
+    await page.getByRole("button", { name: "Approve once" }).click({ timeout: 20_000 });
+    // The saved login only gets as far as the passkey step: the page is handed to the user, not reported as signed in.
+    const handBack = page.getByRole("button", { name: "Hand back" });
+    await handBack.waitFor({ timeout: 20_000 });
+    if (out) await page.screenshot({ path: join(out, "os02-passkey-handoff.png"), animations: "disabled" });
+    const pending = ((await (await api(session.host, `/api/conversations/${id}`)).json()) as View);
+    const card = pending.blocks.map(block => block.kind).find(kind => kind.promptId === pending.pendingPrompt?.id);
+    expect(card?.promptKind).toBe("page");
+    // The user confirms with their passkey on the live page.
+    expect((await api(session.host, `/api/pages/${encodeURIComponent(String(card!.page))}/input`, { method: "POST", body: JSON.stringify({ type: "key", key: "Enter" }) })).status).toBe(200);
+    await Bun.sleep(800);
+    await handBack.click();
+    const handed = pending.pendingPrompt!.id;
+    const done = await answerAll(id, async prompt => { if (prompt.id === handed) return null; throw new Error(`Unexpected card: ${prompt.prompt}`); });
+    const reply = plain(done.messages.at(-1)?.content);
+    expect(reply).toContain("Signed in as ada@example.com");
+    const cards = done.blocks.map(block => block.kind).filter(kind => kind.type === "confirm");
+    // One question to use the saved login, one hand-off for the passkey; no visit, read or interact cards.
+    expect(cards.map(kind => [kind.promptKind, kind.title])).toEqual([["page", "Finish signing in to 127.0.0.1"]]);
+    const text = JSON.stringify(done);
+    expect(text).not.toMatch(/Share this site's page content|Allow Browser interact|Visit this website/);
+    if (out) await page.screenshot({ path: join(out, "os02-done.png"), animations: "disabled" });
+    await page.close();
+  } finally { await session.browser.close(); await stopHost(session.host); }
+}, 180_000);
 
 test("Browser jobs BJ-09 an approved extension is installed from the store, loaded into the job browser, listed and removed; a denied one is not installed", async () => {
   const asked: string[] = [];

@@ -530,7 +530,7 @@ export class Approvals {
         && resolved.policy === "ask" && await this.discoveryRun?.(call.conversationId) === true;
       // A sign-in the user asked for (decision 0043): after its one card, visit, read and interact on that site need no more cards this task, unless the user set a rule.
       const implicitSignIn = oneSignInEnabled() && regularTurn && !options.standing && !!options.browser?.site && ["visit", "read", "interact"].includes(options.browser.capability)
-        && this.defaults.web !== "ask" && resolved.scope === "fallback" && resolved.policy === "ask" && !!task?.signInSites?.has(options.browser.site);
+        && this.defaults.web !== "ask" && resolved.policy === "ask" && (resolved.scope === "fallback" || resolved.scope === "default") && !!task?.signInSites?.has(options.browser.site);
       return { action: selected, revision: this.revision, task, ...resolved,
         implicitLookup: !!implicitLookup || implicitPublic || implicitPlan || implicitSearch || implicitDiscovery || implicitSignIn, implicitStanding,
         policy: resolved.policy === "allow" && (options.connection || options.standing && this.file.actions[selected] !== "allow") ? "ask" as const : resolved.policy };
@@ -615,7 +615,8 @@ export class Approvals {
       await this.load();
       const task = this.tasks.get(call.conversationId);
       if (!task || !this.validTask(call, task) || task.schedule || task.goal || call.page || this.defaults.web === "ask") return false;
-      if ((["visit", "read", "interact"] as const).some(capability => this.browserResolution(site, capability).scope !== "fallback")) return false;
+      // The user's own Ask or Block rule for the site wins; an earlier "Always approve" doesn't stop the one-card sign-in.
+      if ((["visit", "read", "interact"] as const).some(capability => { const rule = this.browserResolution(site, capability); return rule.scope !== "fallback" && rule.policy !== "allow"; })) return false;
       if ((task.signInSites ??= new Set()).size >= 16) return false;
       task.signInSites.add(site);
       return true;
