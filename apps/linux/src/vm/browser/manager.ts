@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, type BrowserContext, type CDPSession, type ElementHandle, type Frame as PageFrame, type Page, type Route, type WebSocketRoute } from "playwright-core";
 import { resolvesPublic } from "../net";
+import { oneSignInEnabled } from "../../config";
 import { EgressProxy } from "./proxy";
 import { registrableSite } from "./site";
 import { BrowserOwnership } from "./ownership";
@@ -35,6 +36,21 @@ export type PageInput =
 export interface Frame { data: string; width: number; height: number; scrollX: number; scrollY: number; zoom: number }
 export interface SignIn { username?: string; password?: string; code?: string }
 export type SignInStatus = "submitted" | "form" | "code" | "none" | "moved";
+const noPasskeys = `(() => {
+  const unavailable = () => Promise.reject(new DOMException("Passkeys aren't available in this browser.", "NotAllowedError"));
+  try {
+    if (window.PublicKeyCredential) {
+      PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = () => Promise.resolve(false);
+      if (PublicKeyCredential.isConditionalMediationAvailable) PublicKeyCredential.isConditionalMediationAvailable = () => Promise.resolve(false);
+    }
+    const credentials = navigator.credentials;
+    if (credentials) {
+      const get = credentials.get.bind(credentials), create = credentials.create.bind(credentials);
+      credentials.get = options => options && options.publicKey ? unavailable() : get(options);
+      credentials.create = options => options && options.publicKey ? unavailable() : create(options);
+    }
+  } catch {}
+})();`;
 export interface BrowserOptions { userDataDir: string; onChange(): void; onWarning(message: string): void; headless?: boolean; maxPages?: number; ownedRecovery?: boolean; extensions?(): Promise<string[]> }
 
 const allowedSchemes = new Set(["data:", "blob:", "about:"]);
@@ -122,6 +138,9 @@ export class BrowserManager {
       context = await launch({ ...launchOptions, userAgent: this.userAgent });
     }
     for (const page of context.pages()) await page.close().catch(() => {});
+    // Decision 0043: this browser has no passkeys. Say so up front (as a computer without Touch ID does) and refuse passkey requests at once,
+    // so a site moves to its other ways instead of waiting on an invisible passkey dialog that blocks the page.
+    if (oneSignInEnabled()) await context.addInitScript({ content: noPasskeys });
     await context.route("**/*", route => this.guard(route));
     await context.routeWebSocket(/.*/, socket => this.guardSocket(socket));
     context.on("close", () => {

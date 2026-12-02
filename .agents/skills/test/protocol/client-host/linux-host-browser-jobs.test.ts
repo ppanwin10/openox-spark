@@ -73,7 +73,10 @@ const shop = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (form.get("email") !== "ada@example.com" || form.get("password") !== "correct horse") return page("Sign in", `<h1>Sign in</h1><p>Wrong email or password.</p>`);
     return Response.redirect(`${base}/login3/challenge/pk`, 303);
   }
-  if (url.pathname === "/login3/challenge/pk") return page("Verify it's you", `<h1>Use your passkey</h1><p>Confirm it's you with your passkey.</p><a href="/login3/challenge/selection">Try another way</a>`);
+  // Like Google: the passkey step asks the browser for a passkey and only offers other ways when that fails; a pending request would wait for minutes.
+  if (url.pathname === "/login3/challenge/pk") return page("Verify it's you", `<h1>Use your passkey</h1><p>Confirm it's you with your passkey.</p><a href="/login3/challenge/selection">Try another way</a>
+    <script>navigator.credentials && navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), timeout: 600000, userVerification: "required" } })
+      .then(() => {}, () => { document.title = "No passkey"; location.href = "/login3/challenge/selection"; });</script>`);
   if (url.pathname === "/login3/challenge/selection") return page("Verify it's you", `<h1>Choose how you want to sign in</h1><form method="post" action="/login3/passkey"><button autofocus>Tap Yes on your phone</button></form>`);
   if (request.method === "POST" && url.pathname === "/login3/passkey") return new Response(null, { status: 303, headers: { location: `${base}/account`, "set-cookie": "shop-session=ada; Path=/; HttpOnly" } });
   if (url.pathname === "/login3") return page("Sign in", `<h1>Sign in</h1><form method="post" action="/login3"><label>Email <input type="email" name="email" autocomplete="username"></label>
