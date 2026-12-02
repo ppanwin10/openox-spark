@@ -426,6 +426,7 @@ function museGeneral(target: HTMLElement, settings: Settings, live: () => boolea
     typeof settings.quietDiscovery === "boolean" ? group(null, row({ title: t("quietDiscovery"), description: t("quietDiscoveryScope"),
       control: button(t(settings.quietDiscovery ? "quietPause" : "quietEnable"), "setting-quiet-discovery", () => void saved_(
         api("/api/settings/quiet-discovery", { method: "PUT", json: { enabled: !settings.quietDiscovery } }), live)) })) : null,
+    richSettings() ? group(null, drill(t("notificationsThisDevice"), "", () => openNotifications(), "notifications-row")) : null,
     group(t("museAdvanced"), drill(t("models"), settings.defaultModel?.modelId ?? "", () => host.show("models"), "muse-advanced-models"),
       drill(t("hostConnections"), "", () => host.show("connections"), "muse-advanced-host"),
       drill(t("settingsProfile"), "", () => host.show("profile"), "muse-advanced-profile"),
@@ -458,6 +459,16 @@ async function museDevices(target: HTMLElement, _settings: Settings, live: () =>
     });
     if (richSettings()) revoke.classList.replace("secondary", "danger");
     heading(device.name, true);
+    // Settings design (rich pages): the Host's own computer is its page: status, the Host console (on this Mac) and Host and connections.
+    if (richSettings() && device.kind === "local") {
+      swap(target, group(null,
+        row({ title: t("deviceHostStatus"), testID: "device-host-status", control: h("span", { className: "setting-value" }, t("deviceHostRunning")) }),
+        hostConsole.available ? row({ title: t("hostConsoleTitle"), description: t("hostConsoleShort"),
+          control: button(t("connOpen"), "device-host-console", () => void openHostConsole()) }) : null,
+        drill(t("hostConnections"), "", () => { deviceView = null; host.show("connections"); }, "device-host-connections")),
+        h("p", { className: "settings-footnote" }, t("deviceHostNote")));
+      return;
+    }
     const details = group(null, row({ title: t("museDevice"), control: h("span", { className: "setting-value" }, device.name) }),
       row({ title: t("museLastSeen"), control: h("span", { className: "setting-value" }, device.kind === "local" ? t("deviceHostRunning") : device.lastSeenAt ? relativeTime(Date.parse(device.lastSeenAt)) : t("never")) }),
       row({ title: "OS", control: h("span", { className: "setting-value" }, t("museOSNotReported")), testID: "muse-device-os" }));
@@ -475,7 +486,8 @@ async function museDevices(target: HTMLElement, _settings: Settings, live: () =>
     entry.prepend(h("span", { className: "muse-device-icon", "aria-hidden": "true" }, icon("devices", 16)));
     return entry;
   })),
-  group(null, drill(t("notifications"), "", () => openNotifications(), "notifications-row"),
+  // Notifications are per device, but people look for them in General (rich pages); Devices keeps pairing.
+  group(null, richSettings() ? null : drill(t("notifications"), "", () => openNotifications(), "notifications-row"),
     drill(t("pairDevice"), "", () => void pairingDialog().catch(failed), "pair-device")),
   h("p", { className: "settings-intro" }, t("deviceAccessScope")));
 }

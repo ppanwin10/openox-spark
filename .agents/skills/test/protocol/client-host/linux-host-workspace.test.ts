@@ -5177,6 +5177,34 @@ test("Settings design SD-06 with rich pages no Settings page at 390 has a row su
   } finally { for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } }
 }, 300_000);
 
+test("Settings design SD-07 with rich pages and the local entry, Devices › This Mac (Host) is the Host's page (status and Host and connections, no Last seen or OS); notifications live in General, not Devices", async () => {
+  const previous = process.env.OPENOX_LOCAL_HOST_ENTRY; process.env.OPENOX_LOCAL_HOST_ENTRY = "1";
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+      await skillsBrowser(async open => {
+        const page = await open(390, "light");
+        await page.goto(`${base}/#/settings/security`); await page.reload();
+        await page.getByTestId("muse-device-local-host").waitFor();
+        expect(await page.getByTestId("notifications-row").count()).toBe(0);
+        expect(await page.getByTestId("muse-device-local-host").innerText()).toContain("This Mac (Host)");
+        await page.getByTestId("muse-device-local-host").click();
+        await page.getByTestId("device-host-status").waitFor();
+        expect(await page.getByTestId("device-host-status").innerText()).toContain("Running");
+        expect(await page.getByTestId("muse-device-os").count()).toBe(0);
+        if (out) await page.screenshot({ path: join(out, "sd07-this-mac.png"), animations: "disabled" });
+        await page.getByTestId("device-host-connections").click();
+        await page.getByTestId("connection-host").waitFor();
+        await page.goto(`${base}/#/settings/general`); await page.reload();
+        const notifications = page.getByTestId("notifications-row");
+        await notifications.waitFor();
+        expect(await notifications.innerText()).toContain("Notifications on this device");
+        await page.context().close();
+      });
+    }));
+  } finally { if (previous === undefined) delete process.env.OPENOX_LOCAL_HOST_ENTRY; else process.env.OPENOX_LOCAL_HOST_ENTRY = previous; }
+}, 120_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;
