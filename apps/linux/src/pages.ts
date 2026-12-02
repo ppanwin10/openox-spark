@@ -125,6 +125,12 @@ export async function pagesRoute(host: Host, request: Request, url: URL, parts: 
   }
   const live = id ? host.browser.find(id) : undefined;
   if (!live) throw new HTTPError(404, "This page is no longer open");
+  if (!action && request.method === "DELETE" && multiBrowserEnabled()) {
+    if (!/^browser:\d+(:[a-z0-9-]+|#reading)?$/.test(live.owner)) throw new HTTPError(403, "Only browsers can be closed here");
+    await host.browser.close(live.id);
+    host.logs.info("pages", `closed page=${live.id} by owner`);
+    return json({ closed: true });
+  }
   if (!action && request.method === "GET") {
     return json({ page: await host.browser.state(live), related: await Promise.all(host.browser.related(live.id).map(page => host.browser.state(page))) });
   }

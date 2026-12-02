@@ -505,7 +505,14 @@ async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => b
         h("span", { className: "muse-browser-thumb" }, h("img", { src: `/api/pages/${encodeURIComponent(page.id)}/snapshot?t=${stamp}`, alt: "" })),
         h("span", { className: "muse-browser-text" }, h("strong", {}, name), h("small", {}, site))),
       h("button", { type: "button", className: "icon-button", "aria-label": t("browserTakeOver"), title: t("browserTakeOver"), "data-testid": "browser-take-over",
-        onclick: () => host.draftIn?.(page.conversationId!, t("browserTakeOverDraft", { site: site || page.label })) }, icon("chat", 18)));
+        onclick: () => host.draftIn?.(page.conversationId!, t("browserTakeOverDraft", { site: site || page.label })) }, icon("chat", 18)),
+      h("button", { type: "button", className: "icon-button", "aria-label": t("browserClose"), title: t("browserClose"), "data-testid": "browser-close",
+        onclick: async (event: Event) => {
+          const button = event.currentTarget as HTMLButtonElement; button.disabled = true;
+          try { await api(`/api/pages/${encodeURIComponent(page.id)}`, { method: "DELETE" }); }
+          catch (error) { button.disabled = false; failed(error); return; }
+          if (active()) await renderBrowsers(body, host, active).catch(failed);
+        } }, icon("close", 18)));
   };
   body.replaceChildren(h("div", { className: "muse-browsers-head" },
     h("h3", { className: "muse-section-heading", "data-testid": "browsers-count" }, t(browsers.length === 1 ? "browserTasksOne" : "browserTasks", { count: browsers.length })), add),

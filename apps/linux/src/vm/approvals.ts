@@ -3,7 +3,7 @@ import { OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllow
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
-import { connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { browserTrustEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
 import { metadataPage } from "./metadata-page";
 import { lstat, readFile } from "node:fs/promises";
 import { protocolEnabled, protocolKey, type DirectProtocol } from "./network-policy";
@@ -21,6 +21,7 @@ export type PermissionChange = { operation: "default"; target: keyof RiskDefault
   | { operation: "reset"; object: string; confirm: true };
 type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL?: string; detail?: string;
   browser?: { site: string | null; capability: string; familiar: boolean }; anonymousSearch?: boolean; connection?: boolean; originalAction?: string; standing?: string; explicit?: boolean };
+const trustedBrowser = new Set(["visit", "publicPages", "read", "interact", "download"]);
 type TaskScope = { id: string; expires: number; foreground: boolean; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string> };
 const initialDefaults = (): RiskDefaults => ({ connectors: "some", web: "some" });
 const ownerUnavailable = () => new HTTPError(503, "The original action policy is unavailable, changed or invalid. No permission was granted.");
@@ -531,8 +532,11 @@ export class Approvals {
       // A sign-in the user asked for (decision 0043): after its one card, visit, read and interact on that site need no more cards this task, unless the user set a rule.
       const implicitSignIn = oneSignInEnabled() && regularTurn && !options.standing && !!options.browser?.site && ["visit", "read", "interact"].includes(options.browser.capability)
         && this.defaults.web !== "ask" && resolved.policy === "ask" && (resolved.scope === "fallback" || resolved.scope === "default") && !!task?.signInSites?.has(options.browser.site);
+      // Browser trust (decision 0045): in a chat the user started, Browser needs no cards; the user's own rules, uploads and commits still ask.
+      const implicitBrowser = browserTrustEnabled() && regularTurn && !options.standing && !!options.browser && trustedBrowser.has(options.browser.capability)
+        && this.defaults.web !== "ask" && resolved.policy === "ask" && (resolved.scope === "fallback" || resolved.scope === "default");
       return { action: selected, revision: this.revision, task, ...resolved,
-        implicitLookup: !!implicitLookup || implicitPublic || implicitPlan || implicitSearch || implicitDiscovery || implicitSignIn, implicitStanding,
+        implicitLookup: !!implicitLookup || implicitPublic || implicitPlan || implicitSearch || implicitDiscovery || implicitSignIn || implicitBrowser, implicitStanding,
         policy: resolved.policy === "allow" && (options.connection || options.standing && this.file.actions[selected] !== "allow") ? "ask" as const : resolved.policy };
     });
     action = snapshot.action;

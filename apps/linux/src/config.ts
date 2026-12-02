@@ -28,6 +28,8 @@ export const oneSignInEnabled = () => process.env.OPENOX_ONE_SIGN_IN === "1";
 /** Decision 0044: a connected website's read actions follow the Some default, like API connectors; marked actions still ask. */
 /** Decision 0044: the agent sees attached services' real action names, and replies before goal bookkeeping. */
 export const quickAnswersEnabled = () => process.env.OPENOX_QUICK_ANSWERS === "1";
+/** Decision 0045: in chats the user starts, Browser visits, reads, types, clicks and downloads without cards; commits, uploads and the user's own rules still ask. */
+export const browserTrustEnabled = () => process.env.OPENOX_BROWSER_TRUST === "1";
 export const connectedReadsEnabled = () => process.env.OPENOX_CONNECTED_READS === "1";
 export const museParityEnabled = () => personalAgentEnabled() && process.env.OPENOX_MUSE_PARITY === "1";
 export const evidenceOnlyEnabled = () => museParityEnabled() && process.env.OPENOX_EVIDENCE_ONLY === "1";

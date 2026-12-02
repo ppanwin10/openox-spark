@@ -373,6 +373,34 @@ test("One sign-in OS-01 with the flag, a sign-in the user asked for shows one ca
   expect(plainTurn.result.code).toBe("invalid_argument");
 }, 120_000);
 
+test("Browser trust BR-01 with the flag, a chat the user started visits, reads, types and clicks on any site without cards; the final commit step and the user's own Ask rule still ask", async () => {
+  const flagged = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_BROWSER_TRUST: "1" });
+  try {
+    const free = await run(flagged, `
+      await ox.web.browser.navigate({ purpose: "Open the shop", url: BASE + "/" });
+      const page = await ox.web.browser.readText({ purpose: "Read the shop" });
+      await ox.web.browser.interact({ purpose: "Search", action: "type", target: { label: "Search" }, text: "cat food" });
+      const added = await ox.web.browser.interact({ purpose: "Add Friskies", action: "click", target: { label: "Add to cart", index: 1 } });
+      return { page: page.text, added };`);
+    expect(free.prompts).toHaveLength(0);
+    expect(free.result.added).toMatchObject({ url: `${base}/cart` });
+    const commits: string[] = [];
+    const order = await run(flagged, `
+      await ox.web.browser.navigate({ purpose: "Open cart", url: BASE + "/cart" });
+      return await attempt(() => ox.web.browser.interact({ purpose: "Place the order", action: "click", target: { label: "Place order" }, commits: "Pay $52.51 for Friskies" }));`,
+    prompt => { commits.push(prompt.prompt); return { answer: "Deny" }; });
+    expect(commits).toHaveLength(1);
+    expect(commits[0]).toContain("Pay $52.51 for Friskies");
+    expect(order.result).toMatchObject({ code: "permission_denied" });
+    expect((await api(flagged, "/api/permissions", { method: "PUT", body: JSON.stringify({ scope: "action", id: "ox.web.browser.read", policy: "ask" }) })).status).toBe(200);
+    const asked = await run(flagged, `
+      await ox.web.browser.navigate({ purpose: "Open the shop", url: BASE + "/" });
+      return await attempt(() => ox.web.browser.readText({ purpose: "Read the shop" }));`, () => ({ answer: "Deny" }));
+    expect(asked.prompts.length).toBeGreaterThan(0);
+    expect(asked.result).toMatchObject({ code: "permission_denied" });
+  } finally { await stopHost(flagged); }
+}, 120_000);
+
 test("One sign-in OS-02 through the UI: a saved login that lands on a passkey step hands the page to the user (not 'signed in'); after Hand back the agent reads the account without more cards, even where the user chose Always approve before", async () => {
   const session = await presenceSession(true, true, { OPENOX_ONE_SIGN_IN: "1" });
   const out = process.env.OPENOX_TEST_ARTIFACTS;
@@ -1397,6 +1425,37 @@ test("Browsers tab BT-01 with rich pages and several browsers, the agent's Brows
       expect(await page.getByTestId("muse-agent-browsers").count()).toBe(0);
       await page.close();
     } finally { await plain.browser.close(); await stopHost(plain.host); }
+  } finally { await session.browser.close(); await stopHost(session.host); }
+}, 240_000);
+
+test("Browsers tab BT-02 each browser row has Close; it closes that browser on the Host and the list updates, at phone and desktop widths", async () => {
+  const session = await presenceSession(true, true, { OPENOX_MULTI_BROWSER: "1" });
+  const out = process.env.OPENOX_TEST_ARTIFACTS;
+  const listed = async () => ((await (await api(session.host, "/api/pages")).json()) as { pages: { id: string; owner: string }[] }).pages.filter(item => item.owner.startsWith("browser:"));
+  try {
+    for (const [width, height] of [[390, 844], [1280, 860]] as const) {
+      const opened = await api(session.host, "/api/pages", { method: "POST", body: JSON.stringify({ conversation: session.id }) });
+      expect(opened.status).toBe(201);
+      const page = await session.open(width, height);
+      if (!await page.getByTestId("muse-agent").isVisible()) await page.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
+      await page.getByTestId("muse-agent-browsers").click();
+      await page.getByTestId("browser-row").first().waitFor();
+      const before = await page.getByTestId("browser-row").count();
+      expect(before).toBe((await listed()).length);
+      const row = page.getByTestId("browser-row").last(), id = await row.getAttribute("data-page");
+      const close = row.getByTestId("browser-close");
+      expect(await close.getAttribute("aria-label")).toBe("Close browser");
+      const box = (await close.boundingBox())!, rowBox = (await row.boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width + 0.5);
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(32);
+      if (out) await page.screenshot({ path: join(out, `bt-close-${width}.png`), animations: "disabled" });
+      await close.click();
+      await page.waitForFunction(count => document.querySelectorAll("[data-testid=browser-row]").length === count - 1, before, { timeout: 10_000 });
+      expect((await listed()).some(item => item.id === id)).toBe(false);
+      expect(await page.getByTestId("browsers-count").textContent()).toBe(before - 1 === 1 ? "1 browser task" : `${before - 1} browser tasks`);
+      expect((await api(session.host, `/api/pages/${encodeURIComponent(id!)}`, { method: "DELETE" })).status).toBe(404);
+      await page.close();
+    }
   } finally { await session.browser.close(); await stopHost(session.host); }
 }, 240_000);
 
