@@ -459,7 +459,7 @@ async function museDevices(target: HTMLElement, _settings: Settings, live: () =>
     if (richSettings()) revoke.classList.replace("secondary", "danger");
     heading(device.name, true);
     const details = group(null, row({ title: t("museDevice"), control: h("span", { className: "setting-value" }, device.name) }),
-      row({ title: t("museLastSeen"), control: h("span", { className: "setting-value" }, device.lastSeenAt ? relativeTime(Date.parse(device.lastSeenAt)) : t("never")) }),
+      row({ title: t("museLastSeen"), control: h("span", { className: "setting-value" }, device.kind === "local" ? t("deviceHostRunning") : device.lastSeenAt ? relativeTime(Date.parse(device.lastSeenAt)) : t("never")) }),
       row({ title: "OS", control: h("span", { className: "setting-value" }, t("museOSNotReported")), testID: "muse-device-os" }));
     details.classList.add("muse-device-details");
     swap(target, details,
@@ -468,7 +468,8 @@ async function museDevices(target: HTMLElement, _settings: Settings, live: () =>
   }
   heading(t("devices"), false);
   swap(target, group(t("musePhonesComputers"), ...devices.map(device => {
-    const entry = drill(device.name, device.id === me ? t("thisDevice") : device.lastSeenAt ? relativeTime(Date.parse(device.lastSeenAt)) : t("never"),
+    // The Host's own computer is always on while you can see this page: "Running", never "never".
+    const entry = drill(device.name, device.id === me ? t("thisDevice") : device.kind === "local" ? t("deviceHostRunning") : device.lastSeenAt ? relativeTime(Date.parse(device.lastSeenAt)) : t("never"),
       () => { deviceView = device.id; renderBody(); }, `muse-device-${device.id}`);
     entry.classList.add("muse-device-row");
     entry.prepend(h("span", { className: "muse-device-icon", "aria-hidden": "true" }, icon("devices", 16)));
@@ -501,7 +502,7 @@ async function museVoiceInput(target: HTMLElement, _settings: Settings, live: ()
   const view = await api<{ engine: string; engines: { id: string; ready: boolean }[] }>("/api/voice-input");
   if (!live()) return;
   const save = (engine: string) => void api("/api/voice-input", { method: "PUT", json: { engine } }).then(() => { toast(t("saved")); renderBody(); }, failed);
-  const detail = (id: string, ready: boolean) => id === "auto" ? t("voiceInputAutoBody") : id === "browser" ? t("voiceInputBrowserBody")
+  const detail = (id: string, ready: boolean) => id === "auto" ? t(richSettings() ? "voiceInputAutoPlain" : "voiceInputAutoBody") : id === "browser" ? t("voiceInputBrowserBody")
     : id === "media" ? t(ready ? "voiceInputMediaReady" : "voiceInputMediaMissing") : t(ready ? "searchProviderReady" : "searchProviderMissing", { name: id === "gemini" ? "Gemini" : "OpenAI" });
   const choice = (id: string, ready: boolean) => h("label", { className: `permission-row search-choice${ready ? "" : " disabled"}`, "data-testid": `voice-input-${id}` },
     h("input", { type: "radio", name: "voice-input-engine", value: id, checked: view.engine === id, disabled: !ready && view.engine !== id, onchange: () => save(id) }),
@@ -959,7 +960,10 @@ function about(target: HTMLElement, settings: Settings) {
   swap(target, group(null,
     row({ title: t("hostName"), description: settings.host.id }),
     row({ title: t("version"), description: settings.host.version }),
-    row({ title: t("storage"), description: settings.storage, mono: true })),
+    // Settings design (rich pages): the long folder path is a Copy action, not wrapped text.
+    richSettings() ? row({ title: t("storage"), description: t("storageOnComputer"), testID: "about-storage",
+      control: button(t("copy"), "about-storage-copy", () => void navigator.clipboard.writeText(settings.storage).then(() => toast(t("copied")), failed)) })
+      : row({ title: t("storage"), description: settings.storage, mono: true })),
   group(null, drill(t("whatsNew"), "", () => openWhatsNew(), "whats-new-row")));
 }
 
@@ -1288,7 +1292,8 @@ async function musePasswords(target: HTMLElement, settings: Settings, live: () =
   let clear = () => {};
   const currentView = (token = epoch) => active && live() && token === epoch && current === "secrets" && body === target;
   const title = () => heading(t("museCredentialsStore"), false);
-  const privacy = () => h("p", { className: "muse-password-privacy", "data-testid": "muse-password-privacy" }, t(settings.features?.browserJobs === true ? "musePasswordPrivacyJobs" : "musePasswordPrivacy"));
+  const privacy = () => h("p", { className: "muse-password-privacy", "data-testid": "muse-password-privacy" },
+    t(richSettings() ? settings.features?.browserJobs === true ? "passwordPrivacyJobsPlain" : "passwordPrivacyPlain" : settings.features?.browserJobs === true ? "musePasswordPrivacyJobs" : "musePasswordPrivacy"));
   const advancedEntry = () => button(t("musePasswordAdvanced"), "muse-password-advanced", () => {
     clear(); passwordAdvanced = true; renderBody();
   }, "ghost");

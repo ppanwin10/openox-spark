@@ -20,6 +20,9 @@ export async function shoppingSettings(options: { live(): boolean; refresh(): vo
     const state = !source.keySaved ? t("shopNotSetUp") : problem && problem !== "ready" ? problem : source.enabled ? t("shopReady") : t("shopOff");
     const toggle = h("input", { type: "checkbox", className: "switch", role: "switch", checked: source.enabled, disabled: !source.keySaved, "aria-label": retailer.name, "data-testid": `shop-toggle-${retailer.id}`,
       onchange: () => void save({ sources: { [retailer.id]: { enabled: (toggle as HTMLInputElement).checked } } }) });
+    // Settings design (rich pages): a store without a key offers Set up, not a switch that can't be turned on.
+    const control = !source.keySaved && document.documentElement.hasAttribute("data-rich-pages")
+      ? h("button", { type: "button", className: "button secondary small", "data-testid": `shop-setup-${retailer.id}`, onclick: () => keySheet(retailer, put) }, t("connSetUp")) : toggle;
     const more = h("button", { type: "button", className: "icon-button", "aria-label": `${t("moreOptions")}: ${retailer.name}`, title: t("moreOptions"), "data-testid": `shop-menu-${retailer.id}`,
       onclick: () => menu(more, [
         { label: source.keySaved ? t("shopChangeKey") : t("shopAddKey"), testID: "shop-key", run: () => keySheet(retailer, put) },
@@ -28,9 +31,9 @@ export async function shoppingSettings(options: { live(): boolean; refresh(): vo
           if (await ask({ title: t("searchRemoveTitle", { name: retailer.name }), message: t("shopRemoveBody", { name: retailer.name }), confirm: t("remove"), destructive: true, testID: "shop-remove-confirm" }) === "confirm") await save({ sources: { [retailer.id]: { enabled: false, ...Object.fromEntries(retailer.fields.map(f => [f.id, null])) } } });
         } }] : []]) }, icon("more", 18));
     return h("div", { className: "permission-row shop-row", "data-testid": `shop-row-${retailer.id}` }, icon("dollar", 18),
-      h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, retailer.name), h("small", { "data-testid": `shop-state-${retailer.id}` }, source.keySaved ? `${t("shopKeySaved")} · ${state}` : state)), more, toggle);
+      h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, retailer.name), h("small", { "data-testid": `shop-state-${retailer.id}` }, source.keySaved ? `${t("shopKeySaved")} · ${state}` : state)), more, control);
   };
-  const postcode = h("input", { type: "text", inputMode: "numeric", maxLength: 5, className: "shop-postcode", value: settings.postcode, placeholder: "98052", "aria-label": t("shopPostcode"), "data-testid": "shop-postcode",
+  const postcode = h("input", { type: "text", inputMode: "numeric", maxLength: 5, className: "shop-postcode", value: settings.postcode, placeholder: t("shopPostcodeExample"), "aria-label": t("shopPostcode"), "data-testid": "shop-postcode",
     "aria-describedby": "shop-postcode-error",
     onchange: () => {
       const value = (postcode as HTMLInputElement).value.trim(), valid = /^(\d{5})?$/.test(value);

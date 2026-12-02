@@ -5143,6 +5143,40 @@ test("Settings design SD-05 with rich pages Permissions ends with a short note, 
   });
 })), 120_000);
 
+test("Settings design SD-06 with rich pages no Settings page at 390 has a row subtitle over 3 lines or command-line text in view", async () => {
+  const keys = ["OPENOX_FOLDER_ACCESS", "OPENOX_SEARCH_ENGINES", "OPENOX_SHOPPING", "OPENOX_VOICE_INPUT"] as const, previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  Object.assign(process.env, { OPENOX_FOLDER_ACCESS: "1", OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1", OPENOX_VOICE_INPUT: "1" });
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`, problems: string[] = [];
+      await skillsBrowser(async open => {
+        for (const language of ["en", "zh-Hans"] as const) {
+          const page = await open(390, "light");
+          await page.evaluate(lang => localStorage.setItem("ox.language", lang), language);
+          for (const tab of ["general", "browser", "services", "secrets", "permissions", "security", "data", "voice", "help", "legal", "models", "connections", "profile", "repositories", "about", "websearch", "shopping", "voiceinput"]) {
+            await page.goto(`${base}/#/settings/${tab}`); await page.reload();
+            await page.getByTestId("settings-body").waitFor();
+            await page.waitForTimeout(1200);
+            const found = await page.getByTestId("settings-body").evaluate(body => {
+              const out: string[] = [];
+              for (const node of body.querySelectorAll<HTMLElement>(".setting-description, .permission-row-text small, .search-choice small")) {
+                if (!node.checkVisibility() || node.closest("details:not([open])")) continue;
+                const lines = Math.round(node.getBoundingClientRect().height / (parseFloat(getComputedStyle(node).lineHeight) || 18));
+                if (lines > 3) out.push(`${lines} lines: ${node.textContent!.slice(0, 70)}`);
+              }
+              if (/openox-host|--local-network|<private-ip>/.test(body.innerText)) out.push("command-line text");
+              return out;
+            });
+            for (const item of found) problems.push(`${language} ${tab}: ${item}`);
+          }
+          await page.context().close();
+        }
+      });
+      expect(problems).toEqual([]);
+    }));
+  } finally { for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } }
+}, 300_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;
@@ -12323,9 +12357,9 @@ test("Settings ST-13 with rich pages an invalid ZIP code is flagged under the fi
         expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("settings");
         await page.getByTestId("browser-shopping").click();
         await page.getByTestId("shopping-settings").waitFor();
-        // Phones: a switch's touch area is at least 44pt tall, though it looks the same size.
-        const toggle = (await page.getByTestId("shop-toggle-ebay").boundingBox())!;
-        expect(toggle.height).toBeGreaterThanOrEqual(44); expect(toggle.width).toBeGreaterThanOrEqual(44);
+        // A store without a key offers Set up rather than a switch that can't be turned on.
+        expect(await page.getByTestId("shop-setup-ebay").isVisible()).toBe(true);
+        expect(await page.getByTestId("shop-toggle-ebay").count()).toBe(0);
         const zip = page.getByTestId("shop-postcode");
         await zip.fill("12ab"); await zip.press("Tab");
         const problem = page.getByTestId("shop-postcode-error");
@@ -12338,6 +12372,10 @@ test("Settings ST-13 with rich pages an invalid ZIP code is flagged under the fi
         await page.getByTestId("toast-info").waitFor({ state: "visible" });
         expect(await problem.isVisible()).toBe(false);
         expect(await zip.getAttribute("aria-invalid")).toBeNull();
+        // Phones: a switch's touch area is at least 44pt tall, though it looks the same size.
+        await page.goto(`${base}/#/settings/data`); await page.reload();
+        const toggle = (await page.getByTestId("muse-data-training").boundingBox())!;
+        expect(toggle.height).toBeGreaterThanOrEqual(44); expect(toggle.width).toBeGreaterThanOrEqual(44);
         await page.context().close();
       });
     }));

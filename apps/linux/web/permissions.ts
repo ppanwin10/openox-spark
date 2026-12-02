@@ -157,7 +157,11 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
       "aria-haspopup": "menu", disabled: !action.available, onclick: () => menu(picker, (["allow", "ask", "block"] as const).map(value => ({
         label: t(titles[value]), testID: `permission-option-${value}`, run: () => void save({ operation: "action", id: action.id, policy: value }),
       })), { className: "permission-menu" }) }, t(action.available ? titles[action.effective] : "ppUnavailableShort"), action.available ? h("span", { className: "permission-down" }, icon("chevron", 14)) : null);
-    return row(hostText(action.label), action.available ? t(action.scope === "restriction" ? "ppRestricted" : action.policy !== null ? "ppCustom" : "ppInherited") : hostText(action.reason ?? t("ppUnavailable")),
+    // Settings design (rich pages): an action that follows the default needs no label; only exceptions are called out.
+    const inherited = action.available && action.scope !== "restriction" && action.policy === null;
+    return row(hostText(action.label), inherited && document.documentElement.hasAttribute("data-rich-pages") ? ""
+      : action.available ? t(action.scope === "restriction" ? "ppRestricted" : action.policy !== null ? "ppCustom" : "ppInherited")
+      : document.documentElement.hasAttribute("data-rich-pages") && action.reason?.startsWith("Safe origin-bound") ? t("ppFillPlain") : hostText(action.reason ?? t("ppUnavailable")),
       picker, "permission-action");
   }
   function draw() {
