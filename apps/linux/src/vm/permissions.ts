@@ -1,4 +1,4 @@
-import { museParityEnabled, publicLookupEnabled } from "../config";
+import { connectedReadsEnabled, museParityEnabled, publicLookupEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMRoute } from "./context";
 import { policies, type PermissionChange, type Policy } from "./approvals";
@@ -59,11 +59,11 @@ export function musePermissionRoute(services: Services): VMRoute {
         continue;
       }
       const actions = exposedActions(definition).map(row => action(qualifiedName(definition, row.id), row.label,
-        definition.kind === "api" && !row.requireApproval ? "read" : "write", approvals.connectorFallback(definition.kind, row.requireApproval)));
+        (definition.kind === "api" || connectedReadsEnabled()) && !row.requireApproval ? "read" : "write", approvals.connectorFallback(definition.kind, row.requireApproval)));
       actions.push(action(`ox.connector.background:${definition.domain}`, "Scheduled connector access", "background", "ask"));
       connectorRows.push({ id: definition.domain, name: services.title(definition), available: true,
         custom: stored.sources[definition.domain] !== undefined || actions.some(row => row.policy !== null), actions,
-        ...(definition.kind === "api" ? {} : { reason: "Website installers and unknown MCP tools are conservatively treated as write actions. Connection does not grant action permission." }) });
+        ...(definition.kind === "api" || connectedReadsEnabled() ? {} : { reason: "Website installers and unknown MCP tools are conservatively treated as write actions. Connection does not grant action permission." }) });
       budget({ id: definition.domain, name: services.title(definition) });
     }
     const sites = new Set(Object.keys(stored.actions).filter(key => key.startsWith("ox.web.browser:")).map(key => key.slice("ox.web.browser:".length).split(":")[0]!)

@@ -42,7 +42,7 @@ function mcpFixture() {
       return { tools: [{ name: "add", title: "Add numbers", description: "Adds two numbers.",
         inputSchema: { type: "object", properties: { a: { type: "number" }, b: { type: "number" } }, required: ["a", "b"] },
         outputSchema: { type: "object", properties: { sum: { type: "number" } }, required: ["sum"] } },
-        { name: "chart", title: "Chart", description: "Draws a chart.", inputSchema: { type: "object", properties: {} } },
+        { name: "chart", title: "Chart", description: "Draws a chart.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } },
         { name: "measure", title: "Measure", description: "Measures a file.", inputSchema: { type: "object", properties: { file: { type: "string", contentEncoding: "base64" } }, required: ["file"] },
           outputSchema: { type: "object", properties: { bytes: { type: "number" } }, required: ["bytes"] } }] };
     });
@@ -2225,6 +2225,10 @@ test("Connected reads CR-01 a connected website's read actions follow the Some d
       const detail = await cnRead(await api("/api/permissions/auth.localhost"));
       expect(detail.actions.find((row: any) => row.id === "web:auth.localhost:getThread")).toMatchObject({ default: "allow" });
       expect(detail.actions.find((row: any) => row.id === "web:auth.localhost:sendDraft")).toMatchObject({ default: "ask" });
+      const page = (await ppView()).objects.connectors.find((row: any) => row.id === "auth.localhost");
+      expect(page.actions.find((row: any) => row.id === "web:auth.localhost:getThread")).toMatchObject({ group: "read", effective: "allow" });
+      expect(page.actions.find((row: any) => row.id === "web:auth.localhost:sendDraft")).toMatchObject({ group: "write", effective: "ask" });
+      expect(page.reason).toBeUndefined();
       await ppModel(); await ppView();
       const id = await conversation();
       const invoke = (name: string) => `await ox.service.attach({ purpose: "Attach", domain: "auth.localhost" });
@@ -2237,6 +2241,31 @@ test("Connected reads CR-01 a connected website's read actions follow the Some d
       expect((await api("/api/permissions", { method: "PUT", json: { scope: "action", id: "web:auth.localhost:getThread", policy: "ask" } })).status).toBe(200);
       const asked = await run(id, invoke("getThread"), () => ({ answer: "Deny" }));
       expect(asked.prompts.some(prompt => /getThread/.test(prompt.prompt))).toBe(true);
+    });
+  } finally {
+    if (previous === undefined) delete Bun.env.OPENOX_CONNECTED_READS; else Bun.env.OPENOX_CONNECTED_READS = previous;
+  }
+}, 120_000);
+
+test("Connected reads CR-03 an MCP tool the server marks read-only runs without a card; other tools still ask", async () => {
+  const previous = Bun.env.OPENOX_CONNECTED_READS;
+  Bun.env.OPENOX_CONNECTED_READS = "1";
+  try {
+    await connectorsFixture(async () => {
+      await writeService("mcp", "plain-mcp", { id: "plain-mcp", name: "Plain MCP", description: "Fixture MCP server.", endpoint: `http://127.0.0.1:${mcp.port}/`, transport: "streamable-http" });
+      await ppModel(); await ppView();
+      const id = await conversation();
+      const invoke = (name: string, input: string) => `await ox.service.attach({ purpose: "Attach", domain: "plain-mcp" });
+        return await ox.service.invoke({ purpose: "Use", name: "mcp:plain-mcp:${name}", input: ${input} });`;
+      const chart = await run(id, invoke("chart", "{}"));
+      expect(chart.prompts).toHaveLength(0);
+      expect(chart.value.error).toBeUndefined();
+      const add = await run(id, invoke("add", "{ a: 1, b: 2 }"), () => ({ answer: "Deny" }));
+      expect(add.prompts.some(prompt => /add/i.test(prompt.prompt))).toBe(true);
+      expect(add.value).toMatchObject({ error: "permission_denied" });
+      const page = (await ppView()).objects.connectors.find((row: any) => row.id === "plain-mcp");
+      expect(page.actions.find((row: any) => row.id === "mcp:plain-mcp:chart")).toMatchObject({ group: "read", effective: "allow" });
+      expect(page.actions.find((row: any) => row.id === "mcp:plain-mcp:add")).toMatchObject({ group: "write", effective: "ask" });
     });
   } finally {
     if (previous === undefined) delete Bun.env.OPENOX_CONNECTED_READS; else Bun.env.OPENOX_CONNECTED_READS = previous;

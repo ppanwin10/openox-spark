@@ -5,7 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { FunctionCall } from "@openox/agent/linux";
 import { Approvals } from "../approvals";
 import { OxError } from "@openox/agent/linux";
-import { museParityEnabled } from "../../config";
+import { connectedReadsEnabled, museParityEnabled } from "../../config";
 import { HTTPError } from "../../http";
 import type { VMContext } from "../context";
 import { allowsURL, isTestURL, resolvesPublic } from "../net";
@@ -215,10 +215,12 @@ export class MCPRuntime {
           if (this.oauth && metadataBytes > 4 * 1024 * 1024) throw mcpError.protocol("The complete tool metadata exceeds the 4 MiB limit.");
           if (!tool.name || wire.has(tool.name) || !isObject(tool.inputSchema)) throw mcpError.protocol("tools/list returned an invalid tool");
           wire.set(tool.name, { name: tool.name, inputSchema: tool.inputSchema as JSONObject });
+          // Decision 0044: with connected reads, a tool the server marks read-only follows the connector default; every other tool asks.
+          const requireApproval = !(connectedReadsEnabled() && tool.annotations?.readOnlyHint === true);
           const raw: JSONObject = { id: tool.name, label: tool.title ?? tool.name, description: tool.description ?? null, inputSchema: attachmentSchema(tool.inputSchema),
-            outputSchema: tool.outputSchema ?? {}, requireApproval: true, requireAuth: false };
+            outputSchema: tool.outputSchema ?? {}, requireApproval, requireAuth: false };
           actions.push({ id: tool.name, label: String(raw.label), ...(tool.description ? { description: tool.description } : {}), blocking: false,
-            inputSchema: raw.inputSchema, outputSchema: raw.outputSchema, requireApproval: true, requireAuth: false, raw });
+            inputSchema: raw.inputSchema, outputSchema: raw.outputSchema, requireApproval, requireAuth: false, raw });
           if (wire.size > maximumTools) throw mcpError.tooManyTools();
         }
         cursor = result.nextCursor;

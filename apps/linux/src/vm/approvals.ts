@@ -220,7 +220,7 @@ export class Approvals {
   get revision() { return this.file.muse?.revision ?? 0; }
   get defaults(): RiskDefaults { return { ...(this.file.muse?.defaults ?? initialDefaults()) }; }
   connectorFallback(kind: string, requiresApproval: boolean): Policy {
-    return museParityEnabled() ? (kind === "api" || kind === "web" && connectedReadsEnabled()) && !requiresApproval && this.defaults.connectors === "some" ? "allow" : "ask" : requiresApproval ? "ask" : "allow";
+    return museParityEnabled() ? (kind === "api" || (kind === "web" || kind === "mcp") && connectedReadsEnabled()) && !requiresApproval && this.defaults.connectors === "some" ? "allow" : "ask" : requiresApproval ? "ask" : "allow";
   }
   fallback(action: string, fallback: Policy): Policy {
     if (!museParityEnabled() || fallback === "block") return fallback;

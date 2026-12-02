@@ -1,7 +1,7 @@
 import type { AttachedService, FunctionCall } from "@openox/agent/linux";
 import { OxError } from "@openox/agent/linux";
 import type { VMContext, SpaceConnectionProof } from "../context";
-import { implicitPublicReadsEnabled, museParityEnabled, quickAnswersEnabled } from "../../config";
+import { connectedReadsEnabled, implicitPublicReadsEnabled, museParityEnabled, quickAnswersEnabled } from "../../config";
 import { APIRuntime } from "./api";
 import { Catalog, exposedActions, findAction, isHostStandard, qualifiedName, searchInputSchema, searchMaximum, sessionsEnabled, standardActions, type Candidate, type Definition, type Snapshot } from "./catalog";
 import { WebConversations } from "./conversation";
@@ -314,7 +314,7 @@ export class Services {
     let preapproved = false;
     if (snapshot.kind === "mcp" && !hostStandard) {
       const name = qualifiedName(snapshot.definition, actionId);
-      if (museParityEnabled()) {
+      if (museParityEnabled() && !connectedReadsEnabled()) {
         await this.approvals.require(call, name, "ask", { title: `${this.title(snapshot.definition)} - ${actionId}`, args, sourceURL: snapshot.definition.endpoint });
         preapproved = true;
       } else if (this.approvals.policy(name, "ask") === "block") await this.approvals.require(call, name, "ask");
