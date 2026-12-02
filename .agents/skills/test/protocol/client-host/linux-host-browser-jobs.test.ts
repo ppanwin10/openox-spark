@@ -417,6 +417,7 @@ return { signed, account: account.text };`)).status).toBe(202);
     const pending = ((await (await api(session.host, `/api/conversations/${id}`)).json()) as View);
     const card = pending.blocks.map(block => block.kind).find(kind => kind.promptId === pending.pendingPrompt?.id);
     expect(card?.promptKind).toBe("page");
+    expect(String(card?.prompt ?? pending.pendingPrompt?.prompt)).toContain("Try another way");
     // The user confirms with their passkey on the live page.
     expect((await api(session.host, `/api/pages/${encodeURIComponent(String(card!.page))}/input`, { method: "POST", body: JSON.stringify({ type: "key", key: "Enter" }) })).status).toBe(200);
     await Bun.sleep(800);

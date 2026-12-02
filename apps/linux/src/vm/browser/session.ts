@@ -707,7 +707,11 @@ export class BrowserSession {
           // A page still in the sign-in flow (a passkey, code or "verify it's you" step) isn't signed in: hand it to the user below.
           if (result.status === "submitted" && !(oneSignInEnabled() && stillSigningIn(tab.page.url()))) return outcome({ status: "signedIn", savedLogin: true });
           if (oneSignInEnabled()) {
-            const finish = await call.ask({ kind: "page", title: `Finish signing in to ${site}`, body: "Your saved login was entered. Finish the last step on the page (for example a passkey, a code or a prompt on your phone), then choose Hand back.",
+            // OpenOx's browser has no passkeys (no Touch ID, Keychain or phone QR in it): point the user to the site's other way.
+            const passkey = /challenge\/pk|passkey|webauthn/i.test(tab.page.url());
+            const finish = await call.ask({ kind: "page", title: `Finish signing in to ${site}`, body: passkey
+              ? "Your saved login was entered. Passkeys can't be used in OpenOx's browser: choose \"Try another way\" on the page, then confirm with a code or the prompt on your phone. Then choose Hand back."
+              : "Your saved login was entered. Finish the last step on the page (for example a code or a prompt on your phone), then choose Hand back.",
               page: tab.live.id, done: "Hand back" });
             if (finish.kind !== "answer") throw cancelled();
             this.logs.info("browser", `sign-in finish handoff conversation=${this.conversationId} site=${site}`);
