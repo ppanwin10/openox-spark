@@ -29,8 +29,9 @@ export const browserJobContracts = {
   },
   "ox.web.browser.signIn": {
     description: "Sign in on Browser's current sign-in page. If the user saved a login for this site on the Host, the Host asks them and fills it in; the login is never shown to you. "
-      + "Otherwise the user signs in on the live page (they can choose to save the login) and hands it back. Returns signedIn, or handedOff after the user's turn; check the page afterwards.",
-    inputSchema: Type.Object({ purpose }, strict),
+      + "Otherwise the user signs in on the live page (they can choose to save the login) and hands it back. Returns signedIn, or handedOff after the user's turn; check the page afterwards. "
+      + "When the user asks to sign in or connect an account, pass url (the site's sign-in page) instead of navigating and reading first: the sign-in card is then the only question, and the rest of the task on that site needs none (where the Host allows it).",
+    inputSchema: Type.Object({ purpose, url: Type.Optional(Type.String({ minLength: 1, maxLength: 2048, description: "The site's sign-in page; Browser opens it and shows the one sign-in card." })) }, strict),
     outputSchema: Type.Object({ status: Type.Union([Type.Literal("signedIn"), Type.Literal("handedOff")]), savedLogin: Type.Optional(Type.Literal(true)), url: Type.String(), title: Type.String() }, strict),
   },
   "ox.web.browser.extensions.install": {

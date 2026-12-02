@@ -2,7 +2,7 @@ import { extname } from "node:path";
 import type { CDPSession, Disposable, Page } from "playwright-core";
 import { OxError, type FunctionCall, type LinuxProfile } from "@openox/agent/linux";
 import type { Logger } from "../../logs";
-import { browserJobsEnabled, museParityEnabled } from "../../config";
+import { browserJobsEnabled, museParityEnabled, oneSignInEnabled } from "../../config";
 import { botCheck } from "../web/fetch";
 import { allowsURL, resolvesPublic } from "../net";
 import type { SiteApprovals } from "./approvals";
@@ -654,9 +654,40 @@ export class BrowserSession {
   }
 
   signIn(call: FunctionCall) {
+    // Decision 0043: with a url, Browser opens the sign-in page itself and the sign-in card is the one question.
+    let target: URL | undefined;
+    if (call.args.url !== undefined) {
+      if (!oneSignInEnabled()) throw new OxError("invalid_argument", "ox.web.browser.signIn takes no url on this Host.", "Navigate to the sign-in page first, then call signIn without url.");
+      try { target = new URL(String(call.args.url)); } catch {}
+      if (!target || !["http:", "https:"].includes(target.protocol) || !target.hostname || !allowsURL(target)) throw failed("ox.web.browser.signIn url must be an absolute public HTTP or HTTPS address.");
+    }
     return call.untimed(() => this.exclusive(call, async () => {
       if (this.approvals.searchJob(call)) throw new OxError("permission_denied", "This is a search-only job; it never signs in.", "Report what the public search shows, and say signing in is a step the user can take.");
-      const tab = await this.tab();
+      let tab = await this.tab();
+      const intended = target ? siteOf(target.href) : siteOf(tab.page.url());
+      const begun = await this.approvals.beginSignIn(call, intended);
+      try {
+        if (target) {
+          await this.approvals.blocked(call, "read", intended ?? undefined, target.href);
+          await this.approvals.capability(call, intended, "visit", "Visit this website. Reading or interacting needs its own permission.", target.href);
+          if (!await resolvesPublic(target)) throw failed(`ox.web.browser.signIn failed to load the requested URL: ${blocked}`);
+          await this.approvals.guard(call);
+          tab = await this.tab();
+          this.destinationSite = intended;
+          const address = target.href;
+          await this.perform(tab, timeout => tab.page.goto(address, { timeout, waitUntil: "load" }), call.signal)
+            .catch(error => { throw error instanceof NavigationFailure ? failed(`ox.web.browser.signIn failed to load the requested URL: ${error.message}`) : error; });
+        }
+        return await this.signInOn(call, tab);
+      } catch (error) {
+        if (begun) this.approvals.endSignIn(call, intended);
+        throw error;
+      }
+    }));
+  }
+
+  private async signInOn(call: FunctionCall, tab: Tab) {
+    {
       await until(tab, () => !tab.loading, navigationTimeout, call.signal);
       const approval = await this.authorize(call, tab, "interact");
       this.unchanged(tab, approval);
@@ -679,7 +710,7 @@ export class BrowserSession {
       if (handed.kind !== "answer") throw cancelled();
       this.logs.info("browser", `sign-in handoff conversation=${this.conversationId} site=${site}`);
       return outcome({ status: "handedOff" });
-    }));
+    }
   }
 
   humanCheck(call: FunctionCall) {

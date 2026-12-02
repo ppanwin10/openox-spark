@@ -47,6 +47,8 @@ export class SiteApprovals {
     return this.capability(call, site, "publicPages", "Visit this site and read public pages without signing in. Signed-in page content and file transfers require separate permission.", url);
   }
   guard(call: FunctionCall) { return this.approvals.guard(call); }
+  beginSignIn(call: FunctionCall, site: string | null) { return museParityEnabled() ? this.approvals.beginSignIn(call, site) : Promise.resolve(false); }
+  endSignIn(call: FunctionCall, site: string | null) { this.approvals.endSignIn(call, site); }
   searchJob(call: FunctionCall) { return museParityEnabled() && this.approvals.searchJob?.(call.conversationId) === true; }
   async siteBlocked(site: string | null) {
     if (!museParityEnabled()) return false;

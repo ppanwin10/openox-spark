@@ -3,7 +3,7 @@ import { OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllow
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
-import { implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
 import { metadataPage } from "./metadata-page";
 import { lstat, readFile } from "node:fs/promises";
 import { protocolEnabled, protocolKey, type DirectProtocol } from "./network-policy";
@@ -21,7 +21,7 @@ export type PermissionChange = { operation: "default"; target: keyof RiskDefault
   | { operation: "reset"; object: string; confirm: true };
 type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL?: string; detail?: string;
   browser?: { site: string | null; capability: string; familiar: boolean }; anonymousSearch?: boolean; connection?: boolean; originalAction?: string; standing?: string; explicit?: boolean };
-type TaskScope = { id: string; expires: number; foreground: boolean; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string> };
+type TaskScope = { id: string; expires: number; foreground: boolean; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string> };
 const initialDefaults = (): RiskDefaults => ({ connectors: "some", web: "some" });
 const ownerUnavailable = () => new HTTPError(503, "The original action policy is unavailable, changed or invalid. No permission was granted.");
 const taskLifetime = () => Number(process.env.OX_TEST_TASK_TTL_MS) || 15 * 60_000;
@@ -528,8 +528,11 @@ export class Approvals {
         || options.browser?.capability === "publicPages" && (call.name === "ox.web.fetch" || call.name === "ox.web.search");
       const implicitDiscovery = regularTurn && !options.standing && !!discoveryStep && this.defaults.web !== "ask" && resolved.scope === "fallback"
         && resolved.policy === "ask" && await this.discoveryRun?.(call.conversationId) === true;
+      // A sign-in the user asked for (decision 0043): after its one card, visit, read and interact on that site need no more cards this task, unless the user set a rule.
+      const implicitSignIn = oneSignInEnabled() && regularTurn && !options.standing && !!options.browser?.site && ["visit", "read", "interact"].includes(options.browser.capability)
+        && this.defaults.web !== "ask" && resolved.scope === "fallback" && resolved.policy === "ask" && !!task?.signInSites?.has(options.browser.site);
       return { action: selected, revision: this.revision, task, ...resolved,
-        implicitLookup: !!implicitLookup || implicitPublic || implicitPlan || implicitSearch || implicitDiscovery, implicitStanding,
+        implicitLookup: !!implicitLookup || implicitPublic || implicitPlan || implicitSearch || implicitDiscovery || implicitSignIn, implicitStanding,
         policy: resolved.policy === "allow" && (options.connection || options.standing && this.file.actions[selected] !== "allow") ? "ask" as const : resolved.policy };
     });
     action = snapshot.action;
@@ -605,6 +608,20 @@ export class Approvals {
       throw error;
     }
   }
+  /** Decision 0043: marks `site` as the sign-in this regular user turn is doing. False when the flag is off, the turn isn't a regular one, or the user set a rule for the site. */
+  async beginSignIn(call: FunctionCall, site: string | null) {
+    if (!oneSignInEnabled() || !site) return false;
+    return this.serial.run(async () => {
+      await this.load();
+      const task = this.tasks.get(call.conversationId);
+      if (!task || !this.validTask(call, task) || task.schedule || task.goal || call.page || this.defaults.web === "ask") return false;
+      if ((["visit", "read", "interact"] as const).some(capability => this.browserResolution(site, capability).scope !== "fallback")) return false;
+      if ((task.signInSites ??= new Set()).size >= 16) return false;
+      task.signInSites.add(site);
+      return true;
+    });
+  }
+  endSignIn(call: FunctionCall, site: string | null) { if (site) this.tasks.get(call.conversationId)?.signInSites?.delete(site); }
   async require(call: FunctionCall, action: string, fallback: Policy, options: RequireOptions = {}) {
     if (museParityEnabled()) return this.permissionTurn(call, async () => {
       if (call.signal.aborted || this.declinedSearches.has(call)) {

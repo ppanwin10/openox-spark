@@ -327,6 +327,38 @@ test("Browser jobs BJ-07 signIn hands off with an option to save the login, then
   for (const file of logs) expect(await Bun.file(file).text()).not.toContain("correct horse");
 }, 90_000);
 
+test("One sign-in OS-01 with the flag, a sign-in the user asked for shows one card; afterwards visit, read and typing on that site need no more cards for the task. Without the flag a url is refused", async () => {
+  const flagged = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_ONE_SIGN_IN: "1" });
+  try {
+    const cards: string[] = [];
+    const turn = await run(flagged, `
+      const handed = await ox.web.browser.signIn({ purpose: "Sign in to the shop", url: BASE + "/login" });
+      const state = await ox.web.browser.getPageState({ purpose: "Check after sign-in" });
+      const account = await ox.web.browser.readText({ purpose: "Check the account" });
+      await ox.web.browser.navigate({ purpose: "Open the shop", url: BASE + "/" });
+      await ox.web.browser.interact({ purpose: "Search", action: "type", target: { label: "Search" }, text: "cat food" });
+      return { handed, account: account.text };`,
+    async (prompt, view) => {
+      const card = view.blocks.map(block => block.kind).find(kind => kind.promptId === prompt.id);
+      cards.push(String(card?.promptKind ?? "approval") + ": " + prompt.prompt);
+      if (card?.promptKind === "page") {
+        const filled = await api(flagged, `/api/pages/${encodeURIComponent(String(card.page))}/sign-in`, { method: "POST",
+          body: JSON.stringify({ username: "ada@example.com", password: "correct horse", save: false }) });
+        expect(filled.status).toBe(200);
+        return { answer: "Hand back" };
+      }
+      return { answer: "Approve" };
+    });
+    expect(turn.result.handed).toMatchObject({ status: "handedOff" });
+    expect(turn.result.account).toContain("Signed in as ada@example.com");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatch(/^page: Sign in to [^\n]+\n\nSign in yourself/);
+  } finally { await stopHost(flagged); }
+  // Without the flag, signIn keeps its old contract.
+  const plainTurn = await run(jobs, `return await attempt(() => ox.web.browser.signIn({ purpose: "Sign in", url: BASE + "/login" }));`, async () => ({ answer: "Approve" }));
+  expect(plainTurn.result.code).toBe("invalid_argument");
+}, 120_000);
+
 test("Browser jobs BJ-09 an approved extension is installed from the store, loaded into the job browser, listed and removed; a denied one is not installed", async () => {
   const asked: string[] = [];
   const { result } = await run(jobs, `
