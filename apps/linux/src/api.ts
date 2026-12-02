@@ -3,7 +3,7 @@ import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
 import { localHostEntryEnabled, multiBrowserEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
-import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestToken, type DeviceInfo } from "./auth";
+import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { machineURL } from "./host";
 import { HTTPError, json, payload, bodyBytes } from "./http";
@@ -596,7 +596,7 @@ async function canvas(host: Host, request: Request, parts: string[], device: Dev
   return outcomes(host, host.pageCalls.call(session, String(body.function ?? ""), body.arguments ?? {}));
 }
 
-const lastLocalEntry = new WeakMap<Host, number>();
+const lastLocalEntry = new WeakMap<Host, number>(), lastLocalConsole = new WeakMap<Host, number>();
 export async function handleAPI(host: Host, request: Request, url: URL) {
   const parts = url.pathname.slice(5).split("/").filter(Boolean).map(decodeURIComponent);
   const [group, ...rest] = parts;
@@ -607,8 +607,9 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     if (group === "session" && request.method === "GET") {
       // Decision 0042: on the Host's own workspace address, the pairing page can offer "Open on this Mac".
       const localEntry = !device && localHostEntryEnabled() && !!host.localWorkspaceOrigin && connectionOrigin(request) === host.localWorkspaceOrigin;
+      const hostConsole = device?.id === localDeviceID && localHostEntryEnabled() && !!host.localConsoleLink;
       return json({ paired: !!device, device: device ?? null, host: { id: host.hostID, version: host.version, connectionId: host.settings.profile.id }, profile: device ? host.settings.profile : null,
-        ...(localEntry ? { localEntry } : {}) });
+        ...(localEntry ? { localEntry } : {}), ...(hostConsole ? { hostConsole } : {}) });
     }
     if (group === "local-entry") {
       const origin = host.localWorkspaceOrigin;
@@ -649,6 +650,17 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     }
     if (!device) return problem(401, "Pair this device first");
     if (group === "data-controls") return await host.dataControls.route(request, url, rest, device.id);
+    if (group === "local-console") {
+      // Only a browser signed in as the Host machine's own entry; the Host opens the console link itself.
+      const link = host.localConsoleLink;
+      if (!localHostEntryEnabled() || !link || device.id !== localDeviceID || rest.length || request.method !== "POST") return problem(404, "The Host console opens only on the Host's own computer.");
+      if (!request.headers.get("origin") || !sameOrigin(request)) return problem(403, "Open the Host console from this workspace.");
+      if (Date.now() - (lastLocalConsole.get(host) ?? 0) < 3_000) return problem(429, "The Host console is already opening.");
+      lastLocalConsole.set(host, Date.now());
+      await host.openURL(link());
+      host.logs.info("console", "Host console opened from the workspace on the Host's own computer");
+      return json({ opening: true }, { status: 202 });
+    }
     if (group === "logout" && request.method === "POST") {
       if (device.id === localDeviceID) await host.devices.endLocalSessions(requestToken(request, host.browserCookieName));
       else await host.devices.revoke(device.id);

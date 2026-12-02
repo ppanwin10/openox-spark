@@ -158,3 +158,45 @@ test("LE-04 the pairing page on this Mac offers Open on this Mac, and the opened
     } finally { await browser.close(); }
   });
 }, 60000);
+
+test("LE-05 a browser signed in as this Mac can open the Host console from Settings; the Host opens it, and phones can't", async () => {
+  await fixture(true, async ({ host, origin, control, opened }) => {
+    const operator = await consoleSession(control);
+    const local = (await enter(origin, await operator.grant())).headers.get("set-cookie")!.split(";")[0]!;
+    expect(await (await fetch(`${origin}/api/session`, { headers: { cookie: local } })).json()).toMatchObject({ hostConsole: true });
+    const phoneCode = await host.devices.createPairingCode();
+    const phone = (await fetch(`${origin}/api/pair`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ code: phoneCode.code, name: "iPhone" }) }))
+      .headers.get("set-cookie")!.split(";")[0]!;
+    expect((await (await fetch(`${origin}/api/session`, { headers: { cookie: phone } })).json() as { hostConsole?: boolean }).hostConsole).toBeFalsy();
+    const ask = (cookie: string, requestOrigin?: string) => fetch(`${origin}/api/local-console`, { method: "POST", headers: { cookie, ...(requestOrigin ? { origin: requestOrigin } : {}) } });
+    expect((await ask(phone, origin)).status).toBe(404);
+    expect((await ask(local, "https://foreign.example")).status).toBe(403);
+    expect((await ask(local)).status).toBe(403);
+    const asked = await ask(local, origin);
+    expect(asked.status).toBe(202);
+    expect(await asked.text()).not.toContain("claim=");
+    expect(opened.at(-1)!.startsWith(control.url)).toBe(true);
+    expect((await ask(local, origin)).status).toBe(429);
+    const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../../apps/linux/node_modules/playwright-core");
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: "block" });
+      await context.addCookies([{ name: "ox_device", value: local.split("=")[1]!, url: origin, httpOnly: true, sameSite: "Strict" }]);
+      const page = await context.newPage();
+      await page.goto(`${origin}/#/settings/connections`);
+      await page.getByTestId("connection-host-console").waitFor();
+      await Bun.sleep(3100);
+      const before = opened.length;
+      await page.getByTestId("connection-host-console").click();
+      for (let i = 0; i < 50 && opened.length === before; i++) await Bun.sleep(50);
+      expect(opened.length).toBe(before + 1);
+      if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "le05-settings.png"), animations: "disabled" });
+      const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block" });
+      await phoneContext.addCookies([{ name: "ox_device", value: phone.split("=")[1]!, url: origin, httpOnly: true, sameSite: "Strict" }]);
+      const phonePage = await phoneContext.newPage();
+      await phonePage.goto(`${origin}/#/settings/connections`);
+      await phonePage.getByTestId("connection-host").waitFor();
+      expect(await phonePage.getByTestId("connection-host-console").count()).toBe(0);
+    } finally { await browser.close(); }
+  });
+}, 60000);

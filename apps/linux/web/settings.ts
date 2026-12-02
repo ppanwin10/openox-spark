@@ -1,4 +1,4 @@
-import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, menu, relativeTime, returnFocus, toast, type MenuItem, placeToasts } from "./client";
+import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, openHostConsole, relativeTime, returnFocus, toast, type MenuItem, placeToasts } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { hostText, languagePreference, locale, t } from "./i18n";
 import { foldersSettings } from "./folders";
@@ -646,7 +646,9 @@ async function connections(target: HTMLElement, settings: Settings, live: () => 
   const valid = () => !guarded || live() && !!dialog?.open && host.settings()?.profile.id === settings.profile.id && host.settings()?.contentEpoch === settings.contentEpoch;
   swap(target,
     group(t("thisDeviceConnection"), row({ title: value.host.name, description: t("currentConnectionBody"), testID: "connection-host" }),
-      row({ title: t("connectionCurrent"), description: location.origin, mono: true, testID: "connection-current" })),
+      row({ title: t("connectionCurrent"), description: location.origin, mono: true, testID: "connection-current" }),
+      hostConsole.available ? row({ title: t("hostConsoleTitle"), description: t("hostConsoleBody"),
+        control: button(t("hostConsoleOpen"), "connection-host-console", () => void openHostConsole()) }) : null),
     h("div", { className: "setting-actions" }, button(t("connectionTest"), "connection-test", async () => {
       await api<{ paired: boolean }>("/api/session").then(session => toast(t(session.paired ? "connectionPassed" : "connectionUnpaired")), failed);
     })),

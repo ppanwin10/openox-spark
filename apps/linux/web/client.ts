@@ -387,3 +387,10 @@ export function relativeTime(milliseconds: number | null) {
   if (now.getTime() - milliseconds < 6 * 86_400_000) return date.toLocaleDateString(locale, { weekday: "short" });
   return date.toLocaleDateString(locale, { month: "short", day: "numeric", ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
 }
+
+/** Decision 0042: a browser signed in as the Host machine's own entry can ask the Host to open its console. */
+export const hostConsole = { available: false };
+export async function openHostConsole() {
+  try { await api("/api/local-console", { method: "POST" }); toast(t("hostConsoleOpening")); }
+  catch (error) { toast(hostText(error instanceof Error ? error.message : String(error)), "error"); }
+}

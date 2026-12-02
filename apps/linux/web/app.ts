@@ -4,7 +4,7 @@ import { firstRun } from "./onboarding";
 import { clearForegroundNotices, closeReadNotifications, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
 import { hostText, locale, t } from "./i18n";
-import { api, APIError, ask, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
+import { api, APIError, ask, hostConsole, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, type Device, type ModelChoice, type Settings,
   type SettingsHost, type SettingsTab } from "./settings";
@@ -3447,13 +3447,14 @@ async function start() {
       throw new LocalWorkspaceError(error);
     }
   }
-  const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean }>("/api/session").catch(error => {
+  const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; hostConsole?: boolean }>("/api/session").catch(error => {
     if (local) throw new LocalWorkspaceError(error);
     throw error;
   });
   if (local && !session.paired) throw new LocalWorkspaceError("The browser did not retain its authorized session.");
   state.paired = session.paired;
   localEntry = session.localEntry === true;
+  hostConsole.available = session.hostConsole === true;
   if (!session.paired) { renderPairing(); return; }
   linkedCode = "";
   state.deviceID = session.device?.id ?? "";

@@ -1,5 +1,5 @@
 import type { AgentIdentity, ApprovalReceipt, SoulSnapshot } from "@openox/agent/linux";
-import { api, APIError, ask, closeOnBackdrop, deferRefreshWhileDialogOpen, failed, formDialog, menu, placeToasts, relativeTime, sheet, toast } from "./client";
+import { api, APIError, ask, closeOnBackdrop, deferRefreshWhileDialogOpen, failed, formDialog, hostConsole, menu, openHostConsole, placeToasts, relativeTime, sheet, toast } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { keepFocus, openScheduleDetails, openSkillsSheet, scheduleSummary, type ScheduleRow } from "./capabilities";
 import { fileURL } from "./file-viewer";
@@ -136,6 +136,7 @@ export function museRail(host: MuseHost, chat: boolean, files: boolean, goals = 
   const more = button(t("moreOptions"), "menu", "muse-menu", () => menu(more, [
     { label: t("museKeyboardShortcuts"), icon: "keyboard", shortcut: modifier + "/", testID: "muse-shortcuts", run: () => void shortcuts() },
     { label: t("museReportIssue"), icon: "bug", testID: "muse-report", run: reportIssue },
+    ...(hostConsole.available ? [{ label: t("hostConsoleOpen"), icon: "monitor" as const, testID: "muse-host-console", run: () => void openHostConsole() }] : []),
     { label: t("settings"), icon: "gear", shortcut: modifier + ",", separatorBefore: true, testID: "nav-settings", run: () => host.navigate("#/settings") },
   ], { className: "muse-app-menu" }));
   return withRailTooltip(h("nav", { className: `muse-rail${avatar && !host.presenceAvailable() ? "" : " without-avatar"}`, "aria-label": t("personalNavigation"), "data-testid": "muse-rail" }, avatar,

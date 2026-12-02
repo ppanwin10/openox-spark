@@ -10,7 +10,7 @@ import { webAssets } from "../src/server";
 type PairingView = { state: "none" | "active" | "expired" | "used-or-replaced"; url?: string; expiresAt?: string };
 export type ConsoleRuntimeState = { kind: "stopped" | "starting" | "running" | "stopping" }
   | { kind: "failed"; action: "start" | "stop"; message: string };
-export type ConsoleContext = Pick<Host, "paths" | "devices" | "settings" | "hostID" | "version" | "localWorkspaceOrigin"> & {
+export type ConsoleContext = Pick<Host, "paths" | "devices" | "settings" | "hostID" | "version" | "localWorkspaceOrigin" | "localConsoleLink"> & {
   logs: Pick<Host["logs"], "info" | "warning" | "error">;
   notifications: Pick<Host["notifications"], "webSessions">;
   emit(event: { type: "devices" }): void;
@@ -209,11 +209,12 @@ export async function startHostConsole(host: ConsoleContext, origin: string, cer
     throw error;
   }
   host.localWorkspaceOrigin = workspaceOrigin;
+  host.localConsoleLink = () => link("devices").url;
   return {
     url: `${controlOrigin}${prefix}`, socket: socketPath, link,
     async close() {
       claims.clear(); sessions.clear();
-      host.localWorkspaceOrigin = null; host.devices.clearWorkspaceGrants();
+      host.localWorkspaceOrigin = null; host.localConsoleLink = null; host.devices.clearWorkspaceGrants();
       await server.stop(true);
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve, reject) => ipc.close(error => error ? reject(error) : resolve()));

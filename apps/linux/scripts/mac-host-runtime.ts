@@ -95,6 +95,12 @@ export class MacHostRuntime implements ConsoleContext {
     if (this.resources.host) this.resources.host.localWorkspaceOrigin = value;
     if (!value) this.devices.clearWorkspaceGrants();
   }
+  get localConsoleLink() { return this.consoleLink; }
+  set localConsoleLink(value: (() => string) | null) {
+    this.consoleLink = value;
+    if (this.resources.host) this.resources.host.localConsoleLink = value;
+  }
+  private consoleLink: (() => string) | null = null;
   emit(event: { type: "devices" }) { this.resources.host?.emit(event); }
   private setState(state: ConsoleRuntimeState) { this.status = state; this.generation++; }
 
@@ -131,6 +137,7 @@ export class MacHostRuntime implements ConsoleContext {
       const host = this.resources.host = await Host.open({ data: this.data, hostID: this.hostID, version: this.version, quiet: true });
       this.deviceStore = host.devices;
       host.localWorkspaceOrigin = this.workspaceOrigin;
+      host.localConsoleLink = this.consoleLink;
       await host.saveMachine(testProvider, { name: "连接测试 · 脚本回复", baseUrl: `http://127.0.0.1:${this.resources.model.port}/v1`, models: ["lan-connection-test"] });
       await host.updateSettings({ defaultModel: host.providers.validChoice({ provider: testProvider, modelId: "lan-connection-test" }) });
       host.localConnection = { url: this.origin, hostId: host.settings.profile.id, hostname: this.prepared.hostname, discovery: "unavailable" };
@@ -174,6 +181,7 @@ export class MacHostRuntime implements ConsoleContext {
     if (this.resources.host) {
       this.settingsValue = this.resources.host.settings;
       this.resources.host.localWorkspaceOrigin = null;
+      this.resources.host.localConsoleLink = null;
       this.resources.host.devices.clearWorkspaceGrants();
     }
     for (const key of ["server", "host", "model"] as const) {

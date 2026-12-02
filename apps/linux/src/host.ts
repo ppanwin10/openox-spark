@@ -94,6 +94,8 @@ export class Host {
   browser!: BrowserManager;
   localConnection: LocalConnection | null = null;
   localWorkspaceOrigin: string | null = null;
+  /** Set while the local console runs: a fresh one-use console link, opened only by the Host itself (decision 0042). */
+  localConsoleLink: (() => string) | null = null;
   /** Opens a link in the Host owner's desktop session (BROWSER, else the system opener). Tests replace it. */
   openURL = async (url: string) => {
     const command = process.env.BROWSER || (process.platform === "darwin" ? "/usr/bin/open" : "xdg-open");
