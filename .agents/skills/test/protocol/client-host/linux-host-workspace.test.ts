@@ -5104,6 +5104,26 @@ test("Settings design SD-03 with rich pages Data controls pages lead with one pl
   });
 })), 120_000);
 
+test("Settings design SD-04 with rich pages a connector that isn't connected offers only Connect (no Verify or red Disconnect); its technical facts fold away; the empty Connected tab offers Browse", async () => withRich(() => dataControlsFixture(async () => {
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  await skillsBrowser(async open => {
+    const page = await open(1280, "light");
+    await page.goto(`${base}/#/settings/services`); await page.reload();
+    await page.getByTestId("connector-tab-connected").click();
+    await page.getByTestId("connector-browse").click();
+    expect(await page.getByTestId("connector-tab-available").getAttribute("aria-selected")).toBe("true");
+    await page.locator('[data-testid=connector-row][data-domain="github.com"] [data-testid=connector-open]').click();
+    await page.getByTestId("connector-detail").waitFor();
+    expect(await page.getByTestId("connector-connect").isVisible()).toBe(true);
+    expect(await page.getByTestId("connector-disconnect").count()).toBe(0);
+    expect(await page.getByTestId("connector-verify").count()).toBe(0);
+    expect(await page.getByTestId("connector-about").evaluate(node => (node as HTMLDetailsElement).open)).toBe(false);
+    expect(await page.locator(".connector-action-list small").allInnerTexts()).not.toContainEqual(expect.stringContaining("Default rule"));
+    if (out) await page.screenshot({ path: join(out, "sd04-connector.png"), animations: "disabled" });
+    await page.context().close();
+  });
+})), 120_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;

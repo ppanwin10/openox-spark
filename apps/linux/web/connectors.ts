@@ -31,6 +31,7 @@ export const statusText = (status: Status) => t(status.state === "configured" ? 
   : status.state === "unavailable" ? "cnUnavailable" : "cnNotChecked");
 const button = (text: string, id: string, run: () => void, kind = "secondary") => h("button", { type: "button", className: `button ${kind}`, "data-testid": id, onclick: run }, text);
 const note = (text: string, id?: string) => h("p", { className: "connector-note", ...(id ? { "data-testid": id } : {}) }, text);
+const rich = () => document.documentElement.hasAttribute("data-rich-pages");
 const displayIcon = (row: Row, large = false) => {
   const fallback = icon(categoryIcons[row.category], large ? 26 : 22), container = h("span", { className: `connector-icon${large ? " large" : ""}`, "aria-hidden": "true" }, fallback);
   if (row.faviconUrl) {
@@ -118,7 +119,10 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
           h("div", { className: "connector-featured-grid" }, ...featured.slice(0, 3).map(item => h("button", { type: "button", className: "connector-featured-card",
             "data-testid": `connector-featured-${item.domain}`, onclick: () => void openDetail(item.domain) }, displayIcon(item, true), h("strong", {}, item.name),
             h("span", {}, item.description))))) ] : []),
-        ...(!matches.length ? [note(t(tab === "connected" ? "cnConnectedEmpty" : "cnEmpty"), "connector-empty")] : category || needle || tab === "connected"
+        ...(!matches.length ? [note(t(tab === "connected" ? rich() ? "cnConnectedEmptyPlain" : "cnConnectedEmpty" : "cnEmpty"), "connector-empty"),
+          // Settings design: an empty Connected tab offers a way to the catalogue.
+          ...(rich() && tab === "connected" && !needle ? [h("button", { type: "button", className: "button secondary small", "data-testid": "connector-browse",
+            onclick: () => { tab = "available"; drawDirectory(); } }, t("cnBrowse"))] : [])] : category || needle || tab === "connected"
           ? [h("div", { className: "connector-list-card" }, ...matches.map(row))]
           : (Object.keys(categoryKeys) as Category[]).map(id => h("section", { className: "connector-category", "data-testid": `connector-category-${id}` },
             h("div", { className: "connector-category-head" }, h("h3", {}, t(categoryKeys[id])), h("button", { type: "button", className: "button ghost", "data-testid": `connector-see-all-${id}`,
@@ -157,6 +161,7 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
       ...value.setup.verificationActions.map(action => h("option", { value: action.id }, action.label)));
     const verify = button(t("cnVerify"), "connector-verify", () => void submit("verify", value.kind === "api" ? { actionId: verification.value } : {}));
     verify.disabled = !value.available || value.status.state === "disconnected" || value.kind === "api" && value.setup.verificationActions.length === 0;
+    if (rich()) { drawRichDetail(value, verify, verification, message); return; }
     frame("detail", h("section", { className: "connector-detail", "data-testid": "connector-detail" },
       h("div", { className: "connector-detail-head" }, displayIcon(value, true), h("div", {}, h("h3", {}, value.name),
         h("p", { className: "connector-status", "data-testid": "connector-status" }, statusText(value.status)))),
@@ -174,6 +179,28 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
       note(t("cnSetupOnly")), privacy(), advanced()));
     target.querySelector<HTMLButtonElement>('[data-testid="connector-connect"]')!.disabled = !value.available || value.setup.method === "unsupported";
     target.querySelector<HTMLButtonElement>('[data-testid="connector-disconnect"]')!.disabled = !value.available;
+  }
+  /** Settings design (rich pages): one button for the state (Connect, or Check connection when connected); Disconnect last and only when connected; facts fold away. */
+  function drawRichDetail(value: Detail, verify: HTMLButtonElement, verification: HTMLSelectElement, message?: string) {
+    const connected = value.status.connected || value.status.state === "configured" || value.status.state === "verified" || value.status.state === "authorized" || value.status.state === "signedIn";
+    verify.textContent = t("cnCheckConnection"); verify.classList.replace("secondary", "primary");
+    const connect = button(t("connect"), "connector-connect", review, "primary");
+    connect.disabled = !value.available || value.setup.method === "unsupported";
+    const policy = (action: Detail["actions"][number]) => t(action.policy.policy === "allow" ? "policyAllow" : action.policy.policy === "block" ? "policyBlock" : "policyAsk");
+    frame("detail", h("section", { className: "connector-detail", "data-testid": "connector-detail" },
+      h("div", { className: "connector-detail-head" }, displayIcon(value, true), h("div", {}, h("h3", {}, value.name),
+        h("p", { className: "connector-status", "data-testid": "connector-status" }, connected ? statusText(value.status) : t("cnNotConnected")))),
+      note(value.description), value.reason ? note(value.reason) : null, message ? note(message, "connector-outcome") : null,
+      h("div", { className: "connector-buttons" }, connected ? verify : connect),
+      connected && value.kind === "api" && value.setup.verificationActions.length ? h("label", { className: "stack connector-verification" }, t("cnVerificationAction"), verification) : null,
+      h("section", { className: "connector-action-list" }, h("h4", {}, t("cnWhatItCanDo")), ...value.actions.map(action =>
+        h("div", {}, h("span", {}, action.label), h("small", {}, policy(action))))),
+      h("details", { className: "data-fold", "data-testid": "connector-about" }, h("summary", {}, t("cnAbout")),
+        h("dl", { className: "connector-facts" }, h("dt", {}, t("cnDestination")), h("dd", {}, value.destination ?? value.domain),
+          h("dt", {}, t("serviceRepository")), h("dd", {}, `${value.repositoryName ?? value.repository} · ${value.provenance}`),
+          h("dt", {}, t("cnDefinition")), h("dd", {}, value.kind)), note(t("cnSetupOnly")), privacy()),
+      advanced(),
+      connected ? h("button", { type: "button", className: "button danger-text", "data-testid": "connector-disconnect", disabled: !value.available, onclick: disconnectReview }, t("cnDisconnect")) : null));
   }
   function review() {
     if (!detail || !active()) return;
