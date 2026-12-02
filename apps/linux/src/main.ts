@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { localDeviceID } from "./auth";
 import { existsSync } from "node:fs";
 import { chmod, rm } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
@@ -158,9 +159,13 @@ if (command === "serve") {
     cleanup.push(async () => { await rm(record, { force: true }); await control.close(); });
     host.logs.info("console", `Local console ready; open it with: openox-host console --data <dir>`);
     if (values.open) {
-      // The Host itself opens the workspace in its owner's desktop session (decision 0042).
-      const { grant } = host.devices.createWorkspaceGrant();
-      await host.openURL(`${loopback}/#/local-workspace/${grant}`).catch(error => host.logs.warning("console", `could not open the workspace: ${(error as Error).message}`));
+      // The Host itself opens the workspace in its owner's desktop session (decision 0042), unless a workspace tab on this computer
+      // reconnects first: a new tab on every restart piles up live connections until the browser's per-address limit (about 6) blocks pages.
+      setTimeout(() => {
+        if (host.notifications.webSessions(localDeviceID) > 0) { host.logs.info("console", "a workspace tab on this computer is already open; not opening another"); return; }
+        const { grant } = host.devices.createWorkspaceGrant();
+        void host.openURL(`${loopback}/#/local-workspace/${grant}`).catch(error => host.logs.warning("console", `could not open the workspace: ${(error as Error).message}`));
+      }, 5_000);
     }
   }
   process.on("SIGINT", () => void shutdown("SIGINT"));
