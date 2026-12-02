@@ -5036,6 +5036,34 @@ test("Settings design SD-01 with rich pages Host and connections is three plain 
   });
 })), 120_000);
 
+test("Settings design SD-02 with rich pages and no AI model, Models opens with one first step; the default model is a short row; Add a model server is a row; the explanation is a footer", async () => withRich(() => dataControlsFixture(async () => {
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  await skillsBrowser(async open => {
+    for (const [width, language] of [[1280, "en"], [390, "zh-Hans"]] as const) {
+      const page = await open(width, "light");
+      await page.evaluate(lang => localStorage.setItem("ox.language", lang), language);
+      await page.goto(`${base}/#/settings/models`); await page.reload();
+      const start = page.getByTestId("models-start");
+      await start.waitFor();
+      await page.getByTestId("media-offline").waitFor();
+      const body = page.getByTestId("settings-body");
+      // The first thing on the page is the first step.
+      expect(await body.locator(".setting-row").first().getAttribute("data-testid")).toBe("models-start");
+      expect(await body.locator(".setting-actions").count()).toBe(0);
+      expect(await page.getByTestId("machine-pair").evaluate(node => !!node.closest(".setting-row"))).toBe(true);
+      expect(await body.innerText()).not.toMatch(/Agent Host|Agent 主机|does not switch|不会切换/);
+      const lines = await body.locator(".setting-description").evaluateAll(nodes => Math.max(...nodes.map(node => Math.round(node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight)))));
+      expect(lines).toBeLessThanOrEqual(2);
+      // The scope note is the last thing, one short line.
+      expect(await body.evaluate(node => node.lastElementChild?.getAttribute("data-testid"))).toBe("models-scope");
+      if (out) await page.screenshot({ path: join(out, `sd02-${language}-${width}.png`), animations: "disabled" });
+      await start.getByTestId("models-start-add").click();
+      expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? "")).toMatch(/^provider-add-/);
+      await page.context().close();
+    }
+  });
+})), 120_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;
@@ -12189,8 +12217,9 @@ test("Settings ST-12 with rich pages a permission change says Saved, and Web sea
         await page.evaluate(() => localStorage.setItem("ox.language", "zh-Hans"));
         await page.goto(`${base}/#/settings/websearch`); await page.reload();
         await page.getByTestId("search-choice-gemini").waitFor();
-        // Opening a sub-page puts focus on its highlighted page in the list (Browser), not a ringed back button.
-        expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("settings-tab-browser");
+        // Opening a sub-page highlights its page in the list (Browser) and puts focus on the dialog: no ring on load.
+        expect(await page.getByTestId("settings-tab-browser").getAttribute("aria-current")).toBe("page");
+        expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("settings");
         expect(await page.getByTestId("search-choice-gemini").textContent()).toContain("谷歌搜索（Gemini）");
         expect(await page.getByTestId("search-choice-openai").textContent()).toContain("OpenAI 联网搜索");
         const browser = await page.getByTestId("search-choice-browser").textContent();

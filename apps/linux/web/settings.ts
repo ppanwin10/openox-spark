@@ -214,7 +214,8 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
   render();
   if (!dialog.open) dialog.showModal();
   placeToasts();
-  [dialog.querySelector<HTMLElement>(current ? richSettings() ? '.settings-tab[aria-current="page"]' : `[data-testid="settings-tab-${current}"]` : ".settings-tab"),
+  // Rich pages: Settings opens with focus on the dialog (no ring on load); Tab moves into the page list from there.
+  [richSettings() ? null : dialog.querySelector<HTMLElement>(current ? `[data-testid="settings-tab-${current}"]` : ".settings-tab"),
     richSettings() ? null : dialog.querySelector<HTMLElement>('[data-testid="settings-back"]'), dialog].find(element => element?.getClientRects().length)?.focus({ preventScroll: true });
 }
 
@@ -846,14 +847,22 @@ const saved_ = (work: Promise<unknown>, live = () => true) => saved(work, false,
 async function models(target: HTMLElement, settings: Settings, live: () => boolean) {
   const guarded = museSettings();
   const valid = () => !guarded || body === target && !!dialog?.open && current === "models" && host.settings()?.profile.id === settings.profile.id && host.settings()?.contentEpoch === settings.contentEpoch;
-  const scope = () => h("p", { className: "settings-intro", "data-testid": "models-scope" }, t("modelsScope", { host: settings.host.id }));
+  // Settings design: on rich pages the scope is a short footer line, not an intro paragraph.
+  const rich = richSettings();
+  const scope = () => h("p", { className: rich ? "settings-footnote" : "settings-intro", "data-testid": "models-scope" }, t(rich ? "modelsScopeShort" : "modelsScope", { host: settings.host.id }));
   const configured = settings.providers.some(provider => provider.configured && provider.models.length);
   const defaults = group(null, row({ title: t("defaultModel"), description: t("defaultModelBody"), testID: "default-model-row", control: configured
     ? host.modelSelect(settings.defaultModel, choice => {
       if (valid()) void saved(api("/api/settings/default-model", { method: "PUT", json: choice }), true, valid).then(applied => { if (applied) toast(t("saved")); }, error => { if (valid()) failed(error); });
     }, "default-model")
-    : h("span", { className: "muted small" }, t("noDefault")) }));
-  const providers = group(t("aiProviders"), ...settings.providers.filter(provider => !provider.custom).map(provider => {
+    : h("span", { className: "muted small" }, t(rich ? "modelsNoneYet" : "noDefault")) }));
+  // Nothing set up yet: one first step at the top that takes you to the list of AI services.
+  const start = rich && !configured ? group(null, row({ title: t("modelsStartTitle"), description: t("modelsStartBody"), testID: "models-start",
+    control: button(t("modelsStartAdd"), "models-start-add", () => {
+      const first = target.querySelector<HTMLElement>('[data-testid^="provider-add-"]');
+      first?.scrollIntoView({ block: "center" }); first?.focus({ preventScroll: true });
+    }, "primary") })) : null;
+  const providerRows = () => settings.providers.filter(provider => !provider.custom).map(provider => {
     const entry = row({ title: provider.name, testID: `provider-${provider.id}`,
     description: provider.adc ? adcDescription(provider.adc) : provider.configured ? t("providerConfigured") : t("keyNotSet"),
     control: provider.adc ? adcControl(provider, valid) : provider.configured ? more(provider.name, "provider-menu", () => [{ label: t("replaceKey"), icon: "key", testID: "provider-key-replace", run: () => void keyDialog(provider, valid) },
@@ -863,10 +872,14 @@ async function models(target: HTMLElement, settings: Settings, live: () => boole
       } }]) : button(t("addKey"), `provider-add-${provider.id}`, () => void keyDialog(provider, valid)) });
     if (guarded) entry.dataset.provider = provider.id;
     return entry;
-  }));
-  const pair = h("div", { className: "setting-actions" }, h("button", { type: "button", className: "button secondary small", "data-testid": "machine-pair", onclick: () => void pairDialog(valid) },
-    icon("plus", 16), h("span", {}, t("pairMachine"))));
-  if (!target.querySelector(".settings-group")) swap(target, scope(), defaults, group(t("localMachines"), row({ title: "…", muted: true }), pair), providers);
+  });
+  const providers = group(t(rich ? "aiServices" : "aiProviders"), ...providerRows());
+  const providersRich = () => group(t("aiServices"), ...providerRows());
+  const pair = rich ? row({ title: t("pairMachine"), description: t("pairMachineShort"), control: button(t("add"), "machine-pair", () => void pairDialog(valid)) })
+    : h("div", { className: "setting-actions" }, h("button", { type: "button", className: "button secondary small", "data-testid": "machine-pair", onclick: () => void pairDialog(valid) },
+      icon("plus", 16), h("span", {}, t("pairMachine"))));
+  const layout = (...groups: (Node | null)[]) => rich ? [start, ...groups, scope()] : [scope(), ...groups];
+  if (!target.querySelector(".settings-group")) swap(target, ...layout(defaults, group(t("localMachines"), row({ title: "…", muted: true }), pair), providers));
   const served = await api<Served>("/api/settings/models");
   if (!live()) return;
   const machines = served.machines.flatMap(machine => machineRows(machine, settings, valid));
@@ -875,9 +888,10 @@ async function models(target: HTMLElement, settings: Settings, live: () => boole
     const entry = media.capabilities.find(item => item.id === feature.id);
     const state = entry?.state ?? "not_installed";
     return row({ title: feature.label(), description: entry?.model || null, testID: `feature-${feature.id}`, control: tag((stateLabels[state] ?? stateLabels.not_installed!)(), state !== "ready") });
-  }) : [row({ title: t("mediaOffline"), muted: true, testID: "media-offline" })];
-  swap(target, scope(), defaults, group(t("localMachines"), ...(machines.length ? machines : [row({ title: t("noMachines"), description: t("noMachinesBody"), muted: true, testID: "machines-empty" })]), pair),
-    group(t("localFeatures"), ...featureRows), providers);
+  }) : [rich ? row({ title: t("mediaFeatures"), description: t("mediaNotRunning"), testID: "media-offline" }) : row({ title: t("mediaOffline"), muted: true, testID: "media-offline" })];
+  const empty = rich ? [] : [row({ title: t("noMachines"), description: t("noMachinesBody"), muted: true, testID: "machines-empty" })];
+  swap(target, ...layout(defaults, group(t("localMachines"), ...(machines.length ? machines : empty), pair),
+    group(t(rich ? "localFeaturesShort" : "localFeatures"), ...featureRows), rich ? providersRich() : providers));
 }
 
 async function profile(target: HTMLElement, settings: Settings, live: () => boolean) {
