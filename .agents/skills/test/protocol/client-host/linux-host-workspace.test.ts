@@ -5124,6 +5124,25 @@ test("Settings design SD-04 with rich pages a connector that isn't connected off
   });
 })), 120_000);
 
+test("Settings design SD-05 with rich pages Permissions ends with a short note, Advanced as a row, and Reset as the last red row", async () => withRich(() => dataControlsFixture(async () => {
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  await skillsBrowser(async open => {
+    const page = await open(390, "light");
+    await page.goto(`${base}/#/settings/permissions`); await page.reload();
+    await page.getByTestId("permission-reset-all").waitFor();
+    const order = await page.locator("[data-testid=permission-advanced], [data-testid=permission-reset-all], [data-testid=permission-objects]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-testid")));
+    expect(order).toEqual(["permission-objects", "permission-advanced", "permission-reset-all"]);
+    expect(await page.getByTestId("permission-advanced").evaluate(node => node.classList.contains("permission-row"))).toBe(true);
+    expect(await page.getByTestId("permission-reset-all").evaluate(node => !!node.closest(".permission-card") && getComputedStyle(node).color !== getComputedStyle(document.body).color)).toBe(true);
+    const text = await page.getByTestId("settings-body").innerText();
+    expect(text).not.toMatch(/explicit action|advanced global rule/);
+    if (out) await page.screenshot({ path: join(out, "sd05-permissions.png"), animations: "disabled", fullPage: true });
+    await page.getByTestId("permission-advanced").click();
+    await page.getByTestId("settings-back").waitFor();
+    await page.context().close();
+  });
+})), 120_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;

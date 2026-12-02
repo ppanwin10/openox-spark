@@ -176,6 +176,14 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
       const objects = section(t("ppManage"), ...Object.keys(groups).map(id => drill(t(groups[id as Group]), "", String(snapshot!.objects[id as Group].length),
         `permission-group-${id}`, () => { group = id as Group; object = undefined; draw(); target.scrollTop = 0; })));
       objects.dataset.testid = "permission-objects";
+      // Settings design (rich pages): a short note, Advanced as a row, then Reset as the last red row.
+      if (document.documentElement.hasAttribute("data-rich-pages")) {
+        frame(connectorDefaults, webDefaults, objects,
+          snapshot.advancedOverrides ? note(t("ppAdvancedOverridesPlain"), "permission-advanced-overrides") : note(t("ppDefaultsPlain")),
+          section("", drill(t("ppAdvanced"), t("ppAdvancedPlain"), "", "permission-advanced", bridge.advanced)),
+          h("div", { className: "permission-card permission-reset-card" }, button(t("ppResetAll"), "permission-reset-all", () => void reset("all", t("ppResetAll")), "ghost danger")));
+        return;
+      }
       frame(connectorDefaults, webDefaults, objects, h("div", { className: "permission-card permission-reset-card" },
         button(t("ppResetAll"), "permission-reset-all", () => void reset("all", t("ppResetAll")), "ghost danger")),
         snapshot.advancedOverrides ? note(t("ppAdvancedOverrides"), "permission-advanced-overrides") : note(t("ppDefaultsBoundary")),
