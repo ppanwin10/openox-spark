@@ -73,7 +73,8 @@ const shop = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (form.get("email") !== "ada@example.com" || form.get("password") !== "correct horse") return page("Sign in", `<h1>Sign in</h1><p>Wrong email or password.</p>`);
     return Response.redirect(`${base}/login3/challenge/pk`, 303);
   }
-  if (url.pathname === "/login3/challenge/pk") return page("Verify it's you", `<h1>Use your passkey</h1><p>Confirm it's you with your passkey.</p><form method="post" action="/login3/passkey"><button autofocus>Continue</button></form>`);
+  if (url.pathname === "/login3/challenge/pk") return page("Verify it's you", `<h1>Use your passkey</h1><p>Confirm it's you with your passkey.</p><a href="/login3/challenge/selection">Try another way</a>`);
+  if (url.pathname === "/login3/challenge/selection") return page("Verify it's you", `<h1>Choose how you want to sign in</h1><form method="post" action="/login3/passkey"><button autofocus>Tap Yes on your phone</button></form>`);
   if (request.method === "POST" && url.pathname === "/login3/passkey") return new Response(null, { status: 303, headers: { location: `${base}/account`, "set-cookie": "shop-session=ada; Path=/; HttpOnly" } });
   if (url.pathname === "/login3") return page("Sign in", `<h1>Sign in</h1><form method="post" action="/login3"><label>Email <input type="email" name="email" autocomplete="username"></label>
       <label>Password <input type="password" name="password" autocomplete="current-password"></label><button>Sign in</button></form>`);
@@ -417,7 +418,9 @@ return { signed, account: account.text };`)).status).toBe(202);
     const pending = ((await (await api(session.host, `/api/conversations/${id}`)).json()) as View);
     const card = pending.blocks.map(block => block.kind).find(kind => kind.promptId === pending.pendingPrompt?.id);
     expect(card?.promptKind).toBe("page");
-    expect(String(card?.prompt ?? pending.pendingPrompt?.prompt)).toContain("Try another way");
+    // The passkey step was skipped with the site's own "Try another way": the user gets the options that work here.
+    expect(String(card?.prompt ?? pending.pendingPrompt?.prompt)).toContain("choose how to confirm");
+    expect(pending.blocks.length).toBeGreaterThan(0);
     // The user confirms with their passkey on the live page.
     expect((await api(session.host, `/api/pages/${encodeURIComponent(String(card!.page))}/input`, { method: "POST", body: JSON.stringify({ type: "key", key: "Enter" }) })).status).toBe(200);
     await Bun.sleep(800);

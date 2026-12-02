@@ -707,11 +707,23 @@ export class BrowserSession {
           // A page still in the sign-in flow (a passkey, code or "verify it's you" step) isn't signed in: hand it to the user below.
           if (result.status === "submitted" && !(oneSignInEnabled() && stillSigningIn(tab.page.url()))) return outcome({ status: "signedIn", savedLogin: true });
           if (oneSignInEnabled()) {
-            // OpenOx's browser has no passkeys (no Touch ID, Keychain or phone QR in it): point the user to the site's other way.
-            const passkey = /challenge\/pk|passkey|webauthn/i.test(tab.page.url());
+            // OpenOx's browser has no passkeys (no Touch ID, Keychain or phone QR in it), and a passkey step times out quickly:
+            // move past it with the site's own "Try another way" (no secret involved) so the user gets the options that work here.
+            let passkey = /challenge\/pk|passkey|webauthn/i.test(tab.page.url());
+            if (passkey) {
+              const other = tab.page.getByRole("button", { name: /try another way|use another (way|method)|more ways|other options/i })
+                .or(tab.page.getByRole("link", { name: /try another way|use another (way|method)|more ways|other options/i })).first();
+              if (await other.isVisible({ timeout: 2_000 }).catch(() => false)) {
+                await other.click({ timeout: 5_000 }).catch(() => {});
+                await until(tab, () => !tab.loading, navigationTimeout, call.signal);
+                await tab.page.waitForTimeout(800).catch(() => {});
+                passkey = false;
+                this.logs.info("browser", `sign-in passkey skipped conversation=${this.conversationId} site=${site}`);
+              }
+            }
             const finish = await call.ask({ kind: "page", title: `Finish signing in to ${site}`, body: passkey
               ? "Your saved login was entered. Passkeys can't be used in OpenOx's browser: choose \"Try another way\" on the page, then confirm with a code or the prompt on your phone. Then choose Hand back."
-              : "Your saved login was entered. Finish the last step on the page (for example a code or a prompt on your phone), then choose Hand back.",
+              : "Your saved login was entered. Take over and choose how to confirm it's you (for example a prompt on your phone or a code), then choose Hand back.",
               page: tab.live.id, done: "Hand back" });
             if (finish.kind !== "answer") throw cancelled();
             this.logs.info("browser", `sign-in finish handoff conversation=${this.conversationId} site=${site}`);
