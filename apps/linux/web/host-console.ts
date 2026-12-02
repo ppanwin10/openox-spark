@@ -5,6 +5,10 @@ import { hostText, locale, t } from "./i18n";
 import { qrCode } from "./qr";
 import type { ConsoleState } from "../scripts/mac-host-console";
 
+type ConsoleDevice = ConsoleState["devices"][number];
+// Decision 0042: the Host machine's fixed entry reads in the console's language.
+const named = (device: ConsoleDevice): ConsoleDevice => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
+
 type View = { kind: "opening" } | { kind: "locked"; message: string }
   | { kind: "ready"; data: ConsoleState } | { kind: "stale"; data: ConsoleState; message: string };
 type PairAction = { kind: "idle" } | { kind: "generating" } | { kind: "failed"; message: string };
@@ -138,7 +142,7 @@ function renderList() {
   if (testNote) testNote.hidden = snapshot()?.host.scripted === false;
   const data = snapshot();
   if (!data || !list) return;
-  const visible = data.devices.filter(device => device.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const visible = data.devices.map(named).filter(device => device.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const selected = selection.kind === "device" ? selection.id : null;
   const signature = JSON.stringify([visible, selected, query, data.runtime.state.kind]);
   if (signature === listSignature) return;
@@ -146,9 +150,9 @@ function renderList() {
   const focus = list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.testid : undefined;
   list.replaceChildren(...(visible.length ? visible.map(device => h("button", { type: "button", className: "hc-client",
     "aria-pressed": String(selected === device.id), "data-testid": `console-device-${device.id}`, onclick: () => select({ kind: "device", id: device.id }) },
-    h("span", { className: "row-icon" }, icon(device.kind === "cli" ? "key" : "globe", 20)),
+    h("span", { className: "row-icon" }, icon(device.kind === "cli" ? "key" : device.kind === "local" ? "monitor" : "globe", 20)),
     h("span", { className: "hc-client-copy" }, h("span", { className: "hc-client-name" }, device.name),
-      h("span", { className: "hc-client-meta" }, t(device.kind === "cli" ? "consoleCli" : "consoleBrowser")),
+      h("span", { className: "hc-client-meta" }, t(device.kind === "cli" ? "consoleCli" : device.kind === "local" ? "consoleLocalKind" : "consoleBrowser")),
       h("span", { className: "hc-session", "data-active": String(device.webSessions > 0) },
         device.kind === "cli" ? date(device.lastSeenAt) : device.webSessions ? t("consoleActive", { count: device.webSessions }) : t("consoleNoSession")))))
     : [h("div", { className: "hc-empty", "data-testid": "console-empty" }, icon(query ? "search" : "globe", 28),
@@ -164,7 +168,7 @@ function renderDetail() {
   if (!data || !detail) return;
   if (selection.kind === "devices") { detail.replaceChildren(); detailSignature = ""; return; }
   const selected = selection.kind === "device" ? selection.id : null;
-  const device = data.devices.find(value => value.id === selected);
+  const found = data.devices.find(value => value.id === selected), device = found && named(found);
   if (selection.kind === "device" && !device) { select({ kind: "devices" }); return; }
   const signature = JSON.stringify([device, device ? null : data.host, selection.kind, data.runtime, view.kind]);
   if (signature === detailSignature) return;
@@ -173,11 +177,15 @@ function renderDetail() {
   const body = device ? [
     h("h2", {}, device.name),
     h("p", { className: "hc-detail-lead" }, t("consolePaired")),
-    facts([[t("consoleClientType"), t(device.kind === "cli" ? "consoleCli" : "consoleBrowser")],
-      ...(device.kind === "browser" ? [[t("consoleSessionLabel"), t(device.webSessions ? "consoleActive" : "consoleNoSession", { count: device.webSessions })] as [string, string]] : []),
+    facts([[t("consoleClientType"), t(device.kind === "cli" ? "consoleCli" : device.kind === "local" ? "consoleLocalKind" : "consoleBrowser")],
+      ...(device.kind !== "cli" ? [[t("consoleSessionLabel"), t(device.webSessions ? "consoleActive" : "consoleNoSession", { count: device.webSessions })] as [string, string]] : []),
       [t("consoleCreated"), date(device.createdAt)], [t("consoleLastSeen"), date(device.lastSeenAt)]]),
-    h("div", { className: "hc-detail-notes" }, h("p", {}, t(device.kind === "browser" ? "consoleActivityNote" : "consoleCliNote"))),
-    h("div", { className: "hc-detail-actions" }, button(t("consoleRemove"), "console-revoke", async () => {
+    h("div", { className: "hc-detail-notes" }, h("p", {}, t(device.kind === "local" ? "consoleLocalNote" : device.kind === "browser" ? "consoleActivityNote" : "consoleCliNote"))),
+    device.kind === "local" ? h("div", { className: "hc-detail-actions" }, button(t("consoleSignOutLocal"), "console-local-signout", async () => {
+      if (await ask({ title: t("consoleSignOutLocalTitle"), message: t("consoleSignOutLocalBody"), confirm: t("consoleSignOutLocal"), destructive: true }) !== "confirm") return;
+      try { await api("local-sessions", "DELETE"); toast(t("consoleSignOutLocalDone")); await refresh(); }
+      catch (error) { toast(message(error), "error"); }
+    }, "danger")) : h("div", { className: "hc-detail-actions" }, button(t("consoleRemove"), "console-revoke", async () => {
       if (await ask({ title: t("consoleRemoveTitle", { name: device.name }), message: t("consoleRemoveBody"),
         confirm: t("consoleRemove"), destructive: true }) !== "confirm") return;
       try { await api(`devices/${encodeURIComponent(device.id)}`, "DELETE"); select({ kind: "devices" }); await refresh(); }

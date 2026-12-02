@@ -21,6 +21,8 @@ export interface HostPaths {
   data: string; settings: string; credentials: string; devices: string; pairing: string; logs: string; profiles: string;
 }
 export const personalAgentEnabled = () => process.env.OPENOX_PERSONAL_AGENT === "1";
+/** Decision 0042: the Host machine has its own fixed, non-revocable entry. */
+export const localHostEntryEnabled = () => process.env.OPENOX_LOCAL_HOST_ENTRY === "1";
 export const museParityEnabled = () => personalAgentEnabled() && process.env.OPENOX_MUSE_PARITY === "1";
 export const evidenceOnlyEnabled = () => museParityEnabled() && process.env.OPENOX_EVIDENCE_ONLY === "1";
 export const agentInterpretationEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_AGENT_INTERPRETATION === "1";

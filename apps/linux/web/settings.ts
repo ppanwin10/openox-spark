@@ -21,6 +21,8 @@ export type Settings = { host: { id: string; version: string }; profile: { id: s
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
   features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
+/** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
+const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
 export type SettingsTab = "general" | "connections" | "models" | "profile" | "security" | "about" | "permissions" | "services" | "repositories" | "secrets"
   | "wallet" | "channels" | "data" | "voice" | "help" | "legal" | "browser" | "skills" | "folders" | "websearch" | "shopping" | "voiceinput";
 export type Theme = "system" | "light" | "dark";
@@ -431,7 +433,7 @@ function museGeneral(target: HTMLElement, settings: Settings, live: () => boolea
 }
 
 async function museDevices(target: HTMLElement, _settings: Settings, live: () => boolean) {
-  const { devices, current: me } = await api<{ devices: Device[]; current: string }>("/api/devices");
+  const listed = await api<{ devices: Device[]; current: string }>("/api/devices"), devices = listed.devices.map(named), me = listed.current;
   if (!live()) return;
   if (deviceView) {
     const device = devices.find(item => item.id === deviceView);
@@ -459,7 +461,7 @@ async function museDevices(target: HTMLElement, _settings: Settings, live: () =>
       row({ title: "OS", control: h("span", { className: "setting-value" }, t("museOSNotReported")), testID: "muse-device-os" }));
     details.classList.add("muse-device-details");
     swap(target, details,
-    device.id === me ? null : group(null, row(richSettings() ? { title: t("revokeAccess"), description: t("revokeBody"), control: revoke } : { title: t("revoke"), control: revoke })));
+    device.id === me || device.kind === "local" ? null : group(null, row(richSettings() ? { title: t("revokeAccess"), description: t("revokeBody"), control: revoke } : { title: t("revoke"), control: revoke })));
     return;
   }
   heading(t("devices"), false);
@@ -852,12 +854,13 @@ async function profile(target: HTMLElement, settings: Settings, live: () => bool
 }
 
 async function security(target: HTMLElement, _settings: Settings, live: () => boolean) {
-  const [{ devices, current: me }, { approvals }] = await Promise.all([api<{ devices: Device[]; current: string }>("/api/devices"), api<{ approvals: Approval[] }>("/api/approvals")]);
+  const [listed, { approvals }] = await Promise.all([api<{ devices: Device[]; current: string }>("/api/devices"), api<{ approvals: Approval[] }>("/api/approvals")]);
+  const devices = listed.devices.map(named), me = listed.current;
   if (!live()) return;
   const deviceRows = devices.map(device => row({ testID: "device-row",
     title: h("span", { className: "name-line" }, device.name, device.id === me ? tag(t("thisDevice")) : null),
     description: t("lastSeen", { time: device.lastSeenAt ? relativeTime(Date.parse(device.lastSeenAt)) : t("never") }),
-    control: device.id === me ? null : button(t("revoke"), "device-revoke", async () => {
+    control: device.id === me || device.kind === "local" ? null : button(t("revoke"), "device-revoke", async () => {
       if (await ask({ title: t("revokeTitle", { name: device.name }), message: t("revokeBody"), confirm: t("revoke"), destructive: true, testID: "security-revoke-confirm" }) !== "confirm") return;
       await api(`/api/devices/${device.id}`, { method: "DELETE" }).then(() => renderBody(), failed);
     }) }));

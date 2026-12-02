@@ -2,8 +2,8 @@ import { isUtf8 } from "node:buffer";
 import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
-import { multiBrowserEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
-import { AuthError, clearedCookie, deviceCookie, requestToken, type DeviceInfo } from "./auth";
+import { localHostEntryEnabled, multiBrowserEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
+import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestToken, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { machineURL } from "./host";
 import { HTTPError, json, payload, bodyBytes } from "./http";
@@ -551,6 +551,7 @@ async function devices(host: Host, request: Request, parts: string[], device: De
     return json({ ...pairing, url: invitation(origin, pairing.code, local), appScan: !!local?.ca && local.url === origin }, { status: 201 });
   }
   if (parts[0] && request.method === "DELETE") {
+    if (parts[0] === localDeviceID) throw new HTTPError(409, "This computer's own entry can't be removed. Sign out its browsers from the Host console.");
     if (!await host.devices.revoke(parts[0])) throw new HTTPError(404, "Device not found");
     host.logs.info("devices", `device revoked id=${parts[0]} by=${device.id}`);
     host.emit({ type: "devices" });
@@ -595,6 +596,7 @@ async function canvas(host: Host, request: Request, parts: string[], device: Dev
   return outcomes(host, host.pageCalls.call(session, String(body.function ?? ""), body.arguments ?? {}));
 }
 
+const lastLocalEntry = new WeakMap<Host, number>();
 export async function handleAPI(host: Host, request: Request, url: URL) {
   const parts = url.pathname.slice(5).split("/").filter(Boolean).map(decodeURIComponent);
   const [group, ...rest] = parts;
@@ -603,7 +605,22 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     if (group === "push" && rest.join("/") === "worker.js" && request.method === "GET") return pushWorker();
     const device = await host.devices.authenticate(requestToken(request, host.browserCookieName));
     if (group === "session" && request.method === "GET") {
-      return json({ paired: !!device, device: device ?? null, host: { id: host.hostID, version: host.version, connectionId: host.settings.profile.id }, profile: device ? host.settings.profile : null });
+      // Decision 0042: on the Host's own workspace address, the pairing page can offer "Open on this Mac".
+      const localEntry = !device && localHostEntryEnabled() && !!host.localWorkspaceOrigin && connectionOrigin(request) === host.localWorkspaceOrigin;
+      return json({ paired: !!device, device: device ?? null, host: { id: host.hostID, version: host.version, connectionId: host.settings.profile.id }, profile: device ? host.settings.profile : null,
+        ...(localEntry ? { localEntry } : {}) });
+    }
+    if (group === "local-entry") {
+      const origin = host.localWorkspaceOrigin;
+      if (!localHostEntryEnabled() || !origin || rest.length || request.method !== "POST") return problem(404, "Local entry is not enabled on this Host.");
+      if (request.headers.get("origin") !== origin || connectionOrigin(request) !== origin) return problem(403, "Use this Host's workspace address on this computer.");
+      if (Date.now() - (lastLocalEntry.get(host) ?? 0) < 3_000) return problem(429, "The workspace is already opening. Wait a moment.");
+      lastLocalEntry.set(host, Date.now());
+      // The Host opens the link in its owner's desktop session; the page that asked never sees the grant.
+      const { grant } = host.devices.createWorkspaceGrant();
+      await host.openURL(`${origin}/#/local-workspace/${grant}`);
+      host.logs.info("devices", "local entry opened by the Host for its own machine");
+      return json({ opening: true }, { status: 202 });
     }
     if (group === "local-workspace") {
       const origin = host.localWorkspaceOrigin;
@@ -633,7 +650,8 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     if (!device) return problem(401, "Pair this device first");
     if (group === "data-controls") return await host.dataControls.route(request, url, rest, device.id);
     if (group === "logout" && request.method === "POST") {
-      await host.devices.revoke(device.id);
+      if (device.id === localDeviceID) await host.devices.endLocalSessions(requestToken(request, host.browserCookieName));
+      else await host.devices.revoke(device.id);
       host.emit({ type: "devices" });
       return json({ revoked: true }, { headers: { "set-cookie": clearedCookie(request, host.browserCookieName) } });
     }

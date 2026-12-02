@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunOutcome, type StreamUpdate } from "@openox/agent/linux";
-import { richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { localHostEntryEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, localMachines, machinePrefix, withSendTimes, withoutMachine } from "./providers";
 import { MediaClient } from "./media";
@@ -94,6 +94,12 @@ export class Host {
   browser!: BrowserManager;
   localConnection: LocalConnection | null = null;
   localWorkspaceOrigin: string | null = null;
+  /** Opens a link in the Host owner's desktop session (BROWSER, else the system opener). Tests replace it. */
+  openURL = async (url: string) => {
+    const command = process.env.BROWSER || (process.platform === "darwin" ? "/usr/bin/open" : "xdg-open");
+    const child = Bun.spawn([command, url], { stdout: "ignore", stderr: "ignore" });
+    if (await child.exited) throw new Error("Could not open the workspace on this computer");
+  };
   readonly media = new MediaClient();
   notifications!: Notifications;
   private inbox?: Inbox;
@@ -133,6 +139,7 @@ export class Host {
     const settings = await loadSettings(paths);
     const providers = await Providers.open(paths.credentials, localMachines(settings), { vertexADC: vertexADCEnabled() });
     const devices = await Devices.open(paths);
+    if (localHostEntryEnabled()) await devices.ensureLocal(process.platform === "darwin" ? "This Mac (Host)" : "This computer (Host)");
     const host = new Host(options, paths, logs, settings, providers, devices);
     host.notifications = await Notifications.open(join(paths.data, "push.json"), logs, (process.env.OX_HOST_TEST_PUSH ?? "").split(",").map(origin => origin.trim()).filter(Boolean));
     if (personalAgentEnabled()) host.inbox = new Inbox(() => host.profile.inbox, host.notifications, logs, () => host.emit({ type: "notifications" }));

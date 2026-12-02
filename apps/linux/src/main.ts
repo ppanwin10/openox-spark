@@ -37,6 +37,7 @@ Options:
   --console             With serve: run a local console on this machine (status, pairing QR, devices,
                         and a code-free "Open workspace" for this computer's browser)
   --print               With console: print the one-time console link instead of opening it
+  --open                With serve --console: open the workspace on this computer once the Host is ready
   --local-network <ip> Add encrypted LAN access on an assigned private IPv4 address
                         (loopback remains available; requires OpenSSL)
 `;
@@ -67,7 +68,7 @@ function options(args: string[]) {
     if (argument === "--help" || argument === "-h") { console.log(usage); process.exit(0); }
     if (!argument.startsWith("--")) { positional.push(argument); continue; }
     const [key, inline] = argument.slice(2).split("=", 2) as [string, string | undefined];
-    if (key === "console" || key === "print") { values[key] = "1"; continue; }
+    if (key === "console" || key === "print" || key === "open") { values[key] = "1"; continue; }
     if (!["data", "listen", "port", "name", "url", "tls-cert", "tls-key", "local-network"].includes(key)) { console.error(`Unknown option --${key}\n\n${usage}`); process.exit(2); }
     const value = inline ?? args[++index];
     if (value === undefined) { console.error(`--${key} requires a value`); process.exit(2); }
@@ -156,6 +157,11 @@ if (command === "serve") {
     await chmod(record, 0o600);
     cleanup.push(async () => { await rm(record, { force: true }); await control.close(); });
     host.logs.info("console", `Local console ready; open it with: openox-host console --data <dir>`);
+    if (values.open) {
+      // The Host itself opens the workspace in its owner's desktop session (decision 0042).
+      const { grant } = host.devices.createWorkspaceGrant();
+      await host.openURL(`${loopback}/#/local-workspace/${grant}`).catch(error => host.logs.warning("console", `could not open the workspace: ${(error as Error).message}`));
+    }
   }
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));

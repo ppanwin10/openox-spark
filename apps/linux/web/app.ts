@@ -1046,8 +1046,8 @@ function connectEvents() {
 
 async function checkSession() {
   try {
-    const session = await api<{ paired: boolean; device: Device | null }>("/api/session");
-    if (!session.paired) { state.paired = false; events?.close(); renderPairing(); }
+    const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean }>("/api/session");
+    if (!session.paired) { state.paired = false; localEntry = session.localEntry === true; events?.close(); renderPairing(); }
   } catch {}
 }
 
@@ -1067,6 +1067,30 @@ function renderOffline() {
   if (museMode()) refreshMuseAgent();
 }
 
+/** Decision 0042: the Host's own address offers "Open on this Mac" (the Host opens a one-use link in its owner's session). */
+let localEntry = false;
+function localEntryCard() {
+  if (!localEntry) return null;
+  const mac = /Mac/.test(navigator.platform);
+  const status = h("p", { className: "muted pair-local-status", role: "status", "data-testid": "pair-local-status", hidden: true });
+  const open: HTMLButtonElement = h("button", { type: "button", className: "button primary wide large", "data-testid": "pair-local-open", onclick: async () => {
+    open.disabled = true;
+    try {
+      await api("/api/local-entry", { method: "POST" });
+      status.textContent = t("pairLocalOpening");
+      // If the link opened in another tab of this browser, the sign-in is shared: continue here too.
+      const watch = setInterval(() => {
+        if (!open.isConnected) { clearInterval(watch); return; }
+        void api<{ paired: boolean }>("/api/session").then(current => { if (current.paired && open.isConnected) { clearInterval(watch); void start(); } }, () => {});
+      }, 2000);
+      setTimeout(() => clearInterval(watch), 120_000);
+    } catch (error) { status.textContent = hostText(error instanceof Error ? error.message : String(error)); }
+    status.hidden = false;
+    setTimeout(() => { open.disabled = false; }, 3000);
+  } }, t(mac ? "pairLocalOpenMac" : "pairLocalOpenComputer")) as HTMLButtonElement;
+  return h("div", { className: "pair-local", "data-testid": "pair-local" }, h("p", { className: "muted" }, t(mac ? "pairLocalBodyMac" : "pairLocalBodyComputer")), open, status,
+    h("p", { className: "pair-local-or" }, t("pairLocalOr")));
+}
 function renderPairing() {
   foregroundRequest++; requestedNotice = undefined; clearForegroundNotices();
   if (museMode()) closeViewerIn(document.body);
@@ -1093,7 +1117,7 @@ function renderPairing() {
     : /Mac/.test(navigator.platform) ? "Mac" : /Win/.test(navigator.platform) ? "Windows" : "Browser";
   const name = h("input", { className: "field", value: guess, maxlength: 80, required: true, "aria-label": t("deviceName"), "data-testid": "pair-name" });
   if (linkedCode) code.value = linkedCode;
-  const button = h("button", { type: "submit", className: "button primary wide large", "data-testid": "pair-submit" }, t("pair"));
+  const button = h("button", { type: "submit", className: `button ${localEntry ? "secondary" : "primary"} wide large`, "data-testid": "pair-submit" }, t("pair"));
   const message = h("p", { className: "form-error", role: "alert", "data-testid": "pair-error" });
   const form = h("form", { className: "pair-card", onsubmit: async (event: Event) => {
     event.preventDefault();
@@ -1112,12 +1136,13 @@ function renderPairing() {
     }
   } },
     h("img", { src: "/icon.svg", alt: "", className: "pair-icon", width: 52, height: 52 }),
-    h("div", { className: "pair-heading" }, h("h1", {}, t("pairTitle")), h("p", { className: "muted" }, t("pairBody"))),
+    h("div", { className: "pair-heading" }, h("h1", {}, t(localEntry ? "pairLocalTitle" : "pairTitle")), localEntry ? null : h("p", { className: "muted" }, t("pairBody"))),
+    localEntryCard(),
     h("label", { className: "stack" }, h("span", { className: "label" }, t("pairCode")), code),
     h("label", { className: "stack" }, h("span", { className: "label" }, t("deviceName")), name),
     message, button);
   app.replaceChildren(h("main", { className: "pair-page" }, form));
-  (linkedCode ? button : code).focus();
+  (linkedCode ? button : localEntry ? form.querySelector<HTMLElement>('[data-testid="pair-local-open"]')! : code).focus();
 }
 
 function setCollapsed(collapsed: boolean) {
@@ -3422,12 +3447,13 @@ async function start() {
       throw new LocalWorkspaceError(error);
     }
   }
-  const session = await api<{ paired: boolean; device: Device | null }>("/api/session").catch(error => {
+  const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean }>("/api/session").catch(error => {
     if (local) throw new LocalWorkspaceError(error);
     throw error;
   });
   if (local && !session.paired) throw new LocalWorkspaceError("The browser did not retain its authorized session.");
   state.paired = session.paired;
+  localEntry = session.localEntry === true;
   if (!session.paired) { renderPairing(); return; }
   linkedCode = "";
   state.deviceID = session.device?.id ?? "";

@@ -2,7 +2,7 @@ import { createServer, createConnection, type Socket } from "node:net";
 import { chmod, lstat, mkdtemp, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Host } from "../src/host";
-import type { DeviceInfo } from "../src/auth";
+import { localDeviceID, type DeviceInfo } from "../src/auth";
 import { readJSON } from "../src/config";
 import { invitation } from "../src/connections";
 import { webAssets } from "../src/server";
@@ -142,9 +142,16 @@ export async function startHostConsole(host: ConsoleContext, origin: string, cer
           return json(runtime());
         }
         if (path === "api/pairing" && request.method === "POST") return json(await newPairing());
+        if (path === "api/local-sessions" && request.method === "DELETE") {
+          if (!await host.devices.endLocalSessions()) throw new ControlError(404, "This Host has no local entry");
+          host.logs.info("console", "browsers on this computer signed out by local operator");
+          host.emit({ type: "devices" });
+          return json({ signedOut: true });
+        }
         if (path.startsWith("api/devices/") && request.method === "DELETE") {
           const id = path.slice("api/devices/".length);
           if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id)) throw new ControlError(400, "Invalid pairing identifier");
+          if (id === localDeviceID) throw new ControlError(409, "This computer's own entry can't be removed. Sign out its browsers instead.");
           if (!await host.devices.revoke(id)) throw new ControlError(404, "The pairing no longer exists");
           host.logs.info("console", `device revoked by local operator id=${id}`);
           host.emit({ type: "devices" });

@@ -1,17 +1,20 @@
 import { rm, stat } from "node:fs/promises";
 import { readJSON, writeJSON, type HostPaths } from "./config";
 
-export type DeviceKind = "browser" | "cli";
-interface Device { id: string; name: string; kind: DeviceKind; tokenHash: string; createdAt: string; lastSeenAt: string | null }
+export type DeviceKind = "browser" | "cli" | "local";
+/** Decision 0042: the Host machine's own entry has a fixed id; its browsers are sessions under it, never separate devices. */
+export const localDeviceID = "local-host";
+interface LocalSession { hash: string; createdAt: string }
+interface Device { id: string; name: string; kind: DeviceKind; tokenHash: string; createdAt: string; lastSeenAt: string | null; sessions?: LocalSession[] }
 interface Pairing { hash: string; expiresAt: string; failures: number }
-export type DeviceInfo = Omit<Device, "tokenHash">;
+export type DeviceInfo = Omit<Device, "tokenHash" | "sessions">;
 export class AuthError extends Error {}
 
 export const cookieName = "ox_device";
 const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const pairingAttempts = 5;
 const digest = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
-const information = ({ tokenHash: _, ...device }: Device): DeviceInfo => device;
+const information = ({ tokenHash: _, sessions: __, ...device }: Device): DeviceInfo => device;
 const deviceName = (value: string) => value.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 80) || "Unnamed device";
 
 export class Devices {
@@ -67,10 +70,11 @@ export class Devices {
     if (!token?.startsWith("oxd_") || token.length > 200) return undefined;
     await this.reload();
     const hash = digest(token);
-    let device = this.devices.find(item => item.tokenHash === hash);
+    const match = (item: Device) => item.tokenHash === hash || !!item.sessions?.some(session => session.hash === hash);
+    let device = this.devices.find(match);
     if (!device) {
       await this.reload(false, false);
-      device = this.devices.find(item => item.tokenHash === hash);
+      device = this.devices.find(match);
     }
     if (!device) return undefined;
     const lastSeenAt = new Date().toISOString();
@@ -106,7 +110,40 @@ export class Devices {
       if (!expires || expires <= Date.now()) throw new AuthError("Local workspace authorization expired or was already used. Reopen from the Host console.");
       this.workspaceGrants.delete(hash);
       const current = await this.authenticate(token);
-      return current ? { device: current, token: null } : this.addLocked(name, "browser");
+      if (current) return { device: current, token: null };
+      return this.devices.some(device => device.id === localDeviceID) ? this.addLocalSessionLocked() : this.addLocked(name, "browser");
+    });
+  }
+
+  /** Creates the Host machine's fixed entry once (decision 0042). */
+  ensureLocal(name: string) {
+    return this.serialize(async () => {
+      await this.reload(true);
+      if (this.devices.some(device => device.id === localDeviceID)) return;
+      this.devices.unshift({ id: localDeviceID, name: deviceName(name), kind: "local", tokenHash: "", createdAt: new Date().toISOString(), lastSeenAt: null, sessions: [] });
+      await this.save();
+    });
+  }
+
+  private async addLocalSessionLocked() {
+    await this.reload(true);
+    const local = this.devices.find(device => device.id === localDeviceID)!;
+    const token = `oxd_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`;
+    local.sessions = [...(local.sessions ?? []), { hash: digest(token), createdAt: new Date().toISOString() }].slice(-32);
+    await this.save();
+    return { device: information(local), token };
+  }
+
+  /** Ends one browser's session on the Host machine, or all of them when no token is given. The entry itself stays. */
+  endLocalSessions(token?: string) {
+    return this.serialize(async () => {
+      await this.reload(true);
+      const local = this.devices.find(device => device.id === localDeviceID);
+      if (!local) return false;
+      const hash = token ? digest(token) : undefined;
+      local.sessions = hash ? (local.sessions ?? []).filter(session => session.hash !== hash) : [];
+      await this.save();
+      return true;
     });
   }
 
@@ -139,6 +176,7 @@ export class Devices {
   revoke(id: string) {
     return this.serialize(async () => {
       await this.reload(true);
+      if (id === localDeviceID) return false;
       const remaining = this.devices.filter(device => device.id !== id);
       if (remaining.length === this.devices.length) return false;
       this.devices = remaining;

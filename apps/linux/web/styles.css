@@ -2664,3 +2664,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-rich-pages] .permission-protocol .switch { border-width: 11px 10px; width: 56px; height: 44px; margin: -11px -10px; }
 }
 .settings-dialog:focus-visible { outline: none; }
+/* Decision 0042: "Open on this Mac" on the Host's own address, above the code form for other devices. */
+.pair-local { display: grid; gap: 12px; text-align: center; }
+.pair-local > p { margin: 0; font-size: 15px; line-height: 22px; }
+.pair-local-or { margin-top: 8px !important; padding-top: 16px; border-top: 1px solid var(--border-subtle); color: var(--text-secondary); font-size: 13px !important; line-height: 18px !important; }
