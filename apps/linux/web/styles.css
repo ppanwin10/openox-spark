@@ -2681,3 +2681,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .settings-info { display: grid; gap: 10px; }
 .settings-info p { margin: 0; color: var(--text-secondary); font-size: 14px; line-height: 20px; }
 .settings-info .mono { font-family: var(--mono); color: var(--text); overflow-wrap: anywhere; }
+/* Settings design: Data controls details fold under one row ("Supported files", "What's included", "What stays"). */
+.data-fold { margin-top: 12px; border-top: 1px solid var(--border-subtle); padding-top: 10px; }
+.data-fold > summary { cursor: pointer; color: var(--text-secondary); font-size: 14px; line-height: 20px; }
+.data-fold[open] > summary { margin-bottom: 8px; }

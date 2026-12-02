@@ -5064,6 +5064,46 @@ test("Settings design SD-02 with rich pages and no AI model, Models opens with o
   });
 })), 120_000);
 
+test("Settings design SD-03 with rich pages Data controls pages lead with one plain line and their button on the first phone screen; limits and scope are folded under details; Reset says what it deletes", async () => withRich(() => dataControlsFixture(async () => {
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  const jargon = /MEMORY\.md|SOUL|lineage|KiB|MiB|controller|declared|original owner|Host\b/;
+  await skillsBrowser(async open => {
+    for (const language of ["en", "zh-Hans"] as const) {
+      const page = await open(390, "light");
+      await page.evaluate(lang => localStorage.setItem("ox.language", lang), language);
+      await page.goto(`${base}/#/settings/data`); await page.reload();
+      await page.getByTestId("muse-data-import").waitFor();
+      const visibleText = () => page.getByTestId("settings-body").evaluate(node => {
+        const parts: string[] = [];
+        const walk = (element: Element) => { if (element.closest("details:not([open]) > :not(summary)")) return; for (const child of element.childNodes) child.nodeType === 3 ? parts.push(child.textContent ?? "") : child.nodeType === 1 && walk(child as Element); };
+        walk(node); return parts.join(" ");
+      });
+      if (language === "en") expect(await visibleText()).not.toMatch(jargon);
+      const inView = (id: string) => page.getByTestId(id).evaluate(node => { const box = node.getBoundingClientRect(); return box.bottom <= innerHeight && box.top >= 0; });
+      await page.getByTestId("muse-data-import").click();
+      await page.getByTestId("data-choose-file").waitFor();
+      expect(await inView("data-choose-file")).toBe(true);
+      expect(await page.getByTestId("data-import-limits").evaluate(node => (node as HTMLDetailsElement).open)).toBe(false);
+      if (language === "en") expect(await visibleText()).not.toMatch(jargon);
+      if (out) await page.screenshot({ path: join(out, `sd03-import-${language}.png`), animations: "disabled" });
+      await page.getByTestId("settings-back").click();
+      await page.getByTestId("muse-data-export").click();
+      await page.getByTestId("data-export-download").waitFor();
+      expect(await inView("data-export-download")).toBe(true);
+      if (language === "en") expect(await visibleText()).not.toMatch(jargon);
+      if (out) await page.screenshot({ path: join(out, `sd03-export-${language}.png`), animations: "disabled" });
+      await page.getByTestId("settings-back").click();
+      await page.getByTestId("muse-data-reset").click();
+      await page.getByTestId("data-reset-confirm").waitFor();
+      expect((await page.getByTestId("data-reset-confirm").innerText()).trim()).toBe(language === "en" ? "Delete chats and files" : "删除对话和文件");
+      if (language === "en") expect(await visibleText()).not.toMatch(jargon);
+      if (out) await page.screenshot({ path: join(out, `sd03-reset-${language}.png`), animations: "disabled", fullPage: true });
+      await page.getByTestId("data-reset-cancel").click();
+      await page.context().close();
+    }
+  });
+})), 120_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;

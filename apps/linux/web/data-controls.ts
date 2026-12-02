@@ -1,4 +1,5 @@
 import { api, APIError, download } from "./client";
+import { richDescribe } from "./explain";
 import { h, icon, loader } from "./dom";
 import { hostText, t, type StringKey } from "./i18n";
 import type { Settings } from "./settings";
@@ -17,6 +18,7 @@ const labels: Record<string, StringKey> = { conversations: "dcChats", tasks: "dc
   review: "dcReview", watches: "dcWatches", goals: "museGoals", spaces: "museLibrary", discoveryItems: "dcDiscovery", approvalHistory: "museApprovals",
   schedules: "dcSchedules", credentials: "dcCredentials", profileIdentity: "dcWorkspaceIdentity", HostSettings: "dcSettings", devices: "devices", reviewSettings: "dcReviewSettings" };
 
+const plainLabels: Record<string, StringKey> = { conversations: "dcChatsPlain", tasks: "dcTasksPlain" };
 export function mountDataControls(target: HTMLElement, settings: Settings, live: () => boolean, nav?: { title(text: string | null): void }) {
   const recoveryKey = `ox.data-controls.request.${settings.host.id}.${settings.profile.id}`;
   let intent: Intent | undefined, mode: "root" | "use" | "import" | "export" | "reset" | "proof" = "root", disposed = false, busy = false, view = 0;
@@ -39,8 +41,12 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
   const button = (text: string, testID: string, run: () => void, kind = "secondary") =>
     h("button", { type: "button", className: `button ${kind}`, "data-testid": testID, onclick: run }, text);
   const note = (text: string) => h("p", { className: "data-note" }, text);
+  // Settings design (rich pages): plain copy first; limits and scope fold under a details row.
+  const rich = document.documentElement.hasAttribute("data-rich-pages");
+  const k = (key: StringKey, plain: StringKey) => t(rich ? plain : key);
+  const fold = (summary: string, testID: string, ...nodes: Node[]) => h("details", { className: "data-fold", "data-testid": testID }, h("summary", {}, summary), ...nodes);
   const error = () => h("p", { className: "form-error data-feedback", role: "alert", hidden: true, "data-testid": "data-error" });
-  const showError = (element: HTMLElement, failure: unknown) => { element.textContent = hostText(failure instanceof Error ? failure.message : String(failure)); element.hidden = false; };
+  const showError = (element: HTMLElement, failure: unknown) => { element.textContent = richDescribe(failure, value => hostText(value instanceof Error ? value.message : String(value))); element.hidden = false; };
   const frame = (kind: typeof mode, ...nodes: Node[]) => {
     if (!active()) return;
     mode = kind; view++;
@@ -57,10 +63,10 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
   const counts = (values: Record<string, number>, testID: string) => {
     if (!values || Object.values(values).some(value => !Number.isSafeInteger(value) || value < 0)) throw new Error(t("personalDataInvalid"));
     return h("dl", { className: "data-counts", "data-testid": testID }, ...Object.entries(values).flatMap(([key, value]) =>
-      [h("dt", {}, labels[key] ? t(labels[key]!) : key), h("dd", {}, String(value))]));
+      [h("dt", {}, rich && plainLabels[key] ? t(plainLabels[key]!) : labels[key] ? t(labels[key]!) : key), h("dd", {}, String(value))]));
   };
-  const scope = () => h("div", { className: "data-scope" },
-    list(t("dcIncluded"), t("dcIncludedBody")), list(t("dcKept"), t("dcKeptBody")), note(t("dcNotBackup")));
+  const scope = () => rich ? h("div", { className: "data-scope" }, list(t("dcIncludedPlain"), t("dcIncludedPlainBody")), list(t("dcKeptPlain"), t("dcKeptPlainBody")), note(t("dcNotBackupPlain")))
+    : h("div", { className: "data-scope" }, list(t("dcIncluded"), t("dcIncludedBody")), list(t("dcKept"), t("dcKeptBody")), note(t("dcNotBackup")));
 
   async function proof(value: Intent) {
     frame("proof", subhead(t(value.kind === "import" ? "dcImportResult" : "dcResetResult")));
@@ -114,18 +120,18 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
       if (intent && showProof) { await proof(intent); return; }
       const privacy = h("section", { className: "settings-card data-privacy", "data-testid": "muse-data-privacy" },
         icon("shield", 24), h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, t("dcPrivacy")),
-          h("div", { className: "setting-description" }, t("dcPrivacyBody")), h("button", { type: "button", className: "data-learn-more", "data-testid": "muse-data-learn-more", onclick: use }, t("dcLearnMore"))));
+          h("div", { className: "setting-description" }, k("dcPrivacyBody", "dcPrivacyBodyPlain")), h("button", { type: "button", className: "data-learn-more", "data-testid": "muse-data-learn-more", onclick: use }, t("dcLearnMore"))));
       const training = h("input", { type: "checkbox", role: "switch", className: "switch", disabled: true, "aria-label": t("dcTraining"), "aria-checked": "false",
-        "data-testid": "muse-data-training", title: t("dcTrainingBody") });
+        "data-testid": "muse-data-training", title: k("dcTrainingBody", "dcTrainingPlain") });
       const action = (title: string, id: string, run: () => void) => h("button", { type: "button", className: "setting-row link-row", "data-testid": id,
         disabled: state.resetPending, onclick: run }, h("span", { className: "setting-text" }, h("span", { className: "setting-title" }, title)), icon("chevron", 16));
       frame("root", privacy,
         h("section", { className: "data-training" }, h("div", { className: "settings-card setting-row", "data-testid": "data-training-card" },
-          h("span", { className: "setting-title" }, t("dcTraining")), training), h("p", { className: "data-root-note" }, t("dcTrainingBody"))),
+          h("span", { className: "setting-title" }, t("dcTraining")), training), h("p", { className: "data-root-note" }, k("dcTrainingBody", "dcTrainingPlain"))),
         h("div", { className: "settings-card data-actions", "data-testid": "data-actions-card" },
           action(t("dcImport"), "muse-data-import", importView), action(t("dcExport"), "muse-data-export", exportView)),
         h("section", { className: "data-danger" }, h("button", { type: "button", className: "settings-card setting-row data-reset", "data-testid": "muse-data-reset",
-          disabled: state.resetPending, onclick: () => void resetView() }, t("dcReset")), h("p", { className: "data-root-note" }, t("dcResetBody"))));
+          disabled: state.resetPending, onclick: () => void resetView() }, t("dcReset")), h("p", { className: "data-root-note" }, k("dcResetBody", "dcResetBodyPlain"))));
       if (intent) target.querySelector(".muse-data-page")!.append(button(t("dcVerify"), "data-verify-pending", () => void proof(intent!)));
     } catch (failure) {
       if (!active() || view !== version) return;
@@ -135,6 +141,12 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
   }
 
   function use() {
+    if (rich) {
+      frame("use", subhead(t("dcContentUse")), h("div", { "data-testid": "data-use-details" },
+        list(t("dcStaysTitle"), t("dcStaysBody", { host: settings.host.id })), list(t("dcSentTitle"), t("dcSentBody")),
+        list(t("dcNotSentTitle"), t("dcNotSentBody")), list(t("dcPasswordsTitle"), t("dcPasswordsBody"))));
+      return;
+    }
     frame("use", subhead(t("dcContentUse")), h("div", { "data-testid": "data-use-details" },
       list(t("dcOnHost"), t("dcOnHostBody")), list(t("dcModelUse"), t("dcModelUseBody")), list(t("dcTraining"), t("dcTrainingBody")),
       list(t("dcProtection"), t("dcProtectionBody")), scope()));
@@ -147,10 +159,12 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
     const input = h("input", { type: "file", accept: ".txt,.md,.zip,.conversation", hidden: true, "aria-label": t("chooseFile"), "data-testid": "data-import-file" });
     const sourceName = h("p", { className: "data-note", "data-testid": "data-import-source", hidden: true });
     const selected = new Map<string, { sourceId: string; text: HTMLInputElement }>();
-    const save = button(t("dcCreateDrafts"), "data-import-save", () => void commit(), "primary"); save.disabled = true;
+    const save = button(k("dcCreateDrafts", "dcAddToReview"), "data-import-save", () => void commit(), "primary"); save.disabled = true;
     const cancel = button(t("cancel"), "data-import-cancel", () => { for (const abort of controllers) abort.abort(); busy = false; cancelStage(); void root(); });
-    frame("import", subhead(t("dcImport")), note(t("dcImportBody")), note(t("dcImportLimits")),
-      h("div", { className: "data-file-picker" }, h("label", { className: "button secondary data-file-button", "data-testid": "data-choose-file" }, t("chooseFile"), input), sourceName),
+    const picker = h("div", { className: "data-file-picker" }, h("label", { className: "button secondary data-file-button", "data-testid": "data-choose-file" }, t("chooseFile"), input), sourceName);
+    if (rich) frame("import", subhead(t("dcImport")), note(t("dcImportPlain")), picker,
+      fold(t("dcSupportedFiles"), "data-import-limits", note(t("dcImportLimitsPlain"))), progress, preview, failure, h("div", { className: "data-buttons" }, cancel, save));
+    else frame("import", subhead(t("dcImport")), note(t("dcImportBody")), note(t("dcImportLimits")), picker,
       progress, preview, failure, h("div", { className: "data-buttons" }, cancel, save));
     const version = view;
     const valid = () => selected.size > 0 && selected.size <= 20 && [...selected.values()].every(value => value.text.value.trim() && !/[\r\n\0]/.test(value.text.value) && value.text.value.length <= 1_000);
@@ -165,7 +179,7 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
         if (!active() || view !== version) return;
         if (value.token !== id || !Array.isArray(value.sources) || value.sources.length > 2_000) throw new Error(t("personalDataInvalid"));
         sourceName.textContent = file.name; sourceName.hidden = false;
-        preview.replaceChildren(note(t("dcPreviewPassive")), h("p", { className: "data-note", "data-testid": "data-preview-excluded" }, t("dcExcludedTurns", { count: value.excludedMessages })),
+        preview.replaceChildren(note(k("dcPreviewPassive", "dcPreviewPlain")), h("p", { className: "data-note", "data-testid": "data-preview-excluded" }, t("dcExcludedTurns", { count: value.excludedMessages })),
           ...value.sources.map(source => {
             if (!/^source-\d+$/.test(source.id) || !["user", "owner"].includes(source.role) || typeof source.text !== "string") throw new Error(t("personalDataInvalid"));
             const fact = h("input", { type: "text", className: "field", maxlength: 1_000, "aria-label": t("dcFact"), "data-testid": `data-fact-${source.id}`, hidden: true, autocomplete: "off" });
@@ -209,23 +223,25 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
 
   function exportView() {
     const failure = error(), state = h("p", { className: "data-feedback", role: "status", "data-testid": "data-download-state" });
-    const start = button(t("dcDownload"), "data-export-download", () => void exportContent(), "primary");
-    frame("export", subhead(t("dcExport")), h("div", { "data-testid": "data-export-scope" }, note(t("dcSensitiveExport")), scope(), note(t("dcExportLimits"))), state, failure, start);
+    const start = button(k("dcDownload", "dcDownloadPlain"), "data-export-download", () => void exportContent(), "primary");
+    if (rich) frame("export", subhead(t("dcExport")), note(t("dcExportPlain")), start, state, failure,
+      fold(t("dcWhatsIncluded"), "data-export-scope", scope(), note(t("dcExportLimitsPlain"))));
+    else frame("export", subhead(t("dcExport")), h("div", { "data-testid": "data-export-scope" }, note(t("dcSensitiveExport")), scope(), note(t("dcExportLimits"))), state, failure, start);
     const version = view;
     async function exportContent() {
       if (busy) return;
-      busy = true; start.disabled = true; failure.hidden = true; state.textContent = t("dcPreparingDownload");
+      busy = true; start.disabled = true; failure.hidden = true; state.textContent = k("dcPreparingDownload", "dcPreparingPlain");
       const abort = controller();
       try {
         await download("/api/data-controls/exports", "OpenOx-content.zip", { method: "POST", json: {}, signal: abort.signal });
-        if (active() && view === version) state.textContent = t("dcDownloadStarted");
+        if (active() && view === version) state.textContent = k("dcDownloadStarted", "dcDownloadStartedPlain");
       } catch (failureValue) { if (active() && view === version && !abort.signal.aborted) { state.textContent = ""; showError(failure, failureValue); } }
       finally { controllers.delete(abort); busy = false; start.disabled = false; }
     }
   }
 
   async function resetView() {
-    const failure = error(), pending = h("div", { className: "data-loading", "data-testid": "data-loading", role: "status" }, loader(20), t("dcReadingSummary"));
+    const failure = error(), pending = h("div", { className: "data-loading", "data-testid": "data-loading", role: "status" }, loader(20), k("dcReadingSummary", "dcReadingSummaryPlain"));
     frame("reset", subhead(t("dcReset")), pending, failure);
     const version = view, abort = controller();
     try {
@@ -233,7 +249,7 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
       if (!active() || view !== version) return;
       if (!safeID(prepared.requestId) || !safeID(prepared.confirmationId) || prepared.profileId !== settings.profile.id || !Number.isSafeInteger(prepared.epoch)) throw new Error(t("personalDataInvalid"));
       const phrase = h("input", { type: "text", className: "field", autocomplete: "off", spellcheck: "false", "aria-label": t("dcPhrase"), "data-testid": "data-reset-phrase" });
-      const confirm = button(t("dcConfirmReset"), "data-reset-confirm", () => void submit(), "danger"); confirm.disabled = true;
+      const confirm = button(k("dcConfirmReset", "dcConfirmResetPlain"), "data-reset-confirm", () => void submit(), "danger"); confirm.disabled = true;
       const reload = button(t("dcReloadSummary"), "data-reset-reload", () => {
         void api(`/api/data-controls/resets/${prepared.requestId}`, { method: "DELETE" }).catch(() => {});
         void resetView();
@@ -242,7 +258,12 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
         void api(`/api/data-controls/resets/${prepared.requestId}`, { method: "DELETE" }).catch(() => {}); void root();
       });
       phrase.addEventListener("input", () => { confirm.disabled = phrase.value !== "RESET" || busy; });
-      frame("reset", subhead(t("dcReset")), h("p", { className: "data-workspace", "data-testid": "data-reset-workspace" }, t("dcWorkspace", { name: settings.profile.name })),
+      if (rich) frame("reset", subhead(t("dcReset")), note(t("dcResetPlain", { name: settings.profile.name })),
+        h("h4", {}, t("dcWillDelete")), counts(prepared.summary.deleted, "data-delete-counts"),
+        h("label", { className: "stack" }, h("span", { className: "label" }, t("dcPhrasePlain")), phrase), failure,
+        h("div", { className: "data-buttons" }, cancel, reload, confirm),
+        fold(t("dcWhatStays"), "data-reset-scope", counts(prepared.summary.kept, "data-keep-counts"), scope()));
+      else frame("reset", subhead(t("dcReset")), h("p", { className: "data-workspace", "data-testid": "data-reset-workspace" }, t("dcWorkspace", { name: settings.profile.name })),
         note(t("dcResetWarning")), h("h4", {}, t("dcWillDelete")), counts(prepared.summary.deleted, "data-delete-counts"),
         h("h4", {}, t("dcKept")), counts(prepared.summary.kept, "data-keep-counts"), scope(),
         h("label", { className: "stack" }, h("span", { className: "label" }, t("dcPhrase")), phrase), failure,
