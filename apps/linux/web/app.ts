@@ -2962,8 +2962,8 @@ function runFailure(message: string) {
   return h("div", { className: "muse-run-problem", "data-testid": "run-error", role: "alert" },
     h("p", { className: "request-title", "data-testid": "run-error-title" }, model ? model.title : t(unverified ? "sourceUnverifiedTitle" : "replyFailedTitle")),
     h("p", { className: "request-note" }, model ? model.body : t(unverified ? "sourceUnverifiedBody" : "replyFailedBody")),
-    model?.fix === "models" ? h("button", { type: "button", className: "button secondary small", "data-testid": "run-error-models", onclick: () => runFix("models") }, t("errOpenModels")) : null,
-    h("details", { className: "toast-details", "data-testid": "run-error-details" }, h("summary", { "data-testid": "run-error-details-toggle" }, t("technicalDetails")), h("pre", { className: "request-detail" }, message)));
+    h("details", { className: "toast-details", "data-testid": "run-error-details" }, h("summary", { "data-testid": "run-error-details-toggle" }, t("technicalDetails")), h("pre", { className: "request-detail" }, message)),
+    model?.fix === "models" ? h("button", { type: "button", className: "button secondary small", "data-testid": "run-error-models", onclick: () => runFix("models") }, t("errOpenModels")) : null);
 }
 
 function agentContent(block: Block, previous: HTMLElement | undefined, resolve: Resolve, pending: boolean) {

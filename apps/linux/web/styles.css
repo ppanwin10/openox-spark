@@ -2685,3 +2685,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .data-fold { margin-top: 12px; border-top: 1px solid var(--border-subtle); padding-top: 10px; }
 .data-fold > summary { cursor: pointer; color: var(--text-secondary); font-size: 14px; line-height: 20px; }
 .data-fold[open] > summary { margin-bottom: 8px; }
+/* Clear errors: the failure card's actions (Open Models, Try again) are compact and sit side by side under the details. */
+:root[data-rich-pages] .muse-run-problem { grid-template-columns: auto auto 1fr; }
+:root[data-rich-pages] .muse-run-problem > :not(.button) { grid-column: 1 / -1; }
+:root[data-rich-pages] .muse-run-problem > .button { justify-self: start; }
