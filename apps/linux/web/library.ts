@@ -1,3 +1,4 @@
+import { richDescribe } from "./explain";
 import type { LibraryCategory, LibraryItem, Space } from "@openox/agent/linux";
 import { api, APIError, ask, clearInfoToasts, deferRefreshWhileDialogOpen, failed, formDialog, getContentEpoch, menu, relativeTime, returnFocus, sheet, toast, type MenuItem } from "./client";
 import { keepFocus, type PageHost } from "./capabilities";
@@ -22,7 +23,8 @@ export const isLibrarySection = (value: string): value is LibrarySection => sect
 const queries = new Map<LibrarySection, string>(), sorts = new Map<LibrarySection, "name" | "modified">();
 let generation = 0, searchTimer: ReturnType<typeof setTimeout> | undefined, refreshTimer: ReturnType<typeof setTimeout> | undefined;
 let active: { context: PageHost; lifetime: AbortController; refresh(): void; busy(): boolean } | undefined;
-const describe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch" ? t("requestResultUnavailable") : hostText(error instanceof Error ? error.message : String(error));
+const legacyDescribe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch" ? t("requestResultUnavailable") : hostText(error instanceof Error ? error.message : String(error));
+const describe = (error: unknown) => richDescribe(error, legacyDescribe);
 const spaceRow = (row: Row): row is Space => "fileId" in row;
 /** Rich pages (decision 0041): Muse's space cards show a live, script-free preview of the page and "Space · day". */
 const richPages = () => document.documentElement.hasAttribute("data-rich-pages");

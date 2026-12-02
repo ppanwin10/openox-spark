@@ -1,3 +1,4 @@
+import { explain, runFix } from "./explain";
 import { h, icon, loader, type IconName } from "./dom";
 import { closeOpen, copyText, patchMarkdown, type Resolve } from "./markdown";
 import { firstRun } from "./onboarding";
@@ -2955,9 +2956,13 @@ function downloadedTextCard(path: string) {
 
 function runFailure(message: string) {
   const unverified = message.includes("No source-bound reply was finalized");
+  // Rich pages: a recognised model problem says what it is and offers its fix (Open Models).
+  const known = !unverified && richPagesOn() ? explain(new Error(message)) : undefined;
+  const model = known && ["modelMissing", "keyRejected", "rateLimited", "modelOffline"].includes(known.cause) ? known : undefined;
   return h("div", { className: "muse-run-problem", "data-testid": "run-error", role: "alert" },
-    h("p", { className: "request-title", "data-testid": "run-error-title" }, t(unverified ? "sourceUnverifiedTitle" : "replyFailedTitle")),
-    h("p", { className: "request-note" }, t(unverified ? "sourceUnverifiedBody" : "replyFailedBody")),
+    h("p", { className: "request-title", "data-testid": "run-error-title" }, model ? model.title : t(unverified ? "sourceUnverifiedTitle" : "replyFailedTitle")),
+    h("p", { className: "request-note" }, model ? model.body : t(unverified ? "sourceUnverifiedBody" : "replyFailedBody")),
+    model?.fix === "models" ? h("button", { type: "button", className: "button secondary small", "data-testid": "run-error-models", onclick: () => runFix("models") }, t("errOpenModels")) : null,
     h("details", { className: "toast-details", "data-testid": "run-error-details" }, h("summary", { "data-testid": "run-error-details-toggle" }, t("technicalDetails")), h("pre", { className: "request-detail" }, message)));
 }
 

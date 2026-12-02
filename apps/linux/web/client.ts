@@ -1,5 +1,6 @@
 import { h, icon, loader, type IconName } from "./dom";
 import { hostText, locale, t } from "./i18n";
+import { explain, fixLabel, runFix } from "./explain";
 
 let unauthorized = () => {};
 export function onUnauthorized(handler: () => void) { unauthorized = handler; }
@@ -57,7 +58,7 @@ export function placeToasts() {
   return region;
 }
 
-export function toast(message: string, kind: "info" | "error" = "info", detail?: string) {
+export function toast(message: string, kind: "info" | "error" = "info", detail?: string, extra?: { body?: string; action?: { label: string; run(): void } }) {
   const region = placeToasts();
   const muse = document.documentElement.hasAttribute("data-muse");
   if (!muse && !region.matches(":popover-open")) region.showPopover();
@@ -67,10 +68,13 @@ export function toast(message: string, kind: "info" | "error" = "info", detail?:
   if (repeated) { if (kind === "error") region.append(repeated); else linger(repeated); return; }
   if (muse && kind === "error") closeOpenMenu();
   if (kind === "error") visible.slice(0, Math.max(0, visible.length - 2)).forEach(dismissToast);
-  const content = detail ? h("div", { className: "toast-copy" }, h("span", {}, message),
-    h("details", { className: "toast-details" }, h("summary", { "data-testid": "toast-details-toggle" }, t("technicalDetails")),
-      h("p", { "data-testid": "toast-technical-detail" }, detail))) : h("span", {}, message);
-  const element = h("div", { className: `toast ${kind}`, "data-testid": `toast-${kind}`, "data-message": identity }, icon(kind === "error" ? "warning" : "check", 16), content);
+  const content = detail || extra?.body || extra?.action ? h("div", { className: "toast-copy" }, h(extra?.body ? "strong" : "span", {}, message),
+    extra?.body ? h("span", { className: "toast-body" }, extra.body) : null,
+    detail ? h("details", { className: "toast-details" }, h("summary", { "data-testid": "toast-details-toggle" }, t("technicalDetails")),
+      h("p", { "data-testid": "toast-technical-detail" }, detail)) : null,
+    extra?.action ? h("button", { type: "button", className: "button secondary small toast-action", "data-testid": "toast-action",
+      onclick: () => { dismissToast(element); extra.action!.run(); } }, extra.action.label) : null) : h("span", {}, message);
+  const element: HTMLElement = h("div", { className: `toast ${kind}`, "data-testid": `toast-${kind}`, "data-message": identity }, icon(kind === "error" ? "warning" : "check", 16), content);
   if (kind === "error") element.append(h("button", { type: "button", className: "toast-close", "aria-label": t("dismiss"), title: t("dismiss"), "data-testid": "toast-dismiss",
     onclick: () => dismissToast(element) }, icon("close", 14)));
   region.append(element);
@@ -90,6 +94,11 @@ function linger(element: HTMLElement) {
 export const failed = (error: unknown, unverified?: string) => {
   const message = error instanceof Error ? error.message : String(error);
   if (unverified && document.documentElement.hasAttribute("data-muse") && (!(error instanceof APIError) || error.status === 408 || error.status >= 500)) toast(unverified, "error", hostText(message));
+  else if (document.documentElement.hasAttribute("data-rich-pages")) {
+    // Rich pages: a plain title and line, the original under Technical details, and the fix when there is one.
+    const explained = explain(error), fix = explained.fix && explained.fix !== "retry" ? explained.fix : undefined;
+    toast(explained.title, "error", explained.detail || undefined, { body: explained.body, ...(fix ? { action: { label: fixLabel(fix), run: () => runFix(fix) } } : {}) });
+  }
   else if (document.documentElement.hasAttribute("data-muse") && /^EACCES: permission denied(?:,|$)/.test(message)) toast(t("hostFileAccessDenied"), "error", message);
   else if (document.documentElement.hasAttribute("data-muse") && message === "Failed to fetch") toast(t("requestResultUnavailable"), "error");
   else if (document.documentElement.hasAttribute("data-muse") && message === "Files are limited to 32 MiB") toast(t("attachmentLimit"), "error");

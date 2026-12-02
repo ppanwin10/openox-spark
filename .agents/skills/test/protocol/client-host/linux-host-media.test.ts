@@ -318,7 +318,7 @@ test("Voice settings VA-01–05 with rich pages, Settings → Voice and avatar l
           await page.goto(`${origin}/#/settings/voice`);
           await page.getByTestId("voice-unavailable").waitFor({ timeout: 15_000 });
           const text = await page.getByTestId("settings-body").innerText();
-          expect(text).toContain("isn't answering");
+          expect(text).toContain("Read aloud isn't available on this computer");
           expect(text).not.toContain("JSON");
           expect(await page.getByTestId("voice-retry").count()).toBe(1);
           if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "voice-settings-down-390.png") });

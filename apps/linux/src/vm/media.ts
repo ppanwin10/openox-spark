@@ -174,7 +174,8 @@ export const mediaModule: VMFactory = (context: VMContext) => {
           try { return await work(); }
           catch (error) {
             if (!(error instanceof MediaError)) throw error;
-            throw new HTTPError(error.kind === "unreachable" ? 503 : error.status >= 400 && error.status < 600 ? error.status : 502, error.message);
+            throw new HTTPError(error.kind === "unreachable" ? 503 : error.status >= 400 && error.status < 600 ? error.status : 502, error.message,
+              error.kind === "unreachable" || error.kind === "timeout" || error.kind === "not_installed" ? "speech_unavailable" : undefined);
           }
         };
         if (parts.length === 1 && parts[0] === "transcriptions" && request.method === "POST") {

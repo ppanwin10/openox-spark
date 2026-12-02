@@ -1,3 +1,4 @@
+import { richDescribe } from "./explain";
 import type { AgentIdentity, ApprovalReceipt, SoulSnapshot } from "@openox/agent/linux";
 import { api, APIError, ask, closeOnBackdrop, deferRefreshWhileDialogOpen, failed, formDialog, hostConsole, menu, openHostConsole, placeToasts, relativeTime, sheet, toast } from "./client";
 import { h, icon, type IconName } from "./dom";
@@ -55,8 +56,9 @@ export function remountComputer() {
   return true;
 }
 type Identity = { available: boolean; documentAvailable?: boolean; agent: AgentIdentity; soul: SoulSnapshot };
-const describe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch"
+const legacyDescribe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch"
   ? t("museReadFailed") : hostText(error instanceof Error ? error.message : String(error));
+const describe = (error: unknown) => richDescribe(error, legacyDescribe);
 const when = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
 const unknownSave = (error: unknown) => !(error instanceof APIError) || error.status >= 500;
 function validAgent(value: AgentIdentity) {

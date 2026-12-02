@@ -1,3 +1,4 @@
+import { richDescribe, explain, sentence } from "./explain";
 import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, openHostConsole, relativeTime, returnFocus, toast, type MenuItem, placeToasts } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { hostText, languagePreference, locale, t } from "./i18n";
@@ -309,8 +310,8 @@ function renderBody() {
     voiceinput: richSettings() && host.settings()?.features?.voiceInput ? museVoiceInput : profile }[current];
   return Promise.resolve(run(target, settings, live)).catch(error => {
     if (!live()) return;
-    const message = museSettings() && error instanceof TypeError && (error.message === "Failed to fetch" || error.message === "Load failed")
-      ? t("museReadFailed") : hostText(error instanceof Error ? error.message : String(error));
+    const message = richDescribe(error, error => museSettings() && error instanceof TypeError && (error.message === "Failed to fetch" || error.message === "Load failed")
+      ? t("museReadFailed") : hostText(error instanceof Error ? error.message : String(error)));
     if (museSettings()) swap(target, h("p", { className: "form-error", role: "alert", "data-testid": "muse-settings-error" }, message),
       button(t("museRetry"), "muse-settings-retry", renderBody));
     else swap(target, group(null, row({ title: message })));
@@ -512,11 +513,14 @@ async function museVoiceInput(target: HTMLElement, _settings: Settings, live: ()
 async function museVoice(target: HTMLElement, _settings: Settings, live: () => boolean) {
   let data: { voices: Voice[]; selected: string | null };
   try { data = await api<{ voices: Voice[]; selected: string | null }>("/api/media/voices"); }
-  catch {
+  catch (error) {
     if (!live()) return;
     heading(t("museVoiceAvatar"), false);
-    swap(target, h("div", { className: "voice-settings", "data-testid": "voice-unavailable" }, voiceInputRow(), h("p", { className: "settings-intro", role: "status" }, t("voiceServiceDown")),
-      button(t("museRetry"), "voice-retry", renderBody)));
+    // Clear errors: one status row that says what's affected, with Try again in the row (a lost connection says so instead).
+    const explained = explain(error), cause = explained.cause === "offline" || explained.cause === "restarting" ? explained : null;
+    swap(target, h("div", { className: "voice-settings", "data-testid": "voice-unavailable" }, voiceInputRow(),
+      group(null, row({ title: cause ? cause.title : t("errSpeechTitle"), description: cause ? cause.body : t("errSpeechBody"), testID: "voice-status",
+        control: button(t("museRetry"), "voice-retry", renderBody) }))));
     return;
   }
   if (!live()) return;
@@ -642,6 +646,7 @@ function outsideDialog(value: Connections["outside"]) {
 async function connections(target: HTMLElement, settings: Settings, live: () => boolean) {
   const value = await api<Connections>("/api/settings/connections");
   if (!live()) return;
+  if (richSettings()) return museConnections(target, settings, live, value);
   const guarded = museSettings();
   const valid = () => !guarded || live() && !!dialog?.open && host.settings()?.profile.id === settings.profile.id && host.settings()?.contentEpoch === settings.contentEpoch;
   swap(target,
@@ -688,6 +693,55 @@ async function connections(target: HTMLElement, settings: Settings, live: () => 
           if (confirmed && valid()) return host.openHost(destination, valid);
         }).catch(failed);
     })));
+}
+
+/** Settings design (owner request 2026-12-01): three plain groups; every action sits in its row; status is a value; details live in one info sheet. */
+function museConnections(target: HTMLElement, settings: Settings, live: () => boolean, value: Connections) {
+  const valid = () => live() && !!dialog?.open && host.settings()?.profile.id === settings.profile.id && host.settings()?.contentEpoch === settings.contentEpoch;
+  const status = h("span", {}, t("connConnected"));
+  const test = button(t("connTest"), "connection-test", () => {
+    test.disabled = true;
+    void api<{ paired: boolean }>("/api/session").then(session => { status.textContent = t(session.paired ? "connCheckedNow" : "connectionUnpaired"); },
+      error => { status.textContent = explain(error).title; }).finally(() => { test.disabled = false; });
+  }) as HTMLButtonElement;
+  const outsideControl = value.outside ? more(t("outsideAccessShort"), "outside-configure", () => [
+    { label: t("edit"), testID: "outside-edit", run: () => void outsideDialog(value.outside) },
+    { label: t("outsideOpen"), testID: "outside-open", run: async () => {
+      if (await ask({ title: t("outsideOpen"), message: `${value.outside!.url}\n\n${t("outsideOpenBody")}`, confirm: t("outsideOpen") }) === "confirm" && valid()) await host.openHost(`${value.outside!.url}/`, valid);
+    } },
+    { label: t("connPairOutside"), testID: "outside-pair", run: () => void pairingDialog(true).catch(failed) },
+    { label: t("outsideRemove"), testID: "outside-remove", destructive: true, separatorBefore: true, run: async () => {
+      if (await ask({ title: t("outsideRemove"), message: `${value.outside!.url}\n\n${t("outsideRemoveBody")}`, confirm: t("outsideRemove"), destructive: true }) !== "confirm" || !valid()) return;
+      await api("/api/settings/connections", { method: "PUT", json: { outside: null } }).then(() => { if (valid()) renderBody(); }, error => { if (valid()) failed(error); });
+    } },
+  ]) : button(t("connSetUp"), "outside-configure", () => { void outsideDialog(value.outside); });
+  const info = () => void formDialog({ title: t("connInfoTitle"), testID: "connection-info-sheet", confirm: t("ok"), cancel: false,
+    content: h("div", { className: "settings-info" }, ...[t("sharedWorkspace"), t("connectionsBody"), t("clientStorageBody"), t("modelProcessingBody")].map(text => h("p", {}, text))) });
+  const local = () => void formDialog({ title: t("connHomeNetwork"), testID: "connection-local-sheet", confirm: t("ok"), cancel: false,
+    content: h("div", { className: "settings-info" }, h("p", {}, t(value.local ? "connHomeOnBody" : "connHomeOffBody")), value.local ? h("p", { className: "mono" }, value.local.url) : h("p", { className: "mono" }, "openox-host serve --local-network <private-ip>")) });
+  swap(target,
+    group(t("connSection"),
+      row({ title: value.host.name, description: status, testID: "connection-host", control: test }),
+      row({ title: t("connAddress"), description: location.origin.replace(/^https?:\/\//, ""), mono: true, testID: "connection-current",
+        control: button(t("copy"), "connection-copy", () => void navigator.clipboard.writeText(location.origin).then(() => toast(t("copied")), failed)) }),
+      hostConsole.available ? row({ title: t("hostConsoleTitle"), description: t("hostConsoleShort"),
+        control: button(t("connOpen"), "connection-host-console", () => void openHostConsole()) }) : null),
+    group(t("connDevices"),
+      row({ title: t("pairDevice"), description: t("connPairBody"), control: button(t("connPair"), "connection-pair", () => { void pairingDialog().catch(failed); }) }),
+      row({ title: t("connHomeNetwork"), description: t(value.local ? "connOn" : "connOff"), testID: "connection-local",
+        control: button(t("connHow"), "connection-local-info", local) }),
+      row({ title: t("outsideAccessShort"), description: value.outside?.url ?? t("connNotSetUp"), mono: !!value.outside, testID: "connection-outside", control: outsideControl })),
+    group(t("connOtherComputers"),
+      row({ title: t("connSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "host-switch", () => {
+        let destination = "";
+        void formDialog({ title: t("hostSwitch"), message: t("hostSwitchBody"), testID: "host-switch-dialog", confirm: t("hostSwitch"),
+          fields: [{ name: "address", label: t("outsideAddress"), kind: "url", testID: "host-switch-address" }],
+          submit: async values => { destination = `${httpsOrigin(String(values.address))}/`; } }).then(confirmed => {
+            if (confirmed && valid()) return host.openHost(destination, valid);
+          }).catch(failed);
+      }) })),
+    h("p", { className: "settings-footnote" }, t("connFooter", { host: value.host.name }), " ",
+      h("button", { type: "button", className: "link-button", "data-testid": "connection-info", onclick: info }, t("learnMore"))));
 }
 
 const machineFields = (machine?: Machine) => [

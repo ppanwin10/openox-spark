@@ -1,0 +1,79 @@
+import { hostText, locale, t, type StringKey } from "./i18n";
+
+/** Clear errors (owner request 2026-12-01): every failure reads as what happened in plain words, plus one way forward.
+ * The original text is kept for "Technical details", never shown as the main message. */
+export type Cause = "offline" | "restarting" | "modelMissing" | "keyRejected" | "rateLimited" | "modelOffline" | "nothingNew"
+  | "speechMissing" | "changed" | "denied" | "notFound" | "input" | "generic";
+export type Fix = "retry" | "models" | "reload";
+export interface Explained { cause: Cause; title: string; body: string; fix?: Fix; detail: string }
+
+const network = /^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.?|The network connection was lost\.?|The Internet connection appears to be offline\.?)$/i;
+// Wording that means nothing to a user; such Host text is never shown as the main message.
+const internal = /source-bound|\bdraft\b|\boperation\b|finali[sz]ed|capabilit|receipt|evidence|\bRPC\b|loopback|schema|undefined|\bnull\b|\bstack\b|\bE[A-Z]{3,}\b|JSON|ox\.[a-z]+\.|\bHost\b|provider|\bSettings\b/;
+const patterns: [RegExp, Cause][] = [
+  [/no default model|no model is configured|add a model provider|configure an available default model/i, "modelMissing"],
+  [/\b401\b|\b403\b|unauthori[sz]ed|invalid[ _-]?api[ _-]?key|incorrect api key|api key not valid|x-api-key|authentication/i, "keyRejected"],
+  [/\b429\b|\b529\b|rate.?limit|quota|insufficient_quota|resource_exhausted|overloaded|too many requests/i, "rateLimited"],
+  [/econnrefused|enotfound|etimedout|fetch failed|connection error|socket hang up|unable to connect|timed out/i, "modelOffline"],
+  [/source-bound|source scope|public lookup was not verified|unsupported public draft/i, "nothingNew"],
+  [/media service|speech service|voice service/i, "speechMissing"],
+];
+const codes: Record<string, Cause> = {
+  model_missing: "modelMissing", model_unavailable: "modelMissing", provider_auth: "keyRejected", provider_limit: "rateLimited",
+  model_server_offline: "modelOffline", speech_unavailable: "speechMissing", conflict: "changed", permission_denied: "denied", not_found: "notFound",
+};
+const copy: Record<Cause, [StringKey, StringKey, Fix?]> = {
+  offline: ["errOfflineTitle", "errOfflineBody", "retry"],
+  restarting: ["errRestartingTitle", "errRestartingBody", "retry"],
+  modelMissing: ["errModelMissingTitle", "errModelMissingBody", "models"],
+  keyRejected: ["errKeyTitle", "errKeyBody", "models"],
+  rateLimited: ["errLimitTitle", "errLimitBody", "retry"],
+  modelOffline: ["errModelOfflineTitle", "errModelOfflineBody", "models"],
+  nothingNew: ["errNothingNewTitle", "errNothingNewBody", "retry"],
+  speechMissing: ["errSpeechTitle", "errSpeechBody", "retry"],
+  changed: ["errChangedTitle", "errChangedBody", "reload"],
+  denied: ["errDeniedTitle", "errDeniedBody"],
+  notFound: ["errNotFoundTitle", "errNotFoundBody", "reload"],
+  input: ["errGenericTitle", "errGenericBody"],
+  generic: ["errGenericTitle", "errGenericBody", "retry"],
+};
+
+const statusOf = (error: unknown) => typeof error === "object" && error && "status" in error && typeof error.status === "number" ? error.status : undefined;
+const codeOf = (error: unknown) => typeof error === "object" && error && "code" in error && typeof error.code === "string" ? error.code : undefined;
+
+export function causeOf(error: unknown): Cause {
+  const message = error instanceof Error ? error.message : String(error ?? ""), status = statusOf(error), code = codeOf(error);
+  if ((error instanceof TypeError && status === undefined) || network.test(message.trim())) return "offline";
+  if (code && codes[code]) return codes[code];
+  for (const [pattern, cause] of patterns) if (pattern.test(message)) return cause;
+  if (status === 502 || status === 503 || status === 504) return "restarting";
+  if (status === 409) return "changed";
+  if (status === 403) return "denied";
+  if (status === 400 || status === 413 || status === 422) return "input";
+  return "generic";
+}
+
+/** A plain explanation of `error`. A specific, readable Host message (for example a form validation) is kept as the body. */
+export function explain(error: unknown): Explained {
+  const raw = error instanceof Error ? error.message : String(error ?? ""), cause = causeOf(error);
+  const [title, body, fix] = copy[cause], detail = hostText(raw);
+  // Keep a Host sentence that already reads well in the user's language: it says more than a generic line.
+  const readable = !!raw && raw.length <= 160 && !internal.test(raw) && (locale.startsWith("en") || detail !== raw);
+  if ((cause === "input" || cause === "generic" || cause === "changed" || cause === "notFound") && readable)
+    return { cause, title: t(title), body: detail, fix, detail: "" };
+  return { cause, title: t(title), body: t(body), fix, detail: raw === t(body) ? "" : raw };
+}
+
+export const fixLabel = (fix: Fix) => t(fix === "retry" ? "museRetry" : fix === "models" ? "errOpenModels" : "pageReload");
+/** Runs a fix; `retry` needs the caller's own retry. */
+export function runFix(fix: Fix, retry?: () => void) {
+  if (fix === "retry") retry?.();
+  else if (fix === "models") location.hash = "#/settings/models";
+  else location.reload();
+}
+
+/** One readable line for inline page errors: title, then what to do. */
+export const sentence = (explained: Explained) => `${explained.title}${locale.startsWith("zh") ? "。" : ". "}${explained.body}`;
+/** Rich pages read errors through `explain`; otherwise the caller's original wording stays. */
+export const richDescribe = (error: unknown, fallback: (error: unknown) => string) =>
+  document.documentElement.hasAttribute("data-rich-pages") ? sentence(explain(error)) : fallback(error);

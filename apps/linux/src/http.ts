@@ -2,7 +2,9 @@ const jsonLimit = 1024 * 1024;
 
 export class HTTPError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) { super(message); this.status = status; }
+  /** A machine-readable cause the client turns into a plain message and a fix (for example model_missing, speech_unavailable). */
+  readonly code: string | undefined;
+  constructor(status: number, message: string, code?: string) { super(message); this.status = status; this.code = code; }
 }
 export const json = (value: unknown, init: ResponseInit = {}) => Response.json(value, { ...init, headers: { "cache-control": "no-store", ...init.headers } });
 

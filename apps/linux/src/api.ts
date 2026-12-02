@@ -35,7 +35,7 @@ const mediaLimit = 200 * 1024 * 1024;
 const inline = new Set([...media, ".txt", ".md", ".csv", ".json", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".html", ".htm",
   ".js", ".ts", ".py", ".xml", ".yaml", ".yml", ".log"]);
 
-const problem = (status: number, message: string) => json({ error: message }, { status });
+const problem = (status: number, message: string, code?: string) => json({ error: message, ...(code ? { code } : {}) }, { status });
 function clientTimeZone(request: Request) {
   if (!proactiveAgentEnabled()) return undefined;
   const zone = request.headers.get("x-openox-time-zone");
@@ -191,7 +191,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
         }
         const expectedModel = body.model === undefined ? undefined : host.providers.validChoice(body.model);
         const result = await host.profile.mainConversation({ createWith: expectedModel ?? host.defaultModel(), expectedModel });
-        if (result.id === null) throw new HTTPError(409, "Add a model provider in Settings before starting Main chat");
+        if (result.id === null) throw new HTTPError(409, "Add a model provider in Settings before starting Main chat", "model_missing");
         if (result.created) host.logs.info("conversation", `main created conversation=${result.id}`);
         return json({ id: result.id }, { status: result.created ? 201 : 200 });
       }
@@ -211,7 +211,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     if (method === "POST") {
       const body = await payload<{ model?: unknown; temporary?: unknown }>(request);
       const choice = body.model ? host.providers.validChoice(body.model) : host.defaultModel();
-      if (!choice) throw new HTTPError(409, "Add a model provider in Settings before starting a conversation");
+      if (!choice) throw new HTTPError(409, "Add a model provider in Settings before starting a conversation", "model_missing");
       return json({ id: await host.profile.create(choice, { temporary: body.temporary === true }) }, { status: 201 });
     }
   }
@@ -223,7 +223,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     }
     if (token && parts.length === 2 && method === "POST") {
       const choice = host.defaultModel();
-      if (!choice) throw new HTTPError(409, "Add a model provider in Settings before starting a conversation");
+      if (!choice) throw new HTTPError(409, "Add a model provider in Settings before starting a conversation", "model_missing");
       const value = takeConversationPackage(token);
       const id = await host.profile.adopt({ choice, title: packageTitle(value.header.title), files: [...value.artifacts].map(([name, data]) => ({ name, data })),
         messages: folder => packageMessages(value.turns, folder) });
@@ -696,7 +696,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     return problem(404, "Not found");
     });
   } catch (error) {
-    if (error instanceof HTTPError) return problem(error.status, error.message);
+    if (error instanceof HTTPError) return problem(error.status, error.message, error.code);
     if (error instanceof AuthError) return problem(403, error.message);
     const message = error instanceof Error ? error.message : String(error);
     const status = /not found|unavailable/i.test(message) ? 404 : 400;

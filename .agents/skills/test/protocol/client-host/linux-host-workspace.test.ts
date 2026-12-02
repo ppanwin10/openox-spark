@@ -694,6 +694,7 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
       : marker === "MU-AT native-invalid" ? { name: "ox_feed_publish", args: { purpose: "Reject invalid native note", items: [{ name: "Invalid without a body" }] } } : undefined;
     if (generation && last.role === "user" && latest.includes("FI controlled failure")) return Response.json({ error: { message: "Controlled generation failure" } }, { status: 503 });
     if (last.role === "user" && latest.includes("RB fail fixture") && rbFailures.count++ < 3) return Response.json({ error: { message: "Controlled failure" } }, { status: 503 });
+    if (last.role === "user" && latest.includes("CE key fixture")) return Response.json({ error: { message: "Incorrect API key provided: sk-****. You can find your API key at the provider dashboard." } }, { status: 401 });
     if (last.role === "user" && latest.includes("RB slow fixture")) await Bun.sleep(8_000);
     if (generation && last.role === "user" && latest.includes("FI held generation")) await Bun.sleep(2_500);
     const publication = generation && !latest.includes("FI no publication") ? latest.includes("FI no updates")
@@ -4880,6 +4881,158 @@ test("Polish PL-04 with rich pages a new side chat is shown selected in the side
     await page.goto(`${base}/#/main`);
     await draft.waitFor({ state: "detached" });
     await page.context().close();
+  });
+})), 120_000);
+
+test("Clear errors CE-01/02 with rich pages a lost connection says the Mac can't be reached (never 'Failed to fetch'); a Host error shows a plain message with its original under Technical details, and a known cause offers its fix", async () => {
+  const previous = process.env.OPENOX_SEARCH_ENGINES; process.env.OPENOX_SEARCH_ENGINES = "1";
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`;
+      await skillsBrowser(async open => {
+        for (const language of ["en", "zh-Hans"] as const) {
+          const page = await open(1280, "light");
+          await page.evaluate(lang => localStorage.setItem("ox.language", lang), language);
+          // CE-01: the Goals read fails at the network level.
+          await page.route("**/api/goals**", route => route.abort("failed"));
+          await page.goto(`${base}/#/goals`); await page.reload();
+          const problem = page.getByTestId("goals-error");
+          await problem.waitFor();
+          const text = await problem.innerText();
+          expect(text).not.toMatch(/Failed to fetch|Load failed|无法获取请求结果/);
+          expect(text).toContain(language === "en" ? "Can't reach OpenOx" : "连不上 OpenOx");
+          expect(await page.getByTestId("goals-retry").count()).toBe(1);
+          await page.unroute("**/api/goals**");
+          // CE-02: saving the search choice fails with an uncoded Host error, then with a coded one.
+          await page.goto(`${base}/#/settings/websearch`); await page.reload();
+          await page.getByTestId("search-choice-browser").waitFor();
+          let reply = { status: 500, body: { error: "ENOENT: no such file or directory, open '/x/settings.json'" } as Record<string, string> };
+          await page.route("**/api/web-search", route => route.request().method() === "PUT" ? route.fulfill({ status: reply.status, contentType: "application/json", body: JSON.stringify(reply.body) }) : route.continue());
+          await page.getByTestId("search-choice-browser").click();
+          const toast = page.getByTestId("toast-error").last();
+          await toast.waitFor();
+          expect(await toast.innerText()).not.toContain("ENOENT");
+          expect(await toast.innerText()).toContain(language === "en" ? "That didn't work" : "操作没有完成");
+          await toast.getByTestId("toast-details-toggle").click();
+          expect(await toast.getByTestId("toast-technical-detail").innerText()).toContain("ENOENT");
+          await toast.getByTestId("toast-dismiss").click();
+          reply = { status: 409, body: { error: "Add a model provider in Settings before starting a conversation", code: "model_missing" } };
+          await page.getByTestId("search-choice-auto").click();
+          const coded = page.getByTestId("toast-error").filter({ hasText: language === "en" ? "No AI model is set up" : "还没有设置 AI 模型" });
+          await coded.waitFor();
+          await coded.getByTestId("toast-action").click();
+          await page.waitForURL(/#\/settings\/models$/);
+          await page.context().close();
+        }
+      });
+    }));
+  } finally { if (previous === undefined) delete process.env.OPENOX_SEARCH_ENGINES; else process.env.OPENOX_SEARCH_ENGINES = previous; }
+}, 120_000);
+
+test("Clear errors CE-03 with rich pages a failed Feed update shows a plain card with Try again and Choose model; the internal reason is only under Technical details", async () => withRich(() => dataControlsFixture(async () => {
+  const base = `http://127.0.0.1:${host!.port}`;
+  await skillsBrowser(async open => {
+    for (const language of ["en", "zh-Hans"] as const) {
+      const page = await open(390, "light");
+      await page.evaluate(lang => localStorage.setItem("ox.language", lang), language);
+      const reason = "The Host rejected an unsupported public draft or operation. No source-bound reply was finalized.";
+      let generated = 0;
+      await page.route(/\/api\/feed(\?.*)?$/, async route => {
+        const response = await route.fetch(), body = await response.json() as Record<string, unknown>;
+        body.generation = { id: "g1", status: "failed", error: reason, conversationId: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        await route.fulfill({ response, json: body });
+      });
+      await page.route("**/api/feed/generate", route => { generated++; return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ generation: { id: "g2", status: "running", error: null, conversationId: null } }) }); });
+      await page.goto(`${base}/#/feed`); await page.reload();
+      const card = page.getByTestId("discovery-generation-failed");
+      await card.waitFor();
+      const text = await card.innerText();
+      expect(text).toContain(language === "en" ? "Nothing new to post this time" : "这次没有可发布的新内容");
+      expect(text).not.toContain("source-bound");
+      await card.getByTestId("discovery-failure-details-toggle").click();
+      expect(await card.innerText()).toContain("source-bound");
+      if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `ce03-${language}.png`), animations: "disabled" });
+      expect(await card.getByTestId("discovery-failure-models").count()).toBe(1);
+      await card.getByTestId("discovery-failure-retry").click();
+      for (let i = 0; i < 40 && !generated; i++) await Bun.sleep(50);
+      expect(generated).toBe(1);
+      await page.context().close();
+    }
+  });
+})), 120_000);
+
+test("Clear errors CE-04 with rich pages Voice and avatar says plainly that read aloud isn't available on this computer, with Try again; a lost connection says so instead", async () => withRich(() => dataControlsFixture(async () => {
+  const base = `http://127.0.0.1:${host!.port}`;
+  await skillsBrowser(async open => {
+    const page = await open(390, "light");
+    await page.route("**/api/media/voices", route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "The media service isn't running on this Host.", code: "speech_unavailable" }) }));
+    await page.goto(`${base}/#/settings/voice`); await page.reload();
+    const row = page.getByTestId("voice-unavailable");
+    await row.waitFor();
+    const text = await row.innerText();
+    expect(text).toContain("Read aloud isn't available on this computer");
+    expect(text).not.toMatch(/Host|speech service/);
+    expect(await row.getByTestId("voice-retry").count()).toBe(1);
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "ce04-voice-390.png"), animations: "disabled" });
+    await page.unroute("**/api/media/voices");
+    await page.route("**/api/media/voices", route => route.abort("failed"));
+    await row.getByTestId("voice-retry").click();
+    await page.waitForFunction(() => document.querySelector("[data-testid=voice-unavailable]")?.textContent?.includes("Can't reach OpenOx"));
+    await page.context().close();
+  });
+})), 120_000);
+
+test("Clear errors CE-05 with rich pages a reply rejected by the AI service says the key wasn't accepted and offers Open Models; the provider text stays under Technical details", async () => withRich(() => dataControlsFixture(async () => {
+  await learnProvider();
+  const chat = await conversation();
+  const base = `http://127.0.0.1:${host!.port}`;
+  await skillsBrowser(async open => {
+    const page = await open(1280, "light");
+    await page.goto(`${base}/#/c/${chat}`); await page.reload();
+    await page.getByTestId("composer-input").fill("CE key fixture: hi"); await page.getByTestId("send").click();
+    const card = page.getByTestId("run-error").first();
+    await card.waitFor({ timeout: 30_000 });
+    expect(await card.getByTestId("run-error-title").innerText()).toBe("Your AI service didn't accept the key");
+    expect(await card.getByTestId("run-error-details").locator("pre").textContent()).toContain("Incorrect API key");
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "ce05-chat.png"), animations: "disabled" });
+    await card.getByTestId("run-error-models").click();
+    await page.waitForURL(/#\/settings\/models$/);
+    await page.context().close();
+  });
+})), 120_000);
+
+test("Settings design SD-01 with rich pages Host and connections is three plain groups: actions sit in their rows, status is a value, no floating buttons, commands or version", async () => withRich(() => dataControlsFixture(async () => {
+  const base = `http://127.0.0.1:${host!.port}`, out = process.env.OPENOX_TEST_ARTIFACTS;
+  await skillsBrowser(async open => {
+    for (const [width, language] of [[1280, "en"], [390, "en"], [390, "zh-Hans"]] as const) {
+      const page = await open(width, "light");
+      await page.evaluate(lang => localStorage.setItem("ox.language", lang), language);
+      await page.goto(`${base}/#/settings/general`); await page.reload();
+      await page.getByTestId("muse-advanced-host").click();
+      const hostRow = page.getByTestId("connection-host");
+      await hostRow.waitFor();
+      const body = page.getByTestId("settings-body");
+      // Every action is inside the row it acts on.
+      for (const id of ["connection-test", "connection-copy", "connection-pair", "host-switch", "outside-configure"])
+        expect(await page.getByTestId(id).evaluate(node => !!node.closest(".setting-row"))).toBe(true);
+      expect(await body.locator(".setting-actions").count()).toBe(0);
+      expect(await hostRow.innerText()).toContain(language === "en" ? "Connected" : "已连接");
+      expect(await page.getByTestId("connection-current").innerText()).toContain(base.replace("http://", ""));
+      const text = await body.innerText();
+      expect(text).not.toMatch(/openox-host|--local-network|<private-ip>/);
+      expect(await page.getByTestId("connection-version").count()).toBe(0);
+      expect(await body.locator(".settings-group-title").count()).toBe(3);
+      // Subtitles are one short line, not paragraphs.
+      const longest = await body.locator(".setting-description").evaluateAll(nodes => Math.max(...nodes.map(node => Math.round(node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight)))));
+      expect(longest).toBeLessThanOrEqual(2);
+      if (out) await page.screenshot({ path: join(out, `sd01-${language}-${width}.png`), animations: "disabled", fullPage: true });
+      await page.getByTestId("connection-test").click();
+      await page.waitForFunction(() => /just now|刚刚/.test(document.querySelector("[data-testid=connection-host]")?.textContent ?? ""));
+      await page.getByTestId("connection-info").click();
+      await page.getByTestId("connection-info-sheet").waitFor();
+      expect(await page.getByTestId("connection-info-sheet").innerText()).toContain(language === "en" ? "Paired devices share" : "已配对的设备共用");
+      await page.context().close();
+    }
   });
 })), 120_000);
 

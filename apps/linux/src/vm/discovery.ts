@@ -83,7 +83,7 @@ export const discoveryModule: VMFactory = context => {
     if (status && ["preparing", "running"].includes(status.status)) throw new HTTPError(409, "A generation is already active. Open its conversation or stop it first.");
     if (status?.status === "unknown" && !input.replaceUnknown) throw new HTTPError(409, "The previous dispatch was not confirmed. Inspect its conversation and explicitly confirm before starting again.");
     const choice = context.defaultModel();
-    if (!choice || !context.providers.models.getModel(choice.provider, choice.modelId)) throw new HTTPError(503, "Configure an available default model before generating.");
+    if (!choice || !context.providers.models.getModel(choice.provider, choice.modelId)) throw new HTTPError(503, "Configure an available default model before generating.", "model_missing");
     const allocated = await store().prepare(kind, key, input);
     preparing.add(allocated.id);
     try {

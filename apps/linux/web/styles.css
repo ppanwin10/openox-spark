@@ -2668,3 +2668,16 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .pair-local { display: grid; gap: 12px; text-align: center; }
 .pair-local > p { margin: 0; font-size: 15px; line-height: 22px; }
 .pair-local-or { margin-top: 8px !important; padding-top: 16px; border-top: 1px solid var(--border-subtle); color: var(--text-secondary); font-size: 13px !important; line-height: 18px !important; }
+/* Clear errors: a failed Feed or Ideas update reads like the chat failure card, with its actions in the card. */
+.discovery-failure { display: grid; gap: 6px; padding: 14px 16px; border: 1px solid var(--border-subtle); border-radius: 18px; background: var(--surface); }
+.discovery-failure .request-title { margin: 0; font-weight: 600; }
+.discovery-failure .request-note { margin: 0; color: var(--text-secondary); }
+.discovery-failure-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.toast-copy .toast-body { display: block; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.toast-copy .toast-action { margin-top: 8px; }
+/* Settings design: one short footer line with a "Learn more" sheet instead of paragraphs between cards. */
+.settings-footnote { margin: 4px 4px 16px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.link-button { padding: 0; border: 0; background: none; color: var(--accent-text, var(--accent)); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.settings-info { display: grid; gap: 10px; }
+.settings-info p { margin: 0; color: var(--text-secondary); font-size: 14px; line-height: 20px; }
+.settings-info .mono { font-family: var(--mono); color: var(--text); overflow-wrap: anywhere; }

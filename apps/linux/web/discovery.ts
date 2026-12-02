@@ -1,3 +1,4 @@
+import { explain, richDescribe, runFix } from "./explain";
 import type { WorkspaceDiscoveryItem as DiscoveryItem, DiscoveryKind, GenerationView } from "@openox/agent/linux";
 import { api, APIError, ask, clearInfoToasts, closeMenu, deferRefreshWhileDialogOpen, failed, formDialog, menu, relativeTime, returnFocus, sheet, toast } from "./client";
 import type { PageHost } from "./capabilities";
@@ -27,7 +28,8 @@ let generation = 0, timer: ReturnType<typeof setTimeout> | undefined;
 let active: { context: PageHost; lifetime: AbortController; refresh(): void; busy(): boolean } | undefined;
 const hidden = new Set<DiscoveryKind>();
 const attempts = new Map<DiscoveryKind, { key: string; body: { expectedRevision: number; replaceUnknown?: boolean } }>();
-const describe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch" ? t("requestResultUnavailable") : hostText(error instanceof Error ? error.message : String(error));
+const legacyDescribe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch" ? t("requestResultUnavailable") : hostText(error instanceof Error ? error.message : String(error));
+const describe = (error: unknown) => richDescribe(error, legacyDescribe);
 export function closeDiscoveryView() { generation++; clearTimeout(timer); active?.lifetime.abort(); active = undefined; }
 export function refreshDiscovery() {
   const view = active; clearTimeout(timer);
@@ -129,13 +131,14 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     }
     finally { saving = false; if (here()) { draw(); if (document.activeElement === document.body) returnFocus(focused); } }
   };
-  const generate = async (replaceUnknown = false) => {
+  const generate = async (replaceUnknown = false, again = false) => {
     if (kind !== "feed" || !state || saving || stale) return;
     clearInfoToasts();
     const previous = attempts.get(kind), current = state.generation;
     const restart = replaceUnknown || current?.status === "unknown" || !!previous && (previous.body.expectedRevision !== state.prompt.revision
       || !issue && !loading && !!current && !["preparing", "running"].includes(current.status));
-    if (restart && await ask({ title: t("discoveryStartAgain"), message: t("discoveryAgainBody"), confirm: t("discoveryGenerate") }) !== "confirm") return;
+    // "Try again" on a failed update is itself the confirmation.
+    if (restart && !again && await ask({ title: t("discoveryStartAgain"), message: t("discoveryAgainBody"), confirm: t("discoveryGenerate") }) !== "confirm") return;
     if (!here() || saving || stale || !state) return;
     if (restart) attempts.delete(kind);
     const attempt = attempts.get(kind) ?? { key: crypto.randomUUID(), body: { expectedRevision: state.prompt.revision, ...(restart ? { replaceUnknown: true } : {}) } };
@@ -292,6 +295,20 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       h("a", { href: `#/${kind}`, className: "personal-back", "data-testid": "discovery-source-back" }, icon("back", 16), t(kind === "feed" ? "museFeed" : "museIdeas")),
     ] : []));
     if (richPages() && current && ["preparing", "running"].includes(current.status)) { if (!status.querySelector('[data-testid="discovery-read-error"]')) status.replaceChildren(); clearTimeout(timer); timer = setTimeout(() => { if (here()) void load(); }, 3_000); }
+    else if (richPages() && current && current.status === "failed") {
+      // Clear errors: what happened in plain words, Try again and Choose model; the internal reason only under Technical details.
+      const explained = explain(new Error(current.error ?? ""));
+      const failure = h("div", { className: "discovery-failure", role: "alert", "data-testid": "discovery-generation-failed" },
+        h("p", { className: "request-title" }, explained.cause === "generic" ? t("discoveryFailedTitle") : explained.title),
+        h("p", { className: "request-note" }, explained.cause === "generic" ? t("discoveryFailedBody") : explained.body),
+        current.error ? h("details", { className: "toast-details" }, h("summary", { "data-testid": "discovery-failure-details-toggle" }, t("technicalDetails")),
+          h("pre", { className: "request-detail" }, current.error)) : null,
+        h("div", { className: "discovery-failure-actions" },
+          kind === "feed" ? h("button", { type: "button", className: "button primary small", "data-testid": "discovery-failure-retry", disabled: saving || stale,
+            onclick: () => void generate(false, true) }, t("museRetry")) : null,
+          h("button", { type: "button", className: "button secondary small", "data-testid": "discovery-failure-models", onclick: () => runFix("models") }, t("discoveryChooseModel"))));
+      if (!status.querySelector('[data-testid="discovery-read-error"]')) status.replaceChildren(failure);
+    }
     else if (current && current.status !== "completed" && !(richPages() && current.status === "noUpdate")) {
       const stateLabel = h("div", { className: `discovery-generation ${current.status}`, "data-testid": "discovery-generation-status" }, h("span", {}, t(statusNames[current.status])),
         current.error ? h("p", { className: "form-error" }, hostText(current.error)) : null,

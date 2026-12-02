@@ -1,3 +1,4 @@
+import { richDescribe } from "./explain";
 import type { Goal, Todo } from "@openox/agent/linux";
 import { api, APIError, ask, clearInfoToasts, closeMenu, failed, formDialog, getContentEpoch, menu, returnFocus, sheet, toast, type MenuItem } from "./client";
 import { h, icon } from "./dom";
@@ -16,7 +17,8 @@ export function refreshGoals() {
   const view = activeView;
   if (view?.context.main.isConnected && !view.busy() && !document.querySelector("dialog[open]")) void renderGoals(view.context, view.id);
 }
-const describe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch" ? t("requestResultUnavailable") : hostText(error instanceof Error ? error.message : String(error));
+const legacyDescribe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch" ? t("requestResultUnavailable") : hostText(error instanceof Error ? error.message : String(error));
+const describe = (error: unknown) => richDescribe(error, legacyDescribe);
 const goalHash = (id: string) => `#/goals/${encodeURIComponent(id)}`;
 // A #/goals/<id> link opens its dialog once; afterwards the route returns to #/goals (firing hashchange, so the app's route updates too) and re-renders don't reopen it.
 function leaveGoalLink() {
