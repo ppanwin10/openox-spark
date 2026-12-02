@@ -3,7 +3,7 @@ import { OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllow
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
-import { implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
 import { metadataPage } from "./metadata-page";
 import { lstat, readFile } from "node:fs/promises";
 import { protocolEnabled, protocolKey, type DirectProtocol } from "./network-policy";
@@ -220,7 +220,7 @@ export class Approvals {
   get revision() { return this.file.muse?.revision ?? 0; }
   get defaults(): RiskDefaults { return { ...(this.file.muse?.defaults ?? initialDefaults()) }; }
   connectorFallback(kind: string, requiresApproval: boolean): Policy {
-    return museParityEnabled() ? kind === "api" && !requiresApproval && this.defaults.connectors === "some" ? "allow" : "ask" : requiresApproval ? "ask" : "allow";
+    return museParityEnabled() ? (kind === "api" || kind === "web" && connectedReadsEnabled()) && !requiresApproval && this.defaults.connectors === "some" ? "allow" : "ask" : requiresApproval ? "ask" : "allow";
   }
   fallback(action: string, fallback: Policy): Policy {
     if (!museParityEnabled() || fallback === "block") return fallback;

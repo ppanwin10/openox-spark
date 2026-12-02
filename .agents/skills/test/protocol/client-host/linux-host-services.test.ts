@@ -2202,6 +2202,66 @@ test("Muse Connectors CN-02 binds the selected Browser account to the original d
   expect((await cnPageInvoke("web:auth.localhost:whoami", "Approve")).value).toEqual({ user: "Second controlled account", logins: 1 });
 }), 60_000);
 
+test("Connected reads CR-01 a connected website's read actions follow the Some default; marked actions and the user's own rules still ask", async () => {
+  const previous = Bun.env.OPENOX_CONNECTED_READS;
+  Bun.env.OPENOX_CONNECTED_READS = "1";
+  try {
+    await connectorsFixture(async () => {
+      await writeService("web", "auth.localhost", { domain: "auth.localhost", name: "Controlled mail", description: "Read a controlled mailbox.",
+        baseUrl: `http://auth.localhost:${port}/`, actions: [
+          action("listSessions", object({}), { type: "array", items: object({ id: { type: "string" }, label: { type: "string" }, url: { type: "string" } }) }),
+          action("login", object({}), { type: "null" }),
+          action("getThread", object({}), object({ user: { type: "string" } }), { requireAuth: true }),
+          action("sendDraft", object({}), object({ user: { type: "string" } }), { requireAuth: true, requireApproval: true }),
+        ] }, `window.ox.install(({action})=>{
+          action("listSessions",{async invoke(){return document.cookie.includes("fixture_session=1")?[{id:"ada",label:"Controlled account",url:location.origin+"/account"}]:[]}});
+          action("login",{async invoke(){document.cookie="fixture_session=1; path=/";return null}});
+          action("getThread",{async invoke(_, {session}){return {user:session.label}}});
+          action("sendDraft",{async invoke(_, {session}){return {user:session.label}}});
+        });\n`);
+      const setup = await cnSetup("auth.localhost");
+      await cnRead(await api(`/api/connectors/requests/${setup.requestId}/verify`, { method: "POST", json: { confirm: true } }));
+      await cnRead(await api(`/api/connectors/requests/${setup.requestId}/session`, { method: "POST", json: { confirm: true, sessionId: "ada" } }));
+      const detail = await cnRead(await api("/api/permissions/auth.localhost"));
+      expect(detail.actions.find((row: any) => row.id === "web:auth.localhost:getThread")).toMatchObject({ default: "allow" });
+      expect(detail.actions.find((row: any) => row.id === "web:auth.localhost:sendDraft")).toMatchObject({ default: "ask" });
+      await ppModel(); await ppView();
+      const id = await conversation();
+      const invoke = (name: string) => `await ox.service.attach({ purpose: "Attach", domain: "auth.localhost" });
+        return await ox.service.invoke({ purpose: "Mail", name: "web:auth.localhost:${name}", input: {} });`;
+      const reads = [await run(id, invoke("getThread")), await run(id, invoke("getThread"))];
+      for (const read of reads) { expect(read.value).toEqual({ user: "Controlled account" }); expect(read.prompts.filter(prompt => /getThread/.test(prompt.prompt))).toHaveLength(0); }
+      const send = await run(id, invoke("sendDraft"), () => ({ answer: "Deny" }));
+      expect(send.prompts.some(prompt => /sendDraft/.test(prompt.prompt))).toBe(true);
+      expect(send.value).toMatchObject({ error: "permission_denied" });
+      expect((await api("/api/permissions", { method: "PUT", json: { scope: "action", id: "web:auth.localhost:getThread", policy: "ask" } })).status).toBe(200);
+      const asked = await run(id, invoke("getThread"), () => ({ answer: "Deny" }));
+      expect(asked.prompts.some(prompt => /getThread/.test(prompt.prompt))).toBe(true);
+    });
+  } finally {
+    if (previous === undefined) delete Bun.env.OPENOX_CONNECTED_READS; else Bun.env.OPENOX_CONNECTED_READS = previous;
+  }
+}, 120_000);
+
+test("Quick answers CR-02 the agent sees an attached service's real action names, and a wrong name lists them", async () => {
+  const previous = Bun.env.OPENOX_QUICK_ANSWERS;
+  Bun.env.OPENOX_QUICK_ANSWERS = "1";
+  try {
+    await connectorsFixture(async () => {
+      await ppModel(); await ppView();
+      const id = await conversation();
+      const wrong = await run(id, `await ox.service.attach({ purpose: "Attach", domain: "auth.localhost" });
+        return await ox.service.invoke({ purpose: "Guess", name: "web:auth.localhost:readThread", input: {} });`, () => ({ answer: "Approve" }));
+      expect(wrong.value).toMatchObject({ error: "unknown_action" });
+      expect(wrong.value.message).toContain("web:auth.localhost:whoami");
+      await run(id, `return 1;`);
+      expect(systemPrompts.at(-1)).toContain("web:auth.localhost:whoami (whoami)");
+    });
+  } finally {
+    if (previous === undefined) delete Bun.env.OPENOX_QUICK_ANSWERS; else Bun.env.OPENOX_QUICK_ANSWERS = previous;
+  }
+}, 120_000);
+
 test("Muse Connectors CN-03 owns operation identities and refuses full original receipt storage before saving credentials", async () => connectorsFixture(async fixture => {
   const setup = await cnSetup("cn-api"), detail = await cnDetail("cn-api");
   expect((await api("/api/connectors/cn-api/disconnect", { method: "POST", json: cnBody(detail, setup.requestId) })).status).toBe(409);

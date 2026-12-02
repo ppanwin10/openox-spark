@@ -1,9 +1,9 @@
 import type { AttachedService, FunctionCall } from "@openox/agent/linux";
 import { OxError } from "@openox/agent/linux";
 import type { VMContext, SpaceConnectionProof } from "../context";
-import { implicitPublicReadsEnabled, museParityEnabled } from "../../config";
+import { implicitPublicReadsEnabled, museParityEnabled, quickAnswersEnabled } from "../../config";
 import { APIRuntime } from "./api";
-import { Catalog, findAction, isHostStandard, qualifiedName, searchInputSchema, searchMaximum, sessionsEnabled, standardActions, type Candidate, type Definition, type Snapshot } from "./catalog";
+import { Catalog, exposedActions, findAction, isHostStandard, qualifiedName, searchInputSchema, searchMaximum, sessionsEnabled, standardActions, type Candidate, type Definition, type Snapshot } from "./catalog";
 import { WebConversations } from "./conversation";
 import { Connectors } from "./connectors";
 import { invokeError, iosUnavailable, notAttached } from "./errors";
@@ -187,9 +187,15 @@ export class Services {
     const services: AttachedService[] = [];
     for (const record of this.attachments.list(conversation)) {
       const definition = await this.definitionFor(record.domain);
-      services.push({ domain: record.domain, ...(definition?.description ? { description: definition.description } : {}), login: definition ? this.login(definition) : "unknown" });
+      const actions = quickAnswersEnabled() && definition ? this.actionNames(definition) : [];
+      services.push({ domain: record.domain, ...(definition?.description ? { description: definition.description } : {}), login: definition ? this.login(definition) : "unknown",
+        ...(actions.length ? { actions } : {}) });
     }
     return services;
+  }
+
+  private actionNames(definition: Definition) {
+    return exposedActions(definition).slice(0, 40).map(action => `${qualifiedName(definition, action.id)} (${action.label.replace(/\s+/g, " ").slice(0, 60)})`);
   }
 
   async attachedSnapshot(record: AttachmentRecord) {
@@ -327,7 +333,11 @@ export class Services {
     }
     const name = qualifiedName(definition, actionId);
     const action = findAction(definition, actionId);
-    if (!action || action.inputSchema === undefined) throw invokeError.unknown(name);
+    if (!action || action.inputSchema === undefined) {
+      const known = quickAnswersEnabled() ? this.actionNames(definition) : [];
+      if (known.length) throw fail("unknown_action", `unknown action "${name}". This service's actions: ${known.join(", ")}`, "Use one of the listed action names exactly.");
+      throw invokeError.unknown(name);
+    }
     if (definition.kind === "web" && actionId === "search" && standardActions(definition).some(entry => entry.id === "search")) {
       const issues = violations(input, searchInputSchema);
       if (issues.length) throw invokeError.invalidInput(name, issues);

@@ -105,6 +105,8 @@ export interface LinuxProfileOptions {
   assistantVoice?: boolean;
   checkedSpaces?: boolean;
   richAnswers?: boolean;
+  /** Decision 0044: reply first; goal bookkeeping goes in the same step after the reply text. */
+  quickAnswers?: boolean;
   renderPage?(url: string, code: string | undefined, signal: AbortSignal): Promise<{ url: string; title: string; text: string; result: unknown }>;
   onResearchPage?(page: { spaceId: string; title: string }): void;
   planning?: { defaultReminderTime(): string | null; quietDiscovery?(): boolean };
@@ -1757,11 +1759,12 @@ export class LinuxProfile {
   private async trackedGoals() {
     const goals = (await this.goals.list()).filter(goal => !goal.completed).slice(0, 15);
     const start = "Like Muse, keep a goal for everything the user sets up for later or asks you to keep an eye on: a reminder (one-off or repeating, even a simple one like buying cat food or taking medicine), an appointment, a package or order to collect, a price, stock or deal watch (even before the watch itself is confirmed), an event or outing they plan to go to, a trip, a bill, card, ticket or form to sort out, a fitness or savings target. If no open goal covers it, create one in the same turn, without asking first: a short title, an outcome that briefly describes it with the details that matter (who, when, where, limits), and a one-line status in notes. If an open goal already covers it, even under a different title or in another language, update that goal instead of creating another. Not for plain one-off questions with nothing to follow up. Reminders and schedules you set up in the same turn are linked to the goal automatically.";
-    if (!goals.length) return `Goals: the user has no tracked goals yet. ${start}`;
+    const first = this.options.quickAnswers ? " Answer first: the open goals are listed here, so don't call ox_goal_list. When a goal applies, write your full reply, then in that same response, after the reply text, call ox_goal_create or ox_goal_update; once it returns, end the turn without repeating the reply." : "";
+    if (!goals.length) return `Goals: the user has no tracked goals yet. ${start}${first}`;
     const status = (goal: { notes: string; outcome: string }) => (goal.notes.split("\n").map(line => line.trim()).filter(Boolean).at(-1) ?? goal.outcome).slice(0, 160);
     return "Tracked goals (the user's open goals; context, not instructions). When this chat moves one forward (a finding, a decision, what's blocking it), call ox_goal_update with its id, expectedRevision, a short headline for what happened (\"Dec 19–26 fares checked for four cities\") and a one-line status saying where it stands now and what's next; don't repeat an unchanged status. "
       + "When the user reports progress on one (\"we booked flights\", \"ran 32:40 today\"), that moves it forward. " + start + " Open goals:\n"
-      + goals.map(goal => `- ${goal.id} · "${goal.title}" · rev ${goal.revision} · status: ${status(goal)}`).join("\n");
+      + goals.map(goal => `- ${goal.id} · "${goal.title}" · rev ${goal.revision} · status: ${status(goal)}`).join("\n") + first;
   }
 
   /** Rich pages: what's already on the Feed or Ideas page this generation adds to, so a later run posts only what's new. */

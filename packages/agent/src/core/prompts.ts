@@ -6,7 +6,7 @@ export interface PromptScaffold { preamble: string; rules: string; skills: strin
 export interface TurnState {
   skills: { name: string; description: string }[];
   skillConflicts: string[];
-  attachedServices: { domain: string; description?: string; login: LoginState; scope?: HostScope }[];
+  attachedServices: { domain: string; description?: string; login: LoginState; scope?: HostScope; actions?: string[] }[];
   fileMounts?: string[];
   hostContext?: HostContext;
   filePaths: string[];
@@ -51,7 +51,8 @@ export function composeTurnSections(state: TurnState, scaffold: PromptScaffold, 
     const description = normalized(service.description ?? "");
     if (service.scope && (!hostContext || !hostContext.hosts.some(owner => sameScope(owner, service.scope!)))) throw new Error("Service owner is unavailable");
     const owner = service.scope && host && !sameScope(service.scope, host) ? ` [host=${JSON.stringify(service.scope.hostID)} profile=${JSON.stringify(service.scope.profileID)}]` : "";
-    return `- ${service.domain}${description ? ` — ${description}` : ""}${owner}`;
+    const actions = service.actions?.length ? `\n  Actions (use these exact names): ${service.actions.join(", ")}` : "";
+    return `- ${service.domain}${description ? ` — ${description}` : ""}${owner}${actions}`;
   }).join("\n");
   const folders = state.fileMounts?.length ? [...state.fileMounts].sort().map(path => `- \`${path}/\``).join("\n")
     : "No folders are granted to this Profile. The user can add folders on the Profile's Files page.";
