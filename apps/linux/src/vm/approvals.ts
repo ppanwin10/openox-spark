@@ -47,6 +47,7 @@ const labels: Record<string, string> = {
   "ox.provider.list": "List model providers", "ox.app.info": "App info", "ox.app.profiles": "Profiles", "ox.app.defaultModel": "Default model",
   "ox.app.setDefaultModel": "Change default model", "ox.app.actionPolicies": "Actions", "ox.app.logs": "Logs",
   "ox.network.exchange": "Make a direct connection", "ox.network.resolve": "Query an external DNS resolver",
+  "ox.computer.act": "Final step in an app",
 };
 
 export const defaultPolicy = (action: string): Policy => {

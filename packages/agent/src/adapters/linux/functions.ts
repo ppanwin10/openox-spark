@@ -12,6 +12,7 @@ import { discoveryContracts } from "./discovery-contracts";
 import { identityContracts } from "./identity-contracts";
 import { networkContracts } from "./network-contracts";
 import { browserJobContracts } from "./browser-job-contracts";
+import { computerUseContracts } from "./computer-use-contracts";
 import { fileContracts } from "./file-contracts";
 import { searchContracts } from "./search-contracts";
 
@@ -28,10 +29,11 @@ export const planningDirectFunctions = [
 ] as const;
 export const browserJobFunctions = ["ox.web.browser.interact", "ox.web.browser.readText", "ox.web.browser.signIn", "ox.web.browser.humanCheck", "ox.web.browser.waitForUserInteraction",
   "ox.web.browser.extensions.install", "ox.web.browser.extensions.list", "ox.web.browser.extensions.remove"] as const;
+export const computerUseFunctions = ["ox.computer.observe", "ox.computer.act", "ox.computer.open_app"] as const;
 export const goalTaskFunctions = ["ox.web.fetch", "ox.web.search", "ox.goal.update", "ox.schedule.report"] as const;
 export const directToolName = (name: string) => name.replaceAll(".", "_");
 export function directToolSource(tool: string, args: unknown, readSources = false, options: { engine?: boolean } = {}) {
-  const name = [...directFunctions, ...planningDirectFunctions, ...browserJobFunctions].find(name => directToolName(name) === tool);
+  const name = [...directFunctions, ...planningDirectFunctions, ...browserJobFunctions, ...computerUseFunctions].find(name => directToolName(name) === tool);
   if (!name) return undefined;
   const json = JSON.stringify(args), input = readSources ? `JSON.parse(${JSON.stringify(json)})` : json;
   if (name === "ox.shop.search" && readSources) return `const input = ${input};
@@ -101,7 +103,7 @@ export function directToolGuidance(names: readonly string[]) {
 const secretAdd = contracts["ox.secret.add"], serviceCreate = contracts["ox.service.create"];
 const scheduleCreate = contracts["ox.schedule.create"];
 const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema };
-const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...fileContracts, ...searchContracts,
+const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...fileContracts, ...searchContracts,
   "ox.schedule.create": { ...scheduleCreate,
     description: `${scheduleCreate.description} With conversational planning enabled, an explicit continuing public-research delegation may include goalId. This creates a scoped daily follow-through with the current selected model pinned and explicit user time zone. This tool presents the exact standing-confirmation UI before enabling work: call it for a clear continuing request instead of asking for a preliminary conversational confirmation. Approval/denial remains mandatory. Use frequency:daily with a stated clock/zone, or frequency:interval and intervalSeconds:86400 for one check per day without an invented clock time. Saving a Goal alone starts no work. Other schedules retain their original semantics.`,
     inputSchema: { ...scheduleCreate.inputSchema, properties: { ...scheduleCreate.inputSchema.properties, goalId: { type: "string", format: "uuid" } } },
@@ -159,6 +161,7 @@ const namespaceGuidance: Record<string, string> = {
   "namespace.idea": "Read and save actionable Ideas after approval using only user-shared context. Suggestions are not Goals, scheduled jobs or executed actions. Preserve owner dismissals, and never create a suggestion merely because a page was opened.",
   "namespace.discovery": "Nominate a useful private Idea during a regular user turn when quiet discovery is enabled. This does not execute the suggestion or grant new access.",
   "namespace.identity": "Manage the Agent's own name/avatar and original SOUL guidance after approval. This is separate from Workspace and MEMORY. User-owned persona instructions never override core rules, permissions or Host limitations.",
+  "namespace.computer": "See this computer's screen, open its apps and act in them through the Mac app. Websites stay in Browser.",
   "namespace.network": "Make bounded direct transport exchanges or structured external DNS lookups only when their original protocol gates permit. Connections require explicit approval; no shell, persistent sockets, automatic retries or implicit secret access. Transport bytes never prove an email, database change or other remote action completed.",
 };
 
@@ -202,7 +205,7 @@ export function scriptContracts(names: readonly string[]): Record<string, Contra
   const supported = new Set(names);
   return Object.fromEntries(Object.keys(catalog).filter(name => (!name.startsWith("ox.todo.") && !Object.hasOwn(reviewContracts, name) && !Object.hasOwn(watchContracts, name)
     && !Object.hasOwn(goalContracts, name) && !Object.hasOwn(libraryContracts, name) && !Object.hasOwn(discoveryContracts, name) && !Object.hasOwn(identityContracts, name)
-    && !Object.hasOwn(networkContracts, name) && !Object.hasOwn(browserJobContracts, name) && !Object.hasOwn(fileContracts, name) && !Object.hasOwn(searchContracts, name)) || supported.has(name))
+    && !Object.hasOwn(networkContracts, name) && !Object.hasOwn(browserJobContracts, name) && !Object.hasOwn(computerUseContracts, name) && !Object.hasOwn(fileContracts, name) && !Object.hasOwn(searchContracts, name)) || supported.has(name))
     .sort().map(name => [name, supported.has(name) ? contractFor(name, supported) : null]));
 }
 

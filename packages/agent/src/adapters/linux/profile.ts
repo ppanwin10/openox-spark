@@ -31,10 +31,10 @@ import { sqliteDatabase } from "./database";
 import { digest, diskPath, diskProfileFiles } from "./files";
 import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
-import { browserJobFunctions, checkedCall, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
+import { browserJobFunctions, checkedCall, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
 import { assistantError, assistantSeed, displayed, isPublicReadOrDownload, stepsOf, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type Step } from "./transcript";
-import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse } from "./vm";
+import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { InboxStore } from "./inbox";
 import { TodoStore } from "./todos";
 import { contentRevision, ReviewStore } from "./review";
@@ -143,6 +143,19 @@ interface Live {
 const attachmentContent = (attachment: Attachment) => attachment.data
   ? { type: "image" as const, data: attachment.data, mimeType: attachment.mimeType }
   : { type: "text" as const, text: `Attached ${attachment.name} (${attachment.mimeType}, ${attachment.bytes} bytes):\n${attachment.text ?? ""}` };
+function withTransientImages(messages: readonly Message[], images: TransientImage[]) {
+  let start = messages.length - 1;
+  while (start >= 0 && messages[start]!.role !== "user") start--;
+  const pending = new Map(images.map(image => [image.marker, image]));
+  const next = messages.map((message, index) => {
+    if (index < start || message.role !== "toolResult" || !pending.size) return message;
+    const text = message.content.map(part => part.type === "text" ? part.text : "").join("\n");
+    const found = [...pending.values()].filter(image => text.includes(image.marker));
+    for (const image of found) pending.delete(image.marker);
+    return found.length ? { ...message, content: [...message.content, ...found.map(({ data, mimeType }) => ({ type: "image" as const, data, mimeType }))] } : message;
+  });
+  return pending.size < images.length ? { messages: next } : undefined;
+}
 const titleFrom = (text: string) => {
   const line = text.split("\n").map(value => value.trim()).find(Boolean) ?? "";
   return line.length > 60 ? `${line.slice(0, 59)}…` : line;
@@ -237,7 +250,7 @@ export class LinuxProfile {
     this.names = supportedFunctions(Object.keys(options.functions?.handlers ?? {}));
     this.supported = new Set(this.names);
     this.contracts = scriptContracts(this.names);
-    this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : [])]
+    this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions]
       .filter(name => this.supported.has(name) && (!["ox.web.search", "ox.shop.search"].includes(name) || this.supported.has("ox.web.fetch"))
         && (name !== "ox.memory.propose" || this.supported.has("ox.memory.remember"))) : [];
     this.limitations = options.functions ? options.functions.limitations ?? "" : defaultLimitations;
@@ -964,6 +977,8 @@ export class LinuxProfile {
         await this.messageActionsOwner().agentReact(api.conversationId, latest.source, args.emoji as ReactionEmoji);
         return { output: [{ type: "text", text: `Reacted ${args.emoji} to the user's message.` }] };
       } })] : [];
+    const transient = this.options.functions?.transientImages;
+    const images = transient ? [hook(GenerationTask, { beforeRequest: (request, api) => withTransientImages(request.messages, transient(api.conversationId)) })] : [];
     return defineExtension({ name: "ox-linux", sections, tools: [...this.directNames.map(name => native(name)), execute, ...evidence, ...react],
       ...(this.options.evidenceOnly || this.options.planning || this.options.publicLookup ? { hooks: [hook(GenerationTask, {
         beforeRequest: (request, api) => {
@@ -993,7 +1008,7 @@ export class LinuxProfile {
         if (route && route.kind !== "public") return;
         const payload = evidenceToolPayload(request.model.api, request.payload);
         return payload === undefined ? undefined : { payload };
-      } })] } : {}) });
+      } }), ...images] } : images.length ? { hooks: images } : {}) });
   }
 
   private cwd(id: number) {

@@ -24,8 +24,8 @@ const blocked = "Browser blocked navigation to a private-network, unresolvable, 
 const unreachable = "Browser could not reach this destination; it may be private, unresolvable, or offline";
 const reachable = async (url: string) => /^(about|data|blob):/i.test(url) || await resolvesPublic(url);
 const navigationTimeout = 15_000;
-const secretField = /pass(?:word|code|phrase)|\botp\b|one[- ]?time|verification code|security code|\bcvv\b|\bcvc\b|card ?number|cc-?num|expir/i;
-const commitLabel = /\b(?:place (?:my |your |the )?order|buy(?: it)? now|pay(?: now)?|complete (?:my |your |the )?(?:purchase|order|payment|booking)|submit (?:my |your |the )?(?:order|payment)|confirm (?:and pay|purchase|order|booking|payment)|book(?: now)?|reserve|subscribe|send(?! (?:code|link|again))|transfer|donate|delete|remove account|close account|cancel (?:my |your |the )?(?:subscription|membership|autoship|order|plan))\b/i;
+export const secretField = /pass(?:word|code|phrase)|\botp\b|one[- ]?time|verification code|security code|\bcvv\b|\bcvc\b|card ?number|cc-?num|expir/i;
+export const commitLabel = /\b(?:place (?:my |your |the )?order|buy(?: it)? now|pay(?: now)?|complete (?:my |your |the )?(?:purchase|order|payment|booking)|submit (?:my |your |the )?(?:order|payment)|confirm (?:and pay|purchase|order|booking|payment)|book(?: now)?|reserve|subscribe|send(?! (?:code|link|again))|transfer|donate|delete|remove account|close account|cancel (?:my |your |the )?(?:subscription|membership|autoship|order|plan))\b/i;
 const amountLine = /(?:[$€£¥]|US\$|USD|EUR|GBP)\s?\d/;
 type TargetSpec = { label: string; role?: string; index?: number };
 const humanCheckScript = (act: boolean) => `(${(async (act: boolean) => {

@@ -3807,7 +3807,7 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 
 ## Computer use packet CU (decision 0049, planned)
 
-`OPENOX_COMPUTER_USE` (default off; needs the remote-control bridge). The agent uses desktop apps with the Browser rules (0045). The tools mirror browser jobs: `ox.computer.observe`, `ox.computer.act` and `ox.computer.open_app`. The bridge gains request and reply messages with IDs. The design and full steps are in the business repository's computer control plan. No results yet.
+`OPENOX_COMPUTER_USE` (default off; needs the remote-control bridge). The agent uses desktop apps with the Browser rules (0045). The tools mirror browser jobs: `ox.computer.observe`, `ox.computer.act` and `ox.computer.open_app`. The bridge gains request and reply messages with IDs. The design and full steps are in the business repository's computer control plan. C1 (the Host side) results are in the execution record below.
 
 | ID | Setup and user actions | Required result and invariant |
 | --- | --- | --- |
@@ -3824,6 +3824,20 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 | CU-14 | Turn-on screen; a cloud model | Says the provider sees screenshots and the outline during tasks; nothing is sent outside a task |
 | CU-15 | Browser jobs and computer use both on | Website tasks stay in the Host browser; desktop tasks use the computer tools; rules unchanged |
 | CU-16 | All clients | Cards, the paused state and the Desktop view in the browser, iPhone and Mac apps, EN/ZH, light/dark (0048) |
+
+## Computer use execution record
+
+C1, the Host side (2026-12-03, branch `computer-use-c1`): `computer-use.test.ts` runs an in-process Host with the scripted model and a synthetic bridge whose fixture desktop has QA Notes, QA Mail, QA Vault (a secure field and a code field) and a 200-element app. Its 6 cases pass:
+- **CU-01:** without the gate there are no `ox.computer.*` tools, no bridge secret and no `/api/computer*`. With it only the three tools join, the other tools are unchanged, and the remote-control endpoints stay 404 unless `OPENOX_REMOTE_CONTROL` is on.
+- **CU-02/03:** the tools say "OpenOx isn't running on <Host>", name Screen Recording (observe) or Accessibility (act, open_app), or say the Mac is locked, and nothing reaches the bridge. A bridge lost during a step is reported as uncertain.
+- **CU-04:** the front app, window and an outline capped at 150 elements and marked `truncated`; secure and code fields carry no value. The screenshot joins the model's requests only until the next observe and only in that task, and is never written to disk.
+- **CU-05/10:** no cards; the bridge receives exactly the open-app, observe, click, typed text and Return. Each log line names the chat, app and bundle ID, with only the typed text's length.
+- **CU-06:** one "Confirm in QA Mail" card, by the Send label and by `commits`. Approve sends once, Deny sends nothing, and Approval history records both.
+- **CU-08:** typing or a character key into a secure or code field is refused before the bridge, also after clicking it or at its point. A secure field focused before any observe is refused by the bridge (`secure_field`). No secret reaches the results, the model or the logs.
+
+**Regression checks:** remote control 3/3, browser jobs 37/37 (BT-01 once timed out waiting for the viewer frame under load, then passed alone and in a full rerun), browser 16/16. Lint shows only the base's 10 typecheck errors.
+
+**Not in C1:** "I'll do it myself" and the hand-over through the viewer (CU-06/08 return a refusal instead), the Activity tab (CU-10), CU-07, CU-09, CU-11–16 and the real Mac bridge.
 
 ## UX-B2 Search / Agent state packet (V2 execution contract)
 

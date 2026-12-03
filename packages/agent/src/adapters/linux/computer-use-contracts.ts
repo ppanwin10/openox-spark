@@ -1,0 +1,54 @@
+import { Type } from "typebox";
+
+const strict = { additionalProperties: false };
+const purpose = Type.String({ minLength: 1, maxLength: 80, description: "Short (<10 words) description shown to the user as the step label." });
+const unit = (description: string) => Type.Number({ minimum: 0, maximum: 1, description });
+const scope = "Use the computer for desktop apps and anything outside the browser; keep websites in Browser (ox.web.browser.*).";
+const app = Type.Object({ name: Type.String(), bundleID: Type.String(), pid: Type.Integer() }, strict);
+const front = { app: Type.Union([app, Type.Null()]), window: Type.Union([Type.Object({ title: Type.String() }, strict), Type.Null()]) };
+const element = Type.Object({
+  id: Type.String(), role: Type.String(), label: Type.String(), value: Type.Optional(Type.String()), secure: Type.Optional(Type.Literal(true)), enabled: Type.Optional(Type.Literal(false)),
+  x: Type.Number(), y: Type.Number(), width: Type.Number(), height: Type.Number(),
+}, strict);
+
+export const computerUseContracts = {
+  "ox.computer.observe": {
+    description: "See this computer's screen: the app in front, its focused window and an outline of its controls, each with an element ID, role, label, value "
+      + "and frame (x, y, width and height as 0–1 fractions of the main display). With screenshot (the default), an image of the screen comes with the result when this chat's model accepts images. "
+      + `${scope} Element IDs last until the next observe. Secure fields are marked secure and never show their value; truncated means the outline was cut short.`,
+    inputSchema: Type.Object({ purpose, screenshot: Type.Optional(Type.Boolean({ description: "Include an image of the screen (default true)." })) }, strict),
+    outputSchema: Type.Object({ observation: Type.String(), ...front, display: Type.Union([Type.Object({ width: Type.Integer(), height: Type.Integer() }, strict), Type.Null()]),
+      elements: Type.Array(element), truncated: Type.Boolean(), screenshot: Type.String({ description: "attached, or why there is no image." }) }, strict),
+  },
+  "ox.computer.act": {
+    description: "Act in the app in front on this computer: click, double_click or right_click a target, type text, press a key, scroll or drag. "
+      + "Target an element ID from the latest ox.computer.observe, or a point { x, y } as 0–1 fractions of the main display; observe again after the screen changes. "
+      + `type and press go to the target when given, else to the focused control. ${scope} `
+      + "Never type passwords, one-time codes, card numbers or passkeys: ask the user to enter them on the Mac. "
+      + "Set commits to a short summary whenever the step sends, pays, orders, books or deletes; the user approves or denies it first. The Host also asks before clicks whose label looks like such a step. "
+      + "Returns the app and window in front afterwards.",
+    inputSchema: Type.Object({
+      purpose,
+      action: Type.Union([Type.Literal("click"), Type.Literal("double_click"), Type.Literal("right_click"), Type.Literal("type"), Type.Literal("press"), Type.Literal("scroll"), Type.Literal("drag")]),
+      target: Type.Optional(Type.Object({
+        element: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "An element ID from the latest ox.computer.observe." })),
+        x: Type.Optional(unit("A point's distance from the display's left edge, 0–1.")),
+        y: Type.Optional(unit("A point's distance from the display's top edge, 0–1.")),
+      }, { ...strict, description: "Where to act: an element, or a point (x and y). Required for clicks and drag." })),
+      toX: Type.Optional(unit("For drag: where to drop, from the left edge, 0–1.")),
+      toY: Type.Optional(unit("For drag: where to drop, from the top edge, 0–1.")),
+      text: Type.Optional(Type.String({ minLength: 1, maxLength: 4_000, description: "Text to type, for action type." })),
+      key: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: "Key for action press: Enter, Tab, Escape, Backspace, Delete, an arrow (ArrowDown), Home, End, PageUp, PageDown, Space, F1–F12, a letter, digit or punctuation, "
+        + "optionally with ControlOrMeta (Command), Control, Alt (Option) or Shift joined by +, e.g. ControlOrMeta+s." })),
+      deltaX: Type.Optional(Type.Integer({ minimum: -5_000, maximum: 5_000, description: "For scroll: points to the right (negative: left)." })),
+      deltaY: Type.Optional(Type.Integer({ minimum: -5_000, maximum: 5_000, description: "For scroll: points down (negative: up)." })),
+      commits: Type.Optional(Type.String({ minLength: 1, maxLength: 240, description: "Required for consequential steps: what this sends, pays, orders, books or deletes, e.g. \"Send the reply to Ada\"." })),
+    }, strict),
+    outputSchema: Type.Object(front, strict),
+  },
+  "ox.computer.open_app": {
+    description: `Open an app on this computer by name or bundle ID (such as "Notes" or "com.apple.Notes") and bring it to the front. ${scope} Returns the app.`,
+    inputSchema: Type.Object({ purpose, app: Type.String({ minLength: 1, maxLength: 200, description: "The app's name or bundle ID." }) }, strict),
+    outputSchema: Type.Object({ app }, strict),
+  },
+};

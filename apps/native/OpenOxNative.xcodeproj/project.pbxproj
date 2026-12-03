@@ -26,6 +26,7 @@
 		5E42D5B56B72E143C2CB400C /* Log.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3168F8EA166E8DA4FF55D2 /* Log.swift */; };
 		609B2376405AAFD68C09C543 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0196DB4DA71A6BEA63625C9D /* Assets.xcassets */; };
 		74930C8943F7130AD05D6B17 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 02F492BDDE1ABC41E7F87322 /* Localizable.xcstrings */; };
+		75E53F926728AF7E5B8CFE4E /* ComputerUse.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4ED17CA982215EB961591A5 /* ComputerUse.swift */; };
 		771044F7961CF249860C5D05 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = DCD90BCD8E16A2D32B358D23 /* InfoPlist.xcstrings */; };
 		7CAC1004231D7F0ACA903634 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 1EA59280AEB29A14EE24AA07 /* PrivacyInfo.xcprivacy */; };
 		7EEF76D6B219D49997485E3F /* HostRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3302D15A733428F430F41C5 /* HostRecord.swift */; };
@@ -39,6 +40,7 @@
 		C18F3F01D9F17ECCC87494E6 /* Dialogs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39B457FD2A912340FF0D68BA /* Dialogs.swift */; };
 		D1E97B59D8878F54E9466D7C /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 971A74CB6AB0A3BD9F5E60D0 /* WorkspaceView.swift */; };
 		D385EA1B67AA8A5A3BF1AA2B /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7DD8E713A07EF4FE42815C0 /* AppModel.swift */; };
+		E2C23CC90C37AA4E95ECE51C /* DesktopOutline.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4D8999FBACDCD6222B5AAD6 /* DesktopOutline.swift */; };
 		E47172F75C59FA5FBBA8B766 /* DebugAutomation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C03A479D57384A0B56FA3F4 /* DebugAutomation.swift */; };
 		E91D3E10C3E58E46A7541F43 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E60F6A9BB8A686E08CAC9F0A /* Assets.xcassets */; };
 		EC2A223F892C29E4030507CE /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF0BF467270B238B8AAA9030 /* Theme.swift */; };
@@ -74,6 +76,8 @@
 		DCD90BCD8E16A2D32B358D23 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		E60F6A9BB8A686E08CAC9F0A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		EB114C5D038AB96D658D199E /* OpenOx.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OpenOx.entitlements; sourceTree = "<group>"; };
+		F4D8999FBACDCD6222B5AAD6 /* DesktopOutline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopOutline.swift; sourceTree = "<group>"; };
+		F4ED17CA982215EB961591A5 /* ComputerUse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputerUse.swift; sourceTree = "<group>"; };
 		F7FC3A5C4A67DE7DCBBB07BF /* OpenOxMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenOxMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FB3168F8EA166E8DA4FF55D2 /* Log.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Log.swift; sourceTree = "<group>"; };
 		FC48D0B0C9A5EA299BA729AE /* HostConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostConnection.swift; sourceTree = "<group>"; };
@@ -85,7 +89,9 @@
 			children = (
 				0196DB4DA71A6BEA63625C9D /* Assets.xcassets */,
 				1452DB9500D748F8BB01401A /* ComputerBridge.swift */,
+				F4ED17CA982215EB961591A5 /* ComputerUse.swift */,
 				2C03A479D57384A0B56FA3F4 /* DebugAutomation.swift */,
+				F4D8999FBACDCD6222B5AAD6 /* DesktopOutline.swift */,
 				DA015DFA308D82506056E16B /* Info.plist */,
 				524AC7F87620C90C2975D626 /* InfoPlist.xcstrings */,
 				B250CDD06226C07F9C60659C /* LocalHost.swift */,
@@ -292,7 +298,9 @@
 			files = (
 				D385EA1B67AA8A5A3BF1AA2B /* AppModel.swift in Sources */,
 				2C02704D6568B2D81800B69F /* ComputerBridge.swift in Sources */,
+				75E53F926728AF7E5B8CFE4E /* ComputerUse.swift in Sources */,
 				E47172F75C59FA5FBBA8B766 /* DebugAutomation.swift in Sources */,
+				E2C23CC90C37AA4E95ECE51C /* DesktopOutline.swift in Sources */,
 				C18F3F01D9F17ECCC87494E6 /* Dialogs.swift in Sources */,
 				F00D4D503F0958856A7FDC31 /* HostConnection.swift in Sources */,
 				7EEF76D6B219D49997485E3F /* HostRecord.swift in Sources */,

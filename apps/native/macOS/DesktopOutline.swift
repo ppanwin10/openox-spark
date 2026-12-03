@@ -1,0 +1,115 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+
+/// Decision 0049, agent computer use: a bounded accessibility outline of the app in front, with element IDs a model can act on.
+/// Secure fields are marked and never carry a value. Frames are 0–1 of the main display.
+nonisolated struct DesktopOutline {
+    struct Element {
+        let id: String
+        let element: AXUIElement
+        let role: String
+        let label: String
+        let value: String?
+        let secure: Bool
+        let enabled: Bool
+        let frame: CGRect
+    }
+
+    var app: NSRunningApplication?
+    var windowTitle: String?
+    var elements: [Element] = []
+    var truncated = false
+
+    private static let roles: Set<String> = ["AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXTextField", "AXTextArea",
+                                             "AXComboBox", "AXSlider", "AXLink", "AXStaticText", "AXMenuItem", "AXCell", "AXImage", "AXIncrementor", "AXDisclosureTriangle"]
+
+    /// Walks the focused window of `app`: at most `limit` elements and a bounded number of visits, so a huge window can't stall the bridge.
+    static func read(_ app: NSRunningApplication?, limit: Int) -> DesktopOutline {
+        var outline = DesktopOutline(app: app)
+        guard let app else { return outline }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 1)
+        guard let window = element(root, kAXFocusedWindowAttribute) ?? (attribute(root, kAXWindowsAttribute) as? [AXUIElement])?.first else { return outline }
+        outline.windowTitle = string(window, kAXTitleAttribute)
+        let display = CGDisplayBounds(CGMainDisplayID())
+        var visits = 0
+        // Some apps report an element among its own descendants (even the application itself), so each element is visited once.
+        var seen = Set<AXUIElement>()
+        func walk(_ node: AXUIElement, depth: Int) {
+            guard depth < 40, visits < 4000, !outline.truncated, seen.insert(node).inserted, string(node, kAXRoleAttribute) != kAXApplicationRole else { return }
+            visits += 1
+            if let entry = describe(node, display: display, id: "e\(outline.elements.count + 1)") {
+                guard outline.elements.count < limit else { outline.truncated = true; return }
+                outline.elements.append(entry)
+            }
+            for child in attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? [] { walk(child, depth: depth + 1) }
+        }
+        walk(window, depth: 0)
+        if visits >= 4000 { outline.truncated = true }
+        return outline
+    }
+
+    private static func describe(_ node: AXUIElement, display: CGRect, id: String) -> Element? {
+        guard let role = string(node, kAXRoleAttribute), roles.contains(role), let frame = frame(of: node), frame.width > 1, frame.height > 1 else { return nil }
+        let secure = string(node, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
+        let text = (attribute(node, kAXValueAttribute) as? String).map { String($0.prefix(500)) }
+        let named = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute].lazy.compactMap { string(node, $0) }.first { !$0.isEmpty }
+        let label = String((named ?? (role == "AXStaticText" ? text : nil) ?? "").prefix(200))
+        let editable = role == "AXTextField" || role == "AXTextArea" || role == "AXComboBox"
+        if label.isEmpty, !editable, role != "AXCell" { return nil }
+        return Element(id: id, element: node, role: role, label: label, value: secure || !editable ? nil : text, secure: secure,
+                       enabled: (attribute(node, kAXEnabledAttribute) as? Bool) ?? true,
+                       frame: CGRect(x: (frame.minX - display.minX) / display.width, y: (frame.minY - display.minY) / display.height,
+                                     width: frame.width / display.width, height: frame.height / display.height))
+    }
+
+    /// The wire form for the Host (`observe` data).
+    var json: [String: Any] {
+        let round = { (value: CGFloat) in (Double(value) * 10_000).rounded() / 10_000 }
+        return [
+            "app": app.map(Self.describe) ?? NSNull(),
+            "window": windowTitle.map { ["title": $0] } ?? NSNull(),
+            "elements": elements.map { item -> [String: Any] in
+                var entry: [String: Any] = ["id": item.id, "role": item.role, "label": item.label, "enabled": item.enabled,
+                                            "x": round(item.frame.minX), "y": round(item.frame.minY), "width": round(item.frame.width), "height": round(item.frame.height)]
+                if item.secure { entry["secure"] = true } else if let value = item.value { entry["value"] = value }
+                return entry
+            },
+            "truncated": truncated,
+        ]
+    }
+
+    static func describe(_ app: NSRunningApplication) -> [String: Any] {
+        ["name": app.localizedName ?? "", "bundleID": app.bundleIdentifier ?? "", "pid": Int(app.processIdentifier)]
+    }
+
+    static func attribute(_ node: AXUIElement, _ name: String) -> AnyObject? {
+        var value: AnyObject?
+        return AXUIElementCopyAttributeValue(node, name as CFString, &value) == .success ? value : nil
+    }
+
+    static func element(_ node: AXUIElement, _ name: String) -> AXUIElement? {
+        guard let value = attribute(node, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    static func string(_ node: AXUIElement, _ name: String) -> String? { attribute(node, name) as? String }
+
+    /// The element's frame in global display points (top-left origin), or nil once it is gone.
+    static func frame(of node: AXUIElement) -> CGRect? {
+        guard let position = attribute(node, kAXPositionAttribute), let size = attribute(node, kAXSizeAttribute),
+              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero, extent = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &point), AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+        return CGRect(origin: point, size: extent)
+    }
+
+    /// Whether keyboard focus is in a password field, wherever it is.
+    static func focusIsSecure() -> Bool {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 1)
+        guard let focused = element(system, kAXFocusedUIElementAttribute) else { return false }
+        return string(focused, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
+    }
+}

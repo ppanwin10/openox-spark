@@ -93,7 +93,7 @@ async function modelContent(prepared: Prepared, reference: string, images: boole
   return { ...base, text: omitted(source, `PDF input is unavailable for this model and its text could not be extracted: ${reason}`) };
 }
 
-async function acceptsImages(call: FunctionCall, context: VMContext) {
+export async function acceptsImages(call: FunctionCall, context: VMContext) {
   const { model } = await call.profile.summary(call.conversationId);
   return !!model && !!context.providers.models.getModel(model.provider, model.modelId)?.input.includes("image");
 }

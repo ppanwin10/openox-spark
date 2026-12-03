@@ -3,10 +3,11 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { localDeviceID, requestToken, type DeviceInfo } from "./auth";
+import { remoteControlEnabled } from "./config";
 import type { Host } from "./host";
 import { HTTPError, json, payload } from "./http";
 
-/** Decision 0049: remote control of the Host computer's whole screen, through the OpenOx Mac app's computer bridge. */
+/** Decision 0049: remote control of the Host computer's whole screen, and the agent's computer use, through the OpenOx Mac app's computer bridge. */
 
 export type BridgeSocket = { kind: "bridge" };
 type Display = { width: number; height: number };
@@ -19,6 +20,7 @@ export type DesktopInput =
   | { type: "text"; text: string }
   | { type: "key"; key: string };
 type Touch = { pending: (Point & { at: number }) | null; dragging: boolean; last: Point | null; pair: Point | null };
+export type CommandResult = { ok: true; data: unknown } | { ok: false; error: string; message?: string };
 type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since: number; width: number; height: number; touch: Touch;
   frame(frame: Frame): void; notice(event: string, data: unknown): void; end(reason: EndReason): void };
 
@@ -59,6 +61,8 @@ export class Computer {
   /** The newest frame, for a viewer that joins while nothing on the screen changes (the bridge sends frames only on change). */
   private latest: Frame | null = null;
   private sent = { capture: "", sessions: "", enabled: "" };
+  private readonly pending = new Map<string, (result: CommandResult) => void>();
+  private commands = 0;
 
   private constructor(host: Host, secret: Buffer) {
     this.host = host;
@@ -80,7 +84,22 @@ export class Computer {
     await rm(join(data, "computer-bridge.json"), { force: true });
   }
 
-  get enabled() { return this.host.settings.remoteControl === true; }
+  get enabled() { return remoteControlEnabled() && this.host.settings.remoteControl === true; }
+
+  get desktop() { return { bridge: !!this.bridge, ...this.state }; }
+
+  /** Computer use: one request to the bridge and its reply; a lost bridge or no reply in time answers "bridge". */
+  command(op: string, args: Record<string, unknown> = {}, timeoutMs = 15_000) {
+    const bridge = this.bridge;
+    if (!bridge) return Promise.resolve<CommandResult>({ ok: false, error: "bridge" });
+    const id = `c${++this.commands}`;
+    return new Promise<CommandResult>(resolve => {
+      const timer = setTimeout(() => settle({ ok: false, error: "bridge", message: "The computer bridge didn't answer in time." }), timeoutMs);
+      const settle = (result: CommandResult) => { clearTimeout(timer); this.pending.delete(id); resolve(result); };
+      this.pending.set(id, settle);
+      bridge.send(JSON.stringify({ ...args, type: "command", id, op }));
+    });
+  }
 
   /** 0 when the bridge may connect, else the HTTP status to refuse it with. */
   admit(request: Request, address: string | undefined) {
@@ -105,6 +124,7 @@ export class Computer {
     this.state = { display: null, screen: false, accessibility: false, locked: false };
     this.lastFrame = null;
     this.latest = null;
+    for (const settle of [...this.pending.values()]) settle({ ok: false, error: "bridge", message: "The computer bridge disconnected." });
     this.host.logs.info("computer", "bridge disconnected");
     this.broadcast();
   }
@@ -124,6 +144,9 @@ export class Computer {
     } else if (value.type === "stop") {
       this.host.logs.info("computer", "remote sessions stopped at the Host computer");
       this.endAll("stopped");
+    } else if (value.type === "result" && typeof value.id === "string") {
+      this.pending.get(value.id)?.(value.ok === true ? { ok: true, data: value.data ?? null }
+        : { ok: false, error: typeof value.error === "string" && value.error ? value.error : "failed", ...(typeof value.message === "string" ? { message: value.message } : {}) });
     }
   }
 

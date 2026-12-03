@@ -1,10 +1,11 @@
-import type { AppFileRequest, ConversationWatch, AttachedService, FileBackend, FileMount, FunctionCall, FunctionHandler, GoalTaskBinding, LinuxProfile, ModelChoice, ServiceKind, SpaceScheduleBinding } from "@openox/agent/linux";
+import type { AppFileRequest, ConversationWatch, AttachedService, FileBackend, FileMount, FunctionCall, FunctionHandler, GoalTaskBinding, LinuxProfile, ModelChoice, ServiceKind, SpaceScheduleBinding, TransientImage } from "@openox/agent/linux";
 import type { HostSettings } from "../config";
 import type { Logger } from "../logs";
 import type { QuietGoalReport } from "@openox/agent/linux";
 import type { Notice } from "../notifications";
 import type { Providers } from "../providers";
 import type { BrowserManager } from "./browser/manager";
+import type { Computer } from "../computer";
 
 export type VMEvent = { type: "pages" | "services" | "schedules" | "skills" | "secrets" | "repositories" | "todos" | "notifications" | "review" | "settings" | "watches" | "goals" | "library" | "discovery" | "identity" | "approvalHistory" };
 export type SpaceConnectionProof = { domain: string; kind: "api" | "web" | "mcp"; repository: string; definition: string; revision: number; proof: string; connected: boolean; verifiedAt: string | null };
@@ -49,6 +50,7 @@ export interface VMContext {
   spaceConnectionProof(domain: string): Promise<SpaceConnectionProof>;
   spaceTask(call: FunctionCall): SpaceScheduleBinding | undefined;
   goalTask?(conversationId: number): GoalTaskBinding | undefined;
+  computer?(): Computer | null;
 }
 export interface VMModule {
   quietConnectorProofs?(): Promise<ReadonlyMap<string, string>>;
@@ -86,6 +88,7 @@ export interface VMModule {
   beforeFunction?(call: FunctionCall): Promise<void>;
   afterFunction?(call: FunctionCall, result: unknown): Promise<void>;
   beforeModelRequest?(conversationId: number): Promise<void>;
+  transientImages?(conversationId: number): TransientImage[];
 }
 export type VMRoute = (request: Request, url: URL, parts: string[], owner?: string) => Promise<Response>;
 export type VMFactory = (context: VMContext) => VMModule | Promise<VMModule>;

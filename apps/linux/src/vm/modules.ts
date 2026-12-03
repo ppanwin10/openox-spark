@@ -1,5 +1,6 @@
 import { approvalsModule } from "./approvals";
 import { browserModule } from "./browser/index";
+import { computerUseModule } from "./computer-use";
 import type { VMFactory } from "./context";
 import { conversationsModule } from "./conversations";
 import { mediaModule } from "./media";
@@ -21,4 +22,4 @@ import { discoveryModule } from "./discovery";
 import { identityModule } from "./identity";
 import { directNetworkModule } from "./direct-network";
 
-export const factories: VMFactory[] = [approvalsModule, webModule, browserModule, servicesModule, skillsModule, schedulesModule, conversationsModule, modelsModule, mediaModule, fileToolsModule, foldersModule, researchScreenModule, webSearchModule, personalAgentModule, reviewModule, watchesModule, goalsModule, libraryModule, discoveryModule, identityModule, directNetworkModule];
+export const factories: VMFactory[] = [approvalsModule, webModule, browserModule, servicesModule, skillsModule, schedulesModule, conversationsModule, modelsModule, mediaModule, fileToolsModule, foldersModule, researchScreenModule, webSearchModule, personalAgentModule, reviewModule, watchesModule, goalsModule, libraryModule, discoveryModule, identityModule, directNetworkModule, computerUseModule];

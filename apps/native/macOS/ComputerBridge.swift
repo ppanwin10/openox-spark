@@ -29,6 +29,7 @@ final class ComputerBridge {
     private var lastStatus = ""
     private var sending = 0
     private let notice = ControlNotice()
+    private let agent = DesktopAgent()
     private lazy var statusItem = RemoteControlStatusItem { [weak self] in self?.stopSessions() }
 
     func start(localHost: LocalHost) {
@@ -129,6 +130,12 @@ final class ComputerBridge {
             showIndicators()
         case "permissions":
             requestPermissions()
+        case "command":
+            // Agent computer use (0049 C1): a reply for each command, matched by its ID.
+            var reply = await agent.run(message, locked: locked)
+            reply["type"] = "result"
+            reply["id"] = message["id"] as? String ?? ""
+            if let body = try? JSONSerialization.data(withJSONObject: reply), let text = String(data: body, encoding: .utf8) { socket?.send(.string(text)) { _ in } }
         default:
             break
         }
@@ -260,7 +267,7 @@ nonisolated final class ScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate
         }
     }
 
-    private static func jpeg(_ image: CGImage) -> Data? {
+    static func jpeg(_ image: CGImage) -> Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.55] as CFDictionary)

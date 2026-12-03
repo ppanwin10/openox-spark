@@ -17,6 +17,8 @@ export type PromptResponse = string | { values: Record<string, string> } | { can
 export const approvalOptions = ["Approve", "Always approve", "Deny"] as const;
 
 export interface Attachment { name: string; mimeType: string; bytes: number; data?: string; text?: string }
+/** An image the model sees with the tool result whose text contains `marker`, in the run that made it; it is never stored. */
+export interface TransientImage { marker: string; data: string; mimeType: string }
 export interface ExecutionBudget { fetches: number; attachments: Attachment[] }
 export type AttachedService = TurnState["attachedServices"][number];
 export type ServiceKind = NonNullable<TurnState["hostContext"]>["hosts"][number]["serviceKinds"][number];
@@ -58,4 +60,5 @@ export interface HostFunctions {
   beforeFunction?(call: FunctionCall): Promise<void>;
   afterFunction?(call: FunctionCall, result: unknown): Promise<void>;
   beforeModelRequest?(conversationId: number): Promise<void>;
+  transientImages?(conversationId: number): TransientImage[];
 }
