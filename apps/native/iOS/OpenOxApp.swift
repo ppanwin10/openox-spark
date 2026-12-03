@@ -1,0 +1,156 @@
+import AVFoundation
+import PhotosUI
+import SwiftUI
+import UIKit
+import Vision
+import VisionKit
+
+@main
+struct OpenOxApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var model = AppModel.shared
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(model)
+                .tint(Theme.accent)
+        }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        application.shortcutItems = QuickAction.allCases.map(\.item)
+        return true
+    }
+
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        if let item = options.shortcutItem { QuickAction(rawValue: item.type)?.perform() }
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = SceneDelegate.self
+        return configuration
+    }
+}
+
+final class SceneDelegate: NSObject, UIWindowSceneDelegate {
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
+                     completionHandler: @escaping (Bool) -> Void) {
+        let action = QuickAction(rawValue: shortcutItem.type)
+        action?.perform()
+        completionHandler(action != nil)
+    }
+}
+
+enum QuickAction: String, CaseIterable {
+    case scan = "com.openox.agent.scan"
+    case hosts = "com.openox.agent.hosts"
+
+    var item: UIApplicationShortcutItem {
+        switch self {
+        case .scan: UIApplicationShortcutItem(type: rawValue, localizedTitle: String(localized: "Scan QR Code"), localizedSubtitle: nil,
+                                              icon: UIApplicationShortcutIcon(systemImageName: "qrcode.viewfinder"))
+        case .hosts: UIApplicationShortcutItem(type: rawValue, localizedTitle: String(localized: "Hosts"), localizedSubtitle: nil,
+                                               icon: UIApplicationShortcutIcon(systemImageName: "server.rack"))
+        }
+    }
+
+    func perform() {
+        AppModel.shared.sheet = switch self {
+        case .scan: .add(.scan)
+        case .hosts: AppModel.shared.store.hosts.isEmpty ? .add(.scan) : .hosts
+        }
+    }
+}
+
+struct CameraScanner: View {
+    let found: (String) -> Void
+    @State private var access = AVCaptureDevice.authorizationStatus(for: .video)
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if !DataScannerViewController.isSupported {
+                unavailable(String(localized: "The camera scanner isn't available on this device. Paste the link or choose a picture of the code instead."), settings: false)
+            } else if access == .notDetermined {
+                ProgressView().tint(.white).task {
+                    access = await AVCaptureDevice.requestAccess(for: .video) ? .authorized : .denied
+                }
+            } else if access != .authorized || !DataScannerViewController.isAvailable {
+                unavailable(String(localized: "Allow camera access for OpenOx in Settings to scan the code."), settings: true)
+            } else {
+                DataScanner(found: found)
+            }
+        }
+    }
+
+    private func unavailable(_ text: String, settings: Bool) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "camera.fill").font(.system(size: 28)).foregroundStyle(.white.opacity(0.7))
+            Text(text).font(.callout).foregroundStyle(.white.opacity(0.85)).multilineTextAlignment(.center)
+            if settings, let url = URL(string: UIApplication.openSettingsURLString) {
+                Button(String(localized: "Open Settings")) { UIApplication.shared.open(url) }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(24)
+    }
+}
+
+private struct DataScanner: UIViewControllerRepresentable {
+    let found: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(found: found) }
+
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let controller = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], qualityLevel: .balanced,
+                                                   recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: false,
+                                                   isPinchToZoomEnabled: true, isGuidanceEnabled: true, isHighlightingEnabled: true)
+        controller.delegate = context.coordinator
+        DispatchQueue.main.async { try? controller.startScanning() }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: DataScannerViewController, context: Context) { context.coordinator.found = found }
+
+    static func dismantleUIViewController(_ controller: DataScannerViewController, coordinator: Coordinator) { controller.stopScanning() }
+
+    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        var found: (String) -> Void
+        init(found: @escaping (String) -> Void) { self.found = found }
+
+        func dataScanner(_ scanner: DataScannerViewController, didAdd added: [RecognizedItem], allItems: [RecognizedItem]) {
+            for item in added {
+                if case .barcode(let code) = item, let payload = code.payloadStringValue {
+                    found(payload)
+                    return
+                }
+            }
+        }
+    }
+}
+
+struct PictureQRPicker: View {
+    let picked: (CGImage?) -> Void
+    @State private var item: PhotosPickerItem?
+
+    var body: some View {
+        PhotosPicker(selection: $item, matching: .images, photoLibrary: .shared()) {
+            Label(String(localized: "Choose Photo"), systemImage: "photo")
+        }
+        .photosPickerStyle(.inline)
+        .photosPickerDisabledCapabilities([.selectionActions])
+        .frame(height: 440)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityIdentifier("add.photos")
+        .onChange(of: item) { _, item in
+            guard let item else { return }
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                picked(data.flatMap(UIImage.init(data:))?.cgImage)
+                self.item = nil
+            }
+        }
+    }
+}

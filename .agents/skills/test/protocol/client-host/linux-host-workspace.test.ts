@@ -5205,6 +5205,47 @@ test("Settings design SD-07 with rich pages and the local entry, Devices › Thi
   } finally { if (previous === undefined) delete process.env.OPENOX_LOCAL_HOST_ENTRY; else process.env.OPENOX_LOCAL_HOST_ENTRY = previous; }
 }, 120_000);
 
+test("Native apps NA-14/15 with OPENOX_NATIVE_APPS, the workspace inside the OpenOx app offers Switch computer and names the app in notifications; a browser, or the app without the flag, is unchanged", async () => {
+  const bridge = () => {
+    const calls: string[] = [];
+    Object.defineProperty(window, "openoxNative", { value: { platform: "ios", version: "test", showHosts: () => calls.push("hosts") } });
+    Object.defineProperty(window, "nativeCalls", { value: calls });
+  };
+  const check = async (flag: boolean) => {
+    const previous = process.env.OPENOX_NATIVE_APPS;
+    if (flag) process.env.OPENOX_NATIVE_APPS = "1"; else delete process.env.OPENOX_NATIVE_APPS;
+    try {
+      await withRich(() => dataControlsFixture(async () => {
+        const base = `http://127.0.0.1:${host!.port}`;
+        await skillsBrowser(async open => {
+          for (const app of [true, false]) {
+            const page = await open(390, "light");
+            if (app) await page.addInitScript(bridge);
+            await page.goto(`${base}/#/settings/connections`); await page.reload();
+            await page.getByTestId("connection-host").waitFor();
+            const native = flag && app;
+            expect(await page.getByTestId("native-hosts").count()).toBe(native ? 1 : 0);
+            expect(await page.getByTestId("host-switch").count()).toBe(native ? 0 : 1);
+            if (native) {
+              await page.getByTestId("native-hosts").click();
+              expect(await page.evaluate(() => (window as Window & { nativeCalls?: string[] }).nativeCalls)).toEqual(["hosts"]);
+            }
+            await page.goto(`${base}/#/settings/general`); await page.reload();
+            await page.getByTestId("notifications-row").click();
+            await page.getByTestId("notifications-message").waitFor();
+            const view = await page.getByTestId("notifications").innerText();
+            if (native) expect(view).toContain("Notifications from the OpenOx app are coming soon");
+            else expect(view).not.toContain("OpenOx app");
+            await page.context().close();
+          }
+        });
+      }));
+    } finally { if (previous === undefined) delete process.env.OPENOX_NATIVE_APPS; else process.env.OPENOX_NATIVE_APPS = previous; }
+  };
+  await check(true);
+  await check(false);
+}, 180_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;

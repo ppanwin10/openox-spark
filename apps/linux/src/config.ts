@@ -73,6 +73,8 @@ export const proactiveAgentEnabled = () => museParityEnabled() && process.env.OP
 export const quietDiscoveryAvailable = () => proactiveAgentEnabled() && !evidenceOnlyEnabled();
 export const quietDiscoveryEnabled = (settings: Pick<HostSettings, "quietDiscovery">) => quietDiscoveryAvailable() && (settings.quietDiscovery ?? true);
 export const vertexADCEnabled = () => process.env.OPENOX_VERTEX_ADC === "1";
+/** Decision 0046: workspace hooks that apply only inside the native OpenOx app (switch computer, app notification copy). */
+export const nativeAppsEnabled = () => museParityEnabled() && process.env.OPENOX_NATIVE_APPS === "1";
 
 export function defaultDataDirectory() {
   return process.env.OPENOX_HOST_DATA ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "openox-host");

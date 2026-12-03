@@ -4,7 +4,7 @@ import { hostText, locale, t } from "./i18n";
 import type { InboxNotice } from "@openox/agent/linux";
 import { noticeTask } from "../../../packages/agent/src/adapters/linux/notice-target";
 
-type Support = "ready" | "homeScreen" | "insecure" | "unsupported";
+type Support = "ready" | "app" | "homeScreen" | "insecure" | "unsupported";
 type PushState = { publicKey: string; subscribed: boolean };
 const worker = "/api/push/worker.js";
 const dismissed = new Set<string>();
@@ -46,6 +46,7 @@ const standalone = () => matchMedia("(display-mode: standalone)").matches || (na
 const keyBytes = (key: string) => Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(key.length / 4) * 4, "=")), character => character.charCodeAt(0));
 
 export function pushSupport(): Support {
+  if (document.documentElement.hasAttribute("data-native-app")) return "app";
   if (!isSecureContext) return "insecure";
   if ("serviceWorker" in navigator && "PushManager" in window && "Notification" in window) return "ready";
   return apple() && !standalone() ? "homeScreen" : "unsupported";
@@ -172,7 +173,7 @@ export function openNotifications() {
   const render = async (error = "") => {
     const support = pushSupport();
     if (support !== "ready") {
-      show(t("notifyIntro"), note(support === "homeScreen" ? t("notifyHomeScreen") : support === "insecure" ? t("notifyInsecure") : t("notifyUnsupported")));
+      show(t("notifyIntro"), note(support === "app" ? t("notifyApp") : support === "homeScreen" ? t("notifyHomeScreen") : support === "insecure" ? t("notifyInsecure") : t("notifyUnsupported")));
       return;
     }
     if (Notification.permission === "denied") { show(t("notifyDenied"), null); return; }

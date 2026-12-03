@@ -1,0 +1,246 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+import WebKit
+
+@main
+struct OpenOxApp: App {
+    @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var delegate
+    @State private var model = AppModel.shared
+
+    var body: some Scene {
+        Window(Text(verbatim: "OpenOx"), id: "main") {
+            MacRootView()
+                .environment(model)
+                .tint(Theme.accent)
+        }
+        .defaultSize(width: 1280, height: 820)
+        .windowToolbarStyle(.unifiedCompact(showsTitle: true))
+        .handlesExternalEvents(matching: [])
+        .commands { HostCommands(model: model) }
+
+        Window(String(localized: "Host Console"), id: "console") {
+            ConsoleWindowView()
+                .environment(model)
+                .tint(Theme.accent)
+        }
+        .defaultSize(width: 980, height: 760)
+        .handlesExternalEvents(matching: [])
+    }
+}
+
+final class MacAppDelegate: NSObject, NSApplicationDelegate {
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls { AppModel.shared.handleIncoming(url) }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+struct MacRootView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        RootView()
+            .frame(minWidth: 720, minHeight: 520)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) { HostsToolbarMenu() }
+            }
+            .task {
+                model.showMainWindow = {
+                    openWindow(id: "main")
+                    DispatchQueue.main.async {
+                        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }?.makeKeyAndOrderFront(nil)
+                    }
+                }
+                await model.localHost.refresh()
+            }
+            .onChange(of: model.consoleURL) { _, url in
+                if url != nil { openWindow(id: "console") }
+            }
+    }
+}
+
+struct HostsToolbarMenu: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Menu {
+            HostSwitchItems()
+            Divider()
+            Button(String(localized: "Connect to Another Host…")) { model.sheet = .add(.scan) }
+            Button(String(localized: "Manage Hosts…")) { model.sheet = .hosts }
+        } label: {
+            Label(String(localized: "Hosts"), systemImage: "server.rack")
+        }
+        .help(String(localized: "Switch Host"))
+        .accessibilityIdentifier("toolbar.hosts")
+    }
+}
+
+struct HostSwitchItems: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ForEach(Array(model.store.hosts.enumerated()), id: \.element.id) { index, host in
+            Toggle(isOn: Binding(get: { model.store.selectedID == host.id }, set: { if $0 { model.store.select(host.id) } })) {
+                Text(verbatim: host.kind == .thisMac ? "\(host.name) — \(model.localHost.statusText)" : host.name)
+            }
+            .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command) : nil)
+        }
+    }
+}
+
+struct HostCommands: Commands {
+    let model: AppModel
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {}
+        CommandMenu(String(localized: "Host")) {
+            HostMenuContent().environment(model)
+        }
+        CommandGroup(before: .toolbar) {
+            Button(String(localized: "Reload")) { model.reload() }.keyboardShortcut("r")
+            Button(String(localized: "Actual Size")) { model.webView?.pageZoom = 1 }.keyboardShortcut("0")
+            Button(String(localized: "Zoom In")) { model.webView.map { $0.pageZoom = min($0.pageZoom + 0.1, 3) } }.keyboardShortcut("+")
+            Button(String(localized: "Zoom Out")) { model.webView.map { $0.pageZoom = max($0.pageZoom - 0.1, 0.5) } }.keyboardShortcut("-")
+            Divider()
+        }
+    }
+}
+
+struct HostMenuContent: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirmingStop = false
+
+    var body: some View {
+        @Bindable var local = model.localHost
+        if model.localHost.isRunning {
+            Button(String(localized: "Stop Host…")) { confirmStop() }
+        } else {
+            Button(String(localized: "Start Host on This Mac")) { startLocal() }
+                .disabled(model.localHost.state == .starting || model.localHost.state == .stopping)
+        }
+        Button(String(localized: "Pair a Phone…")) { openConsole("pair") }.disabled(!model.localHost.isRunning)
+        Button(String(localized: "Host Console…")) { openConsole("open") }.disabled(!model.localHost.isRunning)
+        Divider()
+        Button(String(localized: "Connect to Another Host…")) { model.sheet = .add(.scan) }
+        Menu(String(localized: "Switch Host")) { HostSwitchItems() }.disabled(model.store.hosts.isEmpty)
+        Button(String(localized: "Manage Hosts…")) { model.sheet = .hosts }
+        Divider()
+        Button(String(localized: "Show Host Log")) { NSWorkspace.shared.open(model.localHost.logURL) }
+            .disabled(!FileManager.default.fileExists(atPath: model.localHost.logURL.path))
+        Toggle(String(localized: "Open at Login"), isOn: $local.loginItemEnabled)
+    }
+
+    private func startLocal() {
+        let record = model.localHost.record(in: model.store)
+        model.localHost.autoStart = true
+        model.store.select(record.id)
+        Task { try? await model.localHost.start() }
+    }
+
+    private func confirmStop() {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Stop the Host?")
+        alert.informativeText = !model.localHost.isOwned
+            ? String(localized: "This Host was started outside the app. Reminders, schedules and background work pause until it starts again. Your chats and data stay on this Mac.")
+            : String(localized: "Reminders, schedules and background work pause until you start it again. Your chats and data stay on this Mac.")
+        alert.addButton(withTitle: String(localized: "Stop Host"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task { await model.localHost.stop() }
+    }
+
+    private func openConsole(_ action: String) {
+        Task {
+            do { model.consoleURL = try await model.localHost.consoleLink(action) }
+            catch { model.show(error.localizedDescription) }
+        }
+    }
+}
+
+struct StartLocalHostButton: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Button {
+                let record = model.localHost.record(in: model.store)
+                model.localHost.autoStart = true
+                model.store.select(record.id)
+            } label: {
+                Label(String(localized: "Start the Host on This Mac"), systemImage: "play.fill")
+            }
+            .buttonStyle(PillButtonStyle())
+            .accessibilityIdentifier("welcome.start-host")
+            Text(model.localHost.hasExistingData
+                 ? String(localized: "Uses the Host data already on this Mac.")
+                 : String(localized: "Runs your agent on this Mac, even when the window is closed."))
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .padding(.bottom, 10)
+        }
+    }
+}
+
+struct LocalHostProblemView: View {
+    let problem: LocalHostProblem
+    let retry: () -> Void
+    @Environment(AppModel.self) private var model
+    @State private var busy = false
+
+    var body: some View {
+        switch problem {
+        case .stopped:
+            MessageView(symbol: "pause.circle", title: String(localized: "The Host on this Mac is stopped"),
+                        message: String(localized: "Start it to open your workspace. Reminders and background work wait until it runs.")) {
+                Button(String(localized: "Start the Host")) { model.localHost.autoStart = true; retry() }
+                    .buttonStyle(PillButtonStyle()).accessibilityIdentifier("local.start")
+                switchButton
+            }
+        case .startedOutside:
+            MessageView(symbol: "laptopcomputer", title: String(localized: "Sign in to the Host on this Mac"),
+                        message: String(localized: "This Host was started outside the app. Open its console and choose Open workspace to sign this app in.")) {
+                Button(String(localized: "Open Host Console")) { openConsole() }
+                    .buttonStyle(PillButtonStyle()).disabled(busy).accessibilityIdentifier("local.console")
+                switchButton
+            }
+        case .portInUse(let port):
+            MessageView(symbol: "exclamationmark.triangle", title: String(localized: "Port \(String(port)) is in use"),
+                        message: String(localized: "Another app is using the Host's port on this Mac. Quit that app, then try again. Nothing was stopped.")) {
+                Button(String(localized: "Try Again"), action: retry).buttonStyle(PillButtonStyle())
+                switchButton
+            }
+        case .noRuntime:
+            MessageView(symbol: "shippingbox", title: String(localized: "The Host isn't included"),
+                        message: String(localized: "This copy of the app doesn't include the Host. Install the full app, or connect to another Host.")) {
+                switchButton
+            }
+        case .failed(let reason):
+            MessageView(symbol: "exclamationmark.triangle", title: String(localized: "The Host didn't start"), message: reason) {
+                Button(String(localized: "Try Again"), action: retry).buttonStyle(PillButtonStyle()).accessibilityIdentifier("local.retry")
+                Button(String(localized: "Show Host Log")) { NSWorkspace.shared.open(model.localHost.logURL) }
+                    .buttonStyle(PillButtonStyle(kind: .secondary))
+                switchButton
+            }
+        }
+    }
+
+    private var switchButton: some View {
+        Button(String(localized: "Switch Host")) { model.sheet = .hosts }
+            .buttonStyle(PillButtonStyle(kind: .secondary))
+            .accessibilityIdentifier("workspace.switch")
+    }
+
+    private func openConsole() {
+        busy = true
+        Task {
+            defer { busy = false }
+            do { model.consoleURL = try await model.localHost.consoleLink("open") }
+            catch { model.show(error.localizedDescription) }
+        }
+    }
+}

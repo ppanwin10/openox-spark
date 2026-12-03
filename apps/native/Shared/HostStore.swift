@@ -1,0 +1,77 @@
+import Foundation
+import Observation
+
+@Observable
+final class HostStore {
+    private(set) var hosts: [HostRecord] = []
+    private(set) var selectedID: UUID?
+
+    @ObservationIgnored private let file: URL
+    @ObservationIgnored private let selectionKey = "selectedHost"
+
+    init() {
+        let directory = UserDefaults.standard.string(forKey: "StateDirectory").map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? URL.applicationSupportDirectory.appending(path: Bundle.main.bundleIdentifier ?? "com.openox.agent", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        file = directory.appending(path: "hosts.json")
+        if let data = try? Data(contentsOf: file), let saved = try? Self.decoder.decode([HostRecord].self, from: data) { hosts = saved }
+        let remembered = UserDefaults.standard.string(forKey: selectionKey).flatMap(UUID.init(uuidString:))
+        selectedID = hosts.contains { $0.id == remembered } ? remembered : hosts.first?.id
+    }
+
+    var selected: HostRecord? { hosts.first { $0.id == selectedID } }
+    var thisMac: HostRecord? { hosts.first { $0.kind == .thisMac } }
+
+    func select(_ id: UUID?) {
+        selectedID = id
+        UserDefaults.standard.set(id?.uuidString, forKey: selectionKey)
+    }
+
+    @discardableResult
+    func upsert(origin: URL, name: String, kind: HostRecord.Kind, connectionID: String? = nil, caFingerprint: String? = nil) -> HostRecord {
+        if let index = hosts.firstIndex(where: { $0.origin == origin }) {
+            hosts[index].name = name
+            hosts[index].kind = kind
+            if let connectionID { hosts[index].connectionID = connectionID }
+            if let caFingerprint { hosts[index].caFingerprint = caFingerprint }
+            save()
+            return hosts[index]
+        }
+        let record = HostRecord(id: UUID(), name: name, origin: origin, kind: kind, connectionID: connectionID,
+                                caFingerprint: caFingerprint, addedAt: .now)
+        if kind == .thisMac { hosts.insert(record, at: 0) } else { hosts.append(record) }
+        save()
+        return record
+    }
+
+    func rename(_ id: UUID, to name: String) {
+        guard let index = hosts.firstIndex(where: { $0.id == id }), hosts[index].name != name else { return }
+        hosts[index].name = name
+        save()
+    }
+
+    func remove(_ id: UUID) {
+        hosts.removeAll { $0.id == id }
+        if selectedID == id { select(hosts.first?.id) }
+        save()
+    }
+
+    private func save() {
+        guard let data = try? Self.encoder.encode(hosts) else { return }
+        try? data.write(to: file, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+
+    private static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return encoder
+    }()
+
+    private static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+}

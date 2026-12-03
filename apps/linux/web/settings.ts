@@ -1,5 +1,5 @@
 import { richDescribe, explain, sentence } from "./explain";
-import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, openHostConsole, relativeTime, returnFocus, toast, type MenuItem, placeToasts } from "./client";
+import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, nativeShell, openHostConsole, relativeTime, returnFocus, toast, type MenuItem, placeToasts } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { hostText, languagePreference, locale, t } from "./i18n";
 import { foldersSettings } from "./folders";
@@ -20,7 +20,7 @@ export type Provider = { id: string; name: string; configured: boolean; custom: 
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
-  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean } };
+  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
 const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
@@ -745,8 +745,9 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
       row({ title: t("connHomeNetwork"), description: t(value.local ? "connOn" : "connOff"), testID: "connection-local",
         control: button(t("connHow"), "connection-local-info", local) }),
       row({ title: t("outsideAccessShort"), description: value.outside?.url ?? t("connNotSetUp"), mono: !!value.outside, testID: "connection-outside", control: outsideControl })),
-    group(t("connOtherComputers"),
-      row({ title: t("connSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "host-switch", () => {
+    group(t("connOtherComputers"), document.documentElement.hasAttribute("data-native-app")
+      ? row({ title: t("connAppSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "native-hosts", () => nativeShell()?.showHosts()) })
+      : row({ title: t("connSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "host-switch", () => {
         let destination = "";
         void formDialog({ title: t("hostSwitch"), message: t("hostSwitchBody"), testID: "host-switch-dialog", confirm: t("hostSwitch"),
           fields: [{ name: "address", label: t("outsideAddress"), kind: "url", testID: "host-switch-address" }],

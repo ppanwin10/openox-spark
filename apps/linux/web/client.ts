@@ -403,3 +403,7 @@ export async function openHostConsole() {
   try { await api("/api/local-console", { method: "POST" }); toast(t("hostConsoleOpening")); }
   catch (error) { toast(hostText(error instanceof Error ? error.message : String(error)), "error"); }
 }
+
+type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void };
+/** Decision 0046: the native OpenOx app's bridge; null in a browser. */
+export const nativeShell = () => (window as Window & { openoxNative?: NativeShell }).openoxNative ?? null;

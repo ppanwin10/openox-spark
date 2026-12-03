@@ -1,0 +1,222 @@
+import SwiftUI
+
+struct RootView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        ZStack(alignment: .top) {
+            Color.workspaceBackground.ignoresSafeArea()
+            if let host = model.store.selected {
+                WorkspaceView(host: host).id(host.id)
+            } else {
+                WelcomeView()
+            }
+            if let banner = model.banner { BannerView(banner: banner).padding(.top, 12) }
+        }
+        .sheet(item: $model.sheet) { sheet in
+            switch sheet {
+            case .add(let mode): AddHostView(mode: mode)
+            case .hosts: HostsView()
+            }
+        }
+        .sheet(item: $model.popup) { PopupSheet(popup: $0) }
+        #if os(iOS)
+        .sheet(item: $model.download) { DownloadSheet(file: $0) }
+        #endif
+    }
+}
+
+struct WorkspaceView: View {
+    enum Phase: Equatable {
+        case checking(String?)
+        case ready(NavigationRequest)
+        case failed(String)
+        #if os(macOS)
+        case local(LocalHostProblem)
+        #endif
+    }
+
+    let host: HostRecord
+    @Environment(AppModel.self) private var model
+    @State private var phase = Phase.checking(nil)
+    @State private var attempt = 0
+
+    var body: some View {
+        ZStack {
+            Color.workspaceBackground.ignoresSafeArea()
+            switch phase {
+            case .checking(let label):
+                VStack(spacing: 14) {
+                    ProgressView()
+                    if let label { Text(label).font(.callout).foregroundStyle(Theme.secondaryText) }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("workspace.checking")
+            case .ready(let start):
+                WorkspaceWebView(host: host, start: start, failed: { phase = .failed($0) })
+                    .ignoresSafeArea(edges: .bottom)
+                    .accessibilityIdentifier("workspace.web")
+            case .failed(let reason):
+                MessageView(symbol: "wifi.exclamationmark", title: String(localized: "Can't reach \(host.name)"), message: reason) {
+                    Button(String(localized: "Try Again")) { attempt += 1 }
+                        .buttonStyle(PillButtonStyle()).accessibilityIdentifier("workspace.retry")
+                    Button(String(localized: "Switch Host")) { model.sheet = .hosts }
+                        .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.switch")
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("workspace.error")
+            #if os(macOS)
+            case .local(let problem):
+                LocalHostProblemView(problem: problem, retry: { attempt += 1 })
+            #endif
+            }
+        }
+        .task(id: attempt) { await prepare() }
+        .onChange(of: model.navigation) { _, navigation in
+            if case .ready = phase { return }
+            if navigation?.hostID == host.id { attempt += 1 }
+        }
+        #if os(macOS)
+        .onChange(of: model.localHost.state) { _, state in
+            guard host.kind == .thisMac, state == .stopped, case .ready = phase else { return }
+            phase = .local(.stopped)
+        }
+        .navigationTitle(host.name)
+        #endif
+    }
+
+    private func prepare() async {
+        phase = .checking(nil)
+        #if os(macOS)
+        if host.kind == .thisMac {
+            do {
+                let url = try await model.localHost.prepareWorkspace(for: host) { phase = .checking($0) }
+                phase = .ready(model.pendingNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: url))
+            } catch let problem as LocalHostProblem {
+                phase = .local(problem)
+            } catch {
+                phase = .failed(error.localizedDescription)
+            }
+            return
+        }
+        #endif
+        do {
+            let session = try await HostProbe.session(origin: host.origin, cookies: await WebsiteData.cookies(for: host), caFingerprint: host.caFingerprint)
+            guard !Task.isCancelled else { return }
+            model.store.rename(host.id, to: session.host.id)
+            phase = .ready(model.pendingNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: host.home))
+        } catch {
+            guard !Task.isCancelled else { return }
+            phase = .failed(error.localizedDescription)
+        }
+    }
+}
+
+struct MessageView<Actions: View>: View {
+    let symbol: String
+    let title: String
+    let message: String
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(systemName: symbol)
+                .font(.system(size: 34, weight: .regular))
+                .foregroundStyle(Theme.secondaryText)
+                .padding(.bottom, 18)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Theme.text)
+                .multilineTextAlignment(.center)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(Theme.secondaryText)
+                .multilineTextAlignment(.center)
+                .padding(.top, 8)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 10) { actions }
+                .padding(.top, 28)
+        }
+        .frame(maxWidth: 360)
+        .padding(Theme.edge)
+    }
+}
+
+struct BannerView: View {
+    let banner: Banner
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(banner.text).font(.callout).foregroundStyle(Theme.text).lineLimit(2)
+            #if os(macOS)
+            if let reveal = banner.reveal {
+                Button(String(localized: "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([reveal]) }
+                    .buttonStyle(.link)
+            }
+            #endif
+            Button { model.banner = nil } label: { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.secondaryText)
+                .accessibilityLabel(String(localized: "Close"))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Theme.outline))
+        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+        .transition(.move(edge: .top).combined(with: .opacity))
+        .accessibilityIdentifier("banner")
+    }
+}
+
+struct PopupSheet: View {
+    let popup: Popup
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            PopupWebView(popup: popup)
+                .ignoresSafeArea(edges: .bottom)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(String(localized: "Done")) { dismiss() }.accessibilityIdentifier("popup.done")
+                    }
+                }
+        }
+        #if os(macOS)
+        .frame(minWidth: 760, idealWidth: 980, minHeight: 560, idealHeight: 720)
+        #endif
+    }
+}
+
+#if os(iOS)
+struct DownloadSheet: View {
+    let file: DownloadedFile
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                Image(systemName: "doc").font(.system(size: 40)).foregroundStyle(Theme.secondaryText).accessibilityHidden(true)
+                Text(verbatim: file.file.lastPathComponent).font(.headline).multilineTextAlignment(.center)
+                ShareLink(item: file.file) {
+                    Label(String(localized: "Save or Share"), systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PillButtonStyle())
+                .accessibilityIdentifier("download.share")
+            }
+            .padding(Theme.edge)
+            .navigationTitle(String(localized: "Download Ready"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button(String(localized: "Done")) { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium])
+        .onDisappear { try? FileManager.default.removeItem(at: file.directory) }
+    }
+}
+#endif

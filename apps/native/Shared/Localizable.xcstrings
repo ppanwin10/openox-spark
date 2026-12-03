@@ -1,0 +1,1126 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Actual Size": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实际大小"
+          }
+        }
+      }
+    },
+    "Add a Host": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加主机"
+          }
+        }
+      }
+    },
+    "Address, like https://my-mac.example.ts.net": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地址，例如 https://my-mac.example.ts.net"
+          }
+        }
+      }
+    },
+    "Allow camera access for OpenOx in Settings to scan the code.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在“设置”中允许 OpenOx 使用相机，才能扫描二维码。"
+          }
+        }
+      }
+    },
+    "Allow camera access for OpenOx in System Settings › Privacy & Security › Camera.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在“系统设置 › 隐私与安全性 › 相机”中允许 OpenOx 使用相机。"
+          }
+        }
+      }
+    },
+    "Another app is using the Host's port on this Mac. Quit that app, then try again. Nothing was stopped.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac 上有其他 App 正在使用主机的端口。请先退出那个 App 再重试。我们没有停止任何程序。"
+          }
+        }
+      }
+    },
+    "Can't reach %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接 %@"
+          }
+        }
+      }
+    },
+    "Cancel": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
+    "Checking the Host…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查主机…"
+          }
+        }
+      }
+    },
+    "Checking…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查…"
+          }
+        }
+      }
+    },
+    "Choose Image of QR Code…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择二维码图片…"
+          }
+        }
+      }
+    },
+    "Choose Image…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择图片…"
+          }
+        }
+      }
+    },
+    "Choose Photo": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择照片"
+          }
+        }
+      }
+    },
+    "Choose Photo of QR Code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从照片中选择二维码"
+          }
+        }
+      }
+    },
+    "Choose a screenshot or photo that shows the Host's pairing QR code.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择一张包含主机配对二维码的截图或照片。"
+          }
+        }
+      }
+    },
+    "Close": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        }
+      }
+    },
+    "Connect to Another Host…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接其他主机…"
+          }
+        }
+      }
+    },
+    "Continue": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续"
+          }
+        }
+      }
+    },
+    "Couldn't start": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能启动"
+          }
+        }
+      }
+    },
+    "Current": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前"
+          }
+        }
+      }
+    },
+    "Done": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成"
+          }
+        }
+      }
+    },
+    "Download Ready": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载完成"
+          }
+        }
+      }
+    },
+    "Downloaded %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已下载 %@"
+          }
+        }
+      }
+    },
+    "Each Host keeps its own sign-in and data. Switching never moves chats between Hosts.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每台主机各自保存登录状态和数据。切换主机不会在主机之间移动对话。"
+          }
+        }
+      }
+    },
+    "Enter Address and Code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入地址和配对码"
+          }
+        }
+      }
+    },
+    "Enter address and code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入地址和配对码"
+          }
+        }
+      }
+    },
+    "Host": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机"
+          }
+        }
+      }
+    },
+    "Host Console": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机管理台"
+          }
+        }
+      }
+    },
+    "Host Console…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机管理台…"
+          }
+        }
+      }
+    },
+    "Hosts": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机"
+          }
+        }
+      }
+    },
+    "Install the Host on your computer first, then show its pairing QR code.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在电脑上安装主机，再让它显示配对二维码。"
+          }
+        }
+      }
+    },
+    "Invitation link": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邀请链接"
+          }
+        }
+      }
+    },
+    "Manage Hosts…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理主机…"
+          }
+        }
+      }
+    },
+    "No QR code was found in that picture.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这张图片里没有找到二维码。"
+          }
+        }
+      }
+    },
+    "Nothing is answering at this address. Check that the Host is running.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个地址没有响应。请确认主机正在运行。"
+          }
+        }
+      }
+    },
+    "OK": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好"
+          }
+        }
+      }
+    },
+    "Open Host Console": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开主机管理台"
+          }
+        }
+      }
+    },
+    "Open Settings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开设置"
+          }
+        }
+      }
+    },
+    "Open System Settings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开系统设置"
+          }
+        }
+      }
+    },
+    "Open at Login": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录时打开"
+          }
+        }
+      }
+    },
+    "Open the console from the Host menu while the Host on this Mac is running.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac 上的主机运行时，可从“主机”菜单打开管理台。"
+          }
+        }
+      }
+    },
+    "Pair a Phone…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对手机…"
+          }
+        }
+      }
+    },
+    "Pairing code, like ABCD-EFGH": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对码，例如 ABCD-EFGH"
+          }
+        }
+      }
+    },
+    "Pairing codes have 8 letters and numbers, like ABCD-EFGH.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对码由 8 位字母和数字组成，例如 ABCD-EFGH。"
+          }
+        }
+      }
+    },
+    "Paste Invitation Link": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴邀请链接"
+          }
+        }
+      }
+    },
+    "Paste the invitation link from your Host. It starts with https:// and ends with a pairing code.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴主机提供的邀请链接。链接以 https:// 开头，以配对码结尾。"
+          }
+        }
+      }
+    },
+    "Paste the link instead": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改为粘贴链接"
+          }
+        }
+      }
+    },
+    "Point the camera at the pairing QR code on your Host's console or in Settings › Devices.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将相机对准主机管理台或“设置 › 设备”中的配对二维码。"
+          }
+        }
+      }
+    },
+    "Port %@ is in use": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端口 %@ 已被占用"
+          }
+        }
+      }
+    },
+    "Port %@ is in use by another app.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端口 %@ 已被其他 App 占用。"
+          }
+        }
+      }
+    },
+    "QR Code from a Picture": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从图片读取二维码"
+          }
+        }
+      }
+    },
+    "Reload": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新载入"
+          }
+        }
+      }
+    },
+    "Reminders, schedules and background work pause until you start it again. Your chats and data stay on this Mac.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在你再次启动之前，提醒、定时任务和后台工作都会暂停。对话和数据仍保留在这台 Mac 上。"
+          }
+        }
+      }
+    },
+    "Remove": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除"
+          }
+        }
+      }
+    },
+    "Remove %@ from this app?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要从这个 App 中移除 %@ 吗？"
+          }
+        }
+      }
+    },
+    "Remove from This App": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从这个 App 中移除"
+          }
+        }
+      }
+    },
+    "Running": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在运行"
+          }
+        }
+      }
+    },
+    "Running (started outside the app)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在运行（在 App 外启动）"
+          }
+        }
+      }
+    },
+    "Runs your agent on this Mac, even when the window is closed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 Mac 上运行你的助理，关闭窗口后也不会停止。"
+          }
+        }
+      }
+    },
+    "Save or Share": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储或共享"
+          }
+        }
+      }
+    },
+    "Scan QR Code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫描二维码"
+          }
+        }
+      }
+    },
+    "Show Host Log": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示主机日志"
+          }
+        }
+      }
+    },
+    "Show in Finder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在访达中显示"
+          }
+        }
+      }
+    },
+    "Sign in to the Host on this Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录这台 Mac 上的主机"
+          }
+        }
+      }
+    },
+    "Signing in on this Mac took too long. Try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 Mac 上登录用时过长，请重试。"
+          }
+        }
+      }
+    },
+    "Signing in on this Mac…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在这台 Mac 上登录…"
+          }
+        }
+      }
+    },
+    "Start Host on This Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 Mac 上启动主机"
+          }
+        }
+      }
+    },
+    "Start it to open your workspace. Reminders and background work wait until it runs.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动后即可打开工作区。提醒和后台工作会在主机运行后继续。"
+          }
+        }
+      }
+    },
+    "Start the Host": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动主机"
+          }
+        }
+      }
+    },
+    "Start the Host on This Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 Mac 上启动主机"
+          }
+        }
+      }
+    },
+    "Starting the Host…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在启动主机…"
+          }
+        }
+      }
+    },
+    "Starting…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在启动…"
+          }
+        }
+      }
+    },
+    "Stop Host": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止主机"
+          }
+        }
+      }
+    },
+    "Stop Host…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止主机…"
+          }
+        }
+      }
+    },
+    "Stop the Host?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要停止主机吗？"
+          }
+        }
+      }
+    },
+    "Stopped": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停止"
+          }
+        }
+      }
+    },
+    "Stopping…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在停止…"
+          }
+        }
+      }
+    },
+    "Switch Host": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换主机"
+          }
+        }
+      }
+    },
+    "That picture couldn't be opened.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开这张图片。"
+          }
+        }
+      }
+    },
+    "The Host console didn't answer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机管理台没有响应。"
+          }
+        }
+      }
+    },
+    "The Host console isn't answering.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机管理台没有响应。"
+          }
+        }
+      }
+    },
+    "The Host didn't answer in time. Check that it's running and that this device can reach it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机没有及时响应。请确认主机正在运行，并且这台设备能连接到它。"
+          }
+        }
+      }
+    },
+    "The Host didn't finish starting in time. Open the Host log for details.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机未能及时完成启动。请打开主机日志查看详情。"
+          }
+        }
+      }
+    },
+    "The Host didn't open a sign-in for this Mac. Try again in a moment.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机没有为这台 Mac 打开登录。请稍后再试。"
+          }
+        }
+      }
+    },
+    "The Host didn't start": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机未能启动"
+          }
+        }
+      }
+    },
+    "The Host isn't included": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未包含主机"
+          }
+        }
+      }
+    },
+    "The Host on this Mac is stopped": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac 上的主机已停止"
+          }
+        }
+      }
+    },
+    "The Host on this Mac is stopped.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac 上的主机已停止。"
+          }
+        }
+      }
+    },
+    "The Host on this Mac was started outside the app.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac 上的主机是在 App 外启动的。"
+          }
+        }
+      }
+    },
+    "The Host stopped while starting. Open the Host log for details.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机在启动过程中停止了。请打开主机日志查看详情。"
+          }
+        }
+      }
+    },
+    "The Host's certificate couldn't be verified. Get a fresh invitation from the Host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证主机的证书。请从主机获取新的邀请。"
+          }
+        }
+      }
+    },
+    "The camera scanner isn't available on this device. Paste the link or choose a picture of the code instead.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备无法使用相机扫码。请改为粘贴链接，或选择二维码图片。"
+          }
+        }
+      }
+    },
+    "The download didn't finish. %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载未完成。%@"
+          }
+        }
+      }
+    },
+    "This Host was started outside the app. Open its console and choose Open workspace to sign this app in.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台主机是在 App 外启动的。请打开它的管理台，选择“打开工作区”来登录这个 App。"
+          }
+        }
+      }
+    },
+    "This Host was started outside the app. Reminders, schedules and background work pause until it starts again. Your chats and data stay on this Mac.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台主机是在 App 外启动的。在它再次启动之前，提醒、定时任务和后台工作都会暂停。对话和数据仍保留在这台 Mac 上。"
+          }
+        }
+      }
+    },
+    "This Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac"
+          }
+        }
+      }
+    },
+    "This Mac has no camera. Paste the link or choose a picture of the code instead.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac 没有相机。请改为粘贴链接，或选择二维码图片。"
+          }
+        }
+      }
+    },
+    "This address answered as a different Host. Get a fresh pairing code from the Host you want.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个地址对应的是另一台主机。请从你要连接的主机获取新的配对码。"
+          }
+        }
+      }
+    },
+    "This address answered, but not as an OpenOx Host. Check the address.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个地址有响应，但不是 OpenOx 主机。请检查地址。"
+          }
+        }
+      }
+    },
+    "This address couldn't be found. If it's a Tailscale address, check that Tailscale is on.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到这个地址。如果是 Tailscale 地址，请确认 Tailscale 已开启。"
+          }
+        }
+      }
+    },
+    "This copy of the app doesn't include the Host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个 App 版本不包含主机。"
+          }
+        }
+      }
+    },
+    "This copy of the app doesn't include the Host. Install the full app, or connect to another Host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个 App 版本不包含主机。请安装完整版本，或连接其他主机。"
+          }
+        }
+      }
+    },
+    "This device is offline.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备没有联网。"
+          }
+        }
+      }
+    },
+    "This isn't an OpenOx invitation. Show the pairing QR code from your Host's console or from Settings › Devices.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这不是 OpenOx 邀请。请在主机管理台或“设置 › 设备”中显示配对二维码。"
+          }
+        }
+      }
+    },
+    "This signs this app out of %@. The device stays paired on the Host until you remove it there.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这会让这个 App 退出 %@。在主机上移除之前，这台设备仍保持配对。"
+          }
+        }
+      }
+    },
+    "Try Again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
+          }
+        }
+      }
+    },
+    "Use the Host's https:// address. Plain http:// works only for this device's own Host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用主机的 https:// 地址。普通 http:// 只适用于本机上的主机。"
+          }
+        }
+      }
+    },
+    "Use the address your Host shows, and a fresh pairing code from its console or Settings › Devices.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用主机显示的地址，以及从主机管理台或“设置 › 设备”获取的新配对码。"
+          }
+        }
+      }
+    },
+    "Uses the Host data already on this Mac.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将使用这台 Mac 上已有的主机数据。"
+          }
+        }
+      }
+    },
+    "Your 24/7 agent, on your own computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的全天候助理，运行在你自己的电脑上。"
+          }
+        }
+      }
+    },
+    "Zoom In": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放大"
+          }
+        }
+      }
+    },
+    "Zoom Out": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缩小"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

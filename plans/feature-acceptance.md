@@ -3638,6 +3638,23 @@ November 12 integration freezes fork `97f8b705` and upstream `ziyzhu/openox` `5b
 
 Record before/after call paths, dependency/resource changes, storage compatibility, actual native launches/Mock turns and build/test evidence outside Git. Source publication or any live-service upgrade requires reviewed author approval after these checks; upstream version numbers and release notes are not deployment authority.
 
+## Native workspace app packet NA
+
+`apps/native` builds one iPhone and Mac app around the selected Host's own web workspace; the workspace pages are not reimplemented. Web hooks that only apply inside the app need `OPENOX_NATIVE_APPS`. Use isolated Hosts with scripted models, the normal `com.openox.agent` identity and a claimed pool Simulator; never the owner's Host data.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| NA-01 | Fresh install on iPhone and Mac | Welcome lists the ways in; no Host contacted and no clipboard read before the user acts |
+| NA-02 | Paste a fresh invitation; Pair on the Host's own page; relaunch | Code filled in, one new device on the Host, workspace opens; relaunch opens signed in without pairing again |
+| NA-03 | QR code from a picture or camera; a non-OpenOx QR; an expired code | Valid code pairs as NA-02; other QR codes are refused in the app; expired codes show the Host's own refusal and add no device |
+| NA-04 | Send, Stop, attach, voice, download, external link, dialog | Same results as Safari on the same Host; other sites open in the default browser; downloads reach Downloads or the share sheet |
+| NA-05 | Two Hosts; switch; remove one from the app | Separate website data per Host; removal clears only that Host's app data and leaves the device on the Host until revoked there |
+| NA-06/07 | Host stopped, then restarted; device revoked on the Host | Plain unreachable state with Try again and Switch Host and no other Host's content; recovery without pairing again; revoked app sees only the pairing page |
+| NA-08/09 | Mac: Start the Host on this Mac; close/quit; reopen; Stop (cancel, confirm); Start | Bundled runtime signs in as This Mac (Host) through the Host's own one-use link (no browser tab, no new device); Host survives quit with the same PID, reattaches, stops only after confirmation, keeps data and sign-in |
+| NA-10/12 | Mac: Host started outside the app; console Open workspace | Shown as running, no second Host; console opens in the app and its one-use link signs in the main window; nothing opens in a browser |
+| NA-11/13 | Mac: Pair a Phone; port already used by another process | Console pairing QR pairs the iPhone app; a busy port shows a plain error and nothing is started or stopped |
+| NA-14/15 | Flag on/off, inside the app and in a browser | With the flag inside the app: Switch computer calls the native Hosts sheet and notifications name the app; a browser, or the app without the flag, is unchanged |
+
 ## Execution record
 
 FI controlled owner/UI/storage subsets pass through the current source candidate:7 protocol cases242 assertions, actual5-call paired Feed/Ideas publication/discussion/lifecycle/uncertainty/recovery,16 appearance states and reference-derived public geometry≤2px. Source prompt revision/action-error races were reproduced and fixed. Actual145fd109/current ordinary owner writes/image moves/second launch preserves old data/auth and repeats no model work. Existing MS/GO/MT/LS/off browser packets, lint/types/build pass. These are not independent source/model/personalization, native/physical/24-hour or whole-productV95 certification.

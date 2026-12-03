@@ -1,0 +1,4 @@
+OX_NATIVE_BUNDLE_ID = com.openox.agent
+OX_NATIVE_TEAM =
+OX_NATIVE_MAC_IDENTITY = -
+#include? "Local.xcconfig"

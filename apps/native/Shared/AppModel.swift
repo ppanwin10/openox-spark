@@ -1,0 +1,117 @@
+import Observation
+import SwiftUI
+import WebKit
+
+struct NavigationRequest: Equatable, Sendable {
+    let id = UUID()
+    let hostID: UUID
+    let url: URL
+}
+
+enum AddMode: String, Identifiable, Sendable {
+    case scan, paste, manual, photo
+    var id: String { rawValue }
+}
+
+enum AppSheet: Identifiable, Equatable {
+    case add(AddMode)
+    case hosts
+
+    var id: String {
+        switch self {
+        case .add(let mode): "add-\(mode.rawValue)"
+        case .hosts: "hosts"
+        }
+    }
+}
+
+struct DownloadedFile: Identifiable {
+    let id = UUID()
+    let directory: URL
+    let file: URL
+}
+
+struct Banner: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+    var reveal: URL?
+}
+
+@Observable
+final class AppModel {
+    static let shared = AppModel()
+
+    let store = HostStore()
+    var sheet: AppSheet?
+    var navigation: NavigationRequest?
+    var download: DownloadedFile?
+    var popup: Popup?
+    var banner: Banner?
+    @ObservationIgnored weak var webView: WKWebView?
+    #if os(macOS)
+    let localHost = LocalHost()
+    var consoleURL: URL?
+    @ObservationIgnored var showMainWindow: (() -> Void)?
+    @ObservationIgnored weak var consoleWebView: WKWebView?
+    #endif
+
+    func pendingNavigation(for host: HostRecord) -> NavigationRequest? {
+        guard let navigation, navigation.hostID == host.id else { return nil }
+        return navigation
+    }
+
+    func open(_ url: URL, in host: HostRecord) {
+        store.select(host.id)
+        navigation = NavigationRequest(hostID: host.id, url: url)
+    }
+
+    @discardableResult
+    func add(_ invitation: Invitation) async throws -> HostRecord {
+        #if os(macOS)
+        if invitation.origin == localHost.origin {
+            let record = localHost.record(in: store)
+            store.select(record.id)
+            return record
+        }
+        #endif
+        let session = try await HostProbe.session(origin: invitation.origin, connectionID: invitation.connectionID,
+                                                  caFingerprint: invitation.caFingerprint)
+        let record = store.upsert(origin: invitation.origin, name: session.host.id, kind: .remote,
+                                  connectionID: session.host.connectionId, caFingerprint: invitation.caFingerprint)
+        open(invitation.pairingURL, in: record)
+        return record
+    }
+
+    func remove(_ host: HostRecord) async {
+        let data = WebsiteData.store(for: host.id)
+        await data.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        store.remove(host.id)
+        if navigation?.hostID == host.id { navigation = nil }
+        try? await Task.sleep(for: .milliseconds(400))
+        await WebsiteData.remove(host.id)
+    }
+
+    func show(_ text: String, reveal: URL? = nil) {
+        let banner = Banner(text: text, reveal: reveal)
+        self.banner = banner
+        Task {
+            try? await Task.sleep(for: .seconds(6))
+            if self.banner?.id == banner.id { self.banner = nil }
+        }
+    }
+
+    func reload() {
+        webView?.reload()
+    }
+
+    #if os(macOS)
+    func handleIncoming(_ url: URL) {
+        #if DEBUG
+        if handleDebug(url) { return }
+        #endif
+        let prefix = "openox-agent://open/"
+        guard url.absoluteString.hasPrefix(prefix), let target = URL(string: String(url.absoluteString.dropFirst(prefix.count))) else { return }
+        localHost.receive(target, model: self)
+    }
+    #endif
+}
