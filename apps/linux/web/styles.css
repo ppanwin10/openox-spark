@@ -1662,6 +1662,38 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .desktop-stage { flex: none; min-height: 0; aspect-ratio: var(--desktop-aspect, 16 / 10); border-radius: 10px; }
   .muse-desktop-head h1 { font-size: 28px; line-height: 34px; }
 }
+/* Decision 0054: the Computer page. One column of reading width; the shared screen spans the page. */
+.computer-page { --computer-column: 720px; flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 28px; padding: 32px 24px 48px; }
+.computer-page > :not(.computer-screen), .computer-screen > h2,
+.computer-screen .muse-desktop-page > :not(.desktop-stage, .desktop-displays) { box-sizing: border-box; width: 100%; max-width: var(--computer-column); margin-inline: auto; }
+.computer-page h1 { margin: 0; font-size: 34px; line-height: 42px; font-weight: 600; letter-spacing: -0.35px; color: light-dark(#202020, #FFFFFF); }
+.computer-screen > h2, .computer-devices > h2 { margin: 0 auto 12px; font-size: 17px; line-height: 22px; font-weight: 600; color: var(--text); }
+.computer-status { display: grid; gap: 6px; justify-items: start; }
+.computer-status p { margin: 0; font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
+.computer-host { color: var(--text-secondary); }
+.computer-state { display: inline-flex; align-items: center; gap: 8px; }
+.computer-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #34C759; }
+.computer-status .computer-address { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; }
+.computer-address-label { color: var(--text-secondary); }
+.computer-address code { font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; }
+.computer-status .computer-reach { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--text-secondary); font-size: 14px; }
+.computer-screen .muse-desktop-page { flex: none; min-height: 0; padding: 0; overflow: visible; }
+.computer-screen .desktop-stage { flex: none; min-height: 200px; max-height: calc(100dvh - 140px); aspect-ratio: var(--desktop-aspect, 16 / 10); }
+.computer-page .settings-card { margin: 0; border-radius: 16px; }
+.computer-page .setting-row { padding: 12px 16px; min-height: 56px; }
+.computer-page .setting-row + .setting-row::before { left: 16px; right: 16px; }
+.computer-page .setting-title { font-size: 15px; line-height: 20px; }
+.computer-page .setting-description { font-size: 13px; line-height: 18px; }
+.computer-device .setting-title { flex-wrap: nowrap; }
+.computer-device-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.computer-device .setting-description { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.computer-agent-task { margin: 10px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+.computer-pair { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; }
+@media (max-width: 599px) {
+  .computer-page { gap: 24px; padding: 16px 12px 32px; }
+  .computer-page h1 { font-size: 28px; line-height: 34px; }
+  .computer-screen .desktop-stage { min-height: 0; max-height: none; }
+}
 .muse-goals-page { flex: 1; min-height: 0; overflow-y: auto; padding: 40px 24px 40px; }
 .muse-goals-content { max-width: 768px; margin: 0 auto; }
 .goal-read-feedback { flex: none; max-height: min(28dvh, 200px); overflow-y: auto; padding: 12px 24px; border-top: 1px solid var(--outline); background: var(--bg); }
@@ -1826,11 +1858,11 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   [data-testid="discovery-page-feed"] .discovery-item-heading > .icon-button::before { content: ""; position: absolute; inset: -8px; }
   [data-testid="discovery-page-feed"] :is(.discovery-love, .discovery-discuss) { position: relative; min-height: 28px; height: 28px; }
   [data-testid="discovery-page-feed"] :is(.discovery-love, .discovery-discuss)::before { content: ""; position: absolute; inset: -8px 0; }
-  .shell.muse-shell:is([data-page="goals"],[data-page="space"],[data-page="feed"],[data-page="ideas"],[data-page="desktop"]) { grid-template-columns: 72px minmax(0, 1fr); }
-  .shell.muse-shell:is([data-page="goals"],[data-page="space"],[data-page="feed"],[data-page="ideas"],[data-page="desktop"])[data-agent="open"] { grid-template-columns: 72px minmax(0, 1fr) 359px; }
-  .muse-shell:is([data-page="goals"],[data-page="space"],[data-page="feed"],[data-page="ideas"],[data-page="desktop"]) > .sidebar { display: none; }
-  .muse-shell:is([data-page="goals"],[data-page="space"],[data-page="feed"],[data-page="ideas"],[data-page="desktop"]) > .main { grid-column: 2; }
-  .muse-shell:is([data-page="goals"],[data-page="space"],[data-page="feed"],[data-page="ideas"],[data-page="desktop"]) > .muse-agent { grid-column: 3; }
+  .shell.muse-shell:is([data-page="goals"],[data-page="space"],[data-page="feed"],[data-page="ideas"],[data-page="desktop"],[data-page="computer"]) { grid-template-columns: 72px minmax(0, 1fr); }
+  .shell.muse-shell:is([data-page="goals"],[data-page="space"],[data-page="feed"],[data-page="ideas"],[data-page="desktop"],[data-page="computer"])[data-agent="open"] { grid-template-columns: 72px minmax(0, 1fr) 359px; }
+  .muse-shell:is([data-page="goals"],[data-page="space"],[data-page="feed"],[data-page="ideas"],[data-page="desktop"],[data-page="computer"]) > .sidebar { display: none; }
+  .muse-shell:is([data-page="goals"],[data-page="space"],[data-page="feed"],[data-page="ideas"],[data-page="desktop"],[data-page="computer"]) > .main { grid-column: 2; }
+  .muse-shell:is([data-page="goals"],[data-page="space"],[data-page="feed"],[data-page="ideas"],[data-page="desktop"],[data-page="computer"]) > .muse-agent { grid-column: 3; }
   .shell.muse-shell[data-page="library"] { grid-template-columns: 72px 240px minmax(0, 1fr); }
   .shell.muse-shell[data-page="library"][data-agent="open"] { grid-template-columns: 72px 240px minmax(0, 1fr) 359px; }
   .shell.muse-shell[data-context="space"] { grid-template-columns: 72px 364px minmax(0, 1fr); }

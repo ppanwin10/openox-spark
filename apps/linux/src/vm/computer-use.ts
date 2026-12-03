@@ -1,5 +1,5 @@
 import { OxError, type FunctionCall, type PromptRequest } from "@openox/agent/linux";
-import { computerUseEnabled } from "../config";
+import { computerPageEnabled, computerUseEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
@@ -32,6 +32,7 @@ const character = (key: string) => /^(?:Shift\+)?(?:[^+]|Space)$/.test(key);
 const typesInto = (action: string, key: string) => action === "type" || action === "press" && (character(key) || key === "ControlOrMeta+v");
 const sameApp = (one: App | null, other: App | null) => !!one && !!other && one.pid === other.pid && one.bundleID === other.bundleID;
 const unknownFront = (): Front => ({ app: null, window: null });
+const screenPage = () => computerPageEnabled() ? "the Computer page" : "the Desktop page";
 
 const terminals = new Set(["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "dev.warp.Warp", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
   "org.alacritty", "io.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", "org.tabby"]);
@@ -174,7 +175,7 @@ export const computerUseModule: VMFactory = context => {
       const by = controllers.length ? "control" : "local";
       task.state = { kind: "paused", by };
       const answer = await ask(call, task, { kind: "page", title: "Paused while you use the Mac", page: "desktop", done: "Continue",
-        body: controllers.length ? `${controllers[0]} is in control of ${host}. End control on the Desktop page, then choose Continue.`
+        body: controllers.length ? `${controllers[0]} is in control of ${host}. End control on ${screenPage()}, then choose Continue.`
           : `Someone is using the mouse or keyboard on ${host}. When you're done, choose Continue and OpenOx looks at the screen again before its next step.` });
       log(call, "paused", app, ` by=${by} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
       if (task.stopped.aborted) return halted(call, task);
@@ -254,7 +255,7 @@ export const computerUseModule: VMFactory = context => {
     return asking;
   };
   const handOver = async (call: FunctionCall, computer: Computer, task: AgentTask, app: App | null, reason: "secure" | "commit", what: string | undefined) => {
-    const where = app?.name ?? "the app in front", desktop = computer.enabled ? " or from the Desktop page" : "";
+    const where = app?.name ?? "the app in front", desktop = computer.enabled ? ` or from ${screenPage()}` : "";
     const body = reason === "secure" ? `Fill in ${what ? `"${what}"` : "this field"} yourself on ${host}${desktop}, then choose Done. The assistant never types passwords, codes or card details.`
       : `${what}: do this step yourself on ${host}${desktop}, then choose Done.`;
     const answer = await ask(call, task, { kind: "page", title: `Your turn in ${where}`, body, page: "desktop", done: "Done" });

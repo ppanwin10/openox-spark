@@ -31,6 +31,8 @@ export const personalAgentEnabled = () => process.env.OPENOX_PERSONAL_AGENT === 
 export const remoteControlEnabled = () => process.env.OPENOX_REMOTE_CONTROL === "1";
 /** Decision 0049: the agent uses the Host Mac's apps through the same bridge. */
 export const computerUseEnabled = () => process.env.OPENOX_COMPUTER_USE === "1";
+/** Decision 0054: one Computer page for the Host's status, screen sharing, computer use and devices; it replaces the Desktop entry and the Mac app's console window. */
+export const computerPageEnabled = () => process.env.OPENOX_COMPUTER_PAGE === "1";
 /** Decision 0042: the Host machine has its own fixed, non-revocable entry. */
 export const localHostEntryEnabled = () => process.env.OPENOX_LOCAL_HOST_ENTRY === "1";
 /** Decision 0043: a sign-in the user asked for is one card; the rest of the task on that site needs no more cards. */

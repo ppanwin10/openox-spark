@@ -1,0 +1,498 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ROOT } from "../../../../lib.ts";
+import { Host } from "../../../../../apps/linux/src/host";
+import { startServer } from "../../../../../apps/linux/src/server";
+import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
+
+// Decision 0054, the Computer page (CP-01–CP-06): an in-process Host with the scripted model and a synthetic bridge with two displays that also answers computer-use steps.
+const hostName = "Computer page fixture";
+const phoneAddress = "https://qa-mac.tail0000.ts.net";
+const monitor = 69_733_382;
+const displays = [{ id: 1, name: "Built-in Retina Display", x: 0, y: 0, width: 1280, height: 800, main: true },
+  { id: monitor, name: "QA Monitor", x: 1280, y: -200, width: 1920, height: 1200, main: false }];
+const hello = { type: "hello", version: 1, display: { width: 1280, height: 800 }, displays, screen: true, accessibility: true, locked: false };
+const vault = { name: "QA Vault", bundleID: "com.openox.qa.vault", pid: 103 };
+const shots = process.env.OPENOX_TEST_ARTIFACTS;
+const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
+
+type Call = { name: string; arguments: Record<string, unknown> };
+type Prompt = { id: string; prompt: string; options: string[] };
+type View = { busy: boolean; error?: string | null; pendingPrompt?: Prompt; messages: { role: string; content: unknown }[] };
+type Paired = { id: string; cookie: string };
+type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string };
+type Fixture = { host: Host; origin: string; browser: Browser; mac: string; phone: Paired;
+  api(path: string, method?: string, body?: unknown): Promise<Response>; as(cookie: string, path: string, method?: string): Promise<Response>;
+  pair(name: string): Promise<Paired>; open(cookie: string | null, width: number, options?: OpenOptions): Promise<Page>;
+  chat(id: number, calls: Call[], answer: (prompt: Prompt) => Promise<string>): Promise<string[]> };
+
+const plain = (content: unknown): string => typeof content === "string" ? content
+  : Array.isArray(content) ? content.map(part => typeof part === "string" ? part : (part as { text?: string }).text ?? "").join("") : JSON.stringify(content ?? "");
+const call = (name: string, args: Record<string, unknown> = {}): Call => ({ name: `ox_computer_${name}`, arguments: { purpose: `Computer ${name}`, ...args } });
+const framed = (id: number, jpeg: Uint8Array) => {
+  const bytes = new Uint8Array(4 + jpeg.length);
+  new DataView(bytes.buffer).setUint32(0, id);
+  bytes.set(jpeg, 4);
+  return bytes;
+};
+const answerStep = (command: { op: string }) => command.op === "observe"
+  ? { ok: true, data: { app: vault, window: { title: "Unlock" }, display: { width: 1280, height: 800 }, truncated: false,
+    elements: [{ id: "v1", role: "AXSecureTextField", label: "Master key", secure: true, x: 0.3, y: 0.4, width: 0.4, height: 0.04 }] } }
+  : { ok: true, data: { app: vault, window: { title: "Unlock" } } };
+
+async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>, remote = true) {
+  const env: Record<string, string> = { OPENOX_COMPUTER_PAGE: gate ? "1" : "0", OPENOX_REMOTE_CONTROL: remote ? "1" : "0", OPENOX_COMPUTER_USE: "1", OPENOX_LOCAL_HOST_ENTRY: "1",
+    OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1", OPENOX_NATIVE_APPS: "1", OPENOX_PAIR_PAGE: "0",
+    OPENOX_EVIDENCE_ONLY: "0", OPENOX_PROACTIVE_AGENT: "0", OPENOX_BROWSER_JOBS: "1", OPENOX_MULTI_BROWSER: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0",
+    OPENOX_MEDIA_URL: "http://local-media.invalid" };
+  const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const native = globalThis.fetch;
+  globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === "127.0.0.1") return native(input, init);
+    if (url.hostname === "local-media.invalid") return new Response(null, { status: 503 });
+    throw new Error(`Unplanned test request: ${url.href}`);
+  }, { preconnect: native.preconnect });
+  const data = await mkdtemp(join(tmpdir(), "ox-computer-page-"));
+  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
+    const body = await request.json() as { messages: { role: string; content: unknown }[] };
+    const index = body.messages.findLastIndex(message => message.role === "user" && plain(message.content).includes("SCRIPT:"));
+    const script = JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}") as { nonce?: string; calls?: Call[] };
+    const results = body.messages.slice(index + 1).filter(message => message.role === "tool").map(message => plain(message.content));
+    const next = script.calls?.[results.length];
+    const delta = next ? { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: next.name, arguments: JSON.stringify(next.arguments) } }] }
+      : { content: `RESULT ${script.nonce} ${JSON.stringify(results)}` };
+    const chunk = (value: object, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
+      choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
+    return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, next ? "tool_calls" : "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+  } });
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined, socket: WebSocket | undefined, streaming: ReturnType<typeof setInterval> | undefined;
+  try {
+    const painter = await browser.newPage();
+    const picture = async (label: string, color: string, width: number, height: number) => {
+      await painter.setViewportSize({ width, height });
+      await painter.setContent(`<body style="margin:0;background:${color};color:#fff;font:64px system-ui;display:grid;place-items:center;height:100vh">${label}</body>`);
+      return await painter.screenshot({ type: "jpeg", quality: 70 });
+    };
+    const pictures = new Map([[1, await picture("Built-in", "#2f7d55", 640, 400)], [monitor, await picture("QA Monitor", "#2d5d8c", 960, 600)]]);
+    await painter.close();
+
+    host = await Host.open({ data, hostID: hostName, version: "fixture", quiet: true });
+    await host.updateSettings({ remoteControl: true, computerUse: true });
+    server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
+    const opened = host, port = server.port!, origin = `http://127.0.0.1:${port}`;
+    host.localWorkspaceOrigin = origin;
+    host.publicOrigin = phoneAddress;
+    host.localPort = port;
+    const { token } = await host.devices.add("Fixture reader", "cli");
+    const api = (path: string, method = "GET", body?: unknown) => native(`${origin}${path}`, { method,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const as = (cookie: string, path: string, method = "GET") => native(`${origin}${path}`, { method, headers: { origin, cookie } });
+    const post = (path: string, body: unknown) => native(`${origin}${path}`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const cookieOf = (response: Response) => response.headers.get("set-cookie")!.split(";")[0]!;
+    const mac = cookieOf(await post("/api/local-workspace", { grant: host.devices.createWorkspaceGrant().grant, name: "Mac browser" }));
+    const pair = async (name: string): Promise<Paired> => {
+      const { code } = await (await api("/api/devices/pairing", "POST")).json() as { code: string };
+      const response = await post("/api/pair", { code, name });
+      return { id: ((await response.json()) as { device: { id: string } }).device.id, cookie: cookieOf(response) };
+    };
+    const phone = await pair("QA phone");
+    await host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"], images: true });
+
+    const { secret } = JSON.parse(await readFile(join(data, "computer-bridge.json"), "utf8")) as { secret: string };
+    const bridge = new WebSocket(`ws://127.0.0.1:${port}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
+    socket = bridge;
+    const messages: { type: string; id?: string; op?: string; on?: boolean; displays?: { id: number }[] }[] = [];
+    bridge.addEventListener("message", event => {
+      const message = JSON.parse(String(event.data)) as (typeof messages)[number];
+      messages.push(message);
+      if (message.type === "command") bridge.send(JSON.stringify({ type: "result", id: message.id, ...answerStep(message as { op: string }) }));
+    });
+    await new Promise<void>((resolve, reject) => { bridge.addEventListener("open", () => resolve()); bridge.addEventListener("error", () => reject(new Error("bridge refused"))); });
+    bridge.send(JSON.stringify(hello));
+    streaming = setInterval(() => {
+      const capture = messages.filter(message => message.type === "capture").at(-1);
+      if (capture?.on) for (const { id } of capture.displays ?? []) bridge.send(framed(id, pictures.get(id)!));
+    }, 150);
+    for (let tries = 0; tries < 80 && !(opened.computer?.desktop.bridge && opened.computer.desktop.screen); tries++) await Bun.sleep(25);
+
+    const open = async (cookie: string | null, width: number, options: OpenOptions = {}) => {
+      const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 860 }, serviceWorkers: "block",
+        locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", permissions: ["clipboard-read", "clipboard-write"] });
+      if (cookie) {
+        const [name, ...value] = cookie.split("=");
+        await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+      }
+      await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+      const page = await context.newPage();
+      await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+      await page.goto(`${origin}/${options.hash ?? "#/main"}`);
+      return page;
+    };
+    const chat = async (id: number, calls: Call[], answer: (prompt: Prompt) => Promise<string>) => {
+      const nonce = crypto.randomUUID().slice(0, 8), script = Buffer.from(JSON.stringify({ nonce, calls })).toString("base64");
+      expect((await api(`/api/conversations/${id}/messages`, "POST", { text: `SCRIPT:${script}`, requestId: crypto.randomUUID() })).status).toBe(202);
+      const seen = new Set<string>();
+      for (const deadline = Date.now() + 90_000; Date.now() < deadline; await Bun.sleep(40)) {
+        const view = await (await api(`/api/conversations/${id}`)).json() as View;
+        const pending = view.pendingPrompt;
+        if (pending && !seen.has(pending.id)) {
+          seen.add(pending.id);
+          expect((await api(`/api/conversations/${id}/respond`, "POST", { promptId: pending.id, answer: await answer(pending) })).status).toBe(200);
+        } else if (!view.busy && !pending) {
+          const reply = plain(view.messages.at(-1)?.content);
+          if (reply.startsWith(`RESULT ${nonce} `)) return JSON.parse(reply.slice(`RESULT ${nonce} `.length)) as string[];
+          if (view.error) throw new Error(`The turn failed: ${view.error}`);
+        }
+      }
+      throw new Error("The chat turn did not finish");
+    };
+    await work({ host, origin, browser, mac, phone, api, as, pair, open, chat });
+  } finally {
+    clearInterval(streaming);
+    socket?.close();
+    await browser.close();
+    server?.stop(true);
+    await host?.close();
+    model.stop(true);
+    globalThis.fetch = native;
+    for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(data, { recursive: true, force: true });
+  }
+}
+
+const shot = async (page: Page, name: string, height?: number) => {
+  if (!shots) return;
+  const viewport = page.viewportSize()!;
+  if (height) await page.setViewportSize({ width: viewport.width, height });
+  await page.screenshot({ path: join(shots, `${name}.png`), animations: "disabled" });
+  if (height) await page.setViewportSize(viewport);
+};
+const hash = (page: Page) => page.evaluate(() => location.hash);
+const noSideScroll = (page: Page) => page.evaluate(() => {
+  const root = document.querySelector<HTMLElement>('[data-testid="computer-page"]')!;
+  const outside = [...root.querySelectorAll<HTMLElement>("*")].filter(element => !element.closest(".desktop-stage") && element.getClientRects().length
+    && element.getBoundingClientRect().right > innerWidth + 0.5);
+  return document.documentElement.scrollWidth <= innerWidth && root.scrollWidth <= root.clientWidth && outside.length === 0;
+});
+const sectionTops = (page: Page) => page.evaluate(() => ["computer-status", "computer-screen", "computer-agent", "computer-devices"]
+  .map(id => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect().top ?? Number.NaN));
+const ascending = (values: number[]) => values.every((value, index) => index === 0 || value > values[index - 1]!);
+
+test("Computer page CP-01/02 without OPENOX_COMPUTER_PAGE the Desktop entry, page and Host console stay; with it This Mac at 1280 opens Computer from the rail, #/desktop lands on #/computer, and status, screen sharing, the switch and Devices with access stack in that order; screen sharing follows OPENOX_REMOTE_CONTROL", async () => {
+  await fixture(false, async ({ host, origin, mac, phone, api, open }) => {
+    host.localConsoleLink = () => `${origin}/host/console-fixture/`;
+    expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.computerPage).toBeUndefined();
+    const page = await open(mac, 1280);
+    const entry = page.getByTestId("muse-desktop");
+    expect(await entry.getAttribute("aria-label")).toBe("Desktop");
+    expect(await entry.getAttribute("href")).toBe("#/desktop");
+    await entry.click();
+    await page.getByTestId("desktop-page").waitFor();
+    expect(await page.locator(".muse-desktop-head h1").innerText()).toBe("Desktop");
+    expect(await page.getByTestId("computer-page").count()).toBe(0);
+    await page.getByTestId("muse-menu").click();
+    await page.getByTestId("muse-host-console").waitFor();
+    await page.keyboard.press("Escape");
+    await page.goto(`${origin}/#/computer`); await page.reload();
+    await page.getByTestId("muse-rail").waitFor();
+    expect(await page.getByTestId("computer-page").count()).toBe(0);
+    await page.goto(`${origin}/#/settings/connections`); await page.reload();
+    await page.getByTestId("connection-host-console").waitFor();
+    expect(await page.getByTestId("connection-computer-page").count()).toBe(0);
+    await page.context().close();
+    const small = await open(phone.cookie, 390);
+    await small.getByTestId("tab-menu").click();
+    expect(await small.getByTestId("more-row-desktop").innerText()).toBe("Desktop");
+    await small.context().close();
+  });
+
+  await fixture(true, async ({ host, origin, mac, pair, api, open }) => {
+    host.localConsoleLink = () => `${origin}/host/console-fixture/`;
+    await pair("QA laptop");
+    expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.computerPage).toBe(true);
+    const page = await open(mac, 1280);
+    const entry = page.getByTestId("muse-desktop");
+    expect(await entry.getAttribute("aria-label")).toBe("Computer");
+    expect(await entry.getAttribute("href")).toBe("#/computer");
+    await entry.click();
+    await page.getByTestId("computer-page").waitFor();
+    expect(await hash(page)).toBe("#/computer");
+    expect(await page.locator('[data-testid="computer-page"] h1').innerText()).toBe("Computer");
+    expect(await entry.getAttribute("aria-current")).toBe("page");
+    await page.goto(`${origin}/#/desktop`); await page.reload();
+    await page.getByTestId("computer-page").waitFor();
+    expect(await hash(page)).toBe("#/computer");
+
+    expect(await page.getByTestId("computer-host").innerText()).toBe(hostName);
+    await page.getByTestId("computer-state").getByText("Running on this Mac").waitFor();
+    expect(await page.getByTestId("computer-address").innerText()).toContain("qa-mac.tail0000.ts.net");
+    expect(await page.getByTestId("computer-tailscale").count()).toBe(0);
+    await page.getByTestId("computer-address-copy").click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(phoneAddress);
+
+    const screen = page.getByTestId("computer-screen");
+    await screen.getByTestId("desktop-turn-off").waitFor();
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="computer-screen"] [data-testid="desktop-preview"] img[src]').length === 2);
+    expect(await screen.getByTestId("desktop-status").innerText()).toContain("No device is connected.");
+    expect(await screen.getByTestId("desktop-control").isVisible()).toBe(false);
+    expect(await page.locator(".muse-desktop-head").count()).toBe(0);
+
+    const agent = page.getByTestId("computer-agent");
+    expect(await agent.getByTestId("connection-computer-use").innerText()).toContain("Let OpenOx use this Mac");
+    expect(await agent.getByTestId("connection-computer-use-switch").innerText()).toBe("Turn off");
+
+    const devices = page.getByTestId("computer-devices");
+    expect(await devices.locator("h2").innerText()).toBe("Devices with access");
+    const rows = devices.locator("[data-device]");
+    await devices.getByText("QA laptop").waitFor();
+    expect(await rows.first().getAttribute("data-device")).toBe("local-host");
+    expect(await rows.first().innerText()).toContain("This Mac (Host)");
+    expect(await rows.first().innerText()).toContain("This device");
+    expect(await devices.getByTestId("computer-revoke-local-host").count()).toBe(0);
+    expect(await rows.count()).toBe(4);
+    for (const kind of ["Browser", "Command line"]) expect(await devices.innerText()).toContain(kind);
+    expect(await devices.locator('[data-testid^="computer-revoke-"]').count()).toBe(3);
+    await devices.getByTestId("computer-pair").waitFor();
+
+    expect(ascending(await sectionTops(page))).toBe(true);
+    const column = await page.evaluate(() => ["computer-status", "computer-agent", "computer-devices"].map(id => document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect().width));
+    for (const width of column) expect(width).toBeLessThanOrEqual(760);
+    expect(await noSideScroll(page)).toBe(true);
+    await shot(page, "cp-mac-1280-en-light");
+    await shot(page, "cp-mac-1280-en-light-full", 1500);
+
+    await page.getByTestId("muse-menu").click();
+    await page.getByTestId("nav-settings").waitFor();
+    expect(await page.getByTestId("muse-host-console").count()).toBe(0);
+    await page.keyboard.press("Escape");
+    await page.goto(`${origin}/#/settings/connections`); await page.reload();
+    await page.getByTestId("connection-computer-page").click();
+    await page.getByTestId("computer-page").waitFor();
+    expect(await hash(page)).toBe("#/computer");
+    expect(await page.getByTestId("connection-host-console").count()).toBe(0);
+
+    await page.goto(`${origin}/#/main`); await page.reload();
+    const tab = page.getByTestId("muse-agent-browsers");
+    if (!await tab.waitFor({ timeout: 3_000 }).then(() => true, () => false)) await page.locator('[data-testid="agent-presence-avatar"]:visible, [data-testid="muse-agent-open"]:visible').first().click();
+    expect(await tab.getAttribute("aria-label")).toBe("Computer and browsers");
+    await tab.click();
+    const card = page.getByTestId("desktop-card-open");
+    expect(await card.getAttribute("aria-label")).toBe(`Computer, ${hostName}`);
+    await card.click();
+    await page.getByTestId("computer-page").waitFor();
+    expect(await hash(page)).toBe("#/computer");
+
+    host.publicOrigin = null;
+    await page.reload();
+    await page.getByTestId("computer-tailscale").getByText("Same Wi-Fi only until Tailscale is set up").waitFor();
+    expect(await page.getByTestId("computer-address").count()).toBe(0);
+    await page.getByTestId("computer-tailscale-how").click();
+    expect(await page.getByTestId("phone-tailscale-command").innerText()).toEndWith(`serve --bg ${new URL(origin).port}`);
+    await page.getByTestId("dialog-confirm").click();
+    await shot(page, "cp-mac-1280-en-light-no-tailscale");
+    await page.context().close();
+  });
+
+  await fixture(true, async ({ mac, open }) => {
+    const page = await open(mac, 1280, { hash: "#/computer" });
+    await page.getByTestId("computer-devices").getByTestId("computer-pair").waitFor();
+    expect(await page.getByTestId("muse-desktop").getAttribute("aria-label")).toBe("Computer");
+    expect(await page.getByTestId("computer-screen").count()).toBe(0);
+    expect(await page.getByTestId("desktop-page").count()).toBe(0);
+    await page.getByTestId("connection-computer-use").waitFor();
+    await page.context().close();
+  }, false);
+}, 240_000);
+
+test("Computer page CP-03 a paired phone at 390 opens Computer from the menu sheet in English (light) and Chinese (dark): the live screen and display strip, the switch read-only, Devices with access with Pair a device, no horizontal scroll; a laptop's screen is as wide as the page", async () => {
+  await fixture(true, async ({ phone, pair, open }) => {
+    for (const [language, dark] of [["en", false], ["zh", true]] as const) {
+      const en = language === "en";
+      const page = await open(phone.cookie, 390, { language, dark });
+      await page.getByTestId("tab-menu").click();
+      const row = page.getByTestId("more-row-desktop");
+      expect(await row.innerText()).toBe(en ? "Computer" : "电脑");
+      await row.locator("a").click();
+      await page.getByTestId("computer-page").waitFor();
+      expect(await hash(page)).toBe("#/computer");
+      expect(await page.locator('[data-testid="computer-page"] h1').innerText()).toBe(en ? "Computer" : "电脑");
+      expect(await page.getByTestId("computer-state").innerText()).toBe(en ? `Connected to ${hostName}` : `已连接到 ${hostName}`);
+      expect(await page.getByTestId("computer-host").count()).toBe(0);
+      expect(await page.getByTestId("computer-address").innerText()).toContain("qa-mac.tail0000.ts.net");
+
+      await page.locator('[data-testid="computer-screen"] [data-testid="desktop-stage"][data-live="true"]').waitFor();
+      expect(await page.getByTestId("desktop-displays").locator("button").allInnerTexts()).toEqual(en ? ["All", "1", "2"] : ["全部", "1", "2"]);
+      await page.getByTestId("desktop-control").waitFor();
+      expect(await page.getByTestId("desktop-keyboard").isVisible()).toBe(false);
+
+      const agent = page.getByTestId("connection-computer-use");
+      expect(await agent.innerText()).toContain(en ? "Let OpenOx use this Mac" : "让 OpenOx 使用这台 Mac");
+      expect(await agent.locator(".setting-description").innerText()).toBe(en ? "On" : "已打开");
+      expect(await page.getByTestId("connection-computer-use-switch").count()).toBe(0);
+
+      const devices = page.getByTestId("computer-devices");
+      expect(await devices.locator("h2").innerText()).toBe(en ? "Devices with access" : "可以访问的设备");
+      expect(await devices.locator("[data-device]").first().getAttribute("data-device")).toBe("local-host");
+      expect(await devices.getByTestId(`computer-device-${phone.id}`).innerText()).toContain(en ? "This device" : "本设备");
+      expect(await devices.getByTestId("computer-pair").innerText()).toBe(en ? "Pair a new device" : "配对新设备");
+      const lines = await devices.locator("[data-device]").evaluateAll(rows => rows.map(row => {
+        const text = row.querySelector<HTMLElement>(".setting-text")!, title = row.querySelector<HTMLElement>(".setting-title")!;
+        return Math.round(text.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight));
+      }));
+      for (const count of lines) expect(count).toBeLessThanOrEqual(2);
+      expect(ascending(await sectionTops(page))).toBe(true);
+      expect(await noSideScroll(page)).toBe(true);
+      await shot(page, `cp-phone-390-${language}-${dark ? "dark" : "light"}`);
+      await shot(page, `cp-phone-390-${language}-${dark ? "dark" : "light"}-full`, 2000);
+      await page.context().close();
+    }
+
+    const laptop = await pair("QA laptop");
+    const wide = await open(laptop.cookie, 1280, { hash: "#/computer", language: "zh", dark: true });
+    await wide.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
+    const sizes = await wide.evaluate(() => {
+      const width = (selector: string) => document.querySelector(selector)!.getBoundingClientRect().width;
+      return { page: document.querySelector<HTMLElement>('[data-testid="computer-page"]')!.clientWidth, stage: width('[data-testid="desktop-stage"]'),
+        status: width('[data-testid="computer-status"]'), devices: width('[data-testid="computer-devices"]') };
+    });
+    expect(sizes.status).toBeLessThanOrEqual(760);
+    expect(sizes.devices).toBeLessThanOrEqual(760);
+    expect(sizes.stage).toBeGreaterThan(sizes.devices + 200);
+    expect(sizes.page - sizes.stage).toBeLessThanOrEqual(64);
+    expect(await wide.getByTestId("desktop-displays").isVisible()).toBe(false);
+    expect(await wide.locator('[data-testid="computer-page"] h1').innerText()).toBe("电脑");
+    await shot(wide, "cp-laptop-1280-zh-dark");
+    await shot(wide, "cp-laptop-1280-zh-dark-full", 1500);
+    await wide.context().close();
+  });
+}, 240_000);
+
+test("Computer page CP-04 Pair a device on the page, on This Mac and on a phone, opens the pairing dialog with the QR code, the code and the phone guide; the newly paired device joins the list, and #/computer/pair opens the page with the dialog", async () => {
+  await fixture(true, async ({ mac, phone, open }) => {
+    const page = await open(mac, 1280, { hash: "#/computer" });
+    await page.getByTestId("computer-devices").getByTestId("computer-pair").click();
+    const dialog = page.getByTestId("pairing-dialog");
+    await dialog.waitFor();
+    expect(await dialog.getByTestId("pairing-qr").getAttribute("data-link")).toStartWith(`${phoneAddress}/#/pair/`);
+    await dialog.getByTestId("phone-guide").waitFor();
+    expect(await dialog.getByTestId("phone-step-reach").getAttribute("data-route")).toBe("tailnet");
+    const code = await dialog.getByTestId("pairing-code").innerText();
+    expect(code).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    await shot(page, "cp-pairing-dialog-1280-en-light");
+
+    const tablet = await open(null, 820, { hash: "" });
+    await tablet.getByTestId("pair-code").fill(code);
+    await tablet.getByTestId("pair-name").fill("QA tablet");
+    await tablet.getByTestId("pair-submit").click();
+    await tablet.getByTestId("muse-rail").waitFor({ state: "attached" });
+    await tablet.context().close();
+    await dialog.getByTestId("dialog-confirm").click();
+    await page.getByTestId("computer-devices").getByText("QA tablet").waitFor();
+    await page.context().close();
+
+    const small = await open(phone.cookie, 390, { hash: "#/computer/pair", language: "zh", dark: true });
+    const phoneDialog = small.getByTestId("pairing-dialog");
+    await phoneDialog.waitFor();
+    expect(await hash(small)).toBe("#/computer");
+    expect(await phoneDialog.getByTestId("pairing-qr").getAttribute("data-link")).toStartWith(`${phoneAddress}/#/pair/`);
+    await phoneDialog.getByTestId("phone-guide").waitFor();
+    expect(await phoneDialog.getByTestId("pairing-code").innerText()).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    await shot(small, "cp-pairing-dialog-390-zh-dark");
+    await phoneDialog.getByTestId("dialog-confirm").click();
+    await small.getByTestId("computer-page").waitFor();
+    await small.getByTestId("computer-devices").getByText("QA tablet").waitFor();
+    await small.getByTestId("computer-pair").click();
+    await small.getByTestId("pairing-dialog").getByTestId("pairing-code").waitFor();
+    await small.getByTestId("pairing-dialog").getByTestId("dialog-confirm").click();
+    await small.context().close();
+  });
+}, 180_000);
+
+test("Computer page CP-05 Revoke asks first, then the device leaves the list and its session ends; This Mac has no Revoke, and a device revoking itself is signed out", async () => {
+  await fixture(true, async ({ mac, phone, pair, as, open }) => {
+    const second = await pair("Second phone");
+    const page = await open(mac, 1280, { hash: "#/computer" });
+    const watcher = await open(second.cookie, 390, { hash: "#/computer" });
+    await watcher.getByTestId("computer-page").waitFor();
+    const devices = page.getByTestId("computer-devices");
+    await devices.getByTestId(`computer-device-${second.id}`).waitFor();
+    expect(await devices.getByTestId("computer-revoke-local-host").count()).toBe(0);
+    expect((await as(mac, "/api/devices/local-host", "DELETE")).status).toBe(409);
+
+    await devices.getByTestId(`computer-revoke-${second.id}`).click();
+    const confirm = page.getByTestId("computer-revoke-dialog");
+    expect(await confirm.innerText()).toContain("Second phone");
+    await confirm.getByTestId("dialog-cancel").click();
+    await confirm.waitFor({ state: "detached" });
+    expect(await devices.getByTestId(`computer-device-${second.id}`).count()).toBe(1);
+    await devices.getByTestId(`computer-revoke-${second.id}`).click();
+    await page.getByTestId("computer-revoke-dialog").getByTestId("dialog-confirm").click();
+    await devices.getByTestId(`computer-device-${second.id}`).waitFor({ state: "detached" });
+    await watcher.getByTestId("pair-code").waitFor();
+    expect((await as(second.cookie, "/api/devices")).status).toBe(401);
+    await watcher.context().close();
+
+    const self = await open(phone.cookie, 390, { hash: "#/computer" });
+    await self.getByTestId(`computer-revoke-${phone.id}`).click();
+    const signOut = self.getByTestId("computer-revoke-dialog");
+    expect(await signOut.innerText()).toContain("signed out");
+    await signOut.getByTestId("dialog-confirm").click();
+    await self.getByTestId("pair-code").waitFor();
+    expect((await as(phone.cookie, "/api/devices")).status).toBe(401);
+    await devices.getByTestId(`computer-device-${phone.id}`).waitFor({ state: "detached" });
+    expect(await devices.locator("[data-device]").count()).toBe(2);
+    await self.context().close();
+    await page.context().close();
+  });
+}, 180_000);
+
+test("Computer page CP-06 while a chat uses the Mac, a phone's Computer page says what OpenOx is using it for, in English and Chinese, and Activity opens the agent panel's Activity; the chat's hand-over card offers the Computer page", async () => {
+  await fixture(true, async ({ origin, phone, api, open, chat }) => {
+    const id = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+    expect((await api(`/api/conversations/${id}`, "PATCH", { title: "Unlock the vault" })).status).toBe(200);
+    let checked = false;
+    const results = await chat(id, [call("open_app", { app: "QA Vault" }), call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "v1" }, text: "x" })], async prompt => {
+      expect(prompt.prompt).toContain(`Fill in "Master key" yourself on ${hostName} or from the Computer page, then choose Done.`);
+      const zh = await open(phone.cookie, 390, { hash: "#/computer", language: "zh", dark: true });
+      const task = zh.getByTestId("computer-agent-task");
+      await task.waitFor();
+      expect(await task.innerText()).toContain("OpenOx 正在为“Unlock the vault”使用这台 Mac。");
+      expect(await task.getByTestId("computer-agent-activity").innerText()).toBe("活动");
+      await shot(zh, "cp-agent-task-390-zh-dark");
+      await zh.context().close();
+
+      const page = await open(phone.cookie, 390, { hash: "#/computer" });
+      await page.getByTestId("computer-agent-task").getByText("OpenOx is using this Mac for “Unlock the vault”.").waitFor();
+      expect(ascending(await sectionTops(page))).toBe(true);
+      await page.getByTestId("computer-agent-activity").click();
+      await page.locator('[data-testid="muse-agent"][data-tab="activity"]').waitFor();
+      await page.getByTestId("computer-activity").waitFor();
+      expect(await hash(page)).toBe("#/main");
+
+      await page.goto(`${origin}/#/c/${id}`); await page.reload();
+      const card = page.getByTestId("pending-desktop");
+      await card.waitFor();
+      expect(await card.locator(".request-prompt").innerText()).toContain("or from the Computer page");
+      expect(await card.getByTestId("desktop-open").innerText()).toBe("Open Computer");
+      await card.getByTestId("desktop-open").click();
+      await page.locator('[data-testid="computer-page"] [data-testid="desktop-page"][data-mode="control"]').waitFor();
+      expect(await hash(page)).toBe("#/computer");
+      await page.context().close();
+      checked = true;
+      return "Done";
+    });
+    expect(checked).toBe(true);
+    expect(JSON.parse(results[2]!)).toMatchObject({ handedOff: true });
+    const after = await open(phone.cookie, 390, { hash: "#/computer" });
+    await after.getByTestId("connection-computer-use").waitFor();
+    await after.getByTestId("computer-agent-task").waitFor({ state: "detached" });
+    await after.context().close();
+  });
+}, 180_000);

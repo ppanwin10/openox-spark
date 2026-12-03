@@ -23,10 +23,11 @@ const gestureLimit = 200;
 
 let view: DesktopView | undefined;
 export function closeDesktopView() { view?.close(); view = undefined; }
-/** control: open straight into control, as from the Browsers tab's Desktop card. */
-export function renderDesktop(context: PageHost, control = false) {
+/** control: open straight into control, as from the Browsers tab's Desktop card. section: the Computer page's screen sharing (decision 0054),
+ * which shows the title and what OpenOx is doing on the Mac itself. */
+export function renderDesktop(context: PageHost, control = false, section?: HTMLElement) {
   closeDesktopView();
-  view = new DesktopView(context, control);
+  view = new DesktopView(context, control, section);
   void view.start();
 }
 
@@ -97,7 +98,7 @@ class DesktopView {
   private readonly onVisibility = () => { if (document.visibilityState === "hidden") this.disconnect(); else void this.start(); };
   private readonly onResize = () => { clearTimeout(this.resizing); this.resizing = setTimeout(() => { if (this.events) this.connect(); }, 400); };
 
-  constructor(context: PageHost, control: boolean) {
+  constructor(context: PageHost, control: boolean, section?: HTMLElement) {
     this.context = context;
     this.wantControl = control;
     this.stage = h("div", { className: "desktop-stage", tabindex: 0, hidden: true, "data-testid": "desktop-stage" });
@@ -127,9 +128,9 @@ class DesktopView {
     } }, icon("keyboard", 20));
     this.bar = h("div", { className: "desktop-bar", hidden: true, "data-testid": "desktop-bar" }, this.controlButton, this.keyboardButton);
     this.page = h("div", { className: "muse-desktop-page", "data-testid": "desktop-page", "data-mode": "watch" },
-      h("header", { className: "muse-desktop-head" }, h("h1", {}, t("museDesktop")), this.host),
-      this.status, this.agent, this.actions, this.preview, this.strip, this.stage, this.bar, this.keys);
-    context.main.replaceChildren(this.page);
+      section ? null : h("header", { className: "muse-desktop-head" }, h("h1", {}, t("museDesktop")), this.host),
+      this.status, section ? null : this.agent, this.actions, this.preview, this.strip, this.stage, this.bar, this.keys);
+    (section ?? context.main).replaceChildren(this.page);
     bindPointer(this.stage, { point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), frameHeight: () => this.screens.frameHeight,
       send: input => this.send(input), beforeInput: () => this.flushText() });
     this.stage.addEventListener("keydown", event => {

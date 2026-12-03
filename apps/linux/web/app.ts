@@ -60,6 +60,7 @@ import { closeHomeView, renderHome } from "./personal-home";
 import { avatarURL, closeMuseAgent, museAgent, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, shortcuts, type AgentTab, type MuseHost } from "./muse";
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
 import { closeDesktopView, renderDesktop } from "./desktop";
+import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
 import type { InboxNotice, ProactiveConversation, Space } from "@openox/agent/linux";
@@ -79,7 +80,7 @@ type Invocation = { id: string; name: string; purpose: string; args: { source?: 
 type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "space"; id: string } | { name: "goals" | "feed" | "ideas"; id: string | null };
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
-  | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" };
+  | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true };
 type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string };
 type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string } }[]; completedAt?: number };
 type StreamEvent = { id: number; ref: string; kind: string; offset: number; delta: string; final?: boolean };
@@ -139,6 +140,8 @@ const state = {
 const museMode = () => state.settings?.features?.museParity === true;
 /** Decision 0049: the L1 Desktop page, with OPENOX_REMOTE_CONTROL. */
 const desktopAvailable = () => museMode() && state.settings?.features?.remoteControl === true;
+/** Decision 0054: with OPENOX_COMPUTER_PAGE the Computer page takes the Desktop page's place in the navigation. */
+const computerPageAvailable = () => museMode() && state.settings?.features?.computerPage === true;
 let desktopControlRequested = false;
 const chatAttention = () => museMode() && state.settings?.features?.chatAttention === true;
 type NoticeProblem = { message: string; uncertain: boolean; ids: string[]; checking?: boolean };
@@ -424,7 +427,8 @@ function parseRoute(): Route {
   }
   if (museMode() && ["", "main", "home", "settings"].includes(name ?? "")) return { name: "chat", id: state.mainChatID, main: true };
   if (name === "goals" && museMode()) return { name, id: rest[0] || null };
-  if (name === "desktop" && museMode() && !rest.length) return { name };
+  if (name === "desktop" && museMode() && !rest.length) return computerPageAvailable() ? { name: "computer" } : { name };
+  if (name === "computer" && computerPageAvailable() && (!rest.length || rest.join("/") === "pair")) return { name, ...rest.length ? { pair: true as const } : {} };
   if ((name === "feed" || name === "ideas") && museMode()) {
     try { if (rest.length <= 1) return { name, id: rest[0] ? decodeURIComponent(rest[0]) : null }; } catch {}
     toast(t("discoveryLinkInvalid"), "error"); return { name, id: null };
@@ -997,8 +1001,8 @@ function connectEvents() {
     const { epoch } = JSON.parse((event as MessageEvent).data) as { epoch: number };
     if (Number.isSafeInteger(epoch) && epoch >= 0 && epoch !== state.settings?.contentEpoch) reloadContent();
   });
-  events.addEventListener("settings", () => { void loadSettings().then(() => { refreshSettings(); renderConversationHeader(); }).catch(() => {}); });
-  events.addEventListener("devices", () => { void checkSession(); refreshSettings("security"); });
+  events.addEventListener("settings", () => { void loadSettings().then(() => { refreshSettings(); renderConversationHeader(); refreshComputerPage("status", "agent"); }).catch(() => {}); });
+  events.addEventListener("devices", () => { void checkSession(); refreshSettings("security"); refreshComputerPage("devices"); });
   events.addEventListener("skills", () => { refreshSettings("profile"); refreshSkills(); if (state.review?.available) refreshReview(); });
   events.addEventListener("pages", () => {
     pagesChanged();
@@ -1036,7 +1040,7 @@ function connectEvents() {
   events.addEventListener("library", () => { refreshPins(); refreshLibrary(); refreshDiscovery(); if (museMode()) { refreshMuseAgent(); window.dispatchEvent(new Event("ox-search-changed")); } });
   events.addEventListener("identity", () => { if (museMode()) refreshMuseAgent(); });
   events.addEventListener("approvalHistory", () => { if (museMode()) refreshMuseAgent(); });
-  events.addEventListener("computer", () => { if (museMode() && state.agent === "activity") refreshMuseAgent(); });
+  events.addEventListener("computer", () => { if (museMode() && state.agent === "activity") refreshMuseAgent(); refreshComputerPage("agent"); });
   events.addEventListener("discovery", refreshDiscovery);
   events.addEventListener("notifications", refreshPersonal);
   events.addEventListener("notifications", () => { refreshNoticeDetails(); if (state.route.name === "chat" && state.route.id !== null && visibleChat(state.route.id)) scheduleView(); });
@@ -1421,8 +1425,10 @@ function renderMain() {
   closeLibraryView();
   closeDiscoveryView();
   closeDesktopView();
+  closeComputerPage();
   main.classList.remove("empty");
-  if (state.route.name === "desktop") { if (desktopAvailable()) renderDesktop(pageHost, desktopControlRequested); else go("#/main", true); desktopControlRequested = false; }
+  if (state.route.name === "computer") showComputerPage(state.route.pair === true);
+  else if (state.route.name === "desktop") { if (desktopAvailable()) renderDesktop(pageHost, desktopControlRequested); else go("#/main", true); desktopControlRequested = false; }
   else if (state.route.name === "files") renderFiles(state.route.path);
   else if (state.route.name === "schedules") { if (state.watches?.available) void renderAutomations(pageHost, null); else void renderSchedules(pageHost); }
   else if (state.route.name === "todos" || state.route.name === "inbox") void renderPersonal(pageHost, state.route.name, state.route.id);
@@ -1432,6 +1438,17 @@ function renderMain() {
   else if (isWorkbench(state.route)) renderWorkbench(main, state.route);
   else if (state.route.name === "chat") renderChat();
   else main.replaceChildren();
+}
+
+/** #/desktop and #/computer/pair land on #/computer; the pairing dialog opens over the page. */
+function showComputerPage(pair: boolean) {
+  if (!computerPageAvailable() || !state.settings?.features) { go("#/main", true); return; }
+  state.route = { name: "computer" };
+  if (location.hash !== "#/computer") history.replaceState(null, "", "#/computer");
+  renderComputerPage(pageHost, { features: state.settings.features, control: desktopControlRequested, pair,
+    openActivity: () => museHost.openAgent("activity", true),
+    signedOut: () => { closeComputerPage(); state.paired = false; events?.close(); renderPairing(); } });
+  desktopControlRequested = false;
 }
 
 const pageHost: PageHost = {
@@ -1466,7 +1483,7 @@ function rail() {
   const visible = contextRoute() ?? state.route;
   return museRail(museHost, visible.name === "chat", ["files", "library", "space"].includes(visible.name), visible.name === "goals",
     visible.name === "space" ? visible.id : null, state.route.name === "chat" && !!state.route.space,
-    visible.name === "feed" || visible.name === "ideas" ? visible.name : null, visible.name === "desktop");
+    visible.name === "feed" || visible.name === "ideas" ? visible.name : null, visible.name === "desktop" || visible.name === "computer");
 }
 function renderMuseRail() {
   const shell = app.querySelector(".muse-shell");
@@ -1596,7 +1613,8 @@ const museHost: MuseHost = {
   ideasAvailable: () => state.settings?.features?.ideas === true,
   libraryAvailable: () => state.settings?.features?.library === true,
   desktopAvailable: () => desktopAvailable(),
-  openDesktop: (control: boolean) => { desktopControlRequested = control; go("#/desktop"); },
+  computerPageAvailable: () => computerPageAvailable(),
+  openDesktop: (control: boolean) => { desktopControlRequested = control; go(computerPageAvailable() ? "#/computer" : "#/desktop"); },
   computerUseAvailable: () => state.settings?.features?.computerUse === true,
   spacesAvailable: () => state.settings?.features?.spaces === true,
   identityAvailable: () => state.settings?.features?.identity === true,
@@ -1660,7 +1678,7 @@ const museHost: MuseHost = {
 
 function promptContext(pending: boolean): PromptContext {
   return { conversationId: state.route.name === "chat" ? state.route.id : null, pending, answered: () => scheduleView(), openPage: (id, handoff) => openViewer(id, handoff), isOpen: isPageOpen,
-    ...desktopAvailable() ? { openDesktop: () => museHost.openDesktop(true) } : {} };
+    ...desktopAvailable() ? { openDesktop: () => museHost.openDesktop(true), desktopLabel: t(computerPageAvailable() ? "computerOpen" : "desktopOpen") } : {} };
 }
 
 function sidebarButtons() {

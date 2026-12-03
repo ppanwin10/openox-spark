@@ -1,3 +1,4 @@
+import { formDialog } from "./client";
 import { h } from "./dom";
 import { t, type StringKey } from "./i18n";
 
@@ -44,6 +45,9 @@ export function tailscaleSetup(setup?: PhoneSetup) {
       item("phoneTailscaleStep4", "phoneTailscaleStep4Body")),
     h("p", { className: "phone-guide-note" }, t("phoneTailscaleFooter")));
 }
+
+export const openTailscaleGuide = (setup?: PhoneSetup) =>
+  formDialog({ title: t("phoneTailscaleSummary"), testID: "tailscale-sheet", confirm: t("ok"), cancel: false, content: tailscaleSetup(setup) });
 
 function tailscaleDisclosure(setup?: PhoneSetup, open = false) {
   return h("details", { className: "phone-tailscale", "data-testid": "phone-tailscale", open },

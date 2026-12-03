@@ -27,6 +27,8 @@ export interface MuseHost extends SearchHost {
   libraryAvailable(): boolean;
   /** Decision 0049: the L1 Desktop page (remote control of the Host computer). */
   desktopAvailable(): boolean;
+  /** Decision 0054: the Computer page, which takes the Desktop entry's place. */
+  computerPageAvailable(): boolean;
   openDesktop(control: boolean): void;
   computerUseAvailable(): boolean;
   spacesAvailable(): boolean;
@@ -120,6 +122,8 @@ async function openMemoryEditor() {
   if (!state.memory || typeof state.memory.text !== "string" || typeof state.memory.revision !== "string") throw new Error(t("personalDataInvalid"));
   if (element.isConnected && !document.querySelector('[data-testid="review-memory-editor"]')) editMemory(state.memory, refreshMuseAgent);
 }
+const desktopEntry = (host: MuseHost) => host.computerPageAvailable() ? { href: "#/computer", label: t("museComputer") }
+  : host.desktopAvailable() ? { href: "#/desktop", label: t("museDesktop") } : null;
 const button = (label: string, name: IconName, testID: string, run: () => void) =>
   h("button", { type: "button", className: "muse-rail-button", title: label, "aria-label": label, "data-testid": testID, onclick: run }, icon(name, 22));
 
@@ -134,7 +138,8 @@ export function museRail(host: MuseHost, chat: boolean, files: boolean, goals = 
     "aria-current": chat ? "page" : null, "data-testid": "muse-chat" }, icon("chat", 22));
   const library = h("a", { href: host.libraryAvailable() ? "#/library/spaces" : "#/files", className: `muse-rail-button${files ? " selected" : ""}`, "aria-label": t("museLibrary"), title: t("museLibrary"),
     "aria-current": files ? "page" : null, "data-testid": "muse-library" }, icon("library", 22));
-  const desktopLink = host.desktopAvailable() ? h("a", { href: "#/desktop", className: `muse-rail-button${desktop ? " selected" : ""}`, "aria-label": t("museDesktop"), title: t("museDesktop"),
+  const entry = desktopEntry(host);
+  const desktopLink = entry ? h("a", { href: entry.href, className: `muse-rail-button${desktop ? " selected" : ""}`, "aria-label": entry.label, title: entry.label,
     "aria-current": desktop ? "page" : null, "data-testid": "muse-desktop" }, icon("monitor", 22)) : null;
   const avatar = host.presenceAvailable() && chat ? null : button(t("museOpenAgent"), "user", "muse-agent-open", () => host.openAgent("activity", true));
   avatar?.classList.add("muse-rail-avatar");
@@ -144,7 +149,7 @@ export function museRail(host: MuseHost, chat: boolean, files: boolean, goals = 
   const more = button(t("moreOptions"), "menu", "muse-menu", () => menu(more, [
     { label: t("museKeyboardShortcuts"), icon: "keyboard", shortcut: modifier + "/", testID: "muse-shortcuts", run: () => void shortcuts() },
     { label: t("museReportIssue"), icon: "bug", testID: "muse-report", run: reportIssue },
-    ...(hostConsole.available ? [{ label: t("hostConsoleOpen"), icon: "monitor" as const, testID: "muse-host-console", run: () => void openHostConsole() }] : []),
+    ...(hostConsole.available && !host.computerPageAvailable() ? [{ label: t("hostConsoleOpen"), icon: "monitor" as const, testID: "muse-host-console", run: () => void openHostConsole() }] : []),
     { label: t("settings"), icon: "gear", shortcut: modifier + ",", separatorBefore: true, testID: "nav-settings", run: () => host.navigate("#/settings") },
   ], { className: "muse-app-menu" }));
   return withRailTooltip(h("nav", { className: `muse-rail${avatar && !host.presenceAvailable() ? "" : " without-avatar"}`, "aria-label": t("personalNavigation"), "data-testid": "muse-rail" }, avatar,
@@ -175,7 +180,7 @@ function savedOrder(): string[] {
   catch { return []; }
 }
 function navOrder(host: MuseHost): NavKey[] {
-  const known: NavKey[] = ["feed", "ideas", "goals", "library", ...host.desktopAvailable() ? ["desktop" as const] : [], ...host.pinnedSpaces().map(item => `space:${item.id}` as const)];
+  const known: NavKey[] = ["feed", "ideas", "goals", "library", ...desktopEntry(host) ? ["desktop" as const] : [], ...host.pinnedSpaces().map(item => `space:${item.id}` as const)];
   const saved = savedOrder().filter((key): key is NavKey => known.includes(key as NavKey));
   return [...saved, ...known.filter(key => !saved.includes(key))];
 }
@@ -185,12 +190,13 @@ function navEntry(host: MuseHost, key: NavKey, current: Current) {
     const id = key.slice(6), item = host.pinnedSpaces().find(space => space.id === id)!;
     return { id: `space-${id}`, tabID: `tab-space-${id}`, href: `#/spaces/${encodeURIComponent(id)}`, label: item.name, glyph: (size: number) => spaceIcon(item, size, size - 2), selected: current.space === id, space: true };
   }
+  const desktop = desktopEntry(host) ?? { href: "#/desktop", label: t("museDesktop") };
   const page = {
     feed: { href: "#/feed", glyph: "feedPages", label: t("museFeed"), selected: current.discovery === "feed", tabID: "tab-feed" },
     ideas: { href: "#/ideas", glyph: "bulb", label: t("museIdeas"), selected: current.discovery === "ideas", tabID: "tab-ideas" },
     goals: { href: "#/goals", glyph: "goal", label: t("museGoals"), selected: current.goals, tabID: "tab-goals" },
     library: { href: host.libraryAvailable() ? "#/library/spaces" : "#/files", glyph: "library", label: t("museLibrary"), selected: current.files, tabID: "tab-spaces" },
-    desktop: { href: "#/desktop", glyph: "monitor", label: t("museDesktop"), selected: current.desktop, tabID: "tab-desktop" },
+    desktop: { href: desktop.href, glyph: "monitor", label: desktop.label, selected: current.desktop, tabID: "tab-desktop" },
   }[key as "feed" | "ideas" | "goals" | "library" | "desktop"];
   return { id: key, tabID: page.tabID, href: page.href, label: page.label, glyph: (size: number) => icon(page.glyph as IconName, size), selected: page.selected, space: false };
 }
@@ -352,7 +358,7 @@ export function museAgent(host: MuseHost, tab: AgentTab) {
     h("span", { className: "muse-agent-identity-status", hidden: true, "data-testid": "muse-identity-status" }));
   const tabs: { id: AgentTab; name: IconName; label: string }[] = [
     { id: "activity", name: "activity", label: t("museActivity") }, { id: "approvals", name: "shieldCheck", label: t("museApprovals") },
-    ...browsersAvailable(host) ? [{ id: "browsers" as const, name: "monitor" as const, label: t(host.desktopAvailable() ? "museDesktopAndBrowsers" : "museBrowsers") }] : [], { id: "identity", name: "identity", label: t("museIdentity") }];
+    ...browsersAvailable(host) ? [{ id: "browsers" as const, name: "monitor" as const, label: t(!host.desktopAvailable() ? "museBrowsers" : host.computerPageAvailable() ? "museComputerAndBrowsers" : "museDesktopAndBrowsers") }] : [], { id: "identity", name: "identity", label: t("museIdentity") }];
   const body = h("div", { id: "muse-agent-content", className: "muse-agent-body", role: "tabpanel",
     "aria-labelledby": `muse-tab-${tab}`, "data-testid": "muse-agent-body" });
   // With the Browsers tab, browsers live there (like Muse), not as a screen above the tabs.
@@ -548,7 +554,7 @@ async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => b
   };
   // Decision 0049: the Host computer's own desktop leads the tab; the card shows status only, so opening the panel starts no screen session.
   const desktopCard = desktop ? h("div", { className: "muse-browser-row muse-desktop-row", "data-testid": "desktop-card" },
-    h("button", { type: "button", className: "muse-browser-open", "data-testid": "desktop-card-open", "aria-label": `${t("museDesktop")}, ${desktop.name}`, onclick: () => host.openDesktop(false) },
+    h("button", { type: "button", className: "muse-browser-open", "data-testid": "desktop-card-open", "aria-label": `${desktopEntry(host)?.label ?? t("museDesktop")}, ${desktop.name}`, onclick: () => host.openDesktop(false) },
       h("span", { className: "muse-browser-thumb muse-desktop-thumb" }, icon("monitor", 26)),
       h("span", { className: "muse-browser-text" }, h("strong", {}, desktop.name),
         h("small", {}, t(!desktop.enabled ? "desktopCardOff" : !desktop.bridge ? "desktopCardNoBridge" : "desktopCardOn")))),

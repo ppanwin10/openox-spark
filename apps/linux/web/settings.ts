@@ -7,7 +7,7 @@ import { shoppingSettings } from "./shopping";
 import { webSearchSettings } from "./web-search";
 import { avatar, connectRepositoryForm, importServiceFile, keepFocus, openSkillsSheet, repositoryRow, serviceRow, skillsContent, type RepositoryRow, type SecretRow, type ServiceRow } from "./capabilities";
 import { qrCode } from "./qr";
-import { pairQR, phoneGuide, phoneRoute, tailscaleSetup, type PhoneSetup } from "./phone-guide";
+import { openTailscaleGuide, pairQR, phoneGuide, phoneRoute, type PhoneSetup } from "./phone-guide";
 import { setComputerUse, setRemoteControl, type ComputerUseStatus, type DesktopStatus } from "./desktop";
 import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
@@ -22,10 +22,10 @@ export type Provider = { id: string; name: string; configured: boolean; custom: 
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
-  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean } };
+  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; computerPage?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
-const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
+export const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
 // Decision 0047: "Use anywhere" names Tailscale only for a tailnet address; a home-network address still needs Tailscale away from home.
 const anywhere = (address: string | null) => {
   const route = address ? phoneRoute(address) : "none", host = address ? new URL(address).host : "";
@@ -470,8 +470,7 @@ async function museDevices(target: HTMLElement, _settings: Settings, live: () =>
     if (richSettings() && device.kind === "local") {
       swap(target, group(null,
         row({ title: t("deviceHostStatus"), testID: "device-host-status", control: h("span", { className: "setting-value" }, t("deviceHostRunning")) }),
-        hostConsole.available ? row({ title: t("hostConsoleTitle"), description: t("hostConsoleShort"),
-          control: button(t("connOpen"), "device-host-console", () => void openHostConsole()) }) : null,
+        hostConsoleRow("device", t("hostConsoleShort"), t("connOpen")),
         drill(t("hostConnections"), "", () => { deviceView = null; host.show("connections"); }, "device-host-connections")),
         h("p", { className: "settings-footnote" }, t("deviceHostNote")));
       return;
@@ -495,7 +494,7 @@ async function museDevices(target: HTMLElement, _settings: Settings, live: () =>
   })),
   // Notifications are per device, but people look for them in General (rich pages); Devices keeps pairing.
   group(null, richSettings() ? null : drill(t("notifications"), "", () => openNotifications(), "notifications-row"),
-    drill(t("pairDevice"), "", () => void pairingDialog().catch(failed), "pair-device")),
+    drill(t("pairDevice"), "", () => void pairFromSettings().catch(failed), "pair-device")),
   h("p", { className: "settings-intro" }, t("deviceAccessScope")));
 }
 
@@ -620,11 +619,11 @@ function httpsOrigin(value: string) {
   return url.origin;
 }
 
-async function pairingDialog(outside = false) {
+/** Pair a device: a fresh code with its QR code and, with OPENOX_NATIVE_APPS, the phone guide. It opens only if `live` still holds once the code is ready. */
+export async function pairingDialog(features: Settings["features"], live: () => boolean, outside = false) {
   if (pairingOpening) return;
   pairingOpening = true;
-  const caller = generation;
-  const guided = host.settings()?.features?.nativeApps === true, page = guided && host.settings()?.features?.pairPage === true;
+  const guided = features?.nativeApps === true, page = guided && features?.pairPage === true;
   let pairing: { code: string; expiresAt: string; url: string; appScan: boolean };
   let setup: PhoneSetup | undefined;
   try {
@@ -633,7 +632,7 @@ async function pairingDialog(outside = false) {
     pairing = created; setup = connections?.phone;
   }
   finally { pairingOpening = false; }
-  if (caller !== generation || !dialog?.open) return;
+  if (!live()) return;
   const hostname = new URL(pairing.url).hostname;
   const reachable = !["localhost", "127.0.0.1", "[::1]"].includes(hostname) && !hostname.endsWith(".localhost");
   const code = h("div", { className: "code", "data-testid": "pairing-code" }, pairing.code);
@@ -654,6 +653,19 @@ async function pairingDialog(outside = false) {
   expire();
   try { await formDialog({ title: t("pairDevice"), testID: "pairing-dialog", confirm: t("done"), cancel: false, content }); }
   finally { clearTimeout(timer); window.removeEventListener("focus", expire); document.removeEventListener("visibilitychange", expire); }
+}
+
+function pairFromSettings(outside = false) {
+  const caller = generation;
+  return pairingDialog(host.settings()?.features, () => caller === generation && !!dialog?.open, outside);
+}
+
+/** Decision 0042: on the Host's own computer a row opens the Host console; with the Computer page (decision 0054) it opens that page instead. */
+function hostConsoleRow(where: "connection" | "device", description: string, label: string) {
+  if (!hostConsole.available) return null;
+  if (host.settings()?.features?.computerPage) return row({ title: t("museComputer"), description: t("computerPageBody"),
+    control: button(t("connOpen"), `${where}-computer-page`, () => { closeSettings(); location.hash = "#/computer"; }) });
+  return row({ title: t("hostConsoleTitle"), description, control: button(label, `${where}-host-console`, () => void openHostConsole()) });
 }
 
 function outsideDialog(value: Connections["outside"]) {
@@ -685,8 +697,7 @@ async function connections(target: HTMLElement, settings: Settings, live: () => 
   swap(target,
     group(t("thisDeviceConnection"), row({ title: value.host.name, description: t("currentConnectionBody"), testID: "connection-host" }),
       row({ title: t("connectionCurrent"), description: location.origin, mono: true, testID: "connection-current" }),
-      hostConsole.available ? row({ title: t("hostConsoleTitle"), description: t("hostConsoleBody"),
-        control: button(t("hostConsoleOpen"), "connection-host-console", () => void openHostConsole()) }) : null),
+      hostConsoleRow("connection", t("hostConsoleBody"), t("hostConsoleOpen"))),
     h("div", { className: "setting-actions" }, button(t("connectionTest"), "connection-test", async () => {
       await api<{ paired: boolean }>("/api/session").then(session => toast(t(session.paired ? "connectionPassed" : "connectionUnpaired")), failed);
     })),
@@ -703,7 +714,7 @@ async function connections(target: HTMLElement, settings: Settings, live: () => 
     group(t("localAccess"), row({ title: t(value.local ? "localReady" : "localOff"),
       description: value.local?.url ?? t("localHelp"), mono: !!value.local, testID: "connection-local" }),
       value.local ? row({ title: t("localDiscovery"), description: t(value.local.discovery === "ready" ? "discoveryReady" : "discoveryUnavailable") }) : null),
-    h("div", { className: "setting-actions" }, button(t("pairDevice"), "connection-pair", () => { void pairingDialog().catch(failed); })),
+    h("div", { className: "setting-actions" }, button(t("pairDevice"), "connection-pair", () => { void pairFromSettings().catch(failed); })),
     group(t("outsideAccess"), row({ title: value.outside ? t(value.outside.provider === "tailscale" ? "tailscalePrivate" : "httpsEntry") : t("outsideNotSaved"),
       description: value.outside?.url ?? t("outsideHelp"), mono: !!value.outside, testID: "connection-outside",
       control: button(t(value.outside ? "edit" : "outsideRecord"), "outside-configure", () => { void outsideDialog(value.outside); }) }),
@@ -712,7 +723,7 @@ async function connections(target: HTMLElement, settings: Settings, live: () => 
       button(t("outsideOpen"), "outside-open", async () => {
         if (await ask({ title: t("outsideOpen"), message: guarded ? `${value.outside!.url}\n\n${t("outsideOpenBody")}` : t("outsideOpenBody"), confirm: t("outsideOpen") }) === "confirm" && valid()) await host.openHost(`${value.outside!.url}/`, valid);
       }),
-      button(t("pairDevice"), "outside-pair", () => { void pairingDialog(true).catch(failed); }),
+      button(t("pairDevice"), "outside-pair", () => { void pairFromSettings(true).catch(failed); }),
       button(t("outsideRemove"), "outside-remove", async () => {
         if (await ask({ title: t("outsideRemove"), message: guarded ? `${value.outside!.url}\n\n${t("outsideRemoveBody")}` : t("outsideRemoveBody"), confirm: t("outsideRemove") }) !== "confirm" || !valid()) return;
         await api("/api/settings/connections", { method: "PUT", json: { outside: null } }).then(() => { if (valid()) renderBody(); }, error => { if (valid()) failed(error); });
@@ -742,7 +753,7 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
     { label: t("outsideOpen"), testID: "outside-open", run: async () => {
       if (await ask({ title: t("outsideOpen"), message: `${value.outside!.url}\n\n${t("outsideOpenBody")}`, confirm: t("outsideOpen") }) === "confirm" && valid()) await host.openHost(`${value.outside!.url}/`, valid);
     } },
-    { label: t("connPairOutside"), testID: "outside-pair", run: () => void pairingDialog(true).catch(failed) },
+    { label: t("connPairOutside"), testID: "outside-pair", run: () => void pairFromSettings(true).catch(failed) },
     { label: t("outsideRemove"), testID: "outside-remove", destructive: true, separatorBefore: true, run: async () => {
       if (await ask({ title: t("outsideRemove"), message: `${value.outside!.url}\n\n${t("outsideRemoveBody")}`, confirm: t("outsideRemove"), destructive: true }) !== "confirm" || !valid()) return;
       await api("/api/settings/connections", { method: "PUT", json: { outside: null } }).then(() => { if (valid()) renderBody(); }, error => { if (valid()) failed(error); });
@@ -757,15 +768,13 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
       row({ title: value.host.name, description: status, testID: "connection-host", control: test }),
       row({ title: t("connAddress"), description: location.origin.replace(/^https?:\/\//, ""), mono: true, testID: "connection-current",
         control: button(t("copy"), "connection-copy", () => void navigator.clipboard.writeText(location.origin).then(() => toast(t("copied")), failed)) }),
-      hostConsole.available ? row({ title: t("hostConsoleTitle"), description: t("hostConsoleShort"),
-        control: button(t("connOpen"), "connection-host-console", () => void openHostConsole()) }) : null),
+      hostConsoleRow("connection", t("hostConsoleShort"), t("connOpen"))),
     group(t("connDevices"),
-      row({ title: t("pairDevice"), description: t("connPairBody"), control: button(t("connPair"), "connection-pair", () => { void pairingDialog().catch(failed); }) }),
+      row({ title: t("pairDevice"), description: t("connPairBody"), control: button(t("connPair"), "connection-pair", () => { void pairFromSettings().catch(failed); }) }),
       // Decision 0047: say plainly that away from home the iPhone needs Tailscale, and show how to set it up.
       value.phone ? row({ title: t("connTailscaleTitle"), testID: "connection-tailscale",
         description: anywhere(value.phone.address),
-        control: button(t("connHow"), "connection-tailscale-how", () => void formDialog({ title: t("phoneTailscaleSummary"), testID: "tailscale-sheet",
-          confirm: t("ok"), cancel: false, content: tailscaleSetup(value.phone) })) }) : null,
+        control: button(t("connHow"), "connection-tailscale-how", () => void openTailscaleGuide(value.phone)) }) : null,
       row({ title: t("connHomeNetwork"), description: t(value.local ? "connOn" : "connOff"), testID: "connection-local",
         control: button(t("connHow"), "connection-local-info", local) }),
       row({ title: t("outsideAccessShort"), description: value.outside?.url ?? t("connNotSetUp"), mono: !!value.outside, testID: "connection-outside", control: outsideControl }),
@@ -793,7 +802,7 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
       h("button", { type: "button", className: "link-button", "data-testid": "connection-info", onclick: info }, t("learnMore"))));
 }
 
-function agentRow(agent: ComputerUseStatus, changed: () => void) {
+export function agentRow(agent: ComputerUseStatus, changed: () => void) {
   const description = !agent.enabled ? agent.local ? t("connRemoteOff") : t("connAgentOffRemote", { name: agent.name })
     : !agent.bridge ? agent.local ? t("connAgentNoBridge") : t("desktopNoBridge", { name: agent.name })
     : !agent.local || agent.screen && agent.accessibility ? t("connRemoteOn")
@@ -1001,7 +1010,7 @@ async function security(target: HTMLElement, _settings: Settings, live: () => bo
   swap(target, 
     h("p", { className: "settings-intro" }, t("deviceAccessScope")),
     group(t("devices"), ...deviceRows, h("div", { className: "setting-actions" }, button(t("pairDevice"), "pair-device", async () => {
-      await pairingDialog().then(() => renderBody(), failed);
+      await pairFromSettings().then(() => renderBody(), failed);
     }))),
     h("div", { className: "setting-actions" }, h("button", { type: "button", className: "button danger-text", "data-testid": "sign-out", onclick: async () => {
       if (await ask({ title: t("signOutTitle"), message: t("signOutBody"), confirm: t("signOut"), destructive: true, testID: "security-signout-confirm" }) !== "confirm") return;

@@ -9,7 +9,7 @@ export type PromptKind = { type: string; promptKind?: string; prompt: string; op
 export type PageCard = { id: string; title: string; url: string };
 export interface Handoff { conversationId: number | null; promptId: string; title: string; body: string; done: string; respond?(): Promise<unknown> }
 export interface PromptContext { conversationId: number | null; pending: boolean; answered(): void; openPage(id: string, handoff?: Handoff): void; isOpen(id: string): boolean;
-  send?(body: Record<string, unknown>): Promise<unknown>; openDesktop?(): void }
+  send?(body: Record<string, unknown>): Promise<unknown>; openDesktop?(): void; desktopLabel?: string }
 
 const approvalLabels: Record<string, () => string> = { Approve: () => t("approve"), "Always approve": () => t("alwaysApprove"), Deny: () => t("deny"),
   "Approve for this task": () => t("ppApproveTask"), "Approve once": () => t("approveOnce"), "I'll do it myself": () => t("doItMyself"),
@@ -206,7 +206,7 @@ function desktopHandoffCard(kind: PromptKind, context: PromptContext) {
     h("div", { className: "request-head" }, icon("monitor", 18), h("h3", { className: "request-title" }, hostText(kind.title))),
     h("p", { className: "request-prompt" }, hostText(kind.prompt)));
   card.append(h("div", { className: "button-row" },
-    context.openDesktop ? h("button", { type: "button", className: "button secondary", "data-testid": "desktop-open", onclick: () => context.openDesktop?.() }, t("desktopOpen")) : null,
+    context.openDesktop ? h("button", { type: "button", className: "button secondary", "data-testid": "desktop-open", onclick: () => context.openDesktop?.() }, context.desktopLabel ?? t("desktopOpen")) : null,
     h("button", { type: "button", className: "button primary", "data-testid": "desktop-done",
       onclick: () => void respond(context, card, { promptId: kind.promptId, answer: kind.done || "Done" }) }, doneLabel(kind.done)),
     h("button", { type: "button", className: "button secondary", "data-testid": "desktop-cancel", onclick: () => void respond(context, card, { promptId: kind.promptId, cancel: true }) }, t("cancel"))));
