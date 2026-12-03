@@ -30,6 +30,10 @@ struct OpenOxApp: App {
 }
 
 final class MacAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        ComputerBridge.shared.start(localHost: AppModel.shared.localHost)
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls { AppModel.shared.handleIncoming(url) }
     }

@@ -48,6 +48,10 @@ extension AppModel {
             record("info: webView=\(webView.map { "\(ObjectIdentifier($0))" } ?? "nil") url=\(webView?.url?.absoluteString ?? "nil") host=\(store.selected?.name ?? "nil") state=\(localHost.state) sheet=\(sheet.map { "\($0)" } ?? "nil") popup=\(popup != nil) console=\(consoleURL?.absoluteString.prefix(60) ?? "nil") windows=\(NSApp.windows.map { "\($0.title)[\($0.isVisible)][\($0.identifier?.rawValue ?? "-")]" }) key=\(NSApp.keyWindow?.title ?? "none")")
         case "snapshot":
             snapshot(to: URL(fileURLWithPath: value))
+        case "remote":
+            record("remote: \(ComputerBridge.shared.debugIndicators)")
+        case "render-notice":
+            ComputerBridge.shared.debugRenderNotice(to: URL(fileURLWithPath: value))
         default:
             return false
         }
@@ -68,7 +72,8 @@ extension AppModel {
 
     private func snapshot(to file: URL) {
         let windows = NSApp.windows.filter { $0.isVisible && $0.windowNumber > 0 }
-        let window = file.lastPathComponent.contains("console") ? windows.first { $0.title.contains("Console") } ?? windows.first : windows.first { !$0.title.contains("Console") }
+        let window = file.lastPathComponent.contains("console") ? windows.first { $0.title.contains("Console") } ?? windows.first
+            : windows.first { !$0.title.contains("Console") && $0.level == .normal }
         guard let window, let image = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber), [.boundsIgnoreFraming, .bestResolution]) else { return }
         let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
         try? data?.write(to: file)

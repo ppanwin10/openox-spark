@@ -1,0 +1,502 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import CoreImage
+import CoreMedia
+import ImageIO
+import ScreenCaptureKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Decision 0049: the computer bridge for remote control. The Mac app holds Screen Recording and Accessibility and connects to its own Host
+/// over loopback with the secret that Host writes at every start (`computer-bridge.json`, only while OPENOX_REMOTE_CONTROL is on). It captures
+/// only while a paired device watches, and shows who is in control with a Stop button.
+final class ComputerBridge {
+    static let shared = ComputerBridge()
+    /// The Host has remote control turned on, so the menu bar shows it.
+    private var remoteOn = false
+    /// Names of the devices watching or controlling this Mac.
+    private var controllers: [String] = []
+    private var localHost: LocalHost?
+    private var socket: URLSessionWebSocketTask?
+    private let frames = ScreenFrames()
+    private var input = DesktopInput()
+    private var loop: Task<Void, Never>?
+    private var locked = ComputerBridge.screenLocked()
+    private var lastStatus = ""
+    private var sending = 0
+    private let notice = ControlNotice()
+    private lazy var statusItem = RemoteControlStatusItem { [weak self] in self?.stopSessions() }
+
+    func start(localHost: LocalHost) {
+        guard loop == nil else { return }
+        self.localHost = localHost
+        let distributed = DistributedNotificationCenter.default()
+        distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.locked = true; self?.sendStatus() }
+        }
+        distributed.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.locked = false; self?.sendStatus() }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sendStatus() }
+        }
+        frames.onFrame = { [weak self] data in
+            guard let self else { return }
+            Task { @MainActor in self.send(frame: data) }
+        }
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let host = self.localHost else { return }
+                if let secret = ComputerBridge.secret(in: host.dataURL) { await self.connect(port: host.settings.port, secret: secret) }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    /// The person at the Mac ends every remote session; remote control stays on.
+    func stopSessions() {
+        socket?.send(.string(#"{"type":"stop"}"#)) { _ in }
+    }
+
+    private static func secret(in data: URL) -> String? {
+        guard let raw = try? Data(contentsOf: data.appending(path: "computer-bridge.json")),
+              let object = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              let secret = object["secret"] as? String, secret.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { return nil }
+        return secret
+    }
+
+    private static func screenLocked() -> Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+    }
+
+    private func connect(port: Int, secret: String) async {
+        var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/api/computer/bridge")!)
+        request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+        let socket = URLSession.shared.webSocketTask(with: request)
+        socket.resume()
+        self.socket = socket
+        lastStatus = ""
+        sending = 0
+        sendStatus(type: "hello")
+        // Permissions granted in System Settings, the lock and the display size reach the Host within a few seconds.
+        let watcher = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                self?.locked = ComputerBridge.screenLocked()
+                self?.sendStatus()
+            }
+        }
+        while !Task.isCancelled, let message = try? await socket.receive() {
+            if case .string(let text) = message { await handle(text) }
+        }
+        watcher.cancel()
+        socket.cancel(with: .goingAway, reason: nil)
+        if self.socket === socket { self.socket = nil }
+        await frames.stop()
+        remoteOn = false
+        controllers = []
+        showIndicators()
+    }
+
+    /// The menu bar item while remote control is on, and the floating notice while a device is connected.
+    private func showIndicators() {
+        statusItem.update(on: remoteOn, controllers: controllers)
+        if controllers.isEmpty { notice.hide() } else { notice.show(devices: controllers) { [weak self] in self?.stopSessions() } }
+    }
+
+    private func handle(_ text: String) async {
+        guard let data = text.data(using: .utf8), let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = message["type"] as? String else { return }
+        switch type {
+        case "enabled":
+            remoteOn = message["on"] as? Bool == true
+            showIndicators()
+        case "capture":
+            if message["on"] as? Bool == true, CGPreflightScreenCaptureAccess() {
+                await frames.start(maxWidth: (message["maxWidth"] as? NSNumber)?.intValue ?? 1280, maxHeight: (message["maxHeight"] as? NSNumber)?.intValue ?? 800,
+                                   fps: (message["fps"] as? NSNumber)?.intValue ?? 10)
+            } else {
+                await frames.stop()
+            }
+        case "input":
+            if let event = message["event"] as? [String: Any], AXIsProcessTrusted() { input.handle(event) }
+        case "sessions":
+            controllers = message["devices"] as? [String] ?? []
+            showIndicators()
+        case "permissions":
+            requestPermissions()
+        default:
+            break
+        }
+    }
+
+    /// The first request shows the system prompt, which also lists OpenOx in System Settings; later requests open the setting itself.
+    /// One permission at a time: Screen Recording first, because macOS asks to reopen the app after it.
+    private func requestPermissions() {
+        let defaults = UserDefaults.standard
+        if !CGPreflightScreenCaptureAccess() {
+            if defaults.bool(forKey: "remoteControlAskedScreen") { openPrivacy("Privacy_ScreenCapture") } else {
+                defaults.set(true, forKey: "remoteControlAskedScreen")
+                _ = CGRequestScreenCaptureAccess()
+            }
+        } else if !AXIsProcessTrusted() {
+            if defaults.bool(forKey: "remoteControlAskedAccessibility") { openPrivacy("Privacy_Accessibility") } else {
+                defaults.set(true, forKey: "remoteControlAskedAccessibility")
+                _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+            }
+        }
+    }
+
+    private func openPrivacy(_ anchor: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") { NSWorkspace.shared.open(url) }
+    }
+
+    /// Frames go out only on change; a frame that arrives while two are still being sent is dropped rather than queued.
+    private func send(frame: Data) {
+        guard let socket, sending < 2 else { return }
+        sending += 1
+        socket.send(.data(frame)) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in self.sending = max(0, self.sending - 1) }
+        }
+    }
+
+    private func sendStatus(type: String = "status") {
+        guard let socket else { return }
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let status: [String: Any] = ["version": 1, "display": ["width": Int(bounds.width), "height": Int(bounds.height)],
+                                     "screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(), "locked": locked]
+        guard let state = try? JSONSerialization.data(withJSONObject: status, options: .sortedKeys), let key = String(data: state, encoding: .utf8) else { return }
+        if type == "status", key == lastStatus { return }
+        lastStatus = key
+        var message = status
+        message["type"] = type
+        guard let body = try? JSONSerialization.data(withJSONObject: message), let text = String(data: body, encoding: .utf8) else { return }
+        socket.send(.string(text)) { _ in }
+    }
+}
+
+/// The main display through ScreenCaptureKit, as JPEG. ScreenCaptureKit delivers a frame only when the screen changes.
+nonisolated final class ScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    var onFrame: (@Sendable (Data) -> Void)?
+    private let queue = DispatchQueue(label: "ai.openox.screen-frames")
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private let lock = NSLock()
+    private var stream: SCStream?
+    private var signature = ""
+
+    func start(maxWidth: Int, maxHeight: Int, fps: Int) async {
+        let wanted = "\(maxWidth)x\(maxHeight)@\(fps)"
+        if lock.withLock({ stream != nil && signature == wanted }) { return }
+        await stop()
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else { return }
+            let configuration = SCStreamConfiguration()
+            let scale = min(Double(maxWidth) / Double(display.width), Double(maxHeight) / Double(display.height), 2)
+            configuration.width = max(1, Int((Double(display.width) * scale).rounded()))
+            configuration.height = max(1, Int((Double(display.height) * scale).rounded()))
+            configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(min(max(fps, 1), 30)))
+            configuration.queueDepth = 3
+            configuration.pixelFormat = kCVPixelFormatType_32BGRA
+            configuration.showsCursor = true
+            let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: configuration, delegate: self)
+            try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+            try await stream.startCapture()
+            lock.withLock { self.stream = stream; signature = wanted }
+        } catch {}
+    }
+
+    func stop() async {
+        let stream = lock.withLock { () -> SCStream? in
+            let current = self.stream
+            self.stream = nil
+            signature = ""
+            return current
+        }
+        try? await stream?.stopCapture()
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sampleBuffer.isValid,
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete, let pixels = sampleBuffer.imageBuffer else { return }
+        let image = CIImage(cvPixelBuffer: pixels)
+        guard let picture = context.createCGImage(image, from: image.extent), let jpeg = Self.jpeg(picture) else { return }
+        onFrame?(jpeg)
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: any Error) {
+        lock.withLock { if self.stream === stream { self.stream = nil; signature = "" } }
+    }
+
+    private static func jpeg(_ image: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.55] as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
+}
+
+/// Mouse, scroll, text and keys from a viewer, in 0–1 coordinates of the main display, as CGEvents (needs Accessibility).
+struct DesktopInput {
+    private var held: CGMouseButton?
+
+    mutating func handle(_ event: [String: Any]) {
+        switch event["type"] as? String {
+        case "mouse": mouse(event)
+        case "scroll": scroll(event)
+        case "text": if let text = event["text"] as? String { Self.type(text) }
+        case "key": if let key = event["key"] as? String { Self.press(key) }
+        default: break
+        }
+    }
+
+    private static func point(_ event: [String: Any]) -> CGPoint? {
+        guard let x = (event["x"] as? NSNumber)?.doubleValue, let y = (event["y"] as? NSNumber)?.doubleValue else { return nil }
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        return CGPoint(x: bounds.minX + max(bounds.width - 1, 0) * min(max(x, 0), 1), y: bounds.minY + max(bounds.height - 1, 0) * min(max(y, 0), 1))
+    }
+
+    private static func flags(_ modifiers: Int) -> CGEventFlags {
+        var flags: CGEventFlags = []
+        if modifiers & 1 != 0 { flags.insert(.maskAlternate) }
+        if modifiers & 2 != 0 { flags.insert(.maskControl) }
+        if modifiers & 4 != 0 { flags.insert(.maskCommand) }
+        if modifiers & 8 != 0 { flags.insert(.maskShift) }
+        return flags
+    }
+
+    private mutating func mouse(_ event: [String: Any]) {
+        guard let at = Self.point(event), let kind = event["kind"] as? String else { return }
+        let button: CGMouseButton? = switch event["button"] as? String { case "left": .left; case "right": .right; case "middle": .center; default: nil }
+        let type: CGEventType, which: CGMouseButton
+        switch kind {
+        case "down":
+            guard let button else { return }
+            held = button
+            (type, which) = (button == .left ? .leftMouseDown : button == .right ? .rightMouseDown : .otherMouseDown, button)
+        case "up":
+            guard let button else { return }
+            if held == button { held = nil }
+            (type, which) = (button == .left ? .leftMouseUp : button == .right ? .rightMouseUp : .otherMouseUp, button)
+        case "move":
+            // While a button is down, macOS expects drag events rather than moves.
+            switch held {
+            case .left: (type, which) = (.leftMouseDragged, .left)
+            case .right: (type, which) = (.rightMouseDragged, .right)
+            case .some(let other): (type, which) = (.otherMouseDragged, other)
+            case nil: (type, which) = (.mouseMoved, .left)
+            }
+        default:
+            return
+        }
+        guard let posted = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: which) else { return }
+        if kind != "move" { posted.setIntegerValueField(.mouseEventClickState, value: Int64(max((event["clicks"] as? NSNumber)?.intValue ?? 1, 1))) }
+        posted.flags = Self.flags((event["modifiers"] as? NSNumber)?.intValue ?? 0)
+        posted.post(tap: .cghidEventTap)
+    }
+
+    private func scroll(_ event: [String: Any]) {
+        guard let at = Self.point(event) else { return }
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+        let x = (event["deltaX"] as? NSNumber)?.doubleValue ?? 0, y = (event["deltaY"] as? NSNumber)?.doubleValue ?? 0
+        // A web wheel delta is positive downwards; a scroll-wheel event is positive upwards.
+        CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(clamping: Int(-y.rounded())), wheel2: Int32(clamping: Int(-x.rounded())), wheel3: 0)?
+            .post(tap: .cghidEventTap)
+    }
+
+    private static func type(_ text: String) {
+        let send = { (units: [UniChar]) in
+            for down in [true, false] {
+                guard let key = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { continue }
+                units.withUnsafeBufferPointer { key.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
+                key.post(tap: .cghidEventTap)
+            }
+        }
+        // macOS takes at most 20 UTF-16 units per event; a surrogate pair is never split.
+        var chunk: [UniChar] = []
+        for scalar in text.unicodeScalars {
+            let units = Array(String(scalar).utf16)
+            if chunk.count + units.count > 20 { send(chunk); chunk.removeAll(keepingCapacity: true) }
+            chunk.append(contentsOf: units)
+        }
+        if !chunk.isEmpty { send(chunk) }
+    }
+
+    private static let keyCodes: [String: CGKeyCode] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17,
+        "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33,
+        "i": 34, "p": 35, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "`": 50,
+        "Enter": 36, "Tab": 48, "Space": 49, "Backspace": 51, "Escape": 53, "Delete": 117, "Home": 115, "End": 119, "PageUp": 116, "PageDown": 121,
+        "ArrowLeft": 123, "ArrowRight": 124, "ArrowDown": 125, "ArrowUp": 126,
+        "F1": 122, "F2": 120, "F3": 99, "F4": 118, "F5": 96, "F6": 97, "F7": 98, "F8": 100, "F9": 101, "F10": 109, "F11": 103, "F12": 111,
+    ]
+
+    /// A key such as `ControlOrMeta+c` or `Alt+Shift+ArrowLeft`; on a Mac, ControlOrMeta is Command.
+    private static func press(_ key: String) {
+        var parts = key.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+        guard let base = parts.popLast(), let code = keyCodes[base] else { return }
+        var flags: CGEventFlags = []
+        for part in parts {
+            switch part {
+            case "ControlOrMeta", "Meta": flags.insert(.maskCommand)
+            case "Control": flags.insert(.maskControl)
+            case "Alt": flags.insert(.maskAlternate)
+            case "Shift": flags.insert(.maskShift)
+            default: return
+            }
+        }
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
+            event.flags = flags
+            event.post(tap: .cghidEventTap)
+        }
+    }
+}
+
+/// "<device> is controlling · Stop" floating above every app and Space on the main display while a session is open.
+final class ControlNotice {
+    private final class Panel: NSPanel {
+        override var canBecomeKey: Bool { true }
+    }
+
+    private var panel: Panel?
+
+    func show(devices: [String], stop: @escaping () -> Void) {
+        let view = NSHostingView(rootView: ControlBadge(devices: devices, stop: stop))
+        let size = view.fittingSize
+        if let panel {
+            var frame = panel.frame
+            frame.origin.x += (frame.width - size.width) / 2
+            frame.size = size
+            panel.contentView = view
+            panel.setFrame(frame, display: true)
+            return
+        }
+        let panel = Panel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.isMovableByWindowBackground = true
+        panel.hidesOnDeactivate = false
+        panel.identifier = NSUserInterfaceItemIdentifier("remote-control-notice")
+        panel.contentView = view
+        let screen = NSScreen.screens.first?.visibleFrame ?? .zero
+        panel.setFrame(NSRect(x: screen.midX - size.width / 2, y: screen.maxY - size.height - 8, width: size.width, height: size.height), display: true)
+        panel.orderFrontRegardless()
+        self.panel = panel
+    }
+
+    func hide() {
+        panel?.orderOut(nil)
+        panel = nil
+    }
+}
+
+private struct ControlBadge: View {
+    let devices: [String]
+    let stop: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "display")
+                .accessibilityHidden(true)
+            Text(String(localized: "Controlled from \(devices.joined(separator: ", "))"))
+                .font(.callout.weight(.semibold))
+                .lineLimit(1)
+                .accessibilityIdentifier("bridge.controllers")
+            // A plain button keeps its red while the notice's app is inactive, which a prominent one doesn't.
+            Button(action: stop) {
+                Text(String(localized: "Stop"))
+                    .font(.callout.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color(red: 0.80, green: 0.13, blue: 0.11)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("bridge.stop")
+        }
+        .foregroundStyle(.white)
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, 7)
+        .background(Capsule().fill(Color.black.opacity(0.82)))
+        .fixedSize()
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+/// The menu bar item while remote control is on: who is connected, and Stop.
+final class RemoteControlStatusItem: NSObject {
+    private var item: NSStatusItem?
+    private let stop: () -> Void
+
+    init(stop: @escaping () -> Void) {
+        self.stop = stop
+    }
+
+    func update(on: Bool, controllers: [String]) {
+        guard on else {
+            if let item { NSStatusBar.system.removeStatusItem(item) }
+            item = nil
+            return
+        }
+        let item = self.item ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if self.item == nil {
+            item.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: String(localized: "Remote control"))
+            self.item = item
+        }
+        let menu = NSMenu()
+        if controllers.isEmpty {
+            menu.addItem(NSMenuItem(title: String(localized: "Remote control is on"), action: nil, keyEquivalent: ""))
+        } else {
+            menu.addItem(NSMenuItem(title: String(localized: "Controlled from \(controllers.joined(separator: ", "))"), action: nil, keyEquivalent: ""))
+            let stop = NSMenuItem(title: String(localized: "Stop"), action: #selector(stopSessions), keyEquivalent: "")
+            stop.target = self
+            menu.addItem(stop)
+        }
+        item.menu = menu
+    }
+
+    @objc private func stopSessions() {
+        stop()
+    }
+}
+
+#if DEBUG
+extension ComputerBridge {
+    /// Automation: what the person at the Mac sees, without the screen (it may be locked or asleep).
+    var debugIndicators: String {
+        let menu = statusItem.debugMenu
+        let state: [String: Any] = ["on": remoteOn, "controllers": controllers, "menu": menu.map(\.title), "enabled": menu.map(\.isEnabled), "notice": notice.isVisible]
+        return (try? JSONSerialization.data(withJSONObject: state, options: .sortedKeys)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    func debugRenderNotice(to file: URL) {
+        notice.render(to: file)
+    }
+}
+
+extension RemoteControlStatusItem {
+    var debugMenu: [NSMenuItem] {
+        guard let menu = item?.menu else { return [] }
+        menu.update()
+        return menu.items
+    }
+}
+
+extension ControlNotice {
+    var isVisible: Bool { panel?.isVisible == true }
+
+    /// Draws the notice from its own views, so it works while the display sleeps.
+    func render(to file: URL) {
+        guard let view = panel?.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: image)
+        try? image.representation(using: .png, properties: [:])?.write(to: file)
+    }
+}
+#endif

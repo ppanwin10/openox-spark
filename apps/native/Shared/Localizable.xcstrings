@@ -211,6 +211,16 @@
         }
       }
     },
+    "Controlled from %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 正在控制"
+          }
+        }
+      }
+    },
     "Couldn't start": {
       "localizations": {
         "zh-Hans": {
@@ -611,6 +621,26 @@
         }
       }
     },
+    "Remote control": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程控制"
+          }
+        }
+      }
+    },
+    "Remote control is on": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程控制已打开"
+          }
+        }
+      }
+    },
     "Remove": {
       "localizations": {
         "zh-Hans": {
@@ -797,6 +827,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在启动…"
+          }
+        }
+      }
+    },
+    "Stop": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止"
           }
         }
       }

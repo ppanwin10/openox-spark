@@ -13,6 +13,7 @@
 		22E998ED10056CAA0E6C8103 /* OpenOxApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8893785B0A13EFACD193D952 /* OpenOxApp.swift */; };
 		2474050DD4267D7F980B8197 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 02F492BDDE1ABC41E7F87322 /* Localizable.xcstrings */; };
 		2786CE7F90554EC211783B10 /* HostStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E2437FA36970F2FFF891E7A /* HostStore.swift */; };
+		2C02704D6568B2D81800B69F /* ComputerBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1452DB9500D748F8BB01401A /* ComputerBridge.swift */; };
 		2E771321BF54099E9EACBF17 /* Dialogs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39B457FD2A912340FF0D68BA /* Dialogs.swift */; };
 		36A179AC0FCFFE9620B5D4E7 /* Invitation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D476D0FE670A45230DC0AC12 /* Invitation.swift */; };
 		377B911F45039F4342A8A5A5 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF0BF467270B238B8AAA9030 /* Theme.swift */; };
@@ -48,6 +49,7 @@
 /* Begin PBXFileReference section */
 		0196DB4DA71A6BEA63625C9D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		02F492BDDE1ABC41E7F87322 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		1452DB9500D748F8BB01401A /* ComputerBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputerBridge.swift; sourceTree = "<group>"; };
 		161B49F1073EC9C2C7D827E9 /* MacViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacViews.swift; sourceTree = "<group>"; };
 		17285EA3DA3F90085914A557 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		1C0CED324FA761A2475BF543 /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
@@ -81,6 +83,7 @@
 			isa = PBXGroup;
 			children = (
 				0196DB4DA71A6BEA63625C9D /* Assets.xcassets */,
+				1452DB9500D748F8BB01401A /* ComputerBridge.swift */,
 				2C03A479D57384A0B56FA3F4 /* DebugAutomation.swift */,
 				DA015DFA308D82506056E16B /* Info.plist */,
 				524AC7F87620C90C2975D626 /* InfoPlist.xcstrings */,
@@ -286,6 +289,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D385EA1B67AA8A5A3BF1AA2B /* AppModel.swift in Sources */,
+				2C02704D6568B2D81800B69F /* ComputerBridge.swift in Sources */,
 				E47172F75C59FA5FBBA8B766 /* DebugAutomation.swift in Sources */,
 				C18F3F01D9F17ECCC87494E6 /* Dialogs.swift in Sources */,
 				F00D4D503F0958856A7FDC31 /* HostConnection.swift in Sources */,
