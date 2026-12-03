@@ -60,6 +60,16 @@ final class AppModel {
         return navigation
     }
 
+    func takeNavigation(for host: HostRecord) -> NavigationRequest? {
+        guard let request = pendingNavigation(for: host) else { return nil }
+        navigation = nil
+        return request
+    }
+
+    func finishNavigation(_ id: UUID) {
+        if navigation?.id == id { navigation = nil }
+    }
+
     func open(_ url: URL, in host: HostRecord) {
         store.select(host.id)
         navigation = NavigationRequest(hostID: host.id, url: url)

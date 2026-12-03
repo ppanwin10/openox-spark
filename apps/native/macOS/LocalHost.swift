@@ -72,6 +72,8 @@ final class LocalHost {
 
     let home: URL
     @ObservationIgnored private var grantWaiter: CheckedContinuation<URL, any Error>?
+    @ObservationIgnored private var expectingGrant = false
+    @ObservationIgnored private var arrivedGrant: URL?
     @ObservationIgnored private var process: Process?
 
     init() {
@@ -179,9 +181,6 @@ final class LocalHost {
     }
 
     func prepareWorkspace(for host: HostRecord, progress: (String) -> Void) async throws -> URL {
-        if let pending = AppModel.shared.pendingNavigation(for: host), pending.url.fragment()?.hasPrefix("/local-workspace/") == true {
-            return pending.url
-        }
         await refresh()
         if !isRunning {
             guard autoStart else { throw LocalHostProblem.stopped }
@@ -197,6 +196,11 @@ final class LocalHost {
     }
 
     private func requestGrant() async throws -> URL {
+        grantWaiter?.resume(throwing: CancellationError())
+        grantWaiter = nil
+        arrivedGrant = nil
+        expectingGrant = true
+        defer { expectingGrant = false }
         var request = URLRequest(url: origin.appending(path: "api/local-entry"))
         request.httpMethod = "POST"
         request.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
@@ -204,8 +208,11 @@ final class LocalHost {
         guard (response as? HTTPURLResponse)?.statusCode == 202 else {
             throw LocalHostProblem.failed(String(localized: "The Host didn't open a sign-in for this Mac. Try again in a moment."))
         }
+        if let arrived = arrivedGrant {
+            arrivedGrant = nil
+            return arrived
+        }
         return try await withCheckedThrowingContinuation { continuation in
-            grantWaiter?.resume(throwing: CancellationError())
             grantWaiter = continuation
             Task {
                 try? await Task.sleep(for: .seconds(20))
@@ -223,6 +230,8 @@ final class LocalHost {
             if let waiter = grantWaiter {
                 grantWaiter = nil
                 waiter.resume(returning: url)
+            } else if expectingGrant {
+                arrivedGrant = url
             } else {
                 model.open(url, in: record(in: model.store))
             }

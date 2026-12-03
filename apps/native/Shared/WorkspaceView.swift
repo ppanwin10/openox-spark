@@ -90,12 +90,19 @@ struct WorkspaceView: View {
         phase = .checking(nil)
         #if os(macOS)
         if host.kind == .thisMac {
+            if let pending = model.takeNavigation(for: host) {
+                phase = .ready(pending)
+                return
+            }
             do {
                 let url = try await model.localHost.prepareWorkspace(for: host) { phase = .checking($0) }
-                phase = .ready(model.pendingNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: url))
+                guard !Task.isCancelled else { return }
+                phase = .ready(model.takeNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: url))
             } catch let problem as LocalHostProblem {
+                guard !Task.isCancelled else { return }
                 phase = .local(problem)
             } catch {
+                guard !Task.isCancelled else { return }
                 phase = .failed(error.localizedDescription)
             }
             return
@@ -105,7 +112,7 @@ struct WorkspaceView: View {
             let session = try await HostProbe.session(origin: host.origin, cookies: await WebsiteData.cookies(for: host), caFingerprint: host.caFingerprint)
             guard !Task.isCancelled else { return }
             model.store.rename(host.id, to: session.host.id)
-            phase = .ready(model.pendingNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: host.home))
+            phase = .ready(model.takeNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: host.home))
         } catch {
             guard !Task.isCancelled else { return }
             phase = .failed(error.localizedDescription)

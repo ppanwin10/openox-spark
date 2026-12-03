@@ -6,6 +6,7 @@ import WebKit
 
 struct ConsoleWindowView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
         Group {
@@ -19,6 +20,8 @@ struct ConsoleWindowView: View {
         .frame(minWidth: 640, minHeight: 520)
         .background(Color.workspaceBackground)
         .navigationTitle(String(localized: "Host Console"))
+        .onAppear { if model.consoleURL == nil { dismissWindow(id: "console") } }
+        .onDisappear { model.consoleURL = nil }
     }
 }
 

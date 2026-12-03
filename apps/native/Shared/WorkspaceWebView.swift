@@ -79,6 +79,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         guard let request, request.id != handled, let webView else { return }
         handled = request.id
         webView.load(URLRequest(url: request.url))
+        DispatchQueue.main.async { AppModel.shared.finishNavigation(request.id) }
     }
 
     func dismantle(_ view: WKWebView) {
