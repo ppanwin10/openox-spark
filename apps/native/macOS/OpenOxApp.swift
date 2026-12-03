@@ -76,6 +76,8 @@ struct HostsToolbarMenu: View {
         } label: {
             Label(String(localized: "Hosts"), systemImage: "server.rack")
         }
+        // Without it, accessibility names the toolbar menu "chevron.pulldown".
+        .accessibilityLabel(String(localized: "Hosts"))
         .help(String(localized: "Switch Host"))
         .accessibilityIdentifier("toolbar.hosts")
     }
