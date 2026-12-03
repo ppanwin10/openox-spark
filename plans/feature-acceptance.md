@@ -3768,8 +3768,31 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 - the Chinese "打开" was ambiguous.
 
 **Still open:**
-- RC-11 needs the Mac app bridge (R2) and the owner's permission grant;
 - pinch zoom on phones is a follow-up.
+
+**RC-11 without permissions (2026-12-03):** the real Mac bridge (R2, `ComputerBridge.swift`).
+- **Setup:** a Debug build with its own bundle ID (`com.openox.agent.qa`), so it has no Screen Recording or Accessibility and leaves the owner's app, defaults and data alone; `-LocalHostHome` and `-StateDirectory` point at temp folders.
+- **Against an isolated in-process Host on port 9885:**
+  - the bridge connects and its hello reports the display (1512×982 points), no permissions and the real lock state;
+  - Turn on and Turn off add and remove the menu bar item ("Remote control is on");
+  - after a Host restart it reconnects with the new secret.
+- **Against a Host double that opens a session** (the real Host needs Screen Recording first):
+  - the notice and the menu read "Controlled from QA iPhone" with Stop, and return to "Remote control is on" when the session ends;
+  - no frames are sent without Screen Recording, and the pointer doesn't move without Accessibility;
+  - a lost bridge removes the item and reconnects;
+  - Chinese reads "QA iPhone 正在控制", "停止" and "远程控制已打开".
+- **Rendered notice:** reviewed in English and Chinese.
+- **Result:** 16 checks pass. Two (Stop pressed through Accessibility) were skipped because the Mac's screen was locked during the run, so the other checks read the indicators and draw the notice through DEBUG automation instead of the screen.
+
+**Fixed during RC-11:**
+- the SwiftUI `MenuBarExtra` never appeared, because a constant scene binding isn't re-read; it is now an `NSStatusItem` driven by the bridge;
+- the prominent Stop button turned grey in the inactive app; it is now always red;
+- with the gate off, an old bridge secret kept the app retrying; the Host now removes it;
+- a viewer joining a still screen waited for a change; the Host now sends it the latest frame.
+
+**Still needs the owner at the Mac:**
+- pressing Stop on the notice and the menu through Accessibility on an unlocked screen;
+- RC-11 with permissions: Screen Recording and Accessibility granted to the installed app, then live screen and input in a test-owned window from the browser and the iPhone app.
 
 ## UX-B2 Search / Agent state packet (V2 execution contract)
 
