@@ -3681,7 +3681,7 @@ The 20 s sign-in timer is also tied to each attempt. These fixes were checked in
 
 The console's Open workspace sign-in (NA-10/12) was not re-run after these fixes. Physical-iPhone install, APNs and Developer ID distribution are not covered.
 
-NA-18–27 and NA-29 (phone connection, 2026-12-02) pass on branch `phone-connect`, and NA-28 passes in the iPhone app; the Mac app's NA-28 wording is checked after the owner's Mac update. Protocol tests NA-14/15, NA-18/20/22 and NA-25/27 pass, as do the NA-21/26 console test and the pairing suite (14/14). Lint shows only the base's 10 typecheck errors, and iOS and macOS both build. NA-29 ran on Simulator `ox-1` (idb) against an isolated `--local-network` Host on port 9881 with a scripted model. The Simulator's Vision barcode detector failed with "Could not create inference context", so the QR reader now falls back to `VNDetectBarcodesRequestRevision1`. The NA-24 screenshots (English and Chinese, light and dark, web and app) were reviewed. Review changes:
+NA-18–27 and NA-29 (phone connection, 2026-12-02) pass on branch `phone-connect`, and NA-28 passes in the iPhone app and, after the update, in the owner's Mac app (driven by accessibility actions): Tailscale help with Try Again and Get Tailscale, and home-network help. Protocol tests NA-14/15, NA-18/20/22 and NA-25/27 pass, as do the NA-21/26 console test and the pairing suite (14/14). Lint shows only the base's 10 typecheck errors, and iOS and macOS both build. NA-29 ran on Simulator `ox-1` (idb) against an isolated `--local-network` Host on port 9881 with a scripted model. The Simulator's Vision barcode detector failed with "Could not create inference context", so the QR reader now falls back to `VNDetectBarcodesRequestRevision1`. The NA-24 screenshots (English and Chinese, light and dark, web and app) were reviewed. Review changes:
 - Tailscale step 1 now says "the computer running OpenOx", because the sheet also opens on the phone.
 - The console's Copy pill was invisible on the dialog surface and now has a visible pill.
 
@@ -3690,6 +3690,14 @@ A code review before the commit found two defects, both only with the flag on, a
 - Any configured `--url` showed as "On Tailscale" and hid the setup steps. Now only a tailnet address counts as on Tailscale; another address reads "Through <address>" and keeps the steps.
 
 Get Tailscale opens the App Store link, which the Simulator cannot show. The live camera and a physical iPhone over Tailscale are not covered here.
+
+The owner's Mac check also found two defects, fixed with regression tests:
+- **Host menu with the window closed** (`45fa6862`, Mac only): Connect to Another Host…, Manage Hosts… and Switch Host did nothing while the main window was closed. They now open it first.
+- **Saves from This Mac** (`7e17dc71`, shared Host): saves from This Mac (Host), whose device ID is `local-host`, could not be read back.
+  - **Message actions:** a reaction or quoted reply turned the whole conversation into a 503. The owner's Main chat hit this.
+  - **Connector requests:** `services.json` failed to load.
+
+  Both now accept `local-host`. The new MR-02 and CN-03 cases fail without the fix; MR passes 14/14 and CN 16/16.
 
 FI controlled owner/UI/storage subsets pass through the current source candidate:7 protocol cases242 assertions, actual5-call paired Feed/Ideas publication/discussion/lifecycle/uncertainty/recovery,16 appearance states and reference-derived public geometry≤2px. Source prompt revision/action-error races were reproduced and fixed. Actual145fd109/current ordinary owner writes/image moves/second launch preserves old data/auth and repeats no model work. Existing MS/GO/MT/LS/off browser packets, lint/types/build pass. These are not independent source/model/personalization, native/physical/24-hour or whole-productV95 certification.
 
