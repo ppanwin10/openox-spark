@@ -3784,6 +3784,16 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 - **Rendered notice:** reviewed in English and Chinese.
 - **Result:** all 18 checks pass. The first run was on a locked screen, so the checks read the indicators and draw the notice through DEBUG automation. A later run on the unlocked screen also passed the Accessibility checks: the notice exposes its text and Stop, and pressing Stop sends `stop` to the Host.
 
+**RC-12 in the iPhone app (2026-12-03, 0048):** the Debug app on Simulator `ox-1` (claimed, booted and shut down by the run), against an isolated in-process Host on port 9886. Remote control was on, and a synthetic bridge streamed a rendered mock desktop.
+- **Flow:** pair by address and code, Get started, the phone menu (Desktop under Tabs), then:
+  - watching the Mac;
+  - Control, after which a tap reaches the bridge as a left click near the middle;
+  - Keyboard, Type here and Send, after which the bridge gets "hello from iPhone";
+  - End, which returns to watching;
+  - the same in Chinese dark.
+- **Result:** 10 checks pass, and the menu, watch, control, keyboard-bar and Chinese-dark screens are reviewed.
+- **Test note:** idb doesn't list a web view's elements, so the driver finds web controls by hit-testing (`idb ui describe-point`) on a grid.
+
 **Fixed during RC-11:**
 - the SwiftUI `MenuBarExtra` never appeared, because a constant scene binding isn't re-read; it is now an `NSStatusItem` driven by the bridge;
 - the prominent Stop button turned grey in the inactive app; it is now always red;
