@@ -238,7 +238,7 @@ test("Remote control RC-15 on the Mac itself, the Desktop page and the Settings 
   const keys = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS"] as const;
   const previous = keys.map(key => process.env[key]);
   for (const key of keys) process.env[key] = "1";
-  const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("playwright-core");
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const browser = await chromium.launch({ headless: true });
   try {
     await fixture(true, async ({ origin, mac, api, bridge }) => {
