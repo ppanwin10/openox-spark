@@ -3723,9 +3723,9 @@ DP-05 narrow Chinese-copy RED on clean `06067020` (2026-11-14): private `bun mus
 
 DP-05 narrow Chinese-copy GREEN: after RED checkpoint `7e3cfc0f`, only the Chinese `dpDatabaseBody` changed to the measured standard-port copy. Private `bun muse-workspace-ui.ts --direct-protocols --zh-copy --working-tree --headed` passed against that actual source: one 45-glyph line, 370.055/399px, no orphan or horizontal overflow. Proof: session `files/muse-direct-protocols-ui/zh-copy-green-1794704814834-ecf8f34e/zh-copy-result.json`; the complete native 750×36 after-crop was actually viewed, losslessly re-encoded to 6,748 encoded bytes (cumulative viewer payload 1,558,160 bytes, below 1.5MiB). Existing localization validation passed 3 catalogs/1,405 entries; `node node_modules/typescript/bin/tsc -p apps/linux/tsconfig.json --noEmit --incremental false` passed. Zero model/provider calls; exact new owned Host/browser/cache cleaned. Backend/native inputs remain unchanged. The earlier 39-check UI captures and 592-check packaged-upgrade proof retain their `9effe1d2` source/package identity; neither broad suite was rerun, no newer package was produced, and no promotion/full-V95 claim follows.
 
-## Remote control packet RC (decision 0049)
+## Remote control packet RC (decisions 0049 and 0052)
 
-`OPENOX_REMOTE_CONTROL` (default off): paired devices see and control the Host Mac's whole screen.
+`OPENOX_REMOTE_CONTROL` (default off): paired devices see and control every display of the Host Mac, and the Mac's own Desktop page previews them.
 - **Bridge:** the OpenOx Mac app, connecting over loopback with a per-start secret.
 - **Pages:** the L1 Desktop page, the agent panel's "Desktop and browsers" tab and Settings › Host and connections.
 - **Clients:** browser, iPhone app and Mac app. Agent computer use (`OPENOX_COMPUTER_USE`) is a later packet.
@@ -3741,6 +3741,9 @@ DP-05 narrow Chinese-copy GREEN: after RED checkpoint `7e3cfc0f`, only the Chine
 | RC-11 | Real bridge on the owner's Mac (owner grants Screen Recording and Accessibility) | Live screen and input in a test-owned window; the Mac shows "Controlled from …" with Stop |
 | RC-12 | All screens | English and Chinese, light and dark, 1280 and 390, reviewed |
 | RC-13/14 | Gate on, bridge connected, multi-browser on | The rail and the phone menu (under Tabs) offer Desktop, and it streams and controls. The Browsers tab reads "Desktop and browsers", with a status card whose Control opens control mode |
+| RC-16 | Bridge reports two displays; a paired device watches and controls | Both are listed. Capture names each display at its share of the viewer's stage, frames carry their display, and input names one (an unknown one is refused). A bridge without displays streams as before |
+| RC-17 | This Mac opens its Desktop page | A view-only preview at about a frame a second per display: no session, no notice, no input, and Stop at the Mac leaves it open. Paired devices can't preview |
+| RC-18 | Two displays in the browser at 1280 and 390, and on This Mac | The arrangement keeps positions and sizes, and a click reaches the display under it. Phones get All and a button per display that zooms to it. This Mac shows the preview without Control. English and Chinese |
 
 ## Remote control execution record
 
@@ -3799,6 +3802,11 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 - the prominent Stop button turned grey in the inactive app; it is now always red;
 - with the gate off, an old bridge secret kept the app retrying; the Host now removes it;
 - a viewer joining a still screen waited for a change; the Host now sends it the latest frame.
+
+**RC-16–18 (2026-12-03, decision 0052, branch `multi-display`):** a synthetic bridge with two displays, because the owner's Mac has one.
+- `remote-control.test.ts` passes 7/7 (RC-01–10, RC-15–18), and the RC-13/14 browser test still passes with a bridge that reports no displays.
+- The Mac bridge reports its displays, captures each requested one with its own stream and maps input to that display; the macOS and iOS apps build.
+- **Still open:** RC-11 with a real second monitor.
 
 **Code origin:** capture and input are adapted from ReLand's `ReLandHostCore`, with attribution in `NOTICE` (0049). Following ReLand's own handling, capture now restarts itself when the system stops the stream, up to three times before a frame arrives.
 

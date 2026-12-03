@@ -11,9 +11,9 @@ import UniformTypeIdentifiers
 // Capture and input are adapted from ReLand's ReLandHostCore (ScreenCaptureJPEGFrameSource, CGEventInputSink and
 // PointerCoordinateMapper), Copyright 2026 Land AI LLC, Apache License 2.0; see NOTICE.
 
-/// Decision 0049: the computer bridge for remote control. The Mac app holds Screen Recording and Accessibility and connects to its own Host
-/// over loopback with the secret that Host writes at every start (`computer-bridge.json`, only while OPENOX_REMOTE_CONTROL is on). It captures
-/// only while a paired device watches, and shows who is in control with a Stop button.
+/// Decisions 0049 and 0052: the computer bridge for remote control. The Mac app holds Screen Recording and Accessibility and connects to its own Host
+/// over loopback with the secret that Host writes at every start (`computer-bridge.json`, only while OPENOX_REMOTE_CONTROL is on). It reports every
+/// display, captures each one the Host asks for only while it is watched, and shows who is in control with a Stop button.
 final class ComputerBridge {
     static let shared = ComputerBridge()
     /// The Host has remote control turned on, so the menu bar shows it.
@@ -22,12 +22,14 @@ final class ComputerBridge {
     private var controllers: [String] = []
     private var localHost: LocalHost?
     private var socket: URLSessionWebSocketTask?
-    private let frames = ScreenFrames()
+    private var captures: [CGDirectDisplayID: ScreenFrames] = [:]
+    /// The Host named the displays to capture, so each frame starts with its display's ID; an older Host reads only the main display's bare JPEGs.
+    private var tagged = true
     private var input = DesktopInput()
     private var loop: Task<Void, Never>?
     private var locked = ComputerBridge.screenLocked()
     private var lastStatus = ""
-    private var sending = 0
+    private var sending: [CGDirectDisplayID: Int] = [:]
     private let notice = ControlNotice()
     private let agent = DesktopAgent()
     private lazy var statusItem = RemoteControlStatusItem { [weak self] in self?.stopSessions() }
@@ -44,10 +46,6 @@ final class ComputerBridge {
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.sendStatus() }
-        }
-        frames.onFrame = { [weak self] data in
-            guard let self else { return }
-            Task { @MainActor in self.send(frame: data) }
         }
         loop = Task { [weak self] in
             while !Task.isCancelled {
@@ -81,7 +79,7 @@ final class ComputerBridge {
         socket.resume()
         self.socket = socket
         lastStatus = ""
-        sending = 0
+        sending = [:]
         sendStatus(type: "hello")
         // Permissions granted in System Settings, the lock and the display size reach the Host within a few seconds.
         let watcher = Task { [weak self] in
@@ -97,7 +95,7 @@ final class ComputerBridge {
         watcher.cancel()
         socket.cancel(with: .goingAway, reason: nil)
         if self.socket === socket { self.socket = nil }
-        await frames.stop()
+        await capture([:])
         remoteOn = false
         controllers = []
         showIndicators()
@@ -117,12 +115,7 @@ final class ComputerBridge {
             remoteOn = message["on"] as? Bool == true
             showIndicators()
         case "capture":
-            if message["on"] as? Bool == true, CGPreflightScreenCaptureAccess() {
-                await frames.start(maxWidth: (message["maxWidth"] as? NSNumber)?.intValue ?? 1280, maxHeight: (message["maxHeight"] as? NSNumber)?.intValue ?? 800,
-                                   fps: (message["fps"] as? NSNumber)?.intValue ?? 10)
-            } else {
-                await frames.stop()
-            }
+            if message["on"] as? Bool == true, CGPreflightScreenCaptureAccess() { await capture(message) } else { await capture([:]) }
         case "input":
             if let event = message["event"] as? [String: Any], AXIsProcessTrusted() { input.handle(event) }
         case "sessions":
@@ -162,20 +155,73 @@ final class ComputerBridge {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") { NSWorkspace.shared.open(url) }
     }
 
-    /// Frames go out only on change; a frame that arrives while two are still being sent is dropped rather than queued.
-    private func send(frame: Data) {
-        guard let socket, sending < 2 else { return }
-        sending += 1
-        socket.send(.data(frame)) { [weak self] _ in
+    /// Starts, resizes or stops each display's capture to match the Host's request; an empty request stops them all.
+    private func capture(_ message: [String: Any]) async {
+        let size = { (item: [String: Any]) in ((item["maxWidth"] as? NSNumber)?.intValue ?? 1280, (item["maxHeight"] as? NSNumber)?.intValue ?? 800) }
+        var wanted: [CGDirectDisplayID: (Int, Int)] = [:]
+        if let displays = message["displays"] as? [[String: Any]] {
+            tagged = true
+            for item in displays { if let id = (item["id"] as? NSNumber)?.uint32Value { wanted[id] = size(item) } }
+        } else if message["on"] as? Bool == true {
+            tagged = false
+            wanted[CGMainDisplayID()] = size(message)
+        }
+        for (id, frames) in captures where wanted[id] == nil {
+            captures[id] = nil
+            await frames.stop()
+        }
+        let fps = (message["fps"] as? NSNumber)?.intValue ?? 10
+        for (id, (maxWidth, maxHeight)) in wanted {
+            let frames = captures[id] ?? ScreenFrames(display: id)
+            if captures[id] == nil {
+                frames.onFrame = { [weak self] data in
+                    guard let self else { return }
+                    Task { @MainActor in self.send(frame: data, display: id) }
+                }
+                captures[id] = frames
+            }
+            await frames.start(maxWidth: maxWidth, maxHeight: maxHeight, fps: fps)
+        }
+    }
+
+    /// Frames go out only on change; a display's frame that arrives while two of its frames are still being sent is dropped rather than queued.
+    private func send(frame: Data, display: CGDirectDisplayID) {
+        guard let socket, sending[display, default: 0] < 2 else { return }
+        var payload = Data(capacity: frame.count + 4)
+        if tagged { withUnsafeBytes(of: display.bigEndian) { payload.append(contentsOf: $0) } }
+        payload.append(frame)
+        sending[display, default: 0] += 1
+        socket.send(.data(payload)) { [weak self] _ in
             guard let self else { return }
-            Task { @MainActor in self.sending = max(0, self.sending - 1) }
+            Task { @MainActor in self.sending[display] = max(0, self.sending[display, default: 1] - 1) }
+        }
+    }
+
+    /// Decision 0052: the active displays in global points with a top-left origin, left to right; a mirror or a sleeping display is left out.
+    private static func displays() -> [[String: Any]] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return [] }
+        var names: [CGDirectDisplayID: String] = [:]
+        for screen in NSScreen.screens {
+            if let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber { names[number.uint32Value] = screen.localizedName }
+        }
+        let main = CGMainDisplayID()
+        let shown = ids.prefix(Int(count)).filter { CGDisplayMirrorsDisplay($0) == kCGNullDirectDisplay && CGDisplayIsAsleep($0) == 0 }
+        let placed = shown.map { id -> (id: CGDirectDisplayID, bounds: CGRect) in (id, CGDisplayBounds(id)) }
+            .sorted { $0.bounds.minX != $1.bounds.minX ? $0.bounds.minX < $1.bounds.minX : $0.bounds.minY < $1.bounds.minY }
+        return placed.map { display -> [String: Any] in
+            let bounds = display.bounds
+            return ["id": Int(display.id), "name": names[display.id] ?? "", "x": Int(bounds.minX), "y": Int(bounds.minY),
+                    "width": Int(bounds.width), "height": Int(bounds.height), "main": display.id == main]
         }
     }
 
     private func sendStatus(type: String = "status") {
         guard let socket else { return }
         let bounds = CGDisplayBounds(CGMainDisplayID())
-        let status: [String: Any] = ["version": 1, "display": ["width": Int(bounds.width), "height": Int(bounds.height)],
+        let status: [String: Any] = ["version": 1, "display": ["width": Int(bounds.width), "height": Int(bounds.height)], "displays": Self.displays(),
                                      "screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(), "locked": locked]
         guard let state = try? JSONSerialization.data(withJSONObject: status, options: .sortedKeys), let key = String(data: state, encoding: .utf8) else { return }
         if type == "status", key == lastStatus { return }
@@ -187,12 +233,13 @@ final class ComputerBridge {
     }
 }
 
-/// The main display through ScreenCaptureKit, as JPEG. ScreenCaptureKit delivers a frame only when the screen changes.
+/// One display through ScreenCaptureKit, as JPEG. ScreenCaptureKit delivers a frame only when the screen changes.
 nonisolated final class ScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private struct Request: Equatable {
         let maxWidth: Int, maxHeight: Int, fps: Int
     }
 
+    let display: CGDirectDisplayID
     var onFrame: (@Sendable (Data) -> Void)?
     private let queue = DispatchQueue(label: "ai.openox.screen-frames")
     private let context = CIContext(options: [.cacheIntermediates: false])
@@ -202,13 +249,17 @@ nonisolated final class ScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate
     private var wanted: Request?
     private var retries = 0
 
+    init(display: CGDirectDisplayID) {
+        self.display = display
+    }
+
     func start(maxWidth: Int, maxHeight: Int, fps: Int) async {
         let request = Request(maxWidth: maxWidth, maxHeight: maxHeight, fps: fps)
         if lock.withLock({ () -> Bool in wanted = request; return stream != nil && running == request }) { return }
         await halt()
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else { return }
+            guard let display = content.displays.first(where: { $0.displayID == self.display }) else { return }
             let configuration = SCStreamConfiguration()
             let scale = min(Double(maxWidth) / Double(display.width), Double(maxHeight) / Double(display.height), 2)
             configuration.width = max(1, Int((Double(display.width) * scale).rounded()))
@@ -275,7 +326,7 @@ nonisolated final class ScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate
     }
 }
 
-/// Mouse, scroll, text and keys from a viewer, in 0–1 coordinates of the main display, as CGEvents (needs Accessibility).
+/// Mouse, scroll, text and keys from a viewer, in 0–1 coordinates of the display the event names (else the main display), as CGEvents (needs Accessibility).
 struct DesktopInput {
     private var held: CGMouseButton?
 
@@ -291,7 +342,8 @@ struct DesktopInput {
 
     private static func point(_ event: [String: Any]) -> CGPoint? {
         guard let x = (event["x"] as? NSNumber)?.doubleValue, let y = (event["y"] as? NSNumber)?.doubleValue else { return nil }
-        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let display = (event["display"] as? NSNumber)?.uint32Value
+        let bounds = CGDisplayBounds(display.flatMap { CGDisplayIsActive($0) != 0 ? $0 : nil } ?? CGMainDisplayID())
         return CGPoint(x: bounds.minX + max(bounds.width - 1, 0) * min(max(x, 0), 1), y: bounds.minY + max(bounds.height - 1, 0) * min(max(y, 0), 1))
     }
 
