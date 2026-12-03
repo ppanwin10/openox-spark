@@ -1662,37 +1662,63 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .desktop-stage { flex: none; min-height: 0; aspect-ratio: var(--desktop-aspect, 16 / 10); border-radius: 10px; }
   .muse-desktop-head h1 { font-size: 28px; line-height: 34px; }
 }
-/* Decision 0054: the Computer page. One column of reading width; the shared screen spans the page. */
-.computer-page { --computer-column: 720px; flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 28px; padding: 32px 24px 48px; }
-.computer-page > :not(.computer-screen), .computer-screen > h2,
-.computer-screen .muse-desktop-page > :not(.desktop-stage, .desktop-displays) { box-sizing: border-box; width: 100%; max-width: var(--computer-column); margin-inline: auto; }
-.computer-page h1 { margin: 0; font-size: 34px; line-height: 42px; font-weight: 600; letter-spacing: -0.35px; color: light-dark(#202020, #FFFFFF); }
-.computer-screen > h2, .computer-devices > h2 { margin: 0 auto 12px; font-size: 17px; line-height: 22px; font-weight: 600; color: var(--text); }
-.computer-status { display: grid; gap: 6px; justify-items: start; }
-.computer-status p { margin: 0; font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
-.computer-host { color: var(--text-secondary); }
-.computer-state { display: inline-flex; align-items: center; gap: 8px; }
-.computer-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #34C759; }
-.computer-status .computer-address { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; }
-.computer-address-label { color: var(--text-secondary); }
-.computer-address code { font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; }
-.computer-status .computer-reach { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--text-secondary); font-size: 14px; }
-.computer-screen .muse-desktop-page { flex: none; min-height: 0; padding: 0; overflow: visible; }
-.computer-screen .desktop-stage { flex: none; min-height: 200px; max-height: calc(100dvh - 140px); aspect-ratio: var(--desktop-aspect, 16 / 10); }
-.computer-page .settings-card { margin: 0; border-radius: 16px; }
-.computer-page .setting-row { padding: 12px 16px; min-height: 56px; }
-.computer-page .setting-row + .setting-row::before { left: 16px; right: 16px; }
+/* Decision 0054: the Computer page in section cards (owner, 12-03). Each card: an icon tile, a title, a status chip and its main action, then the details. */
+.computer-page { flex: 1; min-height: 0; overflow-y: auto; padding: 32px 24px 48px; }
+.computer-content { display: grid; gap: 16px; max-width: 860px; margin: 0 auto; }
+.computer-content > h1 { margin: 0 0 4px; font-size: 34px; line-height: 42px; font-weight: 600; letter-spacing: -0.35px; color: light-dark(#202020, #FFFFFF); }
+.computer-card { display: grid; gap: 14px; min-width: 0; padding: 20px; border-radius: 24px; background: var(--surface); }
+.computer-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; min-width: 0; }
+.computer-card-icon { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--surface-secondary); color: var(--text); }
+.computer-card-heading { flex: 1 1 180px; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.computer-card-heading h2 { margin: 0; min-width: 0; font-size: 17px; line-height: 22px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.computer-card-action { flex: none; display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.computer-card-action:empty { display: none; }
+.computer-chip { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 999px; font: 600 12px/16px var(--font-rounded); white-space: nowrap;
+  background: var(--surface-secondary); color: var(--text-secondary); }
+.computer-chip:empty { display: none; }
+.computer-chip[data-tone="on"] { background: light-dark(#DCF5E3, #183A24); color: light-dark(#17692F, #7BE39A); }
+.computer-chip[data-tone="attention"] { background: light-dark(#FFEFD2, #3E2E10); color: light-dark(#8A5300, #FFC46B); }
+.computer-card-lead { margin: 0; font-size: 15px; line-height: 22px; color: var(--text-secondary); text-wrap: pretty; }
+.computer-card-detail { margin: 0; font-size: 15px; line-height: 22px; color: var(--text); }
+.computer-card-notes { display: grid; gap: 8px; }
+.computer-card-notes:empty { display: none; }
+.computer-callout { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; padding: 12px 14px; border-radius: 14px; background: light-dark(#FFF4E0, #33291A);
+  color: var(--text); font-size: 14px; line-height: 20px; }
+.computer-callout-text { flex: 1 1 240px; min-width: 0; display: flex; align-items: flex-start; gap: 8px; text-wrap: pretty; }
+.computer-callout-icon { flex: none; display: grid; margin-top: 2px; color: light-dark(#B26A00, #FFB340); }
+/* This computer: the address phones use. */
+.computer-access { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 4px 16px; padding-top: 14px; border-top: 1px solid var(--outline); }
+.computer-access-label { font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+.computer-access-value { display: grid; gap: 4px; min-width: 0; }
+.computer-access-value p { margin: 0; }
+.computer-address { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; min-width: 0; }
+.computer-address code { min-width: 0; font-family: var(--mono); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.computer-access-hint { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+/* Screen sharing: the shared view fills its card. */
+.computer-card .muse-desktop-page { flex: none; min-height: 0; padding: 0; gap: 12px; overflow: visible; }
+.computer-card .desktop-stage { flex: none; min-height: 0; width: 100%; max-height: calc(100dvh - 160px); aspect-ratio: var(--desktop-aspect, 16 / 10); border-radius: 14px; }
+.computer-card .desktop-preview { justify-items: stretch; gap: 8px; }
+.computer-card .desktop-preview-title { margin: 0; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--text-secondary); }
+.computer-card .desktop-preview-screens { width: 100%; height: auto; max-height: 420px; }
+.computer-card .desktop-preview-note { color: var(--text-secondary); }
+/* Devices with access. */
+.computer-list { display: grid; margin: -4px 0; }
+.computer-list .setting-row { gap: 12px; min-height: 0; padding: 12px 0; }
+.computer-list .setting-row + .setting-row::before { left: 44px; right: 0; }
 .computer-page .setting-title { font-size: 15px; line-height: 20px; }
 .computer-page .setting-description { font-size: 13px; line-height: 18px; }
 .computer-device .setting-title { flex-wrap: nowrap; }
 .computer-device-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .computer-device .setting-description { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.computer-agent-task { margin: 10px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 14px; line-height: 20px; color: var(--text-secondary); }
-.computer-pair { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; }
+.computer-agent-task { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 10px 12px; border-radius: 12px; background: var(--surface-secondary);
+  font-size: 14px; line-height: 20px; color: var(--text); }
+.computer-pair { display: inline-flex; align-items: center; gap: 6px; }
 @media (max-width: 599px) {
-  .computer-page { gap: 24px; padding: 16px 12px 32px; }
-  .computer-page h1 { font-size: 28px; line-height: 34px; }
-  .computer-screen .desktop-stage { min-height: 0; max-height: none; }
+  .computer-page { padding: 16px 12px 32px; }
+  .computer-content { gap: 12px; }
+  .computer-content > h1 { font-size: 28px; line-height: 34px; }
+  .computer-card { gap: 12px; padding: 16px; border-radius: 20px; }
+  .computer-access { grid-template-columns: minmax(0, 1fr); }
 }
 .muse-goals-page { flex: 1; min-height: 0; overflow-y: auto; padding: 40px 24px 40px; }
 .muse-goals-content { max-width: 768px; margin: 0 auto; }

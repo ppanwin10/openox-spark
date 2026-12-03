@@ -1,10 +1,11 @@
 import { api, ask, failed, relativeTime, toast } from "./client";
 import { keepFocus, type PageHost } from "./capabilities";
-import { closeDesktopView, renderDesktop, type ComputerUseStatus } from "./desktop";
+import { callout, cardChip, cardHead, setChip } from "./computer-card";
+import { closeDesktopView, renderDesktop, setComputerUse, type ComputerUseStatus } from "./desktop";
 import { h, icon } from "./dom";
 import { hostText, t } from "./i18n";
 import { openTailscaleGuide, phoneRoute, type PhoneSetup } from "./phone-guide";
-import { agentRow, named, pairingDialog, type Device, type Settings } from "./settings";
+import { named, pairingDialog, type Device, type Settings } from "./settings";
 
 type Connections = { host: { name: string }; local: { url: string } | null; outside: { url: string } | null; phone?: PhoneSetup };
 type Listed = { devices: Device[]; current: string };
@@ -12,8 +13,8 @@ type AgentStatus = ComputerUseStatus & { task: { chat: string; mainChat?: true; 
 type Part = "status" | "agent" | "devices";
 export type ComputerPageOptions = { features: NonNullable<Settings["features"]>; control: boolean; pair: boolean; openActivity(): void; signedOut(): void };
 
-/** Decision 0054: the Computer page, the same on every device. The Host's status and the address phones use, screen sharing (OPENOX_REMOTE_CONTROL),
- * whether OpenOx may use the Mac (OPENOX_COMPUTER_USE) and the devices with access. */
+/** Decision 0054: the Computer page, the same on every device, in four section cards: this computer (its status and the address phones use),
+ * screen sharing (OPENOX_REMOTE_CONTROL), whether OpenOx may use the Mac (OPENOX_COMPUTER_USE) and the devices with access. */
 let page: ComputerPage | undefined;
 export function renderComputerPage(context: PageHost, options: ComputerPageOptions) {
   closeComputerPage();
@@ -25,9 +26,11 @@ export function refreshComputerPage(...parts: Part[]) { page?.refresh(parts.leng
 class ComputerPage {
   private readonly options: ComputerPageOptions;
   private readonly element: HTMLElement;
-  private readonly status = h("header", { className: "computer-status", "data-testid": "computer-status" }, h("h1", {}, t("museComputer")));
+  private readonly status = h("section", { className: "computer-card computer-overview", "aria-labelledby": "computer-overview-title", "data-testid": "computer-overview" },
+    cardHead("computer-overview", "laptop", t("personalLoading"), null, null));
   private readonly agent: HTMLElement | null;
-  private readonly devices = h("section", { className: "computer-devices", "aria-labelledby": "computer-devices-title", "data-testid": "computer-devices" });
+  private readonly devices = h("section", { className: "computer-card computer-devices", "aria-labelledby": "computer-devices-title", "data-testid": "computer-devices" },
+    cardHead("computer-devices", "devices", t("computerDevices"), null, null));
   private readonly shown = new Map<HTMLElement, string>();
   private readonly loads: Record<Part, number> = { status: 0, agent: 0, devices: 0 };
   private closed = false;
@@ -35,12 +38,12 @@ class ComputerPage {
 
   constructor(context: PageHost, options: ComputerPageOptions) {
     this.options = options;
-    const screen = options.features.remoteControl ? h("div", { className: "computer-screen-body" }) : null;
-    this.agent = options.features.computerUse ? h("section", { className: "computer-agent", "aria-label": t("connAgentTitle"), "data-testid": "computer-agent" }) : null;
-    this.element = h("div", { className: "computer-page", "data-testid": "computer-page" }, this.status,
-      screen ? h("section", { className: "computer-screen", "aria-labelledby": "computer-screen-title", "data-testid": "computer-screen" },
-        h("h2", { id: "computer-screen-title" }, t("computerScreenSharing")), screen) : null,
-      this.agent, this.devices);
+    const screen = options.features.remoteControl
+      ? h("section", { className: "computer-card computer-screen", "aria-labelledby": "computer-screen-title", "data-testid": "computer-screen" }) : null;
+    this.agent = options.features.computerUse ? h("section", { className: "computer-card computer-agent", "aria-labelledby": "computer-agent-title", "data-testid": "computer-agent" },
+      cardHead("computer-agent", "spark", t("connAgentTitle"), null, null)) : null;
+    this.element = h("div", { className: "computer-page", "data-testid": "computer-page" },
+      h("div", { className: "computer-content" }, h("h1", {}, t("museComputer")), this.status, screen, this.agent, this.devices));
     context.main.replaceChildren(this.element);
     if (screen) renderDesktop(context, options.control, screen);
     if (options.pair) this.pair();
@@ -90,9 +93,9 @@ class ComputerPage {
   }
 
   private showFailure(error: unknown) {
-    this.status.replaceChildren(h("h1", {}, t("museComputer")),
-      h("p", { className: "form-error", role: "alert", "data-testid": "computer-error" }, hostText(error instanceof Error ? error.message : String(error))),
-      h("button", { type: "button", className: "button secondary", "data-testid": "computer-retry", onclick: () => this.refresh() }, t("museRetry")));
+    this.status.replaceChildren(cardHead("computer-overview", "laptop", t("museComputer"), null,
+      h("div", { className: "computer-card-action" }, h("button", { type: "button", className: "button secondary small", "data-testid": "computer-retry", onclick: () => this.refresh() }, t("museRetry")))),
+      h("p", { className: "form-error", role: "alert", "data-testid": "computer-error" }, hostText(error instanceof Error ? error.message : String(error))));
   }
 
   private renderStatus(connections: Connections, { devices, current }: Listed) {
@@ -100,25 +103,46 @@ class ComputerPage {
     const address = setup ? setup.address : connections.outside?.url ?? connections.local?.url ?? null;
     const route = setup ? address ? phoneRoute(address) : "none" : null;
     const copy = () => void navigator.clipboard.writeText(address!).then(() => toast(t("copied")), failed);
-    this.draw(this.status, [name, here, address, route], () => [h("h1", {}, t("museComputer")),
-      here ? h("p", { className: "computer-host", "data-testid": "computer-host" }, name) : null,
-      h("p", { className: "computer-state", "data-testid": "computer-state" }, h("span", { className: "computer-dot", "aria-hidden": "true" }),
-        t(here ? "computerRunningHere" : "computerConnectedTo", { name })),
-      address ? h("p", { className: "computer-address", "data-testid": "computer-address" }, h("span", { className: "computer-address-label" }, t("computerPhoneAddress")),
-        h("code", {}, new URL(address).host),
-        h("button", { type: "button", className: "button secondary small", "data-testid": "computer-address-copy", onclick: copy }, t("copy"))) : null,
-      route === "home" || route === "none" ? h("p", { className: "computer-reach", "data-testid": "computer-tailscale" }, h("span", {}, t("connTailscaleNeeded")),
-        h("button", { type: "button", className: "link-button", "data-testid": "computer-tailscale-how", onclick: () => void openTailscaleGuide(setup) }, t("connHow"))) : null]);
+    this.draw(this.status, [name, here, address, route], () => {
+      const chip = cardChip("computer-overview-chip");
+      setChip(chip, t(here ? "computerRunning" : "computerConnected"), "on");
+      return [cardHead("computer-overview", "laptop", h("span", { "data-testid": "computer-host" }, name), chip, null),
+        h("p", { className: "computer-card-lead", "data-testid": "computer-state" }, t(here ? "computerHereLead" : "computerThereLead", { name })),
+        h("div", { className: "computer-access", "data-testid": "computer-access" },
+          h("span", { className: "computer-access-label" }, t("computerPhoneAccess")),
+          h("div", { className: "computer-access-value" },
+            address ? h("p", { className: "computer-address", "data-testid": "computer-address" }, h("code", {}, new URL(address).host),
+              h("button", { type: "button", className: "button secondary small", "data-testid": "computer-address-copy", onclick: copy }, t("copy"))) : null,
+            route === "tailnet" ? h("p", { className: "computer-access-hint", "data-testid": "computer-anywhere" }, t("computerAnywhere")) : null,
+            route === "home" || route === "none" ? h("p", { className: "computer-access-hint", "data-testid": "computer-tailscale" }, h("span", {}, t("connTailscaleNeeded")),
+              h("button", { type: "button", className: "link-button", "data-testid": "computer-tailscale-how", onclick: () => void openTailscaleGuide(setup) }, t("connHow"))) : null))];
+    });
   }
 
   private renderAgent(agent: AgentStatus) {
     const task = agent.task?.state === "stopped" ? null : agent.task;
     const chat = task?.mainChat ? t("museMainChat") : task?.chat || t("untitled");
     const { name, enabled, bridge, screen, accessibility, local } = agent;
-    this.draw(this.agent!, [name, enabled, bridge, screen, accessibility, local, task], () => [h("div", { className: "settings-card" }, agentRow(agent, () => this.refresh(["agent"]))),
-      task ? h("p", { className: "computer-agent-task", role: "status", "data-testid": "computer-agent-task" },
-        h("span", {}, t(task.state === "paused" ? "desktopAgentPaused" : "desktopAgentWorking", { chat })),
-        h("button", { type: "button", className: "link-button", "data-testid": "computer-agent-activity", onclick: () => this.options.openActivity() }, t("museActivity"))) : null]);
+    this.draw(this.agent!, [name, enabled, bridge, screen, accessibility, local, task], () => {
+      const missing = enabled && bridge && (!screen || !accessibility);
+      const chip = cardChip("computer-agent-chip");
+      setChip(chip, t(!enabled ? "computerOff" : !bridge ? "computerNeedsApp" : missing ? "computerNeedsPermission" : "computerOn"), !enabled ? "off" : !bridge || missing ? "attention" : "on");
+      // Only This Mac turns it on or off (decision 0049); other devices read it.
+      const action = local ? h("div", { className: "computer-card-action" }, h("button", { type: "button", className: `button ${enabled ? "secondary" : "primary"} small`,
+        "data-testid": "connection-computer-use-switch", onclick: () => void setComputerUse(!enabled).then(status => { if (status) this.refresh(["agent"]); }) },
+        t(enabled ? "desktopTurnOff" : "desktopTurnOn"))) : null;
+      const settings = h("button", { type: "button", className: "button secondary small", "data-testid": "computer-agent-permissions",
+        onclick: () => void api("/api/computer/permissions", { method: "POST" }).catch(failed) }, t("desktopOpenSettings"));
+      return [cardHead("computer-agent", "spark", t("connAgentTitle"), chip, action),
+        h("p", { className: "computer-card-lead" }, t("computerAgentLead")),
+        !local && !enabled ? h("p", { className: "computer-card-detail", "data-testid": "computer-agent-remote" }, t("computerTurnOnAt", { name })) : null,
+        enabled && !bridge ? callout(t(local ? "computerAgentNoBridge" : "desktopNoBridge", { name }), "computer-agent-callout") : null,
+        missing ? local ? callout(t(!screen && !accessibility ? "desktopPermissionsLocal" : screen ? "computerAgentNeedsAccessibility" : "computerAgentNeedsScreen"),
+          "computer-agent-callout", settings) : callout(t("computerAgentNeedsRemote", { name }), "computer-agent-callout") : null,
+        task ? h("p", { className: "computer-agent-task", role: "status", "data-testid": "computer-agent-task" },
+          h("span", {}, t(task.state === "paused" ? "desktopAgentPaused" : "desktopAgentWorking", { chat })),
+          h("button", { type: "button", className: "link-button", "data-testid": "computer-agent-activity", onclick: () => this.options.openActivity() }, t("museActivity"))) : null];
+    });
   }
 
   private renderDevices({ devices, current }: Listed) {
@@ -137,9 +161,14 @@ class ComputerPage {
       device.kind === "local" ? null : h("div", { className: "setting-control" }, h("button", { type: "button", className: "button secondary small",
         "aria-label": `${t("revoke")}: ${device.name}`, "data-testid": `computer-revoke-${device.id}`,
         onclick: (event: Event) => void this.revoke(device, device.id === current, event.currentTarget as HTMLButtonElement) }, t("revoke"))));
-    this.draw(this.devices, [current, ordered.map(device => [device.id, device.name, use(device)])], () => [
-      h("h2", { id: "computer-devices-title" }, t("computerDevices")), h("div", { className: "settings-card" }, ...ordered.map(row)),
-      h("button", { type: "button", className: "button secondary computer-pair", "data-testid": "computer-pair", onclick: () => this.pair() }, icon("plus", 16), t("pairDevice"))]);
+    this.draw(this.devices, [current, ordered.map(device => [device.id, device.name, use(device)])], () => {
+      const count = cardChip("computer-devices-count");
+      setChip(count, String(ordered.length), "count");
+      return [cardHead("computer-devices", "devices", t("computerDevices"), count,
+        h("div", { className: "computer-card-action" }, h("button", { type: "button", className: "button secondary small computer-pair", "data-testid": "computer-pair",
+          onclick: () => this.pair() }, icon("plus", 16), t("pairDevice")))),
+        h("div", { className: "computer-list" }, ...ordered.map(row))];
+    });
   }
 
   /** The Host refuses its own entry; a device that revokes itself is signed out at once. */

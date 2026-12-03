@@ -1,5 +1,6 @@
 import { api, APIError, failed, formDialog } from "./client";
 import type { PageHost } from "./capabilities";
+import { callout, cardChip, cardHead, setChip } from "./computer-card";
 import { DesktopDisplays } from "./desktop-displays";
 import { h, icon } from "./dom";
 import { hostText, t } from "./i18n";
@@ -83,6 +84,11 @@ class DesktopView {
   private readonly controlButton: HTMLButtonElement;
   private readonly keyboardButton: HTMLButtonElement;
   private readonly keys: HTMLFormElement;
+  // The Computer page's Screen sharing card (decision 0054): a header chip, a one-line lead and callouts for what needs the person.
+  private readonly cards: boolean;
+  private readonly chip: HTMLElement;
+  private readonly lead: HTMLElement;
+  private readonly notes: HTMLElement;
   private events?: EventSource;
   private current?: DesktopStatus;
   private control = false;
@@ -101,17 +107,21 @@ class DesktopView {
   constructor(context: PageHost, control: boolean, section?: HTMLElement) {
     this.context = context;
     this.wantControl = control;
+    this.cards = !!section;
+    this.chip = cardChip("computer-screen-chip");
+    this.lead = h("p", { className: "computer-card-lead", "data-testid": "computer-screen-lead" });
+    this.notes = h("div", { className: "computer-card-notes", "data-testid": "computer-screen-notes" });
     this.stage = h("div", { className: "desktop-stage", tabindex: 0, hidden: true, "data-testid": "desktop-stage" });
     this.screens = new DesktopDisplays(this.stage);
     this.strip = h("div", { className: "personal-tabs desktop-displays", role: "group", "aria-label": t("desktopDisplays"), hidden: true, "data-testid": "desktop-displays" });
     this.previewScreens = new DesktopDisplays(h("div", { className: "desktop-preview-screens", "data-testid": "desktop-preview-screens" }));
     this.previewNote = h("p", { className: "desktop-preview-note muted", "data-testid": "desktop-preview-note" }, t("desktopPreviewNoScreen"));
     this.preview = h("section", { className: "desktop-preview", hidden: true, "aria-labelledby": "desktop-preview-title", "data-testid": "desktop-preview" },
-      h("h2", { className: "desktop-preview-title", id: "desktop-preview-title" }, t("desktopPreview")), this.previewScreens.element, this.previewNote);
+      h(section ? "h3" : "h2", { className: "desktop-preview-title", id: "desktop-preview-title" }, t("desktopPreview")), this.previewScreens.element, this.previewNote);
     this.host = h("p", { className: "desktop-host muted", "data-testid": "desktop-host" });
     this.status = h("p", { className: "desktop-status", role: "status", "data-testid": "desktop-status" }, t("personalLoading"));
     this.agent = h("p", { className: "desktop-agent muted", role: "status", hidden: true, "data-testid": "desktop-agent" });
-    this.actions = h("div", { className: "desktop-actions", "data-testid": "desktop-actions" });
+    this.actions = h("div", { className: section ? "computer-card-action" : "desktop-actions", "data-testid": "desktop-actions" });
     this.controlButton = h("button", { type: "button", className: "button primary", "data-testid": "desktop-control", onclick: () => this.setControl(!this.control) }, t("desktopControl"));
     const text = h("input", { className: "field", placeholder: t("desktopTypeHere"), "aria-label": t("desktopTypeHere"), autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-testid": "desktop-text" });
     this.keys = h("form", { className: "viewer-keys desktop-keys", hidden: true, onsubmit: (event: Event) => {
@@ -129,8 +139,10 @@ class DesktopView {
     this.bar = h("div", { className: "desktop-bar", hidden: true, "data-testid": "desktop-bar" }, this.controlButton, this.keyboardButton);
     this.page = h("div", { className: "muse-desktop-page", "data-testid": "desktop-page", "data-mode": "watch" },
       section ? null : h("header", { className: "muse-desktop-head" }, h("h1", {}, t("museDesktop")), this.host),
-      this.status, section ? null : this.agent, this.actions, this.preview, this.strip, this.stage, this.bar, this.keys);
-    (section ?? context.main).replaceChildren(this.page);
+      section ? this.lead : null, section ? this.notes : null,
+      this.status, section ? null : this.agent, section ? null : this.actions, this.preview, this.strip, this.stage, this.bar, this.keys);
+    if (section) section.replaceChildren(cardHead("computer-screen", "monitor", t("computerScreenSharing"), this.chip, this.actions), this.page);
+    else context.main.replaceChildren(this.page);
     bindPointer(this.stage, { point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), frameHeight: () => this.screens.frameHeight,
       send: input => this.send(input), beforeInput: () => this.flushText() });
     this.stage.addEventListener("keydown", event => {
@@ -182,7 +194,7 @@ class DesktopView {
   private watchable(status: DesktopStatus) { return status.enabled && status.bridge && status.screen; }
 
   private retryButton() {
-    return h("button", { type: "button", className: "button secondary", "data-testid": "desktop-retry", onclick: () => void this.start() }, t("museRetry"));
+    return h("button", { type: "button", className: `button secondary${this.cards ? " small" : ""}`, "data-testid": "desktop-retry", onclick: () => void this.start() }, t("museRetry"));
   }
 
   private render(status: DesktopStatus, ended?: Ended) {
@@ -202,6 +214,7 @@ class DesktopView {
     this.strip.hidden = !showStage || this.screens.displays.length < 2;
     if (!status.local) this.preview.hidden = true;
     if (!showStage) { this.keys.hidden = true; this.setControl(false); }
+    if (this.cards) this.renderCard(status, ended);
     if (ended) {
       this.status.textContent = t(ended === "stopped" ? "desktopStopped" : ended === "off" ? "desktopTurnedOff" : ended === "revoked" ? "desktopRevoked" : "desktopNoBridge", { name });
       this.actions.replaceChildren(ended === "revoked" ? h("span") : this.retryButton());
@@ -211,13 +224,29 @@ class DesktopView {
     if (!status.enabled) { this.status.textContent = t("desktopOffRemote", { name }); this.actions.replaceChildren(this.retryButton()); return; }
     if (!status.bridge) { this.status.textContent = t("desktopNoBridge", { name }); this.actions.replaceChildren(this.retryButton()); return; }
     if (!status.screen) { this.status.textContent = t("desktopNoScreen", { name }); this.actions.replaceChildren(this.retryButton()); return; }
-    this.actions.replaceChildren(...status.accessibility ? [] : [h("p", { className: "muted", "data-testid": "desktop-no-accessibility" }, t("desktopNoAccessibility", { name }))]);
+    if (this.cards) {
+      this.actions.replaceChildren();
+      this.notes.replaceChildren(...status.accessibility ? [] : [callout(t("desktopNoAccessibility", { name }), "desktop-no-accessibility")]);
+    } else this.actions.replaceChildren(...status.accessibility ? [] : [h("p", { className: "muted", "data-testid": "desktop-no-accessibility" }, t("desktopNoAccessibility", { name }))]);
     this.controlButton.disabled = !status.accessibility;
     if (!status.accessibility) this.setControl(false);
     else if (this.wantControl) { this.wantControl = false; this.setControl(true); }
     const asleep = status.displays !== undefined && status.displays.length === 0;
     this.status.textContent = status.locked ? t("desktopLocked", { name }) : asleep ? t("desktopAsleep", { name }) : !this.screens.live ? t("desktopConnecting", { name })
       : t(this.control ? "desktopInControl" : "desktopWatching", { name });
+  }
+
+  /** The card's chip says whether sharing is on and whether something needs the person; the lead says what the section is for. */
+  private renderCard(status: DesktopStatus, ended?: Ended) {
+    this.lead.textContent = t(status.local ? "computerScreenLeadLocal" : "computerScreenLeadRemote", { name: status.name });
+    this.notes.replaceChildren();
+    this.status.hidden = false;
+    const missing = status.bridge && (!status.screen || !status.accessibility);
+    if (!status.enabled || ended === "off" || ended === "revoked") setChip(this.chip, t("computerOff"), "off");
+    else if (!status.bridge || ended === "bridge") setChip(this.chip, t("computerNeedsApp"), "attention");
+    else if (status.local ? missing : !status.screen) setChip(this.chip, t("computerNeedsPermission"), "attention");
+    else if (!status.local && status.locked) setChip(this.chip, t("computerLocked"), "off");
+    else setChip(this.chip, t("computerOn"), "on");
   }
 
   /** Phones: "All", then a button per display that zooms the stage to it. */
@@ -262,7 +291,22 @@ class DesktopView {
     } }, t("desktopOpenSettings"));
     if (!status.enabled) {
       this.status.textContent = t("desktopOffLocal");
-      this.actions.replaceChildren(h("button", { type: "button", className: "button primary", "data-testid": "desktop-turn-on", onclick: change(true) }, t("desktopTurnOn")));
+      this.status.hidden = this.cards;
+      this.actions.replaceChildren(h("button", { type: "button", className: `button primary${this.cards ? " small" : ""}`, "data-testid": "desktop-turn-on", onclick: change(true) }, t("desktopTurnOn")));
+      return;
+    }
+    if (this.cards) {
+      // The chip carries the state; the body names what's missing, with its fix, and who's connected.
+      const missing = status.bridge && (!status.screen || !status.accessibility);
+      this.notes.replaceChildren(...!status.bridge ? [callout(t("desktopNoBridgeLocal"), "computer-screen-callout")]
+        : missing ? [callout(t(!status.screen && !status.accessibility ? "desktopPermissionsLocal" : status.screen ? "desktopAccessibilityLocal" : "desktopScreenLocal"),
+          "computer-screen-callout", h("button", { type: "button", className: "button secondary small", "data-testid": "desktop-permissions", onclick: async () => {
+            try { await api("/api/computer/permissions", { method: "POST" }); } catch (error) { failed(error); }
+          } }, t("desktopOpenSettings")))] : []);
+      this.status.hidden = !status.bridge;
+      this.status.replaceChildren(h("span", { className: "desktop-status-line" }, status.sessions.length
+        ? t("desktopControlledFrom", { devices: [...new Set(status.sessions.map(session => session.device))].join(", ") }) : t("desktopNoSessions")));
+      this.actions.replaceChildren(h("button", { type: "button", className: "button secondary small", "data-testid": "desktop-turn-off", onclick: change(false) }, t("desktopTurnOff")));
       return;
     }
     // Name only the permission still missing, and what it unlocks, so each grant visibly moves the setup forward.

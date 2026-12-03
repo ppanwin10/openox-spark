@@ -7,7 +7,7 @@ import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
-// Decision 0054, the Computer page (CP-01–CP-06): an in-process Host with the scripted model and a synthetic bridge with two displays that also answers computer-use steps.
+// Decision 0054, the Computer page (CP-01–CP-06, CP-09/10): an in-process Host with the scripted model and a synthetic bridge with two displays that also answers computer-use steps.
 const hostName = "Computer page fixture";
 const phoneAddress = "https://qa-mac.tail0000.ts.net";
 const monitor = 69_733_382;
@@ -25,7 +25,7 @@ type Paired = { id: string; cookie: string };
 type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; phone: Paired;
   api(path: string, method?: string, body?: unknown): Promise<Response>; as(cookie: string, path: string, method?: string): Promise<Response>;
-  pair(name: string): Promise<Paired>; open(cookie: string | null, width: number, options?: OpenOptions): Promise<Page>;
+  pair(name: string): Promise<Paired>; open(cookie: string | null, width: number, options?: OpenOptions): Promise<Page>; send(message: object): void;
   chat(id: number, calls: Call[], answer: (prompt: Prompt) => Promise<string>): Promise<string[]> };
 
 const plain = (content: unknown): string => typeof content === "string" ? content
@@ -153,7 +153,7 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
       }
       throw new Error("The chat turn did not finish");
     };
-    await work({ host, origin, browser, mac, phone, api, as, pair, open, chat });
+    await work({ host, origin, browser, mac, phone, api, as, pair, open, chat, send: message => bridge.send(JSON.stringify(message)) });
   } finally {
     clearInterval(streaming);
     socket?.close();
@@ -181,7 +181,8 @@ const noSideScroll = (page: Page) => page.evaluate(() => {
     && element.getBoundingClientRect().right > innerWidth + 0.5);
   return document.documentElement.scrollWidth <= innerWidth && root.scrollWidth <= root.clientWidth && outside.length === 0;
 });
-const sectionTops = (page: Page) => page.evaluate(() => ["computer-status", "computer-screen", "computer-agent", "computer-devices"]
+const cards = ["computer-overview", "computer-screen", "computer-agent", "computer-devices"];
+const sectionTops = (page: Page) => page.evaluate(() => ["computer-overview", "computer-screen", "computer-agent", "computer-devices"]
   .map(id => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect().top ?? Number.NaN));
 const ascending = (values: number[]) => values.every((value, index) => index === 0 || value > values[index - 1]!);
 
@@ -231,8 +232,10 @@ test("Computer page CP-01/02 without OPENOX_COMPUTER_PAGE the Desktop entry, pag
     expect(await hash(page)).toBe("#/computer");
 
     expect(await page.getByTestId("computer-host").innerText()).toBe(hostName);
-    await page.getByTestId("computer-state").getByText("Running on this Mac").waitFor();
+    expect(await page.getByTestId("computer-overview-chip").innerText()).toBe("Running");
+    expect(await page.getByTestId("computer-state").innerText()).toBe("OpenOx runs on this Mac. Your chats, files and memory are kept here.");
     expect(await page.getByTestId("computer-address").innerText()).toContain("qa-mac.tail0000.ts.net");
+    expect(await page.getByTestId("computer-anywhere").innerText()).toBe("Works anywhere on your Tailscale network.");
     expect(await page.getByTestId("computer-tailscale").count()).toBe(0);
     await page.getByTestId("computer-address-copy").click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(phoneAddress);
@@ -244,8 +247,10 @@ test("Computer page CP-01/02 without OPENOX_COMPUTER_PAGE the Desktop entry, pag
     expect(await screen.getByTestId("desktop-control").isVisible()).toBe(false);
     expect(await page.locator(".muse-desktop-head").count()).toBe(0);
 
+    expect(await screen.getByTestId("computer-screen-chip").innerText()).toBe("On");
     const agent = page.getByTestId("computer-agent");
-    expect(await agent.getByTestId("connection-computer-use").innerText()).toContain("Let OpenOx use this Mac");
+    expect(await agent.locator("h2").innerText()).toBe("Let OpenOx use this Mac");
+    expect(await agent.getByTestId("computer-agent-chip").innerText()).toBe("On");
     expect(await agent.getByTestId("connection-computer-use-switch").innerText()).toBe("Turn off");
 
     const devices = page.getByTestId("computer-devices");
@@ -260,10 +265,9 @@ test("Computer page CP-01/02 without OPENOX_COMPUTER_PAGE the Desktop entry, pag
     for (const kind of ["Browser", "Command line"]) expect(await devices.innerText()).toContain(kind);
     expect(await devices.locator('[data-testid^="computer-revoke-"]').count()).toBe(3);
     await devices.getByTestId("computer-pair").waitFor();
+    expect(await devices.getByTestId("computer-devices-count").innerText()).toBe("4");
 
     expect(ascending(await sectionTops(page))).toBe(true);
-    const column = await page.evaluate(() => ["computer-status", "computer-agent", "computer-devices"].map(id => document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect().width));
-    for (const width of column) expect(width).toBeLessThanOrEqual(760);
     expect(await noSideScroll(page)).toBe(true);
     await shot(page, "cp-mac-1280-en-light");
     await shot(page, "cp-mac-1280-en-light-full", 1500);
@@ -306,7 +310,7 @@ test("Computer page CP-01/02 without OPENOX_COMPUTER_PAGE the Desktop entry, pag
     expect(await page.getByTestId("muse-desktop").getAttribute("aria-label")).toBe("Computer");
     expect(await page.getByTestId("computer-screen").count()).toBe(0);
     expect(await page.getByTestId("desktop-page").count()).toBe(0);
-    await page.getByTestId("connection-computer-use").waitFor();
+    expect(await page.getByTestId("computer-agent").locator("h2").innerText()).toBe("Let OpenOx use this Mac");
     await page.context().close();
   }, false);
 }, 240_000);
@@ -323,8 +327,10 @@ test("Computer page CP-03 a paired phone at 390 opens Computer from the menu she
       await page.getByTestId("computer-page").waitFor();
       expect(await hash(page)).toBe("#/computer");
       expect(await page.locator('[data-testid="computer-page"] h1').innerText()).toBe(en ? "Computer" : "电脑");
-      expect(await page.getByTestId("computer-state").innerText()).toBe(en ? `Connected to ${hostName}` : `已连接到 ${hostName}`);
-      expect(await page.getByTestId("computer-host").count()).toBe(0);
+      expect(await page.getByTestId("computer-overview-chip").innerText()).toBe(en ? "Connected" : "已连接");
+      expect(await page.getByTestId("computer-state").innerText()).toBe(en ? `This device is connected to ${hostName}. Your chats, files and memory are kept there.`
+        : `这台设备已连接到 ${hostName}，你的聊天、文件和记忆都保存在那里。`);
+      expect(await page.getByTestId("computer-host").innerText()).toBe(hostName);
       expect(await page.getByTestId("computer-address").innerText()).toContain("qa-mac.tail0000.ts.net");
 
       await page.locator('[data-testid="computer-screen"] [data-testid="desktop-stage"][data-live="true"]').waitFor();
@@ -332,9 +338,9 @@ test("Computer page CP-03 a paired phone at 390 opens Computer from the menu she
       await page.getByTestId("desktop-control").waitFor();
       expect(await page.getByTestId("desktop-keyboard").isVisible()).toBe(false);
 
-      const agent = page.getByTestId("connection-computer-use");
-      expect(await agent.innerText()).toContain(en ? "Let OpenOx use this Mac" : "让 OpenOx 使用这台 Mac");
-      expect(await agent.locator(".setting-description").innerText()).toBe(en ? "On" : "已打开");
+      const agent = page.getByTestId("computer-agent");
+      expect(await agent.locator("h2").innerText()).toBe(en ? "Let OpenOx use this Mac" : "让 OpenOx 使用这台 Mac");
+      expect(await agent.getByTestId("computer-agent-chip").innerText()).toBe(en ? "On" : "已打开");
       expect(await page.getByTestId("connection-computer-use-switch").count()).toBe(0);
 
       const devices = page.getByTestId("computer-devices");
@@ -357,15 +363,16 @@ test("Computer page CP-03 a paired phone at 390 opens Computer from the menu she
     const laptop = await pair("QA laptop");
     const wide = await open(laptop.cookie, 1280, { hash: "#/computer", language: "zh", dark: true });
     await wide.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
+    // The live screen fills its card, and the cards share one column.
     const sizes = await wide.evaluate(() => {
       const width = (selector: string) => document.querySelector(selector)!.getBoundingClientRect().width;
-      return { page: document.querySelector<HTMLElement>('[data-testid="computer-page"]')!.clientWidth, stage: width('[data-testid="desktop-stage"]'),
-        status: width('[data-testid="computer-status"]'), devices: width('[data-testid="computer-devices"]') };
+      return { stage: width('[data-testid="desktop-stage"]'), screen: width('[data-testid="computer-screen"]'), overview: width('[data-testid="computer-overview"]'),
+        devices: width('[data-testid="computer-devices"]') };
     });
-    expect(sizes.status).toBeLessThanOrEqual(760);
-    expect(sizes.devices).toBeLessThanOrEqual(760);
-    expect(sizes.stage).toBeGreaterThan(sizes.devices + 200);
-    expect(sizes.page - sizes.stage).toBeLessThanOrEqual(64);
+    expect(sizes.overview).toBeLessThanOrEqual(860);
+    expect(sizes.devices).toBe(sizes.overview);
+    expect(sizes.screen).toBe(sizes.overview);
+    expect(sizes.screen - sizes.stage).toBeLessThanOrEqual(48);
     expect(await wide.getByTestId("desktop-displays").isVisible()).toBe(false);
     expect(await wide.locator('[data-testid="computer-page"] h1').innerText()).toBe("电脑");
     await shot(wide, "cp-laptop-1280-zh-dark");
@@ -496,8 +503,104 @@ test("Computer page CP-06 while a chat uses the Mac, a phone's Computer page say
     expect(checked).toBe(true);
     expect(JSON.parse(results[2]!)).toMatchObject({ handedOff: true });
     const after = await open(phone.cookie, 390, { hash: "#/computer" });
-    await after.getByTestId("connection-computer-use").waitFor();
+    await after.getByTestId("computer-agent-chip").waitFor();
     await after.getByTestId("computer-agent-task").waitFor({ state: "detached" });
     await after.context().close();
+  });
+}, 180_000);
+
+const anatomy = (page: Page) => page.evaluate(ids => ids.map(id => {
+  const card = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!, head = card.querySelector(":scope > .computer-card-head")!;
+  const chip = head.querySelector<HTMLElement>(".computer-chip");
+  return { icon: !!head.querySelector(".computer-card-icon svg"), title: head.querySelector("h2")?.textContent ?? "", chip: chip?.textContent ?? "", tone: chip?.dataset.tone ?? "",
+    action: [...head.querySelectorAll(".computer-card-action button")].map(button => button.textContent), width: Math.round(card.getBoundingClientRect().width) };
+}), cards);
+
+test("Computer page CP-09 four section cards in order, each with its icon, title, status chip and, where this device may act, its action; one column at 1280 and the full width at 390, with no horizontal scroll (EN light, ZH dark)", async () => {
+  await fixture(true, async ({ mac, phone, open }) => {
+    const mine = await open(mac, 1280, { hash: "#/computer" });
+    await mine.getByTestId("computer-overview-chip").waitFor();
+    await mine.getByTestId("computer-devices-count").waitFor();
+    await mine.getByTestId("desktop-turn-off").waitFor();
+    await mine.getByTestId("computer-agent-chip").waitFor();
+    const wide = await anatomy(mine);
+    expect(wide.map(card => [card.title, card.chip, card.tone, card.action])).toEqual([
+      [hostName, "Running", "on", []],
+      ["Screen sharing", "On", "on", ["Turn off"]],
+      ["Let OpenOx use this Mac", "On", "on", ["Turn off"]],
+      ["Devices with access", "3", "count", ["Pair a new device"]]]);
+    expect(wide.every(card => card.icon)).toBe(true);
+    expect(new Set(wide.map(card => card.width)).size).toBe(1);
+    expect(wide[0]!.width).toBeLessThanOrEqual(860);
+    expect(await noSideScroll(mine)).toBe(true);
+    await shot(mine, "cp09-mac-1280-en-light", 1700);
+    await mine.context().close();
+
+    const small = await open(phone.cookie, 390, { hash: "#/computer", language: "zh", dark: true });
+    await small.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
+    await small.getByTestId("computer-devices-count").waitFor();
+    await small.getByTestId("computer-agent-chip").waitFor();
+    const narrow = await anatomy(small);
+    expect(narrow.map(card => [card.title, card.chip, card.action])).toEqual([
+      [hostName, "已连接", []],
+      ["屏幕共享", "已打开", []],
+      ["让 OpenOx 使用这台 Mac", "已打开", []],
+      ["可以访问的设备", "3", ["配对新设备"]]]);
+    expect(narrow.every(card => card.icon)).toBe(true);
+    for (const card of narrow) expect(card.width).toBeGreaterThanOrEqual(390 - 24 - 1);
+    expect(await noSideScroll(small)).toBe(true);
+    await shot(small, "cp09-phone-390-zh-dark", 2000);
+    await small.context().close();
+  });
+}, 180_000);
+
+test("Computer page CP-10 the chips and callouts follow the state: the Host reads Off with Turn on, then Needs permission with the Accessibility callout and Open System Settings, then names the lock in its preview; a phone reads Off with the way to turn it on, then On with the live screen, then Locked", async () => {
+  await fixture(true, async ({ mac, phone, send, open }) => {
+    const mine = await open(mac, 1280, { hash: "#/computer" });
+    const screen = mine.getByTestId("computer-screen"), chip = screen.getByTestId("computer-screen-chip");
+    await screen.getByTestId("desktop-turn-off").click();
+    await mine.getByTestId("desktop-turn-off-dialog").getByTestId("dialog-confirm").click();
+    await screen.getByTestId("desktop-turn-on").waitFor();
+    expect(await chip.innerText()).toBe("Off");
+    expect(await chip.getAttribute("data-tone")).toBe("off");
+    expect(await screen.getByTestId("computer-screen-lead").innerText()).toBe("Let your paired devices see and control this Mac's screens.");
+    expect(await screen.getByTestId("desktop-preview").isVisible()).toBe(false);
+    expect(await screen.getByTestId("desktop-status").isVisible()).toBe(false);
+    await shot(mine, "cp10-mac-off");
+
+    const small = await open(phone.cookie, 390, { hash: "#/computer" });
+    const remote = small.getByTestId("computer-screen");
+    await remote.getByTestId("desktop-retry").waitFor();
+    expect(await remote.getByTestId("computer-screen-chip").innerText()).toBe("Off");
+    expect(await remote.getByTestId("computer-screen-lead").innerText()).toBe("See and control the Mac's screens from this device.");
+    expect(await remote.getByTestId("desktop-status").innerText()).toBe(`Remote control is off. Turn it on at ${hostName}.`);
+    await shot(small, "cp10-phone-off");
+
+    await screen.getByTestId("desktop-turn-on").click();
+    await mine.getByTestId("desktop-turn-on-dialog").getByTestId("dialog-confirm").click();
+    await screen.getByTestId("desktop-turn-off").waitFor();
+    await remote.getByTestId("desktop-retry").click();
+    await remote.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
+    expect(await remote.getByTestId("computer-screen-chip").innerText()).toBe("On");
+
+    send({ ...hello, type: "status", accessibility: false });
+    await mine.waitForFunction(() => document.querySelector('[data-testid="computer-screen-chip"]')?.textContent === "Needs permission", undefined, { timeout: 10_000 });
+    expect(await chip.getAttribute("data-tone")).toBe("attention");
+    expect(await screen.getByTestId("computer-screen-callout").innerText())
+      .toBe("Allow Accessibility for OpenOx in System Settings so your devices can control this Mac.\nOpen System Settings");
+    await screen.getByTestId("computer-screen-callout").getByTestId("desktop-permissions").waitFor();
+    await remote.getByTestId("desktop-no-accessibility").waitFor();
+    expect(await remote.getByTestId("desktop-control").isDisabled()).toBe(true);
+    await shot(mine, "cp10-mac-needs-permission");
+
+    send({ ...hello, type: "status", locked: true });
+    await mine.waitForFunction(() => document.querySelector('[data-testid="desktop-preview-note"]')?.textContent?.includes("locked"), undefined, { timeout: 10_000 });
+    expect(await chip.innerText()).toBe("On");
+    await small.waitForFunction(() => document.querySelector('[data-testid="computer-screen-chip"]')?.textContent === "Locked", undefined, { timeout: 10_000 });
+    expect(await remote.getByTestId("desktop-status").innerText()).toBe(`${hostName} is locked. Unlock it to see the screen.`);
+    await shot(small, "cp10-phone-locked");
+    send({ ...hello, type: "status" });
+    await small.context().close();
+    await mine.context().close();
   });
 }, 180_000);
