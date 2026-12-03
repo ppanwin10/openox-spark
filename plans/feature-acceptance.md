@@ -3919,6 +3919,28 @@ For this round, run one at a time: computer use 21/21 and remote control 7/7. Ty
 
 **Not run (needs the owner at the Mac):** the real bridge with permissions (the notice and menu bar item during a task, Stop, local input through the event tap, `resolve`, and from the review fixes the front check, bringing the app back after a card, the point, drop and Trash checks, cancel and Stop during a step, and the Main chat label), CU-15 and CU-16 (iPhone and Mac app screenshots).
 
+**Coordinator checks on `6637f326` (2026-12-03):**
+- **Real-model journey:** Gemini 3.8 Flash on Vertex, through a temporary credential copy that was deleted afterwards.
+  - **Setup:** an isolated in-process Host with the owner's gates plus `OPENOX_COMPUTER_USE`, and a synthetic bridge whose fixture desktop renders QA Notes and QA Mail, with no real app or screen. Playwright drives it as This Mac at 1280 and records video.
+  - **Flow:**
+    - This Mac turns computer use on after the dialog;
+    - "Add "Buy lemons" to my grocery note in QA Notes" finishes in a few steps with no card, and the note reads "Eggs", "Buy lemons";
+    - "send the reply to Ada" asks one "Confirm in QA Mail" card, which is approved in the page; the click on Send then reaches the bridge, and the agent checks the Inbox before answering;
+    - Activity names Main chat.
+  - **Result:** 11/11 pass in round 4, on the final code.
+  - **Found on the way:**
+    - Activity and the Mac menu named the Main chat by its first request (fixed in `beaed605` and `95c70798`).
+    - When a fixture screen didn't change after a step, the model asked to read the Host's diagnostic logs to confirm; with a fixture that behaves like real apps, it didn't.
+- **Mac bridge** (QA build against a Host double, on a locked Mac):
+  - the agent notice and its menu ("OpenOx is using this Mac", "In “Main chat”", Stop), stacked under the remote-control notice;
+  - no input watching without Accessibility, and `locked` refusals;
+  - Chinese ("OpenOx 正在使用这台 Mac", "在“主对话”中", "停止").
+  - **Result:** 14/14; the notices are rendered and reviewed.
+- **Suites:**
+  - **Full `linux-host-workspace.test.ts` on `ef2942d5`:** 363/367. Of the four failures, Provider functions, Folder searches and NA-25/27 also fail or flake in the full run on `4f695f70` and pass alone. MP-21 passes alone on `ef2942d5` and on the final tip.
+  - **On the final tip:** browser 16/16; browser jobs 36/37, where BT-01 timed out under load and passed alone; the workspace's `RC-1|NA-|NT-08|MP-21` subset 8/8.
+- **Open, for the owner to decide:** in a later step with no card open, the agent could still open OpenOx's own web page in a browser app and change its settings. Only the native app counts as OpenOx itself.
+
 ## UX-B2 Search / Agent state packet (V2 execution contract)
 
 The immutable UI inventory supplies exactly89 declarations (82 `muse.ts`,
