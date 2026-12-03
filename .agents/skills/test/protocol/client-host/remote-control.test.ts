@@ -93,6 +93,18 @@ function events(response: Response) {
   };
 }
 const ready = { type: "hello", version: 1, display: { width: 1280, height: 800 }, screen: true, accessibility: true, locked: false };
+// Decision 0052: a built-in display and, up and to its right, a larger monitor whose ID uses all four header bytes.
+const monitor = 69_733_382;
+const displays = [{ id: 1, name: "Built-in Retina Display", x: 0, y: 0, width: 1280, height: 800, main: true },
+  { id: monitor, name: "QA Monitor", x: 1280, y: -200, width: 1920, height: 1200, main: false }];
+const twoDisplays = { ...ready, displays };
+/** A frame as the bridge sends it for one display: the display ID in four big-endian bytes, then the JPEG. */
+const framed = (id: number, jpeg: Uint8Array = frame) => {
+  const bytes = new Uint8Array(4 + jpeg.length);
+  new DataView(bytes.buffer).setUint32(0, id);
+  bytes.set(jpeg, 4);
+  return bytes;
+};
 
 test("Remote control RC-01/02/03/09 without the gate nothing exists; with it, the bridge needs this computer's secret, one at a time, and nothing streams until This Mac turns it on", async () => {
   await fixture(false, async ({ origin, phone, api, data }) => {
@@ -230,6 +242,129 @@ test("Remote control RC-06/07/08/10 sessions end on revoke, Turn off, Stop at th
     mac1.send({ ...ready, screen: false });
     await Bun.sleep(50);
     expect((await api("/api/computer/screen/stream", mac)).status).toBe(409);
+  });
+}, 60_000);
+
+test("Remote control RC-16 every display: the bridge's displays are listed, capture asks for each at its share of the viewer's stage, frames carry their display and input targets one; a bridge without displays streams as before", async () => {
+  await fixture(true, async ({ mac, phone, api, bridge }) => {
+    const mac0 = await bridge();
+    mac0.send(twoDisplays);
+    expect((await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } })).status).toBe(200);
+    expect(await (await api("/api/computer", phone)).json()).toMatchObject({ display: { width: 1280, height: 800 }, displays });
+    let stream = events(await api("/api/computer/screen/stream?width=1600&height=700", phone));
+    expect(await stream.next("status")).toMatchObject({ displays, sessions: [{ device: "QA phone" }] });
+    // The arrangement spans 3200×1200 points, so a 1600×700 stage shows it at half size.
+    expect(await mac0.next(message => message.type === "capture" && message.on)).toEqual({ type: "capture", on: true, fps: 10,
+      displays: [{ id: 1, maxWidth: 640, maxHeight: 400 }, { id: monitor, maxWidth: 960, maxHeight: 600 }] });
+    mac0.send(framed(monitor));
+    expect(await stream.next("frame")).toEqual({ display: monitor, width: 64, height: 40, data: frame.toString("base64") });
+    // A frame without the header is the main display's, as an older bridge sends it.
+    mac0.send(new Uint8Array(frame));
+    expect(await stream.next("frame")).toMatchObject({ display: 1, width: 64, height: 40 });
+    mac0.send(framed(7));
+    mac0.send(framed(1));
+    expect(await stream.next("frame")).toMatchObject({ display: 1 });
+    const second = events(await api("/api/computer/screen/stream", mac));
+    expect([(await second.next("frame")).display, (await second.next("frame")).display].sort()).toEqual([1, monitor]);
+    second.cancel();
+
+    const send = (body: unknown) => api("/api/computer/screen/input", phone, { method: "POST", json: body });
+    const inputs = () => mac0.messages.filter(message => message.type === "input").map(message => message.event);
+    const move = { type: "mouse", kind: "move", x: 0.1, y: 0.1, button: "none", buttons: 0, clicks: 0, modifiers: 0 };
+    expect((await send({ type: "mouse", kind: "down", x: 0.5, y: 0.25, button: "left", buttons: 1, clicks: 1, modifiers: 0, display: monitor })).status).toBe(200);
+    expect((await send({ type: "scroll", x: 0.5, y: 0.5, deltaX: 0, deltaY: 32, display: monitor })).status).toBe(200);
+    expect((await send({ type: "touch", sentAt: 1, display: 1, events: [{ kind: "start", at: 0, points: [{ id: 0, x: 0.2, y: 0.3 }] }, { kind: "end", at: 80, points: [] }] })).status).toBe(200);
+    expect((await send({ type: "text", text: "hi" })).status).toBe(200);
+    expect((await send(move)).status).toBe(200);
+    for (const display of [7, "1", 1.5, null]) expect((await send({ ...move, display })).status).toBe(400);
+    await Bun.sleep(100);
+    const press = (kind: "down" | "up", display: number) => ({ type: "mouse", kind, x: 0.2, y: 0.3, button: "left", clicks: 1, modifiers: 0, display });
+    expect(inputs()).toEqual([
+      { type: "mouse", kind: "down", x: 0.5, y: 0.25, button: "left", clicks: 1, modifiers: 0, display: monitor },
+      // 32 frame pixels on the monitor's 64-pixel frame of 1920 points.
+      { type: "scroll", x: 0.5, y: 0.5, deltaX: 0, deltaY: 960, display: monitor },
+      { type: "mouse", kind: "move", x: 0.2, y: 0.3, button: "none", clicks: 0, modifiers: 0, display: 1 }, press("down", 1), press("up", 1),
+      { type: "text", text: "hi" },
+      { type: "mouse", kind: "move", x: 0.1, y: 0.1, button: "none", clicks: 0, modifiers: 0 },
+    ]);
+
+    // The monitor is unplugged: capture, the viewer and input follow.
+    mac0.send({ ...twoDisplays, type: "status", displays: [displays[0]] });
+    expect(await stream.next("status")).toMatchObject({ displays: [displays[0]] });
+    expect(await mac0.next(message => message.type === "capture" && message.on && message.displays.length === 1)).toEqual({ type: "capture", on: true, fps: 10,
+      displays: [{ id: 1, maxWidth: 1120, maxHeight: 700 }] });
+    expect((await send({ ...move, display: monitor })).status).toBe(400);
+    await mac0.close();
+    expect(await stream.next("end")).toEqual({ reason: "bridge" });
+
+    const older = await bridge();
+    older.send(ready);
+    await Bun.sleep(50);
+    expect(await (await api("/api/computer", phone)).json()).toMatchObject({ display: { width: 1280, height: 800 }, displays: [] });
+    stream = events(await api("/api/computer/screen/stream?width=900&height=600", phone));
+    expect(await stream.next("status")).toMatchObject({ displays: [] });
+    expect(await older.next(message => message.type === "capture" && message.on)).toEqual({ type: "capture", on: true, maxWidth: 900, maxHeight: 600, fps: 10 });
+    older.send(new Uint8Array(frame));
+    expect(await stream.next("frame")).toEqual({ width: 64, height: 40, data: frame.toString("base64") });
+    expect((await send({ ...move, display: 1 })).status).toBe(400);
+    expect((await send(move)).status).toBe(200);
+    await older.next(message => message.type === "input" && message.event.kind === "move");
+    expect(older.messages.filter(message => message.type === "input").map(message => message.event))
+      .toEqual([{ type: "mouse", kind: "move", x: 0.1, y: 0.1, button: "none", clicks: 0, modifiers: 0 }]);
+    stream.cancel();
+  });
+}, 60_000);
+
+test("Remote control RC-17 This Mac previews its own screens about once a second per display, without a session, the notice or input; a paired device can't preview", async () => {
+  await fixture(true, async ({ mac, phone, api, bridge }) => {
+    const mac0 = await bridge();
+    mac0.send(twoDisplays);
+    expect((await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } })).status).toBe(200);
+    expect((await api("/api/computer/screen/stream?width=800&height=300&preview=1", phone)).status).toBe(403);
+    const response = await api("/api/computer/screen/stream?width=800&height=300&preview=1", mac);
+    expect(response.status).toBe(200);
+    const preview = events(response);
+    expect(await preview.next("status")).toMatchObject({ local: true, displays, sessions: [] });
+    // With only the preview watching, the bridge needs no more than a frame a second.
+    expect(await mac0.next(message => message.type === "capture" && message.on)).toEqual({ type: "capture", on: true, fps: 1,
+      displays: [{ id: 1, maxWidth: 320, maxHeight: 200 }, { id: monitor, maxWidth: 480, maxHeight: 300 }] });
+
+    const numbered = (display: number, count: number) => framed(display, Buffer.concat([frame, Buffer.from([count])]));
+    const data = (display: number, count: number) => Buffer.from(numbered(display, count).subarray(4)).toString("base64");
+    const sentAt = Date.now();
+    for (let count = 0; count < 8; count++) { mac0.send(numbered(1, count)); await Bun.sleep(60); }
+    mac0.send(numbered(monitor, 0));
+    expect(await preview.next("frame")).toMatchObject({ display: 1, data: data(1, 0) });
+    expect(await preview.next("frame")).toMatchObject({ display: monitor, data: data(monitor, 0) });
+    expect(await preview.next("frame", 2_000)).toMatchObject({ display: 1, data: data(1, 7) });
+    expect(Date.now() - sentAt).toBeGreaterThanOrEqual(950);
+    await expect(preview.next("frame", 600)).rejects.toThrow();
+
+    expect((await api("/api/computer/screen/input", mac, { method: "POST", json: { type: "key", key: "Enter" } })).status).toBe(409);
+    expect((await api("/api/computer/screen/input", mac, { method: "POST", json: { type: "mouse", kind: "move", x: 0.5, y: 0.5, button: "none", buttons: 0, clicks: 0, modifiers: 0, display: 1 } })).status).toBe(409);
+    expect(await (await api("/api/computer", mac)).json()).toMatchObject({ sessions: [] });
+
+    // A paired device joins: it is the only session, and capture returns to ten frames a second.
+    const watcher = events(await api("/api/computer/screen/stream?width=800&height=300", phone));
+    expect(await watcher.next("status")).toMatchObject({ sessions: [{ device: "QA phone", you: true }] });
+    await mac0.next(message => message.type === "capture" && message.on && message.fps === 10);
+    await mac0.next(message => message.type === "sessions" && message.devices.length === 1);
+    // Stop at the Mac ends the phone's session; the Mac's own preview stays.
+    mac0.send({ type: "stop" });
+    expect(await watcher.next("end")).toEqual({ reason: "stopped" });
+    const sessions = () => mac0.messages.filter(message => message.type === "sessions").map(message => message.devices);
+    for (let tries = 0; tries < 40 && sessions().length < 3; tries++) await Bun.sleep(50);
+    expect(sessions()).toEqual([[], ["QA phone"], []]);
+    expect(mac0.messages.filter(message => message.type === "capture").at(-1)).toMatchObject({ on: true, fps: 1 });
+    mac0.send(numbered(monitor, 1));
+    expect(await preview.next("frame", 2_000)).toMatchObject({ display: monitor, data: data(monitor, 1) });
+
+    expect((await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: false } })).status).toBe(200);
+    expect(await preview.next("end")).toEqual({ reason: "off" });
+    expect((await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } })).status).toBe(200);
+    mac0.send({ ...twoDisplays, type: "status", screen: false });
+    await Bun.sleep(50);
+    expect((await api("/api/computer/screen/stream?preview=1", mac)).status).toBe(409);
   });
 }, 60_000);
 

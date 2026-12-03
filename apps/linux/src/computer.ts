@@ -7,21 +7,25 @@ import { remoteControlEnabled } from "./config";
 import type { Host } from "./host";
 import { HTTPError, json, payload } from "./http";
 
-/** Decision 0049: remote control of the Host computer's whole screen, and the agent's computer use, through the OpenOx Mac app's computer bridge. */
+/** Decisions 0049 and 0052: remote control of every display of the Host computer, and the agent's computer use, through the OpenOx Mac app's computer bridge. */
 
 export type BridgeSocket = { kind: "bridge" };
-type Display = { width: number; height: number };
-type Frame = { data: string; width: number; height: number };
+type Size = { width: number; height: number };
+/** One of the Host computer's displays, in global points with a top-left origin. */
+type Display = Size & { id: number; name: string; x: number; y: number; main: boolean };
+/** A JPEG; `display` is absent from a bridge that reports no displays. */
+type Frame = Size & { data: string; display?: number };
 type EndReason = "stopped" | "off" | "revoked" | "bridge";
 type Point = { x: number; y: number };
 export type DesktopInput =
-  | { type: "mouse"; kind: "move" | "down" | "up"; x: number; y: number; button: "none" | "left" | "middle" | "right"; clicks: number; modifiers: number }
-  | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number }
+  | { type: "mouse"; kind: "move" | "down" | "up"; x: number; y: number; button: "none" | "left" | "middle" | "right"; clicks: number; modifiers: number; display?: number }
+  | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number; display?: number }
   | { type: "text"; text: string }
   | { type: "key"; key: string };
-type Touch = { pending: (Point & { at: number }) | null; dragging: boolean; last: Point | null; pair: Point | null };
+type Touch = { pending: (Point & { at: number }) | null; dragging: boolean; last: Point | null; pair: Point | null; display: number | undefined };
 export type CommandResult = { ok: true; data: unknown } | { ok: false; error: string; message?: string };
-type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since: number; width: number; height: number; touch: Touch;
+/** A preview is the Host computer's own view of its screens: no session, no input, about a frame a second. */
+type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since: number; width: number; height: number; preview: boolean; touch: Touch;
   frame(frame: Frame): void; notice(event: string, data: unknown): void; end(reason: EndReason): void };
 
 const encoder = new TextEncoder();
@@ -32,13 +36,53 @@ const clamp = (value: number, min: number, max: number) => Math.min(Math.max(val
 const specialKeys = new Set(["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Delete", "Home", "End", "PageUp", "PageDown", "Space"]);
 const keyModifiers = new Set(["ControlOrMeta", "Control", "Alt", "Shift"]);
 const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
-const holdForRightClick = 600, dragStart = 0.012;
+const holdForRightClick = 600, dragStart = 0.012, previewInterval = 1_000;
 
 /** Keys a viewer may send: special keys, letters, digits, punctuation and F1–F12, with Command/Control/Option/Shift. */
 export function isDesktopKey(key: string) {
   const parts = key.split("+"), base = parts.pop()!;
   if (parts.length > 4 || new Set(parts).size !== parts.length || !parts.every(part => keyModifiers.has(part))) return false;
   return specialKeys.has(base) || /^[a-z0-9]$/.test(base) || /^F([1-9]|1[0-2])$/.test(base) || /^[-=[\];',./`\\]$/.test(base);
+}
+
+/** The displays a bridge reports: at most 16, each with a unique 32-bit ID and a size. */
+function displaysOf(value: unknown): Display[] {
+  const displays: Display[] = [];
+  for (const item of Array.isArray(value) ? value.slice(0, 16) : []) {
+    if (!isObject(item) || !Number.isInteger(item.id) || (item.id as number) < 0 || (item.id as number) > 0xffff_ffff || displays.some(display => display.id === item.id)
+      || !finite(item.x) || !finite(item.y) || !finite(item.width) || !finite(item.height) || item.width < 1 || item.height < 1) continue;
+    displays.push({ id: item.id as number, name: typeof item.name === "string" ? item.name.slice(0, 120) : "", x: Math.round(item.x), y: Math.round(item.y),
+      width: Math.round(item.width), height: Math.round(item.height), main: item.main === true });
+  }
+  return displays;
+}
+
+function arrangement(displays: Display[]) {
+  const left = Math.min(...displays.map(item => item.x)), top = Math.min(...displays.map(item => item.y));
+  return { width: Math.max(...displays.map(item => item.x + item.width)) - left, height: Math.max(...displays.map(item => item.y + item.height)) - top };
+}
+
+/** Passes on each display's newest frame at most once per interval. */
+function throttled(deliver: (frame: Frame) => void, interval: number) {
+  const slots = new Map<number | undefined, { at: number; next?: Frame; timer?: ReturnType<typeof setTimeout> }>();
+  const release = (slot: { at: number; next?: Frame; timer?: ReturnType<typeof setTimeout> }) => {
+    slot.timer = undefined;
+    if (!slot.next) return;
+    deliver(slot.next);
+    slot.next = undefined;
+    slot.at = Date.now();
+  };
+  return {
+    push(frame: Frame) {
+      const slot = slots.get(frame.display) ?? { at: -Infinity };
+      slots.set(frame.display, slot);
+      slot.next = frame;
+      if (slot.timer) return;
+      const wait = slot.at + interval - Date.now();
+      if (wait <= 0) release(slot); else slot.timer = setTimeout(() => release(slot), wait);
+    },
+    stop() { for (const slot of slots.values()) clearTimeout(slot.timer); },
+  };
 }
 
 function jpegSize(bytes: Uint8Array) {
@@ -55,11 +99,11 @@ export class Computer {
   private readonly host: Host;
   private readonly secret: Buffer;
   private bridge: ServerWebSocket<BridgeSocket> | null = null;
-  private state = { display: null as Display | null, screen: false, accessibility: false, locked: false };
+  private state = { display: null as Size | null, displays: [] as Display[], screen: false, accessibility: false, locked: false };
   private readonly viewers = new Map<string, Viewer>();
-  private lastFrame: Display | null = null;
-  /** The newest frame, for a viewer that joins while nothing on the screen changes (the bridge sends frames only on change). */
-  private latest: Frame | null = null;
+  private readonly frameSizes = new Map<number | undefined, Size>();
+  /** Each display's newest frame, for a viewer that joins while nothing on the screen changes (the bridge sends frames only on change). */
+  private readonly latest = new Map<number | undefined, Frame>();
   private sent = { capture: "", sessions: "", enabled: "" };
   private readonly pending = new Map<string, (result: CommandResult) => void>();
   private commands = 0;
@@ -121,9 +165,9 @@ export class Computer {
   closed(socket: ServerWebSocket<BridgeSocket>) {
     if (this.bridge !== socket) return;
     this.bridge = null;
-    this.state = { display: null, screen: false, accessibility: false, locked: false };
-    this.lastFrame = null;
-    this.latest = null;
+    this.state = { display: null, displays: [], screen: false, accessibility: false, locked: false };
+    this.frameSizes.clear();
+    this.latest.clear();
     for (const settle of [...this.pending.values()]) settle({ ok: false, error: "bridge", message: "The computer bridge disconnected." });
     this.host.logs.info("computer", "bridge disconnected");
     this.broadcast();
@@ -136,9 +180,11 @@ export class Computer {
     try { value = JSON.parse(message); } catch { return; }
     if (!isObject(value)) return;
     if (value.type === "hello" || value.type === "status") {
+      const displays = displaysOf(value.displays), main = displays.find(item => item.main);
       const display = isObject(value.display) && finite(value.display.width) && finite(value.display.height) && value.display.width > 0 && value.display.height > 0
-        ? { width: Math.round(value.display.width), height: Math.round(value.display.height) } : null;
-      this.state = { display, screen: value.screen === true, accessibility: value.accessibility === true, locked: value.locked === true };
+        ? { width: Math.round(value.display.width), height: Math.round(value.display.height) } : main ? { width: main.width, height: main.height } : null;
+      this.state = { display, displays, screen: value.screen === true, accessibility: value.accessibility === true, locked: value.locked === true };
+      for (const id of this.latest.keys()) if (id !== undefined && !displays.some(item => item.id === id)) this.latest.delete(id);
       this.broadcast();
       this.sync();
     } else if (value.type === "stop") {
@@ -152,8 +198,9 @@ export class Computer {
 
   status(device: DeviceInfo) {
     return { name: this.host.hostID, enabled: this.enabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
-      display: this.state.display, local: device.id === localDeviceID,
-      sessions: [...this.viewers.values()].map(viewer => ({ device: viewer.device.name, since: new Date(viewer.since).toISOString(), you: viewer.device.id === device.id })) };
+      display: this.state.display, displays: this.state.displays, local: device.id === localDeviceID,
+      sessions: [...this.viewers.values()].filter(viewer => !viewer.preview)
+        .map(viewer => ({ device: viewer.device.name, since: new Date(viewer.since).toISOString(), you: viewer.device.id === device.id })) };
   }
 
   async route(request: Request, url: URL, parts: string[], device: DeviceInfo) {
@@ -189,30 +236,36 @@ export class Computer {
   }
 
   private stream(request: Request, url: URL, device: DeviceInfo) {
+    const preview = url.searchParams.get("preview") === "1";
+    if (preview && device.id !== localDeviceID) throw new HTTPError(403, "Only the Host computer previews its own screens.");
     this.ready();
     const width = clamp(Math.round(Number(url.searchParams.get("width")) || 1280), 320, 3840), height = clamp(Math.round(Number(url.searchParams.get("height")) || 800), 240, 2400);
-    let latest: Frame | undefined, wake: (() => void) | undefined, stopped = false, ending: EndReason | undefined;
-    const notices: { event: string; data: unknown }[] = [];
-    const viewer: Viewer = { id: crypto.randomUUID(), device, token: requestToken(request, this.host.browserCookieName), since: Date.now(), width, height,
-      touch: { pending: null, dragging: false, last: null, pair: null },
-      frame: frame => { latest = frame; wake?.(); },
+    let wake: (() => void) | undefined, stopped = false, ending: EndReason | undefined;
+    const frames = new Map<number | undefined, Frame>(), notices: { event: string; data: unknown }[] = [];
+    const deliver = (frame: Frame) => { frames.set(frame.display, frame); wake?.(); };
+    const limit = preview ? throttled(deliver, previewInterval) : undefined;
+    const viewer: Viewer = { id: crypto.randomUUID(), device, token: requestToken(request, this.host.browserCookieName), since: Date.now(), width, height, preview,
+      touch: { pending: null, dragging: false, last: null, pair: null, display: undefined },
+      frame: limit?.push ?? deliver,
       notice: (event, data) => { notices.push({ event, data }); wake?.(); },
       end: reason => { ending ??= reason; wake?.(); } };
+    const kind = preview ? "screen preview" : "remote session";
     const finish = () => {
       if (stopped) return;
       stopped = true;
+      limit?.stop();
       request.signal.removeEventListener("abort", finish);
       if (this.viewers.delete(viewer.id)) {
-        this.host.logs.info("computer", `remote session ended device=${device.id} reason=${ending ?? "closed"}`);
+        this.host.logs.info("computer", `${kind} ended device=${device.id} reason=${ending ?? "closed"}`);
         this.sync();
       }
       wake?.();
     };
     request.signal.addEventListener("abort", finish, { once: true });
     this.viewers.set(viewer.id, viewer);
-    this.host.logs.info("computer", `remote session started device=${device.id}`);
+    this.host.logs.info("computer", `${kind} started device=${device.id}`);
     this.sync();
-    if (this.latest) viewer.frame(this.latest);
+    for (const frame of this.latest.values()) viewer.frame(frame);
     const send = (controller: ReadableStreamDefaultController<Uint8Array>, event: string, data: unknown) =>
       controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
     const body = new ReadableStream<Uint8Array>({
@@ -221,7 +274,7 @@ export class Computer {
         send(controller, "status", this.status(device));
       },
       pull: async controller => {
-        if (!latest && !notices.length && !ending && !stopped) await new Promise<void>(resolve => {
+        if (!frames.size && !notices.length && !ending && !stopped) await new Promise<void>(resolve => {
           const timer = setTimeout(resolve, 15_000);
           wake = () => { clearTimeout(timer); resolve(); };
         });
@@ -229,7 +282,7 @@ export class Computer {
         if (stopped) { try { controller.close(); } catch {} return; }
         for (const notice of notices.splice(0)) send(controller, notice.event, notice.data);
         if (ending) { send(controller, "end", { reason: ending }); finish(); try { controller.close(); } catch {} return; }
-        if (latest) { const frame = latest; latest = undefined; send(controller, "frame", frame); return; }
+        if (frames.size) { for (const frame of frames.values()) send(controller, "frame", frame); frames.clear(); return; }
         controller.enqueue(encoder.encode(": keep-alive\n\n"));
       },
       cancel: () => finish(),
@@ -239,19 +292,30 @@ export class Computer {
 
   private async input(request: Request, device: DeviceInfo) {
     const body = await payload<Record<string, unknown>>(request);
-    const viewer = [...this.viewers.values()].filter(item => item.device.id === device.id).at(-1);
+    const viewer = [...this.viewers.values()].filter(item => item.device.id === device.id && !item.preview).at(-1);
     if (!viewer || !this.bridge || !this.enabled) throw new HTTPError(409, "Open the Desktop page to control this computer.");
     if (!this.state.accessibility) throw new HTTPError(409, "Allow Accessibility for OpenOx on the Host computer.");
     for (const event of this.translate(viewer, body)) this.bridge.send(JSON.stringify({ type: "input", event }));
     return json({ ok: true });
   }
 
-  /** The viewer's input in the browser viewer's shapes, as mouse, scroll, text and key events in 0–1 screen coordinates. */
+  /** The display that pointer input targets: none means the main display, and an ID must be one the bridge reported. */
+  private target(id: unknown) {
+    if (id === undefined) return undefined;
+    const display = this.state.displays.find(item => item.id === id);
+    if (!display) throw new HTTPError(400, "That display isn't connected to the Host computer.");
+    return display;
+  }
+
+  /** The viewer's input in the browser viewer's shapes, as mouse, scroll, text and key events in 0–1 coordinates of a display. */
   private translate(viewer: Viewer, body: Record<string, unknown>): DesktopInput[] {
-    const display = this.state.display, frame = this.lastFrame;
+    const target = ["mouse", "tap", "scroll", "touch"].includes(body.type as string) ? this.target(body.display) : undefined;
+    const main = this.state.displays.find(item => item.main);
+    const display = target ?? main ?? this.state.display, frame = this.frameSizes.get(target?.id ?? main?.id);
     const scale = display && frame && frame.width > 0 ? display.width / frame.width : 1;
-    const mouse = (kind: "move" | "down" | "up", point: Point, button: "none" | "left" | "right" = "none", clicks = 0): DesktopInput =>
-      ({ type: "mouse", kind, x: point.x, y: point.y, button, clicks, modifiers: 0 });
+    const on = (id: number | undefined) => id === undefined ? {} : { display: id };
+    const mouse = (kind: "move" | "down" | "up", point: Point, button: "none" | "left" | "right" = "none", clicks = 0, at = on(target?.id)): DesktopInput =>
+      ({ type: "mouse", kind, x: point.x, y: point.y, button, clicks, modifiers: 0, ...at });
     const click = (point: Point, button: "left" | "right"): DesktopInput[] => [mouse("move", point), mouse("down", point, button, 1), mouse("up", point, button, 1)];
     switch (body.type) {
       case "mouse": {
@@ -260,13 +324,13 @@ export class Computer {
         if (kind && unit(body.x) && unit(body.y) && ["none", "left", "middle", "right"].includes(body.button as string)
           && Number.isInteger(body.clicks) && (body.clicks as number) >= 0 && (body.clicks as number) <= 3
           && Number.isInteger(body.modifiers) && (body.modifiers as number) >= 0 && (body.modifiers as number) <= 15)
-          return [{ type: "mouse", kind, x: body.x, y: body.y, button: body.button as "none" | "left" | "middle" | "right", clicks: body.clicks as number, modifiers: body.modifiers as number }];
+          return [{ type: "mouse", kind, x: body.x, y: body.y, button: body.button as "none" | "left" | "middle" | "right", clicks: body.clicks as number, modifiers: body.modifiers as number, ...on(target?.id) }];
         break;
       }
       case "tap": if (unit(body.x) && unit(body.y)) return click({ x: body.x, y: body.y }, "left"); break;
       case "scroll":
         if (unit(body.x) && unit(body.y) && finite(body.deltaX) && finite(body.deltaY))
-          return [{ type: "scroll", x: body.x, y: body.y, deltaX: Math.round(clamp(body.deltaX * scale, -5_000, 5_000)), deltaY: Math.round(clamp(body.deltaY * scale, -5_000, 5_000)) }];
+          return [{ type: "scroll", x: body.x, y: body.y, deltaX: Math.round(clamp(body.deltaX * scale, -5_000, 5_000)), deltaY: Math.round(clamp(body.deltaY * scale, -5_000, 5_000)), ...on(target?.id) }];
         break;
       case "text": if (typeof body.text === "string" && body.text && body.text.length <= 4_000) return [{ type: "text", text: body.text }]; break;
       case "key": if (typeof body.key === "string" && isDesktopKey(body.key)) return [{ type: "key", key: body.key }]; break;
@@ -276,6 +340,10 @@ export class Computer {
           && finite(event.at) && Array.isArray(event.points) && event.points.length <= 10 && event.points.every(point => isObject(point) && unit(point.x) && unit(point.y)));
         if (!valid) break;
         const out: DesktopInput[] = [], touch = viewer.touch, height = display?.height ?? frame?.height ?? 800, width = display?.width ?? frame?.width ?? 1280;
+        if (touch.display !== target?.id) {
+          if (touch.dragging && touch.last) out.push(mouse("up", touch.last, "left", 1, on(touch.display)));
+          Object.assign(touch, { pending: null, dragging: false, last: null, pair: null, display: target?.id });
+        }
         for (const event of events as { kind: string; at: number; points: Point[] }[]) {
           const points = event.points;
           if (points.length >= 2) {
@@ -284,7 +352,7 @@ export class Computer {
             touch.pending = null; touch.dragging = false;
             const center = { x: points.reduce((sum, point) => sum + point.x, 0) / points.length, y: points.reduce((sum, point) => sum + point.y, 0) / points.length };
             if (touch.pair && event.kind === "move") out.push({ type: "scroll", x: center.x, y: center.y,
-              deltaX: Math.round(clamp((touch.pair.x - center.x) * width, -5_000, 5_000)), deltaY: Math.round(clamp((touch.pair.y - center.y) * height, -5_000, 5_000)) });
+              deltaX: Math.round(clamp((touch.pair.x - center.x) * width, -5_000, 5_000)), deltaY: Math.round(clamp((touch.pair.y - center.y) * height, -5_000, 5_000)), ...on(target?.id) });
             touch.pair = event.kind === "end" || event.kind === "cancel" ? null : center;
             continue;
           }
@@ -312,17 +380,23 @@ export class Computer {
     throw new HTTPError(400, "Unsupported desktop input");
   }
 
+  /** A JPEG, or a display's ID in four big-endian bytes and then its JPEG; a bare JPEG is the main display's. */
   private frame(bytes: Uint8Array) {
     if (!this.viewers.size || bytes.length > 8 * 1024 * 1024) return;
-    const size = jpegSize(bytes);
+    const displays = this.state.displays, bare = bytes[0] === 0xff && bytes[1] === 0xd8;
+    const id = bare ? (displays.find(item => item.main) ?? displays[0])?.id : bytes.length > 4 ? new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0) : undefined;
+    if (!bare && !displays.some(item => item.id === id)) return;
+    const jpeg = bare ? bytes : bytes.subarray(4), size = jpegSize(jpeg);
     if (!size) return;
-    this.lastFrame = size;
-    const frame = this.latest = { data: Buffer.from(bytes).toString("base64"), ...size };
+    this.frameSizes.set(id, size);
+    const frame: Frame = { data: Buffer.from(jpeg).toString("base64"), ...size, ...id === undefined ? {} : { display: id } };
+    this.latest.set(id, frame);
     for (const viewer of this.viewers.values()) viewer.frame(frame);
   }
 
+  /** Stop at the Host computer ends remote sessions; its own preview stays. */
   private endAll(reason: EndReason) {
-    for (const viewer of [...this.viewers.values()]) viewer.end(reason);
+    for (const viewer of [...this.viewers.values()]) if (reason !== "stopped" || !viewer.preview) viewer.end(reason);
   }
 
   private async recheck() {
@@ -339,15 +413,24 @@ export class Computer {
 
   private sync() {
     if (!this.bridge) return;
-    const viewers = [...this.viewers.values()];
+    const viewers = [...this.viewers.values()], watchers = viewers.filter(item => !item.preview);
     const capturing = this.enabled && this.state.screen && !this.state.locked && viewers.length > 0;
-    if (!capturing) this.latest = null;
-    const capture = JSON.stringify(capturing ? { type: "capture", on: true, maxWidth: clamp(Math.max(...viewers.map(item => item.width)), 320, 1920),
-      maxHeight: clamp(Math.max(...viewers.map(item => item.height)), 240, 1200), fps: 10 } : { type: "capture", on: false });
-    const sessions = JSON.stringify({ type: "sessions", devices: [...new Set(viewers.map(item => item.device.name))] });
+    if (!capturing) this.latest.clear();
+    const capture = JSON.stringify(capturing ? this.capture(viewers, watchers.length ? 10 : 1) : { type: "capture", on: false });
+    const sessions = JSON.stringify({ type: "sessions", devices: [...new Set(watchers.map(item => item.device.name))] });
     const enabled = JSON.stringify({ type: "enabled", on: this.enabled });
     for (const [key, value] of [["enabled", enabled], ["capture", capture], ["sessions", sessions]] as const) {
       if (this.sent[key] !== value) { this.sent[key] = value; this.bridge.send(value); }
     }
+  }
+
+  /** Each display at its share of the largest viewer's stage; a bridge that reports no displays captures its main display to fit the stage. */
+  private capture(viewers: Viewer[], fps: number) {
+    const displays = this.state.displays;
+    if (!displays.length) return { type: "capture", on: true, maxWidth: clamp(Math.max(...viewers.map(item => item.width)), 320, 1920),
+      maxHeight: clamp(Math.max(...viewers.map(item => item.height)), 240, 1200), fps };
+    const box = arrangement(displays), scale = Math.max(...viewers.map(item => Math.min(item.width / box.width, item.height / box.height)));
+    return { type: "capture", on: true, fps, displays: displays.map(display => ({ id: display.id,
+      maxWidth: clamp(Math.round(display.width * scale), 64, 1920), maxHeight: clamp(Math.round(display.height * scale), 64, 1200) })) };
   }
 }
