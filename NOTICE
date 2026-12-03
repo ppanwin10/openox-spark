@@ -1,0 +1,6 @@
+This product includes software adapted from ReLand
+(https://github.com/ppanwin10/ReLand), Copyright 2026 Land AI LLC,
+licensed under the Apache License, Version 2.0.
+
+- apps/native/macOS/ComputerBridge.swift adapts ReLandHostCore's
+  ScreenCaptureJPEGFrameSource, CGEventInputSink and PointerCoordinateMapper.

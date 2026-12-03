@@ -8,6 +8,9 @@ import ScreenCaptureKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+// Capture and input are adapted from ReLand's ReLandHostCore (ScreenCaptureJPEGFrameSource, CGEventInputSink and
+// PointerCoordinateMapper), Copyright 2026 Land AI LLC, Apache License 2.0; see NOTICE.
+
 /// Decision 0049: the computer bridge for remote control. The Mac app holds Screen Recording and Accessibility and connects to its own Host
 /// over loopback with the secret that Host writes at every start (`computer-bridge.json`, only while OPENOX_REMOTE_CONTROL is on). It captures
 /// only while a paired device watches, and shows who is in control with a Stop button.
@@ -179,17 +182,23 @@ final class ComputerBridge {
 
 /// The main display through ScreenCaptureKit, as JPEG. ScreenCaptureKit delivers a frame only when the screen changes.
 nonisolated final class ScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    private struct Request: Equatable {
+        let maxWidth: Int, maxHeight: Int, fps: Int
+    }
+
     var onFrame: (@Sendable (Data) -> Void)?
     private let queue = DispatchQueue(label: "ai.openox.screen-frames")
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let lock = NSLock()
     private var stream: SCStream?
-    private var signature = ""
+    private var running: Request?
+    private var wanted: Request?
+    private var retries = 0
 
     func start(maxWidth: Int, maxHeight: Int, fps: Int) async {
-        let wanted = "\(maxWidth)x\(maxHeight)@\(fps)"
-        if lock.withLock({ stream != nil && signature == wanted }) { return }
-        await stop()
+        let request = Request(maxWidth: maxWidth, maxHeight: maxHeight, fps: fps)
+        if lock.withLock({ () -> Bool in wanted = request; return stream != nil && running == request }) { return }
+        await halt()
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else { return }
@@ -204,15 +213,20 @@ nonisolated final class ScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate
             let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: configuration, delegate: self)
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
             try await stream.startCapture()
-            lock.withLock { self.stream = stream; signature = wanted }
+            lock.withLock { self.stream = stream; running = request }
         } catch {}
     }
 
     func stop() async {
+        lock.withLock { wanted = nil }
+        await halt()
+    }
+
+    private func halt() async {
         let stream = lock.withLock { () -> SCStream? in
             let current = self.stream
             self.stream = nil
-            signature = ""
+            running = nil
             return current
         }
         try? await stream?.stopCapture()
@@ -224,11 +238,26 @@ nonisolated final class ScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate
               let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete, let pixels = sampleBuffer.imageBuffer else { return }
         let image = CIImage(cvPixelBuffer: pixels)
         guard let picture = context.createCGImage(image, from: image.extent), let jpeg = Self.jpeg(picture) else { return }
+        lock.withLock { retries = 0 }
         onFrame?(jpeg)
     }
 
+    /// The system can stop a stream (for example when the display changes). The Host asks for capture only when its viewers change,
+    /// so the bridge starts it again itself, a few times until a frame arrives.
     func stream(_ stream: SCStream, didStopWithError error: any Error) {
-        lock.withLock { if self.stream === stream { self.stream = nil; signature = "" } }
+        let retry = lock.withLock { () -> Request? in
+            guard self.stream === stream else { return nil }
+            self.stream = nil
+            running = nil
+            retries += 1
+            return retries <= 3 ? wanted : nil
+        }
+        guard let retry else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            guard lock.withLock({ wanted == retry && self.stream == nil }) else { return }
+            await start(maxWidth: retry.maxWidth, maxHeight: retry.maxHeight, fps: retry.fps)
+        }
     }
 
     private static func jpeg(_ image: CGImage) -> Data? {

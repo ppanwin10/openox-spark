@@ -3782,7 +3782,7 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
   - a lost bridge removes the item and reconnects;
   - Chinese reads "QA iPhone 正在控制", "停止" and "远程控制已打开".
 - **Rendered notice:** reviewed in English and Chinese.
-- **Result:** 16 checks pass. Two (Stop pressed through Accessibility) were skipped because the Mac's screen was locked during the run, so the other checks read the indicators and draw the notice through DEBUG automation instead of the screen.
+- **Result:** all 18 checks pass. The first run was on a locked screen, so the checks read the indicators and draw the notice through DEBUG automation. A later run on the unlocked screen also passed the Accessibility checks: the notice exposes its text and Stop, and pressing Stop sends `stop` to the Host.
 
 **Fixed during RC-11:**
 - the SwiftUI `MenuBarExtra` never appeared, because a constant scene binding isn't re-read; it is now an `NSStatusItem` driven by the bridge;
@@ -3790,8 +3790,9 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 - with the gate off, an old bridge secret kept the app retrying; the Host now removes it;
 - a viewer joining a still screen waited for a change; the Host now sends it the latest frame.
 
+**Code origin:** capture and input are adapted from ReLand's `ReLandHostCore`, with attribution in `NOTICE` (0049). Following ReLand's own handling, capture now restarts itself when the system stops the stream, up to three times before a frame arrives.
+
 **Still needs the owner at the Mac:**
-- pressing Stop on the notice and the menu through Accessibility on an unlocked screen;
 - RC-11 with permissions: Screen Recording and Accessibility granted to the installed app, then live screen and input in a test-owned window from the browser and the iPhone app.
 
 ## UX-B2 Search / Agent state packet (V2 execution contract)
