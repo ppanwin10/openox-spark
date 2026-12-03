@@ -27,6 +27,7 @@ final class ComputerBridge {
     /// The Host named the displays to capture, so each frame starts with its display's ID; an older Host reads only the main display's bare JPEGs.
     private var tagged = true
     private var input = DesktopInput()
+    private var releasing: Task<Void, Never>?
     private var loop: Task<Void, Never>?
     private var locked = ComputerBridge.screenLocked()
     private var lastStatus = ""
@@ -63,6 +64,24 @@ final class ComputerBridge {
                 if let secret = ComputerBridge.secret(in: host.dataURL) { await self.connect(port: host.settings.port, secret: secret) }
                 try? await Task.sleep(for: .seconds(3))
             }
+        }
+    }
+
+    /// Decision 0055: a viewer's held modifier keys never stay down without it: released when the Host goes, when no device is connected,
+    /// and after 30 seconds without input.
+    private func releaseKeys() {
+        releasing?.cancel()
+        releasing = nil
+        if input.holding { input.release() }
+    }
+
+    private func releaseKeysLater() {
+        releasing?.cancel()
+        guard input.holding else { releasing = nil; return }
+        releasing = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled else { return }
+            self?.releaseKeys()
         }
     }
 
@@ -117,6 +136,7 @@ final class ComputerBridge {
         watcher.cancel()
         socket.cancel(with: .goingAway, reason: nil)
         if self.socket === socket { self.socket = nil }
+        releaseKeys()
         cancelledCommands.formUnion(runningCommands)
         await capture([:])
         remoteOn = false
@@ -148,9 +168,13 @@ final class ComputerBridge {
         case "capture":
             if message["on"] as? Bool == true, CGPreflightScreenCaptureAccess() { await capture(message) } else { await capture([:]) }
         case "input":
-            if let event = message["event"] as? [String: Any], AXIsProcessTrusted() { input.handle(event) }
+            if let event = message["event"] as? [String: Any], AXIsProcessTrusted() {
+                input.handle(event)
+                releaseKeysLater()
+            }
         case "sessions":
             controllers = message["devices"] as? [String] ?? []
+            if controllers.isEmpty { releaseKeys() }
             showIndicators()
         case "agent":
             agentChat = message["on"] as? Bool != true ? nil : message["mainChat"] as? Bool == true ? String(localized: "Main chat") : message["chat"] as? String ?? ""
@@ -374,19 +398,53 @@ nonisolated final class ScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate
 }
 
 /// Mouse, scroll, text and keys from a viewer, in 0–1 coordinates of the display the event names (else the main display), as CGEvents (needs Accessibility).
+/// Decision 0055: modifier keys a viewer holds are pressed as real keys and added to its keys, clicks and scrolls, as a keyboard attached to this Mac would.
 struct DesktopInput {
     nonisolated static let marker: Int64 = 0x4F58_4F58
     private var held: CGMouseButton?
+    private(set) var heldKeys: CGEventFlags = []
+    var holding: Bool { !heldKeys.isEmpty }
 
     mutating func handle(_ event: [String: Any]) {
         switch event["type"] as? String {
         case "mouse": mouse(event)
         case "scroll": scroll(event)
         case "text": if let text = event["text"] as? String { Self.type(text) }
-        case "key": if let key = event["key"] as? String { Self.press(key) }
+        case "key": if let key = event["key"] as? String { press(key) }
+        case "modifiers": hold(Self.flags(names: event["held"] as? [String] ?? []))
         default: break
         }
     }
+
+    private static let modifierKeys: [(CGEventFlags, CGKeyCode)] = [(.maskCommand, 55), (.maskShift, 56), (.maskAlternate, 58), (.maskControl, 59)]
+
+    private static func flags(names: [String]) -> CGEventFlags {
+        var flags: CGEventFlags = []
+        for name in names {
+            switch name {
+            case "Meta": flags.insert(.maskCommand)
+            case "Control": flags.insert(.maskControl)
+            case "Alt": flags.insert(.maskAlternate)
+            case "Shift": flags.insert(.maskShift)
+            default: break
+            }
+        }
+        return flags
+    }
+
+    /// Presses or releases each modifier key whose state changes, so this Mac sees it held until it's let go.
+    mutating func hold(_ target: CGEventFlags) {
+        for (flag, code) in Self.modifierKeys where heldKeys.contains(flag) != target.contains(flag) {
+            let down = target.contains(flag)
+            if down { heldKeys.insert(flag) } else { heldKeys.remove(flag) }
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
+            event.type = .flagsChanged
+            event.flags = heldKeys
+            Self.post(event)
+        }
+    }
+
+    mutating func release() { hold([]) }
 
     private static func point(_ event: [String: Any]) -> CGPoint? {
         guard let x = (event["x"] as? NSNumber)?.doubleValue, let y = (event["y"] as? NSNumber)?.doubleValue else { return nil }
@@ -430,7 +488,7 @@ struct DesktopInput {
         }
         guard let posted = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: which) else { return }
         if kind != "move" { posted.setIntegerValueField(.mouseEventClickState, value: Int64(max((event["clicks"] as? NSNumber)?.intValue ?? 1, 1))) }
-        posted.flags = Self.flags((event["modifiers"] as? NSNumber)?.intValue ?? 0)
+        posted.flags = Self.flags((event["modifiers"] as? NSNumber)?.intValue ?? 0).union(heldKeys)
         Self.post(posted)
     }
 
@@ -440,7 +498,10 @@ struct DesktopInput {
         let x = (event["deltaX"] as? NSNumber)?.doubleValue ?? 0, y = (event["deltaY"] as? NSNumber)?.doubleValue ?? 0
         // A web wheel delta is positive downwards; a scroll-wheel event is positive upwards.
         if let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(clamping: Int(-y.rounded())),
-                               wheel2: Int32(clamping: Int(-x.rounded())), wheel3: 0) { Self.post(wheel) }
+                               wheel2: Int32(clamping: Int(-x.rounded())), wheel3: 0) {
+            wheel.flags = heldKeys
+            Self.post(wheel)
+        }
     }
 
     private static func type(_ text: String) {
@@ -448,6 +509,8 @@ struct DesktopInput {
             for down in [true, false] {
                 guard let key = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { continue }
                 units.withUnsafeBufferPointer { key.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
+                // Typed text never carries a held ⌘, ⌃ or ⌥, which would turn it into a shortcut.
+                key.flags = []
                 post(key)
             }
         }
@@ -470,11 +533,19 @@ struct DesktopInput {
         "F1": 122, "F2": 120, "F3": 99, "F4": 118, "F5": 96, "F6": 97, "F7": 98, "F8": 100, "F9": 101, "F10": 109, "F11": 103, "F12": 111,
     ]
 
-    /// A key such as `ControlOrMeta+c` or `Alt+Shift+ArrowLeft`; on a Mac, ControlOrMeta is Command.
-    private static func press(_ key: String) {
+    /// Keys a keyboard sends with the fn flag (and the arrows with the keypad flag too). macOS matches Mission Control, the Spaces shortcuts
+    /// and Show Desktop with these flags, so a key without them may never reach those shortcuts.
+    private static func functionFlags(_ base: String) -> CGEventFlags {
+        if base.hasPrefix("Arrow") { return [.maskSecondaryFn, .maskNumericPad] }
+        if ["Home", "End", "PageUp", "PageDown", "Delete"].contains(base) || (base.count > 1 && base.hasPrefix("F") && Int(base.dropFirst()) != nil) { return .maskSecondaryFn }
+        return []
+    }
+
+    /// A key such as `ControlOrMeta+c` or `Alt+Shift+ArrowLeft`, with any held modifiers; on a Mac, ControlOrMeta is Command.
+    private func press(_ key: String) {
         var parts = key.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
-        guard let base = parts.popLast(), let code = keyCodes[base] else { return }
-        var flags: CGEventFlags = []
+        guard let base = parts.popLast(), let code = Self.keyCodes[base] else { return }
+        var flags = heldKeys.union(Self.functionFlags(base))
         for part in parts {
             switch part {
             case "ControlOrMeta", "Meta": flags.insert(.maskCommand)
@@ -487,12 +558,20 @@ struct DesktopInput {
         for down in [true, false] {
             guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
             event.flags = flags
-            post(event)
+            Self.post(event)
         }
     }
 
+    #if DEBUG
+    /// Automation checks collect the events here instead of posting them, so nothing reaches the Mac (DebugAutomation `input-check`).
+    nonisolated(unsafe) static var sink: ((CGEvent) -> Void)?
+    #endif
+
     private static func post(_ event: CGEvent) {
         event.setIntegerValueField(.eventSourceUserData, value: marker)
+        #if DEBUG
+        if let sink { sink(event); return }
+        #endif
         event.post(tap: .cghidEventTap)
     }
 }

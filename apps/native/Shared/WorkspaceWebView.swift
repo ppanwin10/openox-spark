@@ -140,6 +140,8 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         HostTrust.response(to: challenge, origin: host.origin, fingerprint: host.caFingerprint)
     }
 
+    // A page that leaves or reloads takes its full-screen control with it.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { if !isPopup { model.fullControl = false } }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { navigationFailed(error) }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { navigationFailed(error) }
 
@@ -247,6 +249,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         guard message.frameInfo.isMainFrame, owns(message.frameInfo.securityOrigin),
               let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
         if action == "hosts" { model.sheet = .hosts }
+        if action == "full-control", !isPopup { model.fullControl = body["on"] as? Bool == true }
     }
 
     private static func safeName(_ suggested: String) -> String {
@@ -288,7 +291,8 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         (() => {
           const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(bridgeName);
           if (!handler) return;
-          const shell = Object.freeze({ platform: "\(platform)", version: "\(version)", showHosts() { handler.postMessage({ action: "hosts" }); } });
+          const shell = Object.freeze({ platform: "\(platform)", version: "\(version)", showHosts() { handler.postMessage({ action: "hosts" }); },
+            fullControl(on) { handler.postMessage({ action: "full-control", on: on === true }); } });
           Object.defineProperty(window, "\(bridgeName)", { value: shell, writable: false, configurable: false });
         })();
         """

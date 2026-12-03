@@ -21,11 +21,15 @@ export type DesktopInput =
   | { type: "mouse"; kind: "move" | "down" | "up"; x: number; y: number; button: "none" | "left" | "middle" | "right"; clicks: number; modifiers: number; display?: number }
   | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number; display?: number }
   | { type: "text"; text: string }
-  | { type: "key"; key: string };
+  | { type: "key"; key: string }
+  | { type: "modifiers"; held: Modifier[] };
+/** Decision 0055: the modifier keys a viewer holds down, as on a keyboard; the bridge presses and releases the real keys. */
+type Modifier = "Meta" | "Control" | "Alt" | "Shift";
 type Touch = { pending: (Point & { at: number }) | null; dragging: boolean; last: Point | null; pair: Point | null; display: number | undefined };
 export type CommandResult = { ok: true; data: unknown } | { ok: false; error: string; message?: string };
 /** A preview is the Host computer's own view of its screens: no session, no input, about a frame a second. */
 type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since: number; width: number; height: number; preview: boolean; touch: Touch; control: boolean;
+  held: Modifier[];
   frame(frame: Frame): void; notice(event: string, data: unknown): void; end(reason: EndReason): void };
 type AgentState = { kind: "working" } | { kind: "paused"; by: "local" | "control" } | { kind: "stopped"; by: "mac" | "off" };
 export type ChatLabel = { chat: string; mainChat: boolean };
@@ -41,6 +45,12 @@ const isObject = (value: unknown): value is Record<string, unknown> => !!value &
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 const specialKeys = new Set(["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Delete", "Home", "End", "PageUp", "PageDown", "Space"]);
 const keyModifiers = new Set(["ControlOrMeta", "Control", "Alt", "Shift"]);
+const heldModifiers: ReadonlySet<string> = new Set<Modifier>(["Meta", "Control", "Alt", "Shift"]);
+/** A viewer's held modifier keys: at most the four, each once, in a stable order. */
+function heldOf(value: unknown) {
+  if (!Array.isArray(value) || value.length > 4 || !value.every(item => typeof item === "string" && heldModifiers.has(item))) return null;
+  return [...new Set(value as Modifier[])].sort();
+}
 const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const holdForRightClick = 600, dragStart = 0.012, previewInterval = 1_000;
 const appRules: ReadonlySet<string> = new Set<AppRule>(["allow", "ask", "block"]);
@@ -119,7 +129,7 @@ export class Computer {
   private readonly frameSizes = new Map<number | undefined, Size>();
   /** Each display's newest frame, for a viewer that joins while nothing on the screen changes (the bridge sends frames only on change). */
   private readonly latest = new Map<number | undefined, Frame>();
-  private sent = { capture: "", sessions: "", enabled: "", agent: "" };
+  private sent = { capture: "", sessions: "", enabled: "", agent: "", held: "" };
   private readonly pending = new Map<string, (result: CommandResult) => void>();
   private commands = 0;
   private task: (AgentTask & { readonly stop: AbortController }) | null = null;
@@ -278,7 +288,7 @@ export class Computer {
   opened(socket: ServerWebSocket<BridgeSocket>) {
     if (this.bridge) { socket.close(4409, "Another bridge is connected"); return; }
     this.bridge = socket;
-    this.sent = { capture: "", sessions: "", enabled: "", agent: "" };
+    this.sent = { capture: "", sessions: "", enabled: "", agent: "", held: "" };
     this.host.logs.info("computer", "bridge connected");
     this.sync();
   }
@@ -398,7 +408,7 @@ export class Computer {
     const deliver = (frame: Frame) => { frames.set(frame.display, frame); wake?.(); };
     const limit = preview ? throttled(deliver, previewInterval) : undefined;
     const viewer: Viewer = { id: crypto.randomUUID(), device, token: requestToken(request, this.host.browserCookieName), since: Date.now(), width, height, preview,
-      touch: { pending: null, dragging: false, last: null, pair: null, display: undefined }, control: false,
+      touch: { pending: null, dragging: false, last: null, pair: null, display: undefined }, control: false, held: [],
       frame: limit?.push ?? deliver,
       notice: (event, data) => { notices.push({ event, data }); wake?.(); },
       end: reason => { ending ??= reason; wake?.(); } };
@@ -411,6 +421,7 @@ export class Computer {
       if (this.viewers.delete(viewer.id)) {
         this.host.logs.info("computer", `${kind} ended device=${device.id} reason=${ending ?? "closed"}`);
         this.sync();
+        if (viewer.held.length) this.sendHeld();
         if (viewer.control) this.agentChanged();
       }
       wake?.();
@@ -449,10 +460,26 @@ export class Computer {
     const viewer = [...this.viewers.values()].filter(item => item.device.id === device.id && !item.preview).at(-1);
     if (!viewer || !this.bridge || !this.enabled) throw new HTTPError(409, "Open the Desktop page to control this computer.");
     if (!this.state.accessibility) throw new HTTPError(409, "Allow Accessibility for OpenOx on the Host computer.");
+    if (body.type === "modifiers") {
+      const held = heldOf(body.held);
+      if (!held) throw new HTTPError(400, "Send the modifier keys held down: any of Meta, Control, Alt and Shift.");
+      viewer.held = held;
+      if (held.length) this.take(viewer, true);
+      this.sendHeld();
+      return json({ ok: true });
+    }
     const events = this.translate(viewer, body);
     this.take(viewer, true);
     for (const event of events) this.bridge.send(JSON.stringify({ type: "input", event }));
     return json({ ok: true });
+  }
+
+  /** Decision 0055: the bridge holds every modifier key any viewer holds, and an empty set releases them all. */
+  private sendHeld() {
+    const held = [...new Set([...this.viewers.values()].flatMap(viewer => viewer.held))].sort(), key = held.join("+");
+    if (key === this.sent.held) return;
+    this.sent.held = key;
+    this.bridge?.send(JSON.stringify({ type: "input", event: { type: "modifiers", held } }));
   }
 
   private async control(request: Request, device: DeviceInfo) {

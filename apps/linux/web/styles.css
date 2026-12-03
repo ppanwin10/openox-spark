@@ -1661,8 +1661,49 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .desktop-displays { display: none; }
 }
 .desktop-bar { display: flex; align-items: center; gap: 8px; }
-.desktop-bar[hidden], .desktop-keys[hidden] { display: none; }
-.desktop-keys { border-top: 0; padding: 0; }
+.desktop-bar[hidden] { display: none; }
+/* Decision 0055: control fills the screen; the Mac's screens take the space above the keys and the toolbar, which never cover its Dock or menu bar. */
+:root[data-control-view], :root[data-control-view] body { overflow: hidden; }
+.control-view { position: fixed; top: 0; left: 0; right: 0; height: 100dvh; z-index: 55; display: flex; flex-direction: column; background: #000; color: #fff; outline: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); color-scheme: dark; }
+/* With the device keyboard up, the bottom inset sits under the keyboard; the view already ends above it. */
+:root[data-control-view] .control-view:has(.control-typing:focus) { padding-bottom: 0; }
+.control-screens { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
+.control-view .desktop-stage { flex: 1 1 auto; width: 100%; height: 100%; min-height: 0; max-height: none; aspect-ratio: auto; border-radius: 0; background: #000; box-shadow: none; }
+.control-toolbar { flex: none; display: flex; justify-content: center; gap: 2px; padding: 6px 6px 4px; background: #1c1c1e; overflow-x: auto; scrollbar-width: none; }
+.control-tool { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; height: 44px; padding: 0 10px; border: 0; border-radius: 12px;
+  background: transparent; color: #fff; font: 600 14px/18px var(--font-rounded); cursor: pointer; }
+.control-tool:hover { background: rgb(255 255 255 / 0.08); }
+.control-tool[aria-pressed="true"], .control-tool[aria-expanded="true"] { background: rgb(255 255 255 / 0.18); }
+.control-tool[hidden] { display: none; }
+.control-tool:focus-visible, .control-key:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.control-glyph { font: 600 19px/20px var(--font-rounded); }
+.control-tool-label { display: none; white-space: nowrap; }
+@media (min-width: 760px) { .control-tool-label { display: inline; } }
+.control-keys-panel { flex: none; display: grid; gap: 6px; padding: 8px; background: #121214; border-top: 1px solid rgb(255 255 255 / 0.08); }
+.control-keys-panel[hidden] { display: none; }
+.control-keys-row { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+@media (min-width: 760px) { .control-keys-row { justify-content: center; } .control-hint { text-align: center; } }
+.control-keys-gap { flex: 1 0 8px; max-width: 24px; }
+.control-key { flex: none; min-width: 44px; height: 40px; padding: 0 10px; border: 0; border-radius: 9px; background: #3a3a3c; color: #fff; font: 500 15px/1 var(--font-rounded); cursor: pointer; }
+.control-key.wide { min-width: 96px; }
+.control-key.modifier { font-size: 19px; }
+.control-key[aria-pressed="true"] { background: #fff; color: #000; }
+.control-key:active { background: #5a5a5e; }
+.control-keys-row.fn .control-key { min-width: 48px; font-size: 13px; }
+.control-hint { margin: 0 2px; font-size: 13px; line-height: 18px; color: rgb(255 255 255 / 0.78); }
+/* Phones: every key fits without scrolling, and F1–F12 take two rows of six. */
+@media (max-width: 599px) {
+  .control-keys-row { gap: 5px; }
+  .control-key { min-width: 40px; padding: 0 8px; }
+  .control-key.wide { min-width: 64px; }
+  .control-keys-gap { max-width: 4px; }
+  .control-keys-row.fn { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .control-keys-row.fn .control-key { min-width: 0; }
+}
+.control-hint[hidden] { display: none; }
+/* The device keyboard types into this field; it stays out of sight, and 16px keeps iOS from zooming. */
+.control-typing { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; font-size: 16px; caret-color: transparent; }
 .muse-desktop-thumb { display: grid; place-items: center; color: var(--text-secondary); background: var(--surface-secondary); }
 @media (max-width: 599px) {
   .muse-desktop-page { padding: 16px 12px 12px; gap: 10px; overflow-y: auto; }

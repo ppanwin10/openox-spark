@@ -336,7 +336,8 @@ test("Computer page CP-03 a paired phone at 390 opens Computer from the menu she
       await page.locator('[data-testid="computer-screen"] [data-testid="desktop-stage"][data-live="true"]').waitFor();
       expect(await page.getByTestId("desktop-displays").locator("button").allInnerTexts()).toEqual(en ? ["All", "1", "2"] : ["全部", "1", "2"]);
       await page.getByTestId("desktop-control").waitFor();
-      expect(await page.getByTestId("desktop-keyboard").isVisible()).toBe(false);
+      // Decision 0055: the keyboard belongs to the full-screen control view, which opens only with Control.
+      expect(await page.getByTestId("control-keyboard").count()).toBe(0);
 
       const agent = page.getByTestId("computer-agent");
       expect(await agent.locator("h2").innerText()).toBe(en ? "Let OpenOx use this Mac" : "让 OpenOx 使用这台 Mac");

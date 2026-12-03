@@ -57,6 +57,25 @@ extension AppModel {
             snapshot(to: URL(fileURLWithPath: value))
         case "remote":
             record("remote: \(ComputerBridge.shared.debugIndicators)")
+        case "input-check":
+            // Decision 0055: what the bridge would post for held keys, shortcuts and text, collected rather than posted.
+            var events: [[String: Any]] = []
+            DesktopInput.sink = { event in
+                events.append(["type": event.type.rawValue, "code": event.getIntegerValueField(.keyboardEventKeycode), "flags": event.flags.rawValue])
+            }
+            var input = DesktopInput()
+            let script: [[String: Any]] = [
+                ["type": "modifiers", "held": ["Meta"]], ["type": "key", "key": "Tab"], ["type": "key", "key": "Tab"], ["type": "modifiers", "held": []],
+                ["type": "key", "key": "Control+ArrowLeft"], ["type": "key", "key": "Control+ArrowUp"], ["type": "key", "key": "F11"],
+                ["type": "key", "key": "ControlOrMeta+Space"], ["type": "key", "key": "Control+ControlOrMeta+f"],
+                ["type": "modifiers", "held": ["Meta"]], ["type": "text", "text": "c"], ["type": "key", "key": "c"],
+                ["type": "modifiers", "held": ["Shift", "Meta"]], ["type": "modifiers", "held": ["Shift"]],
+            ]
+            for event in script { input.handle(event) }
+            input.release()
+            DesktopInput.sink = nil
+            let data = (try? JSONSerialization.data(withJSONObject: events)) ?? Data()
+            record("input-check: \(String(data: data, encoding: .utf8) ?? "[]")")
         case "render-notice":
             ComputerBridge.shared.debugRenderNotice(to: URL(fileURLWithPath: value))
         default:

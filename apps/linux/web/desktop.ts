@@ -1,4 +1,5 @@
 import { api, APIError, failed, formDialog } from "./client";
+import { ControlView, type ControlInput } from "./control-view";
 import type { PageHost } from "./capabilities";
 import { callout, cardChip, cardHead, setChip } from "./computer-card";
 import { DesktopDisplays } from "./desktop-displays";
@@ -14,12 +15,9 @@ export type DesktopStatus = { name: string; enabled: boolean; bridge: boolean; s
   agent?: { chat: string; mainChat?: true; state: "working" | "paused" | "stopped" } | null };
 export type DesktopFrame = { data: string; width: number; height: number; display?: number };
 export type ComputerUseStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean; local: boolean };
-type Input = PointerInput | { type: "text"; text: string } | { type: "key"; key: string };
+type Input = PointerInput | ControlInput;
 type Ended = "stopped" | "off" | "revoked" | "bridge";
 
-const specialKeys = new Set(["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Delete", "Home", "End", "PageUp", "PageDown"]);
-const codeKeys: Record<string, string> = { Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", Backquote: "`", Backslash: "\\" };
-const macViewer = /Mac|iPhone|iPad/.test(navigator.platform);
 const gestureLimit = 200;
 
 let view: DesktopView | undefined;
@@ -55,18 +53,6 @@ export async function setComputerUse(enabled: boolean): Promise<ComputerUseStatu
   } catch (error) { failed(error); return null; }
 }
 
-/** The key a viewer pressed with Command, Control or Option, as the Host's desktop key name; undefined for plain typing. */
-function desktopKey(event: KeyboardEvent) {
-  const code = event.code;
-  const base = specialKeys.has(event.key) ? event.key : event.key === " " ? "Space" : /^Key[A-Z]$/.test(code) ? code.slice(3).toLowerCase()
-    : /^Digit[0-9]$/.test(code) ? code.slice(5) : codeKeys[code] ?? (/^F([1-9]|1[0-2])$/.test(event.key) ? event.key : undefined);
-  if (!base) return undefined;
-  const parts = [event.metaKey || (event.ctrlKey && !macViewer) ? "ControlOrMeta" : null, event.ctrlKey && macViewer ? "Control" : null,
-    event.altKey ? "Alt" : null, event.shiftKey ? "Shift" : null].filter((part): part is string => !!part);
-  if (!specialKeys.has(base) && base !== "Space" && !/^F\d/.test(base) && !parts.some(part => part !== "Shift")) return undefined;
-  return [...parts, base].join("+");
-}
-
 class DesktopView {
   private readonly context: PageHost;
   private readonly page: HTMLElement;
@@ -82,8 +68,7 @@ class DesktopView {
   private readonly previewNote: HTMLElement;
   private readonly bar: HTMLElement;
   private readonly controlButton: HTMLButtonElement;
-  private readonly keyboardButton: HTMLButtonElement;
-  private readonly keys: HTMLFormElement;
+  private readonly controlView: ControlView;
   // The Computer page's Screen sharing card (decision 0054): a header chip, a one-line lead and callouts for what needs the person.
   private readonly cards: boolean;
   private readonly chip: HTMLElement;
@@ -97,12 +82,12 @@ class DesktopView {
   private closed = false;
   private outbox: Input[] = [];
   private pumping = false;
-  private typed = "";
-  private typing?: ReturnType<typeof setTimeout>;
   private retry?: ReturnType<typeof setTimeout>;
   private resizing?: ReturnType<typeof setTimeout>;
   private readonly onVisibility = () => { if (document.visibilityState === "hidden") this.disconnect(); else void this.start(); };
-  private readonly onResize = () => { clearTimeout(this.resizing); this.resizing = setTimeout(() => { if (this.events) this.connect(); }, 400); };
+  // A new size reconnects only when it asks for noticeably larger or smaller frames, and then without a gap (connect's handover).
+  private readonly onResize = () => { clearTimeout(this.resizing); this.resizing = setTimeout(() => { if (this.events && this.resized()) this.connect(true); }, 400); };
+  private requested?: { width: number; height: number };
 
   constructor(context: PageHost, control: boolean, section?: HTMLElement) {
     this.context = context;
@@ -123,53 +108,27 @@ class DesktopView {
     this.agent = h("p", { className: "desktop-agent muted", role: "status", hidden: true, "data-testid": "desktop-agent" });
     this.actions = h("div", { className: section ? "computer-card-action" : "desktop-actions", "data-testid": "desktop-actions" });
     this.controlButton = h("button", { type: "button", className: "button primary", "data-testid": "desktop-control", onclick: () => this.setControl(!this.control) }, t("desktopControl"));
-    const text = h("input", { className: "field", placeholder: t("desktopTypeHere"), "aria-label": t("desktopTypeHere"), autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-testid": "desktop-text" });
-    this.keys = h("form", { className: "viewer-keys desktop-keys", hidden: true, onsubmit: (event: Event) => {
-      event.preventDefault();
-      if (text.value) { this.send({ type: "text", text: text.value }); text.value = ""; }
-    } }, text,
-      h("button", { type: "submit", className: "button primary small", "data-testid": "desktop-send-text" }, t("sendText")),
-      h("button", { type: "button", className: "icon-button", "aria-label": t("enterKey"), title: t("enterKey"), onclick: () => this.send({ type: "key", key: "Enter" }) }, icon("enter", 18)),
-      h("button", { type: "button", className: "icon-button", "aria-label": t("eraseKey"), title: t("eraseKey"), onclick: () => this.send({ type: "key", key: "Backspace" }) }, icon("erase", 18)));
-    // Typing only reaches the Host while in control, so the keyboard appears with Control.
-    this.keyboardButton = h("button", { type: "button", className: "icon-button", hidden: true, "aria-label": t("keyboard"), title: t("keyboard"), "data-testid": "desktop-keyboard", onclick: () => {
-      this.keys.hidden = !this.keys.hidden;
-      if (!this.keys.hidden) text.focus();
-    } }, icon("keyboard", 20));
-    this.bar = h("div", { className: "desktop-bar", hidden: true, "data-testid": "desktop-bar" }, this.controlButton, this.keyboardButton);
+    // Decision 0055: Control opens the full-screen view, which has the keys, the keyboard and the ways around the Mac.
+    this.controlView = new ControlView({ name: () => this.current?.name ?? "", stage: this.stage, displays: () => this.screens.displays,
+      zoomed: () => this.screens.zoom, zoom: id => this.zoom(id), send: input => this.send(input), release: () => this.release(), end: () => this.setControl(false) });
+    this.bar = h("div", { className: "desktop-bar", hidden: true, "data-testid": "desktop-bar" }, this.controlButton);
     this.page = h("div", { className: "muse-desktop-page", "data-testid": "desktop-page", "data-mode": "watch" },
       section ? null : h("header", { className: "muse-desktop-head" }, h("h1", {}, t("museDesktop")), this.host),
       section ? this.lead : null, section ? this.notes : null,
-      this.status, section ? null : this.agent, section ? null : this.actions, this.preview, this.strip, this.stage, this.bar, this.keys);
+      this.status, section ? null : this.agent, section ? null : this.actions, this.preview, this.strip, this.stage, this.bar);
     if (section) section.replaceChildren(cardHead("computer-screen", "monitor", t("computerScreenSharing"), this.chip, this.actions), this.page);
     else context.main.replaceChildren(this.page);
     bindPointer(this.stage, { point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), frameHeight: () => this.screens.frameHeight,
-      send: input => this.send(input), beforeInput: () => this.flushText() });
-    this.stage.addEventListener("keydown", event => {
-      if (!this.control || event.isComposing) return;
-      // Command/Control+V pastes the viewer's own clipboard as text, below.
-      if ((event.metaKey || event.ctrlKey) && event.code === "KeyV") return;
-      const key = desktopKey(event);
-      if (key) { event.preventDefault(); this.flushText(); this.send({ type: "key", key }); return; }
-      if (event.key.length === 1 && !event.metaKey && !event.ctrlKey) {
-        event.preventDefault();
-        this.typed += event.key;
-        clearTimeout(this.typing);
-        this.typing = setTimeout(() => this.flushText(), 40);
-      }
-    });
-    this.stage.addEventListener("paste", event => {
-      const value = event.clipboardData?.getData("text/plain");
-      if (value && this.control) { event.preventDefault(); this.flushText(); this.send({ type: "text", text: value.slice(0, 4_000) }); }
-    });
+      send: input => this.send(input), beforeInput: () => this.controlView.flush() });
     document.addEventListener("visibilitychange", this.onVisibility);
     window.addEventListener("resize", this.onResize);
   }
 
   close() {
+    this.controlView.hide();
     this.closed = true;
     this.disconnect();
-    clearTimeout(this.retry); clearTimeout(this.typing); clearTimeout(this.resizing);
+    clearTimeout(this.retry); clearTimeout(this.resizing);
     this.screens.close(); this.previewScreens.close();
     document.removeEventListener("visibilitychange", this.onVisibility);
     window.removeEventListener("resize", this.onResize);
@@ -201,7 +160,7 @@ class DesktopView {
     const name = status.name;
     if (status.display) this.page.style.setProperty("--desktop-aspect", `${status.display.width} / ${status.display.height}`);
     if (status.local) this.previewScreens.update(status);
-    else if (this.screens.update(status)) this.renderStrip();
+    else if (this.screens.update(status)) { this.renderStrip(); this.controlView.refresh(); }
     const agent = status.agent?.state === "stopped" ? null : status.agent;
     this.agent.hidden = !agent;
     if (agent) this.agent.textContent = t(agent.state === "paused" ? "desktopAgentPaused" : "desktopAgentWorking", { chat: agent.mainChat ? t("museMainChat") : agent.chat || t("untitled") });
@@ -213,7 +172,7 @@ class DesktopView {
     this.bar.hidden = !showStage;
     this.strip.hidden = !showStage || this.screens.displays.length < 2;
     if (!status.local) this.preview.hidden = true;
-    if (!showStage) { this.keys.hidden = true; this.setControl(false); }
+    if (!showStage) this.setControl(false);
     if (this.cards) this.renderCard(status, ended);
     if (ended) {
       this.status.textContent = t(ended === "stopped" ? "desktopStopped" : ended === "off" ? "desktopTurnedOff" : ended === "revoked" ? "desktopRevoked" : "desktopNoBridge", { name });
@@ -333,18 +292,40 @@ class DesktopView {
     else if (!previewing && this.events) this.disconnect();
   }
 
-  private connect() {
-    this.disconnect();
-    const local = this.current?.local === true, screens = local ? this.previewScreens : this.screens;
+  /** The frame size to ask the Host for: the stage's size on this screen. */
+  private wanted() {
+    const screens = this.current?.local === true ? this.previewScreens : this.screens;
     const ratio = Math.min(devicePixelRatio || 1, 2), rect = screens.element.getBoundingClientRect();
     const size = screens.request(Math.round(Math.max(rect.width, 320) * ratio), Math.round(Math.max(rect.height, 240) * ratio));
-    const events = new EventSource(`/api/computer/screen/stream?width=${Math.round(size.width)}&height=${Math.round(size.height)}${local ? "&preview=1" : ""}`);
+    return { width: Math.round(size.width), height: Math.round(size.height) };
+  }
+
+  private resized() {
+    const want = this.wanted(), have = this.requested;
+    return !have || Math.abs(want.width - have.width) > have.width * 0.2 || Math.abs(want.height - have.height) > have.height * 0.2;
+  }
+
+  /** Opens the screen stream. With `handover`, the current stream stays until the new one is up and the keys still held have gone to its session,
+   * so the picture, the Mac's notice and held keys carry on without a gap (decision 0055). */
+  private connect(handover = false) {
+    const previous = handover ? this.events : undefined;
+    if (previous) { this.events = undefined; this.told = false; } else this.disconnect();
+    const local = this.current?.local === true, screens = local ? this.previewScreens : this.screens;
+    const size = this.wanted();
+    this.requested = size;
+    const events = new EventSource(`/api/computer/screen/stream?width=${size.width}&height=${size.height}${local ? "&preview=1" : ""}`);
     this.events = events;
+    let first = true;
     events.addEventListener("status", event => {
       if (this.events !== events) return;
       this.current = JSON.parse((event as MessageEvent).data) as DesktopStatus;
       this.render(this.current);
       this.tellControl();
+      if (!first) return;
+      first = false;
+      // A new session starts with nothing held at the Host; keys still held in the control view go again, before the old session ends.
+      if (this.control) this.controlView.resync();
+      if (previous) void this.settled().then(() => previous.close());
     });
     events.addEventListener("frame", event => {
       if (this.events !== events) return;
@@ -369,34 +350,42 @@ class DesktopView {
   private disconnect() {
     this.events?.close();
     this.events = undefined;
+    this.requested = undefined;
     this.told = false;
     this.screens.clear();
     this.previewScreens.clear();
   }
 
+  /** Resolves once the input already queued has reached the Host. */
+  private async settled() {
+    for (let tries = 0; tries < 100 && (this.pumping || this.outbox.length); tries++) await new Promise(resolve => setTimeout(resolve, 20));
+  }
+
   private setControl(control: boolean) {
+    const changed = control !== this.control || control !== this.controlView.open;
+    if (!control) this.controlView.hide();
     this.control = control;
     this.tellControl();
     this.page.dataset.mode = control ? "control" : "watch";
     this.controlButton.textContent = t(control ? "desktopEnd" : "desktopControl");
     this.controlButton.classList.toggle("primary", !control);
     this.controlButton.classList.toggle("secondary", control);
-    this.keyboardButton.hidden = !control;
-    if (!control) this.keys.hidden = true;
     if (this.current && !this.current.local && this.screens.live) this.status.textContent = t(control ? "desktopInControl" : "desktopWatching", { name: this.current.name });
-    if (control) this.stage.focus({ preventScroll: true });
-    else { this.outbox = []; this.typed = ""; }
+    if (control) this.controlView.show();
+    else this.outbox = [];
+    // The screens change size with the view, so the stream asks for frames at the new size.
+    if (changed) this.onResize();
+  }
+
+  /** Decision 0055: lets go of held keys at the Host even after control has ended. */
+  private release() {
+    void api("/api/computer/screen/input", { method: "POST", json: { type: "modifiers", held: [] } }).catch(() => {});
   }
 
   private tellControl() {
     if (!this.events || this.current?.agent === undefined || this.told === this.control) return;
     this.told = this.control;
     void api("/api/computer/screen/control", { method: "PUT", json: { on: this.control } }).catch(() => {});
-  }
-
-  private flushText() {
-    clearTimeout(this.typing);
-    if (this.typed) { const text = this.typed; this.typed = ""; this.send({ type: "text", text }); }
   }
 
   private send(input: Input) {

@@ -406,6 +406,7 @@ export async function openHostConsole() {
   catch (error) { toast(hostText(error instanceof Error ? error.message : String(error)), "error"); }
 }
 
-type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void };
+// Decision 0055: fullControl is in apps from build 6; older apps ignore full-screen control.
+type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void };
 /** Decision 0046: the native OpenOx app's bridge; null in a browser. */
 export const nativeShell = () => (window as Window & { openoxNative?: NativeShell }).openoxNative ?? null;

@@ -470,17 +470,20 @@ test("Remote control RC-18 every display in the browser: a laptop sees both disp
       expect((built!.y - external!.y) / built!.height).toBeCloseTo(0.25, 1);
       expect(await laptop.getByTestId("desktop-displays").isVisible()).toBe(false);
       await shot(laptop, "laptop");
-      // Typing only reaches the Host in control, so the keyboard shows with Control and leaves with End.
-      expect(await laptop.getByTestId("desktop-keyboard").isVisible()).toBe(false);
+      // Typing only reaches the Host in control: the keyboard is in the full-screen control view, which End closes (decision 0055).
+      expect(await laptop.getByTestId("control-keyboard").count()).toBe(0);
       await laptop.getByTestId("desktop-control").click();
-      await laptop.getByTestId("desktop-keyboard").click();
-      await laptop.getByTestId("desktop-text").waitFor();
+      await laptop.getByTestId("control-keyboard").waitFor();
+      await laptop.getByTestId("control-end").click();
+      expect(await laptop.getByTestId("control-view").count()).toBe(0);
       await laptop.getByTestId("desktop-control").click();
-      expect(await laptop.getByTestId("desktop-keyboard").isVisible()).toBe(false);
-      expect(await laptop.getByTestId("desktop-text").isVisible()).toBe(false);
-      await laptop.getByTestId("desktop-control").click();
-      await laptop.mouse.click(external!.x + external!.width * 0.25, external!.y + external!.height * 0.75);
-      await laptop.mouse.click(built!.x + built!.width * 0.5, built!.y + built!.height * 0.5);
+      await laptop.getByTestId("control-view").waitFor();
+      // The control view lays the displays out at its own size, keeping their arrangement.
+      await Bun.sleep(400);
+      const [builtFull, externalFull] = await boxes(laptop, "control-view");
+      expect(externalFull!.width / builtFull!.width).toBeCloseTo(1.5, 1);
+      await laptop.mouse.click(externalFull!.x + externalFull!.width * 0.25, externalFull!.y + externalFull!.height * 0.75);
+      await laptop.mouse.click(builtFull!.x + builtFull!.width * 0.5, builtFull!.y + builtFull!.height * 0.5);
       const clicks = await pressed(2);
       expect(clicks.map(event => [event.kind, event.display])).toEqual([["down", monitor], ["up", monitor], ["down", 1], ["up", 1]]);
       expect(clicks[0].x).toBeCloseTo(0.25, 1);
@@ -519,7 +522,10 @@ test("Remote control RC-18 every display in the browser: a laptop sees both disp
       const zoomed = (await boxes(small, "desktop-stage"))[1]!;
       await small.mouse.click(zoomed.x + zoomed.width / 2, zoomed.y + zoomed.height / 2);
       expect((await pressed(3)).slice(-2).map(event => [event.kind, event.display])).toEqual([["down", monitor], ["up", monitor]]);
-      await small.getByTestId("desktop-display-all").click();
+      // In control, the toolbar's Screens menu replaces the page's display strip.
+      await small.getByTestId("control-screens").click();
+      expect(await small.getByTestId("control-screen-2").getAttribute("aria-checked")).toBe("true");
+      await small.getByTestId("control-screen-all").click();
       await small.waitForFunction(() => document.querySelectorAll('[data-testid="desktop-stage"] img')[1]!.getBoundingClientRect().width
         < document.querySelector('[data-testid="desktop-stage"]')!.getBoundingClientRect().width * 0.8);
       await small.context().close();
@@ -580,6 +586,234 @@ test("Remote control RC-18 every display in the browser: a laptop sees both disp
       await localOne.waitForFunction(() => document.querySelectorAll('[data-testid="desktop-preview"] img[src]').length === 1);
       await shot(localOne, "mac-preview-one");
       await localOne.context().close();
+    });
+  } finally {
+    clearInterval(streaming);
+    await browser.close();
+    keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; });
+  }
+}, 120_000);
+
+test("Remote control RC-20 held modifier keys reach the bridge as one set, the union of every viewer's; bad sets are refused, and ending a session or revoking its device releases its keys", async () => {
+  await fixture(true, async ({ mac, phone, phoneID, api, bridge }) => {
+    const mac0 = await bridge();
+    mac0.send(ready);
+    expect((await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } })).status).toBe(200);
+    const send = (cookie: string, body: unknown) => api("/api/computer/screen/input", cookie, { method: "POST", json: body });
+    const held = () => mac0.messages.filter(message => message.type === "input" && message.event.type === "modifiers").map(message => message.event.held);
+    const settled = async (count: number) => { for (let tries = 0; tries < 60 && held().length < count; tries++) await Bun.sleep(25); return held(); };
+    const phoneStream = events(await api("/api/computer/screen/stream?width=900&height=600", phone));
+    await phoneStream.next("status");
+    expect((await send(phone, { type: "modifiers", held: ["Meta"] })).status).toBe(200);
+    expect((await send(phone, { type: "key", key: "Tab" })).status).toBe(200);
+    expect((await send(phone, { type: "key", key: "Tab" })).status).toBe(200);
+    // The same set again changes nothing at the bridge.
+    expect((await send(phone, { type: "modifiers", held: ["Meta"] })).status).toBe(200);
+    // This Mac's own browser holds Shift as well: the bridge holds both.
+    const macStream = events(await api("/api/computer/screen/stream", mac));
+    await macStream.next("status");
+    expect((await send(mac, { type: "modifiers", held: ["Shift", "Shift"] })).status).toBe(200);
+    expect(await settled(2)).toEqual([["Meta"], ["Meta", "Shift"]]);
+    expect(mac0.messages.filter(message => message.type === "input").map(message => message.event).slice(0, 3))
+      .toEqual([{ type: "modifiers", held: ["Meta"] }, { type: "key", key: "Tab" }, { type: "key", key: "Tab" }]);
+    expect((await send(mac, { type: "modifiers", held: [] })).status).toBe(200);
+    for (const bad of [{ type: "modifiers", held: ["Hyper"] }, { type: "modifiers", held: "Meta" }, { type: "modifiers", held: ["Meta", "Alt", "Shift", "Control", "Meta"] }, { type: "modifiers" }])
+      expect((await send(phone, bad)).status).toBe(400);
+    // The phone's session ends: its Command key is released.
+    phoneStream.cancel();
+    expect(await settled(4)).toEqual([["Meta"], ["Meta", "Shift"], ["Meta"], []]);
+    // Revoking a device that holds keys releases them too; a device without a session can't hold any.
+    macStream.cancel();
+    await Bun.sleep(100);
+    expect((await send(mac, { type: "modifiers", held: ["Alt"] })).status).toBe(409);
+    const again = events(await api("/api/computer/screen/stream", phone));
+    await again.next("status");
+    expect((await send(phone, { type: "modifiers", held: ["Alt"] })).status).toBe(200);
+    expect(await settled(5)).toEqual([["Meta"], ["Meta", "Shift"], ["Meta"], [], ["Alt"]]);
+    expect((await api(`/api/devices/${phoneID}`, mac, { method: "DELETE" })).status).toBe(200);
+    expect(await settled(6)).toEqual([["Meta"], ["Meta", "Shift"], ["Meta"], [], ["Alt"], []]);
+    again.cancel();
+  });
+}, 60_000);
+
+test("Remote control RC-21–25 Control opens full screen with a toolbar for Spaces, Mission Control and switching apps, a keys panel whose modifiers stay held, typing that goes as it's typed, and hardware keys passed through; End lets go of everything", async () => {
+  const keys = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS"] as const;
+  const previous = keys.map(key => process.env[key]);
+  for (const key of keys) process.env[key] = "1";
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const artifacts = process.env.OPENOX_TEST_ARTIFACTS;
+  let streaming: ReturnType<typeof setInterval> | undefined;
+  try {
+    await fixture(true, async ({ origin, mac, phone, api, bridge }) => {
+      await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } });
+      const painter = await browser.newPage();
+      const picture = async (label: string, color: string, width: number, height: number) => {
+        await painter.setViewportSize({ width, height });
+        await painter.setContent(`<body style="margin:0;background:${color};color:#fff;font:64px system-ui;display:grid;place-items:center;height:100vh">${label}</body>`);
+        return await painter.screenshot({ type: "jpeg", quality: 70 });
+      };
+      const pictures = new Map([[1, await picture("Built-in", "#2f7d55", 640, 400)], [monitor, await picture("QA Monitor", "#2d5d8c", 960, 600)]]);
+      await painter.close();
+      const link = await bridge();
+      link.send(twoDisplays);
+      streaming = setInterval(() => {
+        const capture = link.messages.filter(message => message.type === "capture").at(-1);
+        if (capture?.on) for (const { id } of capture.displays ?? []) link.send(framed(id, pictures.get(id)!));
+      }, 150);
+      const open = async (width: number, locale = "en-US") => {
+        const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 860 }, serviceWorkers: "block", locale,
+          colorScheme: locale === "en-US" ? "light" : "dark", hasTouch: width < 600 });
+        const [name, ...value] = phone.split("=");
+        await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+        const page = await context.newPage();
+        await page.goto(`${origin}/#/desktop`); await page.reload();
+        const start = page.getByTestId("onboarding-start");
+        if (await start.waitFor({ timeout: 2_000 }).then(() => true, () => false)) { await start.click(); await page.goto(`${origin}/#/desktop`); await page.reload(); }
+        await page.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
+        return page;
+      };
+      const shot = async (page: Awaited<ReturnType<typeof open>>, name: string) => { if (artifacts) await page.screenshot({ path: join(artifacts, `rc21-${name}.png`), animations: "disabled" }); };
+      const inputs = () => link.messages.filter(message => message.type === "input").map(message => message.event);
+      // The bridge's inputs since a mark, once there are as many as expected.
+      const since = async (mark: number, count: number) => {
+        for (let tries = 0; tries < 80 && inputs().length - mark < count; tries++) await Bun.sleep(25);
+        await Bun.sleep(60);
+        return inputs().slice(mark);
+      };
+      const key = (name: string) => ({ type: "key", key: name }), held = (...names: string[]) => ({ type: "modifiers", held: names });
+
+      // RC-21: the phone's Control opens the full-screen view, over the page's own bars.
+      const small = await open(390);
+      await small.getByTestId("desktop-control").click();
+      const view = small.getByTestId("control-view");
+      await view.waitFor();
+      expect(await view.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+      expect(await small.evaluate(() => !!document.elementFromPoint(195, 830)?.closest('[data-testid="control-view"]'))).toBe(true);
+      for (const id of ["control-end", "control-space-left", "control-mission", "control-space-right", "control-keys", "control-keyboard", "control-screens", "control-more"])
+        expect(await small.getByTestId(id).isVisible()).toBe(true);
+      expect(await view.getByTestId("desktop-stage").isVisible()).toBe(true);
+      expect(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await small.waitForFunction(() => [...document.querySelectorAll('[data-testid="control-view"] img.desktop-frame')].every(image => image.getAttribute("src")));
+      await shot(small, "phone-control-en-light");
+
+      // RC-22: the ways around the Mac.
+      let mark = inputs().length;
+      await small.getByTestId("control-space-left").click();
+      await small.getByTestId("control-mission").click();
+      await small.getByTestId("control-space-right").click();
+      for (const item of ["control-show-desktop", "control-spotlight", "control-leave-full-screen"]) { await small.getByTestId("control-more").click(); await small.getByTestId(item).click(); }
+      expect(await since(mark, 6)).toEqual([key("Control+ArrowLeft"), key("Control+ArrowUp"), key("Control+ArrowRight"), key("F11"), key("ControlOrMeta+Space"), key("Control+ControlOrMeta+f")]);
+      mark = inputs().length;
+      await small.getByTestId("control-more").click();
+      await small.getByTestId("control-switch-app").click();
+      await small.getByTestId("control-keys-panel").waitFor();
+      expect(await small.getByTestId("control-hint").innerText()).toBe("Tap Tab to move to the next app, then tap ⌘ to switch.");
+      expect(await small.getByTestId("control-key-Meta").getAttribute("aria-pressed")).toBe("true");
+      await shot(small, "phone-switch-app-en-light");
+      await small.getByTestId("control-key-Tab").click();
+      await small.getByTestId("control-key-Meta").click();
+      expect(await since(mark, 4)).toEqual([held("Meta"), key("Tab"), key("Tab"), held()]);
+      expect(await small.getByTestId("control-hint").isVisible()).toBe(false);
+
+      // RC-23: the keys panel.
+      mark = inputs().length;
+      for (const name of ["Escape", "Tab", "Space", "Enter", "Backspace", "Delete", "ArrowLeft", "ArrowUp", "ArrowDown", "ArrowRight", "F5"]) await small.getByTestId(`control-key-${name}`).click();
+      expect(await since(mark, 11)).toEqual(["Escape", "Tab", "Space", "Enter", "Backspace", "Delete", "ArrowLeft", "ArrowUp", "ArrowDown", "ArrowRight", "F5"].map(key));
+      mark = inputs().length;
+      await small.getByTestId("control-key-Shift").click();
+      const stage = (await view.getByTestId("desktop-stage").boundingBox())!;
+      await small.mouse.click(stage.x + stage.width / 2, stage.y + stage.height / 2);
+      await small.getByTestId("control-key-Shift").click();
+      const clicked = await since(mark, 5);
+      expect(clicked[0]).toEqual(held("Shift"));
+      expect(clicked.filter(event => event.type === "mouse" && event.kind !== "move").map(event => event.kind)).toEqual(["down", "up"]);
+      expect(clicked.at(-1)).toEqual(held());
+
+      // RC-24: the device keyboard types straight to the Mac; ⌘ held turns a letter into a shortcut.
+      expect(await small.getByTestId("desktop-send-text").count()).toBe(0);
+      mark = inputs().length;
+      await small.getByTestId("control-keyboard").click();
+      expect(await small.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("control-typing");
+      expect(await small.getByTestId("control-keyboard").getAttribute("aria-pressed")).toBe("true");
+      await small.keyboard.type("Hi ");
+      await Bun.sleep(120);
+      await small.keyboard.insertText("你好");
+      await Bun.sleep(120);
+      await small.keyboard.press("Backspace");
+      await small.keyboard.press("Enter");
+      // An input method's word goes once, when it's chosen.
+      await small.evaluate(() => {
+        const field = document.querySelector<HTMLTextAreaElement>('[data-testid="control-typing"]')!;
+        field.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+        field.value = "\u200bni";
+        field.dispatchEvent(new InputEvent("input", { inputType: "insertCompositionText", data: "ni", isComposing: true }));
+        field.dispatchEvent(new CompositionEvent("compositionend", { data: "你" }));
+        field.dispatchEvent(new InputEvent("input", { inputType: "insertFromComposition", data: "你", isComposing: false }));
+      });
+      await Bun.sleep(120);
+      await small.getByTestId("control-key-Meta").click();
+      await small.keyboard.type("c");
+      await small.getByTestId("control-key-Meta").click();
+      const typed = await since(mark, 9);
+      // Space goes as the Space key, as from a keyboard (with ⌘ held it would be Spotlight).
+      expect(typed).toEqual([{ type: "text", text: "Hi" }, key("Space"), { type: "text", text: "你好" }, key("Backspace"), key("Enter"), { type: "text", text: "你" },
+        held("Meta"), key("c"), held()]);
+
+      // End leaves control: the page is back, with nothing held.
+      mark = inputs().length;
+      await small.getByTestId("control-key-Alt").click();
+      await small.getByTestId("control-end").click();
+      await view.waitFor({ state: "detached" });
+      expect(await small.getByTestId("desktop-control").innerText()).toBe("Control");
+      expect(await small.getByTestId("desktop-stage").isVisible()).toBe(true);
+      expect(await since(mark, 2)).toEqual([held("Alt"), held()]);
+      await small.context().close();
+
+      // RC-25: a laptop's own keyboard and mouse, in Chinese and dark.
+      const laptop = await open(1280, "zh-CN");
+      await laptop.getByTestId("desktop-control").click();
+      const wide = laptop.getByTestId("control-view");
+      await wide.waitFor();
+      expect(await laptop.getByTestId("control-end").innerText()).toBe("结束");
+      mark = inputs().length;
+      await laptop.keyboard.down("Meta");
+      await laptop.keyboard.press("Tab");
+      await laptop.keyboard.press("Tab");
+      await laptop.keyboard.up("Meta");
+      expect(await since(mark, 4)).toEqual([held("Meta"), key("ControlOrMeta+Tab"), key("ControlOrMeta+Tab"), held()]);
+      mark = inputs().length;
+      const area = (await wide.getByTestId("desktop-stage").boundingBox())!;
+      await laptop.keyboard.down("Shift");
+      await laptop.mouse.move(area.x + area.width * 0.2, area.y + area.height * 0.5);
+      await laptop.mouse.down();
+      await laptop.mouse.move(area.x + area.width * 0.3, area.y + area.height * 0.5, { steps: 4 });
+      await laptop.mouse.up();
+      await laptop.keyboard.up("Shift");
+      const dragged = await since(mark, 4);
+      expect(dragged[0]).toEqual(held("Shift"));
+      expect(dragged.some(event => event.type === "mouse" && event.kind === "down" && event.modifiers === 8)).toBe(true);
+      expect(dragged.at(-1)).toEqual(held());
+      // Leaving the browser's full screen keeps control, in the window.
+      await laptop.evaluate(async () => { if (document.fullscreenElement) await document.exitFullscreen(); });
+      await Bun.sleep(200);
+      expect(await wide.isVisible()).toBe(true);
+      await laptop.getByTestId("control-keys").click();
+      await laptop.getByTestId("control-key-Meta").click();
+      // A new size reconnects the stream without a gap: the picture stays and ⌘ stays held.
+      mark = inputs().length;
+      await laptop.setViewportSize({ width: 900, height: 640 });
+      await Bun.sleep(1_500);
+      expect(inputs().slice(mark).filter(event => event.type === "modifiers")).toEqual([]);
+      expect(await laptop.evaluate(() => [...document.querySelectorAll('[data-testid="control-view"] img.desktop-frame')].every(image => image.getAttribute("src")))).toBe(true);
+      await laptop.setViewportSize({ width: 1280, height: 860 });
+      await Bun.sleep(900);
+      await shot(laptop, "laptop-keys-zh-dark");
+      mark = inputs().length;
+      await laptop.getByTestId("control-end").click();
+      await wide.waitFor({ state: "detached" });
+      expect(await since(mark, 1)).toEqual([held()]);
+      await laptop.context().close();
     });
   } finally {
     clearInterval(streaming);

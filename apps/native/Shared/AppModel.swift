@@ -49,6 +49,8 @@ final class AppModel {
     var banner: Banner?
     /// A pairing link opened from outside the app (0051); the add sheet takes it like a pasted link.
     var pendingLink: String?
+    /// Decision 0055: the workspace shows full-screen control of a computer, so the iPhone app hides its status bar and may turn to landscape.
+    var fullControl = false
     @ObservationIgnored weak var webView: WKWebView?
     #if os(macOS)
     let localHost = LocalHost()

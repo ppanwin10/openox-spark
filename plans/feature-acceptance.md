@@ -3882,6 +3882,27 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 
 **Still needs the owner at the Mac:** RC-11 from the iPhone app on a physical phone over Tailscale.
 
+**Full-screen control with a real keyboard (2026-12-03, RC-20–26, decision 0055):** the owner asked, while controlling the Mac from the iPhone app, for full screen on Control, a way to leave full-screen apps (Spaces), to switch apps and screens, Space, Tab and the function keys, and typing that goes straight to the Mac.
+- **RC-20** (protocol, synthetic bridge): held modifier sets reach the bridge as the union of every viewer's; bad sets are refused; a session ending or its device being revoked releases its keys. It failed before the change.
+- **RC-21–25** (browser, a phone at 390 in English light and a laptop at 1280 in Chinese dark):
+  - Control fills the screen, with no page chrome or sideways scrolling.
+  - Previous space, Mission Control and next space send ⌃←, ⌃↑ and ⌃→. More sends F11, ⌘Space and ⌃⌘F.
+  - Switch app holds ⌘ for Tab, Tab, and releases it on the next tap.
+  - Every key in the panel works, and ⇧ is held around a click.
+  - The device keyboard sends text as typed. Space and Delete go as keys, and an input method's word goes once. ⌘ then c is the shortcut.
+  - Hardware ⌘ is held for Tab, Tab, and ⇧ is held through a drag.
+  - Leaving browser full screen keeps control. A resize reconnects without a gap (the picture stays, and ⌘ stays held).
+  - End releases everything.
+- **RC-26:**
+  - **iPhone app** (Simulator `ox-1`, synthetic bridge), 15/15: Control hides the status bar (no clock in the top strip, read by Vision text recognition); Mission Control; ⌘ held for Tab; typing; ⌘ then c with the keyboard up; End brings back the page and the status bar; then Chinese dark.
+  - **Mac bridge** (QA build, a DEBUG check that collects events instead of posting them), 7/7: held ⌘ as real modifier presses; fn and keypad flags on ⌃← and ⌃↑; fn on F11; no ⌘ on typed text; release.
+- **Fixed from the screens:**
+  - the phone's keys overflowed (F1–F12 now take two rows of six);
+  - a reconnect blanked the picture and let go of held keys (the stream now hands over);
+  - on iPhone, the bar above the keyboard covered the toolbar (the view now follows the visible viewport), the top strip under the Dynamic Island stayed white (full-screen control now reaches under it), and tapping a button first only closed the keyboard (buttons no longer take focus).
+- **Also passing:** RC-18 updated to the control view, remote control 9/9, Computer page 8/8, computer use 21/21, workspace RC, NA and CE 12/12, workspace entry 6/6; tsc 0 errors.
+- **Not covered yet:** landscape rotation on a device, and a real Mac (Spaces, Mission Control and the app switcher move the owner's screen, so they need the owner at an idle time).
+
 ## Computer use packet CU (decision 0049, planned)
 
 `OPENOX_COMPUTER_USE` (default off; needs the remote-control bridge). The agent uses desktop apps with the Browser rules (0045). The tools mirror browser jobs: `ox.computer.observe`, `ox.computer.act` and `ox.computer.open_app`. The bridge gains request and reply messages with IDs. The design and full steps are in the business repository's computer control plan. C1 (the Host side) and C2/C3 (rules, visibility and interruptions) results are in the execution record below.

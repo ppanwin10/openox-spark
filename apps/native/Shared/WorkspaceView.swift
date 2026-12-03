@@ -6,7 +6,7 @@ struct RootView: View {
     var body: some View {
         @Bindable var model = model
         ZStack(alignment: .top) {
-            Color.workspaceBackground.ignoresSafeArea()
+            (model.fullControl ? Color.black : Color.workspaceBackground).ignoresSafeArea()
             if let host = model.store.selected {
                 WorkspaceView(host: host).id(host.id)
             } else {
@@ -45,7 +45,7 @@ struct WorkspaceView: View {
 
     var body: some View {
         ZStack {
-            Color.workspaceBackground.ignoresSafeArea()
+            (model.fullControl ? Color.black : Color.workspaceBackground).ignoresSafeArea()
             switch phase {
             case .checking(let label):
                 VStack(spacing: 14) {
@@ -58,7 +58,8 @@ struct WorkspaceView: View {
                 WorkspaceWebView(host: host, start: start, failed: { error in
                     phase = ReachProblem.from(error, origin: host.origin).map { .unreachable($0) } ?? .failed(HostProbe.reachability(error))
                 })
-                    .ignoresSafeArea(edges: .bottom)
+                    // Decision 0055: full-screen control reaches under the status bar and the Dynamic Island; the page pads its controls itself.
+                    .ignoresSafeArea(edges: model.fullControl ? .all : .bottom)
                     .accessibilityIdentifier("workspace.web")
             case .failed(let reason):
                 MessageView(symbol: "wifi.exclamationmark", title: String(localized: "Can't reach \(host.name)"), message: reason) {
