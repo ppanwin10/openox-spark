@@ -10204,6 +10204,21 @@ test("Personal-agent Todos are opt-in and disabling them preserves stored tasks 
   expect((await api(`/api/todos/${created.id}`, { method: "DELETE", json: { expectedRevision: created.revision } })).status).toBe(200);
 }, 30_000);
 
+test("Personal-agent notifications NT-08 name a Main chat update by the request it answers, not by the chat's first message", async () => dataControlsFixture(async () => {
+  type Notice = { targetUrl: string; title: string | Record<string, string> };
+  await learnProvider();
+  const created = await api("/api/conversations/main", { method: "POST", json: {} });
+  const main = (await created.json() as { id: number }).id;
+  for (const text of ["Remember that I like early flights", "Draft a two-line note to my landlord about the heater"]) {
+    expect((await api(`/api/conversations/${main}/messages`, { method: "POST", json: { text } })).status).toBe(202);
+    await until(() => read<View>(`/api/conversations/${main}`), view => !view.busy && lastText(view) !== "");
+  }
+  const inbox = await until(() => read<{ notifications: Notice[] }>("/api/notifications"), value => value.notifications.filter(item => item.targetUrl === `/#/c/${main}`).length >= 2);
+  const titles = inbox.notifications.filter(item => item.targetUrl === `/#/c/${main}`).map(item => JSON.stringify(item.title));
+  expect(titles.some(title => title.includes("Draft a two-line note to my landlord"))).toBe(true);
+  expect(titles.some(title => title.includes("Remember that I like early flights"))).toBe(true);
+}));
+
 test("Personal-agent notifications distinguish receipt from reading and share durable read state between authorized clients", async () => {
   type Notice = { id: string; targetUrl: string; readAt: string | null; createdAt: string };
   type Inbox = { available: boolean; notifications: Notice[]; unreadCount: number };

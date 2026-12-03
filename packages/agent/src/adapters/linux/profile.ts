@@ -84,7 +84,7 @@ export interface LinuxProfileOptions {
   models: Models;
   functions?: HostFunctions;
   onChange?(conversationID: number): void;
-  onSettled?(conversationID: number, outcome: RunOutcome, requestID: string): void;
+  onSettled?(conversationID: number, outcome: RunOutcome, requestID: string, request?: string): void;
   onAttention?(conversationID: number, kind: PromptRequest["kind"]): void;
   onStream?(conversationID: number, update: StreamUpdate): void;
   onReport?(error: unknown): void;
@@ -118,6 +118,8 @@ export interface ConversationSummary {
   id: number; title: string; model: ModelChoice | null; createdAt: number; lastActivity: number | null;
   unread: boolean; favorite: boolean; busy: boolean; temporary: boolean;
   background?: true;
+  /** The Profile's Main chat, whose title is its first message, long ago. */
+  mainChat?: true;
   /** The user asked that this chat not be used as context in their other chats. */
   recallOff?: true;
 }
@@ -1400,7 +1402,8 @@ export class LinuxProfile {
     return { id, title: item.presentation?.title ?? "", model, createdAt: Math.round(created), lastActivity: item.lastMessageAt ?? null,
       unread: item.unread, favorite: item.favorite, busy: this.busy(id), temporary: item.metadata.temporary === true,
       ...(typeof item.metadata.backgroundGoal === "string" || item.metadata.discoveryRun === true ? { background: true as const } : {}),
-      ...(item.metadata.recallOff === true ? { recallOff: true as const } : {}) };
+      ...(item.metadata.recallOff === true ? { recallOff: true as const } : {}),
+      ...(item.metadata.mainChat === true ? { mainChat: true as const } : {}) };
   }
 
   busy(id: number) { return this.held.has(id) || this.running(id); }
@@ -1894,7 +1897,7 @@ export class LinuxProfile {
     };
     run.then(outcome => {
       settle();
-      try { this.options.onSettled?.(id, outcome, requestID); } catch (error) { this.options.onReport?.(error); }
+      try { this.options.onSettled?.(id, outcome, requestID, text); } catch (error) { this.options.onReport?.(error); }
     }, settle);
     this.changed(id);
     return run;

@@ -225,7 +225,7 @@ export class Host {
       ...(museParityEnabled() ? { messageActionsEpoch: () => host.contentEpoch } : {}),
       identityEnabled: museParityEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
       models: withSendTimes(providers.models), onChange: id => host.changed(id), onStream: (id, update) => host.emit({ type: "stream", id, ...update }),
-      onSettled: (id, outcome, requestID) => host.finished(id, outcome, requestID), onAttention: (id, kind) => host.attention(id, kind),
+      onSettled: (id, outcome, requestID, request) => host.finished(id, outcome, requestID, request), onAttention: (id, kind) => host.attention(id, kind),
       onReport: error => logs.error("agent", describe(error)) });
     if (richAnswersEnabled() && browserJobsEnabled()) Approvals.for(context.paths.state).searchJob = id => host.profile.searchJob(id);
     if (richAnswersEnabled()) Approvals.for(context.paths.state).discoveryRun = id => host.profile.discoveryRun(id);
@@ -324,13 +324,14 @@ export class Host {
     void this.inbox.publish({ ...notice, id: notice.id ?? crypto.randomUUID() }).catch(error => this.inbox?.report(error));
   }
 
-  finished(id: number, outcome: RunOutcome, requestID?: string) {
+  finished(id: number, outcome: RunOutcome, requestID?: string, request?: string) {
     if (this.vm?.goalTask(id)) return;
     if (outcome.outcome !== "completed") return;
     const body = preview(outcome.text ?? "");
     void this.profile.summary(id).then(summary => {
       if (!summary.temporary) this.notify({ ...(this.inbox && requestID ? { id: stableID(`notification:${this.profile.id}:${id}:${requestID}`) } : {}), tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "normal",
-        title: () => summary.title, body: language => body || noticeText(language, "finished") });
+        // The Main chat's own title is its first message, so its updates are named by the request they answer.
+        title: () => summary.mainChat && request?.trim() ? preview(request) : summary.title, body: language => body || noticeText(language, "finished") });
     }, error => this.logs.warning("notifications", describe(error)));
   }
 
