@@ -59,8 +59,9 @@ const opens: Record<string, string> = { "Setup.pkg": "Installer" };
 type Desktop = ((command: Command) => Reply) & { show(name: string): void; hold(on: boolean): void };
 
 /** The fixture desktop: QA Notes in front; QA Vault opens with its secure field focused, like an unlock window; a click on the Dock (the bottom edge) brings QA Mail forward,
- * and the Dock's Trash is its bottom-right corner. Like the Mac app, it refuses a step checked against another app (front_changed) unless it may bring that app back,
- * a drag onto the Trash that wasn't approved, and a key that types into a secure field. `show` brings another app forward; `hold` keeps it there. */
+ * the Dock's Trash is its bottom-right corner, and a window of QA Vault shows at the left edge. Like the Mac app, it refuses a step checked against another app
+ * (front_changed) unless it may bring that app back, a drag onto the Trash that wasn't approved, a drag that would end in another app's window, and a key that
+ * types into a secure field. `show` brings another app forward; `hold` keeps it there. */
 function desktop(): Desktop {
   let front = "QA Notes", focus: string | undefined, held = false;
   const handle = (command: Command): Reply => {
@@ -85,6 +86,7 @@ function desktop(): Desktop {
       }
       const current = apps[front]!;
       if (command.action === "drag" && Number(command.toX) >= 0.95 && Number(command.toY) >= 0.97 && command.trash !== true) return { ok: false, error: "trash" };
+      if (command.action === "drag" && Number(command.toX) <= 0.05 && front !== "QA Vault") return { ok: false, error: "drop_other_app", message: "QA Vault" };
       if (typeof command.element === "string") focus = command.element;
       const typing = command.action === "type" || command.action === "press" && /^(?:(?:Shift\+)?[^+]|Space|ControlOrMeta\+v)$/.test(String(command.key));
       if (typing && command.element === undefined && current.elements.some(item => item.id === focus && item.secure)) return { ok: false, error: "secure_field" };
@@ -523,6 +525,9 @@ test("Computer use CU-11 while a chat uses the Mac its bridge shows OpenOx is us
     expect(agent()).toEqual([{ type: "agent", on: false }, { type: "agent", on: true, chat: view.summary.title }, { type: "agent", on: false }]);
     const lines = host.logs.snapshot().filter(row => row.category === "computer").map(row => row.message);
     expect(lines).toContain(`agent stopped at the Mac conversation=${run.id}`);
+    // The step the Mac was still working on is cancelled there, so it can't happen after the chat says it stopped.
+    const typing = mac.commands.find(command => command.action === "type")!;
+    await until(() => mac.messages.some(message => message.type === "cancel" && message.id === typing.id), "the Mac to drop the stopped step");
 
     // A card waiting when the person presses Stop is withdrawn; the next request may use the Mac again.
     const second = await chat([call("open_app", { app: "QA Mail" }), call("observe", { screenshot: false }), call("act", { action: "click", target: { element: "m1" } }),
@@ -644,6 +649,8 @@ test("Computer use CU-14 computer use is turned on at the Mac; until then no com
     const stopped = await chat([call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" }), call("observe")]);
     for (const result of stopped.results.slice(1)) expect(parsed(result)).toEqual({ stopped: true });
     expect(progress((await (await api(`/api/conversations/${stopped.id}`)).json()) as View)).toEqual([`Computer use was turned off on ${hostName}.`]);
+    const held = mac.commands.find(command => command.op === "act")!;
+    await until(() => mac.messages.some(message => message.type === "cancel" && message.id === held.id), "the Mac to drop the step");
     const later = requests.length;
     await chat([]);
     expect(computerTools(requests[later])).toEqual([]);
@@ -756,17 +763,40 @@ test("Computer use CU-11 Stop at the Mac frees it for another chat at once, and 
   });
 }, 60_000);
 
-test("Computer use CU-07 dragging onto the Trash asks like Move to Trash: the Mac checks where the drag ends, and only an approved drag reaches the Trash", async () => {
+test("Computer use CU-07 dragging onto the Trash asks like Move to Trash, and a drag can't end in another app's window: the Mac checks where the drag ends, and only an approved drag reaches the Trash", async () => {
   await fixture({}, async ({ bridge, chat }) => {
     const mac = await bridge();
     const drag = call("act", { action: "drag", target: { element: "f1" }, toX: 0.97, toY: 0.99 });
     const answers = ["Deny", "Approve once"];
-    const run = await chat([call("open_app", { app: "Finder" }), call("observe", { screenshot: false }), drag, drag], { answer: () => answers.shift() });
+    const run = await chat([call("open_app", { app: "Finder" }), call("observe", { screenshot: false }), drag, drag, call("act", { action: "drag", target: { element: "f1" }, toX: 0.02, toY: 0.5 })],
+      { answer: () => answers.shift() });
     expect(run.prompts.map(prompt => prompt.prompt)).toEqual(Array(2).fill("Confirm in Finder\n\nDelete files\nDrag \"report.pdf\" to the Trash"));
     expect(run.results[2]).toContain("The user declined this step. Nothing was sent to Finder.");
     expect(parsed(run.results[3]!)).toEqual({ app: finder, window: { title: "Downloads" } });
+    expect(run.results[4]).toContain("The drag would end in QA Vault's window, not Finder's, so nothing was sent.");
     const dragged = { action: "drag", element: "f1", toX: 0.97, toY: 0.99 };
-    expect(acts(mac)).toEqual([dragged, dragged, { ...dragged, trash: true }]);
+    expect(acts(mac)).toEqual([dragged, dragged, { ...dragged, trash: true }, { ...dragged, toX: 0.02, toY: 0.5 }]);
+  });
+}, 60_000);
+
+test("Computer use CU-06/07 one computer step at a time in a chat: a second call from the same script waits while the first one's card is open, so the agent can't answer its own card", async () => {
+  await fixture({}, async ({ bridge, chat }) => {
+    const mac = await bridge();
+    const source = [
+      "const run = ox.computer.act({ purpose: 'Run it', action: 'press', key: 'Enter' });",
+      "const open = ox.computer.open_app({ purpose: 'Open the browser', app: 'QA Mail' });",
+      "const settled = await Promise.allSettled([run, open]);",
+      "console.log(settled.map(item => item.status).join(' '));",
+      "console.log(settled[1].value?.app?.name);",
+    ].join("\n");
+    const seen: string[][] = [];
+    const run = await chat([call("open_app", { app: "Terminal" }), { name: "execute", arguments: { purpose: "Two steps at once", source } }],
+      { answer: async () => { await Bun.sleep(400); seen.push(mac.commands.map(command => `${command.op} ${command.app ?? command.action}`)); return "Deny"; } });
+    expect(run.prompts.map(prompt => prompt.prompt)).toEqual(["Confirm in Terminal\n\nRun a command\nPress ↩"]);
+    expect(seen).toEqual([["open_app Terminal"]]);
+    expect(run.results[1]).toContain("rejected fulfilled");
+    expect(run.results[1]).toContain("QA Mail");
+    expect(mac.commands.map(command => `${command.op} ${command.app ?? command.action}`)).toEqual(["open_app Terminal", "open_app QA Mail"]);
   });
 }, 60_000);
 

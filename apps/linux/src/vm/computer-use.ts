@@ -199,14 +199,40 @@ export const computerUseModule: VMFactory = context => {
   };
   const send = (call: FunctionCall, computer: Computer, task: AgentTask, op: string, args: Record<string, unknown>) =>
     call.untimed(() => new Promise<CommandResult | "stopped">((resolve, reject) => {
-      const abort = () => reject(new OxError("cancelled", "The run stopped before the computer answered.", "Observe the screen before doing anything else; the step may have happened."));
-      const stop = () => resolve("stopped");
+      const cancel = new AbortController();
+      const abort = () => {
+        reject(new OxError("cancelled", "The run stopped before the computer answered.", "Observe the screen before doing anything else; the step may have happened."));
+        cancel.abort();
+      };
+      const stop = () => { resolve("stopped"); cancel.abort(); };
       if (call.signal.aborted) return abort();
       if (task.stopped.aborted) return stop();
       call.signal.addEventListener("abort", abort, { once: true });
       task.stopped.addEventListener("abort", stop, { once: true });
-      void computer.command(op, args).then(resolve).finally(() => { call.signal.removeEventListener("abort", abort); task.stopped.removeEventListener("abort", stop); });
+      void computer.command(op, args, undefined, cancel.signal).then(resolve)
+        .finally(() => { call.signal.removeEventListener("abort", abort); task.stopped.removeEventListener("abort", stop); });
     }));
+  const queues = new Map<number, Promise<void>>();
+  const oneAtATime = (handler: (call: FunctionCall) => Promise<unknown>) => async (call: FunctionCall) => {
+    const conversation = call.conversationId, previous = queues.get(conversation) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>(resolve => { release = resolve; });
+    queues.set(conversation, mine);
+    try {
+      await call.untimed(() => new Promise<void>((resolve, reject) => {
+        const abort = () => reject(new OxError("cancelled", "The run stopped before this computer step began. Nothing was sent.", "Observe the screen before doing anything else."));
+        if (call.signal.aborted) return abort();
+        call.signal.addEventListener("abort", abort, { once: true });
+        void previous.then(() => { call.signal.removeEventListener("abort", abort); resolve(); });
+      }));
+      return await handler(call);
+    } finally {
+      void previous.then(() => {
+        release();
+        if (queues.get(conversation) === mine) queues.delete(conversation);
+      });
+    }
+  };
   const verdict = (computer: Computer, app: Named | null): Verdict => {
     const policy = computer.appPolicy, rule = app?.bundleID ? policy.rules[app.bundleID] : undefined;
     return rule ?? (policy.mode === "allowlist" ? app?.bundleID ? "outside" : "unknown" : "allow");
@@ -389,6 +415,8 @@ export const computerUseModule: VMFactory = context => {
         }
         if (result.error === "other_app") throw new OxError("invalid_state", `That point is in ${result.message || "another app"}'s window, not ${checked.name}'s, so nothing was sent.`,
           "Bring that app forward with ox.computer.open_app first (its rules apply), or choose a point in the app in front.");
+        if (result.error === "drop_other_app") throw new OxError("invalid_state", `The drag would end in ${result.message || "another app"}'s window, not ${checked.name}'s, so nothing was sent.`,
+          "End the drag inside the app in front, or bring that app forward with ox.computer.open_app first (its rules apply).");
         if (result.error === "own_app") {
           forget(call.conversationId);
           throw new OxError("permission_denied", `The assistant can't use OpenOx itself on ${host}, so nothing was sent.`, "Use ox.computer.open_app to bring back the app you were using.");
@@ -408,7 +436,7 @@ export const computerUseModule: VMFactory = context => {
   };
 
   return {
-    handlers,
+    handlers: Object.fromEntries(Object.entries(handlers).map(([name, handler]) => [name, oneAtATime(handler)])),
     hiddenFunctions: () => context.computer?.()?.agentEnabled ? [] : Object.keys(handlers),
     transientImages: id => latest?.screenshot && latest.conversation === id ? [{ marker: latest.id, data: latest.screenshot, mimeType: "image/jpeg" }] : [],
     conversationRemoved: async id => { forget(id); },

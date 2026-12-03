@@ -4,7 +4,8 @@ const strict = { additionalProperties: false };
 const purpose = Type.String({ minLength: 1, maxLength: 80, description: "Short (<10 words) description shown to the user as the step label." });
 const unit = (description: string) => Type.Number({ minimum: 0, maximum: 1, description });
 const scope = "Use the computer for desktop apps and anything outside the browser; keep websites in Browser (ox.web.browser.*).";
-const turns = "If the person uses the Mac or takes control from another device, the result is paused: nothing was done, so observe again before going on. "
+const turns = "Steps in a chat run one at a time; a call made while another is still running waits for it. "
+  + "If the person uses the Mac or takes control from another device, the result is paused: nothing was done, so observe again before going on. "
   + "If they press Stop at the Mac (or turn computer use off), the result is stopped: don't use the computer again for this request, and tell the user it was stopped at the Mac.";
 const app = Type.Object({ name: Type.String(), bundleID: Type.String(), pid: Type.Integer() }, strict);
 const front = { app: Type.Union([app, Type.Null()]), window: Type.Union([Type.Object({ title: Type.String() }, strict), Type.Null()]) };
@@ -27,7 +28,7 @@ export const computerUseContracts = {
   "ox.computer.act": {
     description: "Act in the app in front on this computer: click, double_click or right_click a target, type text, press a key, scroll or drag. "
       + "Target an element ID from the latest ox.computer.observe, or a point { x, y } as 0–1 fractions of the main display; observe again after the screen changes. "
-      + "Each request starts with ox.computer.observe or ox.computer.open_app. If another app came to the front, or a point is in another app's window, nothing is done and the error says so: observe again. "
+      + "Each request starts with ox.computer.observe or ox.computer.open_app. If another app came to the front, or a point or a drag's end is in another app's window, nothing is done and the error says so: observe again. "
       + `type and press go to the target when given, else to the focused control. ${scope} `
       + "Never type passwords, one-time codes, card numbers or passkeys: the Host hands such a field to the user, and the result is handedOff once they're done. "
       + "Set commits to a short summary whenever the step sends, pays, orders, books or deletes; the user approves, denies or does it themselves (handedOff). The Host also asks before clicks whose label looks like such a step, "

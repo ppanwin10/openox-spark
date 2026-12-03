@@ -248,14 +248,20 @@ export class Computer {
   }
 
   /** Computer use: one request to the bridge and its reply; a lost bridge or no reply in time answers "bridge". */
-  command(op: string, args: Record<string, unknown> = {}, timeoutMs = 15_000) {
+  command(op: string, args: Record<string, unknown> = {}, timeoutMs = 15_000, signal?: AbortSignal) {
     const bridge = this.bridge;
     if (!bridge) return Promise.resolve<CommandResult>({ ok: false, error: "bridge" });
+    if (signal?.aborted) return Promise.resolve<CommandResult>({ ok: false, error: "cancelled" });
     const id = `c${++this.commands}`;
     return new Promise<CommandResult>(resolve => {
       const timer = setTimeout(() => settle({ ok: false, error: "bridge", message: "The computer bridge didn't answer in time." }), timeoutMs);
-      const settle = (result: CommandResult) => { clearTimeout(timer); this.pending.delete(id); resolve(result); };
+      const cancel = () => {
+        if (this.bridge === bridge) bridge.send(JSON.stringify({ type: "cancel", id }));
+        settle({ ok: false, error: "cancelled" });
+      };
+      const settle = (result: CommandResult) => { clearTimeout(timer); signal?.removeEventListener("abort", cancel); this.pending.delete(id); resolve(result); };
       this.pending.set(id, settle);
+      signal?.addEventListener("abort", cancel, { once: true });
       bridge.send(JSON.stringify({ ...args, type: "command", id, op }));
     });
   }
