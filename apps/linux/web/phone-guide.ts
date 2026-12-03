@@ -2,6 +2,11 @@ import { h } from "./dom";
 import { t, type StringKey } from "./i18n";
 
 export type PhoneRoute = "tailnet" | "home" | "address" | "none";
+
+/** Decision 0051: the public pairing page. The Host's invitation rides in the fragment, which browsers never send to the page's server. */
+export const PAIR_PAGE = "https://ppanwin10.github.io/openox/pair";
+/** What a pairing QR code holds: the invitation itself, or with the pairing page on, the page carrying it. */
+export const pairQR = (link: string, page: boolean) => page ? `${PAIR_PAGE}#u=${encodeURIComponent(link)}` : link;
 /** What the Host knows for the Tailscale setup steps: its own Tailscale address, loopback port and platform. */
 export type PhoneSetup = { address: string | null; port: number | null; platform: string };
 
@@ -46,7 +51,7 @@ function tailscaleDisclosure(setup?: PhoneSetup, open = false) {
 }
 
 /** App-first steps shown next to a pairing QR code; `link` is null when no address a phone can use exists. */
-export function phoneGuide(link: string | null, setup?: PhoneSetup) {
+export function phoneGuide(link: string | null, setup?: PhoneSetup, page = false) {
   const route = link ? phoneRoute(link) : "none";
   if (route === "none") {
     return h("div", { className: "phone-guide", "data-testid": "phone-guide-none", role: "note" },
@@ -66,5 +71,5 @@ export function phoneGuide(link: string | null, setup?: PhoneSetup) {
       step("phone-step-scan", t("phoneStepScan"), t("phoneStepScanBody"))),
     route === "home" ? h("p", { className: "phone-guide-note", "data-testid": "phone-home-only" }, t("phoneHomeOnly")) : null,
     route === "home" ? tailscaleDisclosure(setup) : null,
-    h("p", { className: "phone-guide-note" }, t("phoneCameraNote")));
+    h("p", { className: "phone-guide-note", "data-testid": "phone-camera-note" }, t(page ? "phonePageNote" : "phoneCameraNote")));
 }

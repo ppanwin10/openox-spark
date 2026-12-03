@@ -3,7 +3,7 @@ import { chmod, lstat, mkdtemp, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Host } from "../src/host";
 import { localDeviceID, type DeviceInfo } from "../src/auth";
-import { nativeAppsEnabled, readJSON } from "../src/config";
+import { nativeAppsEnabled, pairPageEnabled, readJSON } from "../src/config";
 import { invitation } from "../src/connections";
 import { webAssets } from "../src/server";
 
@@ -19,7 +19,7 @@ export type ConsoleContext = Pick<Host, "paths" | "devices" | "settings" | "host
 };
 export type ConsoleState = {
   host: { name: string; workspace: string; version: string; origin: string; data: string; certificateExpires: string; scripted: boolean;
-    phoneGuide?: boolean; phone?: { address: string | null; port: number | null; platform: string } };
+    phoneGuide?: boolean; pairPage?: boolean; phone?: { address: string | null; port: number | null; platform: string } };
   devices: (DeviceInfo & { webSessions: number })[];
   pairing: PairingView;
   csrf: string;
@@ -125,7 +125,7 @@ export async function startHostConsole(host: ConsoleContext, origin: string, cer
           const devices = await host.devices.list();
           const state: ConsoleState = { host: { name: host.hostID, workspace: host.settings.profile.name, version: host.version,
             origin, data: host.paths.data, certificateExpires, scripted,
-            ...(nativeAppsEnabled() ? { phoneGuide: true, phone: { address: host.publicOrigin ?? null, port: host.localPort ?? null, platform: process.platform } } : {}) },
+            ...(pairPageEnabled() ? { pairPage: true } : {}), ...(nativeAppsEnabled() ? { phoneGuide: true, phone: { address: host.publicOrigin ?? null, port: host.localPort ?? null, platform: process.platform } } : {}) },
           devices: devices.map(device => ({ ...device, webSessions: host.notifications.webSessions(device.id) })),
           pairing: await pairing(), csrf: session.csrf, checkedAt: new Date().toISOString(), runtime: runtime() };
           return json(state);

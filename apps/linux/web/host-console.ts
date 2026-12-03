@@ -3,7 +3,7 @@ import { ask, sheet, toast } from "./client";
 import { applyTheme } from "./settings";
 import { hostText, locale, t } from "./i18n";
 import { qrCode } from "./qr";
-import { phoneGuide, phoneRoute } from "./phone-guide";
+import { pairQR, phoneGuide, phoneRoute } from "./phone-guide";
 import type { ConsoleState } from "../scripts/mac-host-console";
 
 type ConsoleDevice = ConsoleState["devices"][number];
@@ -217,7 +217,7 @@ function renderPair() {
   }
   pairBody.setAttribute("aria-busy", String(pairAction.kind === "generating"));
   // Decision 0047: with the flag, app-first phone steps replace the Wi-Fi note, and a code only this computer can open shows no QR.
-  const guided = data?.host.phoneGuide === true;
+  const guided = data?.host.phoneGuide === true, page = guided && data?.host.pairPage === true;
   const link = state === "active" ? pairing?.url : undefined;
   const reachable = !!link && phoneRoute(link) !== "none";
   const signature = JSON.stringify([state, pairing, pairAction, guided]);
@@ -225,11 +225,11 @@ function renderPair() {
   pairSignature = signature;
   pairBody.replaceChildren(h("div", {},
     guided ? null : h("p", { className: "hc-pair-note" }, t("consoleQrHelp")),
-    link && (!guided || reachable) ? h("div", { className: guided ? "hc-qr hc-qr-compact" : "hc-qr", "data-testid": "console-pairing-qr", "data-link": link },
-      qrCode(link, t("pairCode")))
+    link && (!guided || reachable) ? h("div", { className: guided ? "hc-qr hc-qr-compact" : "hc-qr", "data-testid": "console-pairing-qr", "data-link": link,
+      "data-qr": pairQR(link, page) }, qrCode(pairQR(link, page), t("pairCode")))
       : state === "generating" || state === "failed" ? h("div", { className: "hc-qr-placeholder", "data-state": state, "aria-hidden": "true" },
         icon(state === "generating" ? "reload" : "warning", 28)) : null,
-    guided && link ? phoneGuide(reachable ? link : null, data?.host.phone) : null,
+    guided && link ? phoneGuide(reachable ? link : null, data?.host.phone, page) : null,
     state === "active" && pairing?.url ? h("p", { className: "hc-pair-code", "data-testid": "console-pairing-code" },
       t("pairCode"), " ", h("strong", {}, new URL(pairing.url).hash.slice("#/pair/".length))) : null,
     h("p", { className: "hc-pair-note", role: "status", "data-testid": "console-pairing-status" },

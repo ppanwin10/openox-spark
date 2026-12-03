@@ -305,11 +305,14 @@ test("Phone guide NA-21/26 with OPENOX_NATIVE_APPS, the Host console's Pair a de
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../../apps/linux/node_modules/playwright-core");
   const browser = await chromium.launch({ headless: true });
   const keys = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_NATIVE_APPS"] as const;
-  const previous = keys.map(key => process.env[key]);
+  const previous = keys.map(key => process.env[key]), previousPage = process.env.OPENOX_PAIR_PAGE;
   const phone = "https://qa-mac.tail0000.ts.net";
   try {
-    for (const [flag, address, home] of [[true, phone, false], [true, undefined, false], [true, undefined, true], [false, phone, false]] as const) {
+    // The last case adds OPENOX_PAIR_PAGE (0051): the QR carries the Host's invitation inside the public pairing page link.
+    for (const [flag, address, home, pairPage] of [[true, phone, false, false], [true, undefined, false, false], [true, undefined, true, false], [false, phone, false, false],
+      [true, phone, false, true]] as const) {
       for (const key of keys) { if (flag) process.env[key] = "1"; else delete process.env[key]; }
+      if (pairPage) process.env.OPENOX_PAIR_PAGE = "1"; else delete process.env.OPENOX_PAIR_PAGE;
       const data = await mkdtemp(join(tmpdir(), "ox-phone-guide-"));
       const host = await Host.open({ data, hostID: "Guide fixture", version: "fixture", quiet: true });
       const server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
@@ -331,7 +334,10 @@ test("Phone guide NA-21/26 with OPENOX_NATIVE_APPS, the Host console's Pair a de
           await page.getByTestId("phone-tailscale").locator("summary").click();
           expect(await page.getByTestId("phone-tailscale-command").innerText()).toEndWith(`serve --bg ${server.port}`);
         } else if (flag && address) {
-          expect(await qr.getAttribute("data-link")).toStartWith(`${phone}/#/pair/`);
+          const link = (await qr.getAttribute("data-link"))!;
+          expect(link).toStartWith(`${phone}/#/pair/`);
+          expect(await qr.getAttribute("data-qr")).toBe(pairPage ? `https://ppanwin10.github.io/openox/pair#u=${encodeURIComponent(link)}` : link);
+          expect(await page.getByTestId("phone-camera-note").innerText()).toContain(pairPage ? "opens the OpenOx app" : "Safari");
           expect(await page.getByTestId("phone-step-reach").getAttribute("data-route")).toBe("tailnet");
           expect(notes.join(" ")).not.toContain("same reachable Wi-Fi");
         } else if (flag) {
@@ -353,5 +359,6 @@ test("Phone guide NA-21/26 with OPENOX_NATIVE_APPS, the Host console's Pair a de
   } finally {
     await browser.close();
     keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; });
+    if (previousPage === undefined) delete process.env.OPENOX_PAIR_PAGE; else process.env.OPENOX_PAIR_PAGE = previousPage;
   }
-}, 120_000);
+}, 150_000);

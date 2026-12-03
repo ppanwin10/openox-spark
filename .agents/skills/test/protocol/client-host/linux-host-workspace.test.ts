@@ -5268,6 +5268,8 @@ test("Phone guide NA-18/20/22 with OPENOX_NATIVE_APPS, Pair a device opened on t
             await page.getByTestId("pairing-code").waitFor();
             if (flag && address) {
               expect(await page.getByTestId("pairing-qr").getAttribute("data-link")).toStartWith(`${address}/#/pair/`);
+              expect(await page.getByTestId("pairing-qr").getAttribute("data-qr")).toBe(await page.getByTestId("pairing-qr").getAttribute("data-link"));
+              expect(await page.getByTestId("phone-camera-note").innerText()).toContain("Safari");
               const reach = page.getByTestId("phone-step-reach");
               expect(await reach.getAttribute("data-route")).toBe("tailnet");
               expect(await reach.innerText()).toContain("Tailscale");
@@ -5309,6 +5311,31 @@ test("Phone guide NA-18/20/22 with OPENOX_NATIVE_APPS, Pair a device opened on t
   await check(true);
   await check(false, phone);
 }, 300_000);
+
+test("Pair page NA-30 with OPENOX_PAIR_PAGE, Pair a device's QR opens the public pairing page carrying the Host's invitation in its fragment, and the guide says the Camera opens the app", async () => {
+  const phone = "https://qa-mac.tail0000.ts.net";
+  const keys = ["OPENOX_NATIVE_APPS", "OPENOX_PAIR_PAGE", "OPENOX_PUBLIC_URL", "OPENOX_TAILSCALE_CLI"] as const;
+  const previous = keys.map(key => process.env[key]);
+  Object.assign(process.env, { OPENOX_NATIVE_APPS: "1", OPENOX_PAIR_PAGE: "1", OPENOX_PUBLIC_URL: phone, OPENOX_TAILSCALE_CLI: "" });
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`;
+      await skillsBrowser(async open => {
+        const page = await open(390, "light");
+        await page.goto(`${base}/#/settings/connections`); await page.reload();
+        await page.getByTestId("connection-pair").click();
+        await page.getByTestId("pairing-code").waitFor();
+        const qr = page.getByTestId("pairing-qr"), link = (await qr.getAttribute("data-link"))!;
+        expect(link).toStartWith(`${phone}/#/pair/`);
+        expect(await qr.getAttribute("data-qr")).toBe(`https://ppanwin10.github.io/openox/pair#u=${encodeURIComponent(link)}`);
+        expect(await page.getByTestId("phone-camera-note").innerText()).toContain("opens the OpenOx app");
+        await page.context().close();
+      });
+    }));
+  } finally {
+    keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; });
+  }
+}, 180_000);
 
 test("Phone guide NA-25/27 with OPENOX_NATIVE_APPS, without Tailscale the Host says it is needed away from home and shows this Host's setup command; once Tailscale Serve forwards to its port, the Host finds the address and pairing codes carry it", async () => {
   const work = await mkdtemp(join(tmpdir(), "ox-tailscale-"));

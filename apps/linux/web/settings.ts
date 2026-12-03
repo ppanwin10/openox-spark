@@ -7,7 +7,7 @@ import { shoppingSettings } from "./shopping";
 import { webSearchSettings } from "./web-search";
 import { avatar, connectRepositoryForm, importServiceFile, keepFocus, openSkillsSheet, repositoryRow, serviceRow, skillsContent, type RepositoryRow, type SecretRow, type ServiceRow } from "./capabilities";
 import { qrCode } from "./qr";
-import { phoneGuide, phoneRoute, tailscaleSetup, type PhoneSetup } from "./phone-guide";
+import { pairQR, phoneGuide, phoneRoute, tailscaleSetup, type PhoneSetup } from "./phone-guide";
 import { setRemoteControl, type DesktopStatus } from "./desktop";
 import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
@@ -22,7 +22,7 @@ export type Provider = { id: string; name: string; configured: boolean; custom: 
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
-  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean; remoteControl?: boolean } };
+  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
 const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
@@ -623,7 +623,7 @@ async function pairingDialog(outside = false) {
   if (pairingOpening) return;
   pairingOpening = true;
   const caller = generation;
-  const guided = host.settings()?.features?.nativeApps === true;
+  const guided = host.settings()?.features?.nativeApps === true, page = guided && host.settings()?.features?.pairPage === true;
   let pairing: { code: string; expiresAt: string; url: string; appScan: boolean };
   let setup: PhoneSetup | undefined;
   try {
@@ -637,8 +637,9 @@ async function pairingDialog(outside = false) {
   const reachable = !["localhost", "127.0.0.1", "[::1]"].includes(hostname) && !hostname.endsWith(".localhost");
   const code = h("div", { className: "code", "data-testid": "pairing-code" }, pairing.code);
   const content = h("div", { className: "pairing-display" },
-      reachable ? h("div", { className: "qr", "data-testid": "pairing-qr", "data-link": pairing.url }, qrCode(pairing.url, t("pairQrLabel"))) : null,
-      guided ? phoneGuide(reachable ? pairing.url : null, setup) : reachable ? h("p", { className: "muted small" }, t(pairing.appScan ? "appPairScan" : "pairScan")) : null,
+      reachable ? h("div", { className: "qr", "data-testid": "pairing-qr", "data-link": pairing.url, "data-qr": pairQR(pairing.url, page) },
+        qrCode(pairQR(pairing.url, page), t("pairQrLabel"))) : null,
+      guided ? phoneGuide(reachable ? pairing.url : null, setup, page) : reachable ? h("p", { className: "muted small" }, t(pairing.appScan ? "appPairScan" : "pairScan")) : null,
       code, h("p", { className: "muted small" }, t("pairCodeBody", { time: new Date(pairing.expiresAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) })));
   const expires = Date.parse(pairing.expiresAt);
   const expire = () => {
