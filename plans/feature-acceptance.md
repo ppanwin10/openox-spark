@@ -3805,6 +3805,26 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 **Still needs the owner at the Mac:**
 - RC-11 with permissions: Screen Recording and Accessibility granted to the installed app, then live screen and input in a test-owned window from the browser and the iPhone app.
 
+## Computer use packet CU (decision 0049, planned)
+
+`OPENOX_COMPUTER_USE` (default off; needs the remote-control bridge). The agent uses desktop apps with the Browser rules (0045). The tools mirror browser jobs: `ox.computer.observe`, `ox.computer.act` and `ox.computer.open_app`. The bridge gains request and reply messages with IDs. The design and full steps are in the business repository's computer control plan. No results yet.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| CU-01 | Gate off | No `ox.computer.*` tools; browser tools unchanged; computer-use endpoints 404 |
+| CU-02/03 | Gate on; no bridge, then a missing permission | Tools say why (OpenOx not running on the Mac; Screen Recording or Accessibility missing). Nothing is captured or sent, and no other machine is used |
+| CU-04 | Fixture desktop; observe | Front app, window and a bounded outline with element IDs. Secure fields have no value. The screenshot goes to the model for this call only |
+| CU-05 | User-started chat: open QA Notes, click, type, Return | No cards; the bridge receives exactly those steps; each step is logged with the app |
+| CU-06 | Send in QA Mail, by label and by `commits` | One card naming the app. Approve sends once, Deny nothing, and "I'll do it myself" hands over (`handedOff`) |
+| CU-07 | Move to Trash, Terminal Return, System Settings, an installer | Each asks before anything reaches the bridge |
+| CU-08 | A password field | Never typed by the model; handed over; no secret in the chat or the logs |
+| CU-09 | App policy: Block, Ask and allow-list | Enforced before every action, including after the front app changes |
+| CU-10 | Any action | The Activity tab and the log name the app in front and the chat |
+| CU-11/12/13 | Agent working; Stop at the Mac; local mouse or keys; take over from a paired device | "OpenOx is using this Mac · Stop". Stop returns `stopped`; local input pauses with Continue; take-over pauses and hand-back resumes |
+| CU-14 | Turn-on screen; a cloud model | Says the provider sees screenshots and the outline during tasks; nothing is sent outside a task |
+| CU-15 | Browser jobs and computer use both on | Website tasks stay in the Host browser; desktop tasks use the computer tools; rules unchanged |
+| CU-16 | All clients | Cards, the paused state and the Desktop view in the browser, iPhone and Mac apps, EN/ZH, light/dark (0048) |
+
 ## UX-B2 Search / Agent state packet (V2 execution contract)
 
 The immutable UI inventory supplies exactly89 declarations (82 `muse.ts`,
