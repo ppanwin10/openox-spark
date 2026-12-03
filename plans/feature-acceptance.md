@@ -3962,6 +3962,55 @@ For this round, run one at a time: computer use 21/21 and remote control 7/7. Ty
   - Task A took 36 steps, because the model looks at the screen again after nearly every action. Returning the new state from each step would roughly halve that.
   - The Desktop page's "using this Mac for “…”" quotes a long chat title cut mid-word, with no ellipsis; the chat title itself is cut without one.
 
+## Computer page packet CP (decision 0054)
+
+`OPENOX_COMPUTER_PAGE` (default off): one Computer page (电脑) takes the Desktop entry's place and, in the Mac app, the Host Console window's.
+- **Page:** the Host's status and the address phones use, screen sharing, "Let OpenOx use this Mac" and the devices with access, the same on every device.
+- **Gates:** the Computer entry follows `OPENOX_COMPUTER_PAGE`, screen sharing follows `OPENOX_REMOTE_CONTROL`, and the switch follows `OPENOX_COMPUTER_USE`. With the gate off, the Desktop entry, page and console are unchanged.
+- **Clients:** browser and the iPhone app (the same web page), and the Mac app's Host menu.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| CP-01 | Gate off | Unchanged: the Desktop entry and page, the Host console entries, and the Mac app's Host menu opens the console window |
+| CP-02 | Gate on, This Mac at 1280 | "Computer" in the rail and the title; `#/desktop` lands on `#/computer`; status, screen sharing, the switch and Devices with access in that order, in a reading-width column |
+| CP-03 | Gate on, a paired phone at 390 (English light, Chinese dark) | From the menu sheet: the same sections, the live screen and display strip, the switch read-only, Devices with access with Pair a device, no horizontal scroll |
+| CP-04 | Gate on; Pair a device from the page on This Mac and on a phone | The pairing dialog with the QR code, the code and the phone guide; a newly paired device joins the list; `#/computer/pair` opens the page with the dialog |
+| CP-05 | Gate on, two paired devices; Revoke one | Confirmation, then the device leaves the list and its session ends; This Mac has no Revoke; a device revoking itself is signed out |
+| CP-06 | Gate on, computer use on, a task running; the page on a phone | "OpenOx is using this Mac for …"; Activity opens the agent panel's Activity |
+| CP-07 | Gate on, the Mac app's QA build; Host › Host Console… and Pair a Phone… | The workspace window shows `#/computer` (with the pairing dialog for Pair a Phone…); no separate console window opens |
+| CP-08 | Gate on, the iPhone app on `ox-1`; Menu › Computer | The same page inside the app; Pair a device and the screen work |
+
+## Computer page execution record
+
+CP-01–CP-06 (2026-12-03, branch `computer-page` on `personal-agent` `488c430f`; web and Host `278ff7b1`, Mac app `26250591`): `computer-page.test.ts` runs an in-process Host with the scripted model and a synthetic bridge that reports two displays, streams rendered pictures of them and answers computer-use steps; Playwright opens it at 1280 and 390. Before the change 0/5 passed (only the gate-off half of CP-01/02); now 5/5:
+- **CP-01:** without the gate the rail's Desktop opens the Desktop page, `#/computer` is no page, the ⋯ menu's Open Host console and the Settings row stay, the phone menu reads Desktop, and the settings carry no `computerPage` feature.
+- **CP-02 (This Mac, 1280, English, light):**
+  - the rail reads Computer and opens `#/computer`, and `#/desktop` lands there;
+  - the header has the Host's name, "Running on this Mac" and the phone address (`qa-mac.tail0000.ts.net`) with Copy, which copies the https address. Without an address it says "Same Wi-Fi only until Tailscale is set up", and How it works shows the `serve --bg <port>` command;
+  - screen sharing is the Desktop page's content (Turn off, "No device is connected.", the preview of both displays) without its own title, and there is no Control on This Mac;
+  - "Let OpenOx use this Mac" has Turn off;
+  - Devices with access lists This Mac (Host) first, marked This device and without Revoke, then each device with its kind, last use and Revoke, and Pair a new device;
+  - the sections come in that order, each at most 760 px wide, with no horizontal scroll;
+  - the ⋯ menu has no Open Host console, and the Settings row opens the page instead. The agent panel's tab reads "Computer and browsers", and its card opens the page;
+  - with `OPENOX_REMOTE_CONTROL` off the page keeps the Computer entry, the switch and the devices, without screen sharing.
+- **CP-03 (a paired phone at 390, English light and Chinese dark):** opened from the menu sheet (Computer, 电脑), the page says "Connected to <Host>" (已连接到 …) and shows the address, the live screen with All, 1 and 2 (全部), Control without the keyboard, the switch read-only (On, 已打开), and Devices with access (可以访问的设备) with Pair a new device (配对新设备). Each device row is at most two lines, and nothing scrolls sideways. A paired laptop at 1280 (Chinese, dark): the live screen spans the page while the text column stays at most 760 px.
+- **CP-04:** Pair a new device on This Mac's page (1280) and on a phone's (390, Chinese, dark) opens the existing dialog with the QR code (the tailnet link), the code and the phone guide. A tablet paired with that code joins the list. `#/computer/pair` opens the page with the dialog and lands on `#/computer`.
+- **CP-05:** Revoke asks first, and Cancel keeps the device. After confirming, the device leaves the list and its open page returns to pairing (its requests get 401). This Mac has no Revoke (the Host answers 409). A phone revoking itself is told it will be signed out, returns to pairing and leaves the Mac's list.
+- **CP-06:** while a chat titled "Unlock the vault" waits on a hand-over card, the phone's page says "OpenOx is using this Mac for “Unlock the vault”." (OpenOx 正在为“Unlock the vault”使用这台 Mac。), and Activity opens the agent panel's Activity on Main chat with the computer activity. The card says "or from the Computer page", and its Open Computer opens the page in control mode. After the task the line is gone.
+
+**Also in this change:** with the gate the Host tells the other devices when one is paired or revoked, so their lists stay current (the event used to only close a revoked device's connection), and the page rereads last use every 30 s while visible. Computer-use cards name the Computer page ("电脑"页面).
+
+**Regression checks (one at a time):** remote control 7/7, computer use 21/21, the workspace's `RC-1|NA-|NT-08` subset 7/7 (NA-25/27's Tailscale case failed once in the first run, then passed alone and in the rerun), pairing workspace entry 6/6 and local entry 6/6. The `apps/linux` typecheck has no errors; the repository typecheck shows only the base's 10.
+
+**Screens reviewed (outside the repository):** This Mac at 1280, English, light, with two displays and four devices, also without a phone address; a phone at 390 in English light and Chinese dark; a laptop at 1280 in Chinese dark; the pairing dialog from the page at 1280 and 390; the computer-use line on a phone. Fixed during review:
+- a device's last use was cut off on phones ("Last used Just now"); within a minute it now reads "Active now";
+- the phone's screen had empty space above and below two displays;
+- Control sat at the screen's left edge rather than in the text column.
+
+**Mac app (built, not run):** with `OPENOX_COMPUTER_PAGE=1` in launch.json's environment, Host › Host Console… and Pair a Phone… open `#/computer` and `#/computer/pair` in the main window for This Mac while the app is signed in to that workspace. Otherwise, for example for a Host started outside the app, the console window opens as before. "Sign in to the Host on this Mac"'s Open Host Console and the DEBUG automation `console/<action>` follow the same rule. OpenOxMac (QA bundle ID) and OpenOxiOS build, with only the older deprecation warnings.
+
+**Left for the coordinator:** CP-07 (the QA Mac app's Host menu, and that no console window opens) and CP-08 (the iPhone app on `ox-1`).
+
 ## UX-B2 Search / Agent state packet (V2 execution contract)
 
 The immutable UI inventory supplies exactly89 declarations (82 `muse.ts`,
