@@ -3699,6 +3699,15 @@ The owner's Mac check also found two defects, fixed with regression tests:
 
   Both now accept `local-host`. The new MR-02 and CN-03 cases fail without the fix; MR passes 14/14 and CN 16/16.
 
+**Mac app first run (2026-12-03, 0046 and 0048):** a Debug build with the QA bundle ID, an isolated home and data on port 9892, the owner's gates, and the real Gemini 3.8 Flash through a temporary credential copy (deleted afterwards).
+- **Flow:** welcome → Start the Host on This Mac → the first-run sheet → Add a model → a real answer to a question → Pair a device in the Host console (no reachable address, so the Tailscale steps) → the Desktop page (Off, Turn on).
+- **Driving:** the button's own action through DEBUG automation, because a locked Mac hides the window from Accessibility; the screens come from DEBUG snapshots.
+- **Result:** 3/3 checks pass, and the screens are reviewed.
+- **Fixed from the screens** (`68b0f057`):
+  - in the app, the first-run sheet said "This browser is a window into it"; it now names the app (NA-14/15 checks the app, a browser, and the app without the flag);
+  - the Tailscale guide's last step named "Pair a new device", which the Host console doesn't have; it now says to make a new pairing QR code (NA-25/27).
+- **Test tooling** (`2e041389`, DEBUG builds only): web views keep rendering while macOS reports their window hidden, and snapshots include the web content. Before this, a locked Mac gave blank or stale web screens.
+
 FI controlled owner/UI/storage subsets pass through the current source candidate:7 protocol cases242 assertions, actual5-call paired Feed/Ideas publication/discussion/lifecycle/uncertainty/recovery,16 appearance states and reference-derived public geometry≤2px. Source prompt revision/action-error races were reproduced and fixed. Actual145fd109/current ordinary owner writes/image moves/second launch preserves old data/auth and repeats no model work. Existing MS/GO/MT/LS/off browser packets, lint/types/build pass. These are not independent source/model/personalization, native/physical/24-hour or whole-productV95 certification.
 
 LS-01–08 controlled source subsets now pass:2 owner/tool cases109 assertions, real Library CRUD/classification/pagination/search/recovery/viewer/selection and8 appearance states, plus approved contextual execute generation with preserved Main draft/attachment, retained Space DOM and correctly scoped Goal refresh. Existing MS/GO/MT/off browser packets pass; actual145fd109 snapshot/current writes/second launch retains original objects and stopped authorization. Public UI22 geometry is within2 CSS px, not formal V95. The owner explicitly waived the current change's iOS build gate because normal ignored configuration is missing; macOS/lint/types/portable builds pass, iOS/native/physical/real-provider acceptance is not claimed. Private-data Space permissions/scheduled display and full Muse scope remain open.
@@ -3808,10 +3817,43 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 - The Mac bridge reports its displays, captures each requested one with its own stream and maps input to that display; the macOS and iOS apps build.
 - **Still open:** RC-11 with a real second monitor.
 
+**RC-11 on the owner's Mac (2026-12-03, installed `53117679`):** remote control turned on, Screen Recording granted, Accessibility not yet granted.
+- A temporary device ("RC-11 viewer", revoked afterwards) paired through This Mac and opened the Desktop page.
+- **Pass:**
+  - This Mac sees the bridge with Screen Recording;
+  - the viewer shows the live screen;
+  - the Mac shows "Controlled from RC-11 viewer" with Stop;
+  - without Accessibility, the viewer says control needs it;
+  - Stop at the Mac ends the session and the viewer says so, and the notice closes;
+  - This Mac revokes the viewer.
+- **Not run:** a click and typing in a test document, which need Accessibility.
+
+**RC-11s–u (2026-12-03, decision 0052):** the real Mac bridge (QA build, no permissions) against a Host double, with a virtual 1920×1080 "QA Monitor" added for the test through CoreGraphics' virtual display API.
+- **Pass:**
+  - hello lists the built-in display with its name, frame in points and main flag;
+  - the second display is reported to its right with its name, frame and main flag;
+  - removing it reports one display again;
+  - without Screen Recording, neither display sends frames.
+- **Result:** 4/4 pass.
+- **Test note:** macOS removes a virtual display only while a display is awake.
+- **Waiting:** streaming two real displays needs an unlocked Mac, because the Host stops capture while the Mac is locked.
+
+**RC-19 in the iPhone app (2026-12-03, decision 0052):** Simulator `ox-1` against an isolated in-process Host on port 9894, with a synthetic bridge streaming two mock displays.
+- **Flow:**
+  - pair by address and code, then Desktop from the phone menu;
+  - the strip reads All, 1, 2, with the display names in the labels, and there's no keyboard button while watching;
+  - 2 zooms to the monitor, then Control;
+  - a tap in the middle reaches the bridge on the monitor, and Keyboard with Send delivers text;
+  - All, then End, which returns to watching and hides the keyboard;
+  - capture asked the bridge for both displays.
+- **Result:** 12/12 pass, recorded on video; the screens are reviewed.
+- **Fixed from the review** (`3d34a186`): the keyboard button showed while only watching, where typed text never reached the Host. It now appears with Control, and RC-18 checks this.
+
 **Code origin:** capture and input are adapted from ReLand's `ReLandHostCore`, with attribution in `NOTICE` (0049). Following ReLand's own handling, capture now restarts itself when the system stops the stream, up to three times before a frame arrives.
 
 **Still needs the owner at the Mac:**
-- RC-11 with permissions: Screen Recording and Accessibility granted to the installed app, then live screen and input in a test-owned window from the browser and the iPhone app.
+- RC-11 control: Accessibility for the installed app, then input in a test-owned window from the browser and the iPhone app. Screen Recording, the live screen, the notice and Stop already pass.
+- RC-11 with two displays on an unlocked Mac: a real second monitor, or the test's virtual one.
 
 ## Computer use packet CU (decision 0049, planned)
 
