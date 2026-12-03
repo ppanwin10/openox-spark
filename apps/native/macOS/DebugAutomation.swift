@@ -36,7 +36,12 @@ extension AppModel {
             showMainWindow?()
         case "console":
             Task {
-                do { showConsole(try await localHost.consoleLink(value)) } catch { show(error.localizedDescription) }
+                do {
+                    switch try await hostConsoleTarget(value) {
+                    case .computerPage: showMainWindow?()
+                    case .console(let url): showConsole(url)
+                    }
+                } catch { show(error.localizedDescription) }
             }
         case "js", "console-js":
             let target = action == "js" ? webView : consoleWebView

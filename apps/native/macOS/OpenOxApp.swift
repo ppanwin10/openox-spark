@@ -170,8 +170,12 @@ struct HostMenuContent: View {
     private func openConsole(_ action: String) {
         Task {
             do {
-                model.consoleURL = try await model.localHost.consoleLink(action)
-                openWindow(id: "console")
+                switch try await model.hostConsoleTarget(action) {
+                case .computerPage: openWindow(id: "main")
+                case .console(let url):
+                    model.consoleURL = url
+                    openWindow(id: "console")
+                }
             } catch { model.show(error.localizedDescription) }
         }
     }
@@ -254,7 +258,7 @@ struct LocalHostProblemView: View {
         busy = true
         Task {
             defer { busy = false }
-            do { model.showConsole(try await model.localHost.consoleLink("open")) }
+            do { if case .console(let url) = try await model.hostConsoleTarget("open") { model.showConsole(url) } }
             catch { model.show(error.localizedDescription) }
         }
     }

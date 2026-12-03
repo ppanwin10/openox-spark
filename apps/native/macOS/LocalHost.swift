@@ -287,6 +287,19 @@ final class LocalHost {
         return url
     }
 
+    /// Decision 0054: OPENOX_COMPUTER_PAGE in the launch settings gives the Host's workspace a Computer page in place of the console window.
+    var computerPage: Bool { settings.environment["OPENOX_COMPUTER_PAGE"] == "1" }
+
+    func computerPageURL(pairing: Bool) -> URL {
+        var page = URLComponents(url: origin.appending(path: "/"), resolvingAgainstBaseURL: false)!
+        page.fragment = pairing ? "/computer/pair" : "/computer"
+        return page.url!
+    }
+
+    func signedIn(_ host: HostRecord) async -> Bool {
+        (try? await HostProbe.session(origin: origin, cookies: await WebsiteData.cookies(for: host)))?.paired == true
+    }
+
     var loginItemEnabled: Bool {
         get { access(keyPath: \.loginItemEnabled); return SMAppService.mainApp.status == .enabled }
         set {

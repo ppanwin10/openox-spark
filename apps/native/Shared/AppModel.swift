@@ -140,5 +140,20 @@ final class AppModel {
         consoleURL = url
         openConsoleWindow?()
     }
+
+    enum HostConsoleTarget { case computerPage, console(URL) }
+
+    /// Decision 0054: with the Computer page, Host Console… and Pair a Phone… open it in the workspace on This Mac. The console window stays the way in
+    /// while this app isn't signed in to that workspace.
+    func hostConsoleTarget(_ action: String) async throws -> HostConsoleTarget {
+        if localHost.computerPage {
+            let record = localHost.record(in: store)
+            if await localHost.signedIn(record) {
+                open(localHost.computerPageURL(pairing: action == "pair"), in: record)
+                return .computerPage
+            }
+        }
+        return .console(try await localHost.consoleLink(action))
+    }
     #endif
 }
