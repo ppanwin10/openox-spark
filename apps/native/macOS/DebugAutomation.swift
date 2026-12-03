@@ -34,6 +34,8 @@ extension AppModel {
             NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(value) == true }?.performClose(nil)
         case "open-main":
             showMainWindow?()
+        case "appearance":
+            NSApp.appearance = value == "dark" ? NSAppearance(named: .darkAqua) : value == "light" ? NSAppearance(named: .aqua) : nil
         case "console":
             Task {
                 do {
@@ -80,9 +82,12 @@ extension AppModel {
         let console = file.lastPathComponent.contains("console")
         let window = console ? windows.first { $0.title.contains("Console") } ?? windows.first
             : windows.first { !$0.title.contains("Console") && $0.level == .normal }
-        guard let window, let image = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber), [.boundsIgnoreFraming, .bestResolution]) else { return }
+        guard let window, let image = capture(window) else { return }
         // WebKit stops painting windows macOS considers hidden (as while the Mac is locked), so draw the web view's own snapshot over its frame.
-        guard let web = console ? consoleWebView : webView, web.window === window, !web.isHiddenOrHasHiddenAncestor else { write(image, to: file); return }
+        guard window.attachedSheet == nil, let web = console ? consoleWebView : webView, web.window === window, !web.isHiddenOrHasHiddenAncestor else {
+            write(image, to: file)
+            return
+        }
         let frame = web.convert(web.bounds, to: nil), scale = CGFloat(image.width) / window.frame.width
         web.takeSnapshot(with: nil) { picture, _ in
             guard let picture = picture?.cgImage(forProposedRect: nil, context: nil, hints: nil),
@@ -93,6 +98,13 @@ extension AppModel {
             context.draw(picture, in: CGRect(x: frame.minX * scale, y: frame.minY * scale, width: frame.width * scale, height: frame.height * scale))
             self.write(context.makeImage() ?? image, to: file)
         }
+    }
+
+    /// The window with the sheet it shows, as the person sees them.
+    private func capture(_ window: NSWindow) -> CGImage? {
+        var windows = [window.attachedSheet, window].compactMap { $0 }.map { UnsafeRawPointer(bitPattern: UInt($0.windowNumber)) }
+        guard let list = CFArrayCreate(kCFAllocatorDefault, &windows, windows.count, nil) else { return nil }
+        return CGImage(windowListFromArrayScreenBounds: .null, windowArray: list, imageOption: [.boundsIgnoreFraming, .bestResolution])
     }
 
     private func write(_ image: CGImage, to file: URL) {

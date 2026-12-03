@@ -2,6 +2,9 @@ import CryptoKit
 import Foundation
 import Security
 import WebKit
+#if canImport(UIKit)
+import UIKit
+#endif
 
 nonisolated enum HostTrust {
     static func response(to challenge: URLAuthenticationChallenge, origin: URL, fingerprint: String?)
@@ -39,11 +42,12 @@ nonisolated struct HostSession: Decodable, Sendable {
 }
 
 nonisolated enum HostProbeError: LocalizedError {
-    case unreachable(String), incompatible, wrongHost, certificate
+    /// The reason, and the network error behind it so the person gets the steps that fix it (ReachProblem).
+    case unreachable(String, URLError.Code?), incompatible, wrongHost, certificate
 
     var errorDescription: String? {
         switch self {
-        case .unreachable(let reason): reason
+        case .unreachable(let reason, _): reason
         case .incompatible: String(localized: "This address answered, but not as an OpenOx Host. Check the address.")
         case .wrongHost: String(localized: "This address answered as a different Host. Get a fresh pairing code from the Host you want.")
         case .certificate: String(localized: "The Host's certificate couldn't be verified. Get a fresh invitation from the Host.")
@@ -72,7 +76,7 @@ nonisolated enum HostProbe {
                 .serverCertificateHasBadDate, .serverCertificateNotYetValid, .secureConnectionFailed].contains(failure.code) {
                 throw HostProbeError.certificate
             }
-            throw HostProbeError.unreachable(reachability(error))
+            throw HostProbeError.unreachable(reachability(error), (error as? URLError)?.code)
         }
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let result = try? JSONDecoder().decode(HostSession.self, from: data) else { throw HostProbeError.incompatible }
@@ -104,55 +108,135 @@ nonisolated enum HostRoute: Equatable {
         else if host.hasSuffix(".local") || a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168) || (a == 169 && b == 254) { self = .home }
         else { self = .other }
     }
+}
+
+/// Decision 0047, made explicit (owner, 12-03: "it should tell user the explicitly steps on the fix"): why this device can't reach a Host, chosen
+/// by the network error and by how its address is reached, with numbered steps and the button each step needs.
+struct ReachProblem: Equatable {
+    enum Kind: Equatable { case offline, tailnet, home, notRunning, address }
+    struct Step: Equatable {
+        let text: String
+        var link: Link? = nil
+    }
+    struct Link: Equatable {
+        let title: String
+        let url: URL
+    }
+
+    let kind: Kind
+    /// The address as the person would recognise it, shown under the steps.
+    let address: String
+
+    /// Errors that mean the address couldn't be reached; anything else keeps its own message.
+    private static let reachability: Set<URLError.Code> = [.timedOut, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost,
+                                                          .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff]
+
+    init(code: URLError.Code?, origin: URL) {
+        let host = origin.host(percentEncoded: false) ?? origin.absoluteString
+        address = origin.port.map { "\(host):\($0)" } ?? host
+        switch code {
+        case .notConnectedToInternet?, .dataNotAllowed?, .internationalRoamingOff?: kind = .offline
+        // The address answered but nothing listens there: OpenOx is closed or its Host stopped.
+        case .cannotConnectToHost?: kind = .notRunning
+        default:
+            switch HostRoute(origin) {
+            case .tailnet: kind = .tailnet
+            case .home: kind = .home
+            case .other: kind = code == .cannotFindHost || code == .dnsLookupFailed ? .address : .notRunning
+            }
+        }
+    }
+
+    static func from(_ error: any Error, origin: URL) -> ReachProblem? {
+        let error = error as NSError
+        guard error.domain == NSURLErrorDomain, reachability.contains(URLError.Code(rawValue: error.code)) else { return nil }
+        return ReachProblem(code: URLError.Code(rawValue: error.code), origin: origin)
+    }
+
+    #if os(iOS)
+    private static var device: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+    private static let retry = String(localized: "Tap Try Again.")
+    #else
+    private static let device = "Mac"
+    private static let retry = String(localized: "Click Try Again.")
+    #endif
 
     var symbol: String {
-        switch self {
+        switch kind {
+        case .offline: "wifi.slash"
         case .tailnet: "point.3.connected.trianglepath.dotted"
         case .home: "wifi"
-        case .other: "desktopcomputer"
+        case .notRunning: "desktopcomputer"
+        case .address: "questionmark.circle"
         }
     }
 
     var title: String {
-        #if os(iOS)
-        switch self {
-        case .tailnet: return String(localized: "Turn on Tailscale on this iPhone")
-        case .home: return String(localized: "Join the same Wi-Fi")
-        case .other: return String(localized: "Check the computer")
+        let device = Self.device
+        return switch kind {
+        case .offline: String(localized: "This \(device) is offline")
+        case .tailnet: String(localized: "Turn on Tailscale on this \(device)")
+        case .home: String(localized: "Join the same Wi-Fi as your computer")
+        case .notRunning: String(localized: "Start OpenOx on your computer")
+        case .address: String(localized: "This address can't be found")
         }
-        #else
-        switch self {
-        case .tailnet: return String(localized: "Turn on Tailscale on this Mac")
-        case .home: return String(localized: "Join the same network")
-        case .other: return String(localized: "Check the computer")
-        }
-        #endif
     }
 
-    var help: String {
-        #if os(iOS)
-        switch self {
-        case .tailnet: return String(localized: "Open Tailscale, make sure it's connected, and use the same account as the computer running OpenOx.")
-        case .home: return String(localized: "Connect this iPhone to the same Wi-Fi as the computer running OpenOx. Away from home, use Tailscale instead.")
-        case .other: return String(localized: "Make sure the computer running OpenOx is awake and the Host is running.")
+    var reason: String {
+        let device = Self.device
+        return switch kind {
+        case .offline: String(localized: "OpenOx needs a network connection to reach your computer.")
+        case .tailnet: String(localized: "Your computer is shared on your private Tailscale network. This \(device) can reach it only while Tailscale is connected.")
+        case .home: String(localized: "This address works only on the same Wi-Fi network as your computer.")
+        case .notRunning: String(localized: "Your computer didn't answer. OpenOx may be closed, or the computer may be asleep.")
+        case .address: String(localized: "This \(device) couldn't find \(address).")
         }
-        #else
-        switch self {
-        case .tailnet: return String(localized: "Open Tailscale, make sure it's connected, and use the same account as the computer running OpenOx.")
-        case .home: return String(localized: "Connect this Mac to the same network as the computer running OpenOx. Away from home, use Tailscale instead.")
-        case .other: return String(localized: "Make sure the computer running OpenOx is awake and the Host is running.")
-        }
-        #endif
     }
 
-    /// Where to get Tailscale on this device, offered with the Tailscale help.
-    var getTailscale: URL? {
-        guard self == .tailnet else { return nil }
-        #if os(iOS)
-        return URL(string: "https://apps.apple.com/app/tailscale/id1470499037")
-        #else
-        return URL(string: "https://tailscale.com/download/mac")
-        #endif
+    var steps: [Step] {
+        let device = Self.device
+        switch kind {
+        case .offline:
+            #if os(iOS)
+            return [Step(text: String(localized: "Turn off Airplane Mode and connect to Wi-Fi or cellular data.")), Step(text: Self.retry)]
+            #else
+            return [Step(text: String(localized: "Connect this Mac to Wi-Fi or another network.")), Step(text: Self.retry)]
+            #endif
+        case .tailnet:
+            #if os(iOS)
+            return [Step(text: String(localized: "If Tailscale isn't on this \(device) yet, get it from the App Store."),
+                         link: Link(title: String(localized: "Get Tailscale"), url: URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!)),
+                    Step(text: String(localized: "Open Tailscale and sign in with the same account you use on your computer.")),
+                    Step(text: String(localized: "Turn on the switch at the top so it says Connected. If it already says Connected, turn it off and on again.")),
+                    Step(text: String(localized: "Come back here and tap Try Again."))]
+            #else
+            return [Step(text: String(localized: "If Tailscale isn't on this Mac yet, download it."),
+                         link: Link(title: String(localized: "Get Tailscale"), url: URL(string: "https://tailscale.com/download/mac")!)),
+                    Step(text: String(localized: "Open Tailscale and sign in with the same account you use on your computer.")),
+                    Step(text: String(localized: "In the Tailscale menu, choose Connect. If it's already connected, disconnect and connect again.")),
+                    Step(text: String(localized: "Come back here and click Try Again."))]
+            #endif
+        case .home:
+            return [Step(text: String(localized: "Connect this \(device) to the same Wi-Fi as your computer.")),
+                    Step(text: String(localized: "Make sure your computer is awake and OpenOx is running on it.")), Step(text: Self.retry)]
+        case .notRunning:
+            return [Step(text: String(localized: "Wake your computer and open the OpenOx app on it.")),
+                    Step(text: String(localized: "If OpenOx says the Host is stopped, choose Start Host on This Mac.")), Step(text: Self.retry)]
+        case .address:
+            return [Step(text: String(localized: "Check that your computer is on and connected to the internet.")),
+                    Step(text: String(localized: "If the computer's address changed, open OpenOx on it, choose Host › Pair a Phone…, and pair this \(device) again.")),
+                    Step(text: Self.retry)]
+        }
+    }
+
+    /// What else to check once the steps are done.
+    var note: String? {
+        let device = Self.device
+        return switch kind {
+        case .tailnet: String(localized: "Still can't connect? Wake your computer and make sure OpenOx is running on it.")
+        case .home: String(localized: "Away from home, use Tailscale instead: set it up on your computer and this \(device).")
+        default: nil
+        }
     }
 }
 

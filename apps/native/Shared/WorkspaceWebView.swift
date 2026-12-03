@@ -17,7 +17,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     static let bridgeName = "openoxNative"
 
     let host: HostRecord
-    var failed: (String) -> Void
+    var failed: (any Error) -> Void
     private let start: NavigationRequest?
     private let isPopup: Bool
     private var handled: UUID?
@@ -25,7 +25,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     private var destinations: [ObjectIdentifier: URL] = [:]
     private var model: AppModel { .shared }
 
-    init(host: HostRecord, start: NavigationRequest?, isPopup: Bool = false, failed: @escaping (String) -> Void) {
+    init(host: HostRecord, start: NavigationRequest?, isPopup: Bool = false, failed: @escaping (any Error) -> Void) {
         self.host = host
         self.start = start
         self.isPopup = isPopup
@@ -149,7 +149,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         if error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled { return }
         if error.domain == "WebKitErrorDomain", [102, 204].contains(error.code) { return }
         if isPopup { model.show(HostProbe.reachability(error)); return }
-        failed(HostProbe.reachability(error))
+        failed(error)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -306,7 +306,7 @@ private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
 struct WorkspaceWebView {
     let host: HostRecord
     let start: NavigationRequest
-    let failed: (String) -> Void
+    let failed: (any Error) -> Void
     @Environment(AppModel.self) private var model
 
     func makeCoordinator() -> WorkspaceCoordinator { WorkspaceCoordinator(host: host, start: start, failed: failed) }

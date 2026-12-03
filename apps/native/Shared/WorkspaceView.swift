@@ -32,6 +32,7 @@ struct WorkspaceView: View {
         case checking(String?)
         case ready(NavigationRequest)
         case failed(String)
+        case unreachable(ReachProblem)
         #if os(macOS)
         case local(LocalHostProblem)
         #endif
@@ -54,7 +55,9 @@ struct WorkspaceView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("workspace.checking")
             case .ready(let start):
-                WorkspaceWebView(host: host, start: start, failed: { phase = .failed(withHelp($0)) })
+                WorkspaceWebView(host: host, start: start, failed: { error in
+                    phase = ReachProblem.from(error, origin: host.origin).map { .unreachable($0) } ?? .failed(HostProbe.reachability(error))
+                })
                     .ignoresSafeArea(edges: .bottom)
                     .accessibilityIdentifier("workspace.web")
             case .failed(let reason):
@@ -63,6 +66,23 @@ struct WorkspaceView: View {
                         .buttonStyle(PillButtonStyle()).accessibilityIdentifier("workspace.retry")
                     Button(String(localized: "Switch Host")) { model.sheet = .hosts }
                         .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.switch")
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("workspace.error")
+            case .unreachable(let problem):
+                ScrollView {
+                    VStack(spacing: 16) {
+                        Text(String(localized: "Can't reach \(host.name)"))
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(Theme.text)
+                            .multilineTextAlignment(.center)
+                        ReachFixView(problem: problem) { attempt += 1 }
+                        Button(String(localized: "Switch Host")) { model.sheet = .hosts }
+                            .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.switch")
+                    }
+                    .frame(maxWidth: 440)
+                    .padding(Theme.edge)
+                    .frame(maxWidth: .infinity)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("workspace.error")
@@ -119,15 +139,10 @@ struct WorkspaceView: View {
             phase = .ready(model.takeNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: host.home))
         } catch {
             guard !Task.isCancelled else { return }
-            if let probe = error as? HostProbeError, case .unreachable(let reason) = probe { phase = .failed(withHelp(reason)) }
+            // Decision 0047: an unreachable Host comes with the steps that fix it.
+            if let probe = error as? HostProbeError, case .unreachable(_, let code) = probe { phase = .unreachable(ReachProblem(code: code, origin: host.origin)) }
             else { phase = .failed(error.localizedDescription) }
         }
-    }
-
-    /// Decision 0047: an unreachable Host says how this device reaches its address; for other addresses the reason already says it.
-    private func withHelp(_ reason: String) -> String {
-        let route = HostRoute(host.origin)
-        return route == .other ? reason : "\(reason)\n\n\(route.help)"
     }
 }
 

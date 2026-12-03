@@ -118,7 +118,7 @@ struct AddHostView: View {
     @State private var busy = false
     @State private var problem: String?
     @State private var lastPayload: String?
-    @State private var help: HostRoute?
+    @State private var reach: ReachProblem?
     @State private var retry: Invitation?
     @State private var expanded = false
 
@@ -126,52 +126,30 @@ struct AddHostView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    // Decision 0047: an unreachable Host comes first with the steps that fix it, not just the error.
+                    if let reach {
+                        ReachFixView(problem: reach, checking: busy) { if let retry { try? add(retry) } }
+                            .accessibilityIdentifier("add.help")
+                    }
                     switch mode {
                     case .scan: scan
                     case .paste: paste
                     case .manual: manual
                     case .photo: photo
                     }
-                    if busy {
+                    if busy, reach == nil {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
                             Text(String(localized: "Checking the Host…")).foregroundStyle(Theme.secondaryText)
                         }
                         .font(.callout)
                     }
-                    if let problem {
+                    if reach == nil, let problem {
                         Text(problem)
                             .font(.callout)
                             .foregroundStyle(Theme.danger)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("add.error")
-                    }
-                    if let help, !busy {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label(help.title, systemImage: help.symbol)
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(Theme.text)
-                            Text(help.help)
-                                .font(.callout)
-                                .foregroundStyle(Theme.secondaryText)
-                                .fixedSize(horizontal: false, vertical: true)
-                            HStack(spacing: 10) {
-                                Button(String(localized: "Try Again")) { if let retry { try? add(retry) } }
-                                    .buttonStyle(PillButtonStyle(kind: .secondary))
-                                    .accessibilityIdentifier("add.retry")
-                                if let url = help.getTailscale {
-                                    Link(String(localized: "Get Tailscale"), destination: url)
-                                        .buttonStyle(PillButtonStyle(kind: .secondary))
-                                        .accessibilityIdentifier("add.tailscale")
-                                }
-                            }
-                            .padding(.top, 4)
-                        }
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.outline, lineWidth: 1))
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("add.help")
                     }
                 }
                 .padding(Theme.edge)
@@ -200,7 +178,7 @@ struct AddHostView: View {
         #else
         .presentationDetents(detents, selection: Binding(get: { expanded || !detents.contains(.medium) ? .large : .medium },
                                                          set: { expanded = $0 == .large }))
-        .onChange(of: help) { _, help in if help != nil { expanded = true } }
+        .onChange(of: reach) { _, reach in if reach != nil { expanded = true } }
         #endif
     }
 
@@ -227,7 +205,7 @@ struct AddHostView: View {
                 .frame(height: 360)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .accessibilityIdentifier("add.scanner")
-            Button(String(localized: "Paste the link instead")) { mode = .paste; problem = nil; help = nil }
+            Button(String(localized: "Paste the link instead")) { mode = .paste; problem = nil; reach = nil }
                 .buttonStyle(.plain)
                 .font(.callout.weight(.medium))
                 .foregroundStyle(Theme.accent)
@@ -259,11 +237,15 @@ struct AddHostView: View {
                 .buttonBorderShape(.capsule)
                 .accessibilityIdentifier("add.paste")
             }
-            Button(String(localized: "Continue")) { submit(link) }
-                .buttonStyle(PillButtonStyle())
-                .disabled(link.trimmingCharacters(in: .whitespaces).isEmpty || busy)
-                .accessibilityIdentifier("add.continue")
+            // Try Again in the steps above does the same while they show.
+            if reach == nil {
+                Button(String(localized: "Continue")) { submit(link) }
+                    .buttonStyle(PillButtonStyle())
+                    .disabled(link.trimmingCharacters(in: .whitespaces).isEmpty || busy)
+                    .accessibilityIdentifier("add.continue")
+            }
         }
+        .onChange(of: link) { _, _ in if !busy { reach = nil } }
     }
 
     private var manual: some View {
@@ -287,11 +269,15 @@ struct AddHostView: View {
                 #endif
                 .accessibilityIdentifier("add.code")
                 .onSubmit { submitManual() }
-            Button(String(localized: "Continue")) { submitManual() }
-                .buttonStyle(PillButtonStyle())
-                .disabled(address.isEmpty || code.isEmpty || busy)
-                .accessibilityIdentifier("add.continue")
+            if reach == nil {
+                Button(String(localized: "Continue")) { submitManual() }
+                    .buttonStyle(PillButtonStyle())
+                    .disabled(address.isEmpty || code.isEmpty || busy)
+                    .accessibilityIdentifier("add.continue")
+            }
         }
+        .onChange(of: address) { _, _ in if !busy { reach = nil } }
+        .onChange(of: code) { _, _ in if !busy { reach = nil } }
     }
 
     private var photo: some View {
@@ -314,13 +300,14 @@ struct AddHostView: View {
 
     private func submitManual() {
         do { try add(Invitation(address: address, code: code)) }
-        catch { problem = error.localizedDescription }
+        catch { problem = error.localizedDescription; reach = nil }
     }
 
     private func submit(_ text: String) {
         do { try add(Invitation(text: text)) }
         catch {
             problem = error.localizedDescription
+            reach = nil
             Task {
                 try? await Task.sleep(for: .seconds(2))
                 lastPayload = nil
@@ -332,7 +319,7 @@ struct AddHostView: View {
         guard !busy else { return }
         busy = true
         problem = nil
-        help = nil
+        // The steps stay up while Try Again checks; a different outcome replaces them.
         Task {
             defer { busy = false }
             do {
@@ -340,15 +327,78 @@ struct AddHostView: View {
                 dismiss()
             } catch {
                 problem = error.localizedDescription
-                if let probe = error as? HostProbeError, case .unreachable = probe {
-                    // Decision 0047: say how this device reaches that address; Try Again replaces re-scanning the same code.
-                    help = HostRoute(invitation.origin)
+                reach = nil
+                if let probe = error as? HostProbeError, case .unreachable(_, let code) = probe {
+                    // Decision 0047: the steps for how this device reaches that address; Try Again replaces re-scanning the same code.
+                    reach = ReachProblem(code: code, origin: invitation.origin)
                     retry = invitation
                 } else {
                     lastPayload = nil
                 }
             }
         }
+    }
+}
+
+/// Why this device can't reach a Host and the numbered steps that fix it, with the button each step needs and Try Again (ReachProblem).
+struct ReachFixView: View {
+    let problem: ReachProblem
+    var checking = false
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(problem.title, systemImage: problem.symbol)
+                .font(.headline)
+                .foregroundStyle(Theme.text)
+                .accessibilityIdentifier("reach.title")
+            Text(problem.reason)
+                .font(.callout)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(problem.steps.enumerated()), id: \.offset) { index, step in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(String(index + 1))
+                            .font(.footnote.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(Theme.text)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Theme.surface))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(step.text)
+                                .font(.callout)
+                                .foregroundStyle(Theme.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityLabel(Text(verbatim: "\(index + 1). \(step.text)"))
+                            if let link = step.link {
+                                Link(link.title, destination: link.url)
+                                    .buttonStyle(PillButtonStyle(kind: .secondary))
+                                    .accessibilityIdentifier("reach.link")
+                            }
+                        }
+                    }
+                }
+            }
+            if let note = problem.note {
+                Text(note)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button(checking ? String(localized: "Checking the Host…") : String(localized: "Try Again"), action: retry)
+                .buttonStyle(PillButtonStyle())
+                .disabled(checking)
+                .accessibilityIdentifier("reach.retry")
+            Text(String(localized: "Address: \(problem.address)"))
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .textSelection(.enabled)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.outline, lineWidth: 1))
+        .accessibilityElement(children: .contain)
     }
 }
 

@@ -3660,6 +3660,7 @@ Record before/after call paths, dependency/resource changes, storage compatibili
 | NA-23/28 | iPhone and Mac app: unreachable `*.ts.net`, private-IP and other addresses; Welcome | Help for that route with Try Again (and Get Tailscale for tailnet); home help says to use Tailscale away from home; nothing added |
 | NA-25/27 | Flag on, no `--url`; Tailscale Serve forwards to the Host's port | The Host reads `tailscale serve status --json` read-only and uses that `https://…ts.net` address; Settings "Use anywhere" and Pair a device follow it after reopening; nothing is written to Tailscale |
 | NA-29 | End to end: isolated `--local-network` Host, scripted model, Simulator app | QR photo → pinned-CA probe → pair → chat reply; Settings Use anywhere sheet and Switch computer; Host stopped → Can't reach with home help → restarted → Try Again restores the workspace; Safari hint |
+| NA-30 | iPhone and Mac app: an invitation or saved Host that can't be reached (a `*.ts.net` name that isn't found, a home address, nothing listening, no network) | A title naming the fix in plain words, one line on why, numbered steps naming the button each needs (Get Tailscale as its own button), Try Again and the address. Continue and the raw network error are hidden while the steps show; the saved Host's Can't reach screen has the same steps. English and Chinese |
 
 ## Execution record
 
@@ -3712,6 +3713,12 @@ The owner's Mac check also found two defects, fixed with regression tests:
 - **Flow:** welcome → the Paste Invitation Link sheet → the pairing-page link that the Host's QR code holds → the Host's pairing page inside the app, with the code filled in → Pair → the first-run sheet, which says "This app is a window into it" → Settings › Host and connections, with Switch computer.
 - **Result:** 4/4 pass, and the screens are reviewed.
 - **Test note:** native windows are composited only while a display is awake, so the run keeps one awake (`caffeinate -d`).
+
+**Explicit steps when a Host can't be reached (2026-12-03, NA-30, 0047):** the owner scanned a pairing QR code with their iPhone and read only "address couldn't be found". Tailscale listed the iPhone, but it passed no traffic. The owner asked for the exact steps that fix it. The app now picks the cause from the network error and the address, and shows its steps above the link.
+- **iPhone app** (Simulator `ox-1`, idb, an isolated in-process Host on port 9894): a `*.ts.net` name that isn't found (English light, Chinese dark), a home address, nothing listening on the port, and a saved Host that stopped (Can't reach <Host>). 27/27 pass, and Try Again keeps the steps while it checks.
+- **Mac app** (QA build): the Tailscale case in English light and Chinese dark, and nothing listening. 24/24 pass. The window opened on another Space while the owner used the Mac, where accessibility can't list it, so the checks read the DEBUG snapshots with Vision text recognition.
+- **Result:** the screens are reviewed. The offline and unknown-address cases have no run (no network fault was injected); a physical iPhone and the App Store page behind Get Tailscale are not covered.
+- **Test tooling** (DEBUG builds only): snapshots include a sheet attached to the window, and `appearance/dark|light` sets the app's appearance.
 
 FI controlled owner/UI/storage subsets pass through the current source candidate:7 protocol cases242 assertions, actual5-call paired Feed/Ideas publication/discussion/lifecycle/uncertainty/recovery,16 appearance states and reference-derived public geometry≤2px. Source prompt revision/action-error races were reproduced and fixed. Actual145fd109/current ordinary owner writes/image moves/second launch preserves old data/auth and repeats no model work. Existing MS/GO/MT/LS/off browser packets, lint/types/build pass. These are not independent source/model/personalization, native/physical/24-hour or whole-productV95 certification.
 
