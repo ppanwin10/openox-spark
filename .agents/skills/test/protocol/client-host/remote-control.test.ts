@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Host } from "../../../../../apps/linux/src/host";
@@ -21,6 +21,8 @@ async function fixture(remote: boolean, work: (fixture: Fixture) => Promise<void
   if (remote) process.env.OPENOX_REMOTE_CONTROL = "1"; else delete process.env.OPENOX_REMOTE_CONTROL;
   process.env.OPENOX_LOCAL_HOST_ENTRY = "1";
   const data = await mkdtemp(join(tmpdir(), "ox-remote-control-"));
+  // A secret left from an earlier start with the gate on: gone without the gate, replaced with it.
+  await writeFile(join(data, "computer-bridge.json"), `${JSON.stringify({ version: 1, secret: "0".repeat(64) })}\n`);
   const host = await Host.open({ data, hostID: "Remote control fixture", version: "fixture", quiet: true });
   const server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
   const origin = `http://127.0.0.1:${server.port}`;
@@ -139,6 +141,10 @@ test("Remote control RC-04/05 a paired device watches and controls the screen: c
     expect(await mac0.next(message => message.type === "sessions" && message.devices.length === 1)).toMatchObject({ devices: ["QA phone"] });
     mac0.send(new Uint8Array(frame));
     expect(await stream.next("frame")).toMatchObject({ width: 64, height: 40, data: frame.toString("base64") });
+    // A second viewer joining a still screen gets the newest frame at once.
+    const second = events(await api("/api/computer/screen/stream", mac));
+    expect(await second.next("frame")).toMatchObject({ width: 64, height: 40 });
+    second.cancel();
     const send = async (body: unknown) => expect((await api("/api/computer/screen/input", phone, { method: "POST", json: body })).status).toBe(200);
     const inputs = () => mac0.messages.filter(message => message.type === "input").map(message => message.event);
     await send({ type: "mouse", kind: "down", x: 0.25, y: 0.5, button: "left", buttons: 1, clicks: 2, modifiers: 4 });

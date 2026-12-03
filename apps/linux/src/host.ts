@@ -153,6 +153,7 @@ export class Host {
     if (localHostEntryEnabled()) await devices.ensureLocal(process.platform === "darwin" ? "This Mac (Host)" : "This computer (Host)");
     const host = new Host(options, paths, logs, settings, providers, devices);
     if (remoteControlEnabled()) host.computer = await Computer.open(host, paths.data);
+    else await Computer.close(paths.data);
     host.notifications = await Notifications.open(join(paths.data, "push.json"), logs, (process.env.OX_HOST_TEST_PUSH ?? "").split(",").map(origin => origin.trim()).filter(Boolean));
     if (personalAgentEnabled()) host.inbox = new Inbox(() => host.profile.inbox, host.notifications, logs, () => host.emit({ type: "notifications" }));
     await host.notifications.keep(new Set((await devices.list()).map(device => device.id)));

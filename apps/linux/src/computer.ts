@@ -56,6 +56,8 @@ export class Computer {
   private state = { display: null as Display | null, screen: false, accessibility: false, locked: false };
   private readonly viewers = new Map<string, Viewer>();
   private lastFrame: Display | null = null;
+  /** The newest frame, for a viewer that joins while nothing on the screen changes (the bridge sends frames only on change). */
+  private latest: Frame | null = null;
   private sent = { capture: "", sessions: "", enabled: "" };
 
   private constructor(host: Host, secret: Buffer) {
@@ -67,10 +69,15 @@ export class Computer {
   /** Writes a fresh secret that only the OpenOx app on this computer (same OS user) can read; it changes at every Host start. */
   static async open(host: Host, data: string) {
     const secret = randomBytes(32), path = join(data, "computer-bridge.json");
-    await rm(path, { force: true });
+    await Computer.close(data);
     await writeFile(path, `${JSON.stringify({ version: 1, secret: secret.toString("hex") })}\n`, { mode: 0o600 });
     await chmod(path, 0o600);
     return new Computer(host, secret);
+  }
+
+  /** With the gate off, a secret left from an earlier start would keep the Mac app trying to connect. */
+  static async close(data: string) {
+    await rm(join(data, "computer-bridge.json"), { force: true });
   }
 
   get enabled() { return this.host.settings.remoteControl === true; }
@@ -97,6 +104,7 @@ export class Computer {
     this.bridge = null;
     this.state = { display: null, screen: false, accessibility: false, locked: false };
     this.lastFrame = null;
+    this.latest = null;
     this.host.logs.info("computer", "bridge disconnected");
     this.broadcast();
   }
@@ -181,6 +189,7 @@ export class Computer {
     this.viewers.set(viewer.id, viewer);
     this.host.logs.info("computer", `remote session started device=${device.id}`);
     this.sync();
+    if (this.latest) viewer.frame(this.latest);
     const send = (controller: ReadableStreamDefaultController<Uint8Array>, event: string, data: unknown) =>
       controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
     const body = new ReadableStream<Uint8Array>({
@@ -285,7 +294,7 @@ export class Computer {
     const size = jpegSize(bytes);
     if (!size) return;
     this.lastFrame = size;
-    const frame = { data: Buffer.from(bytes).toString("base64"), ...size };
+    const frame = this.latest = { data: Buffer.from(bytes).toString("base64"), ...size };
     for (const viewer of this.viewers.values()) viewer.frame(frame);
   }
 
@@ -309,6 +318,7 @@ export class Computer {
     if (!this.bridge) return;
     const viewers = [...this.viewers.values()];
     const capturing = this.enabled && this.state.screen && !this.state.locked && viewers.length > 0;
+    if (!capturing) this.latest = null;
     const capture = JSON.stringify(capturing ? { type: "capture", on: true, maxWidth: clamp(Math.max(...viewers.map(item => item.width)), 320, 1920),
       maxHeight: clamp(Math.max(...viewers.map(item => item.height)), 240, 1200), fps: 10 } : { type: "capture", on: false });
     const sessions = JSON.stringify({ type: "sessions", devices: [...new Set(viewers.map(item => item.device.name))] });
