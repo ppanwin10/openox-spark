@@ -3856,9 +3856,16 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 
 **Code origin:** capture and input are adapted from ReLand's `ReLandHostCore`, with attribution in `NOTICE` (0049). Following ReLand's own handling, capture now restarts itself when the system stops the stream, up to three times before a frame arrives.
 
-**Still needs the owner at the Mac:**
-- RC-11 control: Accessibility for the installed app, then input in a test-owned window from the browser and the iPhone app. Screen Recording, the live screen, the notice and Stop already pass.
-- RC-11 with two displays on an unlocked Mac: a real second monitor, or the test's virtual one.
+**RC-11 control and two displays on the owner's Mac (2026-12-03, 10:10–10:20 PT, installed `5f9f5af8`):** the owner granted Accessibility and approved each run while present.
+- **RC-11 control:** a temporary viewer ("RC-11 viewer", revoked afterwards) took control. A click and typing landed in a TextEdit note the test created in /tmp, and ⌘S saved it, which was read back. Stop on the Mac's notice ended the session, and the notice closed. 8/8.
+- **RC-19 real:** a virtual 1920×1080 "QA Monitor" was added for the run and removed afterwards.
+  - The installed app reported both displays, and This Mac's Desktop page previewed both.
+  - A temporary viewer ("RC-19 viewer", revoked) streamed both live in their arrangement.
+  - In control, a pointer move over the monitor's image put the real pointer on that display; there was no click.
+  - At 390 the strip read All, 1, 2.
+  - 9/9.
+
+**Still needs the owner at the Mac:** RC-11 from the iPhone app on a physical phone over Tailscale.
 
 ## Computer use packet CU (decision 0049, planned)
 
@@ -3945,6 +3952,15 @@ For this round, run one at a time: computer use 21/21 and remote control 7/7. Ty
   - **Full `linux-host-workspace.test.ts` on `ef2942d5`:** 363/367. Of the four failures, Provider functions, Folder searches and NA-25/27 also fail or flake in the full run on `4f695f70` and pass alone. MP-21 passes alone on `ef2942d5` and on the final tip.
   - **On the final tip:** browser 16/16; browser jobs 36/37, where BT-01 timed out under load and passed alone; the workspace's `RC-1|NA-|NT-08|MP-21` subset 8/8.
 - **Open, for the owner to decide:** in a later step with no card open, the agent could still open OpenOx's own web page in a browser app and change its settings. Only the native app counts as OpenOx itself.
+
+**Computer use on the owner's Mac (2026-12-03, 10:20 PT, installed `5f9f5af8`):** the owner's Host, the installed app's bridge and the owner's default model (Gemini 3.8 Flash; the owner agreed that it sees screenshots during these tasks). Everything happened in a TextEdit note the test created in /tmp, in a temporary side chat that was deleted afterwards. This Mac turned "Let OpenOx use this Mac" on for the run and off again.
+- **A, add a line and save:** "Lemons" was added at the end and saved with no card. The Mac showed "OpenOx is using this Mac" with Stop while it worked, and the Mac's own Desktop page said what it was using the Mac for. The notice closed at the end.
+- **B, Stop at the Mac:** pressing Stop on that notice mid-task ended the task. The chat says "Stopped at Percy's Mac.", and nothing more was typed afterwards.
+- **C, local input:** a mouse move that OpenOx didn't make paused the agent with "Paused while you use the Mac" (Open Desktop, Continue, Cancel). Continue resumed it, and "Pears" was added and saved.
+- **Result:** 15/15 pass.
+- **Seen:**
+  - Task A took 36 steps, because the model looks at the screen again after nearly every action. Returning the new state from each step would roughly halve that.
+  - The Desktop page's "using this Mac for “…”" quotes a long chat title cut mid-word, with no ellipsis; the chat title itself is cut without one.
 
 ## UX-B2 Search / Agent state packet (V2 execution contract)
 
