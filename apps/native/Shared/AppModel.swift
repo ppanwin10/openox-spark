@@ -47,6 +47,8 @@ final class AppModel {
     var download: DownloadedFile?
     var popup: Popup?
     var banner: Banner?
+    /// A pairing link opened from outside the app (0051); the add sheet takes it like a pasted link.
+    var pendingLink: String?
     @ObservationIgnored weak var webView: WKWebView?
     #if os(macOS)
     let localHost = LocalHost()
@@ -115,11 +117,20 @@ final class AppModel {
         webView?.reload()
     }
 
+    func openLink(_ url: URL) {
+        pendingLink = url.absoluteString
+        #if os(macOS)
+        showMainWindow?()
+        #endif
+        sheet = .add(.paste)
+    }
+
     #if os(macOS)
     func handleIncoming(_ url: URL) {
         #if DEBUG
         if handleDebug(url) { return }
         #endif
+        if url.scheme == "openox-agent", url.host() == "pair" { openLink(url); return }
         let prefix = "openox-agent://open/"
         guard url.absoluteString.hasPrefix(prefix), let target = URL(string: String(url.absoluteString.dropFirst(prefix.count))) else { return }
         localHost.receive(target, model: self)

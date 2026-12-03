@@ -13,6 +13,10 @@ nonisolated struct Invitation: Equatable, Sendable {
         }
     }
 
+    /// Decision 0051: the pairing QR opens this page. With the app, the link opens here (Universal Link); without it, the page explains
+    /// how to get the app and reach the computer. The Host's own invitation rides in the fragment (`#u=…`), so the page's server never sees it.
+    static let page = URL(string: "https://ppanwin10.github.io/openox/pair")!
+
     let origin: URL
     let code: String?
     let connectionID: String?
@@ -21,6 +25,7 @@ nonisolated struct Invitation: Equatable, Sendable {
     init(text: String) throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains(" ") else { throw Problem.notInvitation }
+        if let inner = Self.unwrap(trimmed) { self = try Invitation(text: inner); return }
         let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
         guard let url = URL(string: candidate), let origin = HostAddress.origin(of: url), url.query == nil,
               url.path.isEmpty || url.path == "/" else { throw Problem.notInvitation }
@@ -35,6 +40,15 @@ nonisolated struct Invitation: Equatable, Sendable {
         code = match.output[1].substring.map { String($0).uppercased() }
         connectionID = match.output[2].substring.map(String.init)
         caFingerprint = match.output[3].substring.map(String.init)
+    }
+
+    /// The Host's invitation inside a pairing-page link, or inside the page's "Open in OpenOx" link (`openox-agent://pair#u=…`).
+    private static func unwrap(_ text: String) -> String? {
+        guard let url = URL(string: text), let fragment = url.fragment(percentEncoded: true) else { return nil }
+        let fromPage = url.scheme == "https" && url.host() == page.host() && (url.path == page.path || url.path == page.path + "/")
+        let fromButton = url.scheme == "openox-agent" && url.host() == "pair"
+        guard fromPage || fromButton else { return nil }
+        return URLComponents(string: "?" + fragment)?.queryItems?.first { $0.name == "u" }?.value
     }
 
     init(address: String, code rawCode: String) throws {

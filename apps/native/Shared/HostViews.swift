@@ -188,6 +188,12 @@ struct AddHostView: View {
                 }
             }
         }
+        .task {
+            guard mode == .paste, let pending = model.pendingLink else { return }
+            model.pendingLink = nil
+            link = pending
+            submit(pending)
+        }
         #if os(macOS)
         .frame(minWidth: 520, minHeight: mode == .scan ? 560 : 300)
         #else
