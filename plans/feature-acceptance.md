@@ -4009,7 +4009,23 @@ CP-01–CP-06 (2026-12-03, branch `computer-page` on `personal-agent` `488c430f`
 
 **Mac app (built, not run):** with `OPENOX_COMPUTER_PAGE=1` in launch.json's environment, Host › Host Console… and Pair a Phone… open `#/computer` and `#/computer/pair` in the main window for This Mac while the app is signed in to that workspace. Otherwise, for example for a Host started outside the app, the console window opens as before. "Sign in to the Host on this Mac"'s Open Host Console and the DEBUG automation `console/<action>` follow the same rule. OpenOxMac (QA bundle ID) and OpenOxiOS build, with only the older deprecation warnings.
 
-**Left for the coordinator:** CP-07 (the QA Mac app's Host menu, and that no console window opens) and CP-08 (the iPhone app on `ox-1`).
+**CP-07, the Mac app (2026-12-03, coordinator):** a QA build (own bundle ID, home and data, port 9892) started its own Host with the gate. It was driven through DEBUG automation; the screens are DEBUG snapshots.
+- **Host Console…:** opens the workspace window on `#/computer`: Computer, QA Mac, "Running on this Mac", screen sharing, the switch, and Devices with access.
+- **Pair a Phone…:** opens the page with the pairing dialog, then sets the address back to `#/computer`.
+- No separate Host Console window opens.
+- **Found and fixed (`701f9ac3`):** without Tailscale, the long pairing dialog opened scrolled to its code, with the title out of view. With the gate it now opens at "Pair a new device". WebKit scrolls to the focused Done button after layout, so the top is restored on the next frame. CP-04 covers it in Chromium; this run covers WebKit.
+- **Result:** 6/6.
+
+**CP-08, the iPhone app (2026-12-03, coordinator):** Simulator `ox-1` against an isolated in-process Host with the gate, remote control on, and a synthetic bridge with two mock displays.
+- Paired by address and code, then Menu › Computer shows:
+  - "Connected to QA Mac" and the Tailscale hint;
+  - screen sharing with All, 1, 2;
+  - "Let OpenOx use this Mac: Off. Turn it on at QA Mac."
+  - Devices with access: This Mac (Host), then this iPhone with Revoke.
+- Pair a new device opens the dialog with a code.
+- Chinese dark reads 电脑, 已连接到 QA Mac, 屏幕共享 and 可以访问的设备.
+- **Result:** 9/9, recorded on video; the screens are reviewed.
+- **Seen:** the iPhone app's own device is listed as "Browser", because the app pairs through the web pairing page. Naming app devices needs the Host to record which client paired.
 
 ## UX-B2 Search / Agent state packet (V2 execution contract)
 
