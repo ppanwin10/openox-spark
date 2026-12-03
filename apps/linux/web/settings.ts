@@ -8,6 +8,7 @@ import { webSearchSettings } from "./web-search";
 import { avatar, connectRepositoryForm, importServiceFile, keepFocus, openSkillsSheet, repositoryRow, serviceRow, skillsContent, type RepositoryRow, type SecretRow, type ServiceRow } from "./capabilities";
 import { qrCode } from "./qr";
 import { phoneGuide, phoneRoute, tailscaleSetup, type PhoneSetup } from "./phone-guide";
+import { setRemoteControl, type DesktopStatus } from "./desktop";
 import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
 import { mountDataControls } from "./data-controls";
@@ -21,7 +22,7 @@ export type Provider = { id: string; name: string; configured: boolean; custom: 
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
-  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean } };
+  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean; remoteControl?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
 const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
@@ -609,7 +610,7 @@ function museLegal(target: HTMLElement) {
 }
 
 type Connections = { host: { id: string; name: string }; profile: { name: string };
-  local: { url: string; discovery: string } | null; outside: { provider: "tailscale" | "https"; url: string } | null; phone?: PhoneSetup };
+  local: { url: string; discovery: string } | null; outside: { provider: "tailscale" | "https"; url: string } | null; phone?: PhoneSetup; computer?: DesktopStatus | null };
 
 function httpsOrigin(value: string) {
   let url: URL;
@@ -670,7 +671,9 @@ function outsideDialog(value: Connections["outside"]) {
 }
 
 async function connections(target: HTMLElement, settings: Settings, live: () => boolean) {
-  const value = await api<Connections>("/api/settings/connections");
+  const [value, computer] = await Promise.all([api<Connections>("/api/settings/connections"),
+    settings.features?.remoteControl === true && richSettings() ? api<DesktopStatus>("/api/computer").catch(() => null) : null]);
+  value.computer = computer;
   if (!live()) return;
   if (richSettings()) return museConnections(target, settings, live, value);
   const guarded = museSettings();
@@ -761,7 +764,14 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
           confirm: t("ok"), cancel: false, content: tailscaleSetup(value.phone) })) }) : null,
       row({ title: t("connHomeNetwork"), description: t(value.local ? "connOn" : "connOff"), testID: "connection-local",
         control: button(t("connHow"), "connection-local-info", local) }),
-      row({ title: t("outsideAccessShort"), description: value.outside?.url ?? t("connNotSetUp"), mono: !!value.outside, testID: "connection-outside", control: outsideControl })),
+      row({ title: t("outsideAccessShort"), description: value.outside?.url ?? t("connNotSetUp"), mono: !!value.outside, testID: "connection-outside", control: outsideControl }),
+      // Decision 0049: remote control is switched on at the Host computer; elsewhere the row opens the Desktop page.
+      value.computer ? row({ title: t("connRemoteTitle"), testID: "connection-remote",
+        description: !value.computer.enabled ? t(value.computer.local ? "connRemoteOff" : "desktopOffRemote", { name: value.computer.name })
+          : !value.computer.bridge ? t(value.computer.local ? "desktopNoBridgeLocal" : "desktopNoBridge", { name: value.computer.name }) : t("connRemoteOn"),
+        control: value.computer.local ? button(t(value.computer.enabled ? "desktopTurnOff" : "desktopTurnOn"), "connection-remote-switch", () => {
+          void setRemoteControl(!value.computer!.enabled).then(status => { if (status && valid()) renderBody(); });
+        }) : value.computer.enabled ? button(t("connRemoteOpen"), "connection-remote-open", () => { closeSettings(); location.hash = "#/desktop"; }) : null }) : null),
     group(t("connOtherComputers"), document.documentElement.hasAttribute("data-native-app")
       ? row({ title: t("connAppSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "native-hosts", () => nativeShell()?.showHosts()) })
       : row({ title: t("connSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "host-switch", () => {

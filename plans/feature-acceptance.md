@@ -3723,6 +3723,54 @@ DP-05 narrow Chinese-copy RED on clean `06067020` (2026-11-14): private `bun mus
 
 DP-05 narrow Chinese-copy GREEN: after RED checkpoint `7e3cfc0f`, only the Chinese `dpDatabaseBody` changed to the measured standard-port copy. Private `bun muse-workspace-ui.ts --direct-protocols --zh-copy --working-tree --headed` passed against that actual source: one 45-glyph line, 370.055/399px, no orphan or horizontal overflow. Proof: session `files/muse-direct-protocols-ui/zh-copy-green-1794704814834-ecf8f34e/zh-copy-result.json`; the complete native 750×36 after-crop was actually viewed, losslessly re-encoded to 6,748 encoded bytes (cumulative viewer payload 1,558,160 bytes, below 1.5MiB). Existing localization validation passed 3 catalogs/1,405 entries; `node node_modules/typescript/bin/tsc -p apps/linux/tsconfig.json --noEmit --incremental false` passed. Zero model/provider calls; exact new owned Host/browser/cache cleaned. Backend/native inputs remain unchanged. The earlier 39-check UI captures and 592-check packaged-upgrade proof retain their `9effe1d2` source/package identity; neither broad suite was rerun, no newer package was produced, and no promotion/full-V95 claim follows.
 
+## Remote control packet RC (decision 0049)
+
+`OPENOX_REMOTE_CONTROL` (default off): paired devices see and control the Host Mac's whole screen.
+- **Bridge:** the OpenOx Mac app, connecting over loopback with a per-start secret.
+- **Pages:** the L1 Desktop page, the agent panel's "Desktop and browsers" tab and Settings › Host and connections.
+- **Clients:** browser, iPhone app and Mac app. Agent computer use (`OPENOX_COMPUTER_USE`) is a later packet.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| RC-01 | Gate off | No Desktop entry, card or row; `/api/computer*` and the bridge path return 404; no secret file |
+| RC-02/03 | Gate on; no bridge, then bridge but off | Stream and input refused (409) without a capture request; only This Mac (Host) can turn it on or request permissions (403 for others) |
+| RC-04/05 | On; a paired device opens Desktop and takes control | Capture runs only while watched, at the largest requested size. Frames arrive. Mouse, keys (⌘/⌥/⌃), text and scroll pass through. Phone touch: tap clicks, a long press right-clicks, a drag drags, two fingers scroll |
+| RC-06/07/08 | Session open; revoke the device / Turn off / Stop at the Mac / lose the bridge | The stream ends with the matching reason. New calls are refused. The bridge stops capture, and the session end is logged |
+| RC-09 | Bridge without or with a wrong secret, from a non-loopback address, or a second bridge | Refused; one bridge at a time |
+| RC-10 | Bridge reports locked or a missing permission | Capture stops and the viewer shows the state; input is refused without Accessibility |
+| RC-11 | Real bridge on the owner's Mac (owner grants Screen Recording and Accessibility) | Live screen and input in a test-owned window; the Mac shows "Controlled from …" with Stop |
+| RC-12 | All screens | English and Chinese, light and dark, 1280 and 390, reviewed |
+| RC-13/14 | Gate on, bridge connected, multi-browser on | The rail and the phone menu (under Tabs) offer Desktop, and it streams and controls. The Browsers tab reads "Desktop and browsers", with a status card whose Control opens control mode |
+
+## Remote control execution record
+
+RC-01–10 and RC-13/14 (2026-12-03) pass on branch `remote-control`:
+- `remote-control.test.ts` covers RC-01–10 in three cases against an in-process Host with a synthetic bridge, and passed three times in a row;
+- the RC-13/14 browser test passes.
+
+**Regression checks:**
+- The browser viewer now shares the extracted pointer binding in `stage-input.ts`. Its keyboard handling is unchanged.
+- Browser jobs pass 37/37, Muse pages MP-17 and MP-22 pass, the services viewer case passes, and pairing passes 14/14.
+- Lint shows only the base's 10 typecheck errors.
+
+**RC-12 review:** an isolated Host with the owner's gate set, plus a synthetic bridge streaming a rendered mock desktop (never a real screen). Screens checked:
+- This Mac: off, Turn on dialog, on, "Controlled from QA phone";
+- the phone: menu sheet, watch, control with keyboard, dark;
+- the laptop: control, the Browsers tab card, the Settings row, Chinese dark.
+
+The bridge received exactly the tap, text, click, ⌘C and typed input.
+
+**Fixed during review:**
+- Desktop listed under Spaces in the phone menu;
+- the phone stage was letterboxed;
+- the Mac page did not update its sessions;
+- the card and keyboard texts were truncated;
+- the Chinese "打开" was ambiguous.
+
+**Still open:**
+- RC-11 needs the Mac app bridge (R2) and the owner's permission grant;
+- pinch zoom on phones is a follow-up.
+
 ## UX-B2 Search / Agent state packet (V2 execution contract)
 
 The immutable UI inventory supplies exactly89 declarations (82 `muse.ts`,

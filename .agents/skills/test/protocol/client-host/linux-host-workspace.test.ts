@@ -5390,6 +5390,73 @@ test("Phone guide NA-25/27 with OPENOX_NATIVE_APPS, a Tailscale command that can
   }
 }, 240_000);
 
+test("Remote control RC-13/14 with OPENOX_REMOTE_CONTROL the rail and the phone menu offer Desktop, the page shows the bridge's screen and sends control input, and the agent panel's Browsers tab leads with a Desktop card; without the gate none of it appears", async () => {
+  const keys = ["OPENOX_REMOTE_CONTROL", "OPENOX_BROWSER_JOBS", "OPENOX_MULTI_BROWSER"] as const;
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  process.env.OPENOX_BROWSER_JOBS = "1"; process.env.OPENOX_MULTI_BROWSER = "1"; delete process.env.OPENOX_REMOTE_CONTROL;
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      expect((await api("/api/computer")).status).toBe(404);
+      await skillsBrowser(async open => {
+        const page = await open(1280, "light");
+        await page.getByTestId("muse-rail").waitFor();
+        expect(await page.getByTestId("muse-desktop").count()).toBe(0);
+        await page.context().close();
+      });
+    }));
+    process.env.OPENOX_REMOTE_CONTROL = "1";
+    await withRich(() => dataControlsFixture(async () => {
+      await stopHost();
+      const settingsPath = join(data, "host.json");
+      await writeFile(settingsPath, JSON.stringify({ ...JSON.parse(await readFile(settingsPath, "utf8")), remoteControl: true }));
+      host = await startHost(true, true);
+      const secret = (JSON.parse(await readFile(join(data, "computer-bridge.json"), "utf8")) as { secret: string }).secret;
+      const bridge = new WebSocket(`ws://127.0.0.1:${host!.port}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
+      await new Promise<void>((resolve, reject) => { bridge.addEventListener("open", () => resolve()); bridge.addEventListener("error", () => reject(new Error("bridge refused"))); });
+      const inputs: { type: string; kind?: string; key?: string }[] = [];
+      let jpeg: Uint8Array | undefined, frames: ReturnType<typeof setInterval> | undefined;
+      bridge.addEventListener("message", event => {
+        const message = JSON.parse(String(event.data)) as { type: string; on?: boolean; event?: { type: string; kind?: string; key?: string } };
+        if (message.type === "input") inputs.push(message.event!);
+        if (message.type === "capture") { clearInterval(frames); if (message.on) frames = setInterval(() => { if (jpeg) bridge.send(Uint8Array.from(jpeg)); }, 150); }
+      });
+      bridge.send(JSON.stringify({ type: "hello", version: 1, display: { width: 1280, height: 800 }, screen: true, accessibility: true, locked: false }));
+      try {
+        await skillsBrowser(async open => {
+          const page = await open(1280, "light");
+          jpeg = await page.screenshot({ type: "jpeg", quality: 40 });
+          await page.getByTestId("muse-desktop").click();
+          await page.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
+          await page.getByTestId("desktop-control").click();
+          const box = (await page.getByTestId("desktop-stage").boundingBox())!;
+          await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await page.keyboard.press("Meta+c");
+          for (let tries = 0; tries < 40 && !inputs.some(input => input.key === "ControlOrMeta+c"); tries++) await Bun.sleep(50);
+          expect(inputs.filter(input => input.type === "mouse" && input.kind !== "move").map(input => input.kind)).toEqual(["down", "up"]);
+          expect(inputs.some(input => input.type === "key" && input.key === "ControlOrMeta+c")).toBe(true);
+          await page.goto(`http://127.0.0.1:${host!.port}/#/main`); await page.reload();
+          const tab = page.getByTestId("muse-agent-browsers");
+          // At 1280 the agent column opens with the chat; otherwise open it.
+          if (!await tab.waitFor({ timeout: 3_000 }).then(() => true, () => false)) await page.locator('[data-testid="agent-presence-avatar"]:visible, [data-testid="muse-agent-open"]:visible').first().click();
+          expect(await tab.getAttribute("aria-label")).toBe("Desktop and browsers");
+          await tab.click();
+          expect(await page.getByTestId("desktop-card").innerText()).toContain("Remote control is on");
+          await page.getByTestId("desktop-card-control").click();
+          await page.locator('[data-testid="desktop-page"][data-mode="control"]').waitFor();
+          await page.context().close();
+          const phone = await open(390, "dark");
+          await phone.getByTestId("tab-menu").click();
+          await phone.getByTestId("more-row-desktop").waitFor();
+          expect(await phone.getByTestId("more-sheet").locator("h3").allInnerTexts()).toEqual(["Tabs"]);
+          await phone.context().close();
+        });
+      } finally { clearInterval(frames); bridge.close(); }
+    }));
+  } finally {
+    for (const key of keys) if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+  }
+}, 240_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;

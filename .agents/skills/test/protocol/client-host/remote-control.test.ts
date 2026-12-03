@@ -47,7 +47,7 @@ async function fixture(remote: boolean, work: (fixture: Fixture) => Promise<void
           const timer = setTimeout(() => { waiters.delete(check); reject(new Error(`bridge message not received: ${JSON.stringify(messages)}`)); }, timeout);
           waiters.add(check); check();
         }),
-        send: value => socket.send(value instanceof Uint8Array ? value : JSON.stringify(value)),
+        send: value => socket.send(value instanceof Uint8Array ? Uint8Array.from(value) : JSON.stringify(value)),
         close: () => new Promise(resolve => { if (socket.readyState === WebSocket.CLOSED) return resolve(); socket.addEventListener("close", () => resolve()); socket.close(); }) };
       bridges.push(made);
       return made;

@@ -120,7 +120,7 @@ export class Computer {
   }
 
   status(device: DeviceInfo) {
-    return { enabled: this.enabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
+    return { name: this.host.hostID, enabled: this.enabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
       display: this.state.display, local: device.id === localDeviceID,
       sessions: [...this.viewers.values()].map(viewer => ({ device: viewer.device.name, since: new Date(viewer.since).toISOString(), you: viewer.device.id === device.id })) };
   }

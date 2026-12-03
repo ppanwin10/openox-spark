@@ -59,6 +59,7 @@ import { closeAutomationsView, loadWatchSummary, renderAutomations, type WatchSu
 import { closeHomeView, renderHome } from "./personal-home";
 import { avatarURL, closeMuseAgent, museAgent, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, shortcuts, type AgentTab, type MuseHost } from "./muse";
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
+import { closeDesktopView, renderDesktop } from "./desktop";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
 import type { InboxNotice, ProactiveConversation, Space } from "@openox/agent/linux";
@@ -78,7 +79,7 @@ type Invocation = { id: string; name: string; purpose: string; args: { source?: 
 type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "space"; id: string } | { name: "goals" | "feed" | "ideas"; id: string | null };
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
-  | { name: "todos" | "inbox" | "automations"; id: string | null };
+  | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" };
 type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string };
 type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string } }[]; completedAt?: number };
 type StreamEvent = { id: number; ref: string; kind: string; offset: number; delta: string; final?: boolean };
@@ -136,6 +137,9 @@ const state = {
   pinnedError: false,
 };
 const museMode = () => state.settings?.features?.museParity === true;
+/** Decision 0049: the L1 Desktop page, with OPENOX_REMOTE_CONTROL. */
+const desktopAvailable = () => museMode() && state.settings?.features?.remoteControl === true;
+let desktopControlRequested = false;
 const chatAttention = () => museMode() && state.settings?.features?.chatAttention === true;
 type NoticeProblem = { message: string; uncertain: boolean; ids: string[]; checking?: boolean };
 const noticeProblems = new Map<number, NoticeProblem>();
@@ -420,6 +424,7 @@ function parseRoute(): Route {
   }
   if (museMode() && ["", "main", "home", "settings"].includes(name ?? "")) return { name: "chat", id: state.mainChatID, main: true };
   if (name === "goals" && museMode()) return { name, id: rest[0] || null };
+  if (name === "desktop" && museMode() && !rest.length) return { name };
   if ((name === "feed" || name === "ideas") && museMode()) {
     try { if (rest.length <= 1) return { name, id: rest[0] ? decodeURIComponent(rest[0]) : null }; } catch {}
     toast(t("discoveryLinkInvalid"), "error"); return { name, id: null };
@@ -1411,8 +1416,10 @@ function renderMain() {
   closeGoalsView();
   closeLibraryView();
   closeDiscoveryView();
+  closeDesktopView();
   main.classList.remove("empty");
-  if (state.route.name === "files") renderFiles(state.route.path);
+  if (state.route.name === "desktop") { if (desktopAvailable()) renderDesktop(pageHost, desktopControlRequested); else go("#/main", true); desktopControlRequested = false; }
+  else if (state.route.name === "files") renderFiles(state.route.path);
   else if (state.route.name === "schedules") { if (state.watches?.available) void renderAutomations(pageHost, null); else void renderSchedules(pageHost); }
   else if (state.route.name === "todos" || state.route.name === "inbox") void renderPersonal(pageHost, state.route.name, state.route.id);
   else if (state.route.name === "review") void renderReview(pageHost, state.route.id, state.route.tab);
@@ -1455,7 +1462,7 @@ function rail() {
   const visible = contextRoute() ?? state.route;
   return museRail(museHost, visible.name === "chat", ["files", "library", "space"].includes(visible.name), visible.name === "goals",
     visible.name === "space" ? visible.id : null, state.route.name === "chat" && !!state.route.space,
-    visible.name === "feed" || visible.name === "ideas" ? visible.name : null);
+    visible.name === "feed" || visible.name === "ideas" ? visible.name : null, visible.name === "desktop");
 }
 function renderMuseRail() {
   const shell = app.querySelector(".muse-shell");
@@ -1584,6 +1591,8 @@ const museHost: MuseHost = {
   feedAvailable: () => state.settings?.features?.feed === true,
   ideasAvailable: () => state.settings?.features?.ideas === true,
   libraryAvailable: () => state.settings?.features?.library === true,
+  desktopAvailable: () => desktopAvailable(),
+  openDesktop: (control: boolean) => { desktopControlRequested = control; go("#/desktop"); },
   spacesAvailable: () => state.settings?.features?.spaces === true,
   identityAvailable: () => state.settings?.features?.identity === true,
   presenceAvailable: () => presenceMode(),
