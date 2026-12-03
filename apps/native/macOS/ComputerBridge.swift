@@ -34,6 +34,10 @@ final class ComputerBridge {
     private let notice = ControlNotice(identifier: "remote-control-notice")
     private let agentNotice = ControlNotice(identifier: "agent-notice")
     private let agent = DesktopAgent()
+    private var commands: Task<Void, Never>?
+    private var runningCommands: Set<String> = []
+    private var cancelledCommands: Set<String> = []
+    private var agentStops = 0
     private let localInput = LocalInput()
     private lazy var statusItem = RemoteControlStatusItem(stop: { [weak self] in self?.stopSessions() }, stopAgent: { [weak self] in self?.stopAgent() })
 
@@ -69,6 +73,7 @@ final class ComputerBridge {
 
     func stopAgent() {
         socket?.send(.string(#"{"type":"agent-stop"}"#)) { _ in }
+        agentStops += 1
         agentChat = nil
         showIndicators()
     }
@@ -112,6 +117,7 @@ final class ComputerBridge {
         watcher.cancel()
         socket.cancel(with: .goingAway, reason: nil)
         if self.socket === socket { self.socket = nil }
+        cancelledCommands.formUnion(runningCommands)
         await capture([:])
         remoteOn = false
         controllers = []
@@ -151,12 +157,25 @@ final class ComputerBridge {
             showIndicators()
         case "permissions":
             requestPermissions()
+        case "cancel":
+            if let id = message["id"] as? String, runningCommands.contains(id) { cancelledCommands.insert(id) }
         case "command":
-            // Agent computer use (0049 C1): a reply for each command, matched by its ID.
-            var reply = await agent.run(message, locked: locked)
-            reply["type"] = "result"
-            reply["id"] = message["id"] as? String ?? ""
-            if let body = try? JSONSerialization.data(withJSONObject: reply), let text = String(data: body, encoding: .utf8) { socket?.send(.string(text)) { _ in } }
+            // Agent computer use (0049): commands run one at a time and each gets a reply matched by its ID, while other messages, a cancel among them, keep arriving.
+            let id = message["id"] as? String ?? "", stops = agentStops, previous = commands
+            runningCommands.insert(id)
+            commands = Task { [weak self] in
+                await previous?.value
+                guard let self else { return }
+                var reply = await agent.run(message, locked: locked) { [weak self] in
+                    guard let self else { return true }
+                    return agentStops != stops || cancelledCommands.contains(id)
+                }
+                runningCommands.remove(id)
+                cancelledCommands.remove(id)
+                reply["type"] = "result"
+                reply["id"] = id
+                if let body = try? JSONSerialization.data(withJSONObject: reply), let text = String(data: body, encoding: .utf8) { socket?.send(.string(text)) { _ in } }
+            }
         default:
             break
         }

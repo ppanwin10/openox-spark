@@ -6,18 +6,19 @@ import ScreenCaptureKit
 /// Decision 0049, agent computer use: the Host's `ox.computer.*` tools reach the Mac through these bridge commands.
 /// The Host decides what may run (rules, app policy, cards and hand-over). Each step names the app it was checked against, and the bridge acts only while
 /// that app is in front (bringing it back after a card when asked), never in another app's window or in OpenOx itself, never types into a password field,
-/// and doesn't drop on the Trash unless the person approved it.
+/// and doesn't drop on the Trash unless the person approved it. A step stopped at the Mac, or cancelled by the Host, sends nothing more.
 final class DesktopAgent {
     private var input = DesktopInput()
     private var outline = DesktopOutline()
     private var observations = 0
 
-    func run(_ message: [String: Any], locked: Bool) async -> [String: Any] {
+    func run(_ message: [String: Any], locked: Bool, stopped: () -> Bool) async -> [String: Any] {
         if locked { return Self.failure("locked") }
+        if stopped() { return Self.failure("stopped") }
         switch message["op"] as? String {
         case "observe": return await observe(message)
         case "open_app": return await openApp(message["app"] as? String ?? "", resolve: message["resolve"] as? Bool == true)
-        case "act": return await act(message)
+        case "act": return await act(message, stopped: stopped)
         default: return Self.failure("failed", "Unknown command.")
         }
     }
@@ -75,12 +76,13 @@ final class DesktopAgent {
         return nil
     }
 
-    private func act(_ message: [String: Any]) async -> [String: Any] {
+    private func act(_ message: [String: Any], stopped: () -> Bool) async -> [String: Any] {
         guard AXIsProcessTrusted() else { return Self.failure("no_accessibility") }
         let action = message["action"] as? String ?? ""
         let display = CGDisplayBounds(CGMainDisplayID())
         let checked = (message["pid"] as? NSNumber).map { pid_t($0.int32Value) }
         if let checked, let refused = await Self.inFront(checked, bringBack: message["activate"] as? Bool == true) { return refused }
+        if stopped() { return Self.failure("stopped") }
         var point: CGPoint?
         var target: DesktopOutline.Element?
         if let id = message["element"] as? String {
@@ -104,6 +106,7 @@ final class DesktopAgent {
                 click(at: point, button: "left", times: 1)
                 try? await Task.sleep(for: .milliseconds(150))
             }
+            if stopped() { return Self.failure("stopped") }
             if DesktopOutline.focusIsSecure() { return Self.failure("secure_field") }
             input.handle(["type": "text", "text": text])
         case "press":
@@ -120,13 +123,14 @@ final class DesktopAgent {
             }
             let to = CGPoint(x: toX, y: toY), approvedTrash = message["trash"] as? Bool == true
             if !approvedTrash, Self.isTrash(at: to) { return Self.failure("trash") }
+            if let checked, let refused = Self.owner(at: to, checked: checked, drop: true) { return refused }
             mouse("move", at: from, button: "none", clicks: 0)
             mouse("down", at: from, button: "left", clicks: 1)
             await glide(from: from, to: to)
-            if !approvedTrash, Self.isTrash(at: to) {
+            if let refused = stopped() ? Self.failure("stopped") : !approvedTrash && Self.isTrash(at: to) ? Self.failure("trash") : nil {
                 await glide(from: to, to: from)
                 mouse("up", at: from, button: "left", clicks: 1)
-                return Self.failure("trash")
+                return refused
             }
             mouse("up", at: to, button: "left", clicks: 1)
         default:
@@ -184,12 +188,12 @@ final class DesktopAgent {
         return nil
     }
 
-    private static func owner(at point: CGPoint, checked: pid_t) -> [String: Any]? {
+    private static func owner(at point: CGPoint, checked: pid_t, drop: Bool = false) -> [String: Any]? {
         var pid: pid_t = 0
         guard let element = element(at: point), AXUIElementGetPid(element, &pid) == .success, pid != checked else { return nil }
         if pid == ProcessInfo.processInfo.processIdentifier { return failure("own_app") }
         guard let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular else { return nil }
-        return failure("other_app", app.localizedName)
+        return failure(drop ? "drop_other_app" : "other_app", app.localizedName)
     }
 
     private static func isTrash(at point: CGPoint) -> Bool {
