@@ -1638,6 +1638,17 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .muse-desktop-page[data-mode="control"] .desktop-stage { box-shadow: 0 0 0 2px var(--accent); }
 .desktop-stage:focus-visible { box-shadow: 0 0 0 2px var(--text-tertiary); }
 .desktop-frame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+/* Decision 0052: several displays keep their arrangement; a hairline separates displays that touch. */
+[data-many] > .desktop-frame { outline: 1px solid rgb(255 255 255 / 0.18); outline-offset: -1px; }
+.desktop-displays { margin: 0 auto; }
+.desktop-preview { display: grid; gap: 8px; justify-items: start; }
+.desktop-preview-title { margin: 8px 0 0; font-size: 15px; line-height: 20px; font-weight: 600; color: var(--text-secondary); }
+.desktop-preview-screens { position: relative; height: clamp(160px, 34vh, 320px); max-width: 100%; aspect-ratio: var(--desktop-aspect, 16 / 10); border-radius: 12px; overflow: hidden;
+  background: light-dark(#1F1F1F, #0E0E0E); }
+.desktop-preview-note { margin: 0; font-size: 14px; line-height: 20px; }
+@media (min-width: 600px) {
+  .desktop-displays { display: none; }
+}
 .desktop-bar { display: flex; align-items: center; gap: 8px; }
 .desktop-bar[hidden], .desktop-keys[hidden] { display: none; }
 .desktop-keys { border-top: 0; padding: 0; }

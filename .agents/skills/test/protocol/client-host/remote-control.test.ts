@@ -411,3 +411,158 @@ test("Remote control RC-15 on the Mac itself, the Desktop page and the Settings 
     keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; });
   }
 }, 90_000);
+
+test("Remote control RC-18 every display in the browser: a laptop sees both displays in their arrangement and controls either, a phone zooms with the display strip, and This Mac previews its screens without Control, in English and Chinese", async () => {
+  const keys = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS"] as const;
+  const previous = keys.map(key => process.env[key]);
+  for (const key of keys) process.env[key] = "1";
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const artifacts = process.env.OPENOX_TEST_ARTIFACTS;
+  let streaming: ReturnType<typeof setInterval> | undefined;
+  try {
+    await fixture(true, async ({ origin, mac, phone, api, bridge }) => {
+      await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } });
+      const painter = await browser.newPage();
+      const picture = async (label: string, color: string, width: number, height: number) => {
+        await painter.setViewportSize({ width, height });
+        await painter.setContent(`<body style="margin:0;background:${color};color:#fff;font:64px system-ui;display:grid;place-items:center;height:100vh">${label}</body>`);
+        return await painter.screenshot({ type: "jpeg", quality: 70 });
+      };
+      const pictures = new Map([[1, await picture("Built-in", "#2f7d55", 640, 400)], [monitor, await picture("QA Monitor", "#2d5d8c", 960, 600)]]);
+      await painter.close();
+      const link = await bridge();
+      link.send(twoDisplays);
+      streaming = setInterval(() => {
+        const capture = link.messages.filter(message => message.type === "capture").at(-1);
+        if (capture?.on) for (const { id } of capture.displays ?? []) link.send(framed(id, pictures.get(id)!));
+      }, 150);
+      const open = async (cookie: string, width: number, locale = "en-US") => {
+        const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 860 }, serviceWorkers: "block", locale,
+          colorScheme: locale === "en-US" ? "light" : "dark" });
+        const [name, ...value] = cookie.split("=");
+        await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+        const page = await context.newPage();
+        await page.goto(`${origin}/#/desktop`); await page.reload();
+        const start = page.getByTestId("onboarding-start");
+        if (await start.waitFor({ timeout: 2_000 }).then(() => true, () => false)) { await start.click(); await page.goto(`${origin}/#/desktop`); await page.reload(); }
+        return page;
+      };
+      const shot = async (page: Awaited<ReturnType<typeof open>>, name: string) => { if (artifacts) await page.screenshot({ path: join(artifacts, `rc18-${name}.png`), animations: "disabled" }); };
+      const boxes = (page: Awaited<ReturnType<typeof open>>, scope: string) => page.locator(`[data-testid="${scope}"] img.desktop-frame`).evaluateAll(images => images.map(image => {
+        const rect = image.getBoundingClientRect();
+        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, src: !!image.getAttribute("src") };
+      }));
+      const inputs = () => link.messages.filter(message => message.type === "input").map(message => message.event);
+      const pressed = async (count: number) => {
+        for (let tries = 0; tries < 60 && inputs().filter(event => event.kind === "up").length < count; tries++) await Bun.sleep(50);
+        return inputs().filter(event => event.type === "mouse" && event.kind !== "move");
+      };
+
+      const laptop = await open(phone, 1280);
+      await laptop.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
+      await laptop.waitForFunction(() => [...document.querySelectorAll('[data-testid="desktop-stage"] img')].every(image => image.getAttribute("src")));
+      const [built, external] = await boxes(laptop, "desktop-stage");
+      expect([built!.src, external!.src]).toEqual([true, true]);
+      // The monitor sits to the right, at 1.5 times the size and 200 points higher.
+      expect(Math.abs(external!.x - (built!.x + built!.width))).toBeLessThan(1.5);
+      expect(external!.width / built!.width).toBeCloseTo(1.5, 1);
+      expect((built!.y - external!.y) / built!.height).toBeCloseTo(0.25, 1);
+      expect(await laptop.getByTestId("desktop-displays").isVisible()).toBe(false);
+      await shot(laptop, "laptop");
+      await laptop.getByTestId("desktop-control").click();
+      await laptop.mouse.click(external!.x + external!.width * 0.25, external!.y + external!.height * 0.75);
+      await laptop.mouse.click(built!.x + built!.width * 0.5, built!.y + built!.height * 0.5);
+      const clicks = await pressed(2);
+      expect(clicks.map(event => [event.kind, event.display])).toEqual([["down", monitor], ["up", monitor], ["down", 1], ["up", 1]]);
+      expect(clicks[0].x).toBeCloseTo(0.25, 1);
+      expect(clicks[0].y).toBeCloseTo(0.75, 1);
+      await laptop.context().close();
+
+      const small = await open(phone, 390);
+      await small.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
+      const strip = small.getByTestId("desktop-displays");
+      expect(await strip.locator("button").allInnerTexts()).toEqual(["All", "1", "2"]);
+      expect(await small.getByTestId("desktop-display-2").getAttribute("aria-label")).toBe("Display 2, QA Monitor");
+      expect(await small.getByTestId("desktop-display-all").getAttribute("aria-pressed")).toBe("true");
+      const stage = (await small.getByTestId("desktop-stage").boundingBox())!;
+      // The phone asks for the displays at the size a zoomed display fills the stage.
+      let capture: any;
+      for (let tries = 0; tries < 60; tries++) {
+        capture = link.messages.filter(message => message.type === "capture").at(-1);
+        if (Math.abs(capture.displays[0].maxWidth - stage.width) <= 2) break;
+        await Bun.sleep(50);
+      }
+      expect(Math.abs(capture.displays[0].maxWidth - stage.width)).toBeLessThanOrEqual(2);
+      await shot(small, "phone-all");
+      await small.getByTestId("desktop-display-2").click();
+      expect(await small.getByTestId("desktop-display-2").getAttribute("aria-pressed")).toBe("true");
+      await small.waitForFunction(() => {
+        const stage = document.querySelector('[data-testid="desktop-stage"]')!.getBoundingClientRect(), image = document.querySelectorAll('[data-testid="desktop-stage"] img')[1]!.getBoundingClientRect();
+        return Math.abs(image.left - stage.left) < 1 && Math.abs(image.width - stage.width) < 1 && Math.abs(image.height - stage.height) < 1;
+      });
+      await shot(small, "phone-zoomed");
+      await small.getByTestId("desktop-control").click();
+      const zoomed = (await boxes(small, "desktop-stage"))[1]!;
+      await small.mouse.click(zoomed.x + zoomed.width / 2, zoomed.y + zoomed.height / 2);
+      expect((await pressed(3)).slice(-2).map(event => [event.kind, event.display])).toEqual([["down", monitor], ["up", monitor]]);
+      await small.getByTestId("desktop-display-all").click();
+      await small.waitForFunction(() => document.querySelectorAll('[data-testid="desktop-stage"] img')[1]!.getBoundingClientRect().width
+        < document.querySelector('[data-testid="desktop-stage"]')!.getBoundingClientRect().width * 0.8);
+      await small.context().close();
+
+      const local = await open(mac, 1280);
+      await local.getByTestId("desktop-turn-off").waitFor();
+      const preview = local.getByTestId("desktop-preview");
+      await preview.waitFor();
+      expect(await preview.locator("h2").innerText()).toBe("Preview of your screens");
+      await local.waitForFunction(() => [...document.querySelectorAll('[data-testid="desktop-preview"] img')].filter(image => image.getAttribute("src")).length === 2);
+      const [first, second] = await boxes(local, "desktop-preview");
+      expect(second!.width / first!.width).toBeCloseTo(1.5, 1);
+      expect(await local.getByTestId("desktop-control").isVisible()).toBe(false);
+      expect(await local.getByTestId("desktop-stage").isVisible()).toBe(false);
+      expect(await local.getByTestId("desktop-status").innerText()).toContain("No device is connected.");
+      await shot(local, "mac-preview");
+      link.send({ ...twoDisplays, type: "status", screen: false });
+      await local.getByTestId("desktop-preview-note").waitFor();
+      expect(await preview.innerText()).toContain("Your screens appear here once Screen Recording is allowed.");
+      expect(await local.getByTestId("desktop-preview-screens").isVisible()).toBe(false);
+      await shot(local, "mac-no-screen");
+      link.send({ ...twoDisplays, type: "status", screen: true });
+      await local.waitForFunction(() => [...document.querySelectorAll('[data-testid="desktop-preview"] img')].filter(image => image.getAttribute("src")).length === 2, undefined, { timeout: 10_000 });
+      await local.context().close();
+      expect(link.messages.filter(message => message.type === "sessions").flatMap(message => message.devices).every(device => device === "QA phone")).toBe(true);
+
+      const zhLocal = await open(mac, 1280, "zh-CN");
+      await zhLocal.getByTestId("desktop-preview").waitFor();
+      expect(await zhLocal.getByTestId("desktop-preview").locator("h2").innerText()).toBe("屏幕预览");
+      await zhLocal.waitForFunction(() => [...document.querySelectorAll('[data-testid="desktop-preview"] img')].filter(image => image.getAttribute("src")).length === 2);
+      await shot(zhLocal, "mac-preview-zh");
+      await zhLocal.context().close();
+      const zhPhone = await open(phone, 390, "zh-CN");
+      await zhPhone.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
+      expect(await zhPhone.getByTestId("desktop-displays").locator("button").allInnerTexts()).toEqual(["全部", "1", "2"]);
+      expect(await zhPhone.getByTestId("desktop-display-2").getAttribute("aria-label")).toBe("显示器 2：QA Monitor");
+      await shot(zhPhone, "phone-zh");
+      await zhPhone.context().close();
+
+      // With one display the page is as before: one image filling the stage, and no strip.
+      link.send({ ...twoDisplays, type: "status", displays: [displays[0]] });
+      const one = await open(phone, 390);
+      await one.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
+      expect(await one.locator('[data-testid="desktop-stage"] img').count()).toBe(1);
+      expect(await one.locator('[data-testid="desktop-stage"] img').getAttribute("style")).toBeNull();
+      expect(await one.getByTestId("desktop-displays").isVisible()).toBe(false);
+      await shot(one, "phone-one");
+      await one.context().close();
+      const localOne = await open(mac, 1280);
+      await localOne.waitForFunction(() => document.querySelectorAll('[data-testid="desktop-preview"] img[src]').length === 1);
+      await shot(localOne, "mac-preview-one");
+      await localOne.context().close();
+    });
+  } finally {
+    clearInterval(streaming);
+    await browser.close();
+    keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; });
+  }
+}, 120_000);

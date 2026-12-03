@@ -1,12 +1,16 @@
 import { api, APIError, failed, formDialog } from "./client";
 import type { PageHost } from "./capabilities";
+import { DesktopDisplays } from "./desktop-displays";
 import { h, icon } from "./dom";
 import { hostText, t } from "./i18n";
-import { bindPointer, framePoint, type PointerInput } from "./stage-input";
+import { bindPointer, type PointerInput } from "./stage-input";
 
-/** Decision 0049: the L1 Desktop page. A paired device sees and controls the Host computer's whole screen; on the Host computer itself the page turns it on or off. */
+/** Decisions 0049 and 0052: the L1 Desktop page. A paired device sees and controls every display of the Host computer; on the Host computer itself
+ * the page turns it on or off and previews its screens. */
+export type DesktopDisplay = { id: number; name: string; x: number; y: number; width: number; height: number; main: boolean };
 export type DesktopStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean;
-  display: { width: number; height: number } | null; local: boolean; sessions: { device: string; since: string; you: boolean }[] };
+  display: { width: number; height: number } | null; displays?: DesktopDisplay[]; local: boolean; sessions: { device: string; since: string; you: boolean }[] };
+export type DesktopFrame = { data: string; width: number; height: number; display?: number };
 type Input = PointerInput | { type: "text"; text: string } | { type: "key"; key: string };
 type Ended = "stopped" | "off" | "revoked" | "bridge";
 
@@ -55,12 +59,15 @@ class DesktopView {
   private readonly status: HTMLElement;
   private readonly actions: HTMLElement;
   private readonly stage: HTMLElement;
-  private readonly image: HTMLImageElement;
+  private readonly screens: DesktopDisplays;
+  private readonly strip: HTMLElement;
+  private readonly preview: HTMLElement;
+  private readonly previewScreens: DesktopDisplays;
+  private readonly previewNote: HTMLElement;
   private readonly bar: HTMLElement;
   private readonly controlButton: HTMLButtonElement;
   private readonly keys: HTMLFormElement;
   private events?: EventSource;
-  private frame = { width: 0, height: 0 };
   private current?: DesktopStatus;
   private control = false;
   private wantControl: boolean;
@@ -77,8 +84,13 @@ class DesktopView {
   constructor(context: PageHost, control: boolean) {
     this.context = context;
     this.wantControl = control;
-    this.image = h("img", { className: "desktop-frame", alt: "", draggable: "false" });
-    this.stage = h("div", { className: "desktop-stage", tabindex: 0, hidden: true, "data-testid": "desktop-stage" }, this.image);
+    this.stage = h("div", { className: "desktop-stage", tabindex: 0, hidden: true, "data-testid": "desktop-stage" });
+    this.screens = new DesktopDisplays(this.stage);
+    this.strip = h("div", { className: "personal-tabs desktop-displays", role: "group", "aria-label": t("desktopDisplays"), hidden: true, "data-testid": "desktop-displays" });
+    this.previewScreens = new DesktopDisplays(h("div", { className: "desktop-preview-screens", "data-testid": "desktop-preview-screens" }));
+    this.previewNote = h("p", { className: "desktop-preview-note muted", "data-testid": "desktop-preview-note" }, t("desktopPreviewNoScreen"));
+    this.preview = h("section", { className: "desktop-preview", hidden: true, "aria-labelledby": "desktop-preview-title", "data-testid": "desktop-preview" },
+      h("h2", { className: "desktop-preview-title", id: "desktop-preview-title" }, t("desktopPreview")), this.previewScreens.element, this.previewNote);
     this.host = h("p", { className: "desktop-host muted", "data-testid": "desktop-host" });
     this.status = h("p", { className: "desktop-status", role: "status", "data-testid": "desktop-status" }, t("personalLoading"));
     this.actions = h("div", { className: "desktop-actions", "data-testid": "desktop-actions" });
@@ -98,9 +110,9 @@ class DesktopView {
       } }, icon("keyboard", 20)));
     this.page = h("div", { className: "muse-desktop-page", "data-testid": "desktop-page", "data-mode": "watch" },
       h("header", { className: "muse-desktop-head" }, h("h1", {}, t("museDesktop")), this.host),
-      this.status, this.actions, this.stage, this.bar, this.keys);
+      this.status, this.actions, this.preview, this.strip, this.stage, this.bar, this.keys);
     context.main.replaceChildren(this.page);
-    bindPointer(this.stage, { point: (x, y, clamp) => framePoint(this.image, this.frame, x, y, clamp), frameHeight: () => this.frame.height,
+    bindPointer(this.stage, { point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), frameHeight: () => this.screens.frameHeight,
       send: input => this.send(input), beforeInput: () => this.flushText() });
     this.stage.addEventListener("keydown", event => {
       if (!this.control || event.isComposing) return;
@@ -127,6 +139,7 @@ class DesktopView {
     this.closed = true;
     this.disconnect();
     clearTimeout(this.retry); clearTimeout(this.typing); clearTimeout(this.resizing);
+    this.screens.close(); this.previewScreens.close();
     document.removeEventListener("visibilitychange", this.onVisibility);
     window.removeEventListener("resize", this.onResize);
   }
@@ -144,10 +157,10 @@ class DesktopView {
     }
     if (this.closed) return;
     this.render(this.current);
-    if (this.watchable(this.current) && !this.events) this.connect();
+    if (!this.current.local && this.watchable(this.current) && !this.events) this.connect();
   }
 
-  private watchable(status: DesktopStatus) { return !status.local && status.enabled && status.bridge && status.screen; }
+  private watchable(status: DesktopStatus) { return status.enabled && status.bridge && status.screen; }
 
   private retryButton() {
     return h("button", { type: "button", className: "button secondary", "data-testid": "desktop-retry", onclick: () => void this.start() }, t("museRetry"));
@@ -156,12 +169,16 @@ class DesktopView {
   private render(status: DesktopStatus, ended?: Ended) {
     const name = status.name;
     if (status.display) this.page.style.setProperty("--desktop-aspect", `${status.display.width} / ${status.display.height}`);
+    if (status.local) this.previewScreens.update(status);
+    else if (this.screens.update(status)) this.renderStrip();
     this.host.textContent = name;
     this.stage.setAttribute("aria-label", t("desktopScreen", { name }));
     this.page.dataset.state = ended ? `ended-${ended}` : status.local ? "local" : !status.enabled ? "off" : !status.bridge ? "no-bridge" : !status.screen ? "no-screen" : status.locked ? "locked" : "ready";
-    const showStage = !ended && this.watchable(status);
+    const showStage = !ended && !status.local && this.watchable(status);
     this.stage.hidden = !showStage;
     this.bar.hidden = !showStage;
+    this.strip.hidden = !showStage || this.screens.displays.length < 2;
+    if (!status.local) this.preview.hidden = true;
     if (!showStage) { this.keys.hidden = true; this.setControl(false); }
     if (ended) {
       this.status.textContent = t(ended === "stopped" ? "desktopStopped" : ended === "off" ? "desktopTurnedOff" : ended === "revoked" ? "desktopRevoked" : "desktopNoBridge", { name });
@@ -176,8 +193,23 @@ class DesktopView {
     this.controlButton.disabled = !status.accessibility;
     if (!status.accessibility) this.setControl(false);
     else if (this.wantControl) { this.wantControl = false; this.setControl(true); }
-    this.status.textContent = status.locked ? t("desktopLocked", { name }) : !this.frame.width ? t("desktopConnecting", { name })
+    this.status.textContent = status.locked ? t("desktopLocked", { name }) : !this.screens.live ? t("desktopConnecting", { name })
       : t(this.control ? "desktopInControl" : "desktopWatching", { name });
+  }
+
+  /** Phones: "All", then a button per display that zooms the stage to it. */
+  private renderStrip() {
+    const displays = this.screens.displays, zoom = this.screens.zoom;
+    const button = (id: number | undefined, label: string, testID: string, name?: string) => h("button", { type: "button", className: "personal-tab",
+      "aria-pressed": String(zoom === id), "aria-label": name, "data-display": id ?? "all", "data-testid": testID, onclick: () => this.zoom(id) }, label);
+    this.strip.replaceChildren(...displays.length < 2 ? [] : [button(undefined, t("desktopAllDisplays"), "desktop-display-all"),
+      ...displays.map(({ id, name }, index) => button(id, String(index + 1), `desktop-display-${index + 1}`,
+        name ? t("desktopDisplayNamed", { number: index + 1, name }) : t("desktopDisplay", { number: index + 1 })))]);
+  }
+
+  private zoom(id: number | undefined) {
+    this.screens.zoomTo(id);
+    for (const button of this.strip.querySelectorAll<HTMLElement>("button")) button.setAttribute("aria-pressed", String(button.dataset.display === String(id ?? "all")));
   }
 
   /** On the Host computer the page follows who is connected; only a real change redraws it, so focus stays put. */
@@ -197,6 +229,7 @@ class DesktopView {
 
   private renderLocal(status: DesktopStatus) {
     this.follow();
+    this.renderPreview(status);
     const change = (enabled: boolean) => async () => {
       const status = await setRemoteControl(enabled);
       if (status && !this.closed) { this.current = status; this.render(status); }
@@ -220,11 +253,22 @@ class DesktopView {
       h("button", { type: "button", className: "button secondary", "data-testid": "desktop-turn-off", onclick: change(false) }, t("desktopTurnOff")));
   }
 
+  /** The Mac's own screens, view-only at about a frame a second, while remote control is on and OpenOx is running; it starts no session. */
+  private renderPreview(status: DesktopStatus) {
+    const previewing = this.watchable(status);
+    this.preview.hidden = !status.enabled || !status.bridge;
+    this.previewScreens.element.hidden = !previewing;
+    this.previewNote.hidden = previewing;
+    if (previewing && !this.events) this.connect();
+    else if (!previewing && this.events) this.disconnect();
+  }
+
   private connect() {
     this.disconnect();
-    const ratio = Math.min(devicePixelRatio || 1, 2), rect = this.stage.getBoundingClientRect();
-    const width = Math.round(Math.max(rect.width, 320) * ratio), height = Math.round(Math.max(rect.height, 240) * ratio);
-    const events = new EventSource(`/api/computer/screen/stream?width=${width}&height=${height}`);
+    const local = this.current?.local === true, screens = local ? this.previewScreens : this.screens;
+    const ratio = Math.min(devicePixelRatio || 1, 2), rect = screens.element.getBoundingClientRect();
+    const size = screens.request(Math.round(Math.max(rect.width, 320) * ratio), Math.round(Math.max(rect.height, 240) * ratio));
+    const events = new EventSource(`/api/computer/screen/stream?width=${Math.round(size.width)}&height=${Math.round(size.height)}${local ? "&preview=1" : ""}`);
     this.events = events;
     events.addEventListener("status", event => {
       if (this.events !== events) return;
@@ -233,18 +277,16 @@ class DesktopView {
     });
     events.addEventListener("frame", event => {
       if (this.events !== events) return;
-      const frame = JSON.parse((event as MessageEvent).data) as { data: string; width: number; height: number };
-      const first = !this.frame.width;
-      this.frame = { width: frame.width, height: frame.height };
-      this.image.src = `data:image/jpeg;base64,${frame.data}`;
-      this.stage.dataset.live = "true";
-      if (first && this.current) this.render(this.current);
+      const first = !screens.live;
+      screens.show(JSON.parse((event as MessageEvent).data) as DesktopFrame);
+      if (first && !local && this.current) this.render(this.current);
     });
     events.addEventListener("end", event => {
       if (this.events !== events) return;
       const { reason } = JSON.parse((event as MessageEvent).data) as { reason: Ended };
       this.disconnect();
-      if (this.current) this.render(this.current, reason);
+      if (local) void this.start();
+      else if (this.current) this.render(this.current, reason);
     });
     events.onerror = () => {
       if (this.events !== events) return;
@@ -256,9 +298,8 @@ class DesktopView {
   private disconnect() {
     this.events?.close();
     this.events = undefined;
-    this.frame = { width: 0, height: 0 };
-    this.image.removeAttribute("src");
-    delete this.stage.dataset.live;
+    this.screens.clear();
+    this.previewScreens.clear();
   }
 
   private setControl(control: boolean) {
@@ -267,7 +308,7 @@ class DesktopView {
     this.controlButton.textContent = t(control ? "desktopEnd" : "desktopControl");
     this.controlButton.classList.toggle("primary", !control);
     this.controlButton.classList.toggle("secondary", control);
-    if (this.current && !this.current.local && this.frame.width) this.status.textContent = t(control ? "desktopInControl" : "desktopWatching", { name: this.current.name });
+    if (this.current && !this.current.local && this.screens.live) this.status.textContent = t(control ? "desktopInControl" : "desktopWatching", { name: this.current.name });
     if (control) this.stage.focus({ preventScroll: true });
     else { this.outbox = []; this.typed = ""; }
   }
@@ -280,8 +321,9 @@ class DesktopView {
   private send(input: Input) {
     if (!this.control || this.closed) return;
     const tail = this.outbox.at(-1);
-    if (tail?.type === "touch" && input.type === "touch" && tail.events.length + input.events.length <= gestureLimit) tail.events.push(...input.events);
-    else if (tail?.type === "scroll" && input.type === "scroll") Object.assign(tail, { x: input.x, y: input.y, deltaX: tail.deltaX + input.deltaX, deltaY: tail.deltaY + input.deltaY });
+    if (tail?.type === "touch" && input.type === "touch" && tail.display === input.display && tail.events.length + input.events.length <= gestureLimit) tail.events.push(...input.events);
+    else if (tail?.type === "scroll" && input.type === "scroll" && tail.display === input.display)
+      Object.assign(tail, { x: input.x, y: input.y, deltaX: tail.deltaX + input.deltaX, deltaY: tail.deltaY + input.deltaY });
     else if (tail?.type === "mouse" && input.type === "mouse" && tail.kind === "move" && input.kind === "move" && tail.buttons === input.buttons && tail.modifiers === input.modifiers)
       Object.assign(tail, input);
     else this.outbox.push(input);
