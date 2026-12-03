@@ -43,6 +43,9 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #endif
         configuration.userContentController.addUserScript(WKUserScript(source: Self.bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let view = WKWebView(frame: .zero, configuration: configuration)
+        #if DEBUG && os(macOS)
+        view.keepRenderingForAutomation()
+        #endif
         attach(view)
         Log.workspace.info("web view created host=\(self.host.address, privacy: .public)")
         if let start {

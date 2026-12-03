@@ -34,6 +34,9 @@ struct ConsoleWebView: NSViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: .zero, configuration: configuration)
+        #if DEBUG
+        view.keepRenderingForAutomation()
+        #endif
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         view.load(URLRequest(url: url))

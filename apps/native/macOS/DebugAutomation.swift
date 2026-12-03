@@ -72,11 +72,34 @@ extension AppModel {
 
     private func snapshot(to file: URL) {
         let windows = NSApp.windows.filter { $0.isVisible && $0.windowNumber > 0 }
-        let window = file.lastPathComponent.contains("console") ? windows.first { $0.title.contains("Console") } ?? windows.first
+        let console = file.lastPathComponent.contains("console")
+        let window = console ? windows.first { $0.title.contains("Console") } ?? windows.first
             : windows.first { !$0.title.contains("Console") && $0.level == .normal }
         guard let window, let image = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber), [.boundsIgnoreFraming, .bestResolution]) else { return }
-        let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
-        try? data?.write(to: file)
+        // WebKit stops painting windows macOS considers hidden (as while the Mac is locked), so draw the web view's own snapshot over its frame.
+        guard let web = console ? consoleWebView : webView, web.window === window, !web.isHiddenOrHasHiddenAncestor else { write(image, to: file); return }
+        let frame = web.convert(web.bounds, to: nil), scale = CGFloat(image.width) / window.frame.width
+        web.takeSnapshot(with: nil) { picture, _ in
+            guard let picture = picture?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                  let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { self.write(image, to: file); return }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            context.draw(picture, in: CGRect(x: frame.minX * scale, y: frame.minY * scale, width: frame.width * scale, height: frame.height * scale))
+            self.write(context.makeImage() ?? image, to: file)
+        }
+    }
+
+    private func write(_ image: CGImage, to file: URL) {
+        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file)
+    }
+}
+extension WKWebView {
+    /// Automation runs while the Mac is locked, when macOS reports every window hidden and WebKit stops rendering pages.
+    func keepRenderingForAutomation() {
+        let selector = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+        guard UserDefaults.standard.bool(forKey: "OpenOxAutomation"), responds(to: selector), let method = method(for: selector) else { return }
+        unsafeBitCast(method, to: (@convention(c) (AnyObject, Selector, Bool) -> Void).self)(self, selector, false)
     }
 }
 #endif
