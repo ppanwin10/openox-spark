@@ -1131,7 +1131,7 @@ function renderPairing() {
   const message = h("p", { className: "form-error", role: "alert", "data-testid": "pair-error" });
   const appHint = pairAppHint && /iPhone|iPad/.test(navigator.userAgent) && !nativeShell()
     ? h("p", { className: "pair-app-hint", "data-testid": "pair-app-hint" },
-      h("a", { href: "https://apps.apple.com/app/testflight/id899247664", target: "_blank", rel: "noopener" }, t("pairAppHint"))) : null;
+      h("a", { href: "https://testflight.apple.com/join/GeQzMpqR", target: "_blank", rel: "noopener" }, t("pairAppHint"))) : null;
   const form = h("form", { className: "pair-card", onsubmit: async (event: Event) => {
     event.preventDefault();
     button.disabled = true;

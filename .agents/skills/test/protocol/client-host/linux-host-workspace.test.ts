@@ -5301,7 +5301,8 @@ test("Phone guide NA-18/20/22 with OPENOX_NATIVE_APPS, Pair a device opened on t
             expect(await page.getByTestId("pair-body").innerText()).toContain(flag ? "Your pairing code is filled in" : "openox-host pair");
             const hint = page.getByTestId("pair-app-hint");
             expect(await hint.count()).toBe(flag && agent && !app ? 1 : 0);
-            if (await hint.count()) expect(await hint.locator("a").getAttribute("href")).toContain("testflight");
+            // Decision 0053: the public beta link, which also installs TestFlight.
+            if (await hint.count()) expect(await hint.locator("a").getAttribute("href")).toBe("https://testflight.apple.com/join/GeQzMpqR");
             await context.close();
           }
         } finally { await browser.close(); }
