@@ -391,6 +391,16 @@
         }
       }
     },
+    "Main chat": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主对话"
+          }
+        }
+      }
+    },
     "Make sure the computer running OpenOx is awake and the Host is running.": {
       "localizations": {
         "zh-Hans": {

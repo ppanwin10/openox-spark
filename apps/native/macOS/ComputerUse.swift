@@ -4,7 +4,9 @@ import CoreGraphics
 import ScreenCaptureKit
 
 /// Decision 0049, agent computer use: the Host's `ox.computer.*` tools reach the Mac through these bridge commands.
-/// The Host decides what may run (rules, app policy, cards and hand-over); the bridge still refuses to type into a password field.
+/// The Host decides what may run (rules, app policy, cards and hand-over). Each step names the app it was checked against, and the bridge acts only while
+/// that app is in front (bringing it back after a card when asked), never in another app's window or in OpenOx itself, never types into a password field,
+/// and doesn't drop on the Trash unless the person approved it.
 final class DesktopAgent {
     private var input = DesktopInput()
     private var outline = DesktopOutline()
@@ -77,6 +79,8 @@ final class DesktopAgent {
         guard AXIsProcessTrusted() else { return Self.failure("no_accessibility") }
         let action = message["action"] as? String ?? ""
         let display = CGDisplayBounds(CGMainDisplayID())
+        let checked = (message["pid"] as? NSNumber).map { pid_t($0.int32Value) }
+        if let checked, let refused = await Self.inFront(checked, bringBack: message["activate"] as? Bool == true) { return refused }
         var point: CGPoint?
         var target: DesktopOutline.Element?
         if let id = message["element"] as? String {
@@ -89,6 +93,7 @@ final class DesktopAgent {
         } else if let x = (message["x"] as? NSNumber)?.doubleValue, let y = (message["y"] as? NSNumber)?.doubleValue {
             point = CGPoint(x: x, y: y)
         }
+        if let checked, let aim = action == "scroll" ? point ?? CGPoint(x: 0.5, y: 0.5) : point, let refused = Self.owner(at: aim, checked: checked) { return refused }
         switch action {
         case "click", "double_click", "right_click":
             guard let point else { return Self.failure("failed", "Say where to click.") }
@@ -103,6 +108,7 @@ final class DesktopAgent {
             input.handle(["type": "text", "text": text])
         case "press":
             guard let key = message["key"] as? String, !key.isEmpty else { return Self.failure("failed", "Say which key to press.") }
+            if Self.typesText(key), DesktopOutline.focusIsSecure() { return Self.failure("secure_field") }
             input.handle(["type": "key", "key": key])
         case "scroll":
             let at = point ?? CGPoint(x: 0.5, y: 0.5)
@@ -112,14 +118,17 @@ final class DesktopAgent {
             guard let from = point, let toX = (message["toX"] as? NSNumber)?.doubleValue, let toY = (message["toY"] as? NSNumber)?.doubleValue else {
                 return Self.failure("failed", "Say where to drag from and to.")
             }
+            let to = CGPoint(x: toX, y: toY), approvedTrash = message["trash"] as? Bool == true
+            if !approvedTrash, Self.isTrash(at: to) { return Self.failure("trash") }
             mouse("move", at: from, button: "none", clicks: 0)
             mouse("down", at: from, button: "left", clicks: 1)
-            for step in 1...8 {
-                let progress = Double(step) / 8
-                mouse("move", at: CGPoint(x: from.x + (toX - from.x) * progress, y: from.y + (toY - from.y) * progress), button: "left", clicks: 0)
-                try? await Task.sleep(for: .milliseconds(16))
+            await glide(from: from, to: to)
+            if !approvedTrash, Self.isTrash(at: to) {
+                await glide(from: to, to: from)
+                mouse("up", at: from, button: "left", clicks: 1)
+                return Self.failure("trash")
             }
-            mouse("up", at: CGPoint(x: toX, y: toY), button: "left", clicks: 1)
+            mouse("up", at: to, button: "left", clicks: 1)
         default:
             return Self.failure("failed", "Unknown action.")
         }
@@ -144,6 +153,62 @@ final class DesktopAgent {
 
     private func mouse(_ kind: String, at point: CGPoint, button: String, clicks: Int) {
         input.handle(["type": "mouse", "kind": kind, "button": button, "clicks": clicks, "modifiers": 0, "x": point.x, "y": point.y])
+    }
+
+    private func glide(from: CGPoint, to: CGPoint) async {
+        for step in 1...8 {
+            let progress = Double(step) / 8
+            mouse("move", at: CGPoint(x: from.x + (to.x - from.x) * progress, y: from.y + (to.y - from.y) * progress), button: "left", clicks: 0)
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+    }
+
+    private static func inFront(_ pid: pid_t, bringBack: Bool) async -> [String: Any]? {
+        let own = ProcessInfo.processInfo.processIdentifier
+        if pid == own { return failure("own_app") }
+        let workspace = NSWorkspace.shared
+        if bringBack, workspace.frontmostApplication?.processIdentifier != pid, let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated {
+            app.activate(from: .current, options: [])
+            for attempt in 0..<30 where workspace.frontmostApplication?.processIdentifier != pid {
+                if attempt == 6, let url = app.bundleURL {
+                    let configuration = NSWorkspace.OpenConfiguration()
+                    configuration.activates = true
+                    _ = try? await workspace.openApplication(at: url, configuration: configuration)
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        guard let front = workspace.frontmostApplication, front.processIdentifier == pid else {
+            return failure("front_changed", workspace.frontmostApplication?.localizedName)
+        }
+        return nil
+    }
+
+    private static func owner(at point: CGPoint, checked: pid_t) -> [String: Any]? {
+        var pid: pid_t = 0
+        guard let element = element(at: point), AXUIElementGetPid(element, &pid) == .success, pid != checked else { return nil }
+        if pid == ProcessInfo.processInfo.processIdentifier { return failure("own_app") }
+        guard let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular else { return nil }
+        return failure("other_app", app.localizedName)
+    }
+
+    private static func isTrash(at point: CGPoint) -> Bool {
+        element(at: point).flatMap { DesktopOutline.string($0, kAXSubroleAttribute) } == "AXTrashDockItem"
+    }
+
+    private static func element(at point: CGPoint) -> AXUIElement? {
+        let display = CGDisplayBounds(CGMainDisplayID())
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 1)
+        var element: AXUIElement?
+        let x = Float(display.minX + max(display.width - 1, 0) * min(max(point.x, 0), 1)), y = Float(display.minY + max(display.height - 1, 0) * min(max(point.y, 0), 1))
+        return AXUIElementCopyElementAtPosition(system, x, y, &element) == .success ? element : nil
+    }
+
+    private static func typesText(_ key: String) -> Bool {
+        let parts = key.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+        guard let base = parts.last else { return false }
+        return (base.count == 1 || base == "Space") && parts.dropLast().allSatisfy { $0 == "Shift" } || key == "ControlOrMeta+v" || key == "Meta+v"
     }
 
     private static func screenshot(maxWidth: Int, maxHeight: Int) async -> Data? {

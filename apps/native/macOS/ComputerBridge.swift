@@ -51,7 +51,7 @@ final class ComputerBridge {
             MainActor.assumeIsolated { self?.sendStatus() }
         }
         localInput.onInput = { [weak self] in
-            Task { @MainActor in self?.sendLocalInput() }
+            Task { @MainActor [weak self] in self?.sendLocalInput() }
         }
         loop = Task { [weak self] in
             while !Task.isCancelled {
@@ -147,7 +147,7 @@ final class ComputerBridge {
             controllers = message["devices"] as? [String] ?? []
             showIndicators()
         case "agent":
-            agentChat = message["on"] as? Bool == true ? message["chat"] as? String ?? "" : nil
+            agentChat = message["on"] as? Bool != true ? nil : message["mainChat"] as? Bool == true ? String(localized: "Main chat") : message["chat"] as? String ?? ""
             showIndicators()
         case "permissions":
             requestPermissions()
@@ -356,7 +356,7 @@ nonisolated final class ScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate
 
 /// Mouse, scroll, text and keys from a viewer, in 0–1 coordinates of the display the event names (else the main display), as CGEvents (needs Accessibility).
 struct DesktopInput {
-    static let marker: Int64 = 0x4F58_4F58
+    nonisolated static let marker: Int64 = 0x4F58_4F58
     private var held: CGMouseButton?
 
     mutating func handle(_ event: [String: Any]) {
