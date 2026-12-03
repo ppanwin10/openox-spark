@@ -1059,6 +1059,7 @@ function connectEvents() {
 async function checkSession() {
   try {
     const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; nativeApps?: boolean }>("/api/session");
+    document.documentElement.toggleAttribute("data-reach-steps", session.nativeApps === true);
     if (!session.paired) { state.paired = false; localEntry = session.localEntry === true; pairAppHint = session.nativeApps === true; events?.close(); renderPairing(); }
   } catch {}
 }
@@ -3499,6 +3500,7 @@ async function start() {
   state.paired = session.paired;
   localEntry = session.localEntry === true;
   pairAppHint = session.nativeApps === true;
+  document.documentElement.toggleAttribute("data-reach-steps", session.nativeApps === true);
   hostConsole.available = session.hostConsole === true;
   if (!session.paired) { renderPairing(); return; }
   linkedCode = "";

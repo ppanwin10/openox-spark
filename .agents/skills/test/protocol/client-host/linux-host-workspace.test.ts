@@ -4929,6 +4929,65 @@ test("Clear errors CE-01/02 with rich pages a lost connection says the Mac can't
   } finally { if (previous === undefined) delete process.env.OPENOX_SEARCH_ENGINES; else process.env.OPENOX_SEARCH_ENGINES = previous; }
 }, 120_000);
 
+test("Clear errors CE-06 with OPENOX_NATIVE_APPS a lost connection names the fix for how this device reaches the Host: Tailscale, the same Wi-Fi, OpenOx on this computer, or this device offline", async () => {
+  const previous = process.env.OPENOX_NATIVE_APPS; process.env.OPENOX_NATIVE_APPS = "1";
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const port = host!.port, tailnet = "qa-mac.tail0000.ts.net", home = "qa-mac.local";
+      const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+      // Both names reach the test Host, as a phone reaches the owner's Mac over Tailscale or the home Wi-Fi.
+      const browser = await chromium.launch({ headless: true, args: [`--host-resolver-rules=MAP ${tailnet} 127.0.0.1, MAP ${home} 127.0.0.1`,
+        `--unsafely-treat-insecure-origin-as-secure=http://${tailnet}:${port},http://${home}:${port}`] });
+      const lines = {
+        en: { tailnet: "Open Tailscale here and turn it on so it says Connected. If it already does, turn it off and on again",
+          home: "This address works only on the same Wi-Fi as your computer", local: "If the OpenOx app says the Host is stopped, choose Host › Start Host on This Mac",
+          device: "This device is offline. Connect to Wi-Fi or mobile data" },
+        "zh-Hans": { tailnet: "打开开关直到显示 Connected（已连接）", home: "这个地址只能在和电脑相同的 Wi-Fi 下使用", local: "请选择“主机 › 在这台 Mac 上启动主机”",
+          device: "这台设备没有联网" },
+      } as const;
+      try {
+        const open = async (origin: string, language: "en" | "zh-Hans", width: number) => {
+          const context = await browser.newContext({ viewport: { width, height: width > 600 ? 860 : 844 }, serviceWorkers: "block", locale: "en-US", hasTouch: width < 600,
+            colorScheme: language === "en" ? "light" : "dark" });
+          const page = await context.newPage();
+          await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+          const pair = await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string };
+          await page.goto(origin);
+          await page.evaluate(value => localStorage.setItem("ox.language", value), language);
+          await page.reload();
+          await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill(`CE-06 ${width}`); await page.getByTestId("pair-submit").click();
+          await page.getByTestId("onboarding-start").click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" });
+          // The Goals read fails at the network level, as when the Host can't be reached.
+          await page.route("**/api/goals**", route => route.abort("failed"));
+          await page.goto(`${origin}/#/goals`); await page.reload();
+          await page.getByTestId("goals-error").waitFor();
+          return page;
+        };
+        for (const [reach, origin] of [["local", `http://127.0.0.1:${port}`], ["tailnet", `http://${tailnet}:${port}`], ["home", `http://${home}:${port}`]] as const) {
+          for (const [language, width] of [["en", 1280], ["zh-Hans", 390]] as const) {
+            const page = await open(origin, language, width);
+            const text = await page.getByTestId("goals-error").innerText();
+            expect(text).toContain(language === "en" ? "Can't reach OpenOx" : "连不上 OpenOx");
+            expect(text).toContain(lines[language][reach]);
+            for (const [other, line] of Object.entries(lines[language])) if (other !== reach) expect(text).not.toContain(line);
+            expect(await page.getByTestId("goals-retry").count()).toBe(1);
+            expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+            if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `ce06-${reach}-${language}-${width}.png`), animations: "disabled" });
+            await page.context().close();
+          }
+        }
+        // No network on this device at all comes first, whatever the address.
+        const page = await open(`http://${tailnet}:${port}`, "en", 390);
+        await page.context().setOffline(true);
+        await page.getByTestId("goals-retry").click();
+        await page.waitForFunction(line => document.querySelector("[data-testid=goals-error]")?.textContent?.includes(line), lines.en.device);
+        if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "ce06-device-en-390.png"), animations: "disabled" });
+        await page.context().close();
+      } finally { await browser.close(); }
+    }));
+  } finally { if (previous === undefined) delete process.env.OPENOX_NATIVE_APPS; else process.env.OPENOX_NATIVE_APPS = previous; }
+}, 240_000);
+
 test("Clear errors CE-03 with rich pages a failed Feed update shows a plain card with Try again and Choose model; the internal reason is only under Technical details", async () => withRich(() => dataControlsFixture(async () => {
   const base = `http://127.0.0.1:${host!.port}`;
   await skillsBrowser(async open => {

@@ -38,6 +38,25 @@ const copy: Record<Cause, [StringKey, StringKey, Fix?]> = {
   generic: ["errGenericTitle", "errGenericBody", "retry"],
 };
 
+/** Decision 0047, made explicit (owner, 12-03): with OPENOX_NATIVE_APPS (`data-reach-steps`), a lost connection names the fix for how this
+ * device reaches the Host, judged from the page's own address. Other addresses keep the general line. */
+export type Reach = "device" | "tailnet" | "home" | "local" | "other";
+export function reachOf(hostname: string, online: boolean): Reach {
+  if (!online) return "device";
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host === "::1" || /^127\.\d+\.\d+\.\d+$/.test(host)) return "local";
+  if (host.endsWith(".ts.net")) return "tailnet";
+  if (host.endsWith(".local")) return "home";
+  const octets = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host);
+  if (!octets) return "other";
+  const a = Number(octets[1]), b = Number(octets[2]);
+  if (a === 100 && b >= 64 && b <= 127) return "tailnet";
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) ? "home" : "other";
+}
+const reachLines: Record<Exclude<Reach, "other">, StringKey> = {
+  device: "errOfflineDeviceBody", tailnet: "errOfflineTailnetBody", home: "errOfflineHomeBody", local: "errOfflineLocalBody",
+};
+
 const statusOf = (error: unknown) => typeof error === "object" && error && "status" in error && typeof error.status === "number" ? error.status : undefined;
 const codeOf = (error: unknown) => typeof error === "object" && error && "code" in error && typeof error.code === "string" ? error.code : undefined;
 
@@ -61,6 +80,8 @@ export function explain(error: unknown): Explained {
   const readable = !!raw && raw.length <= 160 && !internal.test(raw) && (locale.startsWith("en") || detail !== raw);
   if ((cause === "input" || cause === "generic" || cause === "changed" || cause === "notFound") && readable)
     return { cause, title: t(title), body: detail, fix, detail: "" };
+  const reach = cause === "offline" && document.documentElement.hasAttribute("data-reach-steps") ? reachOf(location.hostname, navigator.onLine) : "other";
+  if (reach !== "other") return { cause, title: t(title), body: t(reachLines[reach]), fix, detail: raw };
   return { cause, title: t(title), body: t(body), fix, detail: raw === t(body) ? "" : raw };
 }
 
