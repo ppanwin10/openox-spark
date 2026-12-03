@@ -119,7 +119,10 @@ class DesktopView {
     if (section) section.replaceChildren(cardHead("computer-screen", "monitor", t("computerScreenSharing"), this.chip, this.actions), this.page);
     else context.main.replaceChildren(this.page);
     bindPointer(this.stage, { point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), frameHeight: () => this.screens.frameHeight,
-      send: input => this.send(input), beforeInput: () => this.controlView.flush() });
+      send: input => this.send(input), beforeInput: () => this.controlView.flush(),
+      // Zooming asks for sharper frames once it settles (a reconnect without a gap).
+      zoom: { scale: () => this.screens.magnification, zoomBy: (factor, x, y) => this.screens.zoomBy(factor, x, y), panBy: (dx, dy) => this.screens.panBy(dx, dy),
+        settle: () => { this.screens.settle(); this.onResize(); } } });
     document.addEventListener("visibilitychange", this.onVisibility);
     window.addEventListener("resize", this.onResize);
   }

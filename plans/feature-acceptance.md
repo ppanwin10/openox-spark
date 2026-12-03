@@ -3903,6 +3903,14 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 - **Also passing:** RC-18 updated to the control view, remote control 9/9, Computer page 8/8, computer use 21/21, workspace RC, NA and CE 12/12, workspace entry 6/6; tsc 0 errors.
 - **Not covered yet:** landscape rotation on a device, and a real Mac (Spaces, Mission Control and the app switcher move the owner's screen, so they need the owner at an idle time).
 
+**Pinch to zoom on phones (2026-12-03, RC-27, decisions 0049 "Phone: zoom" and 0055):** the owner asked to zoom with two fingers and, once zoomed, to move the view with one finger.
+- **Behaviour:** two fingers spreading or closing zoom the screens (1 to 6 times, around the pinch). On a zoomed view, one finger moves it. Neither reaches the Mac.
+- **Still for the Mac:** a tap clicks where it lands on the zoomed screen; a finger held still for 350 ms first, then moved, drags; two fingers moving together scroll. Without zoom, touches go to the Mac as before.
+- **Sharper frames:** a zoomed view asks for frames up to two and a half times its size, through the gap-free reconnect.
+- **RC-27** (Chromium, real multi-touch through its input protocol, phone at 390): a 4× pinch with no input to the Mac; a 100 px move of the view with no input; a tap at 0.6, 0.5 of the zoomed display; hold then move drags; a two-finger scroll; pinching in returns to the whole screen. It failed before the change.
+- **Also passing:** remote control 10/10, Computer page 8/8, and the take-over viewer, which shares the touch code without zoom (services 1/1, browser jobs BJ-14 and SS-01 2/2).
+- **Not run:** a pinch on the iPhone Simulator or a device (idb has no multi-touch).
+
 ## Computer use packet CU (decision 0049, planned)
 
 `OPENOX_COMPUTER_USE` (default off; needs the remote-control bridge). The agent uses desktop apps with the Browser rules (0045). The tools mirror browser jobs: `ox.computer.observe`, `ox.computer.act` and `ox.computer.open_app`. The bridge gains request and reply messages with IDs. The design and full steps are in the business repository's computer control plan. C1 (the Host side) and C2/C3 (rules, visibility and interruptions) results are in the execution record below.

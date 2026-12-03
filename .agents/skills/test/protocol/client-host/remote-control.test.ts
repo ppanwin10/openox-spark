@@ -821,3 +821,112 @@ test("Remote control RC-21–25 Control opens full screen with a toolbar for Spa
     keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; });
   }
 }, 120_000);
+
+test("Remote control RC-27 on a phone, two fingers pinch to zoom the screens without touching the Mac; once zoomed, one finger moves the view, a tap still clicks where it lands, holding then moving drags, and two fingers moving together still scroll", async () => {
+  const keys = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS"] as const;
+  const previous = keys.map(key => process.env[key]);
+  for (const key of keys) process.env[key] = "1";
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const artifacts = process.env.OPENOX_TEST_ARTIFACTS;
+  let streaming: ReturnType<typeof setInterval> | undefined;
+  try {
+    await fixture(true, async ({ origin, mac, phone, api, bridge }) => {
+      await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } });
+      const painter = await browser.newPage();
+      await painter.setViewportSize({ width: 1280, height: 800 });
+      await painter.setContent('<body style="margin:0;background:#2f7d55;color:#fff;font:64px system-ui;display:grid;place-items:center;height:100vh">Built-in</body>');
+      const picture = await painter.screenshot({ type: "jpeg", quality: 70 });
+      await painter.close();
+      const link = await bridge();
+      link.send(ready);
+      streaming = setInterval(() => { if (link.messages.filter(message => message.type === "capture").at(-1)?.on) link.send(new Uint8Array(picture)); }, 150);
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block", locale: "en-US", hasTouch: true, isMobile: true });
+      const [name, ...value] = phone.split("=");
+      await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+      const page = await context.newPage();
+      await page.goto(`${origin}/#/desktop`); await page.reload();
+      const start = page.getByTestId("onboarding-start");
+      if (await start.waitFor({ timeout: 2_000 }).then(() => true, () => false)) { await start.click(); await page.goto(`${origin}/#/desktop`); await page.reload(); }
+      await page.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
+      await page.getByTestId("desktop-control").click();
+      await page.getByTestId("control-view").waitFor();
+      await Bun.sleep(500);
+      const cdp = await context.newCDPSession(page);
+      const touch = (type: "touchStart" | "touchMove" | "touchEnd", points: [number, number][]) =>
+        cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+      const image = async () => (await page.locator('[data-testid="control-view"] img.desktop-frame').boundingBox())!;
+      const inputs = () => link.messages.filter(message => message.type === "input").map(message => message.event);
+      const quiet = async (mark: number) => { await Bun.sleep(300); return inputs().slice(mark).filter(event => event.type !== "modifiers"); };
+      const shot = async (label: string) => { if (artifacts) await page.screenshot({ path: join(artifacts, `rc27-${label}.png`), animations: "disabled" }); };
+      const before = await image();
+      const middle = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+
+      // Pinch out around the middle, from 60 to 240 pixels apart: the view zooms four times and nothing reaches the Mac.
+      let mark = inputs().length;
+      await touch("touchStart", [[middle.x - 30, middle.y], [middle.x + 30, middle.y]]);
+      for (let step = 1; step <= 6; step++) await touch("touchMove", [[middle.x - 30 - step * 15, middle.y], [middle.x + 30 + step * 15, middle.y]]);
+      await touch("touchEnd", []);
+      const zoomed = await image();
+      expect(zoomed.width / before.width).toBeGreaterThan(3.7);
+      expect(zoomed.width / before.width).toBeLessThan(4.3);
+      // The point under the fingers stays put.
+      expect(Math.abs((middle.x - zoomed.x) / zoomed.width - 0.5)).toBeLessThan(0.03);
+      expect(await quiet(mark)).toEqual([]);
+      await shot("zoomed");
+
+      // One finger moves the view, without touching the Mac.
+      mark = inputs().length;
+      await touch("touchStart", [[250, middle.y]]);
+      for (let step = 1; step <= 5; step++) await touch("touchMove", [[250 - step * 20, middle.y]]);
+      await touch("touchEnd", []);
+      const panned = await image();
+      expect(Math.abs(panned.x - zoomed.x + 100)).toBeLessThan(4);
+      expect(await quiet(mark)).toEqual([]);
+
+      // A tap still clicks, where it lands on the zoomed screen.
+      mark = inputs().length;
+      const target = { x: panned.x + panned.width * 0.6, y: panned.y + panned.height * 0.5 };
+      await touch("touchStart", [[target.x, target.y]]);
+      await touch("touchEnd", []);
+      const clicked = (await quiet(mark)).filter(event => event.type === "mouse" && event.kind !== "move");
+      expect(clicked.map(event => event.kind)).toEqual(["down", "up"]);
+      expect(clicked[0].x).toBeCloseTo(0.6, 1);
+      expect(clicked[0].y).toBeCloseTo(0.5, 1);
+
+      // Holding, then moving, drags on the Mac.
+      mark = inputs().length;
+      await touch("touchStart", [[target.x, target.y]]);
+      await Bun.sleep(450);
+      for (let step = 1; step <= 4; step++) await touch("touchMove", [[target.x + step * 12, target.y]]);
+      await touch("touchEnd", []);
+      const dragged = await quiet(mark);
+      expect(dragged.filter(event => event.type === "mouse" && event.kind !== "move").map(event => event.kind)).toEqual(["down", "up"]);
+      expect(dragged.some(event => event.type === "mouse" && event.kind === "move" && event.button === "left")).toBe(true);
+      expect(Math.abs((await image()).x - panned.x)).toBeLessThan(1);
+
+      // Two fingers moving together still scroll the Mac, and the view keeps its zoom.
+      mark = inputs().length;
+      await touch("touchStart", [[middle.x - 40, middle.y], [middle.x + 40, middle.y]]);
+      for (let step = 1; step <= 5; step++) await touch("touchMove", [[middle.x - 40, middle.y - step * 16], [middle.x + 40, middle.y - step * 16]]);
+      await touch("touchEnd", []);
+      const scrolled = await quiet(mark);
+      expect(scrolled.length).toBeGreaterThan(0);
+      expect(scrolled.every(event => event.type === "scroll")).toBe(true);
+      expect(Math.abs((await image()).width - panned.width)).toBeLessThan(1);
+
+      // Pinching back in returns to the whole screen.
+      await touch("touchStart", [[middle.x - 150, middle.y], [middle.x + 150, middle.y]]);
+      for (let step = 1; step <= 8; step++) await touch("touchMove", [[middle.x - 150 + step * 16, middle.y], [middle.x + 150 - step * 16, middle.y]]);
+      await touch("touchEnd", []);
+      const whole = await image();
+      expect(Math.abs(whole.width - before.width)).toBeLessThan(2);
+      expect(Math.abs(whole.x - before.x)).toBeLessThan(2);
+      await context.close();
+    });
+  } finally {
+    clearInterval(streaming);
+    await browser.close();
+    keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; });
+  }
+}, 90_000);

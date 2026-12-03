@@ -21,6 +21,8 @@ export class DesktopDisplays {
   private shown: Shown[] = [];
   private arrangement = "";
   private zoomed: number | undefined;
+  // Decision 0049, "Phone: zoom": a pinch magnifies the fitted layout; `x` and `y` place it in stage pixels.
+  private view = { scale: 1, x: 0, y: 0 };
   private readonly resized = new ResizeObserver(() => this.layout());
 
   constructor(element: HTMLElement) {
@@ -34,6 +36,31 @@ export class DesktopDisplays {
   get zoom() { return this.zoomed; }
   get live() { return this.shown.some(item => item.frame.width > 0); }
   get frameHeight() { return Math.max(0, ...this.shown.map(item => item.frame.height)); }
+  get magnification() { return this.view.scale; }
+
+  /** Zooms by `factor` around a client point, which stays under the fingers: from the whole screen (1) to six times. */
+  zoomBy(factor: number, clientX: number, clientY: number) {
+    const rect = this.element.getBoundingClientRect(), x = clientX - rect.left, y = clientY - rect.top;
+    const scale = Math.min(Math.max(this.view.scale * factor, 1), 6), ratio = scale / this.view.scale;
+    this.view = { scale, x: x - (x - this.view.x) * ratio, y: y - (y - this.view.y) * ratio };
+    this.layout();
+  }
+
+  /** Moves the zoomed view; the screens always cover the stage. */
+  panBy(dx: number, dy: number) {
+    if (this.view.scale <= 1) return;
+    this.view.x += dx;
+    this.view.y += dy;
+    this.layout();
+  }
+
+  /** After a pinch, a view close to the whole screen snaps back to it. */
+  settle() { if (this.view.scale > 1 && this.view.scale < 1.05) this.unzoom(); }
+
+  unzoom() {
+    this.view = { scale: 1, x: 0, y: 0 };
+    this.layout();
+  }
 
   /** True when the arrangement changed. */
   update(status: DesktopStatus) {
@@ -68,13 +95,15 @@ export class DesktopDisplays {
 
   zoomTo(id: number | undefined) {
     this.zoomed = id;
-    this.layout();
+    this.unzoom();
   }
 
   /** The stage size to ask the Host for. On a phone with several displays, large enough that a zoomed display is as sharp as the stage. */
   request(width: number, height: number) {
-    if (this.shown.length < 2 || !narrow.matches) return { width, height };
-    const box = bounds(this.shown.map(item => item.box)), scale = width / Math.min(...this.shown.map(item => item.box.width));
+    // A zoomed view asks for sharper frames, up to two and a half times its size (the Host caps the size it sends).
+    const magnified = Math.min(this.view.scale, 2.5);
+    if (this.shown.length < 2 || !narrow.matches) return { width: width * magnified, height: height * magnified };
+    const box = bounds(this.shown.map(item => item.box)), scale = width / Math.min(...this.shown.map(item => item.box.width)) * magnified;
     return { width: box.width * scale, height: box.height * scale };
   }
 
@@ -93,16 +122,29 @@ export class DesktopDisplays {
   }
 
   private layout() {
+    const width = this.element.clientWidth, height = this.element.clientHeight;
+    let placed: { image: HTMLImageElement; box: Box }[];
     if (this.shown.length < 2) {
       this.element.style.removeProperty("--desktop-aspect");
-      for (const item of this.shown) item.image.removeAttribute("style");
-      return;
+      const item = this.shown[0];
+      if (!item || this.view.scale === 1) { for (const shown of this.shown) shown.image.removeAttribute("style"); this.view = { scale: 1, x: 0, y: 0 }; return; }
+      // A zoomed single display is laid out like several: fitted, then magnified.
+      const size = item.frame.width ? item.frame : item.box, fit = Math.min(width / size.width, height / size.height);
+      placed = [{ image: item.image, box: { x: (width - size.width * fit) / 2, y: (height - size.height * fit) / 2, width: size.width * fit, height: size.height * fit } }];
+    } else {
+      const view = (narrow.matches ? this.shown.find(item => item.id === this.zoomed)?.box : undefined) ?? bounds(this.shown.map(item => item.box));
+      this.element.style.setProperty("--desktop-aspect", `${view.width} / ${view.height}`);
+      const scale = Math.min(width / view.width, height / view.height);
+      const left = (width - view.width * scale) / 2 - view.x * scale, top = (height - view.height * scale) / 2 - view.y * scale;
+      placed = this.shown.map(({ image, box }) => ({ image, box: { x: left + box.x * scale, y: top + box.y * scale, width: box.width * scale, height: box.height * scale } }));
     }
-    const view = (narrow.matches ? this.shown.find(item => item.id === this.zoomed)?.box : undefined) ?? bounds(this.shown.map(item => item.box));
-    this.element.style.setProperty("--desktop-aspect", `${view.width} / ${view.height}`);
-    const width = this.element.clientWidth, height = this.element.clientHeight, scale = Math.min(width / view.width, height / view.height);
-    const left = (width - view.width * scale) / 2 - view.x * scale, top = (height - view.height * scale) / 2 - view.y * scale;
-    for (const { image, box } of this.shown) Object.assign(image.style, { left: `${left + box.x * scale}px`, top: `${top + box.y * scale}px`,
+    // The magnified screens cover the stage on each axis where they're larger than it, and stay centred where they aren't.
+    const { scale } = this.view, all = bounds(placed.map(item => item.box));
+    const fit = (offset: number, start: number, span: number, room: number) => span * scale <= room ? (room - span * scale) / 2 - start * scale
+      : Math.min(Math.max(offset, room - (start + span) * scale), -start * scale);
+    this.view.x = scale === 1 ? 0 : fit(this.view.x, all.x, all.width, width);
+    this.view.y = scale === 1 ? 0 : fit(this.view.y, all.y, all.height, height);
+    for (const { image, box } of placed) Object.assign(image.style, { left: `${box.x * scale + this.view.x}px`, top: `${box.y * scale + this.view.y}px`,
       width: `${box.width * scale}px`, height: `${box.height * scale}px` });
   }
 }
