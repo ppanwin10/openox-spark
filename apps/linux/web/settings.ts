@@ -769,7 +769,9 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
       // Decision 0049: remote control is switched on at the Host computer; elsewhere the row opens the Desktop page.
       value.computer ? row({ title: t("connRemoteTitle"), testID: "connection-remote",
         description: !value.computer.enabled ? t(value.computer.local ? "connRemoteOff" : "desktopOffRemote", { name: value.computer.name })
-          : !value.computer.bridge ? t(value.computer.local ? "desktopNoBridgeLocal" : "desktopNoBridge", { name: value.computer.name }) : t("connRemoteOn"),
+          : !value.computer.bridge ? t(value.computer.local ? "desktopNoBridgeLocal" : "desktopNoBridge", { name: value.computer.name })
+          : !value.computer.local || (value.computer.screen && value.computer.accessibility) ? t("connRemoteOn")
+          : t(!value.computer.screen && !value.computer.accessibility ? "connRemoteNeedsBoth" : value.computer.screen ? "connRemoteNeedsAccessibility" : "connRemoteNeedsScreen"),
         control: value.computer.local ? button(t(value.computer.enabled ? "desktopTurnOff" : "desktopTurnOn"), "connection-remote-switch", () => {
           void setRemoteControl(!value.computer!.enabled).then(status => { if (status && valid()) renderBody(); });
         }) : value.computer.enabled ? button(t("connRemoteOpen"), "connection-remote-open", () => { closeSettings(); location.hash = "#/desktop"; }) : null }) : null),

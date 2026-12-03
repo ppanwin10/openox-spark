@@ -232,3 +232,47 @@ test("Remote control RC-06/07/08/10 sessions end on revoke, Turn off, Stop at th
     expect((await api("/api/computer/screen/stream", mac)).status).toBe(409);
   });
 }, 60_000);
+
+test("Remote control RC-15 on the Mac itself, the Desktop page and the Settings row name only the macOS permission that's still missing", async () => {
+  // The Remote control row is part of the rich Settings pages.
+  const keys = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS"] as const;
+  const previous = keys.map(key => process.env[key]);
+  for (const key of keys) process.env[key] = "1";
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    await fixture(true, async ({ origin, mac, api, bridge }) => {
+      await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } });
+      const link = await bridge();
+      const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: "block", locale: "en-US" });
+      const [name, ...value] = mac.split("=");
+      await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+      const page = await context.newPage();
+      const report = async (screen: boolean, accessibility: boolean) => {
+        link.send({ type: "status", version: 1, display: { width: 1280, height: 800 }, screen, accessibility, locked: false });
+        await page.goto(`${origin}/#/desktop`); await page.reload();
+        const start = page.getByTestId("onboarding-start");
+        if (await start.waitFor({ timeout: 2_000 }).then(() => true, () => false)) await start.click();
+        await page.getByTestId("desktop-turn-off").waitFor();
+        return `${await page.getByTestId("desktop-status").innerText()} | ${await page.getByTestId("desktop-actions").innerText()}`;
+      };
+      const watchOnly = await report(true, false);
+      expect(watchOnly).toContain("can see this Mac, but can't control it yet");
+      expect(watchOnly).toContain("Allow Accessibility for OpenOx in System Settings so your devices can control this Mac.");
+      expect(watchOnly).not.toContain("Screen Recording");
+      expect(watchOnly).toContain("Open System Settings");
+      expect(await report(false, false)).toContain("Allow Screen Recording and Accessibility for OpenOx");
+      expect(await report(false, true)).toContain("Allow Screen Recording for OpenOx in System Settings so your devices can see this Mac.");
+      const ready = await report(true, true);
+      expect(ready).toContain("can see and control this Mac");
+      expect(ready).not.toContain("Open System Settings");
+      link.send({ type: "status", version: 1, display: { width: 1280, height: 800 }, screen: true, accessibility: false, locked: false });
+      await page.goto(`${origin}/#/settings/connections`); await page.reload();
+      expect(await page.getByTestId("connection-remote").innerText()).toContain("On · needs Accessibility to control");
+      await context.close();
+    });
+  } finally {
+    await browser.close();
+    keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; });
+  }
+}, 90_000);

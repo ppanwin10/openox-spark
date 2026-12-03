@@ -209,11 +209,14 @@ class DesktopView {
       this.actions.replaceChildren(h("button", { type: "button", className: "button primary", "data-testid": "desktop-turn-on", onclick: change(true) }, t("desktopTurnOn")));
       return;
     }
-    const lines = [t("desktopOnLocal"),
-      !status.bridge ? t("desktopNoBridgeLocal") : !status.screen || !status.accessibility ? t("desktopPermissionsLocal")
+    // Name only the permission still missing, and what it unlocks, so each grant visibly moves the setup forward.
+    const missing = status.bridge && (!status.screen || !status.accessibility);
+    const lines = [t(!status.bridge || !missing ? "desktopOnLocal" : status.screen ? "desktopOnWatchLocal" : "desktopOnWaitingLocal"),
+      !status.bridge ? t("desktopNoBridgeLocal")
+        : missing ? t(!status.screen && !status.accessibility ? "desktopPermissionsLocal" : status.screen ? "desktopAccessibilityLocal" : "desktopScreenLocal")
         : status.sessions.length ? t("desktopControlledFrom", { devices: [...new Set(status.sessions.map(session => session.device))].join(", ") }) : t("desktopNoSessions")];
     this.status.replaceChildren(...lines.map(line => h("span", { className: "desktop-status-line" }, line)));
-    this.actions.replaceChildren(...status.bridge && (!status.screen || !status.accessibility) ? [permissions] : [],
+    this.actions.replaceChildren(...missing ? [permissions] : [],
       h("button", { type: "button", className: "button secondary", "data-testid": "desktop-turn-off", onclick: change(false) }, t("desktopTurnOff")));
   }
 
