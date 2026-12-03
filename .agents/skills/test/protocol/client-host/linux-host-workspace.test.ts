@@ -5294,6 +5294,7 @@ test("Phone guide NA-18/20/22 with OPENOX_NATIVE_APPS, Pair a device opened on t
             const code = (await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string }).code;
             await page.goto(`${base}/#/pair/${code}`);
             await page.getByTestId("pair-submit").waitFor();
+            expect(await page.getByTestId("pair-body").innerText()).toContain(flag ? "Your pairing code is filled in" : "openox-host pair");
             const hint = page.getByTestId("pair-app-hint");
             expect(await hint.count()).toBe(flag && agent && !app ? 1 : 0);
             if (await hint.count()) expect(await hint.locator("a").getAttribute("href")).toContain("testflight");
@@ -5472,6 +5473,7 @@ test("Remote control RC-13/14 with OPENOX_REMOTE_CONTROL the rail and the phone 
           await page.locator('[data-testid="desktop-page"][data-mode="control"]').waitFor();
           await page.context().close();
           const phone = await open(390, "dark");
+          expect(await phone.getByTestId("tab-menu").getAttribute("aria-label")).toBe("Menu");
           await phone.getByTestId("tab-menu").click();
           await phone.getByTestId("more-row-desktop").waitFor();
           expect(await phone.getByTestId("more-sheet").locator("h3").allInnerTexts()).toEqual(["Tabs"]);

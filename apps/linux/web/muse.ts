@@ -202,7 +202,8 @@ function tabbar(host: MuseHost, current: Current) {
     "aria-current": selected ? "page" : null, "data-testid": id }, glyph);
   const draw = () => element.replaceChildren(tab("#/main", icon("chat", tabIcon), t("museChat"), "tab-chat", current.chat),
     ...navOrder(host).slice(0, tabSlots).map(key => { const entry = navEntry(host, key, current); return tab(entry.href, entry.glyph(tabIcon), entry.label, entry.tabID, entry.selected); }),
-    h("button", { type: "button", className: "muse-tab", "aria-label": t("moreOptions"), title: t("moreOptions"), "aria-haspopup": "dialog", "data-testid": "tab-menu",
+    // Not "More options": that names the chat's ⋯ menu, and screen readers need the two apart.
+    h("button", { type: "button", className: "muse-tab", "aria-label": t("museMenu"), title: t("museMenu"), "aria-haspopup": "dialog", "data-testid": "tab-menu",
       onclick: () => openMoreSheet(host, current, draw) }, icon("menu", tabIcon)));
   draw();
   return element;

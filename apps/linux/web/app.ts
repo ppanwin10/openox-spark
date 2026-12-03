@@ -1148,7 +1148,9 @@ function renderPairing() {
     }
   } },
     h("img", { src: "/icon.svg", alt: "", className: "pair-icon", width: 52, height: 52 }),
-    h("div", { className: "pair-heading" }, h("h1", {}, t(localEntry ? "pairLocalTitle" : "pairTitle")), localEntry ? null : h("p", { className: "muted" }, t("pairBody"))),
+    // Decision 0047/0051: a code that arrived in the link is already filled in, so the page only asks to connect.
+    h("div", { className: "pair-heading" }, h("h1", {}, t(localEntry ? "pairLocalTitle" : "pairTitle")),
+      localEntry ? null : h("p", { className: "muted", "data-testid": "pair-body" }, t(linkedCode && pairAppHint ? "pairLinkedBody" : "pairBody"))),
     localEntryCard(),
     h("label", { className: "stack" }, h("span", { className: "label" }, t("pairCode")), code),
     h("label", { className: "stack" }, h("span", { className: "label" }, t("deviceName")), name),
