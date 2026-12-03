@@ -490,20 +490,23 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
   else draw();
   if (computer && (computer.task || computer.actions.length)) body.prepend(computerActivity(computer, host));
 }
-type ComputerAgent = { name: string; task: { conversation: number; chat: string; state: "working" | "paused" | "stopped" } | null;
-  actions: { at: string; conversation: number; chat: string; app: { name: string } | null; action: string }[] };
+type ComputerChat = { conversation: number; chat: string; mainChat?: true };
+type ComputerAgent = { name: string; task: ComputerChat & { state: "working" | "paused" | "stopped" } | null;
+  actions: (ComputerChat & { at: string; app: { name: string } | null; action: string })[] };
 const computerActions: Record<string, StringKey> = { open_app: "computerDidOpen", observe: "computerDidObserve", click: "computerDidClick", double_click: "computerDidDoubleClick",
   right_click: "computerDidRightClick", type: "computerDidType", press: "computerDidPress", scroll: "computerDidScroll", drag: "computerDidDrag", handoff: "computerDidHandoff",
   paused: "computerDidPause", stopped: "computerDidStop" };
 function computerActivity(agent: ComputerAgent, host: MuseHost) {
   const chats = new Map(host.conversations().map(chat => [chat.id, chat.title])), task = agent.task;
+  const chatName = (item: ComputerChat) => item.mainChat || item.conversation === host.mainID() ? t("museMainChat") : chats.get(item.conversation) || item.chat || t("untitled");
   return h("section", { className: "muse-computer-activity", "data-testid": "computer-activity" },
     h("h3", { className: "muse-section-heading", "data-testid": "computer-activity-heading" }, t("computerActivity", { name: agent.name })),
     task ? h("p", { className: "muse-panel-note", "data-testid": "computer-activity-state" },
-      task.state === "stopped" ? t("computerStopped") : t(task.state === "paused" ? "computerPaused" : "computerWorking", { chat: task.chat || t("untitled") })) : null,
+      task.state === "stopped" ? t("computerStopped") : t(task.state === "paused" ? "computerPaused" : "computerWorking", { chat: chatName(task) })) : null,
     ...agent.actions.slice(0, 8).map(item => h("button", { type: "button", className: "muse-task-row", "data-testid": "computer-action", onclick: () => host.openChat(item.conversation) },
       icon("monitor", 16), h("span", {}, h("strong", {}, t(computerActions[item.action] ?? "computerDidClick", { app: item.app?.name ?? t("computerFrontApp") })),
-        h("small", {}, `${chats.get(item.conversation) || item.chat || t("untitled")} · `, h("time", { datetime: item.at, title: when(item.at) }, relativeTime(Date.parse(item.at))))))));
+        h("small", { className: "computer-action-meta" }, h("span", { className: "computer-action-chat", "data-testid": "computer-action-chat" }, chatName(item)),
+          h("span", { className: "computer-action-time" }, " · ", h("time", { datetime: item.at, title: when(item.at) }, relativeTime(Date.parse(item.at)))))))));
 }
 // Rich pages with several browsers: Muse's Browsers tab lists every browser the agent has open, working or not; the owner can open one,
 // drive it, start a new one with +, and ask the agent to take it over.

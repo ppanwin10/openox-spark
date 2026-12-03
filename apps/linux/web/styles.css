@@ -1308,7 +1308,10 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 .muse-task-row > span { flex: 1; min-width: 0; }
 .muse-task-row strong { display: block; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
 .muse-task-row small { display: block; color: var(--text-secondary); font-size: 12px; }
-.muse-computer-activity small, .muse-computer-activity .muse-panel-note { overflow-wrap: anywhere; }
+.muse-computer-activity .muse-panel-note { overflow-wrap: anywhere; }
+.muse-computer-activity .computer-action-meta { display: flex; min-width: 0; }
+.computer-action-chat { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.computer-action-time { flex: none; white-space: pre; }
 .muse-attention-heading { gap: 12px; margin-top: 12px; }
 .muse-attention-heading > span { text-align: right; }
 .muse-attention-row { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--outline); }

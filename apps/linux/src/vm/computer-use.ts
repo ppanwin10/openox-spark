@@ -29,12 +29,19 @@ const displayOf = (value: unknown) => isObject(value) && typeof value.width === 
 const jpeg = (value: unknown): value is string => typeof value === "string" && value.length <= limits.screenshot && /^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(value);
 const secret = (element: Element) => element.secure === true || secretField.test(element.label);
 const character = (key: string) => /^(?:Shift\+)?(?:[^+]|Space)$/.test(key);
+const typesInto = (action: string, key: string) => action === "type" || action === "press" && (character(key) || key === "ControlOrMeta+v");
+const sameApp = (one: App | null, other: App | null) => !!one && !!other && one.pid === other.pid && one.bundleID === other.bundleID;
+const unknownFront = (): Front => ({ app: null, window: null });
 
 const terminals = new Set(["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "dev.warp.Warp", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
   "org.alacritty", "io.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", "org.tabby"]);
 const installers = new Set(["com.apple.installer", "com.apple.DiskImageMounter"]);
 const packageFile = /\.(?:m?pkg|dmg)$/i;
 const deleteLabel = /\b(?:move to (?:the )?(?:trash|bin)|empty (?:the )?(?:trash|bin)|delete|erase)\b|移到废纸篓|清倒废纸篓|删除|抹掉/i;
+const trashLabel = /^(?:trash|bin|废纸篓)$/i;
+const lineEditingKeys = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab", "Backspace"]);
+const controlCharacter = /[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]/;
+const pasteLabel = /^paste\b|^粘贴/i;
 const reasons: Record<Category, string> = { delete: "Delete files", terminal: "Run a command", settings: "Change system settings", install: "Install software" };
 const keySymbols: Record<string, string> = { ControlOrMeta: "⌘", Control: "⌃", Alt: "⌥", Shift: "⇧", Enter: "↩", Backspace: "⌫", Delete: "⌦", Tab: "⇥", Escape: "⎋",
   ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", Home: "↖", End: "↘", PageUp: "⇞", PageDown: "⇟" };
@@ -43,24 +50,29 @@ const isTerminal = (app: Named | null) => !!app && (terminals.has(app.bundleID ?
 const isSettings = (app: Named | null) => !!app && (app.bundleID === "com.apple.systempreferences" || /^system (?:settings|preferences)$/i.test(app.name));
 const isInstaller = (app: Named | null) => !!app && (installers.has(app.bundleID ?? "") || packageFile.test(app.name) || /\binstall(?:er)?\b/i.test(app.name));
 
-function category(action: string, key: string, typed: string, subject: Element | undefined, app: App | null): Category | undefined {
+function category(action: string, key: string, typed: string, subject: Element | undefined, app: App | null, drop: Element | undefined): Category | undefined {
   const parts = key.split("+"), base = parts.at(-1)!;
   const opens = action === "double_click" || action === "press" && ["Enter", "ControlOrMeta+o", "ControlOrMeta+ArrowDown"].includes(key);
   if (isInstaller(app) || opens && packageFile.test(subject?.label ?? "")) return "install";
   if (isSettings(app)) return "settings";
-  if (isTerminal(app) && (action === "press" && base === "Enter" || action === "type" && /[\r\n]/.test(typed))) return "terminal";
+  if (isTerminal(app) && (action === "press" ? !character(key) && !lineEditingKeys.has(key) : action === "type" ? controlCharacter.test(typed)
+    : ["click", "double_click"].includes(action) && pasteLabel.test(subject?.label ?? ""))) return "terminal";
+  if (action === "drag" && trashLabel.test(drop?.label ?? "")) return "delete";
   if (app?.bundleID !== "com.apple.finder") return undefined;
   const chosen = ["click", "double_click"].includes(action) || action === "press" && ["Enter", "Space"].includes(key);
   return chosen && deleteLabel.test(subject?.label ?? "") || action === "press" && parts.includes("ControlOrMeta") && ["Backspace", "Delete"].includes(base) ? "delete" : undefined;
 }
 
-function stepLine(action: string, subject: Element | undefined, key: string, typed: string) {
+const visible = (text: string) => text.replace(/\r\n|[\r\n\x85\u2028\u2029]/g, "↵").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, control => control === "\x7f" ? "␡" : String.fromCharCode(0x2400 + control.charCodeAt(0)));
+
+function stepLine(action: string, subject: Element | undefined, key: string, typed: string, trash = false) {
   const label = subject?.label;
+  if (action === "drag" && trash) return label ? `Drag "${label}" to the Trash` : "Drag to the Trash";
   switch (action) {
     case "click": return label ? `Click "${label}"` : "Click a point on the screen";
     case "double_click": return label ? `Double-click "${label}"` : "Double-click a point on the screen";
     case "right_click": return label ? `Right-click "${label}"` : "Right-click a point on the screen";
-    case "type": return `Type "${typed.replace(/\r?\n|\r/g, "↵").slice(0, 200)}"`;
+    case "type": return `Type "${visible(typed).slice(0, 200)}"`;
     case "press": return label && key === "Enter" ? `Press Enter on "${label}"` : `Press ${keyName(key)}`;
     case "scroll": return "Scroll";
     default: return "Drag";
@@ -79,7 +91,7 @@ function elementOf(raw: unknown): Element | undefined {
 export const computerUseModule: VMFactory = context => {
   if (!computerUseEnabled()) return {};
   const host = context.hostID, approvals = Approvals.for(context.paths.state), announced = new WeakSet<AgentTask>();
-  let latest: Observation | undefined, front: Front = { app: null, window: null }, focused: { conversation: number; element?: Element } | undefined;
+  let owner: AgentTask | undefined, latest: Observation | undefined, front = unknownFront(), focused: Element | undefined, cardAnswered = false;
   const log = (call: FunctionCall, op: string, app: Named | null, detail = "") =>
     context.logs.info("computer", `${op} conversation=${call.conversationId} app=${JSON.stringify(app?.name ?? "")} bundle=${app?.bundleID || "none"}${detail}`);
   const problem = (error: string, op: "observe" | "open_app" | "act", message?: string) => {
@@ -98,8 +110,18 @@ export const computerUseModule: VMFactory = context => {
     }
   };
   const forget = (conversation: number) => {
-    if (latest?.conversation === conversation) latest = undefined;
-    if (focused?.conversation === conversation) focused = undefined;
+    if (owner?.conversation !== conversation) return;
+    latest = undefined;
+    front = unknownFront();
+    focused = undefined;
+  };
+  const session = (task: AgentTask) => {
+    if (owner === task) return;
+    owner = task;
+    latest = undefined;
+    front = unknownFront();
+    focused = undefined;
+    cardAnswered = false;
   };
   const allowed = async (call: FunctionCall) => {
     if (approvals.scheduled(call) || context.goalTask?.(call.conversationId) || await approvals.discoveryRun?.(call.conversationId)) {
@@ -125,25 +147,27 @@ export const computerUseModule: VMFactory = context => {
   const ask = async (call: FunctionCall, task: AgentTask, request: PromptRequest, action?: string) => {
     task.asking++;
     const before = call.profile.pendingPrompt(call.conversationId)?.id;
-    const answered = action ? approvalAnswer(call, action, "once", request) : call.untimed(() => call.ask(request));
+    const reply = action ? approvalAnswer(call, action, "once", request) : call.untimed(() => call.ask(request));
     const prompt = call.profile.pendingPrompt(call.conversationId)?.id;
     const withdraw = () => { if (prompt && prompt !== before) call.profile.cancelPrompt(call.conversationId, prompt); };
     if (task.stopped.aborted) withdraw();
     else task.stopped.addEventListener("abort", withdraw, { once: true });
-    try { return await answered; }
+    try { return await reply; }
     finally {
       task.asking--;
       task.quietUntil = Date.now() + quiet;
       task.stopped.removeEventListener("abort", withdraw);
+      cardAnswered = true;
     }
   };
   const pause = async (call: FunctionCall, computer: Computer, task: AgentTask): Promise<Interrupted | undefined> => {
     let paused = false;
+    const app = front.app;
     for (;;) {
       const controllers = computer.controllers;
       if (task.stopped.aborted) return halted(call, task);
       if (task.state.kind !== "paused" && !controllers.length) {
-        if (paused) computer.recordAgent(call.conversationId, front.app, "paused");
+        if (paused) computer.recordAgent(call.conversationId, app, "paused");
         return paused ? { paused: true } : undefined;
       }
       paused = true;
@@ -152,7 +176,7 @@ export const computerUseModule: VMFactory = context => {
       const answer = await ask(call, task, { kind: "page", title: "Paused while you use the Mac", page: "desktop", done: "Continue",
         body: controllers.length ? `${controllers[0]} is in control of ${host}. End control on the Desktop page, then choose Continue.`
           : `Someone is using the mouse or keyboard on ${host}. When you're done, choose Continue and OpenOx looks at the screen again before its next step.` });
-      log(call, "paused", front.app, ` by=${by} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
+      log(call, "paused", app, ` by=${by} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
       if (task.stopped.aborted) return halted(call, task);
       if (answer.kind !== "answer") throw new OxError("cancelled", "The user stopped this computer task. Nothing more was sent.", "Stop. Don't use the computer again unless the user asks.");
       task.state = { kind: "working" };
@@ -161,14 +185,15 @@ export const computerUseModule: VMFactory = context => {
   };
   const begin = async (call: FunctionCall, need: "screen" | "accessibility"): Promise<{ computer: Computer; task: AgentTask; result?: undefined } | { result: Interrupted }> => {
     await allowed(call);
-    const computer = context.computer?.(), current = computer?.agentTask;
-    if (current?.conversation === call.conversationId && current.stopped.aborted) return { result: await halted(call, current) };
+    const computer = context.computer?.(), stopped = computer?.stoppedTask(call.conversationId);
+    if (stopped) return { result: await halted(call, stopped) };
     if (!computer?.agentEnabled) throw new OxError("unavailable", `Computer use is off on ${host}. Nothing was sent.`,
       "Tell the user to turn on \"Let OpenOx use this Mac\" in Settings › Host and connections on that Mac.");
     ready(computer, need);
-    const chat = current?.conversation === call.conversationId ? current.chat : (await call.profile.summary(call.conversationId)).title;
-    const task = computer.beginAgent(call.conversationId, chat);
+    const summary = await call.profile.summary(call.conversationId);
+    const task = computer.beginAgent(call.conversationId, summary.mainChat ? { chat: "Main chat", mainChat: true } : { chat: summary.title, mainChat: false });
     if (!task) throw new OxError("unavailable", `OpenOx is using ${host} in another chat right now. Nothing was done.`, "Tell the user to try again when that chat is done.");
+    session(task);
     const result = await pause(call, computer, task);
     return result ? { result } : { computer, task };
   };
@@ -210,9 +235,10 @@ export const computerUseModule: VMFactory = context => {
     log(call, "handoff", app, ` reason=${reason} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
     if (task.stopped.aborted) return halted(call, task);
     if (answer.kind !== "answer") throw new OxError("cancelled", `The user cancelled this step. Nothing was sent to ${where}.`, "Stop. Do not repeat it unless the user asks.");
+    const result = { handedOff: true as const, ...front };
     forget(call.conversationId);
     computer.recordAgent(call.conversationId, app, "handoff");
-    return { handedOff: true as const, ...front };
+    return result;
   };
   const confirm = async (call: FunctionCall, task: AgentTask, app: Named | null, lines: string[], action: string, reason: string | undefined, handable: boolean) => {
     const where = app?.name ?? "the app in front";
@@ -243,9 +269,10 @@ export const computerUseModule: VMFactory = context => {
       if (!result.ok) { log(call, "observe", front.app, ` error=${result.error}`); throw problem(result.error, "observe", result.message); }
       const data = isObject(result.data) ? result.data : {};
       const observation: Observation = { id: `observation-${crypto.randomUUID()}`, conversation: call.conversationId, app: appOf(data.app), window: windowOf(data.window), elements: new Map() };
+      if (!sameApp(observation.app, front.app)) focused = undefined;
       front = { app: observation.app, window: observation.window };
       if (!["allow", "ask"].includes(verdict(computer, observation.app))) {
-        forget(call.conversationId);
+        latest = undefined;
         await enforce(call, computer, [observation.app]);
       }
       let truncated = data.truncated === true, size = 0;
@@ -288,8 +315,10 @@ export const computerUseModule: VMFactory = context => {
       if (result === "stopped") return halted(call, task);
       if (!result.ok) throw missing(result);
       const app = appOf(isObject(result.data) ? result.data.app : undefined);
+      if (!sameApp(app, front.app)) latest = undefined;
       front = { app, window: null };
       focused = undefined;
+      cardAnswered = false;
       log(call, "open_app", app);
       computer.recordAgent(call.conversationId, app, "open_app");
       return { app };
@@ -316,34 +345,64 @@ export const computerUseModule: VMFactory = context => {
       if (action === "type" && typeof call.args.text !== "string") throw invalid("type needs text.");
       if (action === "press" && !isDesktopKey(key)) throw invalid(`"${key}" isn't a key the computer can press. Use a name such as Enter, Tab, ArrowDown or ControlOrMeta+s.`);
       if (action === "scroll" && !call.args.deltaX && !call.args.deltaY) throw invalid("scroll needs deltaX or deltaY.");
-      const subject = element ?? (point ? at(point, call.conversationId) : focused?.conversation === call.conversationId && ["type", "press"].includes(action) ? focused.element : undefined);
-      const app = element ? latest!.app : front.app;
-      const asking = await enforce(call, computer, element ? [latest!.app, front.app] : [front.app]);
-      if (subject && secret(subject) && (action === "type" || action === "press" && character(key))) return handOver(call, computer, task, app, "secure", subject.label);
+      const checked = front.app;
+      if (!checked) throw new OxError("invalid_state", `The assistant doesn't know which app is in front on ${host}, so nothing was sent.`, "Call ox.computer.observe or ox.computer.open_app first.");
+      const apps = element && latest!.app && !sameApp(latest!.app, checked) ? [latest!.app, checked] : [checked];
+      const subject = element ?? (point ? at(point, call.conversationId) : ["type", "press"].includes(action) ? focused : undefined);
+      const drop = action === "drag" ? at({ x: Number(call.args.toX), y: Number(call.args.toY) }, call.conversationId) : undefined;
+      const asking = await enforce(call, computer, apps);
+      if (subject && secret(subject) && typesInto(action, key)) return handOver(call, computer, task, checked, "secure", subject.label);
       const committing = !!commits || (action === "click" || action === "double_click" || action === "press" && key === "Enter") && commitLabel.test(subject?.label ?? "");
-      const kind = category(action, key, typed, subject, app), step = stepLine(action, subject, key, typed);
-      if (committing || kind || asking) {
-        const lines = [...kind ? [reasons[kind]] : [], ...asking ? ["This app asks before each step"] : [], committing ? commits || step : step];
-        const decision = await confirm(call, task, app, lines, committing ? "ox.computer.act" : kind ? `ox.computer.${kind}` : "ox.computer.app", committing ? undefined : kind ?? "app", committing);
-        if (decision === "handover") return handOver(call, computer, task, app, "commit", commits || step);
+      const found = apps.map(app => ({ app, kind: category(action, key, typed, subject, app, drop) })).find(item => item.kind), where = found?.app ?? checked;
+      const decide = async (kind: Category | undefined, trash: boolean) => {
+        const commit = committing && !trash, step = stepLine(action, subject, key, typed, trash);
+        const lines = [...kind ? [reasons[kind]] : [], ...asking && !trash ? ["This app asks before each step"] : [], commit ? commits || step : step];
+        const decision = await confirm(call, task, where, lines, commit ? "ox.computer.act" : kind ? `ox.computer.${kind}` : "ox.computer.app", commit ? undefined : kind ?? "app", commit);
+        if (decision === "handover") return handOver(call, computer, task, where, "commit", commits || step);
         if (decision !== "approved") return decision;
         ready(computer, "accessibility");
-      }
-      const result = await send(call, computer, task, "act", { action, ...(element ? { element: element.id } : point ?? {}),
+        return undefined;
+      };
+      const perform = (trash: boolean) => send(call, computer, task, "act", { action, ...(element ? { element: element.id } : point ?? {}),
         ...(action === "drag" ? { toX: call.args.toX, toY: call.args.toY } : {}), ...(action === "type" ? { text: call.args.text } : {}), ...(action === "press" ? { key } : {}),
-        ...(action === "scroll" ? { deltaX: call.args.deltaX ?? 0, deltaY: call.args.deltaY ?? 0 } : {}) });
+        ...(action === "scroll" ? { deltaX: call.args.deltaX ?? 0, deltaY: call.args.deltaY ?? 0 } : {}), pid: checked.pid, ...cardAnswered ? { activate: true } : {}, ...trash ? { trash: true } : {} });
+      const trash = action === "drag" && found?.kind === "delete";
+      if (committing || found || asking) {
+        const answer = await decide(found?.kind, trash);
+        if (answer) return answer;
+      }
+      let result = await perform(trash);
+      if (result !== "stopped" && !result.ok && result.error === "trash" && !trash) {
+        log(call, "act", checked, ` action=${action} error=trash`);
+        const answer = await decide("delete", true);
+        if (answer) return answer;
+        result = await perform(true);
+      }
       if (result === "stopped") return halted(call, task);
       if (!result.ok) {
-        log(call, "act", app, ` action=${action} error=${result.error}`);
-        if (result.error === "secure_field") return handOver(call, computer, task, app, "secure", subject?.label);
+        log(call, "act", checked, ` action=${action} error=${result.error}`);
+        if (result.error === "secure_field") return handOver(call, computer, task, checked, "secure", subject?.label);
+        if (result.error === "front_changed") {
+          forget(call.conversationId);
+          throw new OxError("invalid_state", `${checked.name} is no longer in front on ${host}${result.message ? ` (${result.message} is)` : ""}, so nothing was sent.`,
+            "Call ox.computer.observe before anything else. If the app doesn't come back to the front, stop and tell the user.");
+        }
+        if (result.error === "other_app") throw new OxError("invalid_state", `That point is in ${result.message || "another app"}'s window, not ${checked.name}'s, so nothing was sent.`,
+          "Bring that app forward with ox.computer.open_app first (its rules apply), or choose a point in the app in front.");
+        if (result.error === "own_app") {
+          forget(call.conversationId);
+          throw new OxError("permission_denied", `The assistant can't use OpenOx itself on ${host}, so nothing was sent.`, "Use ox.computer.open_app to bring back the app you were using.");
+        }
         throw problem(result.error, "act", result.message);
       }
-      const data = isObject(result.data) ? result.data : {};
-      front = { app: appOf(data.app), window: windowOf(data.window) };
-      if (element || point) focused = { conversation: call.conversationId, element: subject };
+      const data = isObject(result.data) ? result.data : {}, next = appOf(data.app);
+      if (!sameApp(next, checked)) { latest = undefined; focused = undefined; }
+      else if (element || point) focused = subject;
       else if (action === "press" && !character(key)) focused = undefined;
-      log(call, "act", app, ` action=${action}${action === "type" ? ` chars=${typed.length}` : ""}${action === "press" ? ` key=${character(key) ? "character" : key}` : ""}${committing ? " committed" : ""}`);
-      computer.recordAgent(call.conversationId, app, action);
+      front = { app: next, window: windowOf(data.window) };
+      cardAnswered = false;
+      log(call, "act", checked, ` action=${action}${action === "type" ? ` chars=${typed.length}` : ""}${action === "press" ? ` key=${character(key) ? "character" : key}` : ""}${committing ? " committed" : ""}`);
+      computer.recordAgent(call.conversationId, checked, action);
       return front;
     },
   };

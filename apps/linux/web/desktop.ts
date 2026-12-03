@@ -10,7 +10,7 @@ import { bindPointer, type PointerInput } from "./stage-input";
 export type DesktopDisplay = { id: number; name: string; x: number; y: number; width: number; height: number; main: boolean };
 export type DesktopStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean;
   display: { width: number; height: number } | null; displays?: DesktopDisplay[]; local: boolean; sessions: { device: string; since: string; you: boolean }[];
-  agent?: { chat: string; state: "working" | "paused" | "stopped" } | null };
+  agent?: { chat: string; mainChat?: true; state: "working" | "paused" | "stopped" } | null };
 export type DesktopFrame = { data: string; width: number; height: number; display?: number };
 export type ComputerUseStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean; local: boolean };
 type Input = PointerInput | { type: "text"; text: string } | { type: "key"; key: string };
@@ -191,7 +191,7 @@ class DesktopView {
     else if (this.screens.update(status)) this.renderStrip();
     const agent = status.agent?.state === "stopped" ? null : status.agent;
     this.agent.hidden = !agent;
-    if (agent) this.agent.textContent = t(agent.state === "paused" ? "desktopAgentPaused" : "desktopAgentWorking", { chat: agent.chat || t("untitled") });
+    if (agent) this.agent.textContent = t(agent.state === "paused" ? "desktopAgentPaused" : "desktopAgentWorking", { chat: agent.mainChat ? t("museMainChat") : agent.chat || t("untitled") });
     this.host.textContent = name;
     this.stage.setAttribute("aria-label", t("desktopScreen", { name }));
     this.page.dataset.state = ended ? `ended-${ended}` : status.local ? "local" : !status.enabled ? "off" : !status.bridge ? "no-bridge" : !status.screen ? "no-screen" : status.locked ? "locked" : "ready";

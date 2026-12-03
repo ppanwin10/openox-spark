@@ -4500,6 +4500,8 @@ const hostZh: Record<string, string> = {
   "Right-click a point on the screen": "右键点按屏幕上的一处",
   "Scroll": "滚动",
   "Drag": "拖动",
+  "Drag \"{0}\" to the Trash": "把“{0}”拖到废纸篓",
+  "Drag to the Trash": "拖到废纸篓",
   "Requested reminder time: {0} ({1})": "本次提醒时间：{0}（{1}）",
   "Planned for {0} ({1}); no reminder time set.": "计划日期：{0}（{1}）。只记录事项，不设提醒。",
   "Set default reminder time": "设置默认提醒时间",

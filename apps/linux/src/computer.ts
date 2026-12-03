@@ -28,9 +28,11 @@ export type CommandResult = { ok: true; data: unknown } | { ok: false; error: st
 type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since: number; width: number; height: number; preview: boolean; touch: Touch; control: boolean;
   frame(frame: Frame): void; notice(event: string, data: unknown): void; end(reason: EndReason): void };
 type AgentState = { kind: "working" } | { kind: "paused"; by: "local" | "control" } | { kind: "stopped"; by: "mac" | "off" };
-export interface AgentTask { readonly conversation: number; readonly chat: string; readonly stopped: AbortSignal; state: AgentState; asking: number; quietUntil: number }
+export type ChatLabel = { chat: string; mainChat: boolean };
+export interface AgentTask extends ChatLabel { readonly conversation: number; readonly stopped: AbortSignal; state: AgentState; asking: number; quietUntil: number }
 type AgentApp = { name: string; bundleID: string };
-type AgentAction = { at: string; conversation: number; chat: string; app: AgentApp | null; action: string };
+type AgentAction = { at: string; conversation: number; chat: string; mainChat?: true; app: AgentApp | null; action: string };
+const labelOf = (task: ChatLabel) => ({ chat: task.chat, ...task.mainChat ? { mainChat: true as const } : {} });
 
 const encoder = new TextEncoder();
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -121,6 +123,7 @@ export class Computer {
   private readonly pending = new Map<string, (result: CommandResult) => void>();
   private commands = 0;
   private task: (AgentTask & { readonly stop: AbortController }) | null = null;
+  private readonly stoppedChats = new Map<number, AgentTask>();
   private readonly actions: AgentAction[] = [];
   private watching?: ReturnType<typeof setInterval>;
   private announcing?: ReturnType<typeof setTimeout>;
@@ -157,11 +160,21 @@ export class Computer {
 
   get controllers() { return [...new Set([...this.viewers.values()].filter(viewer => viewer.control).map(viewer => viewer.device.name))]; }
 
-  beginAgent(conversation: number, chat: string): AgentTask | null {
+  stoppedTask(conversation: number): AgentTask | null { return this.stoppedChats.get(conversation) ?? null; }
+
+  beginAgent(conversation: number, label: ChatLabel): AgentTask | null {
     if (this.task && this.task.conversation !== conversation && !this.running(this.task.conversation)) this.endAgent();
-    if (this.task) return this.task.conversation === conversation ? this.task : null;
+    if (this.task) {
+      if (this.task.conversation !== conversation) return null;
+      if (this.task.chat !== label.chat || this.task.mainChat !== label.mainChat) {
+        Object.assign(this.task, label);
+        this.sync();
+        this.agentChanged();
+      }
+      return this.task;
+    }
     const stop = new AbortController();
-    this.task = { conversation, chat, stopped: stop.signal, stop, state: { kind: "working" }, asking: 0, quietUntil: 0 };
+    this.task = { conversation, ...label, stopped: stop.signal, stop, state: { kind: "working" }, asking: 0, quietUntil: 0 };
     this.watching = setInterval(() => { if (this.task && !this.running(this.task.conversation)) this.endAgent(); }, 500);
     this.watching.unref?.();
     this.host.logs.info("computer", `agent started conversation=${conversation}`);
@@ -170,23 +183,30 @@ export class Computer {
     return this.task;
   }
 
-  turnStarted(conversation: number) {
+  turnStarted(conversation: number, byPerson: boolean) {
+    if (byPerson) this.stoppedChats.delete(conversation);
     if (this.task?.conversation === conversation && !this.running(conversation)) this.endAgent();
   }
 
   stopAgent(by: "mac" | "off") {
     const task = this.task;
-    if (!task || task.state.kind === "stopped") return;
+    if (!task) return;
     task.state = { kind: "stopped", by };
     this.host.logs.info("computer", `agent stopped ${by === "mac" ? "at the Mac" : "as computer use was turned off"} conversation=${task.conversation}`);
+    this.stoppedChats.delete(task.conversation);
+    this.stoppedChats.set(task.conversation, task);
+    if (this.stoppedChats.size > 20) this.stoppedChats.delete(this.stoppedChats.keys().next().value!);
+    clearInterval(this.watching);
+    this.task = null;
     task.stop.abort(by);
     this.sync();
     this.agentChanged();
   }
 
   recordAgent(conversation: number, app: AgentApp | null, action: string) {
-    if (this.task?.conversation !== conversation) return;
-    this.actions.push({ at: new Date().toISOString(), conversation, chat: this.task.chat, app: app && { name: app.name, bundleID: app.bundleID }, action });
+    const task = this.task?.conversation === conversation ? this.task : this.stoppedChats.get(conversation);
+    if (!task) return;
+    this.actions.push({ at: new Date().toISOString(), conversation, ...labelOf(task), app: app && { name: app.name, bundleID: app.bundleID }, action });
     if (this.actions.length > 50) this.actions.shift();
     this.agentChanged();
   }
@@ -224,7 +244,7 @@ export class Computer {
 
   private agentStatus(device: DeviceInfo) {
     return { name: this.host.hostID, enabled: this.agentEnabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
-      local: device.id === localDeviceID, task: this.task && { conversation: this.task.conversation, chat: this.task.chat, state: this.task.state.kind }, actions: [...this.actions].reverse() };
+      local: device.id === localDeviceID, task: this.task && { conversation: this.task.conversation, ...labelOf(this.task), state: this.task.state.kind }, actions: [...this.actions].reverse() };
   }
 
   /** Computer use: one request to the bridge and its reply; a lost bridge or no reply in time answers "bridge". */
@@ -300,7 +320,7 @@ export class Computer {
       display: this.state.display, displays: this.state.displays, local: device.id === localDeviceID,
       sessions: [...this.viewers.values()].filter(viewer => !viewer.preview)
         .map(viewer => ({ device: viewer.device.name, since: new Date(viewer.since).toISOString(), you: viewer.device.id === device.id })),
-      ...computerUseEnabled() ? { agent: this.task && { chat: this.task.chat, state: this.task.state.kind } } : {} };
+      ...computerUseEnabled() ? { agent: this.task && { ...labelOf(this.task), state: this.task.state.kind } } : {} };
   }
 
   async route(request: Request, url: URL, parts: string[], device: DeviceInfo) {
@@ -566,8 +586,7 @@ export class Computer {
     const capture = JSON.stringify(capturing ? this.capture(viewers, watchers.length ? 10 : 1) : { type: "capture", on: false });
     const sessions = JSON.stringify({ type: "sessions", devices: [...new Set(watchers.map(item => item.device.name))] });
     const enabled = JSON.stringify({ type: "enabled", on: this.enabled });
-    const task = this.task?.state.kind === "stopped" ? null : this.task;
-    const agent = computerUseEnabled() ? JSON.stringify(task ? { type: "agent", on: true, chat: task.chat } : { type: "agent", on: false }) : "";
+    const agent = computerUseEnabled() ? JSON.stringify(this.task ? { type: "agent", on: true, ...labelOf(this.task) } : { type: "agent", on: false }) : "";
     for (const [key, value] of [["enabled", enabled], ["capture", capture], ["sessions", sessions], ["agent", agent]] as const) {
       if (value && this.sent[key] !== value) { this.sent[key] = value; this.bridge.send(value); }
     }

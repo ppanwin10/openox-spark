@@ -388,7 +388,7 @@ export class Host {
     const chatOnly = ordinary && requestsChatOnly(text);
     const namedSources = ordinary && !chatOnly && quietDiscoveryEnabled(this.settings) ? discoveryLinks(text) : undefined;
     const task = approvals.withTask(id, requestID, schedule, async () => {
-      this.computer?.turnStarted(id);
+      this.computer?.turnStarted(id, foreground);
       if (chatOnly && quietDiscoveryAvailable()) {
         await this.profile.quietDiscovery.excludeChat(id);
         if (quietDiscoveryEnabled(this.settings)) this.emit({type:"discovery"});

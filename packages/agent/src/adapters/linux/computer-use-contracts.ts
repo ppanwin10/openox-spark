@@ -27,10 +27,12 @@ export const computerUseContracts = {
   "ox.computer.act": {
     description: "Act in the app in front on this computer: click, double_click or right_click a target, type text, press a key, scroll or drag. "
       + "Target an element ID from the latest ox.computer.observe, or a point { x, y } as 0–1 fractions of the main display; observe again after the screen changes. "
+      + "Each request starts with ox.computer.observe or ox.computer.open_app. If another app came to the front, or a point is in another app's window, nothing is done and the error says so: observe again. "
       + `type and press go to the target when given, else to the focused control. ${scope} `
       + "Never type passwords, one-time codes, card numbers or passkeys: the Host hands such a field to the user, and the result is handedOff once they're done. "
       + "Set commits to a short summary whenever the step sends, pays, orders, books or deletes; the user approves, denies or does it themselves (handedOff). The Host also asks before clicks whose label looks like such a step, "
-      + "before deleting files, a command in a terminal, any change in System Settings, installing software and steps in apps the owner set to Ask. "
+      + "before deleting files (also by dragging to the Trash), any key in a terminal other than characters, arrows, Tab and Backspace, any change in System Settings, installing software "
+      + "and steps in apps the owner set to Ask. "
       + `After handedOff, observe again before going on. ${turns} Otherwise returns the app and window in front afterwards.`,
     inputSchema: Type.Object({
       purpose,

