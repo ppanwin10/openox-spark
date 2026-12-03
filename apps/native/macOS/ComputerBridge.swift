@@ -11,15 +11,16 @@ import UniformTypeIdentifiers
 // Capture and input are adapted from ReLand's ReLandHostCore (ScreenCaptureJPEGFrameSource, CGEventInputSink and
 // PointerCoordinateMapper), Copyright 2026 Land AI LLC, Apache License 2.0; see NOTICE.
 
-/// Decisions 0049 and 0052: the computer bridge for remote control. The Mac app holds Screen Recording and Accessibility and connects to its own Host
-/// over loopback with the secret that Host writes at every start (`computer-bridge.json`, only while OPENOX_REMOTE_CONTROL is on). It reports every
-/// display, captures each one the Host asks for only while it is watched, and shows who is in control with a Stop button.
+/// Decisions 0049 and 0052: the computer bridge for remote control and agent computer use. The Mac app holds Screen Recording and Accessibility and
+/// connects to its own Host over loopback with the secret that Host writes at every start (`computer-bridge.json`, only while a gate is on). It reports
+/// every display, captures each one the Host asks for only while it is watched, and shows who is in control, or that OpenOx is using the Mac, with Stop.
 final class ComputerBridge {
     static let shared = ComputerBridge()
     /// The Host has remote control turned on, so the menu bar shows it.
     private var remoteOn = false
     /// Names of the devices watching or controlling this Mac.
     private var controllers: [String] = []
+    private var agentChat: String?
     private var localHost: LocalHost?
     private var socket: URLSessionWebSocketTask?
     private var captures: [CGDirectDisplayID: ScreenFrames] = [:]
@@ -30,9 +31,11 @@ final class ComputerBridge {
     private var locked = ComputerBridge.screenLocked()
     private var lastStatus = ""
     private var sending: [CGDirectDisplayID: Int] = [:]
-    private let notice = ControlNotice()
+    private let notice = ControlNotice(identifier: "remote-control-notice")
+    private let agentNotice = ControlNotice(identifier: "agent-notice")
     private let agent = DesktopAgent()
-    private lazy var statusItem = RemoteControlStatusItem { [weak self] in self?.stopSessions() }
+    private let localInput = LocalInput()
+    private lazy var statusItem = RemoteControlStatusItem(stop: { [weak self] in self?.stopSessions() }, stopAgent: { [weak self] in self?.stopAgent() })
 
     func start(localHost: LocalHost) {
         guard loop == nil else { return }
@@ -47,6 +50,9 @@ final class ComputerBridge {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.sendStatus() }
         }
+        localInput.onInput = { [weak self] in
+            Task { @MainActor in self?.sendLocalInput() }
+        }
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, let host = self.localHost else { return }
@@ -59,6 +65,17 @@ final class ComputerBridge {
     /// The person at the Mac ends every remote session; remote control stays on.
     func stopSessions() {
         socket?.send(.string(#"{"type":"stop"}"#)) { _ in }
+    }
+
+    func stopAgent() {
+        socket?.send(.string(#"{"type":"agent-stop"}"#)) { _ in }
+        agentChat = nil
+        showIndicators()
+    }
+
+    private func sendLocalInput() {
+        guard agentChat != nil else { return }
+        socket?.send(.string(#"{"type":"local-input"}"#)) { _ in }
     }
 
     private static func secret(in data: URL) -> String? {
@@ -98,13 +115,21 @@ final class ComputerBridge {
         await capture([:])
         remoteOn = false
         controllers = []
+        agentChat = nil
         showIndicators()
     }
 
-    /// The menu bar item while remote control is on, and the floating notice while a device is connected.
+    /// The menu bar item while remote control is on or the agent uses the Mac; a floating notice while a device is connected,
+    /// and another, below it, while the agent works. Only then does the bridge watch for the person's own mouse and keys.
     private func showIndicators() {
-        statusItem.update(on: remoteOn, controllers: controllers)
-        if controllers.isEmpty { notice.hide() } else { notice.show(devices: controllers) { [weak self] in self?.stopSessions() } }
+        statusItem.update(on: remoteOn, controllers: controllers, agent: agentChat)
+        if controllers.isEmpty { notice.hide() } else {
+            notice.show(text: String(localized: "Controlled from \(controllers.joined(separator: ", "))"), name: "bridge.controllers", stopName: "bridge.stop") { [weak self] in self?.stopSessions() }
+        }
+        if agentChat == nil { agentNotice.hide() } else {
+            agentNotice.show(text: String(localized: "OpenOx is using this Mac"), name: "bridge.agent", stopName: "bridge.agent-stop", below: notice) { [weak self] in self?.stopAgent() }
+        }
+        localInput.watch(agentChat != nil && AXIsProcessTrusted())
     }
 
     private func handle(_ text: String) async {
@@ -120,6 +145,9 @@ final class ComputerBridge {
             if let event = message["event"] as? [String: Any], AXIsProcessTrusted() { input.handle(event) }
         case "sessions":
             controllers = message["devices"] as? [String] ?? []
+            showIndicators()
+        case "agent":
+            agentChat = message["on"] as? Bool == true ? message["chat"] as? String ?? "" : nil
             showIndicators()
         case "permissions":
             requestPermissions()
@@ -328,6 +356,7 @@ nonisolated final class ScreenFrames: NSObject, SCStreamOutput, SCStreamDelegate
 
 /// Mouse, scroll, text and keys from a viewer, in 0–1 coordinates of the display the event names (else the main display), as CGEvents (needs Accessibility).
 struct DesktopInput {
+    static let marker: Int64 = 0x4F58_4F58
     private var held: CGMouseButton?
 
     mutating func handle(_ event: [String: Any]) {
@@ -383,16 +412,16 @@ struct DesktopInput {
         guard let posted = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: which) else { return }
         if kind != "move" { posted.setIntegerValueField(.mouseEventClickState, value: Int64(max((event["clicks"] as? NSNumber)?.intValue ?? 1, 1))) }
         posted.flags = Self.flags((event["modifiers"] as? NSNumber)?.intValue ?? 0)
-        posted.post(tap: .cghidEventTap)
+        Self.post(posted)
     }
 
     private func scroll(_ event: [String: Any]) {
         guard let at = Self.point(event) else { return }
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+        if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left) { Self.post(move) }
         let x = (event["deltaX"] as? NSNumber)?.doubleValue ?? 0, y = (event["deltaY"] as? NSNumber)?.doubleValue ?? 0
         // A web wheel delta is positive downwards; a scroll-wheel event is positive upwards.
-        CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(clamping: Int(-y.rounded())), wheel2: Int32(clamping: Int(-x.rounded())), wheel3: 0)?
-            .post(tap: .cghidEventTap)
+        if let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(clamping: Int(-y.rounded())),
+                               wheel2: Int32(clamping: Int(-x.rounded())), wheel3: 0) { Self.post(wheel) }
     }
 
     private static func type(_ text: String) {
@@ -400,7 +429,7 @@ struct DesktopInput {
             for down in [true, false] {
                 guard let key = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { continue }
                 units.withUnsafeBufferPointer { key.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
-                key.post(tap: .cghidEventTap)
+                post(key)
             }
         }
         // macOS takes at most 20 UTF-16 units per event; a surrogate pair is never split.
@@ -439,25 +468,84 @@ struct DesktopInput {
         for down in [true, false] {
             guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
             event.flags = flags
-            event.post(tap: .cghidEventTap)
+            post(event)
         }
+    }
+
+    private static func post(_ event: CGEvent) {
+        event.setIntegerValueField(.eventSourceUserData, value: marker)
+        event.post(tap: .cghidEventTap)
     }
 }
 
-/// "<device> is controlling · Stop" floating above every app and Space on the main display while a session is open.
+/// Decision 0049: while the agent uses the Mac, the person's own mouse or keys pause it. A listen-only event tap sees input without changing it;
+/// it needs Accessibility, which computer use needs anyway, and it ignores events carrying `DesktopInput.marker` (the agent's and remote control's).
+/// It reports at most once a second and never what was typed or where.
+nonisolated final class LocalInput: @unchecked Sendable {
+    var onInput: (@Sendable () -> Void)?
+    private var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+    private var last = Date.distantPast
+
+    func watch(_ on: Bool) {
+        if on, tap == nil { start() } else if !on, tap != nil { stop() }
+    }
+
+    private func start() {
+        let types: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .scrollWheel, .keyDown]
+        let mask = types.reduce(CGEventMask(0)) { $0 | CGEventMask(1) << $1.rawValue }
+        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: mask, callback: { _, type, event, info in
+            if let info { Unmanaged<LocalInput>.fromOpaque(info).takeUnretainedValue().saw(type, event) }
+            return Unmanaged.passUnretained(event)
+        }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
+        let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        self.tap = tap
+        self.source = source
+    }
+
+    private func stop() {
+        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
+        tap = nil
+        source = nil
+    }
+
+    private func saw(_ type: CGEventType, _ event: CGEvent) {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return
+        }
+        guard event.getIntegerValueField(.eventSourceUserData) != DesktopInput.marker, Date().timeIntervalSince(last) >= 1 else { return }
+        last = Date()
+        onInput?()
+    }
+}
+
+/// "Controlled from <device> · Stop" or "OpenOx is using this Mac · Stop", floating above every app and Space on the main display;
+/// a second notice sits below the first.
 final class ControlNotice {
     private final class Panel: NSPanel {
         override var canBecomeKey: Bool { true }
     }
 
+    private let identifier: String
     private var panel: Panel?
 
-    func show(devices: [String], stop: @escaping () -> Void) {
-        let view = NSHostingView(rootView: ControlBadge(devices: devices, stop: stop))
+    init(identifier: String) {
+        self.identifier = identifier
+    }
+
+    func show(text: String, name: String, stopName: String, below other: ControlNotice? = nil, stop: @escaping () -> Void) {
+        let view = NSHostingView(rootView: ControlBadge(text: text, name: name, stopName: stopName, stop: stop))
         let size = view.fittingSize
+        let screen = NSScreen.screens.first?.visibleFrame ?? .zero
+        let top = other?.panel.flatMap { $0.isVisible ? $0.frame.minY : nil } ?? screen.maxY
         if let panel {
             var frame = panel.frame
             frame.origin.x += (frame.width - size.width) / 2
+            frame.origin.y = top - size.height - 8
             frame.size = size
             panel.contentView = view
             panel.setFrame(frame, display: true)
@@ -471,10 +559,9 @@ final class ControlNotice {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
-        panel.identifier = NSUserInterfaceItemIdentifier("remote-control-notice")
+        panel.identifier = NSUserInterfaceItemIdentifier(identifier)
         panel.contentView = view
-        let screen = NSScreen.screens.first?.visibleFrame ?? .zero
-        panel.setFrame(NSRect(x: screen.midX - size.width / 2, y: screen.maxY - size.height - 8, width: size.width, height: size.height), display: true)
+        panel.setFrame(NSRect(x: screen.midX - size.width / 2, y: top - size.height - 8, width: size.width, height: size.height), display: true)
         panel.orderFrontRegardless()
         self.panel = panel
     }
@@ -486,17 +573,19 @@ final class ControlNotice {
 }
 
 private struct ControlBadge: View {
-    let devices: [String]
+    let text: String
+    let name: String
+    let stopName: String
     let stop: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "display")
                 .accessibilityHidden(true)
-            Text(String(localized: "Controlled from \(devices.joined(separator: ", "))"))
+            Text(text)
                 .font(.callout.weight(.semibold))
                 .lineLimit(1)
-                .accessibilityIdentifier("bridge.controllers")
+                .accessibilityIdentifier(name)
             // A plain button keeps its red while the notice's app is inactive, which a prominent one doesn't.
             Button(action: stop) {
                 Text(String(localized: "Stop"))
@@ -506,7 +595,7 @@ private struct ControlBadge: View {
                     .background(Capsule().fill(Color(red: 0.80, green: 0.13, blue: 0.11)))
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("bridge.stop")
+            .accessibilityIdentifier(stopName)
         }
         .foregroundStyle(.white)
         .padding(.leading, 14)
@@ -518,40 +607,54 @@ private struct ControlBadge: View {
     }
 }
 
-/// The menu bar item while remote control is on: who is connected, and Stop.
+/// The menu bar item while remote control is on or OpenOx is using the Mac: what is happening, with Stop.
 final class RemoteControlStatusItem: NSObject {
     private var item: NSStatusItem?
     private let stop: () -> Void
+    private let stopAgent: () -> Void
 
-    init(stop: @escaping () -> Void) {
+    init(stop: @escaping () -> Void, stopAgent: @escaping () -> Void) {
         self.stop = stop
+        self.stopAgent = stopAgent
     }
 
-    func update(on: Bool, controllers: [String]) {
-        guard on else {
+    func update(on: Bool, controllers: [String], agent: String?) {
+        guard on || agent != nil else {
             if let item { NSStatusBar.system.removeStatusItem(item) }
             item = nil
             return
         }
         let item = self.item ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if self.item == nil {
-            item.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: String(localized: "Remote control"))
-            self.item = item
-        }
+        self.item = item
+        item.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: agent == nil ? String(localized: "Remote control") : String(localized: "OpenOx is using this Mac"))
         let menu = NSMenu()
-        if controllers.isEmpty {
+        if let agent {
+            menu.addItem(NSMenuItem(title: String(localized: "OpenOx is using this Mac"), action: nil, keyEquivalent: ""))
+            if !agent.isEmpty { menu.addItem(NSMenuItem(title: String(localized: "In “\(agent)”"), action: nil, keyEquivalent: "")) }
+            menu.addItem(action(String(localized: "Stop"), #selector(stopAgentTask)))
+            if on { menu.addItem(.separator()) }
+        }
+        if on, controllers.isEmpty {
             menu.addItem(NSMenuItem(title: String(localized: "Remote control is on"), action: nil, keyEquivalent: ""))
-        } else {
+        } else if on {
             menu.addItem(NSMenuItem(title: String(localized: "Controlled from \(controllers.joined(separator: ", "))"), action: nil, keyEquivalent: ""))
-            let stop = NSMenuItem(title: String(localized: "Stop"), action: #selector(stopSessions), keyEquivalent: "")
-            stop.target = self
-            menu.addItem(stop)
+            menu.addItem(action(String(localized: "Stop"), #selector(stopSessions)))
         }
         item.menu = menu
     }
 
+    private func action(_ title: String, _ selector: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
     @objc private func stopSessions() {
         stop()
+    }
+
+    @objc private func stopAgentTask() {
+        stopAgent()
     }
 }
 
@@ -560,12 +663,13 @@ extension ComputerBridge {
     /// Automation: what the person at the Mac sees, without the screen (it may be locked or asleep).
     var debugIndicators: String {
         let menu = statusItem.debugMenu
-        let state: [String: Any] = ["on": remoteOn, "controllers": controllers, "menu": menu.map(\.title), "enabled": menu.map(\.isEnabled), "notice": notice.isVisible]
+        let state: [String: Any] = ["on": remoteOn, "controllers": controllers, "agent": agentChat as Any? ?? NSNull(), "menu": menu.map(\.title), "enabled": menu.map(\.isEnabled),
+                                    "notice": notice.isVisible, "agentNotice": agentNotice.isVisible, "watchingInput": localInput.watching]
         return (try? JSONSerialization.data(withJSONObject: state, options: .sortedKeys)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
     func debugRenderNotice(to file: URL) {
-        notice.render(to: file)
+        (file.lastPathComponent.contains("agent") ? agentNotice : notice).render(to: file)
     }
 }
 
@@ -575,6 +679,10 @@ extension RemoteControlStatusItem {
         menu.update()
         return menu.items
     }
+}
+
+extension LocalInput {
+    var watching: Bool { tap != nil }
 }
 
 extension ControlNotice {

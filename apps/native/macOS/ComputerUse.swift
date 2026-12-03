@@ -3,8 +3,8 @@ import ApplicationServices
 import CoreGraphics
 import ScreenCaptureKit
 
-/// Decision 0049, agent computer use (C1): the Host's `ox.computer.*` tools reach the Mac through these bridge commands.
-/// The Host decides what may run (rules, cards and hand-over); the bridge still refuses to type into a password field.
+/// Decision 0049, agent computer use: the Host's `ox.computer.*` tools reach the Mac through these bridge commands.
+/// The Host decides what may run (rules, app policy, cards and hand-over); the bridge still refuses to type into a password field.
 final class DesktopAgent {
     private var input = DesktopInput()
     private var outline = DesktopOutline()
@@ -14,7 +14,7 @@ final class DesktopAgent {
         if locked { return Self.failure("locked") }
         switch message["op"] as? String {
         case "observe": return await observe(message)
-        case "open_app": return await openApp(message["app"] as? String ?? "")
+        case "open_app": return await openApp(message["app"] as? String ?? "", resolve: message["resolve"] as? Bool == true)
         case "act": return await act(message)
         default: return Self.failure("failed", "Unknown command.")
         }
@@ -37,12 +37,13 @@ final class DesktopAgent {
         return ["ok": true, "data": data]
     }
 
-    private func openApp(_ name: String) async -> [String: Any] {
+    private func openApp(_ name: String, resolve: Bool) async -> [String: Any] {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let workspace = NSWorkspace.shared
         guard !name.isEmpty, let url = workspace.urlForApplication(withBundleIdentifier: name)
                 ?? workspace.runningApplications.first(where: { $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame })?.bundleURL
                 ?? Self.installedApp(named: name) else { return Self.failure("not_found") }
+        if resolve { return ["ok": true, "data": ["app": Self.describe(bundleAt: url)]] }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         do {
@@ -52,6 +53,13 @@ final class DesktopAgent {
         } catch {
             return Self.failure("failed", error.localizedDescription)
         }
+    }
+
+    private static func describe(bundleAt url: URL) -> [String: Any] {
+        let bundle = Bundle(url: url), id = bundle?.bundleIdentifier ?? ""
+        if !id.isEmpty, let running = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == id }) { return DesktopOutline.describe(running) }
+        let shown = FileManager.default.displayName(atPath: url.path)
+        return ["name": shown.hasSuffix(".app") ? String(shown.dropLast(4)) : shown, "bundleID": id, "pid": 0]
     }
 
     private static func installedApp(named name: String) -> URL? {

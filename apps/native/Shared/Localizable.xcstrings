@@ -351,6 +351,16 @@
         }
       }
     },
+    "In “%@”": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在“%@”中"
+          }
+        }
+      }
+    },
     "Invitation link": {
       "localizations": {
         "zh-Hans": {
@@ -497,6 +507,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台 Mac 上的主机运行时，可从“主机”菜单打开管理台。"
+          }
+        }
+      }
+    },
+    "OpenOx is using this Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenOx 正在使用这台 Mac"
           }
         }
       }
