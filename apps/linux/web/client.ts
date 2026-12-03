@@ -232,7 +232,7 @@ export interface FormField { name: string; label: string; kind?: "text" | "passw
   placeholder?: string; help?: string; rows?: number; testID?: string }
 
 export function formDialog(options: { title: string; message?: string; content?: Node; fields?: FormField[]; confirm?: string | (() => string); destructive?: boolean;
-  cancel?: boolean; testID?: string; protectDraft?: boolean; restoreFocus?(): boolean; submit?(values: Record<string, string | boolean>): Promise<void> }) {
+  cancel?: boolean; testID?: string; protectDraft?: boolean; startAtTop?: boolean; restoreFocus?(): boolean; submit?(values: Record<string, string | boolean>): Promise<void> }) {
   return new Promise<boolean>(resolve => {
     const muse = document.documentElement.hasAttribute("data-muse"), guarded = options.protectDraft || muse;
     if (muse) clearInfoToasts();
@@ -323,7 +323,9 @@ export function formDialog(options: { title: string; message?: string; content?:
     dialog.showModal();
     placeToasts();
     const first = controls.find(input => !input.disabled && !(input instanceof HTMLInputElement && input.type === "checkbox"));
-    (first ?? (muse && options.destructive ? cancel ?? confirm : confirm)).focus();
+    // A long dialog otherwise opens scrolled to the focused button, below its title. WebKit can scroll to focus after layout, so check again next frame.
+    (first ?? (muse && options.destructive ? cancel ?? confirm : confirm)).focus(options.startAtTop ? { preventScroll: true } : undefined);
+    if (options.startAtTop) { dialog.scrollTop = 0; requestAnimationFrame(() => { dialog.scrollTop = 0; }); }
   });
 }
 

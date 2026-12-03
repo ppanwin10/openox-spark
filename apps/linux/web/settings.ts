@@ -651,7 +651,7 @@ export async function pairingDialog(features: Settings["features"], live: () => 
   window.addEventListener("focus", expire);
   document.addEventListener("visibilitychange", expire);
   expire();
-  try { await formDialog({ title: t("pairDevice"), testID: "pairing-dialog", confirm: t("done"), cancel: false, content }); }
+  try { await formDialog({ title: t("pairDevice"), testID: "pairing-dialog", confirm: t("done"), cancel: false, content, startAtTop: features?.computerPage === true }); }
   finally { clearTimeout(timer); window.removeEventListener("focus", expire); document.removeEventListener("visibilitychange", expire); }
 }
 

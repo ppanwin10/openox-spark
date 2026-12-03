@@ -408,9 +408,14 @@ test("Computer page CP-04 Pair a device on the page, on This Mac and on a phone,
     await phoneDialog.getByTestId("dialog-confirm").click();
     await small.getByTestId("computer-page").waitFor();
     await small.getByTestId("computer-devices").getByText("QA tablet").waitFor();
+    // On a short screen the dialog scrolls; it opens at its title rather than at the focused Done button.
+    await small.setViewportSize({ width: 390, height: 560 });
     await small.getByTestId("computer-pair").click();
-    await small.getByTestId("pairing-dialog").getByTestId("pairing-code").waitFor();
-    await small.getByTestId("pairing-dialog").getByTestId("dialog-confirm").click();
+    const short = small.getByTestId("pairing-dialog");
+    await short.getByTestId("pairing-code").waitFor();
+    expect(await short.evaluate(element => element.scrollHeight > element.clientHeight && element.scrollTop === 0)).toBe(true);
+    expect(await short.getByRole("heading", { name: "配对新设备" }).isVisible()).toBe(true);
+    await short.getByTestId("dialog-confirm").click();
     await small.context().close();
   });
 }, 180_000);
