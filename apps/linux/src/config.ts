@@ -18,7 +18,11 @@ export interface HostSettings {
   speechVoice?: string | null;
   /** Decision 0049: paired devices may see and control this computer's screen; turned on at the Host computer. */
   remoteControl?: boolean;
+  computerUse?: boolean;
+  computerUseApps?: AppPolicy;
 }
+export type AppRule = "allow" | "ask" | "block";
+export interface AppPolicy { mode: "all" | "allowlist"; rules: Record<string, AppRule> }
 export interface HostPaths {
   data: string; settings: string; credentials: string; devices: string; pairing: string; logs: string; profiles: string;
 }

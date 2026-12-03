@@ -683,7 +683,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       return json({ ok: true });
     }
     if (group === "settings" && request.method === "GET" && !rest.length) return json(await settings(host));
-    if (group === "computer" && host.computer && remoteControlEnabled()) return await host.computer.route(request, url, rest, device);
+    if (group === "computer" && host.computer && (remoteControlEnabled() || computerUseEnabled() && ["agent", "permissions"].includes(rest[0] ?? ""))) return await host.computer.route(request, url, rest, device);
     return await host.withContentRequest(request, request.method !== "GET" && (["conversations", "files", "canvas", "pages", "todos", "notifications", "schedules",
       "review", "watches", "goals", "library", "spaces", "feed", "ideas", "identity", "connectors", "permissions", "approvals"].includes(group ?? "")
       || group === "settings" && rest[0] === "quiet-discovery"), async () => {

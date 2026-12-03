@@ -85,7 +85,7 @@ export interface LinuxProfileOptions {
   functions?: HostFunctions;
   onChange?(conversationID: number): void;
   onSettled?(conversationID: number, outcome: RunOutcome, requestID: string, request?: string): void;
-  onAttention?(conversationID: number, kind: PromptRequest["kind"]): void;
+  onAttention?(conversationID: number, request: PromptRequest): void;
   onStream?(conversationID: number, update: StreamUpdate): void;
   onReport?(error: unknown): void;
   retainMovedReferences?: boolean;
@@ -157,6 +157,11 @@ function withTransientImages(messages: readonly Message[], images: TransientImag
     return found.length ? { ...message, content: [...message.content, ...found.map(({ data, mimeType }) => ({ type: "image" as const, data, mimeType }))] } : message;
   });
   return pending.size < images.length ? { messages: next } : undefined;
+}
+function withoutTools(messages: readonly Message[], names: readonly string[]) {
+  const hidden = new Set(names.map(directToolName));
+  if (!messages.some(message => message.role === "system" && message.toolsAdded?.some(tool => hidden.has(tool.name)))) return undefined;
+  return { messages: messages.map(message => message.role === "system" && message.toolsAdded ? { ...message, toolsAdded: message.toolsAdded.filter(tool => !hidden.has(tool.name)) } : message) };
 }
 const titleFrom = (text: string) => {
   const line = text.split("\n").map(value => value.trim()).find(Boolean) ?? "";
@@ -763,14 +768,19 @@ export class LinuxProfile {
     });
   }
 
+  private offeredDirectNames(id: number) {
+    const hidden = new Set(this.options.functions?.hiddenFunctions?.() ?? []);
+    return (this.options.functions?.goalTask?.(id) ? this.directNames.filter(name => goalTaskFunctions.some(permitted => permitted === name)) : this.directNames)
+      .filter(name => !hidden.has(name));
+  }
+
   private createExtension() {
     const base = composeOxPrompt({ memory: "", hostContext: this.hostContext }).sections;
     const sections = [
       section("preamble", () => base.preamble, { tag: false }),
       ...(this.options.assistantVoice && this.options.identityEnabled ? [section("reply_voice", () => this.options.richAnswers ? replyVoice + richReplyVoice : replyVoice)] : []),
       section("rules", () => base.rules),
-      ...(this.directNames.length ? [section("direct_tools", ({ conversationId }) => directToolGuidance(this.options.functions?.goalTask?.(conversationId)
-        ? this.directNames.filter(name => goalTaskFunctions.some(permitted => permitted === name)) : this.directNames))] : []),
+      ...(this.directNames.length ? [section("direct_tools", ({ conversationId }) => directToolGuidance(this.offeredDirectNames(conversationId)))] : []),
       ...(this.limitations ? [section("host_limits", () => this.limitations)] : []),
       // File tools gate (the Host registers ox.fs.convert): requested files are saved as files, made once, without clutter.
       ...(this.names.includes("ox.fs.convert") ? [section("file_work", () => fileWorkGuidance)] : []),
@@ -979,8 +989,9 @@ export class LinuxProfile {
         await this.messageActionsOwner().agentReact(api.conversationId, latest.source, args.emoji as ReactionEmoji);
         return { output: [{ type: "text", text: `Reacted ${args.emoji} to the user's message.` }] };
       } })] : [];
-    const transient = this.options.functions?.transientImages;
-    const images = transient ? [hook(GenerationTask, { beforeRequest: (request, api) => withTransientImages(request.messages, transient(api.conversationId)) })] : [];
+    const transient = this.options.functions?.transientImages, hidden = this.options.functions?.hiddenFunctions;
+    const requestHooks = [...transient ? [hook(GenerationTask, { beforeRequest: (request, api) => withTransientImages(request.messages, transient(api.conversationId)) })] : [],
+      ...hidden ? [hook(GenerationTask, { beforeRequest: request => withoutTools(request.messages, hidden()) })] : []];
     return defineExtension({ name: "ox-linux", sections, tools: [...this.directNames.map(name => native(name)), execute, ...evidence, ...react],
       ...(this.options.evidenceOnly || this.options.planning || this.options.publicLookup ? { hooks: [hook(GenerationTask, {
         beforeRequest: (request, api) => {
@@ -1010,7 +1021,7 @@ export class LinuxProfile {
         if (route && route.kind !== "public") return;
         const payload = evidenceToolPayload(request.model.api, request.payload);
         return payload === undefined ? undefined : { payload };
-      } }), ...images] } : images.length ? { hooks: images } : {}) });
+      } }), ...requestHooks] } : requestHooks.length ? { hooks: requestHooks } : {}) });
   }
 
   private cwd(id: number) {
@@ -1180,7 +1191,7 @@ export class LinuxProfile {
         signal.addEventListener("abort", abort, { once: true });
         live.prompt = { ...prompt, resolve: answer => { signal.removeEventListener("abort", abort); resolve(answer); } };
         this.changed(id);
-        try { this.options.onAttention?.(id, request.kind); } catch (error) { this.options.onReport?.(error); }
+        try { this.options.onAttention?.(id, request); } catch (error) { this.options.onReport?.(error); }
       });
       step.answer = answer.kind === "answer" ? answer.text : answer.kind === "values" ? "Submitted" : request.kind === "page" ? "Closed" : "Cancelled";
       return answer;
@@ -2073,6 +2084,13 @@ export class LinuxProfile {
     prompt.resolve({ kind: "answer", text });
   }
 
+  cancelPrompt(id: number, promptID: string) {
+    const prompt = this.lives.get(id)?.prompt;
+    if (prompt?.id !== promptID) return false;
+    prompt.resolve({ kind: "cancelled" });
+    return true;
+  }
+
   pendingPrompt(id: number): PendingPrompt | undefined {
     const prompt = this.lives.get(id)?.prompt;
     if (!prompt) return undefined;
@@ -2127,8 +2145,7 @@ export class LinuxProfile {
     const input = { memory: this.memory, hostContext: this.hostContext };
     const { preamble, rules, ...rest } = composeOxPrompt(input).sections;
     return renderSections({ preamble, rules, ...(this.limitations ? { host_limits: this.limitations } : {}), ...rest,
-      ...(this.directNames.length ? { direct_tools: directToolGuidance(this.options.functions?.goalTask?.(id)
-        ? this.directNames.filter(name => goalTaskFunctions.some(permitted => permitted === name)) : this.directNames) } : {}),
+      ...(this.directNames.length ? { direct_tools: directToolGuidance(this.offeredDirectNames(id)) } : {}),
       ...(this.options.functions?.goalTask?.(id) ? { memory: "" } : this.options.identityEnabled ? { agent_identity: await this.identityPrompt() } : {}),
       ...(this.options.planning ? { personal_planning: this.options.functions?.goalTask?.(id) ? this.goalPlanningPrompt() : this.planningPrompt(state) } : {}),
       ...this.turnSections(state), cwd: this.cwd(id) });

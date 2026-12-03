@@ -7,7 +7,7 @@ import type { Providers } from "../providers";
 import type { BrowserManager } from "./browser/manager";
 import type { Computer } from "../computer";
 
-export type VMEvent = { type: "pages" | "services" | "schedules" | "skills" | "secrets" | "repositories" | "todos" | "notifications" | "review" | "settings" | "watches" | "goals" | "library" | "discovery" | "identity" | "approvalHistory" };
+export type VMEvent = { type: "pages" | "services" | "schedules" | "skills" | "secrets" | "repositories" | "todos" | "notifications" | "review" | "settings" | "watches" | "goals" | "library" | "discovery" | "identity" | "approvalHistory" | "computer" };
 export type SpaceConnectionProof = { domain: string; kind: "api" | "web" | "mcp"; repository: string; definition: string; revision: number; proof: string; connected: boolean; verifiedAt: string | null };
 export interface VMPaths {
   root: string;
@@ -89,6 +89,7 @@ export interface VMModule {
   afterFunction?(call: FunctionCall, result: unknown): Promise<void>;
   beforeModelRequest?(conversationId: number): Promise<void>;
   transientImages?(conversationId: number): TransientImage[];
+  hiddenFunctions?(): readonly string[];
 }
 export type VMRoute = (request: Request, url: URL, parts: string[], owner?: string) => Promise<Response>;
 export type VMFactory = (context: VMContext) => VMModule | Promise<VMModule>;

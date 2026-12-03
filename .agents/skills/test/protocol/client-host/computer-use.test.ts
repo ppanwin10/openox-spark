@@ -2,21 +2,24 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 
-// Decision 0049, computer use C1 (CU-01–10): an in-process Host, the scripted model and a synthetic bridge with a fixture desktop.
+// Decision 0049, computer use C1–C3 (CU-01–14): an in-process Host, the scripted model and a synthetic bridge with a fixture desktop.
 const screen = "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAQKADAAQAAAABAAAAKAAAAAD/wAARCAAoAEADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwAJCQkJCQkQCQkQFhAQEBYeFhYWFh4mHh4eHh4mLiYmJiYmJi4uLi4uLi4uNzc3Nzc3QEBAQEBISEhISEhISEhI/9sAQwELDAwSERIfEREfSzMqM0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tL/90ABAAE/9oADAMBAAIRAxEAPwD3Csq41e3hbYgLkenSrV+StnIRwdtcTXiZpmE8O1CnuzuwuHjUvKR0P9u/9Mv1/wDrUf27/wBMv1/+tUT6KyRGTzAcLnGKw68yvjsdRsqrtf0OqnQoT+H9Tof7d/6Zfr/9aj+3f+mX6/8A1q56txNFZ4hJ5gGVzjFFDHY6tdUne3oFShQh8X6mhb6vbzNscFCfXpWrXn1dtYEtZxk8nbXp5XmE8Q3CpujlxWHjTtKJ/9D2TUP+PKT6VxVdvfKWtJFUZO2uIr5TPV+9j6HrYD4WSebKRtLNj0ya6WZLX7MxFsQdp52jjiuWrUfV7p4zGQuCMHj/AOvXFgsTTgpqq99tLm9enKTjymrClr9mUm2JO0c7RzxXNebKBtDNj0ya0E1e6SMRgLgDA4/+vWXRjcTTmoKk9t9LBQpyi5cwV2un/wDHlH9K4qu3sVK2kasMHbXbkS/ey9DDH/Cj/9H3Gsu40m1nbeuUJ9On5VqUVjWoU6q5akblwnKDvFmD/YSf89D+X/16P7CT/nofy/8Ar1vUVyf2Xhf5Pxf+Zt9aq/zGD/YSf89D+X/16P7CT/nofy/+vW9RR/ZeF/k/F/5h9aq/zGXb6TawNvbLkevT8q1KKK66NCnSXLTjYxnOU3eTP//Z";
 const hostName = "Computer use fixture";
 type Call = { name: string; arguments: Record<string, unknown> };
 type Prompt = { id: string; prompt: string; options: string[] };
+type Answer = string | { cancel: true } | undefined;
 type Command = { type: "command"; id: string; op: string; [key: string]: unknown };
 type Reply = { ok: boolean; data?: unknown; error?: string; message?: string } | "close" | undefined;
-type Bridge = { commands: Command[]; send(value: unknown): void; reply(command: Command, value: Exclude<Reply, "close" | undefined>): void; close(): Promise<void> };
+type Bridge = { commands: Command[]; messages: any[]; send(value: unknown): void; reply(command: Command, value: Exclude<Reply, "close" | undefined>): void; close(): Promise<void> };
 type Chat = { id: number; script: string; results: string[]; prompts: Prompt[] };
-type Fixture = { host: Host; data: string; origin: string; requests: any[]; api(path: string, method?: string, body?: unknown): Promise<Response>;
+type Fixture = { host: Host; data: string; origin: string; requests: any[]; localCookie: string;
+  api(path: string, method?: string, body?: unknown): Promise<Response>; local(path: string, method?: string, body?: unknown): Promise<Response>;
   bridge(hello?: Record<string, unknown>, answer?: (command: Command) => Reply): Promise<Bridge>;
-  chat(calls: Call[], options?: { conversation?: number; answer?: (prompt: Prompt) => string }): Promise<Chat> };
+  chat(calls: Call[], options?: { conversation?: number; answer?: (prompt: Prompt) => Answer | Promise<Answer> }): Promise<Chat> };
 
 const ready = { type: "hello", version: 1, display: { width: 1440, height: 900 }, screen: true, accessibility: true, locked: false };
 const plain = (content: unknown): string => typeof content === "string" ? content
@@ -25,6 +28,8 @@ const call = (name: string, args: Record<string, unknown> = {}): Call => ({ name
 const parsed = (text: string) => { try { return JSON.parse(text); } catch { return { error: text }; } };
 const app = (name: string, bundleID: string, pid: number) => ({ name, bundleID, pid });
 const notes = app("QA Notes", "com.openox.qa.notes", 101), mail = app("QA Mail", "com.openox.qa.mail", 102), vault = app("QA Vault", "com.openox.qa.vault", 103);
+const finder = app("Finder", "com.apple.finder", 201), terminal = app("Terminal", "com.apple.Terminal", 202), settings = app("System Settings", "com.apple.systempreferences", 203),
+  installer = app("Installer", "com.apple.installer", 204);
 const apps: Record<string, { app: ReturnType<typeof app>; window: string; elements: Record<string, unknown>[] }> = {
   "QA Notes": { app: notes, window: "Groceries", elements: [
     { id: "n1", role: "AXTextArea", label: "Note", value: "Eggs", x: 0.1, y: 0.15, width: 0.6, height: 0.6 },
@@ -39,9 +44,17 @@ const apps: Record<string, { app: ReturnType<typeof app>; window: string; elemen
     { id: "v3", role: "AXButton", label: "Unlock", x: 0.45, y: 0.6, width: 0.1, height: 0.04 }] },
   "QA Big": { app: app("QA Big", "com.openox.qa.big", 104), window: "Everything",
     elements: Array.from({ length: 200 }, (_, index) => ({ id: `b${index}`, role: "AXStaticText", label: `Row ${index}`, x: 0, y: index / 200, width: 1, height: 0.005 })) },
+  "Finder": { app: finder, window: "Downloads", elements: [
+    { id: "f1", role: "AXRow", label: "report.pdf", x: 0.2, y: 0.2, width: 0.5, height: 0.03 },
+    { id: "f2", role: "AXMenuItem", label: "Move to Trash", x: 0.25, y: 0.3, width: 0.15, height: 0.02 },
+    { id: "f3", role: "AXMenuItem", label: "移到废纸篓", x: 0.25, y: 0.33, width: 0.15, height: 0.02 }] },
+  "Terminal": { app: terminal, window: "zsh", elements: [{ id: "t1", role: "AXTextArea", label: "Shell", x: 0, y: 0.05, width: 1, height: 0.9 }] },
+  "System Settings": { app: settings, window: "Wi-Fi", elements: [{ id: "s1", role: "AXCheckBox", label: "Wi-Fi", value: "1", x: 0.6, y: 0.2, width: 0.05, height: 0.03 }] },
+  "Installer": { app: installer, window: "Install QA Tool", elements: [{ id: "i1", role: "AXButton", label: "Continue", x: 0.8, y: 0.9, width: 0.1, height: 0.04 }] },
 };
+const opens: Record<string, string> = { "Setup.pkg": "Installer" };
 
-/** The fixture desktop: QA Notes in front; QA Vault opens with its secure field focused, like an unlock window. */
+/** The fixture desktop: QA Notes in front; QA Vault opens with its secure field focused, like an unlock window; a click on the Dock (the bottom edge) brings QA Mail forward. */
 function desktop() {
   let front = "QA Notes", focus: string | undefined;
   return (command: Command): Reply => {
@@ -49,8 +62,9 @@ function desktop() {
     if (command.op === "observe") return { ok: true, data: { app: current.app, window: { title: current.window }, display: { width: 1440, height: 900 },
       elements: front === "QA Big" ? current.elements : current.elements.slice(0, Number(command.maxElements)), truncated: false, ...(command.screenshot ? { screenshot: screen } : {}) } };
     if (command.op === "open_app") {
-      const name = Object.keys(apps).find(key => key === command.app || apps[key]!.app.bundleID === command.app);
+      const name = opens[String(command.app)] ?? Object.keys(apps).find(key => key === command.app || apps[key]!.app.bundleID === command.app);
       if (!name) return { ok: false, error: "not_found" };
+      if (command.resolve === true) return { ok: true, data: { app: apps[name]!.app } };
       front = name;
       focus = name === "QA Vault" ? "v1" : undefined;
       return { ok: true, data: { app: apps[name]!.app } };
@@ -58,10 +72,16 @@ function desktop() {
     if (command.op === "act") {
       if (typeof command.element === "string") focus = command.element;
       if (command.action === "type" && command.element === undefined && current.elements.some(item => item.id === focus && item.secure)) return { ok: false, error: "secure_field" };
-      return { ok: true, data: { app: current.app, window: { title: current.window } } };
+      if (command.action === "click" && typeof command.y === "number" && command.y >= 0.97) front = "QA Mail";
+      return { ok: true, data: { app: apps[front]!.app, window: { title: apps[front]!.window } } };
     }
     return { ok: false, error: "failed", message: `Unknown op ${command.op}` };
   };
+}
+
+async function until(check: () => boolean, what: string, timeout = 5_000) {
+  for (const deadline = Date.now() + timeout; Date.now() < deadline; await Bun.sleep(20)) if (check()) return;
+  throw new Error(`Timed out waiting for ${what}`);
 }
 
 async function stored(directory: string, needle: string): Promise<string[]> {
@@ -74,8 +94,10 @@ async function stored(directory: string, needle: string): Promise<string[]> {
   return found;
 }
 
-async function fixture(options: { gate?: boolean; images?: boolean }, work: (fixture: Fixture) => Promise<void>) {
-  const env: Record<string, string> = { OPENOX_COMPUTER_USE: options.gate === false ? "0" : "1", OPENOX_REMOTE_CONTROL: "0", OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1",
+async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean }, work: (fixture: Fixture) => Promise<void>) {
+  const rich = options.rich ? "1" : "0";
+  const env: Record<string, string> = { OPENOX_COMPUTER_USE: options.gate === false ? "0" : "1", OPENOX_REMOTE_CONTROL: options.remote ? "1" : "0", OPENOX_LOCAL_HOST_ENTRY: "1",
+    OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_ASSISTANT_VOICE: rich, OPENOX_RICH_ANSWERS: rich,
     OPENOX_EVIDENCE_ONLY: "0", OPENOX_BROWSER_JOBS: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid" };
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
@@ -105,18 +127,26 @@ async function fixture(options: { gate?: boolean; images?: boolean }, work: (fix
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined;
   try {
     host = await Host.open({ data, hostID: hostName, version: "fixture", quiet: true });
+    await host.updateSettings({ ...options.gate !== false && options.on !== false ? { computerUse: true } : {}, ...options.remote ? { remoteControl: true } : {} });
     server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
     const opened = host, port = server.port, origin = `http://127.0.0.1:${port}`, { token } = await host.devices.add("Fixture reader", "cli");
     const api = (path: string, method = "GET", body?: unknown) => native(`${origin}${path}`, { method,
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    host.localWorkspaceOrigin = origin;
+    const entry = await native(`${origin}/api/local-workspace`, { method: "POST", headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ grant: host.devices.createWorkspaceGrant().grant, name: "Mac browser" }) });
+    const localCookie = entry.headers.get("set-cookie")!.split(";")[0]!;
+    const local = (path: string, method = "GET", body?: unknown) => native(`${origin}${path}`, { method,
+      headers: { origin, cookie: localCookie, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     await host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"], images: options.images !== false });
     const bridge = async (hello: Record<string, unknown> = ready, answer: (command: Command) => Reply = desktop()) => {
       const { secret } = JSON.parse(await readFile(join(data, "computer-bridge.json"), "utf8")) as { secret: string };
       const socket = new WebSocket(`ws://127.0.0.1:${port}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
-      const commands: Command[] = [];
+      const commands: Command[] = [], messages: any[] = [];
       const send = (value: unknown) => socket.send(JSON.stringify(value));
       socket.addEventListener("message", event => {
         const message = JSON.parse(String(event.data)) as Command;
+        messages.push(message);
         if (message.type !== "command") return;
         commands.push(message);
         const reply = answer(message);
@@ -124,7 +154,7 @@ async function fixture(options: { gate?: boolean; images?: boolean }, work: (fix
         else if (reply) send({ type: "result", id: message.id, ...reply });
       });
       await new Promise<void>((resolve, reject) => { socket.addEventListener("open", () => resolve()); socket.addEventListener("error", () => reject(new Error("bridge refused"))); });
-      const made: Bridge = { commands, send, reply: (command, value) => send({ type: "result", id: command.id, ...value }),
+      const made: Bridge = { commands, messages, send, reply: (command, value) => send({ type: "result", id: command.id, ...value }),
         close: () => new Promise(resolve => { if (socket.readyState === WebSocket.CLOSED) return resolve(); socket.addEventListener("close", () => resolve()); socket.close(); }) };
       bridges.push(made);
       send(hello);
@@ -135,7 +165,7 @@ async function fixture(options: { gate?: boolean; images?: boolean }, work: (fix
       }
       return made;
     };
-    const chat = async (calls: Call[], chatOptions: { conversation?: number; answer?: (prompt: Prompt) => string } = {}): Promise<Chat> => {
+    const chat = async (calls: Call[], chatOptions: { conversation?: number; answer?: (prompt: Prompt) => Answer | Promise<Answer> } = {}): Promise<Chat> => {
       const id = chatOptions.conversation ?? ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
       const nonce = crypto.randomUUID().slice(0, 8), script = Buffer.from(JSON.stringify({ nonce, calls })).toString("base64");
       expect((await api(`/api/conversations/${id}/messages`, "POST", { text: `SCRIPT:${script}`, requestId: crypto.randomUUID() })).status).toBe(202);
@@ -146,7 +176,8 @@ async function fixture(options: { gate?: boolean; images?: boolean }, work: (fix
         if (pending && !prompts.some(item => item.id === pending.id)) {
           prompts.push(pending);
           if (!chatOptions.answer) throw new Error(`Unexpected card: ${pending.prompt}`);
-          expect((await api(`/api/conversations/${id}/respond`, "POST", { promptId: pending.id, answer: chatOptions.answer(pending) })).status).toBe(200);
+          const answer = await chatOptions.answer(pending);
+          if (answer !== undefined) expect((await api(`/api/conversations/${id}/respond`, "POST", { promptId: pending.id, ...typeof answer === "string" ? { answer } : answer })).status).toBe(200);
         } else if (!view.busy && !pending) {
           const reply = plain(view.messages.at(-1)?.content);
           if (reply.startsWith(`RESULT ${nonce} `)) return { id, script, results: JSON.parse(reply.slice(`RESULT ${nonce} `.length)) as string[], prompts };
@@ -155,7 +186,7 @@ async function fixture(options: { gate?: boolean; images?: boolean }, work: (fix
       }
       throw new Error("The chat turn did not finish");
     };
-    await work({ host, data, origin, requests, api, bridge, chat });
+    await work({ host, data, origin, requests, localCookie, api, local, bridge, chat });
   } finally {
     for (const item of bridges) await item.close().catch(() => {});
     server?.stop(true);
@@ -172,7 +203,7 @@ const acts = (bridge: Bridge) => bridge.commands.filter(command => command.op ==
 
 test("Computer use CU-01 without the gate there are no computer tools, endpoints or bridge secret; with it only the three tools join and remote control stays off", async () => {
   let off: any[] = [];
-  await fixture({ gate: false }, async ({ host, data, origin, requests, api, chat }) => {
+  await fixture({ gate: false }, async ({ host, data, origin, requests, api, local, chat }) => {
     await chat([]);
     off = requests[0].tools;
     expect(computerTools(requests[0])).toEqual([]);
@@ -180,6 +211,8 @@ test("Computer use CU-01 without the gate there are no computer tools, endpoints
     expect(host.computer).toBeNull();
     expect(await stat(join(data, "computer-bridge.json")).catch(() => null)).toBeNull();
     expect((await api("/api/computer")).status).toBe(404);
+    for (const [path, method, body] of [["/api/computer/agent", "GET"], ["/api/computer/agent", "PUT", { enabled: true }], ["/api/computer/agent/apps", "GET"]] as const)
+      expect((await local(path, method, body)).status).toBe(404);
     expect((await fetch(`${origin}/api/computer/bridge`, { headers: { upgrade: "websocket" } })).status).toBe(404);
     expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features).not.toHaveProperty("computerUse");
   });
@@ -190,12 +223,14 @@ test("Computer use CU-01 without the gate there are no computer tools, endpoints
     expect((await stat(join(data, "computer-bridge.json"))).mode & 0o777).toBe(0o600);
     for (const [path, method, body] of [["/api/computer", "GET"], ["/api/computer/remote", "PUT", { enabled: true }], ["/api/computer/screen/stream", "GET"]] as const)
       expect((await api(path, method, body)).status).toBe(404);
+    expect((await api("/api/computer/agent")).status).toBe(200);
     const features = ((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features;
     expect(features).toMatchObject({ computerUse: true });
     expect(features).not.toHaveProperty("remoteControl");
-    await bridge();
+    const mac = await bridge();
     expect(host.computer!.desktop).toMatchObject({ bridge: true, screen: true, accessibility: true, locked: false });
     expect(host.computer!.enabled).toBe(false);
+    expect(mac.messages.filter(message => message.type === "agent")).toEqual([{ type: "agent", on: false }]);
   });
 }, 60_000);
 
@@ -270,7 +305,7 @@ test("Computer use CU-04 observe returns the front app, window and a bounded out
 }, 60_000);
 
 test("Computer use CU-05/10 in a chat the user starts, opening QA Notes, clicking, typing and Return need no cards; the bridge gets exactly those steps, each logged with the app and chat but not the text", async () => {
-  await fixture({ images: false }, async ({ host, bridge, chat }) => {
+  await fixture({ images: false }, async ({ host, api, bridge, chat }) => {
     const mac = await bridge();
     const run = await chat([call("open_app", { app: "QA Notes" }), call("observe"), call("act", { action: "click", target: { element: "n1" } }),
       call("act", { action: "type", text: "Buy milk" }), call("act", { action: "press", key: "Enter" })]);
@@ -292,53 +327,408 @@ test("Computer use CU-05/10 in a chat the user starts, opening QA Notes, clickin
     const log = await readFile(join(host.paths.logs, "host.jsonl"), "utf8");
     expect(log).toContain(`act conversation=${run.id} app=\\"QA Notes\\" bundle=com.openox.qa.notes action=type chars=8`);
     expect(log).not.toContain("Buy milk");
+    // CU-10: the agent panel's Activity reads the same steps, newest first, each naming the app and the chat.
+    const title = ((await (await api(`/api/conversations/${run.id}`)).json()) as { summary: { title: string } }).summary.title;
+    const activity = (await (await api("/api/computer/agent")).json()) as { actions: { conversation: number; chat: string; app: { name: string; bundleID: string } | null; action: string; at: string }[] };
+    expect(activity.actions.map(({ at: _at, ...rest }) => rest)).toEqual(["press", "type", "click", "observe", "open_app"]
+      .map(action => ({ conversation: run.id, chat: title, app: { name: "QA Notes", bundleID: "com.openox.qa.notes" }, action })));
+    expect(JSON.stringify(activity)).not.toContain("Buy milk");
   });
 }, 60_000);
 
-test("Computer use CU-06 Send in QA Mail asks one card naming the app, by its label and by commits; Approve sends once and Deny sends nothing", async () => {
+test("Computer use CU-06 Send in QA Mail asks one card naming the app, by its label and by commits; Approve sends once, Deny sends nothing and I'll do it myself hands the step over", async () => {
   await fixture({}, async ({ host, api, bridge, chat }) => {
     const mac = await bridge();
-    const answers = ["Deny", "Approve once", "Deny", "Approve once"];
+    const answers = ["Deny", "Approve once", "I'll do it myself", "Done", "Deny", "Approve once"];
     const send = { action: "click", target: { element: "m1" } }, reply = { action: "click", target: { x: 0.5, y: 0.95 }, commits: "Send the reply to Ada" };
     const run = await chat([call("open_app", { app: "QA Mail" }), call("observe", { screenshot: false }), call("act", { action: "click", target: { element: "m3" } }),
-      call("act", send), call("act", send), call("act", reply), call("act", reply)], { answer: () => answers.shift()! });
+      call("act", send), call("act", send), call("act", send), call("act", send), call("act", reply), call("act", reply)], { answer: () => answers.shift()! });
+    const options = ["Approve once", "I'll do it myself", "Deny"];
     expect(run.prompts.map(prompt => [prompt.prompt, prompt.options])).toEqual([
-      ...Array(2).fill(["Confirm in QA Mail\n\nClick \"Send\"", ["Approve once", "Deny"]]),
-      ...Array(2).fill(["Confirm in QA Mail\n\nSend the reply to Ada", ["Approve once", "Deny"]]),
+      ...Array(3).fill(["Confirm in QA Mail\n\nClick \"Send\"", options]),
+      [`Your turn in QA Mail\n\nClick "Send": do this step yourself on ${hostName}, then choose Done.`, ["Done"]],
+      ...Array(2).fill(["Confirm in QA Mail\n\nSend the reply to Ada", options]),
     ]);
-    for (const index of [3, 5]) expect(run.results[index]).toContain("The user declined this step. Nothing was sent to QA Mail.");
-    for (const index of [2, 4, 6]) expect(parsed(run.results[index]!)).toEqual({ app: mail, window: { title: "Re: Lunch" } });
+    for (const index of [3, 7]) expect(run.results[index]).toContain("The user declined this step. Nothing was sent to QA Mail.");
+    for (const index of [2, 4, 8]) expect(parsed(run.results[index]!)).toEqual({ app: mail, window: { title: "Re: Lunch" } });
+    expect(parsed(run.results[5]!)).toEqual({ handedOff: true, app: mail, window: { title: "Re: Lunch" } });
+    // The hand-over leaves the screen to the user, so the old element IDs no longer count.
+    expect(run.results[6]).toContain("isn't in this chat's latest observation");
     expect(acts(mac)).toEqual([{ action: "click", element: "m3" }, { action: "click", element: "m1" }, { action: "click", x: 0.5, y: 0.95 }]);
     const lines = host.logs.snapshot().filter(row => row.category === "computer").map(row => row.message);
     const commits = lines.filter(line => line.startsWith("commit "));
     for (const line of commits) expect(line).toContain(`commit conversation=${run.id} app="QA Mail" bundle=com.openox.qa.mail answer=`);
-    expect(commits.map(line => /answer="([^"]+)"$/.exec(line)?.[1])).toEqual(["Deny", "Approve once", "Deny", "Approve once"]);
+    expect(commits.map(line => /answer="([^"]+)"$/.exec(line)?.[1])).toEqual(["Deny", "Approve once", "I'll do it myself", "Deny", "Approve once"]);
+    expect(lines.filter(line => line.startsWith("handoff "))).toEqual([`handoff conversation=${run.id} app="QA Mail" bundle=com.openox.qa.mail reason=commit answer="Done"`]);
     expect(lines.filter(line => line.startsWith("act ") && line.endsWith(" committed"))).toHaveLength(2);
     const history = (await (await api("/api/approvals/history")).json()) as { records: { action: string; label: string; decision: string }[] };
     expect(history.records.filter(record => record.action === "ox.computer.act").map(record => `${record.label}: ${record.decision}`).sort())
-      .toEqual(["Final step in an app: approved", "Final step in an app: approved", "Final step in an app: denied", "Final step in an app: denied"]);
+      .toEqual(["Final step in an app: approved", "Final step in an app: approved", ...Array(3).fill("Final step in an app: denied")]);
   });
 }, 60_000);
 
-test("Computer use CU-08 the assistant never types into a password, code or other secure field; the secret never reaches the bridge, the chat or the logs", async () => {
-  await fixture({}, async ({ host, requests, bridge, chat }) => {
+test("Computer use CU-08 the assistant never types into a password, code or other secure field: it hands the field to the user, and the secret never reaches the chat or the logs", async () => {
+  await fixture({}, async ({ host, api, requests, bridge, chat }) => {
     const mac = await bridge();
     // QA Vault opens with its secure field focused; before any observe only the bridge can tell, and it refuses.
-    const unseen = await chat([call("open_app", { app: "QA Vault" }), call("act", { action: "type", text: "hunter2-typed" })]);
-    expect(unseen.results[1]).toContain("This field in QA Vault takes a password, code or card detail, which the assistant never types. Nothing was typed.");
+    const unseen = await chat([call("open_app", { app: "QA Vault" }), call("act", { action: "type", text: "hunter2-typed" })], { answer: () => "Done" });
+    const unlabelled = `Your turn in QA Vault\n\nFill in this field yourself on ${hostName}, then choose Done. The assistant never types passwords, codes or card details.`;
+    expect(unseen.prompts.map(prompt => [prompt.prompt, prompt.options])).toEqual([[unlabelled, ["Done"]]]);
+    expect(parsed(unseen.results[1]!)).toEqual({ handedOff: true, app: vault, window: null });
     const typed = { action: "type", text: "hunter2-typed" };
-    const run = await chat([call("observe", { screenshot: false }), call("act", { ...typed, target: { element: "v1" } }), call("act", { action: "type", target: { element: "v2" }, text: "123456" }),
-      call("act", { action: "press", target: { element: "v1" }, key: "h" }), call("act", { action: "click", target: { element: "v1" } }), call("act", typed),
-      call("act", { ...typed, target: { x: 0.5, y: 0.42 } })]);
-    expect(run.results[1]).toContain("\"Master key\" in QA Vault takes a password, code or card detail");
-    expect(run.results[2]).toContain("\"Verification code\" in QA Vault takes a password, code or card detail");
-    for (const index of [3, 5, 6]) expect(run.results[index]).toContain("\"Master key\" in QA Vault takes a password, code or card detail");
-    for (const result of [run.results[1], run.results[5]]) expect(result).toContain("Ask the user to type it themselves on the Mac");
+    const answers: Answer[] = ["Done", "Done", "Done", "Done", { cancel: true }];
+    const look = call("observe", { screenshot: false });
+    const run = await chat([look, call("act", { ...typed, target: { element: "v1" } }), look, call("act", { action: "type", target: { element: "v2" }, text: "123456" }),
+      look, call("act", { action: "press", target: { element: "v1" }, key: "h" }), look, call("act", { action: "click", target: { element: "v1" } }), call("act", typed),
+      look, call("act", { ...typed, target: { x: 0.5, y: 0.42 } })], { answer: () => answers.shift() });
+    const field = (label: string) => `Your turn in QA Vault\n\nFill in "${label}" yourself on ${hostName}, then choose Done. The assistant never types passwords, codes or card details.`;
+    expect(run.prompts.map(prompt => prompt.prompt)).toEqual([field("Master key"), field("Verification code"), field("Master key"), field("Master key"), field("Master key")]);
+    for (const index of [1, 3, 5, 8]) expect(parsed(run.results[index]!)).toMatchObject({ handedOff: true, app: vault });
+    expect(run.results[10]).toContain("cancelled");
     expect(acts(mac)).toEqual([typed, { action: "click", element: "v1" }]);
-    expect(JSON.stringify(run.results) + JSON.stringify(requests)).not.toContain("hunter2-stored");
+    const view = JSON.stringify(await (await api(`/api/conversations/${run.id}`)).json());
+    for (const text of [JSON.stringify(run.results), JSON.stringify(requests), view]) expect(text).not.toContain("hunter2-stored");
     await host.logs.flush();
     const log = await readFile(join(host.paths.logs, "host.jsonl"), "utf8");
     expect(log).toContain("error=secure_field");
+    expect(log.match(/handoff conversation=\d+ app=\\"QA Vault\\" bundle=com.openox.qa.vault reason=secure/g)).toHaveLength(6);
     for (const secret of ["hunter2", "123456", "654321"]) expect(log).not.toContain(secret);
   });
 }, 60_000);
+
+test("Computer use CU-07 Move to Trash (also in a Chinese Finder), a Terminal command, a System Settings change and an installer each ask first in one card naming the app; nothing reaches the bridge before Approve", async () => {
+  await fixture({}, async ({ host, bridge, chat }) => {
+    const mac = await bridge();
+    const answers = ["Deny", "Approve once", "Deny", "Deny", "Approve once", "Approve once", "Deny", "Approve once", "Deny"];
+    const sent: number[] = [];
+    const look = call("observe", { screenshot: false });
+    const run = await chat([
+      call("open_app", { app: "Finder" }), look, call("act", { action: "click", target: { element: "f2" } }), call("act", { action: "press", key: "ControlOrMeta+Backspace" }),
+      call("act", { action: "click", target: { element: "f3" } }), call("open_app", { app: "Terminal" }), call("act", { action: "type", text: "ls -la" }), call("act", { action: "type", text: "rm -rf build\n" }), call("act", { action: "press", key: "Enter" }),
+      call("open_app", { app: "System Settings" }), look, call("act", { action: "click", target: { element: "s1" } }), call("act", { action: "scroll", deltaY: 300 }),
+      call("open_app", { app: "Setup.pkg" }), call("act", { action: "click", target: { x: 0.85, y: 0.92 } }),
+    ], { answer: () => { sent.push(mac.commands.length); return answers.shift()!; } });
+    const ask = (app: string, ...lines: string[]) => [`Confirm in ${app}\n\n${lines.join("\n")}`, ["Approve once", "Deny"]];
+    expect(run.prompts.map(prompt => [prompt.prompt, prompt.options])).toEqual([
+      ask("Finder", "Delete files", "Click \"Move to Trash\""), ask("Finder", "Delete files", "Press ⌘⌫"), ask("Finder", "Delete files", "Click \"移到废纸篓\""),
+      ask("Terminal", "Run a command", "Type \"rm -rf build↵\""), ask("Terminal", "Run a command", "Press ↩"),
+      ask("System Settings", "Change system settings", "Click \"Wi-Fi\""), ask("System Settings", "Change system settings", "Scroll"),
+      ask("Setup.pkg", "Install software", "Open \"Setup.pkg\""), ask("Installer", "Install software", "Click a point on the screen"),
+    ]);
+    // Each card was shown with nothing of its step at the bridge yet.
+    expect(sent).toEqual([2, 2, 3, 5, 5, 8, 9, 9, 10]);
+    expect(mac.commands.map(({ type: _type, id: _id, maxWidth: _w, maxHeight: _h, maxElements: _e, screenshot: _s, ...rest }) => rest)).toEqual([
+      { op: "open_app", app: "Finder" }, { op: "observe" }, { op: "act", action: "press", key: "ControlOrMeta+Backspace" },
+      { op: "open_app", app: "Terminal" }, { op: "act", action: "type", text: "ls -la" }, { op: "act", action: "press", key: "Enter" },
+      { op: "open_app", app: "System Settings" }, { op: "observe" }, { op: "act", action: "click", element: "s1" },
+      { op: "open_app", app: "Setup.pkg" },
+    ]);
+    for (const [index, where] of [[2, "Finder"], [4, "Finder"], [7, "Terminal"], [12, "System Settings"], [14, "Installer"]] as const)
+      expect(run.results[index]).toContain(`The user declined this step. Nothing was sent to ${where}.`);
+    expect(parsed(run.results[13]!)).toEqual({ app: installer });
+    const asks = host.logs.snapshot().filter(row => row.category === "computer").map(row => row.message).filter(line => line.startsWith("ask "));
+    expect(asks.map(line => line.replace(/ conversation=\d+/, ""))).toEqual([
+      "ask app=\"Finder\" bundle=com.apple.finder reason=delete answer=\"Deny\"", "ask app=\"Finder\" bundle=com.apple.finder reason=delete answer=\"Approve once\"",
+      "ask app=\"Finder\" bundle=com.apple.finder reason=delete answer=\"Deny\"",
+      "ask app=\"Terminal\" bundle=com.apple.Terminal reason=terminal answer=\"Deny\"", "ask app=\"Terminal\" bundle=com.apple.Terminal reason=terminal answer=\"Approve once\"",
+      "ask app=\"System Settings\" bundle=com.apple.systempreferences reason=settings answer=\"Approve once\"", "ask app=\"System Settings\" bundle=com.apple.systempreferences reason=settings answer=\"Deny\"",
+      "ask app=\"Setup.pkg\" bundle=none reason=install answer=\"Approve once\"", "ask app=\"Installer\" bundle=com.apple.installer reason=install answer=\"Deny\"",
+    ]);
+  });
+}, 60_000);
+
+test("Computer use CU-09 the Mac's app policy: Block refuses with the reason, Ask shows a card and an allow-list refuses other apps, before every action and after the front app changes", async () => {
+  await fixture({}, async ({ api, local, bridge, chat }) => {
+    const mac = await bridge();
+    const policy = (body: unknown) => local("/api/computer/agent/apps", "PUT", body);
+    expect(await (await api("/api/computer/agent/apps")).json()).toEqual({ mode: "all", rules: {} });
+    expect((await api("/api/computer/agent/apps", "PUT", { mode: "all", rules: {} })).status).toBe(403);
+    for (const invalid of [{ mode: "some", rules: {} }, { mode: "all", rules: { "com.openox.qa.mail": "maybe" } }, { mode: "all", rules: { "not a bundle": "block" } }, { mode: "all" }])
+      expect((await policy(invalid)).status).toBe(400);
+    const rules = { "com.openox.qa.mail": "block", "com.openox.qa.notes": "ask" };
+    expect(await (await policy({ mode: "all", rules })).json()).toEqual({ mode: "all", rules });
+    const look = call("observe", { screenshot: false });
+    const answers: string[] = [], blocked = `QA Mail is blocked on ${hostName}, so the assistant can't use it. Nothing was done.`;
+    const first = await chat([call("open_app", { app: "QA Mail" }), call("open_app", { app: "QA Notes" }), look, call("act", { action: "click", target: { element: "n1" } }),
+      call("act", { action: "click", target: { x: 0.5, y: 0.98 } }), call("act", { action: "press", key: "Enter" }), look], { answer: prompt => { answers.push(prompt.prompt); return "Approve once"; } });
+    const asked = (step: string) => `Confirm in QA Notes\n\nThis app asks before each step\n${step}`;
+    expect(answers).toEqual([asked("Open \"QA Notes\""), asked("Click \"Note\""), asked("Click a point on the screen")]);
+    for (const index of [0, 5, 6]) expect(first.results[index]).toContain(blocked);
+    expect(parsed(first.results[4]!)).toEqual({ app: mail, window: { title: "Re: Lunch" } });
+    expect(first.results[6]).not.toContain("ada@example.com");
+    expect(mac.commands.map(({ type: _type, id: _id, maxWidth: _w, maxHeight: _h, maxElements: _e, screenshot: _s, ...rest }) => rest)).toEqual([
+      { op: "open_app", app: "QA Mail", resolve: true }, { op: "open_app", app: "QA Notes", resolve: true }, { op: "open_app", app: "QA Notes" }, { op: "observe" },
+      { op: "act", action: "click", element: "n1" }, { op: "act", action: "click", x: 0.5, y: 0.98 }, { op: "observe" },
+    ]);
+
+    expect((await policy({ mode: "allowlist", rules: { "com.openox.qa.notes": "allow" } })).status).toBe(200);
+    const before = mac.commands.length;
+    const second = await chat([call("open_app", { app: "QA Vault" }), call("open_app", { app: "QA Notes" }), look, call("act", { action: "click", target: { element: "n1" } }),
+      call("act", { action: "click", target: { x: 0.5, y: 0.98 } }), call("act", { action: "type", text: "hi" })]);
+    expect(second.prompts).toEqual([]);
+    expect(second.results[0]).toContain(`QA Vault isn't on ${hostName}'s list of apps the assistant may use. Nothing was done.`);
+    expect(second.results[5]).toContain(`QA Mail isn't on ${hostName}'s list of apps the assistant may use. Nothing was done.`);
+    expect(mac.commands.slice(before).map(command => [command.op, command.action ?? command.app, command.resolve ?? false])).toEqual([
+      ["open_app", "QA Vault", true], ["open_app", "QA Notes", true], ["open_app", "QA Notes", false], ["observe", undefined, false], ["act", "click", false], ["act", "click", false],
+    ]);
+    const history = (await (await api("/api/approvals/history")).json()) as { records: { action: string; decision: string }[] };
+    expect(history.records.filter(record => record.action === "ox.computer.app").map(record => record.decision).sort())
+      .toEqual(["approved", "approved", "approved", "blockedByPolicy", "blockedByPolicy", "blockedByPolicy", "blockedByPolicy", "blockedByPolicy"]);
+  });
+}, 60_000);
+
+type View = { summary: { title: string }; busy: boolean; blocks: { kind: { type: string; items?: { progress?: string }[]; promptKind?: string; page?: string; answer?: string } }[] };
+const progress = (view: View) => view.blocks.flatMap(block => block.kind.type === "agentContent" ? (block.kind.items ?? []).flatMap(item => item.progress ? [item.progress] : []) : []);
+
+test("Computer use CU-11 while a chat uses the Mac its bridge shows OpenOx is using it; Stop at the Mac returns stopped for the pending and later computer calls and the chat says so", async () => {
+  await fixture({}, async ({ host, api, bridge, chat }) => {
+    const desk = desktop();
+    let mac!: Bridge;
+    mac = await bridge(ready, command => {
+      if (command.op === "act" && command.action === "type") { setTimeout(() => mac.send({ type: "agent-stop" }), 100); return undefined; }
+      return desk(command);
+    });
+    const agent = () => mac.messages.filter(message => message.type === "agent");
+    const run = await chat([call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" }), call("act", { action: "press", key: "Enter" }), call("observe")]);
+    const view = (await (await api(`/api/conversations/${run.id}`)).json()) as View;
+    for (const result of run.results.slice(1)) expect(parsed(result)).toEqual({ stopped: true });
+    expect(mac.commands.map(command => command.op)).toEqual(["open_app", "act"]);
+    expect(progress(view)).toEqual([`Stopped at ${hostName}.`]);
+    await until(() => agent().length >= 3, "the Mac to hear the task ended");
+    expect(agent()).toEqual([{ type: "agent", on: false }, { type: "agent", on: true, chat: view.summary.title }, { type: "agent", on: false }]);
+    const lines = host.logs.snapshot().filter(row => row.category === "computer").map(row => row.message);
+    expect(lines).toContain(`agent stopped at the Mac conversation=${run.id}`);
+
+    // A card waiting when the person presses Stop is withdrawn; the next request may use the Mac again.
+    const second = await chat([call("open_app", { app: "QA Mail" }), call("observe", { screenshot: false }), call("act", { action: "click", target: { element: "m1" } }),
+      call("act", { action: "click", target: { element: "m3" } })], { answer: () => { mac.send({ type: "agent-stop" }); return undefined; } });
+    expect(second.prompts.map(prompt => prompt.prompt)).toEqual(["Confirm in QA Mail\n\nClick \"Send\""]);
+    for (const result of second.results.slice(2)) expect(parsed(result)).toEqual({ stopped: true });
+    const card = ((await (await api(`/api/conversations/${second.id}`)).json()) as View).blocks.find(block => block.kind.promptKind === "approval");
+    expect(card?.kind.answer).toBe("Cancelled");
+    const third = await chat([call("open_app", { app: "QA Notes" })]);
+    expect(parsed(third.results[0]!)).toEqual({ app: notes });
+    await until(() => agent().filter(message => message.on).length === 3, "the third task to show");
+  });
+}, 60_000);
+
+test("Computer use CU-12 the person's own mouse or keys pause the agent before its next action, and nothing more is sent until they choose Continue", async () => {
+  await fixture({}, async ({ api, bridge, chat }) => {
+    const desk = desktop();
+    let mac!: Bridge, poke = true;
+    mac = await bridge(ready, command => {
+      if (poke && command.op === "act" && command.action === "click") mac.send({ type: "local-input" });
+      return desk(command);
+    });
+    const sent: number[] = [];
+    const look = call("observe", { screenshot: false });
+    const run = await chat([call("open_app", { app: "QA Notes" }), look, call("act", { action: "click", target: { element: "n1" } }), call("act", { action: "type", text: "Buy milk" }),
+      look, call("act", { action: "type", text: "Buy milk" })], { answer: async () => {
+        sent.push(acts(mac).length);
+        const status = (await (await api("/api/computer/agent")).json()) as { task: { state: string } | null };
+        expect(status.task?.state).toBe("paused");
+        return "Continue";
+      } });
+    expect(run.prompts.map(prompt => [prompt.prompt, prompt.options])).toEqual([[`Paused while you use the Mac\n\nSomeone is using the mouse or keyboard on ${hostName}. `
+      + "When you're done, choose Continue and OpenOx looks at the screen again before its next step.", ["Continue"]]]);
+    expect(sent).toEqual([1]);
+    expect(parsed(run.results[3]!)).toEqual({ paused: true });
+    expect(acts(mac)).toEqual([{ action: "click", element: "n1" }, { action: "type", text: "Buy milk" }]);
+
+    // Input while the person answers a card is their answer, not a reason to pause.
+    poke = false;
+    const answers = ["Approve once", "Done"];
+    const second = await chat([call("open_app", { app: "QA Mail" }), look, call("act", { action: "click", target: { element: "m1" } }), call("act", { action: "click", target: { x: 0.5, y: 0.5 } }),
+      call("open_app", { app: "QA Vault" }), call("act", { action: "type", text: "hunter2-typed" }), call("act", { action: "press", key: "Enter" })],
+      { answer: () => { mac.send({ type: "local-input" }); return answers.shift(); } });
+    expect(second.prompts.map(prompt => prompt.prompt.split("\n")[0])).toEqual(["Confirm in QA Mail", "Your turn in QA Vault"]);
+    expect(parsed(second.results[3]!)).toEqual({ app: mail, window: { title: "Re: Lunch" } });
+    expect(parsed(second.results[6]!)).toEqual({ app: vault, window: { title: "Unlock" } });
+  });
+}, 60_000);
+
+test("Computer use CU-13 a paired device taking control pauses the agent as local input does; once control ends the person can Continue", async () => {
+  await fixture({ remote: true }, async ({ api, bridge, chat }) => {
+    const desk = desktop();
+    let mac!: Bridge, take: () => Promise<Response> = () => api("/api/computer/screen/control", "PUT", { on: true });
+    mac = await bridge(ready, command => {
+      if (command.op !== "act" || command.action !== "click") return desk(command);
+      void take().then(response => { expect(response.status).toBe(200); mac.reply(command, desk(command) as { ok: boolean }); });
+      return undefined;
+    });
+    const watch = () => api("/api/computer/screen/stream?width=800&height=500");
+    const viewer = await watch();
+    expect(viewer.status).toBe(200);
+    const look = call("observe", { screenshot: false }), prompts: string[] = [];
+    const run = await chat([call("open_app", { app: "QA Notes" }), look, call("act", { action: "click", target: { element: "n1" } }), call("act", { action: "type", text: "Buy milk" }),
+      look, call("act", { action: "type", text: "Buy milk" })], { answer: async prompt => {
+        prompts.push(prompt.prompt);
+        expect(((await (await api("/api/computer")).json()) as { agent: { state: string } | null }).agent).toMatchObject({ state: "paused" });
+        if (prompts.length === 2) expect((await api("/api/computer/screen/control", "PUT", { on: false })).status).toBe(200);
+        return "Continue";
+      } });
+    const taken = `Paused while you use the Mac\n\nFixture reader is in control of ${hostName}. End control on the Desktop page, then choose Continue.`;
+    expect(prompts).toEqual([taken, taken]);
+    expect(parsed(run.results[3]!)).toEqual({ paused: true });
+    expect(acts(mac)).toEqual([{ action: "click", element: "n1" }, { action: "type", text: "Buy milk" }]);
+
+    // Input from a watching device is taking control too; leaving the Desktop page ends it.
+    take = () => api("/api/computer/screen/input", "POST", { type: "key", key: "Escape" });
+    const second = await chat([call("open_app", { app: "QA Notes" }), call("act", { action: "click", target: { x: 0.5, y: 0.5 } }), call("act", { action: "type", text: "Eggs" })],
+      { answer: async () => {
+        await viewer.body?.cancel();
+        for (let tries = 0; tries < 100 && ((await (await api("/api/computer")).json()) as { sessions: unknown[] }).sessions.length; tries++) await Bun.sleep(20);
+        return "Continue";
+      } });
+    expect(second.prompts.map(prompt => prompt.prompt)).toEqual([taken]);
+    expect(parsed(second.results[2]!)).toEqual({ paused: true });
+  });
+}, 60_000);
+
+test("Computer use CU-14 computer use is turned on at the Mac; until then no computer tool is offered or runs, other devices see it read-only, and nothing reaches the model or the Mac outside a task", async () => {
+  await fixture({ on: false }, async ({ host, requests, api, local, bridge, chat }) => {
+    const desk = desktop();
+    let hold = false;
+    const mac = await bridge(ready, command => {
+      if (!hold || command.op !== "act") return desk(command);
+      void local("/api/computer/agent", "PUT", { enabled: false });
+      return undefined;
+    });
+    const off = await chat([call("observe")]);
+    expect(computerTools(requests[0])).toEqual([]);
+    expect(off.results[0]).toContain(`Computer use is off on ${hostName}. Nothing was sent.`);
+    expect(mac.commands).toEqual([]);
+    expect(await (await api("/api/computer/agent")).json()).toMatchObject({ name: hostName, enabled: false, local: false, bridge: true, screen: true, accessibility: true, task: null, actions: [] });
+    expect((await api("/api/computer/agent", "PUT", { enabled: true })).status).toBe(403);
+    expect((await local("/api/computer/agent", "PUT", { enabled: "yes" })).status).toBe(400);
+    const on = await local("/api/computer/agent", "PUT", { enabled: true });
+    expect(on.status).toBe(200);
+    expect(await on.json()).toMatchObject({ enabled: true, local: true });
+    expect((JSON.parse(await readFile(host.paths.settings, "utf8")) as { computerUse?: boolean }).computerUse).toBe(true);
+    expect(await (await api("/api/computer/agent")).json()).toMatchObject({ enabled: true, local: false });
+    const quiet = requests.length;
+    await chat([]);
+    expect(computerTools(requests[quiet])).toEqual(["ox_computer_observe", "ox_computer_act", "ox_computer_open_app"]);
+    expect(mac.commands).toEqual([]);
+    expect(mac.messages.filter(message => message.type === "agent")).toEqual([{ type: "agent", on: false }]);
+    expect(JSON.stringify(requests)).not.toContain("data:image/jpeg");
+
+    // Turning it off at the Mac ends a task in progress, and the tools leave the chat.
+    hold = true;
+    const stopped = await chat([call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" }), call("observe")]);
+    for (const result of stopped.results.slice(1)) expect(parsed(result)).toEqual({ stopped: true });
+    expect(progress((await (await api(`/api/conversations/${stopped.id}`)).json()) as View)).toEqual([`Computer use was turned off on ${hostName}.`]);
+    const later = requests.length;
+    await chat([]);
+    expect(computerTools(requests[later])).toEqual([]);
+    await until(() => mac.messages.filter(message => message.type === "agent").at(-1)?.on === false, "the Mac to hear computer use is off");
+  });
+}, 60_000);
+
+test("Computer use UI CU-06/08/10/12/14 the turn-on row, the hand-over and paused cards and the Activity tab in the browser, in English and Chinese", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const shots = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    await fixture({ remote: true, rich: true, on: false }, async ({ origin, api, localCookie, bridge, chat }) => {
+      const desk = desktop();
+      let mac!: Bridge, poke = false;
+      mac = await bridge(ready, command => {
+        if (poke && command.op === "act" && command.action === "click") mac.send({ type: "local-input" });
+        return desk(command);
+      });
+      const conversation = async () => ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+      const onboarded = async (page: import("../../../../../apps/linux/node_modules/playwright-core").Page) => {
+        const start = page.getByTestId("onboarding-start");
+        if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+      };
+      const pair = async (width: number, language: "en" | "zh-Hans", colorScheme: "light" | "dark") => {
+        const context = await browser.newContext({ viewport: { width, height: 860 }, serviceWorkers: "block", colorScheme });
+        const page = await context.newPage();
+        await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+        const { code } = (await (await api("/api/devices/pairing", "POST")).json()) as { code: string };
+        await page.goto(origin); await page.evaluate(lang => localStorage.setItem("ox.language", lang), language); await page.reload();
+        await page.getByTestId("pair-code").fill(code); await page.getByTestId("pair-name").fill(`Phone ${width}`); await page.getByTestId("pair-submit").click();
+        await onboarded(page);
+        return { context, page };
+      };
+
+      // CU-14: This Mac turns it on in Settings › Host and connections, after reading what the chat's model provider sees.
+      const home = await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: "block", locale: "en-US" });
+      const [name, ...value] = localCookie.split("=");
+      await home.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+      const mine = await home.newPage();
+      await mine.goto(origin); await onboarded(mine);
+      await mine.goto(`${origin}/#/settings/connections`); await mine.reload();
+      const row = mine.getByTestId("connection-computer-use");
+      await row.waitFor();
+      for (const text of ["Let OpenOx use this Mac", "Off", "Turn on"]) expect(await row.innerText()).toContain(text);
+      await mine.getByTestId("connection-computer-use-switch").click();
+      const dialog = mine.getByTestId("computer-use-on-dialog");
+      await dialog.waitFor();
+      const warning = await dialog.innerText();
+      expect(warning).toContain("While it works on a task, the chat's model provider sees screenshots and an outline of the screen. Nothing is sent outside a task.");
+      if (shots) await mine.screenshot({ path: join(shots, "computer-use-turn-on-1280.png"), animations: "disabled" });
+      await dialog.getByTestId("dialog-confirm").click();
+      await mine.getByTestId("connection-computer-use").getByText("Turn off").waitFor();
+      expect(((await (await api("/api/computer/agent")).json()) as { enabled: boolean }).enabled).toBe(true);
+      await home.close();
+
+      // A paired device sees the state read-only; the hand-over card offers the Desktop page in control mode and Done.
+      const { context, page } = await pair(1280, "en", "light");
+      await page.goto(`${origin}/#/settings/connections`); await page.reload();
+      await page.getByTestId("connection-computer-use").waitFor();
+      for (const text of ["Let OpenOx use this Mac", "On"]) expect(await page.getByTestId("connection-computer-use").innerText()).toContain(text);
+      expect(await page.getByTestId("connection-computer-use-switch").count()).toBe(0);
+      const id = await conversation();
+      const handing = chat([call("open_app", { app: "QA Vault" }), call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "v1" }, text: "x" })],
+        { conversation: id, answer: () => undefined });
+      await page.goto(`${origin}/#/c/${id}`); await page.reload();
+      const card = page.getByTestId("pending-desktop");
+      await card.waitFor({ timeout: 15_000 });
+      expect(await card.locator(".request-title").innerText()).toBe("Your turn in QA Vault");
+      expect(await card.locator(".request-prompt").innerText())
+        .toBe(`Fill in "Master key" yourself on ${hostName} or from the Desktop page, then choose Done. The assistant never types passwords, codes or card details.`);
+      expect(await card.getByRole("button").allInnerTexts()).toEqual(["Open Desktop", "Done", "Cancel"]);
+      if (shots) await page.screenshot({ path: join(shots, "computer-use-handoff-1280.png"), animations: "disabled" });
+      await card.getByTestId("desktop-open").click();
+      await page.locator('[data-testid="desktop-page"][data-mode="control"]').waitFor();
+      await page.goto(`${origin}/#/c/${id}`);
+      await page.getByTestId("pending-desktop").getByTestId("desktop-done").click();
+      expect(parsed((await handing).results[2]!)).toMatchObject({ handedOff: true, app: vault });
+      await page.getByTestId("resolved-desktop").waitFor();
+
+      // CU-10: the agent panel's Activity names the app and the chat for each step.
+      const tab = page.getByTestId("muse-agent-activity");
+      if (!await tab.waitFor({ timeout: 3_000 }).then(() => true, () => false)) await page.locator('[data-testid="agent-presence-avatar"]:visible, [data-testid="muse-agent-open"]:visible').first().click();
+      await page.getByTestId("muse-agent-activity").click();
+      const activity = page.getByTestId("computer-activity");
+      await activity.waitFor();
+      expect(await page.getByTestId("computer-activity-heading").innerText()).toBe(`On ${hostName}`);
+      await activity.getByTestId("computer-action").first().filter({ hasText: "Handed to you in QA Vault" }).waitFor();
+      const rows = await activity.getByTestId("computer-action").allInnerTexts();
+      expect(rows.map(text => text.split("\n")[0])).toEqual(["Handed to you in QA Vault", "Looked at QA Vault", "Opened QA Vault"]);
+      if (shots) await page.screenshot({ path: join(shots, "computer-use-activity-1280.png"), animations: "disabled" });
+      await context.close();
+
+      // CU-12 in Chinese on a phone: the paused card and Continue.
+      const phone = await pair(390, "zh-Hans", "dark");
+      poke = true;
+      const pausedID = await conversation();
+      const pausing = chat([call("open_app", { app: "QA Notes" }), call("act", { action: "click", target: { x: 0.5, y: 0.5 } }), call("act", { action: "type", text: "Eggs" })],
+        { conversation: pausedID, answer: () => undefined });
+      await phone.page.goto(`${origin}/#/c/${pausedID}`); await phone.page.reload();
+      const paused = phone.page.getByTestId("pending-desktop");
+      await paused.waitFor({ timeout: 15_000 });
+      expect(await paused.locator(".request-title").innerText()).toBe("你在使用 Mac，已暂停");
+      expect(await paused.locator(".request-prompt").innerText()).toBe(`有人正在使用 ${hostName} 的鼠标或键盘。用完后点“继续”，OpenOx 会先重新查看屏幕，再进行下一步。`);
+      expect(await paused.getByRole("button").allInnerTexts()).toEqual(["打开桌面", "继续", "取消"]);
+      expect(await phone.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      if (shots) await phone.page.screenshot({ path: join(shots, "computer-use-paused-390-zh-dark.png"), animations: "disabled" });
+      await paused.getByTestId("desktop-done").click();
+      expect(parsed((await pausing).results[2]!)).toEqual({ paused: true });
+      poke = false;
+      await phone.context.close();
+    });
+  } finally { await browser.close(); }
+}, 180_000);

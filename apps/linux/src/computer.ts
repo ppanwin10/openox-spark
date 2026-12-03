@@ -3,7 +3,7 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { localDeviceID, requestToken, type DeviceInfo } from "./auth";
-import { remoteControlEnabled } from "./config";
+import { computerUseEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host } from "./host";
 import { HTTPError, json, payload } from "./http";
 
@@ -25,8 +25,12 @@ export type DesktopInput =
 type Touch = { pending: (Point & { at: number }) | null; dragging: boolean; last: Point | null; pair: Point | null; display: number | undefined };
 export type CommandResult = { ok: true; data: unknown } | { ok: false; error: string; message?: string };
 /** A preview is the Host computer's own view of its screens: no session, no input, about a frame a second. */
-type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since: number; width: number; height: number; preview: boolean; touch: Touch;
+type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since: number; width: number; height: number; preview: boolean; touch: Touch; control: boolean;
   frame(frame: Frame): void; notice(event: string, data: unknown): void; end(reason: EndReason): void };
+type AgentState = { kind: "working" } | { kind: "paused"; by: "local" | "control" } | { kind: "stopped"; by: "mac" | "off" };
+export interface AgentTask { readonly conversation: number; readonly chat: string; readonly stopped: AbortSignal; state: AgentState; asking: number; quietUntil: number }
+type AgentApp = { name: string; bundleID: string };
+type AgentAction = { at: string; conversation: number; chat: string; app: AgentApp | null; action: string };
 
 const encoder = new TextEncoder();
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -37,6 +41,15 @@ const specialKeys = new Set(["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "
 const keyModifiers = new Set(["ControlOrMeta", "Control", "Alt", "Shift"]);
 const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const holdForRightClick = 600, dragStart = 0.012, previewInterval = 1_000;
+const appRules: ReadonlySet<string> = new Set<AppRule>(["allow", "ask", "block"]);
+const bundleID = /^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$/;
+
+function appPolicy(value: unknown): AppPolicy | null {
+  if (!isObject(value) || (value.mode !== "all" && value.mode !== "allowlist") || !isObject(value.rules)) return null;
+  const rules = Object.entries(value.rules);
+  if (rules.length > 500 || !rules.every(([id, rule]) => bundleID.test(id) && typeof rule === "string" && appRules.has(rule))) return null;
+  return { mode: value.mode, rules: Object.fromEntries(rules) as Record<string, AppRule> };
+}
 
 /** Keys a viewer may send: special keys, letters, digits, punctuation and F1–F12, with Command/Control/Option/Shift. */
 export function isDesktopKey(key: string) {
@@ -104,9 +117,13 @@ export class Computer {
   private readonly frameSizes = new Map<number | undefined, Size>();
   /** Each display's newest frame, for a viewer that joins while nothing on the screen changes (the bridge sends frames only on change). */
   private readonly latest = new Map<number | undefined, Frame>();
-  private sent = { capture: "", sessions: "", enabled: "" };
+  private sent = { capture: "", sessions: "", enabled: "", agent: "" };
   private readonly pending = new Map<string, (result: CommandResult) => void>();
   private commands = 0;
+  private task: (AgentTask & { readonly stop: AbortController }) | null = null;
+  private readonly actions: AgentAction[] = [];
+  private watching?: ReturnType<typeof setInterval>;
+  private announcing?: ReturnType<typeof setTimeout>;
 
   private constructor(host: Host, secret: Buffer) {
     this.host = host;
@@ -131,6 +148,84 @@ export class Computer {
   get enabled() { return remoteControlEnabled() && this.host.settings.remoteControl === true; }
 
   get desktop() { return { bridge: !!this.bridge, ...this.state }; }
+
+  get agentEnabled() { return computerUseEnabled() && this.host.settings.computerUse === true; }
+
+  get agentTask(): AgentTask | null { return this.task; }
+
+  get appPolicy(): AppPolicy { return this.host.settings.computerUseApps ?? { mode: "all", rules: {} }; }
+
+  get controllers() { return [...new Set([...this.viewers.values()].filter(viewer => viewer.control).map(viewer => viewer.device.name))]; }
+
+  beginAgent(conversation: number, chat: string): AgentTask | null {
+    if (this.task && this.task.conversation !== conversation && !this.running(this.task.conversation)) this.endAgent();
+    if (this.task) return this.task.conversation === conversation ? this.task : null;
+    const stop = new AbortController();
+    this.task = { conversation, chat, stopped: stop.signal, stop, state: { kind: "working" }, asking: 0, quietUntil: 0 };
+    this.watching = setInterval(() => { if (this.task && !this.running(this.task.conversation)) this.endAgent(); }, 500);
+    this.watching.unref?.();
+    this.host.logs.info("computer", `agent started conversation=${conversation}`);
+    this.sync();
+    this.agentChanged();
+    return this.task;
+  }
+
+  turnStarted(conversation: number) {
+    if (this.task?.conversation === conversation && !this.running(conversation)) this.endAgent();
+  }
+
+  stopAgent(by: "mac" | "off") {
+    const task = this.task;
+    if (!task || task.state.kind === "stopped") return;
+    task.state = { kind: "stopped", by };
+    this.host.logs.info("computer", `agent stopped ${by === "mac" ? "at the Mac" : "as computer use was turned off"} conversation=${task.conversation}`);
+    task.stop.abort(by);
+    this.sync();
+    this.agentChanged();
+  }
+
+  recordAgent(conversation: number, app: AgentApp | null, action: string) {
+    if (this.task?.conversation !== conversation) return;
+    this.actions.push({ at: new Date().toISOString(), conversation, chat: this.task.chat, app: app && { name: app.name, bundleID: app.bundleID }, action });
+    if (this.actions.length > 50) this.actions.shift();
+    this.agentChanged();
+  }
+
+  private running(conversation: number) {
+    try { return this.host.profile.busy(conversation); } catch { return false; }
+  }
+
+  private endAgent() {
+    clearInterval(this.watching);
+    const task = this.task;
+    this.task = null;
+    if (task) this.host.logs.info("computer", `agent ended conversation=${task.conversation}`);
+    this.sync();
+    this.agentChanged();
+  }
+
+  private interrupt(by: "local" | "control") {
+    const task = this.task;
+    if (!task || task.state.kind !== "working" || task.asking > 0 || Date.now() < task.quietUntil) return;
+    task.state = { kind: "paused", by };
+    this.host.logs.info("computer", `agent paused conversation=${task.conversation} by=${by}`);
+    this.agentChanged();
+  }
+
+  private agentChanged() {
+    if (!computerUseEnabled()) return;
+    clearTimeout(this.announcing);
+    this.announcing = setTimeout(() => {
+      this.host.emit({ type: "computer" });
+      for (const viewer of this.viewers.values()) viewer.notice("status", this.status(viewer.device));
+    }, 200);
+    this.announcing.unref?.();
+  }
+
+  private agentStatus(device: DeviceInfo) {
+    return { name: this.host.hostID, enabled: this.agentEnabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
+      local: device.id === localDeviceID, task: this.task && { conversation: this.task.conversation, chat: this.task.chat, state: this.task.state.kind }, actions: [...this.actions].reverse() };
+  }
 
   /** Computer use: one request to the bridge and its reply; a lost bridge or no reply in time answers "bridge". */
   command(op: string, args: Record<string, unknown> = {}, timeoutMs = 15_000) {
@@ -157,7 +252,7 @@ export class Computer {
   opened(socket: ServerWebSocket<BridgeSocket>) {
     if (this.bridge) { socket.close(4409, "Another bridge is connected"); return; }
     this.bridge = socket;
-    this.sent = { capture: "", sessions: "", enabled: "" };
+    this.sent = { capture: "", sessions: "", enabled: "", agent: "" };
     this.host.logs.info("computer", "bridge connected");
     this.sync();
   }
@@ -190,6 +285,10 @@ export class Computer {
     } else if (value.type === "stop") {
       this.host.logs.info("computer", "remote sessions stopped at the Host computer");
       this.endAll("stopped");
+    } else if (value.type === "agent-stop") {
+      this.stopAgent("mac");
+    } else if (value.type === "local-input") {
+      this.interrupt("local");
     } else if (value.type === "result" && typeof value.id === "string") {
       this.pending.get(value.id)?.(value.ok === true ? { ok: true, data: value.data ?? null }
         : { ok: false, error: typeof value.error === "string" && value.error ? value.error : "failed", ...(typeof value.message === "string" ? { message: value.message } : {}) });
@@ -200,12 +299,14 @@ export class Computer {
     return { name: this.host.hostID, enabled: this.enabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
       display: this.state.display, displays: this.state.displays, local: device.id === localDeviceID,
       sessions: [...this.viewers.values()].filter(viewer => !viewer.preview)
-        .map(viewer => ({ device: viewer.device.name, since: new Date(viewer.since).toISOString(), you: viewer.device.id === device.id })) };
+        .map(viewer => ({ device: viewer.device.name, since: new Date(viewer.since).toISOString(), you: viewer.device.id === device.id })),
+      ...computerUseEnabled() ? { agent: this.task && { chat: this.task.chat, state: this.task.state.kind } } : {} };
   }
 
   async route(request: Request, url: URL, parts: string[], device: DeviceInfo) {
     const [action, sub, ...rest] = parts;
     if (rest.length) throw new HTTPError(404, "Not found");
+    if (action === "agent" && computerUseEnabled()) return await this.agentRoute(request, sub, device);
     if (!action && request.method === "GET") return json(this.status(device));
     if (action === "remote" && !sub && request.method === "PUT") {
       if (device.id !== localDeviceID) throw new HTTPError(403, "Turn remote control on or off at the Host computer.");
@@ -226,6 +327,32 @@ export class Computer {
     }
     if (action === "screen" && sub === "stream" && request.method === "GET") return this.stream(request, url, device);
     if (action === "screen" && sub === "input" && request.method === "POST") return await this.input(request, device);
+    if (action === "screen" && sub === "control" && request.method === "PUT" && computerUseEnabled()) return await this.control(request, device);
+    throw new HTTPError(404, "Not found");
+  }
+
+  private async agentRoute(request: Request, sub: string | undefined, device: DeviceInfo) {
+    const local = device.id === localDeviceID;
+    if (!sub && request.method === "GET") return json(this.agentStatus(device));
+    if (!sub && request.method === "PUT") {
+      if (!local) throw new HTTPError(403, "Turn computer use on or off at the Host computer.");
+      const body = await payload<{ enabled?: unknown }>(request);
+      if (typeof body.enabled !== "boolean") throw new HTTPError(400, "Send whether computer use is on.");
+      await this.host.updateSettings({ computerUse: body.enabled });
+      this.host.logs.info("computer", `computer use turned ${body.enabled ? "on" : "off"}`);
+      if (!body.enabled) this.stopAgent("off");
+      this.agentChanged();
+      return json(this.agentStatus(device));
+    }
+    if (sub === "apps" && request.method === "GET") return json(this.appPolicy);
+    if (sub === "apps" && request.method === "PUT") {
+      if (!local) throw new HTTPError(403, "Change which apps the assistant may use at the Host computer.");
+      const policy = appPolicy(await payload(request));
+      if (!policy) throw new HTTPError(400, "Send a mode (all or allowlist) and rules that map app bundle IDs to allow, ask or block.");
+      await this.host.updateSettings({ computerUseApps: policy });
+      this.host.logs.info("computer", `app policy mode=${policy.mode} rules=${Object.keys(policy.rules).length}`);
+      return json(policy);
+    }
     throw new HTTPError(404, "Not found");
   }
 
@@ -245,7 +372,7 @@ export class Computer {
     const deliver = (frame: Frame) => { frames.set(frame.display, frame); wake?.(); };
     const limit = preview ? throttled(deliver, previewInterval) : undefined;
     const viewer: Viewer = { id: crypto.randomUUID(), device, token: requestToken(request, this.host.browserCookieName), since: Date.now(), width, height, preview,
-      touch: { pending: null, dragging: false, last: null, pair: null, display: undefined },
+      touch: { pending: null, dragging: false, last: null, pair: null, display: undefined }, control: false,
       frame: limit?.push ?? deliver,
       notice: (event, data) => { notices.push({ event, data }); wake?.(); },
       end: reason => { ending ??= reason; wake?.(); } };
@@ -258,6 +385,7 @@ export class Computer {
       if (this.viewers.delete(viewer.id)) {
         this.host.logs.info("computer", `${kind} ended device=${device.id} reason=${ending ?? "closed"}`);
         this.sync();
+        if (viewer.control) this.agentChanged();
       }
       wake?.();
     };
@@ -295,8 +423,27 @@ export class Computer {
     const viewer = [...this.viewers.values()].filter(item => item.device.id === device.id && !item.preview).at(-1);
     if (!viewer || !this.bridge || !this.enabled) throw new HTTPError(409, "Open the Desktop page to control this computer.");
     if (!this.state.accessibility) throw new HTTPError(409, "Allow Accessibility for OpenOx on the Host computer.");
-    for (const event of this.translate(viewer, body)) this.bridge.send(JSON.stringify({ type: "input", event }));
+    const events = this.translate(viewer, body);
+    this.take(viewer, true);
+    for (const event of events) this.bridge.send(JSON.stringify({ type: "input", event }));
     return json({ ok: true });
+  }
+
+  private async control(request: Request, device: DeviceInfo) {
+    const body = await payload<{ on?: unknown }>(request);
+    if (typeof body.on !== "boolean") throw new HTTPError(400, "Send whether this device is in control.");
+    const viewer = [...this.viewers.values()].filter(item => item.device.id === device.id && !item.preview).at(-1);
+    if (!viewer) throw new HTTPError(409, "Open the Desktop page to control this computer.");
+    this.take(viewer, body.on);
+    return json({ ok: true });
+  }
+
+  private take(viewer: Viewer, on: boolean) {
+    if (viewer.control === on || !computerUseEnabled()) return;
+    viewer.control = on;
+    this.host.logs.info("computer", `remote control ${on ? "taken" : "ended"} device=${viewer.device.id}`);
+    if (on) this.interrupt("control");
+    this.agentChanged();
   }
 
   /** The display that pointer input targets: none means the main display, and an ID must be one the bridge reported. */
@@ -419,8 +566,10 @@ export class Computer {
     const capture = JSON.stringify(capturing ? this.capture(viewers, watchers.length ? 10 : 1) : { type: "capture", on: false });
     const sessions = JSON.stringify({ type: "sessions", devices: [...new Set(watchers.map(item => item.device.name))] });
     const enabled = JSON.stringify({ type: "enabled", on: this.enabled });
-    for (const [key, value] of [["enabled", enabled], ["capture", capture], ["sessions", sessions]] as const) {
-      if (this.sent[key] !== value) { this.sent[key] = value; this.bridge.send(value); }
+    const task = this.task?.state.kind === "stopped" ? null : this.task;
+    const agent = computerUseEnabled() ? JSON.stringify(task ? { type: "agent", on: true, chat: task.chat } : { type: "agent", on: false }) : "";
+    for (const [key, value] of [["enabled", enabled], ["capture", capture], ["sessions", sessions], ["agent", agent]] as const) {
+      if (value && this.sent[key] !== value) { this.sent[key] = value; this.bridge.send(value); }
     }
   }
 

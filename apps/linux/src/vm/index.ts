@@ -71,6 +71,7 @@ export async function createVM(context: VMContext, factories: readonly VMFactory
     ...(modules.some(module => module.afterFunction) ? { afterFunction: async (call: FunctionCall, result: unknown) => { for (const module of modules) await module.afterFunction?.(call, result); } } : {}),
     ...(modules.some(module => module.beforeModelRequest) ? { beforeModelRequest: async (id: number) => { for (const module of modules) await module.beforeModelRequest?.(id); } } : {}),
     ...(modules.some(module => module.transientImages) ? { transientImages: (id: number) => modules.flatMap(module => module.transientImages?.(id) ?? []) } : {}),
+    ...(modules.some(module => module.hiddenFunctions) ? { hiddenFunctions: () => modules.flatMap(module => module.hiddenFunctions?.() ?? []) } : {}),
     skills: async () => (await Promise.all(modules.map(module => module.skills?.() ?? Promise.resolve([])))).flat(),
     disabledSkills: () => new Set(modules.flatMap(module => [...module.disabledSkills?.() ?? []])),
     skillUsed: name => { for (const module of modules) module.skillUsed?.(name); },

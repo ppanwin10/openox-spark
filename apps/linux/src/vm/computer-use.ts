@@ -1,18 +1,23 @@
-import { OxError, type FunctionCall } from "@openox/agent/linux";
+import { OxError, type FunctionCall, type PromptRequest } from "@openox/agent/linux";
 import { computerUseEnabled } from "../config";
-import { isDesktopKey, type CommandResult, type Computer } from "../computer";
+import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
 import type { VMFactory } from "./context";
 import { acceptsImages } from "./web/attach";
 
 type App = { name: string; bundleID: string; pid: number };
+type Named = { name: string; bundleID?: string };
 type Front = { app: App | null; window: { title: string } | null };
 type Point = { x: number; y: number };
 type Element = Point & { id: string; role: string; label: string; value?: string; secure?: true; enabled?: false; width: number; height: number };
 type Observation = Front & { id: string; conversation: number; elements: Map<string, Element>; screenshot?: string };
+type Interrupted = { stopped: true } | { paused: true };
+type Category = "delete" | "terminal" | "settings" | "install";
+type Verdict = "allow" | "ask" | "block" | "outside" | "unknown";
 
 const limits = { elements: 150, label: 200, value: 1_000, outline: 36_000, screenshot: 5_000_000 };
+const quiet = 1_500;
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown, limit: number) => typeof value === "string" ? value.slice(0, limit) : "";
 const fraction = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? Math.round(Math.min(Math.max(value, 0), 1) * 1_000) / 1_000 : 0;
@@ -25,6 +30,43 @@ const jpeg = (value: unknown): value is string => typeof value === "string" && v
 const secret = (element: Element) => element.secure === true || secretField.test(element.label);
 const character = (key: string) => /^(?:Shift\+)?(?:[^+]|Space)$/.test(key);
 
+const terminals = new Set(["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "dev.warp.Warp", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
+  "org.alacritty", "io.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", "org.tabby"]);
+const installers = new Set(["com.apple.installer", "com.apple.DiskImageMounter"]);
+const packageFile = /\.(?:m?pkg|dmg)$/i;
+const deleteLabel = /\b(?:move to (?:the )?(?:trash|bin)|empty (?:the )?(?:trash|bin)|delete|erase)\b|移到废纸篓|清倒废纸篓|删除|抹掉/i;
+const reasons: Record<Category, string> = { delete: "Delete files", terminal: "Run a command", settings: "Change system settings", install: "Install software" };
+const keySymbols: Record<string, string> = { ControlOrMeta: "⌘", Control: "⌃", Alt: "⌥", Shift: "⇧", Enter: "↩", Backspace: "⌫", Delete: "⌦", Tab: "⇥", Escape: "⎋",
+  ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", Home: "↖", End: "↘", PageUp: "⇞", PageDown: "⇟" };
+const keyName = (key: string) => key.split("+").map(part => keySymbols[part] ?? (part.length === 1 ? part.toUpperCase() : part)).join("");
+const isTerminal = (app: Named | null) => !!app && (terminals.has(app.bundleID ?? "") || /^(?:terminal|iterm2?|warp|ghostty|kitty|alacritty|wezterm|hyper|tabby)$/i.test(app.name));
+const isSettings = (app: Named | null) => !!app && (app.bundleID === "com.apple.systempreferences" || /^system (?:settings|preferences)$/i.test(app.name));
+const isInstaller = (app: Named | null) => !!app && (installers.has(app.bundleID ?? "") || packageFile.test(app.name) || /\binstall(?:er)?\b/i.test(app.name));
+
+function category(action: string, key: string, typed: string, subject: Element | undefined, app: App | null): Category | undefined {
+  const parts = key.split("+"), base = parts.at(-1)!;
+  const opens = action === "double_click" || action === "press" && ["Enter", "ControlOrMeta+o", "ControlOrMeta+ArrowDown"].includes(key);
+  if (isInstaller(app) || opens && packageFile.test(subject?.label ?? "")) return "install";
+  if (isSettings(app)) return "settings";
+  if (isTerminal(app) && (action === "press" && base === "Enter" || action === "type" && /[\r\n]/.test(typed))) return "terminal";
+  if (app?.bundleID !== "com.apple.finder") return undefined;
+  const chosen = ["click", "double_click"].includes(action) || action === "press" && ["Enter", "Space"].includes(key);
+  return chosen && deleteLabel.test(subject?.label ?? "") || action === "press" && parts.includes("ControlOrMeta") && ["Backspace", "Delete"].includes(base) ? "delete" : undefined;
+}
+
+function stepLine(action: string, subject: Element | undefined, key: string, typed: string) {
+  const label = subject?.label;
+  switch (action) {
+    case "click": return label ? `Click "${label}"` : "Click a point on the screen";
+    case "double_click": return label ? `Double-click "${label}"` : "Double-click a point on the screen";
+    case "right_click": return label ? `Right-click "${label}"` : "Right-click a point on the screen";
+    case "type": return `Type "${typed.replace(/\r?\n|\r/g, "↵").slice(0, 200)}"`;
+    case "press": return label && key === "Enter" ? `Press Enter on "${label}"` : `Press ${keyName(key)}`;
+    case "scroll": return "Scroll";
+    default: return "Drag";
+  }
+}
+
 function elementOf(raw: unknown): Element | undefined {
   if (!isObject(raw) || typeof raw.id !== "string" || !raw.id || raw.id.length > 128) return undefined;
   const label = text(raw.label, limits.label), secure = raw.secure === true || secretField.test(label);
@@ -36,10 +78,10 @@ function elementOf(raw: unknown): Element | undefined {
 /** Decision 0049, computer use: the agent sees and acts in the Host Mac's apps through the OpenOx Mac app's bridge, with the Browser rules (0045). */
 export const computerUseModule: VMFactory = context => {
   if (!computerUseEnabled()) return {};
-  const host = context.hostID, approvals = Approvals.for(context.paths.state);
+  const host = context.hostID, approvals = Approvals.for(context.paths.state), announced = new WeakSet<AgentTask>();
   let latest: Observation | undefined, front: Front = { app: null, window: null }, focused: { conversation: number; element?: Element } | undefined;
-  const log = (call: FunctionCall, op: string, app: App | null, detail = "") =>
-    context.logs.info("computer", `${op} conversation=${call.conversationId} app=${JSON.stringify(app?.name ?? "")} bundle=${app?.bundleID ?? "none"}${detail}`);
+  const log = (call: FunctionCall, op: string, app: Named | null, detail = "") =>
+    context.logs.info("computer", `${op} conversation=${call.conversationId} app=${JSON.stringify(app?.name ?? "")} bundle=${app?.bundleID || "none"}${detail}`);
   const problem = (error: string, op: "observe" | "open_app" | "act", message?: string) => {
     switch (error) {
       case "no_screen": return new OxError("unavailable", `Allow Screen Recording for OpenOx on ${host} so the assistant can see the screen. Nothing was captured.`,
@@ -55,120 +97,261 @@ export const computerUseModule: VMFactory = context => {
         "Observe the screen before trying again.");
     }
   };
-  const refuse = (label: string | undefined, app: App | null) => new OxError("permission_denied",
-    `${label ? `"${label}"` : "This field"}${app ? ` in ${app.name}` : ""} takes a password, code or card detail, which the assistant never types. Nothing was typed.`,
-    "Ask the user to type it themselves on the Mac, then continue.");
-  const ready = async (call: FunctionCall, need: "screen" | "accessibility") => {
+  const forget = (conversation: number) => {
+    if (latest?.conversation === conversation) latest = undefined;
+    if (focused?.conversation === conversation) focused = undefined;
+  };
+  const allowed = async (call: FunctionCall) => {
     if (approvals.scheduled(call) || context.goalTask?.(call.conversationId) || await approvals.discoveryRun?.(call.conversationId)) {
       throw new OxError("permission_denied", "The assistant uses this computer only in chats the user starts.", "Tell the user to ask for this in a chat.");
     }
-    const computer = context.computer?.(), state = computer?.desktop, op = need === "screen" ? "observe" : "act";
-    if (!computer || !state?.bridge) throw problem("bridge", op);
+  };
+  const ready = (computer: Computer, need: "screen" | "accessibility") => {
+    const state = computer.desktop, op = need === "screen" ? "observe" : "act";
+    if (!state.bridge) throw problem("bridge", op);
     if (state.locked) throw problem("locked", op);
     if (need === "screen" ? !state.screen : !state.accessibility) throw problem(need === "screen" ? "no_screen" : "no_accessibility", op);
-    return computer;
   };
-  const send = (call: FunctionCall, computer: Computer, op: string, args: Record<string, unknown>) => call.untimed(() => new Promise<CommandResult>((resolve, reject) => {
-    const abort = () => reject(new OxError("cancelled", "The run stopped before the computer answered.", "Observe the screen before doing anything else; the step may have happened."));
-    if (call.signal.aborted) return abort();
-    call.signal.addEventListener("abort", abort, { once: true });
-    void computer.command(op, args).then(resolve).finally(() => call.signal.removeEventListener("abort", abort));
-  }));
+  const halted = async (call: FunctionCall, task: AgentTask): Promise<Interrupted> => {
+    const off = task.stopped.reason === "off";
+    if (!announced.has(task)) {
+      announced.add(task);
+      await call.update({ message: off ? `Computer use was turned off on ${host}.` : `Stopped at ${host}.` });
+      context.computer?.()?.recordAgent(task.conversation, front.app, "stopped");
+    }
+    log(call, "stopped", front.app, ` by=${off ? "off" : "mac"}`);
+    return { stopped: true };
+  };
+  const ask = async (call: FunctionCall, task: AgentTask, request: PromptRequest, action?: string) => {
+    task.asking++;
+    const before = call.profile.pendingPrompt(call.conversationId)?.id;
+    const answered = action ? approvalAnswer(call, action, "once", request) : call.untimed(() => call.ask(request));
+    const prompt = call.profile.pendingPrompt(call.conversationId)?.id;
+    const withdraw = () => { if (prompt && prompt !== before) call.profile.cancelPrompt(call.conversationId, prompt); };
+    if (task.stopped.aborted) withdraw();
+    else task.stopped.addEventListener("abort", withdraw, { once: true });
+    try { return await answered; }
+    finally {
+      task.asking--;
+      task.quietUntil = Date.now() + quiet;
+      task.stopped.removeEventListener("abort", withdraw);
+    }
+  };
+  const pause = async (call: FunctionCall, computer: Computer, task: AgentTask): Promise<Interrupted | undefined> => {
+    let paused = false;
+    for (;;) {
+      const controllers = computer.controllers;
+      if (task.stopped.aborted) return halted(call, task);
+      if (task.state.kind !== "paused" && !controllers.length) {
+        if (paused) computer.recordAgent(call.conversationId, front.app, "paused");
+        return paused ? { paused: true } : undefined;
+      }
+      paused = true;
+      const by = controllers.length ? "control" : "local";
+      task.state = { kind: "paused", by };
+      const answer = await ask(call, task, { kind: "page", title: "Paused while you use the Mac", page: "desktop", done: "Continue",
+        body: controllers.length ? `${controllers[0]} is in control of ${host}. End control on the Desktop page, then choose Continue.`
+          : `Someone is using the mouse or keyboard on ${host}. When you're done, choose Continue and OpenOx looks at the screen again before its next step.` });
+      log(call, "paused", front.app, ` by=${by} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
+      if (task.stopped.aborted) return halted(call, task);
+      if (answer.kind !== "answer") throw new OxError("cancelled", "The user stopped this computer task. Nothing more was sent.", "Stop. Don't use the computer again unless the user asks.");
+      task.state = { kind: "working" };
+      forget(call.conversationId);
+    }
+  };
+  const begin = async (call: FunctionCall, need: "screen" | "accessibility"): Promise<{ computer: Computer; task: AgentTask; result?: undefined } | { result: Interrupted }> => {
+    await allowed(call);
+    const computer = context.computer?.(), current = computer?.agentTask;
+    if (current?.conversation === call.conversationId && current.stopped.aborted) return { result: await halted(call, current) };
+    if (!computer?.agentEnabled) throw new OxError("unavailable", `Computer use is off on ${host}. Nothing was sent.`,
+      "Tell the user to turn on \"Let OpenOx use this Mac\" in Settings › Host and connections on that Mac.");
+    ready(computer, need);
+    const chat = current?.conversation === call.conversationId ? current.chat : (await call.profile.summary(call.conversationId)).title;
+    const task = computer.beginAgent(call.conversationId, chat);
+    if (!task) throw new OxError("unavailable", `OpenOx is using ${host} in another chat right now. Nothing was done.`, "Tell the user to try again when that chat is done.");
+    const result = await pause(call, computer, task);
+    return result ? { result } : { computer, task };
+  };
+  const send = (call: FunctionCall, computer: Computer, task: AgentTask, op: string, args: Record<string, unknown>) =>
+    call.untimed(() => new Promise<CommandResult | "stopped">((resolve, reject) => {
+      const abort = () => reject(new OxError("cancelled", "The run stopped before the computer answered.", "Observe the screen before doing anything else; the step may have happened."));
+      const stop = () => resolve("stopped");
+      if (call.signal.aborted) return abort();
+      if (task.stopped.aborted) return stop();
+      call.signal.addEventListener("abort", abort, { once: true });
+      task.stopped.addEventListener("abort", stop, { once: true });
+      void computer.command(op, args).then(resolve).finally(() => { call.signal.removeEventListener("abort", abort); task.stopped.removeEventListener("abort", stop); });
+    }));
+  const verdict = (computer: Computer, app: Named | null): Verdict => {
+    const policy = computer.appPolicy, rule = app?.bundleID ? policy.rules[app.bundleID] : undefined;
+    return rule ?? (policy.mode === "allowlist" ? app?.bundleID ? "outside" : "unknown" : "allow");
+  };
+  const enforce = async (call: FunctionCall, computer: Computer, apps: (Named | null)[]) => {
+    let asking: Named | undefined;
+    for (const app of apps) {
+      const found = verdict(computer, app);
+      if (found === "ask") asking ??= app!;
+      else if (found !== "allow") {
+        await recordApproval(call, "ox.computer.app", "blockedByPolicy", "action");
+        log(call, "refused", app, ` policy=${found}`);
+        const recovery = "Tell the user. They choose which apps the assistant may use at the Mac.";
+        throw found === "block" ? new OxError("permission_denied", `${app!.name} is blocked on ${host}, so the assistant can't use it. Nothing was done.`, recovery)
+          : found === "outside" ? new OxError("permission_denied", `${app!.name} isn't on ${host}'s list of apps the assistant may use. Nothing was done.`, recovery)
+          : new OxError("permission_denied", `${host} lets the assistant use only some apps, and it can't tell which app is in front. Nothing was done.`, "Call ox.computer.observe first.");
+      }
+    }
+    return asking;
+  };
+  const handOver = async (call: FunctionCall, computer: Computer, task: AgentTask, app: App | null, reason: "secure" | "commit", what: string | undefined) => {
+    const where = app?.name ?? "the app in front", desktop = computer.enabled ? " or from the Desktop page" : "";
+    const body = reason === "secure" ? `Fill in ${what ? `"${what}"` : "this field"} yourself on ${host}${desktop}, then choose Done. The assistant never types passwords, codes or card details.`
+      : `${what}: do this step yourself on ${host}${desktop}, then choose Done.`;
+    const answer = await ask(call, task, { kind: "page", title: `Your turn in ${where}`, body, page: "desktop", done: "Done" });
+    log(call, "handoff", app, ` reason=${reason} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
+    if (task.stopped.aborted) return halted(call, task);
+    if (answer.kind !== "answer") throw new OxError("cancelled", `The user cancelled this step. Nothing was sent to ${where}.`, "Stop. Do not repeat it unless the user asks.");
+    forget(call.conversationId);
+    computer.recordAgent(call.conversationId, app, "handoff");
+    return { handedOff: true as const, ...front };
+  };
+  const confirm = async (call: FunctionCall, task: AgentTask, app: Named | null, lines: string[], action: string, reason: string | undefined, handable: boolean) => {
+    const where = app?.name ?? "the app in front";
+    const answer = await ask(call, task, { kind: "approval", title: `Confirm in ${where}`, body: lines.join("\n"),
+      options: handable ? ["Approve once", "I'll do it myself", "Deny"] : ["Approve once", "Deny"] }, action);
+    log(call, reason ? "ask" : "commit", app, `${reason ? ` reason=${reason}` : ""} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
+    if (task.stopped.aborted) { await recordApproval(call, action, "cancelled", "once"); return halted(call, task); }
+    if (answer.kind !== "answer") {
+      await recordApproval(call, action, "cancelled", "once");
+      throw new OxError("cancelled", `The step was cancelled. Nothing was sent to ${where}.`, "Stop. Do not repeat it unless the user asks.");
+    }
+    await recordApproval(call, action, answer.text === "Approve once" ? "approved" : "denied", "once");
+    if (answer.text === "Approve once") return "approved" as const;
+    if (handable && answer.text === "I'll do it myself") return "handover" as const;
+    throw new OxError("permission_denied", `The user declined this step. Nothing was sent to ${where}.`, "Stop this step. Do not retry it unless the user asks.");
+  };
   const at = (point: Point, conversation: number) => latest?.conversation !== conversation ? undefined : [...latest.elements.values()]
     .filter(item => point.x >= item.x && point.x <= item.x + item.width && point.y >= item.y && point.y <= item.y + item.height)
     .sort((a, b) => a.width * a.height - b.width * b.height)[0];
+  const handlers: Record<string, (call: FunctionCall) => Promise<unknown>> = {
+    "ox.computer.observe": async call => {
+      const begun = await begin(call, "screen");
+      if (begun.result) return begun.result;
+      const { computer, task } = begun;
+      const images = call.args.screenshot !== false && await acceptsImages(call, context);
+      const result = await send(call, computer, task, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: limits.elements });
+      if (result === "stopped") return halted(call, task);
+      if (!result.ok) { log(call, "observe", front.app, ` error=${result.error}`); throw problem(result.error, "observe", result.message); }
+      const data = isObject(result.data) ? result.data : {};
+      const observation: Observation = { id: `observation-${crypto.randomUUID()}`, conversation: call.conversationId, app: appOf(data.app), window: windowOf(data.window), elements: new Map() };
+      front = { app: observation.app, window: observation.window };
+      if (!["allow", "ask"].includes(verdict(computer, observation.app))) {
+        forget(call.conversationId);
+        await enforce(call, computer, [observation.app]);
+      }
+      let truncated = data.truncated === true, size = 0;
+      for (const element of (Array.isArray(data.elements) ? data.elements : []).map(elementOf)) {
+        if (!element || observation.elements.has(element.id)) continue;
+        size += Buffer.byteLength(JSON.stringify(element)) + 80;
+        if (observation.elements.size >= limits.elements || size > limits.outline) { truncated = true; break; }
+        observation.elements.set(element.id, element);
+      }
+      const screenshot = images && jpeg(data.screenshot) ? data.screenshot : undefined;
+      latest = { ...observation, ...(screenshot ? { screenshot } : {}) };
+      log(call, "observe", observation.app, ` elements=${observation.elements.size}${truncated ? " truncated" : ""}${screenshot ? " screenshot" : ""}`);
+      computer.recordAgent(call.conversationId, observation.app, "observe");
+      return { observation: observation.id, app: observation.app, window: observation.window, display: displayOf(data.display), elements: [...observation.elements.values()], truncated,
+        screenshot: screenshot ? "attached" : call.args.screenshot === false ? "not requested" : images ? "not available from the Mac" : "not available: this chat's model doesn't accept images" };
+    },
+    "ox.computer.open_app": async call => {
+      const begun = await begin(call, "accessibility");
+      if (begun.result) return begun.result;
+      const { computer, task } = begun, name = String(call.args.app).trim(), policy = computer.appPolicy;
+      const missing = (result: Exclude<CommandResult, { ok: true }>) => {
+        log(call, "open_app", front.app, ` error=${result.error}`);
+        return problem(result.error, "open_app", result.error === "not_found" ? `No app called "${name}" is on ${host}.` : result.message);
+      };
+      let target: Named = { name };
+      if (policy.mode === "allowlist" || Object.keys(policy.rules).length) {
+        const resolved = await send(call, computer, task, "open_app", { app: name, resolve: true });
+        if (resolved === "stopped") return halted(call, task);
+        if (!resolved.ok) throw missing(resolved);
+        target = appOf(isObject(resolved.data) ? resolved.data.app : undefined) ?? target;
+      }
+      const asking = await enforce(call, computer, [target]), install = isInstaller(target);
+      if (install || asking) {
+        const lines = [...install ? [reasons.install] : [], ...asking ? ["This app asks before each step"] : [], `Open "${name}"`];
+        const decision = await confirm(call, task, target, lines, install ? "ox.computer.install" : "ox.computer.app", install ? "install" : "app", false);
+        if (typeof decision === "object") return decision;
+        ready(computer, "accessibility");
+      }
+      const result = await send(call, computer, task, "open_app", { app: name });
+      if (result === "stopped") return halted(call, task);
+      if (!result.ok) throw missing(result);
+      const app = appOf(isObject(result.data) ? result.data.app : undefined);
+      front = { app, window: null };
+      focused = undefined;
+      log(call, "open_app", app);
+      computer.recordAgent(call.conversationId, app, "open_app");
+      return { app };
+    },
+    "ox.computer.act": async call => {
+      const begun = await begin(call, "accessibility");
+      if (begun.result) return begun.result;
+      const { computer, task } = begun;
+      const action = String(call.args.action), target = isObject(call.args.target) ? call.args.target : undefined;
+      const key = typeof call.args.key === "string" ? call.args.key : "", commits = typeof call.args.commits === "string" ? call.args.commits.trim() : "";
+      const typed = typeof call.args.text === "string" ? call.args.text : "";
+      const invalid = (message: string) => new OxError("invalid_argument", message, "Check ox.computer.act's input and try again.");
+      let element: Element | undefined, point: Point | undefined;
+      if (target?.element !== undefined) {
+        if (target.x !== undefined || target.y !== undefined) throw invalid("Give target an element or a point, not both.");
+        element = latest?.conversation === call.conversationId ? latest.elements.get(String(target.element)) : undefined;
+        if (!element) throw new OxError("invalid_state", `Element ${String(target.element)} isn't in this chat's latest observation.`, "Call ox.computer.observe again and use an element ID from its result.");
+      } else if (target) {
+        if (typeof target.x !== "number" || typeof target.y !== "number") throw invalid("A point target needs both x and y, from 0 to 1.");
+        point = { x: target.x, y: target.y };
+      }
+      if (["click", "double_click", "right_click", "drag"].includes(action) && !element && !point) throw invalid(`${action} needs a target: an element ID or a point.`);
+      if (action === "drag" && (typeof call.args.toX !== "number" || typeof call.args.toY !== "number")) throw invalid("drag needs toX and toY, from 0 to 1.");
+      if (action === "type" && typeof call.args.text !== "string") throw invalid("type needs text.");
+      if (action === "press" && !isDesktopKey(key)) throw invalid(`"${key}" isn't a key the computer can press. Use a name such as Enter, Tab, ArrowDown or ControlOrMeta+s.`);
+      if (action === "scroll" && !call.args.deltaX && !call.args.deltaY) throw invalid("scroll needs deltaX or deltaY.");
+      const subject = element ?? (point ? at(point, call.conversationId) : focused?.conversation === call.conversationId && ["type", "press"].includes(action) ? focused.element : undefined);
+      const app = element ? latest!.app : front.app;
+      const asking = await enforce(call, computer, element ? [latest!.app, front.app] : [front.app]);
+      if (subject && secret(subject) && (action === "type" || action === "press" && character(key))) return handOver(call, computer, task, app, "secure", subject.label);
+      const committing = !!commits || (action === "click" || action === "double_click" || action === "press" && key === "Enter") && commitLabel.test(subject?.label ?? "");
+      const kind = category(action, key, typed, subject, app), step = stepLine(action, subject, key, typed);
+      if (committing || kind || asking) {
+        const lines = [...kind ? [reasons[kind]] : [], ...asking ? ["This app asks before each step"] : [], committing ? commits || step : step];
+        const decision = await confirm(call, task, app, lines, committing ? "ox.computer.act" : kind ? `ox.computer.${kind}` : "ox.computer.app", committing ? undefined : kind ?? "app", committing);
+        if (decision === "handover") return handOver(call, computer, task, app, "commit", commits || step);
+        if (decision !== "approved") return decision;
+        ready(computer, "accessibility");
+      }
+      const result = await send(call, computer, task, "act", { action, ...(element ? { element: element.id } : point ?? {}),
+        ...(action === "drag" ? { toX: call.args.toX, toY: call.args.toY } : {}), ...(action === "type" ? { text: call.args.text } : {}), ...(action === "press" ? { key } : {}),
+        ...(action === "scroll" ? { deltaX: call.args.deltaX ?? 0, deltaY: call.args.deltaY ?? 0 } : {}) });
+      if (result === "stopped") return halted(call, task);
+      if (!result.ok) {
+        log(call, "act", app, ` action=${action} error=${result.error}`);
+        if (result.error === "secure_field") return handOver(call, computer, task, app, "secure", subject?.label);
+        throw problem(result.error, "act", result.message);
+      }
+      const data = isObject(result.data) ? result.data : {};
+      front = { app: appOf(data.app), window: windowOf(data.window) };
+      if (element || point) focused = { conversation: call.conversationId, element: subject };
+      else if (action === "press" && !character(key)) focused = undefined;
+      log(call, "act", app, ` action=${action}${action === "type" ? ` chars=${typed.length}` : ""}${action === "press" ? ` key=${character(key) ? "character" : key}` : ""}${committing ? " committed" : ""}`);
+      computer.recordAgent(call.conversationId, app, action);
+      return front;
+    },
+  };
 
   return {
+    handlers,
+    hiddenFunctions: () => context.computer?.()?.agentEnabled ? [] : Object.keys(handlers),
     transientImages: id => latest?.screenshot && latest.conversation === id ? [{ marker: latest.id, data: latest.screenshot, mimeType: "image/jpeg" }] : [],
-    conversationRemoved: async id => { if (latest?.conversation === id) latest = undefined; },
-    handlers: {
-      "ox.computer.observe": async call => {
-        const computer = await ready(call, "screen");
-        const images = call.args.screenshot !== false && await acceptsImages(call, context);
-        const result = await send(call, computer, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: limits.elements });
-        if (!result.ok) { log(call, "observe", front.app, ` error=${result.error}`); throw problem(result.error, "observe", result.message); }
-        const data = isObject(result.data) ? result.data : {};
-        const observation: Observation = { id: `observation-${crypto.randomUUID()}`, conversation: call.conversationId, app: appOf(data.app), window: windowOf(data.window), elements: new Map() };
-        let truncated = data.truncated === true, size = 0;
-        for (const element of (Array.isArray(data.elements) ? data.elements : []).map(elementOf)) {
-          if (!element || observation.elements.has(element.id)) continue;
-          size += Buffer.byteLength(JSON.stringify(element)) + 80;
-          if (observation.elements.size >= limits.elements || size > limits.outline) { truncated = true; break; }
-          observation.elements.set(element.id, element);
-        }
-        const screenshot = images && jpeg(data.screenshot) ? data.screenshot : undefined;
-        latest = { ...observation, ...(screenshot ? { screenshot } : {}) };
-        front = { app: observation.app, window: observation.window };
-        log(call, "observe", observation.app, ` elements=${observation.elements.size}${truncated ? " truncated" : ""}${screenshot ? " screenshot" : ""}`);
-        return { observation: observation.id, app: observation.app, window: observation.window, display: displayOf(data.display), elements: [...observation.elements.values()], truncated,
-          screenshot: screenshot ? "attached" : call.args.screenshot === false ? "not requested" : images ? "not available from the Mac" : "not available: this chat's model doesn't accept images" };
-      },
-      "ox.computer.open_app": async call => {
-        const computer = await ready(call, "accessibility"), name = String(call.args.app).trim();
-        const result = await send(call, computer, "open_app", { app: name });
-        if (!result.ok) {
-          log(call, "open_app", front.app, ` error=${result.error}`);
-          throw problem(result.error, "open_app", result.error === "not_found" ? `No app called "${name}" is on ${host}.` : result.message);
-        }
-        const app = appOf(isObject(result.data) ? result.data.app : undefined);
-        front = { app, window: null };
-        focused = undefined;
-        log(call, "open_app", app);
-        return { app };
-      },
-      "ox.computer.act": async call => {
-        let computer = await ready(call, "accessibility");
-        const action = String(call.args.action), target = isObject(call.args.target) ? call.args.target : undefined;
-        const key = typeof call.args.key === "string" ? call.args.key : "", commits = typeof call.args.commits === "string" ? call.args.commits.trim() : "";
-        const invalid = (message: string) => new OxError("invalid_argument", message, "Check ox.computer.act's input and try again.");
-        let element: Element | undefined, point: Point | undefined;
-        if (target?.element !== undefined) {
-          if (target.x !== undefined || target.y !== undefined) throw invalid("Give target an element or a point, not both.");
-          element = latest?.conversation === call.conversationId ? latest.elements.get(String(target.element)) : undefined;
-          if (!element) throw new OxError("invalid_state", `Element ${String(target.element)} isn't in this chat's latest observation.`, "Call ox.computer.observe again and use an element ID from its result.");
-        } else if (target) {
-          if (typeof target.x !== "number" || typeof target.y !== "number") throw invalid("A point target needs both x and y, from 0 to 1.");
-          point = { x: target.x, y: target.y };
-        }
-        if (["click", "double_click", "right_click", "drag"].includes(action) && !element && !point) throw invalid(`${action} needs a target: an element ID or a point.`);
-        if (action === "drag" && (typeof call.args.toX !== "number" || typeof call.args.toY !== "number")) throw invalid("drag needs toX and toY, from 0 to 1.");
-        if (action === "type" && typeof call.args.text !== "string") throw invalid("type needs text.");
-        if (action === "press" && !isDesktopKey(key)) throw invalid(`"${key}" isn't a key the computer can press. Use a name such as Enter, Tab, ArrowDown or ControlOrMeta+s.`);
-        if (action === "scroll" && !call.args.deltaX && !call.args.deltaY) throw invalid("scroll needs deltaX or deltaY.");
-        const subject = element ?? (point ? at(point, call.conversationId) : focused?.conversation === call.conversationId && ["type", "press"].includes(action) ? focused.element : undefined);
-        const app = element ? latest!.app : front.app;
-        if (subject && secret(subject) && (action === "type" || action === "press" && character(key))) throw refuse(subject.label, app);
-        const committing = !!commits || (action === "click" || action === "double_click" || action === "press" && key === "Enter") && commitLabel.test(subject?.label ?? "");
-        if (committing) {
-          const where = app?.name ?? "the app in front";
-          const answer = await approvalAnswer(call, "ox.computer.act", "once", { kind: "approval", title: `Confirm in ${where}`,
-            body: commits || `${action === "press" ? "Press Enter on" : action === "double_click" ? "Double-click" : "Click"} "${subject!.label}"`, options: ["Approve once", "Deny"] });
-          log(call, "commit", app, ` answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
-          if (answer.kind !== "answer") {
-            await recordApproval(call, "ox.computer.act", "cancelled", "once");
-            throw new OxError("cancelled", `The step was cancelled. Nothing was sent to ${where}.`, "Stop. Do not repeat it unless the user asks.");
-          }
-          if (answer.text !== "Approve once") {
-            await recordApproval(call, "ox.computer.act", "denied", "once");
-            throw new OxError("permission_denied", `The user declined this step. Nothing was sent to ${where}.`, "Stop this step. Do not retry it unless the user asks.");
-          }
-          await recordApproval(call, "ox.computer.act", "approved", "once");
-          computer = await ready(call, "accessibility");
-        }
-        const result = await send(call, computer, "act", { action, ...(element ? { element: element.id } : point ?? {}),
-          ...(action === "drag" ? { toX: call.args.toX, toY: call.args.toY } : {}), ...(action === "type" ? { text: call.args.text } : {}), ...(action === "press" ? { key } : {}),
-          ...(action === "scroll" ? { deltaX: call.args.deltaX ?? 0, deltaY: call.args.deltaY ?? 0 } : {}) });
-        if (!result.ok) {
-          log(call, "act", app, ` action=${action} error=${result.error}`);
-          throw result.error === "secure_field" ? refuse(subject?.label, app) : problem(result.error, "act", result.message);
-        }
-        const data = isObject(result.data) ? result.data : {};
-        front = { app: appOf(data.app), window: windowOf(data.window) };
-        if (element || point) focused = { conversation: call.conversationId, element: subject };
-        else if (action === "press" && !character(key)) focused = undefined;
-        log(call, "act", app, ` action=${action}${action === "type" ? ` chars=${String(call.args.text).length}` : ""}${action === "press" ? ` key=${character(key) ? "character" : key}` : ""}${committing ? " committed" : ""}`);
-        return front;
-      },
-    },
+    conversationRemoved: async id => { forget(id); },
   };
 };

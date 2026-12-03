@@ -28,6 +28,7 @@ export interface MuseHost extends SearchHost {
   /** Decision 0049: the L1 Desktop page (remote control of the Host computer). */
   desktopAvailable(): boolean;
   openDesktop(control: boolean): void;
+  computerUseAvailable(): boolean;
   spacesAvailable(): boolean;
   identityAvailable(): boolean;
   presenceAvailable(): boolean;
@@ -405,13 +406,14 @@ async function renderAgentBody(element: HTMLElement, host: MuseHost, tab: AgentT
   }
 }
 async function renderActivity(body: HTMLElement, host: MuseHost, active: () => boolean) {
-  const [scheduled, watched, notices, reminders] = await Promise.all([api<{ schedules: ScheduleRow[] }>("/api/schedules"),
+  const [scheduled, watched, notices, reminders, computer] = await Promise.all([api<{ schedules: ScheduleRow[] }>("/api/schedules"),
     api<{ watches: { id: string; name: string; enabled: boolean; lastError: string | null }[]; warning: string | null }>("/api/watches"), loadNotices(),
     document.documentElement.hasAttribute("data-proactive") ? loadTodoList().then(result => {
       if (!result.available) throw new Error(t("personalUnavailable"));
       const rows = result.todos.filter(todo => !todo.completed && todo.reminder === "pending").sort((a, b) => (a.dueAt ?? "").localeCompare(b.dueAt ?? ""));
       return { rows, warning: result.warning };
-    }).catch((error: unknown) => ({ rows: [], warning: describe(error) })) : null]);
+    }).catch((error: unknown) => ({ rows: [], warning: describe(error) })) : null,
+    host.computerUseAvailable() ? api<ComputerAgent>("/api/computer/agent").catch(() => null) : null]);
   if (!Array.isArray(scheduled.schedules) || !Array.isArray(watched.watches)) throw new Error(t("personalDataInvalid"));
   const view = panel;
   if (!active() || !view) return;
@@ -486,6 +488,22 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
   if (notices.warning) body.append(h("p", { className: "form-error", role: "alert", "data-testid": "muse-attention-warning" }, hostText(notices.warning)));
   if (!notices.notifications.length) updates.append(h("p", { className: "muse-panel-note", "data-testid": "muse-attention-empty" }, t("museAttentionEmpty")));
   else draw();
+  if (computer && (computer.task || computer.actions.length)) body.prepend(computerActivity(computer, host));
+}
+type ComputerAgent = { name: string; task: { conversation: number; chat: string; state: "working" | "paused" | "stopped" } | null;
+  actions: { at: string; conversation: number; chat: string; app: { name: string } | null; action: string }[] };
+const computerActions: Record<string, StringKey> = { open_app: "computerDidOpen", observe: "computerDidObserve", click: "computerDidClick", double_click: "computerDidDoubleClick",
+  right_click: "computerDidRightClick", type: "computerDidType", press: "computerDidPress", scroll: "computerDidScroll", drag: "computerDidDrag", handoff: "computerDidHandoff",
+  paused: "computerDidPause", stopped: "computerDidStop" };
+function computerActivity(agent: ComputerAgent, host: MuseHost) {
+  const chats = new Map(host.conversations().map(chat => [chat.id, chat.title])), task = agent.task;
+  return h("section", { className: "muse-computer-activity", "data-testid": "computer-activity" },
+    h("h3", { className: "muse-section-heading", "data-testid": "computer-activity-heading" }, t("computerActivity", { name: agent.name })),
+    task ? h("p", { className: "muse-panel-note", "data-testid": "computer-activity-state" },
+      task.state === "stopped" ? t("computerStopped") : t(task.state === "paused" ? "computerPaused" : "computerWorking", { chat: task.chat || t("untitled") })) : null,
+    ...agent.actions.slice(0, 8).map(item => h("button", { type: "button", className: "muse-task-row", "data-testid": "computer-action", onclick: () => host.openChat(item.conversation) },
+      icon("monitor", 16), h("span", {}, h("strong", {}, t(computerActions[item.action] ?? "computerDidClick", { app: item.app?.name ?? t("computerFrontApp") })),
+        h("small", {}, `${chats.get(item.conversation) || item.chat || t("untitled")} · `, h("time", { datetime: item.at, title: when(item.at) }, relativeTime(Date.parse(item.at))))))));
 }
 // Rich pages with several browsers: Muse's Browsers tab lists every browser the agent has open, working or not; the owner can open one,
 // drive it, start a new one with +, and ask the agent to take it over.

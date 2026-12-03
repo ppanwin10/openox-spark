@@ -121,7 +121,7 @@ function mountBrowserView(placement: Placement, conversationId: number, onPages?
       const started = !busy && !!view?.busy;
       busy = !!view?.busy;
       if (started && pill) void refresh();
-      handoff = !!view?.pendingPrompt && !!view.blocks?.some(block => block.kind.promptKind === "page" && block.kind.promptId === (view.pendingPrompt as { id?: string }).id);
+      handoff = !!view?.pendingPrompt && !!view.blocks?.some(block => block.kind.promptKind === "page" && block.kind.page !== "desktop" && block.kind.promptId === (view.pendingPrompt as { id?: string }).id);
       if (!root.hidden || column || pill) render();
     },
     refresh: () => void refresh(),

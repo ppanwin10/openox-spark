@@ -61,4 +61,5 @@ export interface HostFunctions {
   afterFunction?(call: FunctionCall, result: unknown): Promise<void>;
   beforeModelRequest?(conversationId: number): Promise<void>;
   transientImages?(conversationId: number): TransientImage[];
+  hiddenFunctions?(): readonly string[];
 }

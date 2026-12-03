@@ -9,8 +9,10 @@ import { bindPointer, type PointerInput } from "./stage-input";
  * the page turns it on or off and previews its screens. */
 export type DesktopDisplay = { id: number; name: string; x: number; y: number; width: number; height: number; main: boolean };
 export type DesktopStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean;
-  display: { width: number; height: number } | null; displays?: DesktopDisplay[]; local: boolean; sessions: { device: string; since: string; you: boolean }[] };
+  display: { width: number; height: number } | null; displays?: DesktopDisplay[]; local: boolean; sessions: { device: string; since: string; you: boolean }[];
+  agent?: { chat: string; state: "working" | "paused" | "stopped" } | null };
 export type DesktopFrame = { data: string; width: number; height: number; display?: number };
+export type ComputerUseStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean; local: boolean };
 type Input = PointerInput | { type: "text"; text: string } | { type: "key"; key: string };
 type Ended = "stopped" | "off" | "revoked" | "bridge";
 
@@ -40,6 +42,17 @@ export async function setRemoteControl(enabled: boolean): Promise<DesktopStatus 
   } catch (error) { failed(error); return null; }
 }
 
+export async function setComputerUse(enabled: boolean): Promise<ComputerUseStatus | null> {
+  const confirmed = await formDialog({ title: t(enabled ? "connAgentOnTitle" : "connAgentOffTitle"), message: t(enabled ? "connAgentOnBody" : "connAgentOffBody"),
+    confirm: t(enabled ? "desktopTurnOn" : "desktopTurnOff"), destructive: !enabled, testID: enabled ? "computer-use-on-dialog" : "computer-use-off-dialog" });
+  if (!confirmed) return null;
+  try {
+    const status = await api<ComputerUseStatus>("/api/computer/agent", { method: "PUT", json: { enabled } });
+    if (enabled && status.bridge && (!status.screen || !status.accessibility)) await api("/api/computer/permissions", { method: "POST" }).catch(() => {});
+    return status;
+  } catch (error) { failed(error); return null; }
+}
+
 /** The key a viewer pressed with Command, Control or Option, as the Host's desktop key name; undefined for plain typing. */
 function desktopKey(event: KeyboardEvent) {
   const code = event.code;
@@ -57,6 +70,7 @@ class DesktopView {
   private readonly page: HTMLElement;
   private readonly host: HTMLElement;
   private readonly status: HTMLElement;
+  private readonly agent: HTMLElement;
   private readonly actions: HTMLElement;
   private readonly stage: HTMLElement;
   private readonly screens: DesktopDisplays;
@@ -71,6 +85,7 @@ class DesktopView {
   private events?: EventSource;
   private current?: DesktopStatus;
   private control = false;
+  private told = false;
   private wantControl: boolean;
   private closed = false;
   private outbox: Input[] = [];
@@ -94,6 +109,7 @@ class DesktopView {
       h("h2", { className: "desktop-preview-title", id: "desktop-preview-title" }, t("desktopPreview")), this.previewScreens.element, this.previewNote);
     this.host = h("p", { className: "desktop-host muted", "data-testid": "desktop-host" });
     this.status = h("p", { className: "desktop-status", role: "status", "data-testid": "desktop-status" }, t("personalLoading"));
+    this.agent = h("p", { className: "desktop-agent muted", role: "status", hidden: true, "data-testid": "desktop-agent" });
     this.actions = h("div", { className: "desktop-actions", "data-testid": "desktop-actions" });
     this.controlButton = h("button", { type: "button", className: "button primary", "data-testid": "desktop-control", onclick: () => this.setControl(!this.control) }, t("desktopControl"));
     const text = h("input", { className: "field", placeholder: t("desktopTypeHere"), "aria-label": t("desktopTypeHere"), autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-testid": "desktop-text" });
@@ -112,7 +128,7 @@ class DesktopView {
     this.bar = h("div", { className: "desktop-bar", hidden: true, "data-testid": "desktop-bar" }, this.controlButton, this.keyboardButton);
     this.page = h("div", { className: "muse-desktop-page", "data-testid": "desktop-page", "data-mode": "watch" },
       h("header", { className: "muse-desktop-head" }, h("h1", {}, t("museDesktop")), this.host),
-      this.status, this.actions, this.preview, this.strip, this.stage, this.bar, this.keys);
+      this.status, this.agent, this.actions, this.preview, this.strip, this.stage, this.bar, this.keys);
     context.main.replaceChildren(this.page);
     bindPointer(this.stage, { point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), frameHeight: () => this.screens.frameHeight,
       send: input => this.send(input), beforeInput: () => this.flushText() });
@@ -173,6 +189,9 @@ class DesktopView {
     if (status.display) this.page.style.setProperty("--desktop-aspect", `${status.display.width} / ${status.display.height}`);
     if (status.local) this.previewScreens.update(status);
     else if (this.screens.update(status)) this.renderStrip();
+    const agent = status.agent?.state === "stopped" ? null : status.agent;
+    this.agent.hidden = !agent;
+    if (agent) this.agent.textContent = t(agent.state === "paused" ? "desktopAgentPaused" : "desktopAgentWorking", { chat: agent.chat || t("untitled") });
     this.host.textContent = name;
     this.stage.setAttribute("aria-label", t("desktopScreen", { name }));
     this.page.dataset.state = ended ? `ended-${ended}` : status.local ? "local" : !status.enabled ? "off" : !status.bridge ? "no-bridge" : !status.screen ? "no-screen" : status.locked ? "locked" : "ready";
@@ -276,6 +295,7 @@ class DesktopView {
       if (this.events !== events) return;
       this.current = JSON.parse((event as MessageEvent).data) as DesktopStatus;
       this.render(this.current);
+      this.tellControl();
     });
     events.addEventListener("frame", event => {
       if (this.events !== events) return;
@@ -300,12 +320,14 @@ class DesktopView {
   private disconnect() {
     this.events?.close();
     this.events = undefined;
+    this.told = false;
     this.screens.clear();
     this.previewScreens.clear();
   }
 
   private setControl(control: boolean) {
     this.control = control;
+    this.tellControl();
     this.page.dataset.mode = control ? "control" : "watch";
     this.controlButton.textContent = t(control ? "desktopEnd" : "desktopControl");
     this.controlButton.classList.toggle("primary", !control);
@@ -315,6 +337,12 @@ class DesktopView {
     if (this.current && !this.current.local && this.screens.live) this.status.textContent = t(control ? "desktopInControl" : "desktopWatching", { name: this.current.name });
     if (control) this.stage.focus({ preventScroll: true });
     else { this.outbox = []; this.typed = ""; }
+  }
+
+  private tellControl() {
+    if (!this.events || this.current?.agent === undefined || this.told === this.control) return;
+    this.told = this.control;
+    void api("/api/computer/screen/control", { method: "PUT", json: { on: this.control } }).catch(() => {});
   }
 
   private flushText() {

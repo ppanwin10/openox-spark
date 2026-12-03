@@ -8,7 +8,7 @@ import { webSearchSettings } from "./web-search";
 import { avatar, connectRepositoryForm, importServiceFile, keepFocus, openSkillsSheet, repositoryRow, serviceRow, skillsContent, type RepositoryRow, type SecretRow, type ServiceRow } from "./capabilities";
 import { qrCode } from "./qr";
 import { pairQR, phoneGuide, phoneRoute, tailscaleSetup, type PhoneSetup } from "./phone-guide";
-import { setRemoteControl, type DesktopStatus } from "./desktop";
+import { setComputerUse, setRemoteControl, type ComputerUseStatus, type DesktopStatus } from "./desktop";
 import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
 import { mountDataControls } from "./data-controls";
@@ -22,7 +22,7 @@ export type Provider = { id: string; name: string; configured: boolean; custom: 
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
-  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean } };
+  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
 const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
@@ -610,7 +610,8 @@ function museLegal(target: HTMLElement) {
 }
 
 type Connections = { host: { id: string; name: string }; profile: { name: string };
-  local: { url: string; discovery: string } | null; outside: { provider: "tailscale" | "https"; url: string } | null; phone?: PhoneSetup; computer?: DesktopStatus | null };
+  local: { url: string; discovery: string } | null; outside: { provider: "tailscale" | "https"; url: string } | null; phone?: PhoneSetup; computer?: DesktopStatus | null;
+  agent?: ComputerUseStatus | null };
 
 function httpsOrigin(value: string) {
   let url: URL;
@@ -672,9 +673,11 @@ function outsideDialog(value: Connections["outside"]) {
 }
 
 async function connections(target: HTMLElement, settings: Settings, live: () => boolean) {
-  const [value, computer] = await Promise.all([api<Connections>("/api/settings/connections"),
-    settings.features?.remoteControl === true && richSettings() ? api<DesktopStatus>("/api/computer").catch(() => null) : null]);
+  const [value, computer, agent] = await Promise.all([api<Connections>("/api/settings/connections"),
+    settings.features?.remoteControl === true && richSettings() ? api<DesktopStatus>("/api/computer").catch(() => null) : null,
+    settings.features?.computerUse === true && richSettings() ? api<ComputerUseStatus>("/api/computer/agent").catch(() => null) : null]);
   value.computer = computer;
+  value.agent = agent;
   if (!live()) return;
   if (richSettings()) return museConnections(target, settings, live, value);
   const guarded = museSettings();
@@ -774,7 +777,8 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
           : t(!value.computer.screen && !value.computer.accessibility ? "connRemoteNeedsBoth" : value.computer.screen ? "connRemoteNeedsAccessibility" : "connRemoteNeedsScreen"),
         control: value.computer.local ? button(t(value.computer.enabled ? "desktopTurnOff" : "desktopTurnOn"), "connection-remote-switch", () => {
           void setRemoteControl(!value.computer!.enabled).then(status => { if (status && valid()) renderBody(); });
-        }) : value.computer.enabled ? button(t("connRemoteOpen"), "connection-remote-open", () => { closeSettings(); location.hash = "#/desktop"; }) : null }) : null),
+        }) : value.computer.enabled ? button(t("connRemoteOpen"), "connection-remote-open", () => { closeSettings(); location.hash = "#/desktop"; }) : null }) : null,
+      value.agent ? agentRow(value.agent, () => { if (valid()) renderBody(); }) : null),
     group(t("connOtherComputers"), document.documentElement.hasAttribute("data-native-app")
       ? row({ title: t("connAppSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "native-hosts", () => nativeShell()?.showHosts()) })
       : row({ title: t("connSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "host-switch", () => {
@@ -787,6 +791,17 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
       }) })),
     h("p", { className: "settings-footnote" }, t("connFooter", { host: value.host.name }), " ",
       h("button", { type: "button", className: "link-button", "data-testid": "connection-info", onclick: info }, t("learnMore"))));
+}
+
+function agentRow(agent: ComputerUseStatus, changed: () => void) {
+  const description = !agent.enabled ? agent.local ? t("connRemoteOff") : t("connAgentOffRemote", { name: agent.name })
+    : !agent.bridge ? agent.local ? t("connAgentNoBridge") : t("desktopNoBridge", { name: agent.name })
+    : !agent.local || agent.screen && agent.accessibility ? t("connRemoteOn")
+    : t(!agent.screen && !agent.accessibility ? "connRemoteNeedsBoth" : agent.screen ? "connRemoteNeedsAccessibility" : "connRemoteNeedsScreen");
+  return row({ title: t("connAgentTitle"), description, testID: "connection-computer-use",
+    control: agent.local ? button(t(agent.enabled ? "desktopTurnOff" : "desktopTurnOn"), "connection-computer-use-switch", () => {
+      void setComputerUse(!agent.enabled).then(status => { if (status) changed(); });
+    }) : null });
 }
 
 const machineFields = (machine?: Machine) => [

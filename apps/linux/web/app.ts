@@ -1036,6 +1036,7 @@ function connectEvents() {
   events.addEventListener("library", () => { refreshPins(); refreshLibrary(); refreshDiscovery(); if (museMode()) { refreshMuseAgent(); window.dispatchEvent(new Event("ox-search-changed")); } });
   events.addEventListener("identity", () => { if (museMode()) refreshMuseAgent(); });
   events.addEventListener("approvalHistory", () => { if (museMode()) refreshMuseAgent(); });
+  events.addEventListener("computer", () => { if (museMode() && state.agent === "activity") refreshMuseAgent(); });
   events.addEventListener("discovery", refreshDiscovery);
   events.addEventListener("notifications", refreshPersonal);
   events.addEventListener("notifications", () => { refreshNoticeDetails(); if (state.route.name === "chat" && state.route.id !== null && visibleChat(state.route.id)) scheduleView(); });
@@ -1382,6 +1383,7 @@ function shortStatus(step: { name: string; args?: unknown }) {
     if (url) site = new URL(url).hostname.replace(/^www\./, "");
   } catch {}
   if (/browser\.(navigate|interact|readText|getPageState|screenshot|waitForUserInteraction)/.test(name) || /^web\.browser/.test(name)) return site ? t("statusBrowsing", { site }) : t("statusBrowser");
+  if (/^computer\./.test(name)) return t("statusComputer");
   if (/search/.test(name)) return t("statusSearching");
   if (/(fetch|read|evidence\.page)/.test(name)) return site ? t("statusReading", { site }) : t("statusReadingPages");
   if (/(answer|voice|reply)/.test(name)) return t("statusWriting");
@@ -1595,6 +1597,7 @@ const museHost: MuseHost = {
   libraryAvailable: () => state.settings?.features?.library === true,
   desktopAvailable: () => desktopAvailable(),
   openDesktop: (control: boolean) => { desktopControlRequested = control; go("#/desktop"); },
+  computerUseAvailable: () => state.settings?.features?.computerUse === true,
   spacesAvailable: () => state.settings?.features?.spaces === true,
   identityAvailable: () => state.settings?.features?.identity === true,
   presenceAvailable: () => presenceMode(),
@@ -1656,7 +1659,8 @@ const museHost: MuseHost = {
 };
 
 function promptContext(pending: boolean): PromptContext {
-  return { conversationId: state.route.name === "chat" ? state.route.id : null, pending, answered: () => scheduleView(), openPage: (id, handoff) => openViewer(id, handoff), isOpen: isPageOpen };
+  return { conversationId: state.route.name === "chat" ? state.route.id : null, pending, answered: () => scheduleView(), openPage: (id, handoff) => openViewer(id, handoff), isOpen: isPageOpen,
+    ...desktopAvailable() ? { openDesktop: () => museHost.openDesktop(true) } : {} };
 }
 
 function sidebarButtons() {

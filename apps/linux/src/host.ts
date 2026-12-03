@@ -225,7 +225,7 @@ export class Host {
       ...(museParityEnabled() ? { messageActionsEpoch: () => host.contentEpoch } : {}),
       identityEnabled: museParityEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
       models: withSendTimes(providers.models), onChange: id => host.changed(id), onStream: (id, update) => host.emit({ type: "stream", id, ...update }),
-      onSettled: (id, outcome, requestID, request) => host.finished(id, outcome, requestID, request), onAttention: (id, kind) => host.attention(id, kind),
+      onSettled: (id, outcome, requestID, request) => host.finished(id, outcome, requestID, request), onAttention: (id, request) => host.attention(id, request),
       onReport: error => logs.error("agent", describe(error)) });
     if (richAnswersEnabled() && browserJobsEnabled()) Approvals.for(context.paths.state).searchJob = id => host.profile.searchJob(id);
     if (richAnswersEnabled()) Approvals.for(context.paths.state).discoveryRun = id => host.profile.discoveryRun(id);
@@ -356,8 +356,8 @@ export class Host {
       title: language => language === "zh-Hans" ? "摘要页已生成" : "Summary page ready", body: () => page.title });
   }
 
-  attention(id: number, kind: PromptRequest["kind"]) {
-    const text = kind === "approval" ? "approval" : kind === "page" ? "login" : "input";
+  attention(id: number, request: PromptRequest) {
+    const text = request.kind === "approval" ? "approval" : request.kind === "page" && request.page !== "desktop" ? "login" : "input";
     void this.profile.summary(id).then(summary => this.notify({ tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "high",
       title: () => summary.title, body: language => noticeText(language, text) }), error => this.logs.warning("notifications", describe(error)));
   }
@@ -388,6 +388,7 @@ export class Host {
     const chatOnly = ordinary && requestsChatOnly(text);
     const namedSources = ordinary && !chatOnly && quietDiscoveryEnabled(this.settings) ? discoveryLinks(text) : undefined;
     const task = approvals.withTask(id, requestID, schedule, async () => {
+      this.computer?.turnStarted(id);
       if (chatOnly && quietDiscoveryAvailable()) {
         await this.profile.quietDiscovery.excludeChat(id);
         if (quietDiscoveryEnabled(this.settings)) this.emit({type:"discovery"});
