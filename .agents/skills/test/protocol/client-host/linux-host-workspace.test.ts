@@ -5221,9 +5221,13 @@ test("Native apps NA-14/15 with OPENOX_NATIVE_APPS, the workspace inside the Ope
           for (const app of [true, false]) {
             const page = await open(390, "light");
             if (app) await page.addInitScript(bridge);
+            const native = flag && app;
+            // The first-run sheet calls the app, not a browser, the window into the computer.
+            await page.evaluate(() => localStorage.removeItem("ox.onboarded")); await page.reload();
+            expect(await page.getByTestId("onboarding").innerText()).toContain(native ? "This app is a window into it." : "This browser is a window into it.");
+            await page.getByTestId("onboarding-start").click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" });
             await page.goto(`${base}/#/settings/connections`); await page.reload();
             await page.getByTestId("connection-host").waitFor();
-            const native = flag && app;
             expect(await page.getByTestId("native-hosts").count()).toBe(native ? 1 : 0);
             expect(await page.getByTestId("host-switch").count()).toBe(native ? 0 : 1);
             if (native) {
@@ -5362,6 +5366,8 @@ test("Phone guide NA-25/27 with OPENOX_NATIVE_APPS, without Tailscale the Host s
         await page.getByTestId("phone-guide-none").waitFor();
         expect(await page.getByTestId("phone-tailscale").getAttribute("open")).not.toBeNull();
         expect(await page.getByTestId("phone-tailscale-command").innerText()).toEndWith(`serve --bg ${host!.port}`);
+        // The last step names no button, since the console and Settings label theirs differently.
+        expect(await page.getByTestId("phone-tailscale").innerText()).toContain("Make a new pairing QR code and scan it with the OpenOx app.");
         await page.context().close();
       });
       await writeFile(portFile, String(host!.port));
