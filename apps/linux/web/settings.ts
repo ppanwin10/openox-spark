@@ -7,6 +7,7 @@ import { shoppingSettings } from "./shopping";
 import { webSearchSettings } from "./web-search";
 import { avatar, connectRepositoryForm, importServiceFile, keepFocus, openSkillsSheet, repositoryRow, serviceRow, skillsContent, type RepositoryRow, type SecretRow, type ServiceRow } from "./capabilities";
 import { qrCode } from "./qr";
+import { phoneGuide, phoneRoute, tailscaleSetup, type PhoneSetup } from "./phone-guide";
 import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
 import { mountDataControls } from "./data-controls";
@@ -24,6 +25,11 @@ export type Settings = { host: { id: string; version: string }; profile: { id: s
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
 const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
+// Decision 0047: "Use anywhere" names Tailscale only for a tailnet address; a home-network address still needs Tailscale away from home.
+const anywhere = (address: string | null) => {
+  const route = address ? phoneRoute(address) : "none", host = address ? new URL(address).host : "";
+  return route === "tailnet" ? t("connTailscaleReady", { address: host }) : route === "address" ? t("connAnywhereVia", { address: host }) : t("connTailscaleNeeded");
+};
 export type SettingsTab = "general" | "connections" | "models" | "profile" | "security" | "about" | "permissions" | "services" | "repositories" | "secrets"
   | "wallet" | "channels" | "data" | "voice" | "help" | "legal" | "browser" | "skills" | "folders" | "websearch" | "shopping" | "voiceinput";
 export type Theme = "system" | "light" | "dark";
@@ -603,7 +609,7 @@ function museLegal(target: HTMLElement) {
 }
 
 type Connections = { host: { id: string; name: string }; profile: { name: string };
-  local: { url: string; discovery: string } | null; outside: { provider: "tailscale" | "https"; url: string } | null };
+  local: { url: string; discovery: string } | null; outside: { provider: "tailscale" | "https"; url: string } | null; phone?: PhoneSetup };
 
 function httpsOrigin(value: string) {
   let url: URL;
@@ -616,8 +622,14 @@ async function pairingDialog(outside = false) {
   if (pairingOpening) return;
   pairingOpening = true;
   const caller = generation;
+  const guided = host.settings()?.features?.nativeApps === true;
   let pairing: { code: string; expiresAt: string; url: string; appScan: boolean };
-  try { pairing = await api("/api/devices/pairing", { method: "POST", ...(outside ? { json: { route: "outside" } } : {}) }); }
+  let setup: PhoneSetup | undefined;
+  try {
+    const [created, connections] = await Promise.all([api<typeof pairing>("/api/devices/pairing", { method: "POST", ...(outside ? { json: { route: "outside" } } : {}) }),
+      guided ? api<Connections>("/api/settings/connections").catch(() => null) : null]);
+    pairing = created; setup = connections?.phone;
+  }
   finally { pairingOpening = false; }
   if (caller !== generation || !dialog?.open) return;
   const hostname = new URL(pairing.url).hostname;
@@ -625,7 +637,7 @@ async function pairingDialog(outside = false) {
   const code = h("div", { className: "code", "data-testid": "pairing-code" }, pairing.code);
   const content = h("div", { className: "pairing-display" },
       reachable ? h("div", { className: "qr", "data-testid": "pairing-qr", "data-link": pairing.url }, qrCode(pairing.url, t("pairQrLabel"))) : null,
-      reachable ? h("p", { className: "muted small" }, t(pairing.appScan ? "appPairScan" : "pairScan")) : null,
+      guided ? phoneGuide(reachable ? pairing.url : null, setup) : reachable ? h("p", { className: "muted small" }, t(pairing.appScan ? "appPairScan" : "pairScan")) : null,
       code, h("p", { className: "muted small" }, t("pairCodeBody", { time: new Date(pairing.expiresAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) })));
   const expires = Date.parse(pairing.expiresAt);
   const expire = () => {
@@ -742,6 +754,11 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
         control: button(t("connOpen"), "connection-host-console", () => void openHostConsole()) }) : null),
     group(t("connDevices"),
       row({ title: t("pairDevice"), description: t("connPairBody"), control: button(t("connPair"), "connection-pair", () => { void pairingDialog().catch(failed); }) }),
+      // Decision 0047: say plainly that away from home the iPhone needs Tailscale, and show how to set it up.
+      value.phone ? row({ title: t("connTailscaleTitle"), testID: "connection-tailscale",
+        description: anywhere(value.phone.address),
+        control: button(t("connHow"), "connection-tailscale-how", () => void formDialog({ title: t("phoneTailscaleSummary"), testID: "tailscale-sheet",
+          confirm: t("ok"), cancel: false, content: tailscaleSetup(value.phone) })) }) : null,
       row({ title: t("connHomeNetwork"), description: t(value.local ? "connOn" : "connOff"), testID: "connection-local",
         control: button(t("connHow"), "connection-local-info", local) }),
       row({ title: t("outsideAccessShort"), description: value.outside?.url ?? t("connNotSetUp"), mono: !!value.outside, testID: "connection-outside", control: outsideControl })),

@@ -5246,6 +5246,150 @@ test("Native apps NA-14/15 with OPENOX_NATIVE_APPS, the workspace inside the Ope
   await check(false);
 }, 180_000);
 
+test("Phone guide NA-18/20/22 with OPENOX_NATIVE_APPS, Pair a device opened on the Host computer carries the phone address with app-first steps, a Host without one says how to get one, and iPhone Safari's pairing page points to the app; without the flag nothing changes", async () => {
+  const phone = "https://qa-mac.tail0000.ts.net";
+  const iPhone = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.2 Mobile/15E148 Safari/604.1";
+  const check = async (flag: boolean, address?: string) => {
+    const previous = { flag: process.env.OPENOX_NATIVE_APPS, url: process.env.OPENOX_PUBLIC_URL, cli: process.env.OPENOX_TAILSCALE_CLI };
+    if (flag) process.env.OPENOX_NATIVE_APPS = "1"; else delete process.env.OPENOX_NATIVE_APPS;
+    if (address) process.env.OPENOX_PUBLIC_URL = address; else delete process.env.OPENOX_PUBLIC_URL;
+    process.env.OPENOX_TAILSCALE_CLI = "";
+    try {
+      await withRich(() => dataControlsFixture(async () => {
+        const base = `http://127.0.0.1:${host!.port}`;
+        const pairing = await (await api("/api/devices/pairing", { method: "POST" })).json() as { url: string };
+        expect(new URL(pairing.url).origin).toBe(flag && address ? address : base);
+        expect((await (await fetch(`${base}/api/session`)).json() as { nativeApps?: boolean }).nativeApps).toBe(flag ? true : undefined);
+        await skillsBrowser(async open => {
+          for (const width of [1280, 390]) {
+            const page = await open(width, "light");
+            await page.goto(`${base}/#/settings/connections`); await page.reload();
+            await page.getByTestId("connection-pair").click();
+            await page.getByTestId("pairing-code").waitFor();
+            if (flag && address) {
+              expect(await page.getByTestId("pairing-qr").getAttribute("data-link")).toStartWith(`${address}/#/pair/`);
+              const reach = page.getByTestId("phone-step-reach");
+              expect(await reach.getAttribute("data-route")).toBe("tailnet");
+              expect(await reach.innerText()).toContain("Tailscale");
+              expect(await page.getByTestId("phone-step-app").innerText()).toContain("TestFlight");
+              expect(await page.getByTestId("phone-step-scan").innerText()).toContain("Scan QR Code");
+            } else {
+              expect(await page.getByTestId("pairing-qr").count()).toBe(0);
+              expect(await page.getByTestId("phone-guide").count()).toBe(0);
+              expect(await page.getByTestId("phone-guide-none").count()).toBe(flag ? 1 : 0);
+            }
+            await page.context().close();
+          }
+        });
+        const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+        const browser = await chromium.launch({ headless: true });
+        try {
+          for (const [agent, app] of [[iPhone, false], [iPhone, true], [undefined, false]] as const) {
+            const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block", ...(agent ? { userAgent: agent } : {}) });
+            const page = await context.newPage();
+            await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+            if (app) await page.addInitScript(() => Object.defineProperty(window, "openoxNative", { value: { platform: "ios", version: "test", showHosts() {} } }));
+            const code = (await (await api("/api/devices/pairing", { method: "POST" })).json() as { code: string }).code;
+            await page.goto(`${base}/#/pair/${code}`);
+            await page.getByTestId("pair-submit").waitFor();
+            const hint = page.getByTestId("pair-app-hint");
+            expect(await hint.count()).toBe(flag && agent && !app ? 1 : 0);
+            if (await hint.count()) expect(await hint.locator("a").getAttribute("href")).toContain("testflight");
+            await context.close();
+          }
+        } finally { await browser.close(); }
+      }));
+    } finally {
+      if (previous.flag === undefined) delete process.env.OPENOX_NATIVE_APPS; else process.env.OPENOX_NATIVE_APPS = previous.flag;
+      if (previous.url === undefined) delete process.env.OPENOX_PUBLIC_URL; else process.env.OPENOX_PUBLIC_URL = previous.url;
+      if (previous.cli === undefined) delete process.env.OPENOX_TAILSCALE_CLI; else process.env.OPENOX_TAILSCALE_CLI = previous.cli;
+    }
+  };
+  await check(true, phone);
+  await check(true);
+  await check(false, phone);
+}, 300_000);
+
+test("Phone guide NA-25/27 with OPENOX_NATIVE_APPS, without Tailscale the Host says it is needed away from home and shows this Host's setup command; once Tailscale Serve forwards to its port, the Host finds the address and pairing codes carry it", async () => {
+  const work = await mkdtemp(join(tmpdir(), "ox-tailscale-"));
+  const fake = join(work, "tailscale"), portFile = join(work, "port");
+  await writeFile(fake, `#!/bin/sh\n[ "$1 $2 $3" = "serve status --json" ] || exit 2\nPORT=$(cat "${portFile}" 2>/dev/null)\n`
+    + `if [ -n "$PORT" ]; then printf '{"Web":{"qa-mac.tail0000.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:%s"}}}}}' "$PORT"; else printf '{}'; fi\n`, { mode: 0o755 });
+  const previous = { flag: process.env.OPENOX_NATIVE_APPS, cli: process.env.OPENOX_TAILSCALE_CLI, url: process.env.OPENOX_PUBLIC_URL };
+  process.env.OPENOX_NATIVE_APPS = "1"; process.env.OPENOX_TAILSCALE_CLI = fake; delete process.env.OPENOX_PUBLIC_URL;
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      const base = `http://127.0.0.1:${host!.port}`;
+      expect(new URL((await (await api("/api/devices/pairing", { method: "POST" })).json() as { url: string }).url).origin).toBe(base);
+      expect((await (await api("/api/settings/connections")).json() as { phone?: unknown }).phone)
+        .toEqual({ address: null, port: host!.port, platform: process.platform });
+      await skillsBrowser(async open => {
+        const page = await open(1280, "light");
+        await page.goto(`${base}/#/settings/connections`); await page.reload();
+        expect(await page.getByTestId("connection-tailscale").innerText()).toContain("Same Wi-Fi only until Tailscale is set up");
+        await page.getByTestId("connection-tailscale-how").click();
+        expect(await page.getByTestId("phone-tailscale-command").innerText()).toEndWith(`serve --bg ${host!.port}`);
+        await page.getByTestId("dialog-confirm").click();
+        await page.getByTestId("connection-pair").click();
+        await page.getByTestId("phone-guide-none").waitFor();
+        expect(await page.getByTestId("phone-tailscale").getAttribute("open")).not.toBeNull();
+        expect(await page.getByTestId("phone-tailscale-command").innerText()).toEndWith(`serve --bg ${host!.port}`);
+        await page.context().close();
+      });
+      await writeFile(portFile, String(host!.port));
+      expect((await (await api("/api/devices/pairing", { method: "POST" })).json() as { url: string }).url).toStartWith("https://qa-mac.tail0000.ts.net/#/pair/");
+      expect((await (await api("/api/settings/connections")).json() as { phone?: { address: string | null } }).phone?.address).toBe("https://qa-mac.tail0000.ts.net");
+      await skillsBrowser(async open => {
+        const page = await open(390, "dark");
+        await page.goto(`${base}/#/settings/connections`); await page.reload();
+        expect(await page.getByTestId("connection-tailscale").innerText()).toContain("On Tailscale: qa-mac.tail0000.ts.net");
+        await page.getByTestId("connection-pair").click();
+        expect(await page.getByTestId("pairing-qr").getAttribute("data-link")).toStartWith("https://qa-mac.tail0000.ts.net/#/pair/");
+        expect(await page.getByTestId("phone-step-reach").innerText()).toContain("This works at home and away");
+        expect(await page.getByTestId("phone-tailscale").count()).toBe(0);
+        await page.context().close();
+      });
+    }));
+  } finally {
+    if (previous.flag === undefined) delete process.env.OPENOX_NATIVE_APPS; else process.env.OPENOX_NATIVE_APPS = previous.flag;
+    if (previous.cli === undefined) delete process.env.OPENOX_TAILSCALE_CLI; else process.env.OPENOX_TAILSCALE_CLI = previous.cli;
+    if (previous.url === undefined) delete process.env.OPENOX_PUBLIC_URL; else process.env.OPENOX_PUBLIC_URL = previous.url;
+    await rm(work, { recursive: true, force: true });
+  }
+}, 240_000);
+
+test("Phone guide NA-25/27 with OPENOX_NATIVE_APPS, a Tailscale command that can't run is ignored and the Host still starts with Settings working; a configured address that isn't on Tailscale keeps the Tailscale setup steps", async () => {
+  const work = await mkdtemp(join(tmpdir(), "ox-tailscale-"));
+  const broken = join(work, "tailscale");
+  await writeFile(broken, "not a program\n", { mode: 0o644 });
+  const previous = { flag: process.env.OPENOX_NATIVE_APPS, cli: process.env.OPENOX_TAILSCALE_CLI, url: process.env.OPENOX_PUBLIC_URL };
+  process.env.OPENOX_NATIVE_APPS = "1"; process.env.OPENOX_TAILSCALE_CLI = broken; delete process.env.OPENOX_PUBLIC_URL;
+  try {
+    await withRich(() => dataControlsFixture(async () => {
+      expect((await (await api("/api/settings/connections")).json() as { phone?: { address: string | null } }).phone?.address).toBeNull();
+      expect((await api("/api/devices/pairing", { method: "POST" })).status).toBe(201);
+    }));
+    process.env.OPENOX_TAILSCALE_CLI = ""; process.env.OPENOX_PUBLIC_URL = "https://host.example.com";
+    await withRich(() => dataControlsFixture(async () => {
+      expect((await (await api("/api/settings/connections")).json() as { phone?: { address: string | null } }).phone?.address).toBe("https://host.example.com");
+      await skillsBrowser(async open => {
+        const page = await open(1280, "light");
+        await page.goto(`http://127.0.0.1:${host!.port}/#/settings/connections`); await page.reload();
+        expect(await page.getByTestId("connection-tailscale").innerText()).toContain("Through host.example.com");
+        await page.getByTestId("connection-tailscale-how").click();
+        expect(await page.getByTestId("phone-tailscale-command").innerText()).toEndWith(`serve --bg ${host!.port}`);
+        expect(await page.getByTestId("phone-tailscale-ready").count()).toBe(0);
+        await page.context().close();
+      });
+    }));
+  } finally {
+    if (previous.flag === undefined) delete process.env.OPENOX_NATIVE_APPS; else process.env.OPENOX_NATIVE_APPS = previous.flag;
+    if (previous.cli === undefined) delete process.env.OPENOX_TAILSCALE_CLI; else process.env.OPENOX_TAILSCALE_CLI = previous.cli;
+    if (previous.url === undefined) delete process.env.OPENOX_PUBLIC_URL; else process.env.OPENOX_PUBLIC_URL = previous.url;
+    await rm(work, { recursive: true, force: true });
+  }
+}, 240_000);
+
 test("Goals GL-01 with rich pages renaming from the goal dialog keeps it open with the new title; after deleting a goal, focus stays on the page", async () => withRich(() => dataControlsFixture(async () => {
   const created = await dcRead(await api("/api/goals", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, json: { title: "Learn the backhand", outcome: "Hit a clean backhand" } }), 201) as { goal: { id: string } };
   const base = `http://127.0.0.1:${host!.port}`;

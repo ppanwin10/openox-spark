@@ -28,6 +28,7 @@
 1. For animation, check [Animate with springs](https://developer.apple.com/videos/play/wwdc2023/10158/).
 1. Keep temporary screenshots, recordings, traces, and diagnostics outside the repository.
 1. App Store Connect owns listing metadata and media.
+1. Keep the browser workspace, the iPhone app and the Mac app aligned. The Host's web workspace is the single source of pages and features. Native shell features (pairing, Hosts, connection help, errors) ship on both iOS and macOS unless the platform can't support them, and the plan records why. A bug found in one client is checked and fixed in the others in the same change, and each affected client is verified before handoff.
 1. Hosted service and model-provider icons live only in the `openox-service-assets-prod` S3 bucket.
 
 ## Verification Rules

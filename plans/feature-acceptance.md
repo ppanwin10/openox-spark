@@ -3654,6 +3654,12 @@ Record before/after call paths, dependency/resource changes, storage compatibili
 | NA-10/12 | Mac: Host started outside the app; console Open workspace | Shown as running, no second Host; console opens in the app and its one-use link signs in the main window; nothing opens in a browser |
 | NA-11/13 | Mac: Pair a Phone; port already used by another process | Console pairing QR pairs the iPhone app; a busy port shows a plain error and nothing is started or stopped |
 | NA-14/15 | Flag on/off, inside the app and in a browser | With the flag inside the app: Switch computer calls the native Hosts sheet and notifications name the app; a browser, or the app without the flag, is unchanged |
+| NA-18/20 | Flag on; Pair a device opened on the Host computer (127.0.0.1) with a public tailnet address, then with none | The QR code holds the phone-usable address, never 127.0.0.1, with app-first steps (get the app, reach this computer, scan in the app); with no usable address, no QR and the Tailscale setup instead. Flag off: the code only, as before |
+| NA-19/21/26 | Flag on/off; home-network address; Settings and the Host console | The code keeps `?host=&ca=`; step 2 says the same Wi-Fi with an "only on the same Wi-Fi" note and Set up Tailscale (exact `serve --bg <port>` command, Copy). Flag off: the old console note |
+| NA-22 | `#/pair/<code>` in iPhone Safari, a desktop browser and inside the app | The TestFlight hint appears only in iPhone Safari with the flag on |
+| NA-23/28 | iPhone and Mac app: unreachable `*.ts.net`, private-IP and other addresses; Welcome | Help for that route with Try Again (and Get Tailscale for tailnet); home help says to use Tailscale away from home; nothing added |
+| NA-25/27 | Flag on, no `--url`; Tailscale Serve forwards to the Host's port | The Host reads `tailscale serve status --json` read-only and uses that `https://…ts.net` address; Settings "Use anywhere" and Pair a device follow it after reopening; nothing is written to Tailscale |
+| NA-29 | End to end: isolated `--local-network` Host, scripted model, Simulator app | QR photo → pinned-CA probe → pair → chat reply; Settings Use anywhere sheet and Switch computer; Host stopped → Can't reach with home help → restarted → Try Again restores the workspace; Safari hint |
 
 ## Execution record
 
@@ -3674,6 +3680,16 @@ The 20 s sign-in timer is also tied to each attempt. These fixes were checked in
 - The console opens from the menu and from an incoming link with no window open.
 
 The console's Open workspace sign-in (NA-10/12) was not re-run after these fixes. Physical-iPhone install, APNs and Developer ID distribution are not covered.
+
+NA-18–27 and NA-29 (phone connection, 2026-12-02) pass on branch `phone-connect`, and NA-28 passes in the iPhone app; the Mac app's NA-28 wording is checked after the owner's Mac update. Protocol tests NA-14/15, NA-18/20/22 and NA-25/27 pass, as do the NA-21/26 console test and the pairing suite (14/14). Lint shows only the base's 10 typecheck errors, and iOS and macOS both build. NA-29 ran on Simulator `ox-1` (idb) against an isolated `--local-network` Host on port 9881 with a scripted model. The Simulator's Vision barcode detector failed with "Could not create inference context", so the QR reader now falls back to `VNDetectBarcodesRequestRevision1`. The NA-24 screenshots (English and Chinese, light and dark, web and app) were reviewed. Review changes:
+- Tailscale step 1 now says "the computer running OpenOx", because the sheet also opens on the phone.
+- The console's Copy pill was invisible on the dialog surface and now has a visible pill.
+
+A code review before the commit found two defects, both only with the flag on, and one regression test now covers both:
+- A Tailscale command that exists but can't run threw on spawn, which could stop the Host from starting and make Settings › Host and connections fail.
+- Any configured `--url` showed as "On Tailscale" and hid the setup steps. Now only a tailnet address counts as on Tailscale; another address reads "Through <address>" and keeps the steps.
+
+Get Tailscale opens the App Store link, which the Simulator cannot show. The live camera and a physical iPhone over Tailscale are not covered here.
 
 FI controlled owner/UI/storage subsets pass through the current source candidate:7 protocol cases242 assertions, actual5-call paired Feed/Ideas publication/discussion/lifecycle/uncertainty/recovery,16 appearance states and reference-derived public geometry≤2px. Source prompt revision/action-error races were reproduced and fixed. Actual145fd109/current ordinary owner writes/image moves/second launch preserves old data/auth and repeats no model work. Existing MS/GO/MT/LS/off browser packets, lint/types/build pass. These are not independent source/model/personalization, native/physical/24-hour or whole-productV95 certification.
 

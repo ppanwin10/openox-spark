@@ -75,6 +75,9 @@
 @keyframes hc-generating { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .hc-qr-placeholder[data-state="generating"] svg { animation: none; } }
 .hc-pair-note { color: var(--text-secondary); line-height: 22px; font-size: 15px; overflow-wrap: anywhere; }
+/* Decision 0047: with the phone steps, the QR code is smaller so the code and its expiry stay in view. */
+.hc-qr.hc-qr-compact { width: min(212px, 100%); padding: 12px; margin: 8px auto 14px; }
+.hc-pair-dialog .phone-guide { width: 100%; margin: 0 0 4px; }
 .hc-pair-code { margin: 12px 0; text-align: center; font-size: 15px; }
 .hc-pair-code strong { margin-left: 8px; font: 600 18px/26px var(--mono); }
 .hc-pair-actions { flex: none; padding: 0 20px calc(20px + var(--safe-bottom)); margin-top: 0; }

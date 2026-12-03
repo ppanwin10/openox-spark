@@ -3,17 +3,24 @@ import Vision
 
 nonisolated enum QRCodeReader {
     static func payloads(in image: CGImage) -> [String] {
-        let request = VNDetectBarcodesRequest()
-        request.symbologies = [.qr]
-        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-        return request.results?.compactMap(\.payloadStringValue) ?? []
+        detect { VNImageRequestHandler(cgImage: image, options: [:]) }
     }
 
     static func payloads(in buffer: CVPixelBuffer) -> [String] {
-        let request = VNDetectBarcodesRequest()
-        request.symbologies = [.qr]
-        try? VNImageRequestHandler(cvPixelBuffer: buffer, options: [:]).perform([request])
-        return request.results?.compactMap(\.payloadStringValue) ?? []
+        detect { VNImageRequestHandler(cvPixelBuffer: buffer, options: [:]) }
+    }
+
+    /// The current detector needs on-device inference, which can be unavailable (the Simulator reports "Could not create inference context");
+    /// revision 1 is plain image processing and still reads QR codes.
+    private static func detect(_ handler: () -> VNImageRequestHandler) -> [String] {
+        for revision in [nil, VNDetectBarcodesRequestRevision1] as [Int?] {
+            let request = VNDetectBarcodesRequest()
+            if let revision { request.revision = revision }
+            request.symbologies = [.qr]
+            do { try handler().perform([request]) } catch { continue }
+            return request.results?.compactMap(\.payloadStringValue) ?? []
+        }
+        return []
     }
 }
 
@@ -72,7 +79,7 @@ struct WelcomeView: View {
                 }
                 .padding(.top, 36)
                 #if os(iOS)
-                Text(String(localized: "Install the Host on your computer first, then show its pairing QR code."))
+                Text(String(localized: "On your computer, open OpenOx and choose Pair a new device, then scan its code here. At home your iPhone connects over the same Wi-Fi; anywhere else, through Tailscale."))
                     .font(.footnote)
                     .foregroundStyle(Theme.secondaryText)
                     .multilineTextAlignment(.center)
@@ -111,6 +118,9 @@ struct AddHostView: View {
     @State private var busy = false
     @State private var problem: String?
     @State private var lastPayload: String?
+    @State private var help: HostRoute?
+    @State private var retry: Invitation?
+    @State private var expanded = false
 
     var body: some View {
         NavigationStack {
@@ -136,6 +146,33 @@ struct AddHostView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("add.error")
                     }
+                    if let help, !busy {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(help.title, systemImage: help.symbol)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(Theme.text)
+                            Text(help.help)
+                                .font(.callout)
+                                .foregroundStyle(Theme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 10) {
+                                Button(String(localized: "Try Again")) { if let retry { try? add(retry) } }
+                                    .buttonStyle(PillButtonStyle(kind: .secondary))
+                                    .accessibilityIdentifier("add.retry")
+                                if let url = help.getTailscale {
+                                    Link(String(localized: "Get Tailscale"), destination: url)
+                                        .buttonStyle(PillButtonStyle(kind: .secondary))
+                                        .accessibilityIdentifier("add.tailscale")
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.outline, lineWidth: 1))
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("add.help")
+                    }
                 }
                 .padding(Theme.edge)
                 .frame(maxWidth: 520, alignment: .leading)
@@ -154,9 +191,15 @@ struct AddHostView: View {
         #if os(macOS)
         .frame(minWidth: 520, minHeight: mode == .scan ? 560 : 300)
         #else
-        .presentationDetents(mode == .paste || mode == .manual ? [.medium, .large] : [.large])
+        .presentationDetents(detents, selection: Binding(get: { expanded || !detents.contains(.medium) ? .large : .medium },
+                                                         set: { expanded = $0 == .large }))
+        .onChange(of: help) { _, help in if help != nil { expanded = true } }
         #endif
     }
+
+    #if os(iOS)
+    private var detents: Set<PresentationDetent> { mode == .paste || mode == .manual ? [.medium, .large] : [.large] }
+    #endif
 
     private var title: String {
         switch mode {
@@ -177,7 +220,7 @@ struct AddHostView: View {
                 .frame(height: 360)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .accessibilityIdentifier("add.scanner")
-            Button(String(localized: "Paste the link instead")) { mode = .paste; problem = nil }
+            Button(String(localized: "Paste the link instead")) { mode = .paste; problem = nil; help = nil }
                 .buttonStyle(.plain)
                 .font(.callout.weight(.medium))
                 .foregroundStyle(Theme.accent)
@@ -282,6 +325,7 @@ struct AddHostView: View {
         guard !busy else { return }
         busy = true
         problem = nil
+        help = nil
         Task {
             defer { busy = false }
             do {
@@ -289,7 +333,13 @@ struct AddHostView: View {
                 dismiss()
             } catch {
                 problem = error.localizedDescription
-                lastPayload = nil
+                if let probe = error as? HostProbeError, case .unreachable = probe {
+                    // Decision 0047: say how this device reaches that address; Try Again replaces re-scanning the same code.
+                    help = HostRoute(invitation.origin)
+                    retry = invitation
+                } else {
+                    lastPayload = nil
+                }
             }
         }
     }

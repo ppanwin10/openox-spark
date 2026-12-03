@@ -54,7 +54,7 @@ struct WorkspaceView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("workspace.checking")
             case .ready(let start):
-                WorkspaceWebView(host: host, start: start, failed: { phase = .failed($0) })
+                WorkspaceWebView(host: host, start: start, failed: { phase = .failed(withHelp($0)) })
                     .ignoresSafeArea(edges: .bottom)
                     .accessibilityIdentifier("workspace.web")
             case .failed(let reason):
@@ -119,8 +119,15 @@ struct WorkspaceView: View {
             phase = .ready(model.takeNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: host.home))
         } catch {
             guard !Task.isCancelled else { return }
-            phase = .failed(error.localizedDescription)
+            if let probe = error as? HostProbeError, case .unreachable(let reason) = probe { phase = .failed(withHelp(reason)) }
+            else { phase = .failed(error.localizedDescription) }
         }
+    }
+
+    /// Decision 0047: an unreachable Host says how this device reaches its address; for other addresses the reason already says it.
+    private func withHelp(_ reason: String) -> String {
+        let route = HostRoute(host.origin)
+        return route == .other ? reason : "\(reason)\n\n\(route.help)"
     }
 }
 

@@ -451,8 +451,11 @@ async function settingsRoute(host: Host, request: Request, parts: string[]) {
       try { outside = outsideConnection(body.outside); } catch (error) { throw new HTTPError(400, (error as Error).message); }
       await host.updateSettings({ connections: { outside } });
     } else if (method !== "GET") throw new HTTPError(404, "Not found");
+    // Decision 0047: with the flag, Settings learns this computer's Tailscale address and what the setup command needs.
+    if (nativeAppsEnabled()) await host.refreshPublicOrigin?.();
     return json({ host: { id: host.settings.profile.id, name: host.hostID }, current: connectionOrigin(request),
-      profile: host.settings.profile, local: host.localConnection, outside: host.settings.connections?.outside ?? null });
+      profile: host.settings.profile, local: host.localConnection, outside: host.settings.connections?.outside ?? null,
+      ...(nativeAppsEnabled() ? { phone: { address: host.publicOrigin, port: host.localPort, platform: process.platform } } : {}) });
   }
   if (parts[0] === "models" && parts.length === 1 && method === "GET") return json(await host.servedModels());
   if (parts[0] === "default-model" && method === "PUT") {
@@ -547,7 +550,10 @@ async function devices(host: Host, request: Request, parts: string[], device: De
     const local = host.localConnection;
     const current = connectionOrigin(request);
     const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(current).hostname);
-    const origin = body.route === "outside" ? outside!.url : loopback && local ? local.url : current;
+    // Decision 0047: on the Host computer itself, the code carries an address a phone can reach.
+    if (nativeAppsEnabled() && loopback && !local && !outside) await host.refreshPublicOrigin?.();
+    const origin = body.route === "outside" ? outside!.url : loopback && local ? local.url
+      : loopback && nativeAppsEnabled() ? outside?.url ?? host.publicOrigin ?? current : current;
     return json({ ...pairing, url: invitation(origin, pairing.code, local), appScan: !!local?.ca && local.url === origin }, { status: 201 });
   }
   if (parts[0] && request.method === "DELETE") {
@@ -609,7 +615,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       const localEntry = !device && localHostEntryEnabled() && !!host.localWorkspaceOrigin && connectionOrigin(request) === host.localWorkspaceOrigin;
       const hostConsole = device?.id === localDeviceID && localHostEntryEnabled() && !!host.localConsoleLink;
       return json({ paired: !!device, device: device ?? null, host: { id: host.hostID, version: host.version, connectionId: host.settings.profile.id }, profile: device ? host.settings.profile : null,
-        ...(localEntry ? { localEntry } : {}), ...(hostConsole ? { hostConsole } : {}) });
+        ...(localEntry ? { localEntry } : {}), ...(hostConsole ? { hostConsole } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}) });
     }
     if (group === "local-entry") {
       const origin = host.localWorkspaceOrigin;

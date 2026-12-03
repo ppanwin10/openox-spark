@@ -3,21 +3,23 @@ import { chmod, lstat, mkdtemp, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Host } from "../src/host";
 import { localDeviceID, type DeviceInfo } from "../src/auth";
-import { readJSON } from "../src/config";
+import { nativeAppsEnabled, readJSON } from "../src/config";
 import { invitation } from "../src/connections";
 import { webAssets } from "../src/server";
 
 type PairingView = { state: "none" | "active" | "expired" | "used-or-replaced"; url?: string; expiresAt?: string };
 export type ConsoleRuntimeState = { kind: "stopped" | "starting" | "running" | "stopping" }
   | { kind: "failed"; action: "start" | "stop"; message: string };
-export type ConsoleContext = Pick<Host, "paths" | "devices" | "settings" | "hostID" | "version" | "localWorkspaceOrigin" | "localConsoleLink"> & {
+export type ConsoleContext = Pick<Host, "paths" | "devices" | "settings" | "hostID" | "version" | "localWorkspaceOrigin" | "localConsoleLink">
+  & Partial<Pick<Host, "localConnection" | "publicOrigin" | "localPort" | "refreshPublicOrigin">> & {
   logs: Pick<Host["logs"], "info" | "warning" | "error">;
   notifications: Pick<Host["notifications"], "webSessions">;
   emit(event: { type: "devices" }): void;
   lifecycle?: { state(): ConsoleRuntimeState; revision(): number; start(): Promise<void>; stop(): Promise<void> };
 };
 export type ConsoleState = {
-  host: { name: string; workspace: string; version: string; origin: string; data: string; certificateExpires: string; scripted: boolean };
+  host: { name: string; workspace: string; version: string; origin: string; data: string; certificateExpires: string; scripted: boolean;
+    phoneGuide?: boolean; phone?: { address: string | null; port: number | null; platform: string } };
   devices: (DeviceInfo & { webSessions: number })[];
   pairing: PairingView;
   csrf: string;
@@ -66,10 +68,13 @@ export async function startHostConsole(host: ConsoleContext, origin: string, cer
     if (!file || file.hash !== hash(pending.code.replaceAll("-", ""))) return { state: "used-or-replaced", expiresAt: pending.expiresAt };
     if (!Number.isFinite(Date.parse(file.expiresAt))) throw new Error("The pairing record is invalid");
     if (Date.parse(file.expiresAt) <= Date.now()) return { state: "expired", expiresAt: file.expiresAt };
-    return { state: "active", url: invitation(origin, pending.code), expiresAt: pending.expiresAt };
+    // Decision 0047: with the flag, the code uses the Tailscale address, else the home network (with its certificate), like Settings.
+    const phone = nativeAppsEnabled() ? host.publicOrigin ?? host.localConnection?.url ?? origin : origin;
+    return { state: "active", url: invitation(phone, pending.code, nativeAppsEnabled() ? host.localConnection : null), expiresAt: pending.expiresAt };
   }
   async function newPairing() {
     requireRunning();
+    if (nativeAppsEnabled()) await host.refreshPublicOrigin?.();
     pending = await host.devices.createPairingCode();
     return pairing();
   }
@@ -119,7 +124,8 @@ export async function startHostConsole(host: ConsoleContext, origin: string, cer
         if (path === "api/state" && request.method === "GET") {
           const devices = await host.devices.list();
           const state: ConsoleState = { host: { name: host.hostID, workspace: host.settings.profile.name, version: host.version,
-            origin, data: host.paths.data, certificateExpires, scripted },
+            origin, data: host.paths.data, certificateExpires, scripted,
+            ...(nativeAppsEnabled() ? { phoneGuide: true, phone: { address: host.publicOrigin ?? null, port: host.localPort ?? null, platform: process.platform } } : {}) },
           devices: devices.map(device => ({ ...device, webSessions: host.notifications.webSessions(device.id) })),
           pairing: await pairing(), csrf: session.csrf, checkedAt: new Date().toISOString(), runtime: runtime() };
           return json(state);

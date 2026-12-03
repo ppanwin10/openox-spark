@@ -81,6 +81,16 @@
         }
       }
     },
+    "Check the computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查那台电脑"
+          }
+        }
+      }
+    },
     "Checking the Host…": {
       "localizations": {
         "zh-Hans": {
@@ -157,6 +167,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭"
+          }
+        }
+      }
+    },
+    "Connect this Mac to the same network as the computer running OpenOx. Away from home, use Tailscale instead.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让这台 Mac 和运行 OpenOx 的电脑连接同一个网络。在外面时，请改用 Tailscale。"
+          }
+        }
+      }
+    },
+    "Connect this iPhone to the same Wi-Fi as the computer running OpenOx. Away from home, use Tailscale instead.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让这台 iPhone 和运行 OpenOx 的电脑连接同一个 Wi-Fi。在外面时，请改用 Tailscale。"
           }
         }
       }
@@ -261,6 +291,16 @@
         }
       }
     },
+    "Get Tailscale": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "获取 Tailscale"
+          }
+        }
+      }
+    },
     "Host": {
       "localizations": {
         "zh-Hans": {
@@ -301,22 +341,42 @@
         }
       }
     },
-    "Install the Host on your computer first, then show its pairing QR code.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请先在电脑上安装主机，再让它显示配对二维码。"
-          }
-        }
-      }
-    },
     "Invitation link": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "邀请链接"
+          }
+        }
+      }
+    },
+    "Join the same Wi-Fi": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连上同一个 Wi-Fi"
+          }
+        }
+      }
+    },
+    "Join the same network": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连上同一个网络"
+          }
+        }
+      }
+    },
+    "Make sure the computer running OpenOx is awake and the Host is running.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认运行 OpenOx 的电脑没有休眠，并且主机正在运行。"
           }
         }
       }
@@ -361,6 +421,16 @@
         }
       }
     },
+    "On your computer, open OpenOx and choose Pair a new device, then scan its code here. At home your iPhone connects over the same Wi-Fi; anywhere else, through Tailscale.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上打开 OpenOx，选择「配对新设备」，然后在这里扫描它显示的二维码。在家时 iPhone 通过同一个 Wi-Fi 连接；在其他地方则通过 Tailscale。"
+          }
+        }
+      }
+    },
     "Open Host Console": {
       "localizations": {
         "zh-Hans": {
@@ -387,6 +457,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开系统设置"
+          }
+        }
+      }
+    },
+    "Open Tailscale, make sure it's connected, and use the same account as the computer running OpenOx.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Tailscale，确认已经连接，并使用和运行 OpenOx 的电脑相同的账号。"
           }
         }
       }
@@ -991,12 +1071,12 @@
         }
       }
     },
-    "This address couldn't be found. If it's a Tailscale address, check that Tailscale is on.": {
+    "This address couldn't be found.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "找不到这个地址。如果是 Tailscale 地址，请确认 Tailscale 已开启。"
+            "value": "找不到这个地址。"
           }
         }
       }
@@ -1057,6 +1137,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "重试"
+          }
+        }
+      }
+    },
+    "Turn on Tailscale on this Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 Mac 上打开 Tailscale"
+          }
+        }
+      }
+    },
+    "Turn on Tailscale on this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 iPhone 上打开 Tailscale"
           }
         }
       }

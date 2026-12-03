@@ -1048,8 +1048,8 @@ function connectEvents() {
 
 async function checkSession() {
   try {
-    const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean }>("/api/session");
-    if (!session.paired) { state.paired = false; localEntry = session.localEntry === true; events?.close(); renderPairing(); }
+    const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; nativeApps?: boolean }>("/api/session");
+    if (!session.paired) { state.paired = false; localEntry = session.localEntry === true; pairAppHint = session.nativeApps === true; events?.close(); renderPairing(); }
   } catch {}
 }
 
@@ -1071,6 +1071,8 @@ function renderOffline() {
 
 /** Decision 0042: the Host's own address offers "Open on this Mac" (the Host opens a one-use link in its owner's session). */
 let localEntry = false;
+// Decision 0047: the Host has OPENOX_NATIVE_APPS, so iPhone browsers on the pairing page hear about the app.
+let pairAppHint = false;
 function localEntryCard() {
   if (!localEntry) return null;
   const mac = /Mac/.test(navigator.platform);
@@ -1121,6 +1123,9 @@ function renderPairing() {
   if (linkedCode) code.value = linkedCode;
   const button = h("button", { type: "submit", className: `button ${localEntry ? "secondary" : "primary"} wide large`, "data-testid": "pair-submit" }, t("pair"));
   const message = h("p", { className: "form-error", role: "alert", "data-testid": "pair-error" });
+  const appHint = pairAppHint && /iPhone|iPad/.test(navigator.userAgent) && !nativeShell()
+    ? h("p", { className: "pair-app-hint", "data-testid": "pair-app-hint" },
+      h("a", { href: "https://apps.apple.com/app/testflight/id899247664", target: "_blank", rel: "noopener" }, t("pairAppHint"))) : null;
   const form = h("form", { className: "pair-card", onsubmit: async (event: Event) => {
     event.preventDefault();
     button.disabled = true;
@@ -1142,7 +1147,7 @@ function renderPairing() {
     localEntryCard(),
     h("label", { className: "stack" }, h("span", { className: "label" }, t("pairCode")), code),
     h("label", { className: "stack" }, h("span", { className: "label" }, t("deviceName")), name),
-    message, button);
+    message, button, appHint);
   app.replaceChildren(h("main", { className: "pair-page" }, form));
   (linkedCode ? button : localEntry ? form.querySelector<HTMLElement>('[data-testid="pair-local-open"]')! : code).focus();
 }
@@ -3453,13 +3458,14 @@ async function start() {
       throw new LocalWorkspaceError(error);
     }
   }
-  const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; hostConsole?: boolean }>("/api/session").catch(error => {
+  const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; hostConsole?: boolean; nativeApps?: boolean }>("/api/session").catch(error => {
     if (local) throw new LocalWorkspaceError(error);
     throw error;
   });
   if (local && !session.paired) throw new LocalWorkspaceError("The browser did not retain its authorized session.");
   state.paired = session.paired;
   localEntry = session.localEntry === true;
+  pairAppHint = session.nativeApps === true;
   hostConsole.available = session.hostConsole === true;
   if (!session.paired) { renderPairing(); return; }
   linkedCode = "";

@@ -300,3 +300,58 @@ test("HC-01: serve --console gives the real Host a local console; phone invitati
     await rm(data, { recursive: true, force: true });
   }
 }, 30000);
+
+test("Phone guide NA-21/26 with OPENOX_NATIVE_APPS, the Host console's Pair a device shows app-first steps for its phone address, the home-network code with its certificate and a same-Wi-Fi-only note with Tailscale setup, and no QR for a loopback-only Host; without the flag the old note stays", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const keys = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_NATIVE_APPS"] as const;
+  const previous = keys.map(key => process.env[key]);
+  const phone = "https://qa-mac.tail0000.ts.net";
+  try {
+    for (const [flag, address, home] of [[true, phone, false], [true, undefined, false], [true, undefined, true], [false, phone, false]] as const) {
+      for (const key of keys) { if (flag) process.env[key] = "1"; else delete process.env[key]; }
+      const data = await mkdtemp(join(tmpdir(), "ox-phone-guide-"));
+      const host = await Host.open({ data, hostID: "Guide fixture", version: "fixture", quiet: true });
+      const server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
+      host.localPort = server.port!;
+      if (home) host.localConnection = { url: "https://10.0.0.5:9443", hostId: host.settings.profile.id, ca: "a".repeat(64), hostname: "ox-guide.local", discovery: "ready" };
+      const control = await startHostConsole(host, address ?? `http://127.0.0.1:${server.port}`, new Date(Date.now() + 86400000).toISOString(), { scripted: false });
+      const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: "block", locale: "en-US" });
+      try {
+        const page = await context.newPage();
+        await page.goto(control.link().url);
+        await page.getByTestId("console-add").click();
+        await page.getByTestId("console-pairing-code").waitFor();
+        const qr = page.getByTestId("console-pairing-qr"), notes = await page.locator(".hc-pair-note").allInnerTexts();
+        if (home) {
+          expect(await qr.getAttribute("data-link")).toMatch(new RegExp(`^https://10\\.0\\.0\\.5:9443/#/pair/[A-Z0-9-]+\\?host=.+&ca=${"a".repeat(64)}$`));
+          expect(await page.getByTestId("phone-step-reach").getAttribute("data-route")).toBe("home");
+          await page.getByTestId("phone-home-only").waitFor();
+          expect(await page.getByTestId("phone-tailscale").getAttribute("open")).toBeNull();
+          await page.getByTestId("phone-tailscale").locator("summary").click();
+          expect(await page.getByTestId("phone-tailscale-command").innerText()).toEndWith(`serve --bg ${server.port}`);
+        } else if (flag && address) {
+          expect(await qr.getAttribute("data-link")).toStartWith(`${phone}/#/pair/`);
+          expect(await page.getByTestId("phone-step-reach").getAttribute("data-route")).toBe("tailnet");
+          expect(notes.join(" ")).not.toContain("same reachable Wi-Fi");
+        } else if (flag) {
+          expect(await qr.count()).toBe(0);
+          await page.getByTestId("phone-guide-none").waitFor();
+        } else {
+          expect(await qr.getAttribute("data-link")).toStartWith(`${phone}/#/pair/`);
+          expect(await page.getByTestId("phone-guide").count()).toBe(0);
+          expect(notes.join(" ")).toContain("same reachable Wi-Fi");
+        }
+      } finally {
+        await context.close();
+        await control.close();
+        await server.stop(true);
+        await host.close();
+        await rm(data, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    await browser.close();
+    keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; });
+  }
+}, 120_000);

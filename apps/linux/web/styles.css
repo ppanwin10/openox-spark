@@ -989,6 +989,27 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 .pairing-display .code { font: 600 28px/36px var(--mono); letter-spacing: 0.08em; }
 .pairing-display .qr { padding: 10px; border-radius: 16px; background: #fff; color: #000; line-height: 0; }
 .pairing-display .qr svg { display: block; width: 188px; height: 188px; fill: currentColor; }
+/* Decision 0047: app-first phone steps next to a pairing code (Settings and the Host console). */
+.phone-guide { display: grid; gap: 10px; width: min(360px, 100%); margin: 6px auto 4px; text-align: start; }
+.phone-guide-title { margin: 0; color: var(--text); font-size: 15px; font-weight: 600; line-height: 20px; }
+.phone-guide-note { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; word-break: keep-all; text-wrap: pretty; }
+.phone-steps { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: phone-step; }
+.phone-step { display: grid; grid-template-columns: 24px 1fr; column-gap: 10px; row-gap: 2px; counter-increment: phone-step; }
+.phone-step::before { content: counter(phone-step); grid-row: 1 / span 2; display: grid; place-items: center; width: 24px; height: 24px;
+  border-radius: 999px; background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); font-size: 13px; font-weight: 600; line-height: 1; }
+.phone-step strong { color: var(--text); font-size: 15px; font-weight: 600; line-height: 20px; }
+.phone-step-text { color: var(--text-secondary); font-size: 14px; line-height: 19px; overflow-wrap: anywhere; word-break: keep-all; text-wrap: pretty; }
+.phone-guide-ready { margin: 0; color: var(--text); font-size: 14px; font-weight: 600; line-height: 19px; overflow-wrap: anywhere; }
+.phone-tailscale { border-top: 1px solid var(--border-subtle, var(--outline)); padding-top: 10px; }
+.phone-tailscale summary { cursor: pointer; color: var(--accent-text, var(--accent)); font-size: 15px; font-weight: 600; line-height: 22px; }
+.phone-tailscale[open] summary { margin-bottom: 10px; }
+.phone-tailscale-body { display: grid; gap: 10px; }
+.phone-command-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.phone-command { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--text); font: 12px/18px var(--mono); word-break: break-all; }
+.button.secondary.phone-copy { flex: none; min-height: 32px; padding-inline: 14px; background: color-mix(in srgb, var(--text) 7%, transparent); }
+.pair-app-hint { margin: 0; text-align: center; font-size: 14px; line-height: 20px; }
+.pair-app-hint a { color: var(--accent-text, var(--accent)); text-decoration: none; }
 @media (max-width: 899px) {
   .shell, .shell[data-collapsed="true"] { grid-template-columns: minmax(0, 1fr); }
   .shell[data-collapsed="true"] .sidebar { visibility: visible; }

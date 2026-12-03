@@ -1,4 +1,5 @@
 import { createPrivateKey, X509Certificate } from "node:crypto";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
@@ -118,6 +119,42 @@ export function invitation(origin: string, code: string, local?: LocalConnection
   const extra = local?.ca && new URL(local.url).origin === new URL(origin).origin
     ? `?host=${encodeURIComponent(local.hostId)}&ca=${local.ca}` : "";
   return `${origin}/#/pair/${code}${extra}`;
+}
+
+type ServeStatus = { Web?: Record<string, { Handlers?: Record<string, { Proxy?: string }> } | null> };
+
+// A path that exists but can't run, hangs or prints something else counts as no answer; the lookup never fails the Host.
+async function serveStatus(command: string) {
+  try {
+    const child = Bun.spawn([command, "serve", "status", "--json"], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
+    const timer = setTimeout(() => child.kill(), 3_000);
+    try {
+      const status = await new Response(child.stdout).json() as unknown;
+      return status && typeof status === "object" ? status as ServeStatus : undefined;
+    } finally { clearTimeout(timer); }
+  } catch { return undefined; }
+}
+
+/** Decision 0047: the https address that Tailscale Serve forwards to this Host's port, read without changing Tailscale. */
+export async function tailscaleServeAddress(port: number) {
+  // OPENOX_TAILSCALE_CLI replaces the usual locations (tests point it at a stand-in; empty turns the lookup off).
+  const override = process.env.OPENOX_TAILSCALE_CLI;
+  const commands = (override !== undefined ? [override] : ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/usr/local/bin/tailscale",
+    "/opt/homebrew/bin/tailscale", "/usr/bin/tailscale"]).filter(path => !!path && existsSync(path));
+  for (const command of commands) {
+    const status = await serveStatus(command);
+    if (!status) continue;
+    for (const [where, web] of Object.entries(status.Web ?? {})) {
+      const proxy = web?.Handlers?.["/"]?.Proxy ?? "";
+      const target = URL.canParse(proxy) ? new URL(proxy) : URL.canParse(`http://${proxy}`) ? new URL(`http://${proxy}`) : undefined;
+      const [name, servePort] = where.split(":");
+      if (target?.protocol === "http:" && ["127.0.0.1", "localhost"].includes(target.hostname) && Number(target.port) === port && name?.endsWith(".ts.net")) {
+        return `https://${name}${servePort && servePort !== "443" ? `:${servePort}` : ""}`;
+      }
+    }
+    return undefined;
+  }
+  return undefined;
 }
 
 export function connectionOrigin(request: Request) {

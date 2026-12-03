@@ -83,11 +83,76 @@ nonisolated enum HostProbe {
     static func reachability(_ error: any Error) -> String {
         switch (error as? URLError)?.code {
         case .timedOut: String(localized: "The Host didn't answer in time. Check that it's running and that this device can reach it.")
-        case .cannotFindHost, .dnsLookupFailed: String(localized: "This address couldn't be found. If it's a Tailscale address, check that Tailscale is on.")
+        case .cannotFindHost, .dnsLookupFailed: String(localized: "This address couldn't be found.")
         case .cannotConnectToHost: String(localized: "Nothing is answering at this address. Check that the Host is running.")
         case .notConnectedToInternet, .networkConnectionLost: String(localized: "This device is offline.")
         default: error.localizedDescription
         }
+    }
+}
+
+/// What this device needs in order to reach a Host's address, so an unreachable Host comes with the right fix (decision 0047).
+nonisolated enum HostRoute: Equatable {
+    case tailnet, home, other
+
+    init(_ origin: URL) {
+        let host = origin.host(percentEncoded: false)?.lowercased() ?? ""
+        let octets = host.split(separator: ".").map { Int($0) }
+        let ip = octets.count == 4 && octets.allSatisfy { ($0 ?? -1) >= 0 && ($0 ?? 256) <= 255 } ? octets.compactMap { $0 } : []
+        let (a, b) = ip.isEmpty ? (-1, -1) : (ip[0], ip[1])
+        if host.hasSuffix(".ts.net") || (a == 100 && (64...127).contains(b)) { self = .tailnet }
+        else if host.hasSuffix(".local") || a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168) || (a == 169 && b == 254) { self = .home }
+        else { self = .other }
+    }
+
+    var symbol: String {
+        switch self {
+        case .tailnet: "point.3.connected.trianglepath.dotted"
+        case .home: "wifi"
+        case .other: "desktopcomputer"
+        }
+    }
+
+    var title: String {
+        #if os(iOS)
+        switch self {
+        case .tailnet: return String(localized: "Turn on Tailscale on this iPhone")
+        case .home: return String(localized: "Join the same Wi-Fi")
+        case .other: return String(localized: "Check the computer")
+        }
+        #else
+        switch self {
+        case .tailnet: return String(localized: "Turn on Tailscale on this Mac")
+        case .home: return String(localized: "Join the same network")
+        case .other: return String(localized: "Check the computer")
+        }
+        #endif
+    }
+
+    var help: String {
+        #if os(iOS)
+        switch self {
+        case .tailnet: return String(localized: "Open Tailscale, make sure it's connected, and use the same account as the computer running OpenOx.")
+        case .home: return String(localized: "Connect this iPhone to the same Wi-Fi as the computer running OpenOx. Away from home, use Tailscale instead.")
+        case .other: return String(localized: "Make sure the computer running OpenOx is awake and the Host is running.")
+        }
+        #else
+        switch self {
+        case .tailnet: return String(localized: "Open Tailscale, make sure it's connected, and use the same account as the computer running OpenOx.")
+        case .home: return String(localized: "Connect this Mac to the same network as the computer running OpenOx. Away from home, use Tailscale instead.")
+        case .other: return String(localized: "Make sure the computer running OpenOx is awake and the Host is running.")
+        }
+        #endif
+    }
+
+    /// Where to get Tailscale on this device, offered with the Tailscale help.
+    var getTailscale: URL? {
+        guard self == .tailnet else { return nil }
+        #if os(iOS)
+        return URL(string: "https://apps.apple.com/app/tailscale/id1470499037")
+        #else
+        return URL(string: "https://tailscale.com/download/mac")
+        #endif
     }
 }
 

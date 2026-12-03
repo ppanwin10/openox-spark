@@ -8,8 +8,8 @@ import { renderANSI } from "uqr";
 import { Host } from "./host";
 import { startServer } from "./server";
 import { Devices } from "./auth";
-import { defaultDataDirectory, hostPaths, prepareDirectories } from "./config";
-import { checkLocalAddress, invitation, localHint, localIdentity, publishLocal } from "./connections";
+import { defaultDataDirectory, hostPaths, nativeAppsEnabled, prepareDirectories } from "./config";
+import { checkLocalAddress, invitation, localHint, localIdentity, publishLocal, tailscaleServeAddress } from "./connections";
 import packageMetadata from "../package.json";
 
 process.umask(0o077);
@@ -148,10 +148,23 @@ if (command === "serve") {
     }
     process.exit(failed ? 1 : 0);
   };
+  // Decision 0047: the address phones use, for the console's QR code and, with the flag, for Settings opened on this computer.
+  const configured = values.url ?? process.env.OPENOX_PUBLIC_URL;
+  // Best effort and read only: a Tailscale install that can't answer never stops the Host or breaks Settings.
+  const detected = async () => await publicURL().catch(() => undefined) ?? await tailscaleServeAddress(server.port!);
+  const phoneAddress = configured ?? (nativeAppsEnabled() ? await detected() : values.console ? await publicURL() : undefined);
+  if (nativeAppsEnabled()) {
+    if (phoneAddress && URL.canParse(phoneAddress)) host.publicOrigin = new URL(phoneAddress).origin;
+    host.localPort = server.port!;
+    if (!configured) host.refreshPublicOrigin = async () => {
+      const found = await detected();
+      host.publicOrigin = found && URL.canParse(found) ? new URL(found).origin : null;
+    };
+  }
   if (values.console) {
     const { startHostConsole } = await import("../scripts/mac-host-console");
     const loopback = `${tls ? "https" : "http"}://127.0.0.1:${server.port}`;
-    const shown = values.url ?? process.env.OPENOX_PUBLIC_URL ?? await publicURL() ?? loopback;
+    const shown = phoneAddress ?? loopback;
     const control = await startHostConsole(host, new URL(shown).origin, "", { workspace: loopback, scripted: false });
     const record = join(data, "console.json");
     await Bun.write(record, JSON.stringify({ pid: process.pid, url: control.url, socket: control.socket }));

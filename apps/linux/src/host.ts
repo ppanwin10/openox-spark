@@ -94,6 +94,12 @@ export class Host {
   browser!: BrowserManager;
   localConnection: LocalConnection | null = null;
   localWorkspaceOrigin: string | null = null;
+  /** The address phones use (--url, OPENOX_PUBLIC_URL or Tailscale); set with OPENOX_NATIVE_APPS (decision 0047). */
+  publicOrigin: string | null = null;
+  /** The Host's own loopback port, for the Tailscale setup command (decision 0047). */
+  localPort: number | null = null;
+  /** Looks for the Tailscale address again when none is configured, after the owner may have just set Tailscale up. */
+  refreshPublicOrigin: (() => Promise<void>) | null = null;
   /** Set while the local console runs: a fresh one-use console link, opened only by the Host itself (decision 0042). */
   localConsoleLink: (() => string) | null = null;
   /** Opens a link in the Host owner's desktop session (BROWSER, else the system opener). Tests replace it. */
