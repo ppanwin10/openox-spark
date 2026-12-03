@@ -79,10 +79,12 @@ struct HostsToolbarMenu: View {
 
 struct HostSwitchItems: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         ForEach(Array(model.store.hosts.enumerated()), id: \.element.id) { index, host in
-            Toggle(isOn: Binding(get: { model.store.selectedID == host.id }, set: { if $0 { model.store.select(host.id) } })) {
+            // The app keeps running with its window closed; switching from the menu bar shows the chosen Host.
+            Toggle(isOn: Binding(get: { model.store.selectedID == host.id }, set: { if $0 { model.store.select(host.id); openWindow(id: "main") } })) {
                 Text(verbatim: host.kind == .thisMac ? "\(host.name) — \(model.localHost.statusText)" : host.name)
             }
             .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command) : nil)
@@ -124,13 +126,19 @@ struct HostMenuContent: View {
         Button(String(localized: "Pair a Phone…")) { openConsole("pair") }.disabled(!model.localHost.isRunning)
         Button(String(localized: "Host Console…")) { openConsole("open") }.disabled(!model.localHost.isRunning)
         Divider()
-        Button(String(localized: "Connect to Another Host…")) { model.sheet = .add(.scan) }
+        Button(String(localized: "Connect to Another Host…")) { present(.add(.scan)) }
         Menu(String(localized: "Switch Host")) { HostSwitchItems() }.disabled(model.store.hosts.isEmpty)
-        Button(String(localized: "Manage Hosts…")) { model.sheet = .hosts }
+        Button(String(localized: "Manage Hosts…")) { present(.hosts) }
         Divider()
         Button(String(localized: "Show Host Log")) { NSWorkspace.shared.open(model.localHost.logURL) }
             .disabled(!FileManager.default.fileExists(atPath: model.localHost.logURL.path))
         Toggle(String(localized: "Open at Login"), isOn: $local.loginItemEnabled)
+    }
+
+    // Sheets belong to the main window, which may be closed while the app keeps running.
+    private func present(_ sheet: AppSheet) {
+        model.sheet = sheet
+        openWindow(id: "main")
     }
 
     private func startLocal() {
