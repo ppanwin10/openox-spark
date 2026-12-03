@@ -4,6 +4,7 @@ import { contentState, resetSource, syncContentState } from "../content-state";
 import { OxError } from "@openox/agent/linux";
 import { lstat, readFile } from "node:fs/promises";
 import { HTTPError } from "../../http";
+import { localDeviceID } from "../../auth";
 import { canonicalJSON, isObject, sha256 } from "./support";
 
 export interface ConnectorPreference {
@@ -20,6 +21,8 @@ interface PreferencesFile {
 export const connectorIdentity = (kind: Kind, repository: string, domain: string) => sha256(JSON.stringify([kind, repository, domain]));
 export const connectorLimits = { count: 1000, receipts: 5000, file: 2 * 1024 * 1024, flows: 4, ttl: 600_000, cancellations: 512 };
 const uuid = (value: unknown) => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+// Paired devices have UUIDs; the Host computer's own entry is the fixed local device (decision 0042).
+const device = (value: unknown) => value === localDeviceID || uuid(value);
 const validRevision = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const preferenceError = () => new HTTPError(503, "The original connector preferences are unavailable, invalid or changed. Existing data has been retained.");
 export interface AttachmentRecord { domain: string; kind: Kind; repository: string; version: string }
@@ -70,7 +73,7 @@ export class Preferences {
       if (!Array.isArray(stored.connectorRequests) || stored.connectorRequests.length > connectorLimits.receipts) throw preferenceError();
       const requests = new Set<string>();
       for (const entry of stored.connectorRequests) {
-        if (!isObject(entry) || !uuid(entry.requestId) || !uuid(entry.owner) || typeof entry.identity !== "string" || !/^[a-f0-9]{64}$/.test(entry.identity)
+        if (!isObject(entry) || !uuid(entry.requestId) || !device(entry.owner) || typeof entry.identity !== "string" || !/^[a-f0-9]{64}$/.test(entry.identity)
           || !["connect", "configure", "disconnect"].includes(String(entry.operation)) || !validRevision(entry.expectedRevision) || !validRevision(entry.revision)
           || !["connected", "configured", "pending", "disconnected"].includes(String(entry.local)) || requests.has(String(entry.requestId))
           || (entry.revocation !== undefined && !["notSupported", "revoked", "failed", "unknown"].includes(String(entry.revocation)))) throw preferenceError();

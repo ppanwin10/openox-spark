@@ -2312,6 +2312,16 @@ test("Muse Connectors CN-03 owns operation identities and refuses full original 
   await writeFile(file, valid); await restartSecretsHost(true, true);
 }), 60_000);
 
+test("Muse Connectors CN-03 a connector request saved from the Host computer's own entry (local-host) still loads after relaunch", async () => connectorsFixture(async () => {
+  await cnSetup("cn-api");
+  await api("/api/services/cn-api/saved", { method: "PUT", json: { saved: true } });
+  const file = join(secretsPath(), "..", "services.json"), valid = await readFile(file, "utf8"), stored = JSON.parse(valid);
+  stored.connectorRequests = [{ requestId: crypto.randomUUID(), owner: "local-host", identity: "a".repeat(64), operation: "configure", expectedRevision: 0, revision: 1, local: "configured" }];
+  await writeFile(file, JSON.stringify(stored)); await restartSecretsHost(true, true);
+  expect((await api("/api/connectors/cn-api")).status).toBe(200);
+  await writeFile(file, valid); await restartSecretsHost(true, true);
+}), 60_000);
+
 test("Muse Connectors CN-03 refuses duplicate original MCP bindings at normal relaunch without token or action replay", async () => connectorsFixture(async fixture => {
   const authorization = await cnAuthorize(fixture);
   expect((await cnCallback(authorization.callback)).status).toBe(200);

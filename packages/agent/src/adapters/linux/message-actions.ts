@@ -13,6 +13,8 @@ import { messageActionLimits as limits, reactionEmojis, type MessageActionsView,
 
 const context = BACKGROUND_CONTEXT;
 const uuid = "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$";
+// Paired devices have UUIDs; the Host computer's own entry is the fixed "local-host" (decision 0042), so its saves must read back too.
+const device = "^(?:local-host|[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$";
 const sourcePattern = "^(0|[1-9][0-9]*):(0|[1-9][0-9]*):(0|[1-9][0-9]*)$";
 const revision = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const integer = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
@@ -24,7 +26,7 @@ export const reactionSchema = Type.Object({ ref: messageRefSchema, emoji: emojiS
 const stateSchema = Type.Object({ version: Type.Literal(1), revision: integer,
   reactions: Type.Record(Type.String({ pattern: sourcePattern, maxLength: 80 }), emojiSchema),
   agent: Type.Optional(Type.Record(Type.String({ pattern: sourcePattern, maxLength: 80 }), emojiSchema)),
-  requests: Type.Record(Type.String({ pattern: uuid }), Type.Object({ owner: Type.String({ pattern: uuid }), proof: revision,
+  requests: Type.Record(Type.String({ pattern: uuid }), Type.Object({ owner: Type.String({ pattern: device }), proof: revision,
     source: Type.String({ pattern: sourcePattern, maxLength: 80 }), sourceRevision: revision, revision: integer }, { additionalProperties: false })),
 }, { additionalProperties: false });
 type ActionState = { version: 1; revision: number; reactions: Record<string, ReactionEmoji | null>; agent?: Record<string, ReactionEmoji | null>;
@@ -147,6 +149,8 @@ export class ProfileMessageActions {
   }
   async react(id: number, input: { ref: MessageRef; emoji: ReactionEmoji | null; expectedRevision: number; requestId: string }, owner: string, epoch: number) {
     if (!Value.Check(reactionSchema, input)) throw new OxError("invalid_argument", "Choose a known emoji, current revision and UUID request identity.");
+    // Refuse an owner the stored state could not read back, instead of saving metadata that makes the whole conversation unreadable.
+    if (!new RegExp(device).test(owner)) throw new OxError("invalid_argument", "This device can't save reactions.");
     if (input.ref.conversationId !== id) throw conflict();
     return this.commit(async tx => {
       const { metadata, state } = await this.source(tx, input.ref, epoch);

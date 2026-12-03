@@ -7163,6 +7163,16 @@ test("Muse message actions MR-02 preserve bad, future and full original metadata
   expect((await mrReact(id, target.ref, "👍", 0)).status).toBe(200);
 }), 90_000);
 
+test("Muse message actions MR-02 a reaction saved from the Host computer's own entry (local-host) keeps the conversation readable; an unknown owner is still refused", async () => dataControlsFixture(async () => {
+  const { id } = await mrSeed(), target = mrRef(await mrView(id)), requestId = crypto.randomUUID();
+  expect(target).toBeDefined();
+  await mrMetadata(id, fields => { fields.messageActions = { version: 1, revision: 1, reactions: { [target.ref.source]: "👍" },
+    requests: { [requestId]: { owner: "local-host", proof: "a".repeat(64), source: target.ref.source, sourceRevision: target.ref.revision, revision: 1 } } }; });
+  expect(mrRef(await mrView(id)).emoji).toBe("👍");
+  await mrMetadata(id, fields => { fields.messageActions.requests[requestId].owner = "another-device"; });
+  expect((await api(`/api/conversations/${id}`)).status).toBe(503);
+}), 90_000);
+
 test("Muse message actions MR-02 report actual SQLite write-lock failure and never certify an uncommitted reaction", async () => dataControlsFixture(async () => {
   const { id } = await mrSeed(), target = mrRef(await mrView(id));
   expect(target).toBeDefined();
