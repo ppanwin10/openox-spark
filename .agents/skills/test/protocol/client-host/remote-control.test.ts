@@ -485,6 +485,11 @@ test("Remote control RC-18 every display in the browser: a laptop sees both disp
       expect(clicks.map(event => [event.kind, event.display])).toEqual([["down", monitor], ["up", monitor], ["down", 1], ["up", 1]]);
       expect(clicks[0].x).toBeCloseTo(0.25, 1);
       expect(clicks[0].y).toBeCloseTo(0.75, 1);
+      // With every display asleep the viewer says so, rather than "Connecting…" forever.
+      link.send({ ...twoDisplays, displays: [], type: "status" });
+      await laptop.waitForFunction(() => document.querySelector('[data-testid="desktop-status"]')?.textContent?.includes("asleep"), undefined, { timeout: 10_000 });
+      expect(await laptop.getByTestId("desktop-status").innerText()).toBe("Remote control fixture's display is asleep. Its screens appear here when it wakes.");
+      link.send({ ...twoDisplays, type: "status" });
       await laptop.context().close();
 
       const small = await open(phone, 390);
@@ -536,6 +541,14 @@ test("Remote control RC-18 every display in the browser: a laptop sees both disp
       expect(await preview.innerText()).toContain("Your screens appear here once Screen Recording is allowed.");
       expect(await local.getByTestId("desktop-preview-screens").isVisible()).toBe(false);
       await shot(local, "mac-no-screen");
+      // A locked Mac, or one whose displays are all asleep, explains the empty preview instead of showing a blank box.
+      link.send({ ...twoDisplays, type: "status", screen: true, locked: true });
+      await local.waitForFunction(() => document.querySelector('[data-testid="desktop-preview-note"]')?.textContent?.includes("locked"), undefined, { timeout: 10_000 });
+      expect(await preview.innerText()).toContain("This Mac is locked. Your screens appear here when it's unlocked.");
+      expect(await local.getByTestId("desktop-preview-screens").isVisible()).toBe(false);
+      link.send({ ...twoDisplays, displays: [], type: "status", screen: true, locked: false });
+      await local.waitForFunction(() => document.querySelector('[data-testid="desktop-preview-note"]')?.textContent?.includes("asleep"), undefined, { timeout: 10_000 });
+      expect(await preview.innerText()).toContain("The display is asleep. Your screens appear here when it wakes.");
       link.send({ ...twoDisplays, type: "status", screen: true });
       await local.waitForFunction(() => [...document.querySelectorAll('[data-testid="desktop-preview"] img')].filter(image => image.getAttribute("src")).length === 2, undefined, { timeout: 10_000 });
       await local.context().close();

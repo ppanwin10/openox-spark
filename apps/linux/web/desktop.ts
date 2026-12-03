@@ -215,7 +215,8 @@ class DesktopView {
     this.controlButton.disabled = !status.accessibility;
     if (!status.accessibility) this.setControl(false);
     else if (this.wantControl) { this.wantControl = false; this.setControl(true); }
-    this.status.textContent = status.locked ? t("desktopLocked", { name }) : !this.screens.live ? t("desktopConnecting", { name })
+    const asleep = status.displays !== undefined && status.displays.length === 0;
+    this.status.textContent = status.locked ? t("desktopLocked", { name }) : asleep ? t("desktopAsleep", { name }) : !this.screens.live ? t("desktopConnecting", { name })
       : t(this.control ? "desktopInControl" : "desktopWatching", { name });
   }
 
@@ -277,10 +278,13 @@ class DesktopView {
 
   /** The Mac's own screens, view-only at about a frame a second, while remote control is on and OpenOx is running; it starts no session. */
   private renderPreview(status: DesktopStatus) {
-    const previewing = this.watchable(status);
+    // A locked Mac stops capture, and a bridge leaves sleeping displays out; say so rather than show an empty box.
+    const asleep = status.displays !== undefined && status.displays.length === 0;
+    const previewing = this.watchable(status) && !status.locked && !asleep;
     this.preview.hidden = !status.enabled || !status.bridge;
     this.previewScreens.element.hidden = !previewing;
     this.previewNote.hidden = previewing;
+    this.previewNote.textContent = t(!status.screen ? "desktopPreviewNoScreen" : status.locked ? "desktopPreviewLocked" : "desktopPreviewAsleep");
     if (previewing && !this.events) this.connect();
     else if (!previewing && this.events) this.disconnect();
   }
