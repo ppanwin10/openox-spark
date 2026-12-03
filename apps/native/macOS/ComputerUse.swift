@@ -8,6 +8,7 @@ import ScreenCaptureKit
 final class DesktopAgent {
     private var input = DesktopInput()
     private var outline = DesktopOutline()
+    private var observations = 0
 
     func run(_ message: [String: Any], locked: Bool) async -> [String: Any] {
         if locked { return Self.failure("locked") }
@@ -24,7 +25,8 @@ final class DesktopAgent {
         let screenshot = message["screenshot"] as? Bool == true
         if screenshot, !CGPreflightScreenCaptureAccess() { return Self.failure("no_screen") }
         let limit = min(max((message["maxElements"] as? NSNumber)?.intValue ?? 200, 1), 500)
-        outline = DesktopOutline.read(NSWorkspace.shared.frontmostApplication, limit: limit)
+        observations += 1
+        outline = DesktopOutline.read(NSWorkspace.shared.frontmostApplication, limit: limit, prefix: "o\(observations)e")
         var data = outline.json
         let display = CGDisplayBounds(CGMainDisplayID())
         data["display"] = ["width": Int(display.width), "height": Int(display.height)]

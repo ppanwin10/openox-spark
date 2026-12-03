@@ -25,7 +25,8 @@ nonisolated struct DesktopOutline {
                                              "AXComboBox", "AXSlider", "AXLink", "AXStaticText", "AXMenuItem", "AXCell", "AXImage", "AXIncrementor", "AXDisclosureTriangle"]
 
     /// Walks the focused window of `app`: at most `limit` elements and a bounded number of visits, so a huge window can't stall the bridge.
-    static func read(_ app: NSRunningApplication?, limit: Int) -> DesktopOutline {
+    /// IDs carry `prefix`, unique per observation, so the Host can tell an ID from an older observation.
+    static func read(_ app: NSRunningApplication?, limit: Int, prefix: String = "e") -> DesktopOutline {
         var outline = DesktopOutline(app: app)
         guard let app else { return outline }
         let root = AXUIElementCreateApplication(app.processIdentifier)
@@ -39,7 +40,7 @@ nonisolated struct DesktopOutline {
         func walk(_ node: AXUIElement, depth: Int) {
             guard depth < 40, visits < 4000, !outline.truncated, seen.insert(node).inserted, string(node, kAXRoleAttribute) != kAXApplicationRole else { return }
             visits += 1
-            if let entry = describe(node, display: display, id: "e\(outline.elements.count + 1)") {
+            if let entry = describe(node, display: display, id: "\(prefix)\(outline.elements.count + 1)") {
                 guard outline.elements.count < limit else { outline.truncated = true; return }
                 outline.elements.append(entry)
             }
