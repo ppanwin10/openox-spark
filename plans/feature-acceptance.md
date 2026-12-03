@@ -3857,7 +3857,7 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 
 ## Computer use packet CU (decision 0049, planned)
 
-`OPENOX_COMPUTER_USE` (default off; needs the remote-control bridge). The agent uses desktop apps with the Browser rules (0045). The tools mirror browser jobs: `ox.computer.observe`, `ox.computer.act` and `ox.computer.open_app`. The bridge gains request and reply messages with IDs. The design and full steps are in the business repository's computer control plan. C1 (the Host side) results are in the execution record below.
+`OPENOX_COMPUTER_USE` (default off; needs the remote-control bridge). The agent uses desktop apps with the Browser rules (0045). The tools mirror browser jobs: `ox.computer.observe`, `ox.computer.act` and `ox.computer.open_app`. The bridge gains request and reply messages with IDs. The design and full steps are in the business repository's computer control plan. C1 (the Host side) and C2/C3 (rules, visibility and interruptions) results are in the execution record below.
 
 | ID | Setup and user actions | Required result and invariant |
 | --- | --- | --- |
@@ -3887,7 +3887,21 @@ C1, the Host side (2026-12-03, branch `computer-use-c1`): `computer-use.test.ts`
 
 **Regression checks:** remote control 3/3, browser jobs 37/37 (BT-01 once timed out waiting for the viewer frame under load, then passed alone and in a full rerun), browser 16/16. Lint shows only the base's 10 typecheck errors.
 
-**Not in C1:** "I'll do it myself" and the hand-over through the viewer (CU-06/08 return a refusal instead), the Activity tab (CU-10), CU-07, CU-09, CU-11–16 and the real Mac bridge.
+C2 and C3, rules, visibility and interruptions (2026-12-03, branch `computer-use-c2c3` on `personal-agent` `4f695f70`): the fixture desktop gains Finder, Terminal, System Settings and an installer, and `computer-use.test.ts` runs 13 cases (12 protocol, 1 browser), all passing:
+- **CU-14:** computer use is also a per-Host setting (`computerUse`), off by default and changed only from This Mac (`PUT /api/computer/agent`; other devices get 403 and read the state). While it's off no `ox.computer.*` tool is offered and a call says so; turning it off ends a running task. On This Mac, Settings › Host and connections has "Let OpenOx use this Mac", whose confirmation says the chat's model provider sees screenshots and an outline of the screen only while it works on a task. Nothing reaches the model or the bridge outside a task.
+- **CU-07:** Move to Trash in Finder (by its English or Chinese label, or ⌘⌫), Return or a typed newline in a terminal app, any step in System Settings, and opening or acting in an installer each show one "Confirm in <app>" card (Approve once / Deny) before anything reaches the bridge.
+- **CU-09:** `computerUseApps` (`all` or `allowlist`, with `allow`, `ask` or `block` per bundle ID) is read at `/api/computer/agent/apps` and set there from This Mac. It is checked before every step against the target's app and the app in front, also after a step brings another app forward. Block and apps outside an allow-list are refused with the reason (an observe of one returns nothing); Ask shows a card. With a policy, `open_app` first asks the bridge which app it would open (`resolve`).
+- **CU-06/08:** commit cards add "I'll do it myself", and typing into a secure or code field (or one the bridge reports secure) hands the field over. A "Your turn in <app>" card asks the person to do the step on the Mac or from the Desktop page (Open Desktop opens it in control mode), then Done. The tool returns `handedOff`, and the agent observes again. No secret is in the chat, the results or the log.
+- **CU-11:** while a chat's computer task runs, the bridge gets `{type:"agent", on:true, chat}`, and `on:false` when the task ends, stops or computer use is turned off. One chat uses the Mac at a time. Stop at the Mac (`agent-stop`) answers the pending step and every later step of that task with `stopped`, withdraws a waiting card, and the chat shows "Stopped at <Host>."; the next request may use the Mac again.
+- **CU-12/13:** the bridge's `local-input`, or a paired device taking control on the Desktop page (`PUT /api/computer/screen/control`, or its input), pauses the agent before its next step: "Paused while you use the Mac" with Continue. Nothing is sent until then, the step returns `paused`, and the agent observes again. Input while a card waits is the person answering it. Continue while a device is still in control asks again.
+- **CU-10:** each step, hand-over, pause and stop is listed newest first in the agent panel's Activity ("On <Host>"), with the app and the chat (`GET /api/computer/agent`); with rich pages the status under the avatar reads "Using the Mac".
+- **UI (browser):** on This Mac, the turn-on row and its dialog; on a paired device, the read-only row, the hand-over card with Open Desktop and Done, and the Activity list (all at 1280, English, light); and the paused card (390, Chinese, dark). Each renders and answers.
+
+**The Mac app (built, not run):** "OpenOx is using this Mac · Stop" (OpenOx 正在使用这台 Mac · 停止) floats below any remote-control notice, and the menu bar item shows it with the chat and Stop, which sends `agent-stop`. Events the bridge posts carry a marker (`eventSourceUserData`). While a task runs, a listen-only event tap reports other mouse and key events as `local-input`, at most once a second and without what was typed or where. The tap needs Accessibility, which computer use needs anyway; macOS hides keystrokes from taps while a secure text field has focus, so only the mouse pauses then. `open_app` can `resolve` an app without opening it. Agent steps still target the main display (0052).
+
+**Regression checks:** remote control 7/7 (with RC-15–18), browser jobs 37/37, browser 16/16, and the workspace's `RC-1|NA-|NT-08` subset 7/7 (NA-25/27's Tailscale case failed once while another suite ran alongside, then passed alone and in a full rerun). Typecheck shows only the base's 10 errors. OpenOxMac and OpenOxiOS build.
+
+**Not run (needs the owner at the Mac):** the real bridge with permissions (the notice and menu bar item during a task, Stop, local input through the event tap, `resolve`), CU-15 and CU-16 (iPhone and Mac app screenshots).
 
 ## UX-B2 Search / Agent state packet (V2 execution contract)
 
