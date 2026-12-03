@@ -52,6 +52,7 @@ final class AppModel {
     let localHost = LocalHost()
     var consoleURL: URL?
     @ObservationIgnored var showMainWindow: (() -> Void)?
+    @ObservationIgnored var openConsoleWindow: (() -> Void)?
     @ObservationIgnored weak var consoleWebView: WKWebView?
     #endif
 
@@ -122,6 +123,11 @@ final class AppModel {
         let prefix = "openox-agent://open/"
         guard url.absoluteString.hasPrefix(prefix), let target = URL(string: String(url.absoluteString.dropFirst(prefix.count))) else { return }
         localHost.receive(target, model: self)
+    }
+
+    func showConsole(_ url: URL) {
+        consoleURL = url
+        openConsoleWindow?()
     }
     #endif
 }

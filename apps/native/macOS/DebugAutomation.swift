@@ -30,9 +30,13 @@ extension AppModel {
             sheet = value == "hosts" ? .hosts : AddMode(rawValue: value).map { .add($0) }
         case "dismiss":
             sheet = nil
+        case "close":
+            NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(value) == true }?.performClose(nil)
+        case "open-main":
+            showMainWindow?()
         case "console":
             Task {
-                do { consoleURL = try await localHost.consoleLink(value) } catch { show(error.localizedDescription) }
+                do { showConsole(try await localHost.consoleLink(value)) } catch { show(error.localizedDescription) }
             }
         case "js", "console-js":
             let target = action == "js" ? webView : consoleWebView
@@ -41,7 +45,7 @@ extension AppModel {
                 self.record("js: \(result.map { "\($0)" } ?? "nil") error: \(error.map { "\($0)" } ?? "none")")
             }
         case "info":
-            record("info: webView=\(webView.map { "\(ObjectIdentifier($0))" } ?? "nil") url=\(webView?.url?.absoluteString ?? "nil") host=\(store.selected?.name ?? "nil") console=\(consoleURL?.absoluteString.prefix(60) ?? "nil") windows=\(NSApp.windows.map { "\($0.title)[\($0.isVisible)][\($0.identifier?.rawValue ?? "-")]" }) key=\(NSApp.keyWindow?.title ?? "none")")
+            record("info: webView=\(webView.map { "\(ObjectIdentifier($0))" } ?? "nil") url=\(webView?.url?.absoluteString ?? "nil") host=\(store.selected?.name ?? "nil") state=\(localHost.state) sheet=\(sheet.map { "\($0)" } ?? "nil") popup=\(popup != nil) console=\(consoleURL?.absoluteString.prefix(60) ?? "nil") windows=\(NSApp.windows.map { "\($0.title)[\($0.isVisible)][\($0.identifier?.rawValue ?? "-")]" }) key=\(NSApp.keyWindow?.title ?? "none")")
         case "snapshot":
             snapshot(to: URL(fileURLWithPath: value))
         default:

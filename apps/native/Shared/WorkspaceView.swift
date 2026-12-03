@@ -79,8 +79,12 @@ struct WorkspaceView: View {
         }
         #if os(macOS)
         .onChange(of: model.localHost.state) { _, state in
-            guard host.kind == .thisMac, state == .stopped, case .ready = phase else { return }
-            phase = .local(.stopped)
+            guard host.kind == .thisMac else { return }
+            if case .ready = phase {
+                if state == .stopped { phase = .local(.stopped) }
+            } else if case .local = phase, state == .starting || model.localHost.isRunning {
+                attempt += 1
+            }
         }
         .navigationTitle(host.name)
         #endif

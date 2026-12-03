@@ -3657,6 +3657,24 @@ Record before/after call paths, dependency/resource changes, storage compatibili
 
 ## Execution record
 
+NA-01–15 (2026-12-02) pass on the code committed as `a6428cf7`. They ran on Simulator `ox-1` (iOS 26.2, driven by idb) and on the Mac (Xcode 26.2), against isolated `serve --console` Hosts with a scripted model, isolated Mac Host homes and app state; screenshots were reviewed. The QR photo, a non-OpenOx QR and an expired code pass; the live camera needs a physical iPhone. The NA-14/15 protocol test passes, as do the related Settings/notifications/local-entry/CE 12/12, pairing 13/13 and web 7/7 suites. Moving the owner's Host into the installed app found a sign-in race: the Host's one-use link could arrive before the app waited for it. `9073788f` fixes it, and the owner's Start then signed in with data, devices and the tailnet address unchanged.
+
+A code review then found four more defects, fixed in the next commit:
+
+- A start interrupted by closing the window or switching Host could leave a booting Host behind and spawn a second one on the same data.
+- A popup took over the main view's `openoxNative` handler.
+- Host Console and Pair a Phone did nothing while the main window was closed.
+- The bundled Bun notice held Bun's help text.
+
+The 20 s sign-in timer is also tied to each attempt. These fixes were checked in an isolated copy: bundle ID `com.openox.agent.qa`, Host on port 9877, its start delayed by 5 s.
+
+- Closing and reopening the window during start keeps one Host process and signs in.
+- Start from the Host menu on the stopped screen returns to the workspace.
+- After a popup opens and closes, `showHosts()` still opens Hosts.
+- The console opens from the menu and from an incoming link with no window open.
+
+The console's Open workspace sign-in (NA-10/12) was not re-run after these fixes. Physical-iPhone install, APNs and Developer ID distribution are not covered.
+
 FI controlled owner/UI/storage subsets pass through the current source candidate:7 protocol cases242 assertions, actual5-call paired Feed/Ideas publication/discussion/lifecycle/uncertainty/recovery,16 appearance states and reference-derived public geometry≤2px. Source prompt revision/action-error races were reproduced and fixed. Actual145fd109/current ordinary owner writes/image moves/second launch preserves old data/auth and repeats no model work. Existing MS/GO/MT/LS/off browser packets, lint/types/build pass. These are not independent source/model/personalization, native/physical/24-hour or whole-productV95 certification.
 
 LS-01–08 controlled source subsets now pass:2 owner/tool cases109 assertions, real Library CRUD/classification/pagination/search/recovery/viewer/selection and8 appearance states, plus approved contextual execute generation with preserved Main draft/attachment, retained Space DOM and correctly scoped Goal refresh. Existing MS/GO/MT/off browser packets pass; actual145fd109 snapshot/current writes/second launch retains original objects and stopped authorization. Public UI22 geometry is within2 CSS px, not formal V95. The owner explicitly waived the current change's iOS build gate because normal ignored configuration is missing; macOS/lint/types/portable builds pass, iOS/native/physical/real-provider acceptance is not claimed. Private-data Space permissions/scheduled display and full Muse scope remain open.

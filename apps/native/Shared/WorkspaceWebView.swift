@@ -55,8 +55,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     func attach(_ view: WKWebView) {
         view.navigationDelegate = self
         view.uiDelegate = self
-        view.configuration.userContentController.removeScriptMessageHandler(forName: Self.bridgeName)
-        view.configuration.userContentController.add(WeakScriptHandler(self), name: Self.bridgeName)
+        // WebKit gives a popup the opener's content controller, so only the main view owns the bridge handler.
+        if !isPopup {
+            view.configuration.userContentController.removeScriptMessageHandler(forName: Self.bridgeName)
+            view.configuration.userContentController.add(WeakScriptHandler(self), name: Self.bridgeName)
+        }
         #if DEBUG
         view.isInspectable = true
         #endif

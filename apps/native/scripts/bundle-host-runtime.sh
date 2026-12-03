@@ -30,7 +30,9 @@ for workspace in . apps/linux apps/cli packages/agent packages/protocol packages
   fi
 done
 /bin/cp -c -f "$BUN" "$DEST/bin/bun" 2>/dev/null || /bin/cp -f "$BUN" "$DEST/bin/bun"
-"$BUN" --license > "$DEST/BUN-LICENSE.txt"
+BUN_VERSION="$("$BUN" --version)"
+printf 'Bun %s (https://bun.sh) is MIT-licensed and includes third-party components under their own licenses.\nLicense and notices for this version: https://github.com/oven-sh/bun/blob/bun-v%s/LICENSE.md\n' \
+  "$BUN_VERSION" "$BUN_VERSION" > "$DEST/BUN-LICENSE.txt"
 
 cat > "$DEST/bin/open-in-app" <<'HELPER'
 #!/bin/sh

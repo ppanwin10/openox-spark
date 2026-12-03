@@ -72,9 +72,10 @@ final class LocalHost {
 
     let home: URL
     @ObservationIgnored private var grantWaiter: CheckedContinuation<URL, any Error>?
-    @ObservationIgnored private var expectingGrant = false
+    @ObservationIgnored private var grantAttempt: UUID?
     @ObservationIgnored private var arrivedGrant: URL?
     @ObservationIgnored private var process: Process?
+    @ObservationIgnored private var startTask: Task<Void, any Error>?
 
     init() {
         home = UserDefaults.standard.string(forKey: "LocalHostHome").map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -118,8 +119,10 @@ final class LocalHost {
     }
 
     func refresh() async {
-        if state == .starting || state == .stopping { return }
-        state = await detect()
+        if startTask != nil || state == .starting || state == .stopping { return }
+        let detected = await detect()
+        guard !Task.isCancelled, startTask == nil, state != .starting, state != .stopping else { return }
+        state = detected
     }
 
     private func detect() async -> State {
@@ -128,34 +131,36 @@ final class LocalHost {
         return .running(pid: record.pid, owned: executable(of: record.pid) == bunURL.resolvingSymlinksInPath().path)
     }
 
+    /// Every caller joins one start, which keeps going when a window closes or another Host is selected.
     func start() async throws {
+        let task: Task<Void, any Error>
+        if let startTask {
+            task = startTask
+        } else {
+            task = Task {
+                defer { self.startTask = nil }
+                try await self.launch()
+            }
+            startTask = task
+        }
+        try await task.value
+    }
+
+    private func launch() async throws {
         guard FileManager.default.isExecutableFile(atPath: bunURL.path), FileManager.default.fileExists(atPath: mainScript.path) else {
             throw LocalHostProblem.noRuntime
         }
-        if state == .starting { return }
         state = .starting
-        if await healthy() { state = await detect(); return }
-        if portAnswers() {
-            state = .stopped
-            throw LocalHostProblem.portInUse(settings.port)
+        let booting = process?.isRunning == true ? process : nil
+        if booting == nil {
+            if await healthy() { state = await detect(); return }
+            if portAnswers() {
+                state = .stopped
+                throw LocalHostProblem.portInUse(settings.port)
+            }
         }
         do {
-            try FileManager.default.createDirectory(at: dataURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let process = Process()
-            process.executableURL = bunURL
-            process.arguments = ["--no-env-file", mainScript.path, "serve", "--data", dataURL.path, "--port", String(settings.port),
-                                 "--name", settings.name, "--console"] + (settings.publicURL.map { ["--url", $0] } ?? [])
-            process.currentDirectoryURL = runtimeURL
-            process.environment = environment()
-            let log = try logHandle()
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = log
-            process.standardError = log
-            process.terminationHandler = { _ in Task { @MainActor in await AppModel.shared.localHost.refresh() } }
-            try process.run()
-            try? log.close()
-            self.process = process
-            autoStart = true
+            let process = try booting ?? spawn()
             for _ in 0..<160 {
                 try await Task.sleep(for: .milliseconds(500))
                 guard process.isRunning else { throw LocalHostProblem.failed(String(localized: "The Host stopped while starting. Open the Host log for details.")) }
@@ -171,6 +176,26 @@ final class LocalHost {
         }
     }
 
+    private func spawn() throws -> Process {
+        try FileManager.default.createDirectory(at: dataURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let process = Process()
+        process.executableURL = bunURL
+        process.arguments = ["--no-env-file", mainScript.path, "serve", "--data", dataURL.path, "--port", String(settings.port),
+                             "--name", settings.name, "--console"] + (settings.publicURL.map { ["--url", $0] } ?? [])
+        process.currentDirectoryURL = runtimeURL
+        process.environment = environment()
+        let log = try logHandle()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = log
+        process.standardError = log
+        process.terminationHandler = { _ in Task { @MainActor in await AppModel.shared.localHost.refresh() } }
+        try process.run()
+        try? log.close()
+        self.process = process
+        autoStart = true
+        return process
+    }
+
     func stop() async {
         guard case .running(let pid, _) = state, pid > 0, serves(pid) else { await refresh(); return }
         state = .stopping
@@ -183,7 +208,7 @@ final class LocalHost {
     func prepareWorkspace(for host: HostRecord, progress: (String) -> Void) async throws -> URL {
         await refresh()
         if !isRunning {
-            guard autoStart else { throw LocalHostProblem.stopped }
+            guard autoStart || startTask != nil else { throw LocalHostProblem.stopped }
             progress(String(localized: "Starting the Host…"))
             try await start()
         }
@@ -199,8 +224,9 @@ final class LocalHost {
         grantWaiter?.resume(throwing: CancellationError())
         grantWaiter = nil
         arrivedGrant = nil
-        expectingGrant = true
-        defer { expectingGrant = false }
+        let attempt = UUID()
+        grantAttempt = attempt
+        defer { if grantAttempt == attempt { grantAttempt = nil } }
         var request = URLRequest(url: origin.appending(path: "api/local-entry"))
         request.httpMethod = "POST"
         request.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
@@ -216,7 +242,7 @@ final class LocalHost {
             grantWaiter = continuation
             Task {
                 try? await Task.sleep(for: .seconds(20))
-                guard let waiter = grantWaiter else { return }
+                guard grantAttempt == attempt, let waiter = grantWaiter else { return }
                 grantWaiter = nil
                 waiter.resume(throwing: LocalHostProblem.failed(String(localized: "Signing in on this Mac took too long. Try again.")))
             }
@@ -230,7 +256,7 @@ final class LocalHost {
             if let waiter = grantWaiter {
                 grantWaiter = nil
                 waiter.resume(returning: url)
-            } else if expectingGrant {
+            } else if grantAttempt != nil {
                 arrivedGrant = url
             } else {
                 model.open(url, in: record(in: model.store))
@@ -240,7 +266,7 @@ final class LocalHost {
         }
         if isConsoleLink(url) {
             NSApp.activate()
-            model.consoleURL = url
+            model.showConsole(url)
         }
     }
 

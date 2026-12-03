@@ -54,10 +54,8 @@ struct MacRootView: View {
                         NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }?.makeKeyAndOrderFront(nil)
                     }
                 }
+                model.openConsoleWindow = { openWindow(id: "console") }
                 await model.localHost.refresh()
-            }
-            .onChange(of: model.consoleURL) { _, url in
-                if url != nil { openWindow(id: "console") }
             }
     }
 }
@@ -112,6 +110,7 @@ struct HostCommands: Commands {
 
 struct HostMenuContent: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
     @State private var confirmingStop = false
 
     var body: some View {
@@ -156,8 +155,10 @@ struct HostMenuContent: View {
 
     private func openConsole(_ action: String) {
         Task {
-            do { model.consoleURL = try await model.localHost.consoleLink(action) }
-            catch { model.show(error.localizedDescription) }
+            do {
+                model.consoleURL = try await model.localHost.consoleLink(action)
+                openWindow(id: "console")
+            } catch { model.show(error.localizedDescription) }
         }
     }
 }
@@ -239,7 +240,7 @@ struct LocalHostProblemView: View {
         busy = true
         Task {
             defer { busy = false }
-            do { model.consoleURL = try await model.localHost.consoleLink("open") }
+            do { model.showConsole(try await model.localHost.consoleLink("open")) }
             catch { model.show(error.localizedDescription) }
         }
     }
