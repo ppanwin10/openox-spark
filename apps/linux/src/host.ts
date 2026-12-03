@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunOutcome, type StreamUpdate } from "@openox/agent/linux";
-import { localHostEntryEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { localHostEntryEnabled, remoteControlEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, localMachines, machinePrefix, withSendTimes, withoutMachine } from "./providers";
 import { MediaClient } from "./media";
@@ -15,6 +15,7 @@ import { PageCalls } from "./page-calls";
 import { factories } from "./vm/modules";
 import { allowTestOrigins } from "./vm/net";
 import type { LocalConnection } from "./connections";
+import { Computer } from "./computer";
 import { DataControls } from "./data-controls";
 import { GlobalSearch } from "./global-search";
 import { HTTPError } from "./http";
@@ -100,6 +101,8 @@ export class Host {
   localPort: number | null = null;
   /** Looks for the Tailscale address again when none is configured, after the owner may have just set Tailscale up. */
   refreshPublicOrigin: (() => Promise<void>) | null = null;
+  /** Decision 0049: the computer bridge for remote control, with OPENOX_REMOTE_CONTROL. */
+  computer: Computer | null = null;
   /** Set while the local console runs: a fresh one-use console link, opened only by the Host itself (decision 0042). */
   localConsoleLink: (() => string) | null = null;
   /** Opens a link in the Host owner's desktop session (BROWSER, else the system opener). Tests replace it. */
@@ -149,6 +152,7 @@ export class Host {
     const devices = await Devices.open(paths);
     if (localHostEntryEnabled()) await devices.ensureLocal(process.platform === "darwin" ? "This Mac (Host)" : "This computer (Host)");
     const host = new Host(options, paths, logs, settings, providers, devices);
+    if (remoteControlEnabled()) host.computer = await Computer.open(host, paths.data);
     host.notifications = await Notifications.open(join(paths.data, "push.json"), logs, (process.env.OX_HOST_TEST_PUSH ?? "").split(",").map(origin => origin.trim()).filter(Boolean));
     if (personalAgentEnabled()) host.inbox = new Inbox(() => host.profile.inbox, host.notifications, logs, () => host.emit({ type: "notifications" }));
     await host.notifications.keep(new Set((await devices.list()).map(device => device.id)));

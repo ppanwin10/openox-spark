@@ -16,11 +16,15 @@ export interface HostSettings {
   quietDiscovery?: boolean;
   /** Rich pages: the speech voice Read aloud uses (a media-service voice id). */
   speechVoice?: string | null;
+  /** Decision 0049: paired devices may see and control this computer's screen; turned on at the Host computer. */
+  remoteControl?: boolean;
 }
 export interface HostPaths {
   data: string; settings: string; credentials: string; devices: string; pairing: string; logs: string; profiles: string;
 }
 export const personalAgentEnabled = () => process.env.OPENOX_PERSONAL_AGENT === "1";
+/** Decision 0049: remote control of the Host computer's screen through the OpenOx Mac app's bridge. */
+export const remoteControlEnabled = () => process.env.OPENOX_REMOTE_CONTROL === "1";
 /** Decision 0042: the Host machine has its own fixed, non-revocable entry. */
 export const localHostEntryEnabled = () => process.env.OPENOX_LOCAL_HOST_ENTRY === "1";
 /** Decision 0043: a sign-in the user asked for is one card; the rest of the task on that site needs no more cards. */

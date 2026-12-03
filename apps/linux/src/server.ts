@@ -5,8 +5,9 @@ import { handleAPI, json } from "./api";
 import { handleRPC, changedNotification } from "./rpc";
 import { requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { museParityEnabled } from "./config";
+import type { BridgeSocket } from "./computer";
 
-type SocketData = { device: DeviceInfo | undefined; token: string | undefined; epoch: number };
+type SocketData = { device: DeviceInfo | undefined; token: string | undefined; epoch: number } | BridgeSocket;
 const admission = "Authentication required: create a token with openox-host token --name <device> on the Host and set OX_HOST_TOKEN";
 const security = {
   "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY",
@@ -66,6 +67,13 @@ export async function startServer(host: Host, options: { hostname: string; port:
       if (url.pathname === "/oauth/mcp/result" && request.method === "GET") return new Response("Return to OpenOx Connectors to read the original connection result.",
         { headers: { ...security, "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
       const upgrade = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+      // Decision 0049: the OpenOx Mac app on this computer brings its screen and input bridge here.
+      if (url.pathname === "/api/computer/bridge") {
+        const refused = host.computer?.admit(request, server.requestIP(request)?.address) ?? 404;
+        if (refused) return json({ error: refused === 409 ? "Another bridge is connected" : "Not found" }, { status: refused === 409 ? 409 : refused === 401 ? 401 : 404 });
+        if (server.upgrade(request, { data: { kind: "bridge" } })) return undefined;
+        return json({ error: "WebSocket upgrade required" }, { status: 426 });
+      }
       if (url.pathname === "/rpc" || (upgrade && url.pathname === "/")) {
         if (!sameOrigin(request)) return json({ error: "Cross-origin connection refused" }, { status: 403 });
         const token = requestToken(request, host.browserCookieName);
@@ -86,11 +94,13 @@ export async function startServer(host: Host, options: { hostname: string; port:
     websocket: {
       idleTimeout: 960,
       open(socket) {
+        if ("kind" in socket.data) { host.computer?.opened(socket as ServerWebSocket<BridgeSocket>); return; }
         if (!socket.data.device) { setTimeout(() => socket.close(4401, "Authentication required"), 5_000); return; }
         sockets.add(socket);
         host.logs.info("rpc", `connected device=${socket.data.device.id}`);
       },
       async message(socket, message) {
+        if ("kind" in socket.data) { host.computer?.message(socket as ServerWebSocket<BridgeSocket>, message); return; }
         const text = typeof message === "string" ? message : new TextDecoder().decode(message);
         if (!socket.data.device || !await host.devices.authenticate(socket.data.token)) {
           socket.send(admissionFailure(text));
@@ -100,12 +110,16 @@ export async function startServer(host: Host, options: { hostname: string; port:
         const reply = await handleRPC(host, text, socket.data.epoch);
         if (reply !== undefined) socket.send(reply);
       },
-      close(socket) { sockets.delete(socket); },
+      close(socket) {
+        if ("kind" in socket.data) { host.computer?.closed(socket as ServerWebSocket<BridgeSocket>); return; }
+        sockets.delete(socket);
+      },
     },
   });
   host.subscribe(event => {
     if (event.type === "conversation") for (const socket of sockets) socket.send(changedNotification(event.id));
     if (event.type === "devices") for (const socket of sockets) {
+      if ("kind" in socket.data) continue;
       void host.devices.authenticate(socket.data.token).then(device => { if (!device) socket.close(4401, "Device revoked"); });
     }
   });
