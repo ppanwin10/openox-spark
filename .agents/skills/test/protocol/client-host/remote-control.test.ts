@@ -470,6 +470,14 @@ test("Remote control RC-18 every display in the browser: a laptop sees both disp
       expect((built!.y - external!.y) / built!.height).toBeCloseTo(0.25, 1);
       expect(await laptop.getByTestId("desktop-displays").isVisible()).toBe(false);
       await shot(laptop, "laptop");
+      // Typing only reaches the Host in control, so the keyboard shows with Control and leaves with End.
+      expect(await laptop.getByTestId("desktop-keyboard").isVisible()).toBe(false);
+      await laptop.getByTestId("desktop-control").click();
+      await laptop.getByTestId("desktop-keyboard").click();
+      await laptop.getByTestId("desktop-text").waitFor();
+      await laptop.getByTestId("desktop-control").click();
+      expect(await laptop.getByTestId("desktop-keyboard").isVisible()).toBe(false);
+      expect(await laptop.getByTestId("desktop-text").isVisible()).toBe(false);
       await laptop.getByTestId("desktop-control").click();
       await laptop.mouse.click(external!.x + external!.width * 0.25, external!.y + external!.height * 0.75);
       await laptop.mouse.click(built!.x + built!.width * 0.5, built!.y + built!.height * 0.5);

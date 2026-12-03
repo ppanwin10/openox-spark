@@ -66,6 +66,7 @@ class DesktopView {
   private readonly previewNote: HTMLElement;
   private readonly bar: HTMLElement;
   private readonly controlButton: HTMLButtonElement;
+  private readonly keyboardButton: HTMLButtonElement;
   private readonly keys: HTMLFormElement;
   private events?: EventSource;
   private current?: DesktopStatus;
@@ -103,11 +104,12 @@ class DesktopView {
       h("button", { type: "submit", className: "button primary small", "data-testid": "desktop-send-text" }, t("sendText")),
       h("button", { type: "button", className: "icon-button", "aria-label": t("enterKey"), title: t("enterKey"), onclick: () => this.send({ type: "key", key: "Enter" }) }, icon("enter", 18)),
       h("button", { type: "button", className: "icon-button", "aria-label": t("eraseKey"), title: t("eraseKey"), onclick: () => this.send({ type: "key", key: "Backspace" }) }, icon("erase", 18)));
-    this.bar = h("div", { className: "desktop-bar", hidden: true, "data-testid": "desktop-bar" }, this.controlButton,
-      h("button", { type: "button", className: "icon-button", "aria-label": t("keyboard"), title: t("keyboard"), "data-testid": "desktop-keyboard", onclick: () => {
-        this.keys.hidden = !this.keys.hidden;
-        if (!this.keys.hidden) text.focus();
-      } }, icon("keyboard", 20)));
+    // Typing only reaches the Host while in control, so the keyboard appears with Control.
+    this.keyboardButton = h("button", { type: "button", className: "icon-button", hidden: true, "aria-label": t("keyboard"), title: t("keyboard"), "data-testid": "desktop-keyboard", onclick: () => {
+      this.keys.hidden = !this.keys.hidden;
+      if (!this.keys.hidden) text.focus();
+    } }, icon("keyboard", 20));
+    this.bar = h("div", { className: "desktop-bar", hidden: true, "data-testid": "desktop-bar" }, this.controlButton, this.keyboardButton);
     this.page = h("div", { className: "muse-desktop-page", "data-testid": "desktop-page", "data-mode": "watch" },
       h("header", { className: "muse-desktop-head" }, h("h1", {}, t("museDesktop")), this.host),
       this.status, this.actions, this.preview, this.strip, this.stage, this.bar, this.keys);
@@ -308,6 +310,8 @@ class DesktopView {
     this.controlButton.textContent = t(control ? "desktopEnd" : "desktopControl");
     this.controlButton.classList.toggle("primary", !control);
     this.controlButton.classList.toggle("secondary", control);
+    this.keyboardButton.hidden = !control;
+    if (!control) this.keys.hidden = true;
     if (this.current && !this.current.local && this.screens.live) this.status.textContent = t(control ? "desktopInControl" : "desktopWatching", { name: this.current.name });
     if (control) this.stage.focus({ preventScroll: true });
     else { this.outbox = []; this.typed = ""; }
