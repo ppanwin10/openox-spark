@@ -43,7 +43,7 @@ nonisolated struct Invitation: Equatable, Sendable {
     }
 
     /// The Host's invitation inside a pairing-page link, or inside the page's "Open in OpenOx" link (`openox-agent://pair#u=…`).
-    private static func unwrap(_ text: String) -> String? {
+    static func unwrap(_ text: String) -> String? {
         guard let url = URL(string: text), let fragment = url.fragment(percentEncoded: true) else { return nil }
         let fromPage = url.scheme == "https" && url.host() == page.host() && (url.path == page.path || url.path == page.path + "/")
         let fromButton = url.scheme == "openox-agent" && url.host() == "pair"

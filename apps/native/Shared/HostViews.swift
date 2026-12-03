@@ -191,7 +191,8 @@ struct AddHostView: View {
         .task {
             guard mode == .paste, let pending = model.pendingLink else { return }
             model.pendingLink = nil
-            link = pending
+            // Show the Host's own invitation rather than the page link that carried it.
+            link = Invitation.unwrap(pending) ?? pending
             submit(pending)
         }
         #if os(macOS)
