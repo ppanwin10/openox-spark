@@ -557,6 +557,12 @@ async function devices(host: Host, request: Request, parts: string[], device: De
       : loopback && nativeAppsEnabled() ? outside?.url ?? host.publicOrigin ?? current : current;
     return json({ ...pairing, url: invitation(origin, pairing.code, local), appScan: !!local?.ca && local.url === origin }, { status: 201 });
   }
+  // Whether the code an open Pair a device dialog shows has been used, and by which device.
+  if (parts[0] === "pairing" && parts.length === 2 && request.method === "GET") {
+    const status = /^[0-9a-f-]{36}$/.test(parts[1]!) ? await host.devices.pairingStatus(parts[1]!) : null;
+    if (!status) throw new HTTPError(404, "This Host doesn't know that pairing code");
+    return json(status);
+  }
   if (parts[0] && request.method === "DELETE") {
     if (parts[0] === localDeviceID) throw new HTTPError(409, "This computer's own entry can't be removed. Sign out its browsers from the Host console.");
     if (!await host.devices.revoke(parts[0])) throw new HTTPError(404, "Device not found");

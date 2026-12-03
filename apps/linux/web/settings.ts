@@ -619,40 +619,93 @@ function httpsOrigin(value: string) {
   return url.origin;
 }
 
-/** Pair a device: a fresh code with its QR code and, with OPENOX_NATIVE_APPS, the phone guide. It opens only if `live` still holds once the code is ready. */
+/** Pair a device: a fresh code with its QR code and, with OPENOX_NATIVE_APPS, the phone guide. It opens only if `live` still holds once the code is ready.
+ * With the guide, the dialog follows its code (owner, 12-03): once a device uses it, it says which one and offers Pair another device or Done. */
 export async function pairingDialog(features: Settings["features"], live: () => boolean, outside = false) {
   if (pairingOpening) return;
   pairingOpening = true;
   const guided = features?.nativeApps === true, page = guided && features?.pairPage === true;
-  let pairing: { code: string; expiresAt: string; url: string; appScan: boolean };
+  type Pairing = { id?: string; code: string; expiresAt: string; url: string; appScan: boolean };
+  const create = () => api<Pairing>("/api/devices/pairing", { method: "POST", ...(outside ? { json: { route: "outside" } } : {}) });
+  let pairing: Pairing;
   let setup: PhoneSetup | undefined;
   try {
-    const [created, connections] = await Promise.all([api<typeof pairing>("/api/devices/pairing", { method: "POST", ...(outside ? { json: { route: "outside" } } : {}) }),
-      guided ? api<Connections>("/api/settings/connections").catch(() => null) : null]);
+    const [created, connections] = await Promise.all([create(), guided ? api<Connections>("/api/settings/connections").catch(() => null) : null]);
     pairing = created; setup = connections?.phone;
   }
   finally { pairingOpening = false; }
   if (!live()) return;
-  const hostname = new URL(pairing.url).hostname;
-  const reachable = !["localhost", "127.0.0.1", "[::1]"].includes(hostname) && !hostname.endsWith(".localhost");
-  const code = h("div", { className: "code", "data-testid": "pairing-code" }, pairing.code);
-  const content = h("div", { className: "pairing-display" },
-      reachable ? h("div", { className: "qr", "data-testid": "pairing-qr", "data-link": pairing.url, "data-qr": pairQR(pairing.url, page) },
-        qrCode(pairQR(pairing.url, page), t("pairQrLabel"))) : null,
-      guided ? phoneGuide(reachable ? pairing.url : null, setup, page) : reachable ? h("p", { className: "muted small" }, t(pairing.appScan ? "appPairScan" : "pairScan")) : null,
-      code, h("p", { className: "muted small" }, t("pairCodeBody", { time: new Date(pairing.expiresAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) })));
-  const expires = Date.parse(pairing.expiresAt);
-  const expire = () => {
-    if (Number.isFinite(expires) && Date.now() < expires) return;
-    code.textContent = t("stateExpired");
-    content.replaceChildren(code, h("p", { className: "muted small", role: "status" }, t("pairCodeExpired")));
+  const waiting = (value: Pairing) => {
+    const hostname = new URL(value.url).hostname;
+    const reachable = !["localhost", "127.0.0.1", "[::1]"].includes(hostname) && !hostname.endsWith(".localhost");
+    const code = h("div", { className: "code", "data-testid": "pairing-code" }, value.code);
+    return { code, nodes: [
+      reachable ? h("div", { className: "qr", "data-testid": "pairing-qr", "data-link": value.url, "data-qr": pairQR(value.url, page) },
+        qrCode(pairQR(value.url, page), t("pairQrLabel"))) : null,
+      guided ? phoneGuide(reachable ? value.url : null, setup, page) : reachable ? h("p", { className: "muted small" }, t(value.appScan ? "appPairScan" : "pairScan")) : null,
+      code, h("p", { className: "muted small" }, t("pairCodeBody", { time: new Date(value.expiresAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) }))] };
   };
-  const timer = setTimeout(expire, Math.max(0, expires - Date.now()) || 0);
-  window.addEventListener("focus", expire);
-  document.addEventListener("visibilitychange", expire);
-  expire();
-  try { await formDialog({ title: t("pairDevice"), testID: "pairing-dialog", confirm: t("done"), cancel: false, content, startAtTop: features?.computerPage === true }); }
-  finally { clearTimeout(timer); window.removeEventListener("focus", expire); document.removeEventListener("visibilitychange", expire); }
+  const dialog = (content: HTMLElement) => formDialog({ title: t("pairDevice"), testID: "pairing-dialog", confirm: t("done"), cancel: false, content,
+    startAtTop: features?.computerPage === true });
+  if (!guided) {
+    const { code, nodes } = waiting(pairing);
+    const content = h("div", { className: "pairing-display" }, ...nodes);
+    const expires = Date.parse(pairing.expiresAt);
+    const expire = () => {
+      if (Number.isFinite(expires) && Date.now() < expires) return;
+      code.textContent = t("stateExpired");
+      content.replaceChildren(code, h("p", { className: "muted small", role: "status" }, t("pairCodeExpired")));
+    };
+    const timer = setTimeout(expire, Math.max(0, expires - Date.now()) || 0);
+    window.addEventListener("focus", expire);
+    document.addEventListener("visibilitychange", expire);
+    expire();
+    try { await dialog(content); }
+    finally { clearTimeout(timer); window.removeEventListener("focus", expire); document.removeEventListener("visibilitychange", expire); }
+    return;
+  }
+  const content = h("div", { className: "pairing-display", "data-testid": "pairing-state" });
+  let current = pairing, state = "", busy = false, open = true;
+  const show = (next: string, ...nodes: (Node | null)[]) => {
+    state = next; content.dataset.state = next;
+    content.replaceChildren(...nodes.filter((node): node is Node => !!node));
+  };
+  const fresh = async () => {
+    if (busy) return;
+    busy = true;
+    try { current = await create(); if (open) show("waiting", ...waiting(current).nodes); }
+    catch (error) { failed(error); }
+    finally { busy = false; }
+  };
+  const action = (label: string, testID: string) => h("button", { type: "button", className: "button secondary", "data-testid": testID, onclick: () => void fresh() }, label);
+  const ended = (next: "expired" | "replaced" | "unknown") => show(next,
+    h("p", { className: "pairing-ended", role: "status" }, t(next === "expired" ? "pairExpiredShort" : next === "replaced" ? "pairReplaced" : "pairGone")),
+    action(t("pairNewCode"), "pairing-new"));
+  const used = (device: { name: string } | null) => show("used",
+    h("div", { className: "pairing-done", "data-testid": "pairing-used", role: "status" },
+      h("span", { className: "pairing-done-icon", "aria-hidden": "true" }, icon("check", 28)),
+      h("h3", {}, device ? t("pairUsedTitle", { name: device.name }) : t("pairUsedUnknown")),
+      h("p", { className: "muted small" }, t("pairUsedBody"))),
+    action(t("pairAnother"), "pairing-another"));
+  const check = async () => {
+    if (!open || busy || state !== "waiting") return;
+    if (Date.now() >= Date.parse(current.expiresAt)) { ended("expired"); return; }
+    const id = current.id;
+    if (!id) return;
+    try {
+      const status = await api<{ state: string; device?: { name: string } | null }>(`/api/devices/pairing/${encodeURIComponent(id)}`);
+      if (!open || current.id !== id || state !== "waiting") return;
+      if (status.state === "used") used(status.device ?? null);
+      else if (status.state === "expired" || status.state === "replaced") ended(status.state);
+    } catch (error) {
+      // The Host restarted since, or no longer knows the code; a lost connection just tries again.
+      if (error instanceof APIError && error.status === 404 && open && current.id === id && state === "waiting") ended("unknown");
+    }
+  };
+  show("waiting", ...waiting(current).nodes);
+  const timer = setInterval(() => void check(), 1_500);
+  try { await dialog(content); }
+  finally { open = false; clearInterval(timer); }
 }
 
 function pairFromSettings(outside = false) {

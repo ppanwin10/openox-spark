@@ -989,6 +989,13 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 .pairing-display .code { font: 600 28px/36px var(--mono); letter-spacing: 0.08em; }
 .pairing-display .qr { padding: 10px; border-radius: 16px; background: #fff; color: #000; line-height: 0; }
 .pairing-display .qr svg { display: block; width: 188px; height: 188px; fill: currentColor; }
+/* Owner, 12-03: once a device uses the code, the dialog says so. */
+.pairing-done { display: grid; justify-items: center; gap: 8px; padding: 8px 4px 4px; text-align: center; }
+.pairing-done h3 { margin: 4px 0 0; font: 600 20px/26px var(--font-rounded); color: var(--text); overflow-wrap: anywhere; }
+.pairing-done p { margin: 0; max-width: 34ch; }
+.pairing-done-icon { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: light-dark(#DCF5E3, #183A24); color: light-dark(#17692F, #7BE39A); }
+.pairing-display[data-testid="pairing-state"] > .button { margin-top: 6px; }
+.pairing-ended { margin: 8px 0 0; color: var(--text-secondary); }
 /* Decision 0047: app-first phone steps next to a pairing code (Settings and the Host console). */
 .phone-guide { display: grid; gap: 10px; width: min(360px, 100%); margin: 6px auto 4px; text-align: start; }
 .phone-guide-title { margin: 0; color: var(--text); font-size: 15px; font-weight: 600; line-height: 20px; }

@@ -6,7 +6,9 @@ export type DeviceKind = "browser" | "cli" | "local";
 export const localDeviceID = "local-host";
 interface LocalSession { hash: string; createdAt: string }
 interface Device { id: string; name: string; kind: DeviceKind; tokenHash: string; createdAt: string; lastSeenAt: string | null; sessions?: LocalSession[] }
-interface Pairing { hash: string; expiresAt: string; failures: number }
+interface Pairing { hash: string; expiresAt: string; failures: number; id?: string }
+/** What became of a pairing code a device asked about: still waiting, used (by the device, unless revoked since), expired or replaced. */
+export type PairingStatus = { state: "waiting" | "expired" | "replaced" } | { state: "used"; device: Pick<DeviceInfo, "id" | "name" | "kind"> | null };
 export type DeviceInfo = Omit<Device, "tokenHash" | "sessions">;
 export class AuthError extends Error {}
 
@@ -25,6 +27,8 @@ export class Devices {
   private checked = 0;
   private tail: Promise<unknown> = Promise.resolve();
   private workspaceGrants = new Map<string, number>();
+  // The codes this Host process issued, newest last, and the device that used each one.
+  private issued = new Map<string, { deviceID?: string }>();
 
   private constructor(paths: HostPaths) { this.paths = paths; }
 
@@ -85,9 +89,11 @@ export class Devices {
   createPairingCode(ttlMs = 10 * 60_000) {
     return this.serialize(async () => {
       const code = Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => alphabet[byte % alphabet.length]).join("");
-      const expiresAt = new Date(Date.now() + ttlMs).toISOString();
-      await writeJSON(this.paths.pairing, { hash: digest(code), expiresAt, failures: 0 } satisfies Pairing);
-      return { code: `${code.slice(0, 4)}-${code.slice(4)}`, expiresAt };
+      const expiresAt = new Date(Date.now() + ttlMs).toISOString(), id = crypto.randomUUID();
+      await writeJSON(this.paths.pairing, { hash: digest(code), expiresAt, failures: 0, id } satisfies Pairing);
+      this.issued.set(id, {});
+      for (const old of this.issued.keys()) if (this.issued.size > 32) this.issued.delete(old);
+      return { id, code: `${code.slice(0, 4)}-${code.slice(4)}`, expiresAt };
     });
   }
 
@@ -158,7 +164,24 @@ export class Devices {
         throw new AuthError(failures >= pairingAttempts ? "Too many incorrect codes. Create a new pairing code." : "That pairing code is not correct.");
       }
       await rm(this.paths.pairing, { force: true });
-      return this.addLocked(name, kind);
+      const added = await this.addLocked(name, kind);
+      if (pairing.id) this.issued.set(pairing.id, { deviceID: added.device.id });
+      return added;
+    });
+  }
+
+  /** The state of a code this Host issued; null for a code it doesn't know (another process made it, or the Host restarted since it was used). */
+  pairingStatus(id: string) {
+    return this.serialize(async (): Promise<PairingStatus | null> => {
+      const issued = this.issued.get(id);
+      if (issued?.deviceID) {
+        await this.reload(true);
+        const device = this.devices.find(item => item.id === issued.deviceID);
+        return { state: "used", device: device ? { id: device.id, name: device.name, kind: device.kind } : null };
+      }
+      const pairing = await readJSON<Pairing | null>(this.paths.pairing, null);
+      if (pairing?.id === id) return { state: Date.parse(pairing.expiresAt) <= Date.now() ? "expired" : "waiting" };
+      return issued ? { state: "replaced" } : null;
     });
   }
 

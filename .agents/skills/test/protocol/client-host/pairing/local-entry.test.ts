@@ -200,3 +200,76 @@ test("LE-05 a browser signed in as this Mac can open the Host console from Setti
     } finally { await browser.close(); }
   });
 }, 60000);
+
+// OPENOX_NATIVE_APPS works only with the personal-agent workspace, as on the owner's Host; Tailscale is never read.
+const withNativeApps = async (on: boolean, work: () => Promise<void>) => {
+  const keys = ["OPENOX_NATIVE_APPS", "OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_TAILSCALE_CLI"] as const;
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  Object.assign(process.env, { OPENOX_NATIVE_APPS: on ? "1" : "0", OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_TAILSCALE_CLI: "" });
+  try { await work(); }
+  finally { for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } }
+};
+const pairWith = (origin: string, code: string, name: string) => fetch(`${origin}/api/pair`, { method: "POST", headers: { origin, "content-type": "application/json" },
+  body: JSON.stringify({ code, name }) });
+
+test("PD-03 with OPENOX_NATIVE_APPS the Host console's pairing sheet names the device that used its code, with Pair another device and Done; without the flag it reads used or replaced, as before", async () => {
+  for (const flag of [true, false]) await withNativeApps(flag, () => fixture(true, async ({ origin, control }) => {
+    const operator = await consoleSession(control);
+    const created = await (await operator.action("pairing", "POST")).json() as { state: string; url: string };
+    expect(created.state).toBe("active");
+    expect((await pairWith(origin, new URL(created.url).hash.slice("#/pair/".length), "QA tablet")).status).toBe(201);
+    const { pairing } = await (await fetch(`${control.url}api/state`, { headers: { cookie: operator.cookie } })).json() as { pairing: Record<string, unknown> };
+    expect(pairing).toMatchObject(flag ? { state: "used", device: { name: "QA tablet", kind: "browser" } } : { state: "used-or-replaced" });
+    if (!flag) expect(pairing.device).toBeUndefined();
+    const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../../apps/linux/node_modules/playwright-core");
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await (await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: "block" })).newPage();
+      await page.goto(control.link("pair").url);
+      const sheet = page.getByTestId("console-pair-dialog");
+      await sheet.waitFor();
+      if (flag) {
+        await sheet.getByTestId("console-pairing-used").waitFor();
+        expect(await sheet.getByTestId("console-pairing-used").innerText()).toContain("QA tablet is connected");
+        expect(await sheet.getByTestId("console-pair-regenerate").innerText()).toBe("Pair another device");
+        await sheet.getByTestId("console-pair-done").waitFor();
+        expect(await sheet.getByTestId("console-pairing-code").count()).toBe(0);
+        if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "pd03-console-used.png"), animations: "disabled" });
+        // A new code; this fixture's address is only reachable on this computer, so it shows the code without a QR.
+        await sheet.getByTestId("console-pair-regenerate").click();
+        await sheet.getByTestId("console-pairing-code").waitFor();
+        expect(await sheet.getByTestId("console-pairing-used").count()).toBe(0);
+        expect(await sheet.getByTestId("console-pair-done").count()).toBe(0);
+        await sheet.getByTestId("console-pair-close").click();
+        await sheet.waitFor({ state: "hidden" });
+      } else {
+        await sheet.getByTestId("console-pairing-status").getByText("This invitation was used or replaced").waitFor();
+        expect(await sheet.getByTestId("console-pairing-used").count()).toBe(0);
+        expect(await sheet.getByTestId("console-pair-done").count()).toBe(0);
+      }
+    } finally { await browser.close(); }
+  }));
+}, 120_000);
+
+test("PD-04 without OPENOX_NATIVE_APPS, Pair a device in Settings keeps showing its code after a device uses it, as before", async () => {
+  await withNativeApps(false, () => fixture(true, async ({ host, origin }) => {
+    const invitation = await host.devices.createPairingCode();
+    const operator = (await pairWith(origin, invitation.code, "Operator")).headers.get("set-cookie")!.split(";")[0]!;
+    const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../../apps/linux/node_modules/playwright-core");
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: "block" });
+      await context.addCookies([{ name: "ox_device", value: operator.split("=")[1]!, url: origin, httpOnly: true, sameSite: "Strict" }]);
+      const page = await context.newPage();
+      await page.goto(`${origin}/#/settings/connections`);
+      await page.getByTestId("connection-pair").click();
+      const dialog = page.getByTestId("pairing-dialog");
+      const code = await dialog.getByTestId("pairing-code").innerText();
+      expect((await pairWith(origin, code, "QA tablet")).status).toBe(201);
+      await Bun.sleep(3_000);
+      expect(await dialog.getByTestId("pairing-code").innerText()).toBe(code);
+      expect(await dialog.getByTestId("pairing-state").count()).toBe(0);
+      expect(await dialog.getByTestId("pairing-used").count()).toBe(0);
+    } finally { await browser.close(); }
+  }));
+}, 60_000);

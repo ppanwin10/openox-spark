@@ -25,6 +25,7 @@ let testNote: HTMLElement | undefined;
 let view: View = { kind: "opening" }, selection: Selection = { kind: "devices" }, query = "", loading = false;
 let list: HTMLElement, detail: HTMLElement, banner: HTMLElement, status: HTMLElement, main: HTMLElement, workspaceCsrf: HTMLInputElement, power: HTMLButtonElement;
 let pairDialog: ReturnType<typeof sheet> | undefined, pairBody: HTMLElement | undefined, regenerate: HTMLButtonElement | undefined;
+let pairActions: HTMLElement | undefined, pairDone: HTMLButtonElement | undefined;
 let pairSignature = "", detailSignature = "", listSignature = "", pairRevision = 0;
 let pairAction: PairAction = { kind: "idle" };
 let hostAction: HostAction = { kind: "idle" };
@@ -212,8 +213,12 @@ function renderPair() {
     : pairing?.state === "active" && pairing.expiresAt && Date.parse(pairing.expiresAt) <= Date.now() ? "expired" : pairing?.state;
   if (regenerate) {
     regenerate.disabled = pairAction.kind === "generating" || !data || data.runtime.state.kind !== "running" || hostAction.kind !== "idle";
-    regenerate.textContent = t(pairAction.kind === "generating" ? "consoleQrGenerating" : pairAction.kind === "failed" ? "consoleQrRetry" : "consoleQrNew");
+    regenerate.textContent = t(pairAction.kind === "generating" ? "consoleQrGenerating" : pairAction.kind === "failed" ? "consoleQrRetry"
+      : state === "used" ? "pairAnother" : "consoleQrNew");
     regenerate.setAttribute("aria-label", regenerate.textContent);
+    // Owner, 12-03: once a device uses the code, Done closes the sheet and Pair another device makes a new code.
+    regenerate.classList.toggle("primary", state !== "used"); regenerate.classList.toggle("secondary", state === "used");
+    pairActions?.replaceChildren(...(state === "used" && pairDone ? [regenerate, pairDone] : [regenerate]));
   }
   pairBody.setAttribute("aria-busy", String(pairAction.kind === "generating"));
   // Decision 0047: with the flag, app-first phone steps replace the Wi-Fi note, and a code only this computer can open shows no QR.
@@ -224,6 +229,10 @@ function renderPair() {
   if (signature === pairSignature) return;
   pairSignature = signature;
   pairBody.replaceChildren(h("div", {},
+    state === "used" ? h("div", { className: "hc-pair-used", "data-testid": "console-pairing-used", role: "status" },
+      h("span", { className: "hc-pair-used-icon", "aria-hidden": "true" }, icon("check", 28)),
+      h("h3", {}, pairing?.device ? t("pairUsedTitle", { name: pairing.device.name }) : t("pairUsedUnknown")),
+      h("p", { className: "hc-pair-note" }, t("pairUsedBody"))) : null,
     guided ? null : h("p", { className: "hc-pair-note" }, t("consoleQrHelp")),
     link && (!guided || reachable) ? h("div", { className: guided ? "hc-qr hc-qr-compact" : "hc-qr", "data-testid": "console-pairing-qr", "data-link": link,
       "data-qr": pairQR(link, page) }, qrCode(pairQR(link, page), t("pairCode")))
@@ -232,12 +241,12 @@ function renderPair() {
     guided && link ? phoneGuide(reachable ? link : null, data?.host.phone, page) : null,
     state === "active" && pairing?.url ? h("p", { className: "hc-pair-code", "data-testid": "console-pairing-code" },
       t("pairCode"), " ", h("strong", {}, new URL(pairing.url).hash.slice("#/pair/".length))) : null,
-    h("p", { className: "hc-pair-note", role: "status", "data-testid": "console-pairing-status" },
+    state === "used" ? null : h("p", { className: "hc-pair-note", role: "status", "data-testid": "console-pairing-status" },
       state === "active" ? t("consoleQrFresh", { time: new Date(pairing!.expiresAt!).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium" }) })
         : state === "host-stopped" ? t("consoleStoppedBody") : state === "failed" && pairAction.kind === "failed" ? pairAction.message
           : t(state === "generating" ? "consoleQrGenerating"
-            : state === "expired" ? "consoleQrExpired" : state === "stale" ? "consoleStale" : "consoleQrUsed")),
-    h("p", { className: "hc-pair-note" }, t("consoleQrReplace"))));
+            : state === "expired" ? "consoleQrExpired" : state === "stale" ? "consoleStale" : state === "replaced" ? "pairReplaced" : "consoleQrUsed")),
+    state === "used" ? null : h("p", { className: "hc-pair-note" }, t("consoleQrReplace"))));
 }
 async function createPair() {
   if (pairAction.kind === "generating" || snapshot()?.runtime.state.kind !== "running") return;
@@ -258,14 +267,15 @@ async function createPair() {
 async function openPair(create = true) {
   if (pairDialog) { if (create) await createPair(); return; }
   pairDialog = sheet({ testID: "console-pair-dialog", className: "hc-pair-dialog", label: t("consoleQrTitle"), onClose: () => {
-    pairDialog = undefined; pairBody = undefined; regenerate = undefined; pairSignature = "";
+    pairDialog = undefined; pairBody = undefined; regenerate = undefined; pairActions = undefined; pairDone = undefined; pairSignature = "";
   } });
   pairBody = h("div", { className: "sheet-body" });
   regenerate = button(t("consoleQrNew"), "console-pair-regenerate", () => void createPair(), "primary hc-add");
+  pairDone = button(t("done"), "console-pair-done", () => pairDialog?.close(), "primary");
+  pairActions = h("div", { className: "dialog-actions hc-pair-actions" }, regenerate);
   pairDialog.dialog.append(h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, t("consoleQrTitle")),
     h("button", { type: "button", className: "icon-button hc-close", "aria-label": t("close"), title: t("close"),
-      "data-testid": "console-pair-close", onclick: () => pairDialog?.close() }, icon("close", 20))), pairBody,
-  h("div", { className: "dialog-actions hc-pair-actions" }, regenerate));
+      "data-testid": "console-pair-close", onclick: () => pairDialog?.close() }, icon("close", 20))), pairBody, pairActions);
   renderPair();
   if (create) await createPair();
 }

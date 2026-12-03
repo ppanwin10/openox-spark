@@ -604,3 +604,55 @@ test("Computer page CP-10 the chips and callouts follow the state: the Host read
     await mine.context().close();
   });
 }, 180_000);
+
+test("Computer page PD-02 once a device pairs with the code, the dialog says it's connected and offers Pair another device and Done; a newer code replaces an open one, which offers New code; English light at 1280 and Chinese dark at 390", async () => {
+  await fixture(true, async ({ origin, mac, phone, api, open }) => {
+    const pairWith = (code: string, name: string) => fetch(`${origin}/api/pair`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ code, name }) });
+    const state = (dialog: ReturnType<Page["getByTestId"]>, value: string) => dialog.locator(`[data-testid="pairing-state"][data-state="${value}"]`).waitFor({ timeout: 10_000 });
+    const page = await open(mac, 1280, { hash: "#/computer" });
+    await page.getByTestId("computer-devices").getByTestId("computer-pair").click();
+    const dialog = page.getByTestId("pairing-dialog");
+    await state(dialog, "waiting");
+    const first = await dialog.getByTestId("pairing-code").innerText();
+    expect((await pairWith(first, "QA tablet")).status).toBe(201);
+    await state(dialog, "used");
+    expect(await dialog.getByTestId("pairing-used").innerText()).toContain("QA tablet is connected");
+    expect(await dialog.getByTestId("pairing-code").count()).toBe(0);
+    expect(await dialog.getByTestId("pairing-qr").count()).toBe(0);
+    expect(await dialog.getByTestId("pairing-another").innerText()).toBe("Pair another device");
+    expect(await dialog.getByTestId("dialog-confirm").innerText()).toBe("Done");
+    await page.getByTestId("computer-devices").getByText("QA tablet").waitFor();
+    await shot(page, "pd-used-1280-en-light");
+
+    await dialog.getByTestId("pairing-another").click();
+    await state(dialog, "waiting");
+    const second = await dialog.getByTestId("pairing-code").innerText();
+    expect(second).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    expect(second).not.toBe(first);
+    await dialog.getByTestId("pairing-qr").waitFor();
+    // Another device makes a newer code: this one stops working, and the dialog says so.
+    expect((await api("/api/devices/pairing", "POST")).status).toBe(201);
+    await state(dialog, "replaced");
+    expect(await dialog.getByTestId("pairing-state").innerText()).toContain("A newer code replaced this one.");
+    await shot(page, "pd-replaced-1280-en-light");
+    await dialog.getByTestId("pairing-new").click();
+    await state(dialog, "waiting");
+    expect(await dialog.getByTestId("pairing-code").innerText()).not.toBe(second);
+    await dialog.getByTestId("dialog-confirm").click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.context().close();
+
+    const small = await open(phone.cookie, 390, { hash: "#/computer/pair", language: "zh", dark: true });
+    const phoneDialog = small.getByTestId("pairing-dialog");
+    await state(phoneDialog, "waiting");
+    expect((await pairWith(await phoneDialog.getByTestId("pairing-code").innerText(), "QA 平板")).status).toBe(201);
+    await state(phoneDialog, "used");
+    expect(await phoneDialog.getByTestId("pairing-used").innerText()).toContain("QA 平板 已连接");
+    expect(await phoneDialog.getByTestId("pairing-another").innerText()).toBe("再配对一台设备");
+    expect(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await shot(small, "pd-used-390-zh-dark");
+    await phoneDialog.getByTestId("dialog-confirm").click();
+    await small.getByTestId("computer-devices").getByText("QA 平板").waitFor();
+    await small.context().close();
+  });
+}, 180_000);

@@ -75,12 +75,18 @@
 @keyframes hc-generating { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .hc-qr-placeholder[data-state="generating"] svg { animation: none; } }
 .hc-pair-note { color: var(--text-secondary); line-height: 22px; font-size: 15px; overflow-wrap: anywhere; }
+.hc-pair-used { display: grid; justify-items: center; gap: 8px; margin: 24px auto 8px; max-width: 360px; text-align: center; }
+.hc-pair-used h3 { margin: 4px 0 0; font: 600 20px/26px var(--font-rounded, system-ui); overflow-wrap: anywhere; }
+.hc-pair-used .hc-pair-note { margin: 0; }
+.hc-pair-used-icon { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: light-dark(#DCF5E3, #183A24); color: light-dark(#17692F, #7BE39A); }
 /* Decision 0047: with the phone steps, the QR code is smaller so the code and its expiry stay in view. */
 .hc-qr.hc-qr-compact { width: min(212px, 100%); padding: 12px; margin: 8px auto 14px; }
 .hc-pair-dialog .phone-guide { width: 100%; margin: 0 0 4px; }
 .hc-pair-code { margin: 12px 0; text-align: center; font-size: 15px; }
 .hc-pair-code strong { margin-left: 8px; font: 600 18px/26px var(--mono); }
 .hc-pair-actions { flex: none; padding: 0 20px calc(20px + var(--safe-bottom)); margin-top: 0; }
+/* The sheet's surface matches the secondary fill, so its secondary action needs its own. */
+.hc-pair-actions .button.secondary { background: color-mix(in srgb, var(--text) 7%, transparent); }
 .hc-locked { max-width: 560px; margin: 15vh auto; padding: 24px; }
 .hc-locked h1 { font: 600 22px/28px var(--font-rounded); }
 .hc-locked p { color: var(--text-secondary); line-height: 24px; }

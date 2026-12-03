@@ -7,7 +7,9 @@ import { nativeAppsEnabled, pairPageEnabled, readJSON } from "../src/config";
 import { invitation } from "../src/connections";
 import { webAssets } from "../src/server";
 
-type PairingView = { state: "none" | "active" | "expired" | "used-or-replaced"; url?: string; expiresAt?: string };
+// With OPENOX_NATIVE_APPS, "used" (naming the device) and "replaced" take the place of "used-or-replaced".
+type PairingView = { state: "none" | "active" | "expired" | "used-or-replaced" | "used" | "replaced"; url?: string; expiresAt?: string;
+  device?: { name: string; kind: string } | null };
 export type ConsoleRuntimeState = { kind: "stopped" | "starting" | "running" | "stopping" }
   | { kind: "failed"; action: "start" | "stop"; message: string };
 export type ConsoleContext = Pick<Host, "paths" | "devices" | "settings" | "hostID" | "version" | "localWorkspaceOrigin" | "localConsoleLink">
@@ -40,7 +42,7 @@ export async function startHostConsole(host: ConsoleContext, origin: string, cer
   const assets = await webAssets(join(import.meta.dir, "../web/host-console.html"), [["icon.svg", "image/svg+xml"]]);
   const prefix = `/host/${crypto.randomUUID()}/`, cookie = `ox_control_${crypto.randomUUID().replaceAll("-", "")}`;
   const claims = new Map<string, number>(), sessions = new Map<string, { expires: number; csrf: string }>();
-  let pending: { code: string; expiresAt: string } | undefined;
+  let pending: { id: string; code: string; expiresAt: string } | undefined;
   let controlOrigin = "";
   const runtime = () => ({ controllable: !!host.lifecycle, revision: host.lifecycle?.revision() ?? 0, state: host.lifecycle?.state() ?? { kind: "running" as const } });
   const requireRunning = () => {
@@ -63,6 +65,11 @@ export async function startHostConsole(host: ConsoleContext, origin: string, cer
   async function pairing(): Promise<PairingView> {
     if (runtime().state.kind !== "running") return { state: "none" };
     if (!pending) return { state: "none" };
+    if (nativeAppsEnabled()) {
+      const status = await host.devices.pairingStatus(pending.id);
+      if (status?.state === "used") return { state: "used", expiresAt: pending.expiresAt, device: status.device && { name: status.device.name, kind: status.device.kind } };
+      if (status?.state === "replaced") return { state: "replaced", expiresAt: pending.expiresAt };
+    }
     if (Date.parse(pending.expiresAt) <= Date.now()) return { state: "expired", expiresAt: pending.expiresAt };
     const file = await readJSON<{ hash: string; expiresAt: string } | null>(host.paths.pairing, null);
     if (!file || file.hash !== hash(pending.code.replaceAll("-", ""))) return { state: "used-or-replaced", expiresAt: pending.expiresAt };

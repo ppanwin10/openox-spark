@@ -40,6 +40,41 @@ test("PA-01/06/09: viewing, replacing, expiring and racing invitations never gra
   }
 }, 30000);
 
+test("PD-01: a pairing code reports waiting, then used with the device that used it; a superseded code reads replaced and an expired one expired; unknown ids and unpaired requests are refused", async () => {
+  const data = await mkdtemp(join(tmpdir(), "ox-pairing-status-"));
+  const host = await Host.open({ data, hostID: "Pairing status", version: "fixture", quiet: true });
+  const server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
+  const origin = `http://127.0.0.1:${server.port}`;
+  try {
+    const operator = await host.devices.add("Operator", "browser");
+    const headers = { origin, authorization: `Bearer ${operator.token}`, "content-type": "application/json" };
+    const create = async () => await (await fetch(`${origin}/api/devices/pairing`, { method: "POST", headers })).json() as { id: string; code: string };
+    const status = (id: string, signedIn = true) => fetch(`${origin}/api/devices/pairing/${id}`, { headers: signedIn ? headers : { origin } });
+    const first = await create();
+    expect(first.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await (await status(first.id)).json()).toEqual({ state: "waiting" });
+    const paired = await fetch(`${origin}/api/pair`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ code: first.code, name: "QA tablet" }) });
+    expect(paired.status).toBe(201);
+    const { device } = await paired.json() as { device: { id: string } };
+    expect(await (await status(first.id)).json()).toEqual({ state: "used", device: { id: device.id, name: "QA tablet", kind: "browser" } });
+    const second = await create(), third = await create();
+    expect(await (await status(first.id)).json()).toMatchObject({ state: "used" });
+    expect(await (await status(second.id)).json()).toEqual({ state: "replaced" });
+    expect(await (await status(third.id)).json()).toEqual({ state: "waiting" });
+    const expired = await host.devices.createPairingCode(-1000);
+    expect(await (await status(expired.id)).json()).toEqual({ state: "expired" });
+    // A device revoked since keeps the code used, without naming it.
+    await host.devices.revoke(device.id);
+    expect(await (await status(first.id)).json()).toEqual({ state: "used", device: null });
+    expect((await status(crypto.randomUUID())).status).toBe(404);
+    expect((await status(third.id, false)).status).toBe(401);
+  } finally {
+    await server.stop(true);
+    await host.close();
+    await rm(data, { recursive: true, force: true });
+  }
+}, 30000);
+
 test("PA-07/CN-06: revocation closes a live stream and rejects old-cookie reads, sends and reconnects", async () => {
   const data = await mkdtemp(join(tmpdir(), "ox-pairing-revoke-"));
   const host = await Host.open({ data, hostID: "Revocation acceptance", version: "fixture", quiet: true });
