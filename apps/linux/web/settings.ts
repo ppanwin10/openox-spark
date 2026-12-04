@@ -221,7 +221,7 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
   deviceView = null;
   void loadSummaries();
   if (!dialog) {
-    const own: HTMLDialogElement = h("dialog", { className: "settings-dialog", "aria-label": t("settings"), "data-testid": "settings" });
+    const own: HTMLDialogElement = h("dialog", { className: "settings-dialog", "aria-label": t("settings"), "data-testid": "settings", "data-kit": "sheet" });
     dialog = own;
     // Only the Settings that's open closes; one already on its way out (decision 0056) doesn't close it again.
     const close = () => { if (dialog === own) host.close(); };

@@ -1,6 +1,7 @@
 import { h, icon, loader, type IconName } from "./dom";
 import { hostText, locale, t } from "./i18n";
 import { explain, fixLabel, runFix } from "./explain";
+import { haptic, kitSheet, phoneKit, refocus, retireSheet, typingField, type SheetGroup, type SheetRow } from "./overlay-kit";
 
 let unauthorized = () => {};
 export function onUnauthorized(handler: () => void) { unauthorized = handler; }
@@ -100,6 +101,13 @@ export function placeToasts() {
   else region.setAttribute("popover", "manual");
   if (region.parentElement !== host) host.append(region);
   if (!muse && region.childElementCount) region.showPopover();
+  // Decision 0061 (T1): in the app shell, toasts on the page float just above the message box and tab bar (whichever is higher).
+  if (host === document.body && document.documentElement.hasAttribute("data-app-shell")) {
+    const tops = [...document.querySelectorAll<HTMLElement>(".app-tabbar, .composer-wrap > .composer")].map(element => element.getBoundingClientRect())
+      .filter(rect => rect.height > 0 && rect.top < innerHeight).map(rect => rect.top);
+    if (tops.length) region.style.setProperty("--kit-toast-bottom", `${Math.max(8, Math.round(innerHeight - Math.min(...tops) + 8))}px`);
+    else region.style.removeProperty("--kit-toast-bottom");
+  }
   feedbackObserver.disconnect();
   if (muse) {
     feedbackObserver.observe(document.body, { childList: true });
@@ -219,7 +227,7 @@ export function ask(options: { title: string; message?: string; input?: { value:
   return new Promise<string | null>(resolve => {
     const field = options.input ? h("input", { className: "field", value: options.input.value, "aria-label": options.input.label, type: options.input.type ?? "text",
       autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-testid": "dialog-input" }) : undefined;
-    const dialog = h("dialog", { className: "dialog", "data-testid": options.testID ?? "dialog",
+    const dialog = h("dialog", { className: "dialog", "data-testid": options.testID ?? "dialog", "data-kit": "dialog",
       ...(document.documentElement.hasAttribute("data-muse") || options.testID ? { "aria-label": options.title } : {}) });
     let settled = false;
     const opener = document.activeElement;
@@ -251,12 +259,16 @@ export function ask(options: { title: string; message?: string; input?: { value:
   });
 }
 
-export function sheet(options: { testID: string; className?: string; label?: string; onClose?(): void; canClose?(): boolean | Promise<boolean> }) {
+export function sheet(options: { testID: string; className?: string; label?: string; onClose?(): void; canClose?(): boolean | Promise<boolean>;
+  /** Decision 0061: a short sheet that doesn't scroll, dragged down from anywhere on it. */
+  whole?: boolean }) {
   const dialog = h("dialog", { className: `dialog sheet${options.className ? ` ${options.className}` : ""}`, "data-testid": options.testID,
-    ...(options.label ? { "aria-label": options.label } : {}) });
-  const opener = document.activeElement;
+    ...(options.label ? { "aria-label": options.label } : {}), ...(options.whole ? { "data-kit-whole": "" } : {}) });
+  // Decision 0061 (K7): the field being typed in, if any, gets the focus back when the sheet closes, so the keyboard comes back.
+  const opener = (phoneKit() ? typingField() : null) ?? document.activeElement;
   let closed = false;
-  const retire = () => { if (closed) return; closed = true; dialog.close(); placeToasts(); dialog.remove(); };
+  // Decision 0061: on a phone in the app shell it slides away (S4), and closing gives the opener its focus back, the message box's keyboard included (K7).
+  const retire = () => { if (closed) return; closed = true; retireSheet(dialog, () => dialog.remove()); placeToasts(); };
   const close = () => { if (closed) return; retire(); returnFocus(opener); options.onClose?.(); };
   let asking = false;
   const attempt = async () => {
@@ -272,10 +284,34 @@ export function sheet(options: { testID: string; className?: string; label?: str
     void attempt();
   });
   closeOnBackdrop(dialog, () => void attempt());
+  kitSheet(dialog, () => void attempt());
   document.body.append(dialog);
   dialog.showModal();
   placeToasts();
   return { dialog, close, retire, attempt, open: () => !closed };
+}
+
+/** Decision 0061 (S7, M4): a sheet of choices, on a phone a bottom sheet: an optional note, then groups of rows; the current choice is ticked and rows that can't be
+ * chosen now are greyed out. A choice closes it and runs; one that goes on with typing gives the message box its focus back (K8). */
+export function actionSheet(options: { testID: string; title: string; note?: string; groups: SheetGroup[] }) {
+  const typing = typingField();
+  const view = sheet({ testID: options.testID, className: "kit-action-sheet", label: options.title });
+  const choose = (row: SheetRow) => {
+    if (row.disabled) return;
+    haptic("selection");
+    view.retire();
+    row.run();
+    if (row.keepsTyping) refocus(typing);
+  };
+  view.dialog.append(h("h2", { className: "kit-sheet-title", "data-kit-drag": "" }, options.title),
+    ...options.note ? [h("p", { className: "kit-sheet-note", "data-testid": `${options.testID}-note` }, options.note)] : [],
+    ...options.groups.map(group => h("div", { className: "kit-group", role: "group", ...(group.label ? { "aria-label": group.label } : {}) },
+      group.label ? h("p", { className: "kit-group-label", "aria-hidden": "true" }, group.label) : null,
+      ...group.rows.map(row => h("button", { type: "button", className: `kit-row${row.destructive ? " danger" : ""}`, disabled: !!row.disabled,
+        "aria-pressed": row.checked === undefined ? null : String(row.checked), "data-testid": row.testID, onclick: () => choose(row) },
+        row.icon ?? null, h("span", { className: "kit-row-label" }, row.label), row.detail ? h("span", { className: "kit-row-detail" }, row.detail) : null,
+        row.checked ? icon("check", 18) : null)))));
+  return view;
 }
 
 export interface FormField { name: string; label: string; kind?: "text" | "password" | "url" | "textarea" | "switch"; value?: string; checked?: boolean; maxLength?: number;
@@ -286,7 +322,7 @@ export function formDialog(options: { title: string; message?: string; content?:
   return new Promise<boolean>(resolve => {
     const muse = document.documentElement.hasAttribute("data-muse"), guarded = options.protectDraft || muse;
     if (muse) clearInfoToasts();
-    const dialog = h("dialog", { className: "dialog form-dialog", "data-testid": options.testID ?? "form-dialog",
+    const dialog = h("dialog", { className: "dialog form-dialog", "data-testid": options.testID ?? "form-dialog", "data-kit": "dialog",
       ...(muse ? { "aria-label": options.title } : {}) });
     const error = h("p", { className: "form-error", role: "alert", hidden: true, "data-testid": "dialog-error" });
     const inputs = new Map<string, HTMLInputElement | HTMLTextAreaElement>();
@@ -387,17 +423,39 @@ export function menu(anchor: HTMLElement, items: MenuItem[], options: { classNam
   closeOpenMenu();
   const focus = options.focus ?? true;
   const muse = document.documentElement.hasAttribute("data-muse");
-  const element = h("div", { className: `menu${options.className ? ` ${options.className}` : ""}`, role: "menu", "data-testid": "menu" }, ...items.flatMap(item => [
+  // Decision 0061 (M2, K6–K8): on a phone a menu is never under the keyboard. The keyboard goes down as it opens, and comes back when it closes without a choice, or
+  // after a choice that opened nothing else.
+  const typing = phoneKit() ? typingField() : null;
+  typing?.blur();
+  const element = h("div", { className: `menu${options.className ? ` ${options.className}` : ""}`, role: "menu", "data-testid": "menu", "data-kit": "menu" }, ...items.flatMap(item => [
     item.separatorBefore ? h("hr", { role: "separator" }) : null,
     h("button", { type: "button", role: item.checked === undefined ? "menuitem" : "menuitemcheckbox", "aria-checked": item.checked === undefined ? null : String(item.checked),
     className: `menu-item${item.destructive ? " danger" : ""}${item.checked === undefined ? "" : " checkable"}`, "data-testid": item.testID ?? null,
-    onclick: () => { close(); if (muse && focus) returnFocus(anchor); item.run(); } }, item.icon ? icon(item.icon, 18) : null,
+    onclick: () => {
+      const hash = location.hash;
+      close(); if (muse && focus && !typing) returnFocus(anchor); item.run();
+      if (typing && location.hash === hash && !document.querySelector("dialog[open]") && (!document.activeElement || document.activeElement === document.body)) refocus(typing);
+    } }, item.icon ? icon(item.icon, 18) : null,
     h("span", {}, item.label), item.shortcut ? h("kbd", {}, item.shortcut) : null, item.checked ? icon("check", 16) : null)]));
   if (!focus) element.addEventListener("mousedown", event => event.preventDefault());
-  const outside = (event: PointerEvent) => { if (!element.contains(event.target as Node) && !anchor.contains(event.target as Node)) close(); };
+  // M3: on a phone a tap outside only closes the menu (it isn't passed on), and the keyboard comes back if it was up.
+  const outside = (event: PointerEvent) => {
+    if (element.contains(event.target as Node) || anchor.contains(event.target as Node)) return;
+    if (typing || phoneKit()) {
+      event.preventDefault(); event.stopPropagation();
+      document.addEventListener("click", swallow, { capture: true, once: true });
+    }
+    close();
+    if (typing) refocus(typing);
+  };
+  const swallow = (event: Event) => { event.preventDefault(); event.stopPropagation(); };
   const keys = (event: KeyboardEvent) => {
     const inside = element.contains(document.activeElement);
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); if (focus || inside) { if (muse) returnFocus(anchor); else anchor.focus(); } return; }
+    if (event.key === "Escape") {
+      event.preventDefault(); event.stopPropagation(); close();
+      if (typing) refocus(typing); else if (focus || inside) { if (muse) returnFocus(anchor); else anchor.focus(); }
+      return;
+    }
     if (muse && event.key === "Tab") { close(); if (inside) returnFocus(anchor); return; }
     if (muse && inside && (event.key === "Home" || event.key === "End")) {
       event.preventDefault();
@@ -416,13 +474,15 @@ export function menu(anchor: HTMLElement, items: MenuItem[], options: { classNam
     anchor.setAttribute("aria-expanded", "false");
     document.removeEventListener("pointerdown", outside, true);
     document.removeEventListener("keydown", keys, true);
-    window.removeEventListener("resize", close);
+    window.removeEventListener("resize", resized);
     closeOpenMenu = () => {};
     if (restore) returnFocus(anchor);
   }
   (anchor.closest("dialog[open]") ?? document.body).append(element);
   const feedback = muse ? document.querySelector<HTMLElement>(".toasts:not(:empty)") : null;
-  const bottom = Math.min(innerHeight - 8, feedback ? feedback.getBoundingClientRect().top - 8 : innerHeight - 8);
+  // M2: within the visible area (a phone's keyboard may still be going down).
+  const visible = phoneKit() && window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : innerHeight;
+  const bottom = Math.min(visible - 8, feedback ? feedback.getBoundingClientRect().top - 8 : visible - 8);
   if (muse) element.style.maxHeight = `${Math.max(0, bottom - 8)}px`;
   const rect = anchor.getBoundingClientRect(), width = element.offsetWidth, height = element.offsetHeight;
   const below = rect.bottom + 6 + height <= bottom;
@@ -433,7 +493,10 @@ export function menu(anchor: HTMLElement, items: MenuItem[], options: { classNam
   if (muse) anchor.setAttribute("aria-haspopup", "menu");
   document.addEventListener("pointerdown", outside, true);
   document.addEventListener("keydown", keys, true);
-  window.addEventListener("resize", close);
+  // A turn or a new window size closes it; on a phone the keyboard going down (a height change) doesn't.
+  const startWidth = innerWidth;
+  const resized = () => { if (!phoneKit() || innerWidth !== startWidth) close(); };
+  window.addEventListener("resize", resized);
   closeOpenMenu = close;
   if (focus) (element.querySelector("button") as HTMLButtonElement | null)?.focus({ preventScroll: true });
   return close;

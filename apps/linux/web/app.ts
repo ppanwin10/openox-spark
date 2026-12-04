@@ -6,7 +6,8 @@ import { clearForegroundNotices, closeReadNotifications, showForegroundNotices, 
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
 import { hostText, locale, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
-import { buildNamed, hostUpdate, nativeUpload, noteHostBuild, uploadFile, type NativeFile } from "./client";
+import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, uploadFile, type NativeFile } from "./client";
+import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showConnector, type Device, type ModelChoice, type Settings,
   type SettingsHost, type SettingsTab } from "./settings";
@@ -204,6 +205,8 @@ const viewCache = new Map<number, View>();
 let liveConversation: number | null = null;
 let revealing = 0;
 let anchor: { id: number; users: number } | null = null;
+/** Decision 0061 (L5): the chat whose reply the list follows, until the question sent reaches the top. */
+let replyFollow: number | null = null;
 let atEnd = false;
 let pendingScroll = false;
 let revealFrom = Number.POSITIVE_INFINITY;
@@ -481,10 +484,25 @@ function modelName(choice: ModelChoice | null) {
   const provider = state.settings?.providers.find(item => item.id === choice.provider);
   return provider?.models.find(model => model.id === choice.modelId)?.name ?? choice.modelId;
 }
-function modelSelect(current: ModelChoice | null, disabled: boolean, onchange: (choice: ModelChoice) => void, testID: string) {
+function modelSelect(current: ModelChoice | null, disabled: boolean | "busy" | "unavailable", onchange: (choice: ModelChoice) => void, testID: string) {
   const configured = state.settings?.providers.filter(provider => provider.configured && provider.models.length) ?? [];
   if (!configured.length) return h("a", { href: "#/settings/models", className: "model-chip", "data-testid": testID }, h("span", { className: "model-name" }, t("addModel")));
-  const select = h("select", { className: "model-select", "aria-label": t("model"), disabled: disabled || !configured.length, "data-testid": testID },
+  // Decision 0061 (M4, T3): on a phone, choosing a model is a sheet. While a reply runs (the Host can't change it then) it still opens, says why, and greys the rows out.
+  if (phoneKit()) {
+    const listed = (provider: string, model: string) => configured.some(item => item.id === provider && item.models.some(entry => entry.id === model));
+    const chosen = (provider: string, model: string) => current?.provider === provider && current.modelId === model;
+    const open = () => actionSheet({ testID: `${testID}-sheet`, title: t("model"),
+      ...disabled ? { note: t(disabled === "unavailable" ? "modelUnavailableNote" : "modelBusyNote") } : {},
+      groups: [
+        ...current && !listed(current.provider, current.modelId) ? [{ rows: [{ label: current.modelId, testID: "model-option-current", checked: true, disabled: true, run() {} }] }] : [],
+        ...configured.map(provider => ({ ...configured.length > 1 ? { label: provider.name } : {}, rows: provider.models.map(model => ({
+          label: model.name, testID: `model-option-${provider.id}-${model.id}`, checked: chosen(provider.id, model.id), disabled: !!disabled, keepsTyping: true,
+          run: () => { if (!chosen(provider.id, model.id)) onchange({ provider: provider.id, modelId: model.id }); } })) }))] });
+    return h("button", { type: "button", className: "model-chip", "aria-haspopup": "dialog", "aria-label": `${t("model")}: ${modelName(current)}`, "data-testid": testID,
+      // Keeps the message box's focus, so the keyboard can come back after a choice (K8).
+      onmousedown: (event: Event) => event.preventDefault(), onclick: open }, h("span", { className: "model-name" }, modelName(current)), icon("expand", 16));
+  }
+  const select = h("select", { className: "model-select", "aria-label": t("model"), disabled: !!disabled || !configured.length, "data-testid": testID },
     !configured.length ? h("option", { value: "" }, t("noModels")) : null,
     ...configured.map(provider => h("optgroup", { label: provider.name }, ...provider.models.map(model =>
       h("option", { value: choiceKey({ provider: provider.id, modelId: model.id }) }, model.name)))));
@@ -1862,6 +1880,12 @@ function renderChat() {
   scroller.addEventListener("scroll", updateJump, { passive: true });
   // Rich pages: older messages fade out under the top edge once the chat is scrolled, like Muse.
   scroller.addEventListener("scroll", () => scroller.toggleAttribute("data-scrolled", scroller.scrollTop > 4), { passive: true });
+  // Decision 0061 (K4): on a phone, a tap on the list (not on a link, button or field) puts the keyboard away, as in Messages; a drag keeps it (K3).
+  scroller.addEventListener("click", event => {
+    if (!phoneKit() || !composerRefs || document.activeElement !== composerRefs.textarea || getSelection()?.toString()) return;
+    if ((event.target as Element).closest?.('a, button, input, textarea, select, summary, label, [role="button"], [role="link"], [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])')) return;
+    composerRefs.textarea.blur();
+  });
   jump = h("button", { type: "button", className: "jump", "aria-label": t("scrollToBottom"), title: t("scrollToBottom"), "data-testid": "scroll-bottom",
     onpointerdown: keepComposerFocus, onmousedown: keepComposerFocus, onclick: () => scrollToEnd(true) }, icon("down", 18));
   browserPanel?.dispose(); browserPanel = undefined;
@@ -1895,7 +1919,7 @@ function renderConversationHeader() {
   const view = state.view && state.view.summary.id === (id ?? PENDING) ? state.view : null;
   const unavailable = museMode() && id !== null && state.unavailableChats.has(id);
   const model = view?.summary.model ?? state.draftModel ?? state.settings?.defaultModel ?? null;
-  const picker = modelSelect(model, !!view?.busy || unavailable, choice => {
+  const picker = modelSelect(model, view?.busy ? "busy" : unavailable ? "unavailable" : false, choice => {
     if (id === null) { state.draftModel = choice; renderConversationHeader(); return; }
     void api(`/api/conversations/${id}`, { method: "PATCH", json: { model: choice } }).then(() => loadView(), error => { failed(error); renderConversationHeader(); });
   }, "model-picker");
@@ -2558,6 +2582,7 @@ async function ensureConversation(text: string, busy = true) {
     if (state.view?.summary.id === PENDING) state.view = { ...state.view, summary: { ...state.view.summary, id: created.id } };
     if (state.optimistic?.id === PENDING) state.optimistic.id = created.id;
     if (anchor?.id === PENDING) anchor.id = created.id;
+    if (replyFollow === PENDING) replyFollow = created.id;
   }
   const now = Date.now();
   if (!temporary) state.conversations = [{ id: created.id, title: text.split("\n")[0]!.slice(0, 80), model: state.draftModel ?? state.settings?.defaultModel ?? null, createdAt: now, lastActivity: now, unread: false, favorite: false, busy },
@@ -2733,7 +2758,8 @@ async function send(direct?: { skill: string; title: string }) {
   const invocation = direct ? { name: direct.skill, argument: "" } : slashInvocation(text);
   state.view = current ? { ...current, busy: true, follow: [], error: null } : placeholder(direct?.title ?? (invocation ? text : text || files[0] || ""), shown);
   state.optimistic = { id: shown, text, files, users, ...(invocation ? { skill: invocation } : {}) };
-  anchor = { id: shown, users: users + 1 };
+  // Decision 0061 (L1, L3–L5): the app shell keeps no blank space for the answer; it goes to the newest message and follows the reply instead.
+  if (appShell()) replyFollow = shown; else anchor = { id: shown, users: users + 1 };
   pendingScroll = true;
   if (moveComposerDown()) transcriptRoot?.replaceChildren();
   renderConversation();
@@ -2784,10 +2810,21 @@ async function stop() {
 }
 
 function contentEnd(scroller: HTMLElement) { return Math.max(0, scroller.scrollHeight - (spacer?.offsetHeight ?? 0) - scroller.clientHeight); }
+/** Decision 0061 (L5): while a reply arrives, the list follows it only until the question sent reaches the top (below the header), so the reply reads from its start. */
+function followEnd(scroller: HTMLElement) {
+  const end = contentEnd(scroller);
+  if (!appShell() || replyFollow === null || replyFollow !== shownId()) return end;
+  const question = lastUserBubble();
+  if (!question) return end;
+  const top = question.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - presenceCover(scroller) - 12;
+  // Gone past it (↓, or a scroll down): from now on the list follows the end.
+  if (scroller.scrollTop > top + 2) { replyFollow = null; return end; }
+  return Math.max(0, Math.min(end, top));
+}
 /** Decision 0056: a list showing its newest message keeps showing it when the keyboard, the floating message box or the window changes its size. */
 function keepEnd() {
   const scroller = transcriptRoot?.parentElement;
-  if (scroller && !searchAnchor && !(anchor && anchor.id === state.view?.summary.id)) scroller.scrollTop = contentEnd(scroller);
+  if (scroller && !searchAnchor && !(anchor && anchor.id === state.view?.summary.id)) scroller.scrollTop = followEnd(scroller);
 }
 let chatLayout: ResizeObserver | undefined;
 /** App shell: the floating message box's height is the space the newest message settles above, and a list at its newest message stays there as sizes change. */
@@ -2802,7 +2839,8 @@ function watchChatLayout(element: HTMLElement) {
     if (follow) keepEnd();
     updateJump();
   });
-  chatLayout.observe(wrap); chatLayout.observe(scroller);
+  // Decision 0061: the box's border box, so a change of its padding (the safe area, the keyboard) moves the newest message too.
+  chatLayout.observe(wrap, { box: "border-box" }); chatLayout.observe(scroller);
 }
 /** App shell: Jump to bottom and similar buttons leave the keyboard up while the message box has focus. */
 const keepComposerFocus = (event: Event) => { if (appShell() && composerRefs && document.activeElement === composerRefs.textarea) event.preventDefault(); };
@@ -2820,7 +2858,7 @@ function updateJump() {
 document.addEventListener("content-change", () => {
   const scroller = transcriptRoot?.parentElement;
   if (!scroller?.isConnected) return;
-  if (atEnd && !searchAnchor && !(anchor && anchor.id === state.view?.summary.id)) scroller.scrollTop = contentEnd(scroller);
+  if (atEnd && !searchAnchor && !(anchor && anchor.id === state.view?.summary.id)) scroller.scrollTop = followEnd(scroller);
   layoutSpacer();
   updateJump();
 });
@@ -3182,9 +3220,11 @@ function renderConversation(initial = false) {
   updateComposer();
   syncFilesChip();
   layoutSpacer();
-  if (pendingScroll) { pendingScroll = false; anchorScroll(); }
+  if (pendingScroll) { pendingScroll = false; if (appShell()) scrollToEnd(true); else anchorScroll(); }
   else if (newPrompt && !initial) { if (appShell()) showAboveBox(newPrompt); else newPrompt.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" }); }
   else if (follow) keepEnd();
+  // L5: the reply is in (its last part was followed above), so the next height change follows the end again.
+  if (!view.busy && replyFollow === view.summary.id) replyFollow = null;
   updateJump();
   if (live.size) reveal();
   applySearchAnchor();

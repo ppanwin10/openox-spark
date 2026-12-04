@@ -1,103 +1,37 @@
 import type { Space } from "@openox/agent/linux";
-import { closeOnBackdrop, menu, nativeShell, toast, type MenuItem } from "./client";
+import { menu, nativeShell, sheet, toast, type MenuItem } from "./client";
+import { appShellOn, haptic } from "./overlay-kit";
 import { h, icon, type IconName } from "./dom";
 import { t } from "./i18n";
 import { spaceIcon } from "./space-icon";
 
 /** Decision 0056: the Muse app shell. One sidebar (Tabs, Spaces, Connectors, Side chats) and a floating tab bar on every client. */
-export const appShellOn = () => document.documentElement.hasAttribute("data-app-shell");
-
-export type Haptic = "selection" | "light" | "medium" | "success" | "warning" | "error";
-/** The iPhone app (build 7+) turns these into the system's haptics; elsewhere they do nothing. */
-export function haptic(kind: Haptic) { if (appShellOn()) nativeShell()?.haptic?.(kind); }
+// Decision 0061: the shell's sheet helpers live in the overlay kit, shared with client.ts.
+export { appShellOn, dragToClose, haptic, slideAway, type Haptic } from "./overlay-kit";
 
 let tracking = false;
-/** Decision 0056: phones (the shell's narrow layout). */
-const narrow = () => matchMedia("(max-width: 899px)").matches;
-
-/** Decision 0056: on a phone, a closing sheet slides down from where it is (mid-drag too) and its dim (a spread shadow) fades, as Muse's do, instead of vanishing.
- * `done` removes it once it's gone, or at once with reduced motion. */
-export function slideAway(sheet: HTMLElement, done: () => void, distance = "100%") {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { done(); return; }
-  sheet.inert = true;
-  sheet.setAttribute("data-closing", "");
-  sheet.style.transition = "transform 0.26s cubic-bezier(0.4, 0, 1, 1), box-shadow 0.26s ease-out";
-  sheet.getBoundingClientRect();
-  sheet.style.transform = `translateY(${distance})`;
-  sheet.style.boxShadow = "0 0 0 100vmax rgb(0 0 0 / 0)";
-  setTimeout(done, 280);
-}
-
-/** Decision 0056: a sheet on a phone follows a finger dragged down from `zone` (its grip or header). Far enough, or a flick, closes it, sliding on from where the finger let
- * go; a short slow drag settles back. A tap in the zone stays a tap. */
-export function dragToClose(sheet: HTMLElement, zone: string, close: () => void) {
-  let start: { id: number; x: number; y: number } | undefined, dragging = false, last = 0, lastAt = 0, speed = 0;
-  sheet.addEventListener("pointerdown", event => {
-    // A second finger (or a palm) doesn't take over a drag; a new first finger starts afresh.
-    if (start && !event.isPrimary) return;
-    if (dragging) { sheet.style.transition = "transform 0.32s var(--app-spring)"; sheet.style.transform = ""; }
-    start = undefined; dragging = false;
-    if (event.pointerType === "mouse" || !appShellOn() || !narrow() || !(event.target as Element).closest?.(zone)) return;
-    start = { id: event.pointerId, x: event.clientX, y: event.clientY }; dragging = false; last = event.clientY; lastAt = event.timeStamp; speed = 0;
-  });
-  sheet.addEventListener("pointermove", event => {
-    if (!start || event.pointerId !== start.id) return;
-    const dy = event.clientY - start.y;
-    if (!dragging) {
-      if (dy < 8 || Math.abs(event.clientX - start.x) > dy) return;
-      dragging = true;
-      sheet.setPointerCapture(event.pointerId);
-      sheet.style.transition = "none";
-    }
-    if (event.timeStamp > lastAt) speed = (event.clientY - last) / (event.timeStamp - lastAt);
-    last = event.clientY; lastAt = event.timeStamp;
-    sheet.style.transform = `translateY(${Math.max(0, dy)}px)`;
-  });
-  const end = (event: PointerEvent) => {
-    if (!start || event.pointerId !== start.id) return;
-    const moved = (event.type === "pointercancel" ? last : event.clientY) - start.y, flick = event.timeStamp - lastAt < 120 && speed > 0.3, was = dragging;
-    start = undefined; dragging = false;
-    if (!was) return;
-    if (moved > 100 || (moved > 24 && flick)) { haptic("light"); close(); return; }
-    sheet.style.transition = "transform 0.32s var(--app-spring)";
-    sheet.style.transform = "";
-  };
-  sheet.addEventListener("pointerup", end);
-  sheet.addEventListener("pointercancel", end);
-}
 export type SheetChoice = { label: string; icon: IconName; testID: string; run(): void };
-/** Round 5: Muse's "+" sheet on phones. An inset card over the dimmed page: Library tiles, then rows. Opening it lowers the keyboard; closing it without a choice
- * (a tap outside, a drag down, Escape) gives the message box its focus back if it had it, so the keyboard comes back. A choice closes it and runs at once (a file
- * chooser has to open in the same tap). */
+/** Round 5: Muse's "+" sheet on phones: Library tiles, then rows. Decision 0061: it's the kit's bottom sheet, attached to the bottom edge. Opening it lowers the
+ * keyboard; closing it without a choice (a tap outside, a drag down, Escape) gives the message box its focus back if it had it, so the keyboard comes back. A choice
+ * closes it and runs at once (a file chooser has to open in the same tap). */
 export function plusSheet(options: { tiles: SheetChoice[]; rows: SheetChoice[]; field: HTMLElement; opener: HTMLElement; picked(typing: boolean): void }) {
   const typing = document.activeElement === options.field;
-  // Lowers the keyboard; the field gets its focus back when the sheet closes without a choice, or after the picker.
-  if (typing) options.field.blur();
-  const sheet: HTMLDialogElement = h("dialog", { className: "plus-sheet", "aria-label": t("attach"), "data-testid": "plus-sheet" });
-  let closed = false;
-  const close = (choice?: SheetChoice) => {
-    if (closed) return;
-    closed = true;
+  const view = sheet({ testID: "plus-sheet", className: "plus-sheet", label: t("attach"), whole: true });
+  const choose = (choice: SheetChoice) => {
+    if (!view.open()) return;
+    haptic("selection");
     // The page is usable again at once; the sheet stays drawn while it slides away.
-    sheet.close();
-    if (choice) { haptic("selection"); options.picked(typing); choice.run(); }
-    else (typing ? options.field : options.opener).focus({ preventScroll: true });
-    // An inset card goes all the way off the screen, past its margin and the home indicator.
-    slideAway(sheet, () => sheet.remove(), "calc(100% + 64px)");
+    view.retire();
+    options.picked(typing);
+    choice.run();
   };
   const button = (choice: SheetChoice, className: string, labelled: boolean) => h("button", { type: "button", className, "data-testid": choice.testID,
-    ...labelled ? {} : { "aria-label": choice.label, title: choice.label }, onclick: () => close(choice) }, icon(choice.icon, labelled ? 22 : 26),
+    ...labelled ? {} : { "aria-label": choice.label, title: choice.label }, onclick: () => choose(choice) }, icon(choice.icon, labelled ? 22 : 26),
     labelled ? h("span", {}, choice.label) : null);
-  sheet.append(h("p", { className: "plus-label" }, t("plusLibrary")),
+  view.dialog.append(h("p", { className: "plus-label" }, t("plusLibrary")),
     h("div", { className: "plus-tiles" }, ...options.tiles.map(choice => button(choice, "plus-tile", false))),
     h("div", { className: "plus-rows" }, ...options.rows.map(choice => button(choice, "plus-row", true))));
-  sheet.addEventListener("cancel", event => { event.preventDefault(); close(); });
-  closeOnBackdrop(sheet, () => close());
-  dragToClose(sheet, ".plus-sheet", () => close());
-  document.body.append(sheet);
-  sheet.showModal();
-  haptic("light");
-  return sheet;
+  return view.dialog;
 }
 /** Like Muse, focus rings are for keyboards, but WebKit on the iPhone rings what script focuses after a tap (a dialog's first button, a menu's first item).
  * The root says "touch" after a finger or pen until a key that moves focus (Tab, or an arrow, Enter or Space outside a text field); the CSS hides rings meanwhile. */

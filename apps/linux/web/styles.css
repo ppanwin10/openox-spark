@@ -2530,6 +2530,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-rich-pages] .muse-agent > .muse-agent-tabs { margin-top: 4px; }
 }
 @media (max-width: 599px) and (prefers-reduced-motion: reduce) { :root[data-rich-pages] .shell.muse-shell > .muse-agent { animation: none; } }
+/* Decision 0061: in the app shell the agent sheet dims the page like every other sheet */
+@media (max-width: 599px) { :root[data-app-shell][data-rich-pages] .shell.muse-shell > .muse-agent { box-shadow: 0 0 0 100vmax var(--kit-dim); } }
 
 /* Rich pages: Settings → Skills (SK-02) and the Identity tab's Skills card (SK-03). */
 .skills-settings { display: flex; flex-direction: column; gap: 0; }
@@ -3140,9 +3142,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   /* Settings is a sheet over the dimmed page, as in Muse: it stops below the status bar, and its grip and header drag it down */
   :root[data-app-shell] .settings-dialog.muse-settings { inset: calc(var(--app-safe-top) + 10px) 0 0; width: 100%; height: auto; max-height: none; margin: 0; border-radius: 24px 24px 0 0;
     box-shadow: 0 -8px 30px rgb(0 0 0 / 0.12); }
-  :root[data-app-shell] .settings-dialog.muse-settings::backdrop { background: rgb(0 0 0 / 0.32); }
+  :root[data-app-shell] .settings-dialog.muse-settings::backdrop { background: var(--kit-dim); }
   /* Closing, it's no longer modal (the page is usable again at once) but stays drawn while it slides away, its shadow standing in for the dim */
-  :root[data-app-shell] .settings-dialog.muse-settings[data-closing] { display: block; position: fixed; z-index: 1000; box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.32); animation: none; }
+  :root[data-app-shell] .settings-dialog.muse-settings[data-closing] { display: block; position: fixed; z-index: 1000; box-shadow: 0 0 0 100vmax var(--kit-dim); animation: none; }
   :root[data-app-shell] .settings-dialog.muse-settings > .app-sheet-grip { position: absolute; z-index: 4; top: 0; left: 0; right: 0; height: 24px; touch-action: none; }
   :root[data-app-shell] .settings-dialog.muse-settings > .app-sheet-grip::before { content: ""; position: absolute; top: 7px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px;
     background: light-dark(rgb(0 0 0 / 0.16), rgb(255 255 255 / 0.28)); }
@@ -3199,13 +3201,28 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 @keyframes app-sheet-up { from { transform: translateY(100%); } }
 @keyframes app-dim-in { from { opacity: 0; } }
 
-/* Round 5 (decision 0056): the "+" sheet on phones, Muse's inset card over the dimmed page: Library tiles, then rows. Wide screens keep the menu. */
-:root[data-app-shell] .plus-sheet { position: fixed; inset: auto 8px calc(var(--app-safe-bottom) + 8px); width: auto; max-width: 560px; max-height: none; margin: 0 auto;
-  padding: 16px 16px 16px; border: 0; border-radius: 34px; background: light-dark(#F2F2F7, #1C1C1E); color: var(--text); box-shadow: 0 10px 40px rgb(0 0 0 / 0.16);
+/* Decision 0061: the overlay kit on phones (interaction rules S1–S8, D2, M1–M3). One dim, one sheet shape with its grip, one motion, for every sheet, dialog and menu. */
+:root[data-app-shell] { --kit-dim: light-dark(rgb(0 0 0 / 0.32), rgb(0 0 0 / 0.5)); }
+:root[data-app-shell] dialog[data-kit]::backdrop { background: var(--kit-dim); }
+@media (max-width: 899px) {
+  /* S1, S2: attached to the bottom edge, full width, 24 pt top corners; as tall as its contents, up to 10 pt below the status bar */
+  :root[data-app-shell] dialog[data-kit="sheet"]:not(.settings-dialog) { position: fixed; inset: auto 0 0 0; width: 100%; max-width: none; height: auto;
+    max-height: calc(100dvh - var(--app-safe-top) - 10px); margin: 0; border: 0; border-radius: 24px 24px 0 0; box-shadow: 0 -8px 30px rgb(0 0 0 / 0.12); }
+  /* The grip, drawn by the sheet itself so pages that redraw a sheet keep it */
+  :root[data-app-shell] dialog[data-kit="sheet"]:not(.settings-dialog)::before { content: ""; position: absolute; z-index: 5; top: 7px; left: calc(50% - 18px);
+    width: 36px; height: 5px; border-radius: 3px; background: light-dark(rgb(0 0 0 / 0.16), rgb(255 255 255 / 0.28)); pointer-events: none; }
+  /* S4: closing, it's no longer modal (the page is usable again at once) but stays drawn while it slides away, its shadow standing in for the dim */
+  :root[data-app-shell] dialog[data-kit="sheet"][data-closing] { display: block; z-index: 1000; box-shadow: 0 0 0 100vmax var(--kit-dim); animation: none; }
+}
+@media (max-width: 899px) and (prefers-reduced-motion: no-preference) {
+  /* S3: it slides up with a spring over a fading dim */
+  :root[data-app-shell] dialog[data-kit="sheet"]:not(.settings-dialog)[open] { animation: app-sheet-up 0.44s var(--app-spring); }
+  :root[data-app-shell] dialog[data-kit][open]::backdrop { animation: app-dim-in 0.3s ease-out; }
+}
+
+/* Round 5 (decision 0056): the "+" sheet on phones: Library tiles, then rows. Decision 0061: the kit's sheet, attached to the bottom edge. Wide screens keep the menu. */
+:root[data-app-shell] dialog.plus-sheet { padding: 22px 16px calc(var(--app-safe-bottom) + 12px); background: light-dark(#F2F2F7, #1C1C1E); color: var(--text);
   overflow: visible; touch-action: none; }
-:root[data-app-shell] .plus-sheet::backdrop { background: rgb(0 0 0 / 0.22); }
-/* Closing, it's no longer modal (the page is usable again at once) but stays drawn while it slides away, its shadow standing in for the dim */
-:root[data-app-shell] .plus-sheet[data-closing] { display: block; z-index: 1000; box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.22); }
 :root[data-app-shell] .plus-sheet .plus-label { margin: 2px 6px 10px; font-size: 15px; line-height: 20px; color: var(--app-label); }
 :root[data-app-shell] .plus-sheet .plus-tiles { display: flex; gap: 12px; margin-bottom: 16px; }
 :root[data-app-shell] .plus-sheet .plus-tile { display: grid; place-items: center; width: 68px; height: 68px; padding: 0; border: 0; border-radius: 18px;
@@ -3216,15 +3233,38 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .plus-sheet .plus-row + .plus-row::before { content: ""; position: absolute; top: 0; left: 54px; right: 0; height: 0.5px; background: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.12)); }
 :root[data-app-shell] .plus-sheet :is(.plus-tile, .plus-row):active { background: var(--app-row-selected); }
 :root[data-app-shell] .plus-sheet .plus-tile:active { transform: scale(0.94); }
-@media (prefers-reduced-motion: no-preference) {
-  :root[data-app-shell] .plus-sheet[open] { animation: plus-sheet-up 0.44s var(--app-spring); }
-  :root[data-app-shell] .plus-sheet[open]::backdrop { animation: app-dim-in 0.3s ease-out; }
-}
-@keyframes plus-sheet-up { from { transform: translateY(calc(100% + 64px)); } }
+
+/* Decision 0061 (S7, M4): an action sheet: a title, an optional note, then groups of rows; the current choice ticked, rows that can't be chosen greyed out */
+:root[data-app-shell] dialog.kit-action-sheet { padding: 22px 16px calc(var(--app-safe-bottom) + 12px); background: light-dark(#F2F2F7, #1C1C1E); color: var(--text); overflow-y: auto;
+  overscroll-behavior: contain; }
+:root[data-app-shell] .kit-action-sheet .kit-sheet-title { margin: 0 6px 2px; font: 600 17px/22px var(--font); text-align: center; overflow-wrap: anywhere; }
+:root[data-app-shell] .kit-action-sheet .kit-sheet-note { margin: 6px 12px 0; color: var(--text-secondary); font-size: 14px; line-height: 20px; text-align: center; }
+:root[data-app-shell] .kit-action-sheet .kit-group { display: flex; flex-direction: column; margin-top: 14px; border-radius: 16px; background: light-dark(#FFFFFF, #2C2C2E); overflow: hidden; }
+:root[data-app-shell] .kit-action-sheet .kit-group-label { margin: 0; padding: 10px 18px 2px; color: var(--app-label); font-size: 13px; line-height: 18px; }
+:root[data-app-shell] .kit-action-sheet .kit-row { position: relative; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 18px; border: 0; background: none;
+  color: var(--text); font: inherit; font-size: 17px; line-height: 22px; text-align: left; cursor: pointer; }
+:root[data-app-shell] .kit-action-sheet .kit-group-label + .kit-row::before { display: none; }
+:root[data-app-shell] .kit-action-sheet .kit-row + .kit-row::before { content: ""; position: absolute; top: 0; left: 18px; right: 0; height: 0.5px; background: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.12)); }
+:root[data-app-shell] .kit-action-sheet .kit-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell] .kit-action-sheet .kit-row-detail { flex: none; color: var(--text-secondary); font-size: 15px; }
+:root[data-app-shell] .kit-action-sheet .kit-row > svg:last-child { flex: none; color: var(--focus); }
+:root[data-app-shell] .kit-action-sheet .kit-row.danger { color: light-dark(#D70015, #FF6961); }
+:root[data-app-shell] .kit-action-sheet .kit-row:disabled { color: var(--text-tertiary); cursor: default; }
+:root[data-app-shell] .kit-action-sheet .kit-row:disabled > svg:last-child { color: var(--text-tertiary); }
+:root[data-app-shell] .kit-action-sheet .kit-row:active:not(:disabled) { background: var(--app-row-selected); }
+@media (min-width: 900px) { :root[data-app-shell] dialog.kit-action-sheet { width: min(420px, calc(100vw - 32px)); border-radius: 20px; } }
+
+/* Decision 0061 (T1): toasts float above the message box and tab bar instead of pushing them up (placeToasts sets the height to clear) */
+:root[data-app-shell] body > .toasts { position: fixed; z-index: 70; left: 12px; right: 12px; bottom: var(--kit-toast-bottom, calc(var(--app-bottom, 0px) + 8px));
+  max-width: 560px; margin: 0 auto; padding: 0; pointer-events: none; }
+:root[data-app-shell] body > .toasts > * { pointer-events: auto; }
+/* T2: the reconnecting pill: centred, with centred text, just below the header so it covers none of its controls (centred with margins, so it can use the full width) */
+:root[data-app-shell] .offline { left: 0; right: 0; top: calc(var(--app-top) + 6px); width: fit-content; max-width: calc(100vw - 32px); margin-inline: auto; transform: none;
+  text-align: center; }
 
 /* Round 5: a long press on a message (a right-click on a desktop) lifts it over the dimmed page, with the reactions above it and its actions below, as in Muse */
 :root[data-app-shell] .press-layer { position: fixed; inset: 0; z-index: 900; }
-:root[data-app-shell] .press-dim { position: absolute; inset: 0; background: light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.5)); }
+:root[data-app-shell] .press-dim { position: absolute; inset: 0; background: var(--kit-dim); }
 :root[data-app-shell] .press-lift { position: fixed; overflow: hidden; pointer-events: none; border-radius: 24px; }
 :root[data-app-shell] .press-lift > .turn { display: block; width: 100%; max-width: none; margin: 0; padding: 0; animation: none; }
 :root[data-app-shell] .press-lift > .turn > :is(.bubble, .markdown) { margin: 0; max-width: none; box-shadow: 0 10px 30px rgb(0 0 0 / 0.14); }

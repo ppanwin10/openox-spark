@@ -120,7 +120,7 @@ function open(pressed: Pressed, host: PressHost) {
   const menu = h("div", { className: "press-menu", role: "menu", "data-testid": "press-menu" }, ...choices.map(choice => h("button", { type: "button", role: "menuitem",
     className: "press-item", "data-testid": choice.testID, onclick: () => close(() => { haptic("selection"); choice.run(); }) }, icon(choice.icon, 20), h("span", {}, choice.label))));
   const dim = h("div", { className: "press-dim", "data-testid": "press-dim", onclick: dismiss });
-  const layer = h("div", { className: "press-layer", role: "dialog", "aria-modal": "true", "aria-label": t("pressMenuLabel"), tabIndex: -1, "data-testid": "press-layer" }, dim, lift, reactions, menu);
+  const layer = h("div", { className: "press-layer", role: "dialog", "aria-modal": "true", "aria-label": t("pressMenuLabel"), tabIndex: -1, "data-testid": "press-layer", "data-kit": "press" }, dim, lift, reactions, menu);
   shell.append(layer);
   // Everything else waits while it's open (and keeps any inert it had).
   const quieted = [...shell.children].filter((child): child is HTMLElement => child !== layer && child instanceof HTMLElement && !child.inert);

@@ -28,7 +28,7 @@ type View = { busy: boolean; error?: string | null; messages: { role: string; co
 type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean;
   /** The iPhone app's pickers (build 9): `window.__picks` holds what each pick returns; uploads go to the Host from the page, with progress events. */
   nativeFiles?: boolean };
-type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> };
+type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> }; modelBase: string;
   api(path: string, method?: string, body?: unknown): Promise<Response>; open(width: number, options?: OpenOptions): Promise<Page>; say(id: number, text: string): Promise<void> };
 
 const plain = (content: unknown): string => typeof content === "string" ? content
@@ -63,9 +63,9 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
     if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
     const body = await request.json() as { messages: { role: string; content: unknown }[] };
     const last = plain(body.messages.findLast(message => message.role === "user")?.content);
-    if (last.includes("Slow task")) await Bun.sleep(2_500);
-    const long = /Long reply (\d+)/.exec(last)?.[1];
-    const content = long ? `Reply ${long}. ${"This answer is long enough to fill a phone screen so the chat has to scroll. ".repeat(4)}${long === "6" ? "NEWEST LINE" : "End."}`
+    if (last.includes("Slow task")) await Bun.sleep(Number(/Slow task (\d+)/.exec(last)?.[1] ?? 2.5) * 1_000);
+    const long = /Long reply (\d+)/.exec(last)?.[1], times = Number(/ x(\d+)/.exec(last)?.[1] ?? 4);
+    const content = long ? `Reply ${long}. ${"This answer is long enough to fill a phone screen so the chat has to scroll. ".repeat(times)}${long === "6" ? "NEWEST LINE" : "End."}`
       : Object.entries(replies).find(([prompt]) => last.includes(prompt))?.[1] ?? "Done.";
     const chunk = (value: object, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
       choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
@@ -180,7 +180,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       await page.goto(`${origin}/${options.hash ?? "#/main"}`);
       return page;
     };
-    await work({ host, origin, browser, mac, ids: { main, sides, spaces }, api, open, say });
+    await work({ host, origin, browser, mac, ids: { main, sides, spaces }, modelBase: `http://127.0.0.1:${model.port}/v1`, api, open, say });
   } finally {
     clearInterval(streaming);
     socket?.close();
@@ -1238,7 +1238,7 @@ const dragBy = async (page: Page, x: number, from: number, to: number) => {
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 };
 
-test("App shell AS-31/32 on a phone \"+\" opens Muse's inset sheet (Library tiles, then rows) and lowers the keyboard; a tap outside, a drag down or Escape closes it and gives the message box its focus back; a choice closes it and opens the file chooser at once; wide screens keep the menu", async () => {
+test("App shell AS-31/32 on a phone \"+\" opens the kit's bottom sheet (Library tiles, then rows), attached to the bottom edge (decision 0061), and lowers the keyboard; a tap outside, a drag down or Escape closes it and gives the message box its focus back; a choice closes it and opens the file chooser at once; wide screens keep the menu", async () => {
   await fixture(true, async ({ ids, open }) => {
     const page = await open(390, { hash: `#/c/${ids.sides[0]}`, native: true });
     await page.getByTestId("composer-input").waitFor();
@@ -1248,10 +1248,12 @@ test("App shell AS-31/32 on a phone \"+\" opens Muse's inset sheet (Library tile
     await openSheet();
     expect(await activeTestID(page)).not.toBe("composer-input");
     const geometry = await sheet.evaluate(element => {
-      const rect = element.getBoundingClientRect();
-      return { left: Math.round(rect.left), right: Math.round(innerWidth - rect.right), bottom: Math.round(innerHeight - rect.bottom), radius: getComputedStyle(element).borderTopLeftRadius };
+      const rect = element.getBoundingClientRect(), rows = element.querySelector(".plus-rows")!.getBoundingClientRect();
+      return { left: Math.round(rect.left), right: Math.round(innerWidth - rect.right), bottom: Math.round(innerHeight - rect.bottom), radius: getComputedStyle(element).borderTopLeftRadius,
+        bottomRadius: getComputedStyle(element).borderBottomLeftRadius, grip: getComputedStyle(element, "::before").width, rowsClearHome: rows.bottom <= innerHeight - 34 };
     });
-    expect(geometry).toEqual({ left: 8, right: 8, bottom: 34 + 8, radius: "34px" });
+    // Decision 0061 (S1): edge to edge on the bottom edge, 24 pt top corners and the grip; its rows end above the home indicator.
+    expect(geometry).toEqual({ left: 0, right: 0, bottom: 0, radius: "24px", bottomRadius: "0px", grip: "36px", rowsClearHome: true });
     expect(await sheet.locator(".plus-label").innerText()).toBe("Library");
     expect(await sheet.locator(".plus-tile").evaluateAll(list => list.map(element => element.getAttribute("data-testid")))).toEqual(["plus-camera", "plus-photos"]);
     expect(await sheet.locator(".plus-row").allInnerTexts()).toEqual(["Add files", "Add videos", "Services"]);
@@ -1524,3 +1526,257 @@ test("App shell AS-36 in the iPhone app (build 9) the \"+\" sheet's choices open
     await page.context().close();
   });
 }, 120_000);
+
+// Decision 0061: the overlay kit and the chat rules (plans/personal-agent/app-shell-interaction-rules.md in the business repo).
+const twoModels = (host: Host, modelBase: string) => host.setCustomProvider({ name: "Fixture", baseUrl: modelBase, models: ["gemini-3.8-pro-preview-0925", "fixture-small"], images: true });
+const kitShape = (page: Page, testID: string) => page.getByTestId(testID).evaluate(element => {
+  const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
+  return { kit: element.getAttribute("data-kit"), left: Math.round(rect.left), right: Math.round(innerWidth - rect.right), bottom: Math.round(innerHeight - rect.bottom),
+    radius: style.borderTopLeftRadius, grip: getComputedStyle(element, "::before").width, dim: getComputedStyle(element, "::backdrop").backgroundColor };
+});
+const sheetShape = { kit: "sheet", left: 0, right: 0, bottom: 0, radius: "24px", grip: "36px", dim: "rgba(0, 0, 0, 0.32)" };
+
+test("App shell AS-38/39/40/50 on a phone every sheet is the kit's: on the bottom edge, full width, 24 pt corners, the grip and one dim; the dim, a drag, Escape or a choice closes it and a tap on the dim reaches nothing; the keyboard is down while a sheet or menu is open and comes back after closing without a choice or a choice that goes on typing", async () => {
+  await fixture(true, async ({ ids, open, host, modelBase, api }) => {
+    await twoModels(host, modelBase);
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}`, native: true });
+    const box = page.getByTestId("composer-input"), chip = page.getByTestId("model-picker"), sheet = page.getByTestId("model-picker-sheet");
+    await box.waitFor();
+    await iphoneInsets(page);
+    const openSheet = async () => { await box.focus(); await chip.tap(); await sheet.waitFor(); await settle(page); };
+
+    // S1–S3 and K6: the model sheet, with the keyboard down while it's open.
+    await openSheet();
+    expect(await kitShape(page, "model-picker-sheet")).toEqual(sheetShape);
+    expect(await activeTestID(page)).not.toBe("composer-input");
+    expect(await sheet.locator(".kit-row").allInnerTexts()).toEqual(["gemini-3.8-pro-preview-0925", "fixture-small"]);
+    expect(await sheet.locator(".kit-row[aria-pressed=true]").innerText()).toBe("gemini-3.8-pro-preview-0925");
+    await shot(page, "as38-model-sheet-390");
+    // S5, K7: a tap on the dim over the header's ⋯ closes the sheet, opens nothing, and the message box has its focus back.
+    const more = (await page.getByTestId("conversation-menu").boundingBox())!;
+    await page.touchscreen.tap(more.x + more.width / 2, more.y + more.height / 2);
+    await sheet.waitFor({ state: "detached" });
+    expect(await page.getByTestId("menu").count()).toBe(0);
+    expect(await activeTestID(page)).toBe("composer-input");
+    // S4: a drag down from the grip's strip, and Escape, close it too.
+    await openSheet();
+    const top = (await sheet.boundingBox())!.y;
+    await dragBy(page, 195, top + 10, top + 220);
+    await sheet.waitFor({ state: "detached" });
+    expect(await activeTestID(page)).toBe("composer-input");
+    await openSheet();
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
+    expect(await activeTestID(page)).toBe("composer-input");
+    // K8: choosing a model goes on with typing: the sheet closes, the chip names it, the Host has it, and the message box has its focus back.
+    await openSheet();
+    await sheet.locator('[data-testid$="-fixture-small"]').tap();
+    await sheet.waitFor({ state: "detached" });
+    expect(await activeTestID(page)).toBe("composer-input");
+    await chip.filter({ hasText: "fixture-small" }).waitFor();
+    expect(((await (await api(`/api/conversations/${ids.sides[0]}`)).json()) as { summary: { model: { modelId: string } } }).summary.model.modelId).toBe("fixture-small");
+    // Haptics: light as each sheet opens and for the drag that closed one, a selection for the choice.
+    expect((await calls(page)).haptics.filter(kind => kind === "light" || kind === "selection")).toEqual(["light", "light", "light", "light", "light", "selection"]);
+
+    // M2, M3, K6–K8 for a menu: ⋯ lowers the keyboard; a tap outside closes it, passes nothing on and brings the keyboard back; Rename opens a dialog (D) and doesn't.
+    await box.focus();
+    await page.getByTestId("conversation-menu").tap();
+    await page.getByTestId("menu").waitFor();
+    expect(await page.getByTestId("menu").getAttribute("data-kit")).toBe("menu");
+    expect(await activeTestID(page)).not.toBe("composer-input");
+    await page.touchscreen.tap(195, 400);
+    await page.getByTestId("menu").waitFor({ state: "detached" });
+    expect(await activeTestID(page)).toBe("composer-input");
+    await page.getByTestId("conversation-menu").tap();
+    await page.getByTestId("menu-rename").tap();
+    const rename = page.getByTestId("dialog");
+    await rename.waitFor();
+    expect(await rename.getAttribute("data-kit")).toBe("dialog");
+    expect(await activeTestID(page)).toBe("dialog-input");
+    await page.getByTestId("dialog-cancel").tap();
+    await rename.waitFor({ state: "detached" });
+    expect(await activeTestID(page)).not.toBe("composer-input");
+
+    // AS-50: the "+" sheet, Settings, the agent sheet and a page's dialog are the kit's too.
+    await box.focus();
+    await page.getByTestId("attach").tap();
+    await page.getByTestId("plus-sheet").waitFor();
+    await settle(page);
+    expect(await kitShape(page, "plus-sheet")).toEqual(sheetShape);
+    await page.keyboard.press("Escape");
+    await page.getByTestId("plus-sheet").waitFor({ state: "detached" });
+    await page.getByTestId("agent-presence-avatar").tap();
+    await page.getByTestId("muse-agent").waitFor();
+    expect(await page.getByTestId("muse-agent").getAttribute("data-kit")).toBe("sheet");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("muse-agent").waitFor({ state: "detached" });
+    // D2: a page's question (Goals › Something else) is the kit's centred dialog over the same dim, 16 pt or more from the sides.
+    await page.evaluate(() => { location.hash = "#/goals"; });
+    await page.getByTestId("goal-create-else").tap();
+    const question = page.getByTestId("goal-create-dialog");
+    await question.waitFor();
+    await settle(page);
+    expect(await question.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      return { kit: element.getAttribute("data-kit"), centred: Math.abs(rect.left - (innerWidth - rect.right)) <= 1, margin: rect.left >= 16, dim: getComputedStyle(element, "::backdrop").backgroundColor };
+    })).toEqual({ kit: "dialog", centred: true, margin: true, dim: "rgba(0, 0, 0, 0.32)" });
+    await shot(page, "as50-goal-question-390");
+    await page.keyboard.press("Escape");
+    await question.waitFor({ state: "detached" });
+    await page.evaluate(() => { location.hash = "#/settings"; });
+    await page.getByTestId("settings").waitFor();
+    expect(await page.getByTestId("settings").getAttribute("data-kit")).toBe("sheet");
+    expect(await page.getByTestId("settings").evaluate(element => getComputedStyle(element, "::backdrop").backgroundColor)).toBe("rgba(0, 0, 0, 0.32)");
+    await page.context().close();
+
+    // Chinese, dark: the same shape, the dim a shade deeper.
+    const dark = await open(390, { hash: `#/c/${ids.sides[0]}`, language: "zh", dark: true });
+    await iphoneInsets(dark);
+    await dark.getByTestId("model-picker").tap();
+    await dark.getByTestId("model-picker-sheet").waitFor();
+    await settle(dark);
+    expect(await kitShape(dark, "model-picker-sheet")).toEqual({ ...sheetShape, dim: "rgba(0, 0, 0, 0.5)" });
+    expect(await dark.getByTestId("model-picker-sheet").locator(".kit-sheet-title").innerText()).toBe("模型");
+    await shot(dark, "as38-model-sheet-390-zh-dark");
+    await dark.context().close();
+  });
+}, 240_000);
+
+test("App shell AS-41/42 on a phone the model chip opens a sheet; while a reply runs it still opens, says why, and its rows can't be chosen; wide screens keep the select", async () => {
+  await fixture(true, async ({ ids, open, host, modelBase }) => {
+    await twoModels(host, modelBase);
+    const page = await open(390, { hash: `#/c/${ids.sides[1]}` });
+    const box = page.getByTestId("composer-input"), sheet = page.getByTestId("model-picker-sheet");
+    await box.waitFor();
+    await box.fill("Slow task 6");
+    await page.getByTestId("send").tap();
+    await page.locator('[data-testid="send"][data-state="stop"]').waitFor();
+    const patches: string[] = [];
+    page.on("request", request => { if (request.method() === "PATCH") patches.push(request.url()); });
+    await page.getByTestId("model-picker").tap();
+    await sheet.waitFor();
+    await settle(page);
+    expect(await page.getByTestId("model-picker-sheet-note").innerText()).toBe("You can change the model when this reply finishes.");
+    expect(await sheet.locator(".kit-row:disabled").count()).toBe(2);
+    await shot(page, "as42-model-sheet-busy-390");
+    await sheet.locator('[data-testid$="-fixture-small"]').click({ force: true });
+    await page.waitForTimeout(300);
+    expect([await sheet.isVisible(), patches]).toEqual([true, []]);
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
+    // Once the reply is in, the same sheet has no note and its rows work.
+    await page.locator('[data-testid="send"][data-state="send"]').waitFor({ state: "attached", timeout: 15_000 });
+    await page.getByTestId("model-picker").tap();
+    await sheet.waitFor();
+    expect(await page.getByTestId("model-picker-sheet-note").count()).toBe(0);
+    expect(await sheet.locator(".kit-row:disabled").count()).toBe(0);
+    await page.keyboard.press("Escape");
+    await page.context().close();
+    const wide = await open(1280, { hash: `#/c/${ids.sides[1]}` });
+    await wide.locator('select[data-testid="model-picker"]').waitFor({ state: "attached" });
+    await wide.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-43/48 the reconnecting pill's text is centred, and a toast floats above the message box and tab bar without moving them", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    for (const language of ["en", "zh"] as const) {
+      const page = await open(language === "zh" ? 320 : 390, { hash: `#/c/${ids.sides[0]}`, language });
+      const box = page.getByTestId("composer-input");
+      await box.waitFor();
+      const places = () => page.evaluate(() => [".composer-wrap > .composer", ".app-tabbar"].map(selector => Math.round(document.querySelector(selector)!.getBoundingClientRect().top)));
+      const before = await places();
+      // T1: a toast (copying the chat) floats above both.
+      await page.getByTestId("conversation-menu").tap();
+      await page.getByTestId("menu-copy").tap();
+      const toast = page.locator("body > .toasts > *").first();
+      await toast.waitFor();
+      await settle(page);
+      expect(await places()).toEqual(before);
+      expect((await toast.boundingBox())!.y + (await toast.boundingBox())!.height).toBeLessThanOrEqual(Math.min(...before) - 4);
+      await shot(page, `as48-toast-${language}`);
+      // T2: the pill.
+      await page.context().setOffline(true);
+      await page.evaluate(() => dispatchEvent(new Event("offline")));
+      const pill = page.locator(".offline");
+      await pill.waitFor();
+      const layout = await pill.evaluate(element => {
+        const rect = element.getBoundingClientRect(), range = document.createRange();
+        range.selectNodeContents(element);
+        const text = range.getBoundingClientRect(), chip = document.querySelector('[data-testid="model-picker"]')!.getBoundingClientRect();
+        return { align: getComputedStyle(element).textAlign, centred: Math.abs(rect.left - (innerWidth - rect.right)) <= 1, textCentred: Math.abs((text.left - rect.left) - (rect.right - text.right)) <= 2,
+          oneLine: rect.height <= 44, belowHeader: rect.top >= chip.bottom };
+      });
+      expect(layout).toEqual({ align: "center", centred: true, textCentred: true, oneLine: true, belowHeader: true });
+      await shot(page, `as43-pill-${language}`);
+      await page.context().setOffline(false);
+      await page.context().close();
+    }
+  });
+}, 120_000);
+
+test("App shell AS-44/45/46/47 the chat has no blank space to scroll into; a long reply is followed until the question reaches the top; scrolled up, a reply doesn't move the list; ↓ keeps the keyboard; a tap on the list puts the keyboard away and a drag doesn't", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[2]}` });
+    const box = page.getByTestId("composer-input");
+    await box.waitFor();
+    await iphoneInsets(page);
+    const send = async (text: string) => { await box.fill(text); await page.getByTestId("send").tap(); };
+    const idle = () => page.locator('[data-testid="send"][data-state="send"], [data-testid="send"][hidden]').first().waitFor({ state: "attached", timeout: 15_000 });
+    // How far the list can scroll past its newest message: the gap between the last thing in it and the message box, scrolled to the end.
+    const blank = () => page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!, transcript = scroller.firstElementChild as HTMLElement;
+      scroller.scrollTop = scroller.scrollHeight;
+      const last = [...transcript.children].filter(child => (child as HTMLElement).offsetHeight > 0 && !child.classList.contains("turn-spacer")).at(-1)!;
+      const composer = document.querySelector(".composer-wrap > .composer")!.getBoundingClientRect();
+      return { gap: Math.round(composer.top - last.getBoundingClientRect().bottom), spacer: (transcript.querySelector(".turn-spacer") as HTMLElement | null)?.offsetHeight ?? 0 };
+    });
+    // L1, L3: while it thinks and after the answer, the newest message stops just above the box.
+    await send("Slow task");
+    await page.getByTestId("working").waitFor();
+    await settle(page);
+    let measured = await blank();
+    expect(measured.spacer).toBe(0);
+    expect(measured.gap).toBeGreaterThanOrEqual(0);
+    expect(measured.gap).toBeLessThanOrEqual(32);
+    await shot(page, "as44-thinking-390");
+    await idle();
+    await settle(page);
+    measured = await blank();
+    expect([measured.spacer, measured.gap >= 0 && measured.gap <= 32]).toEqual([0, true]);
+    // L5: a long reply is followed until the question reaches the top, then the list stops there and ↓ shows; ↓ goes to the end.
+    await send("Long reply 7 x40");
+    await page.getByText("Reply 7.", { exact: false }).waitFor();
+    await idle();
+    await settle(page);
+    const question = await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!, bubbles = scroller.querySelectorAll('[data-testid="user-message"]');
+      const top = bubbles[bubbles.length - 1]!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      return { top: Math.round(top), atEnd: scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2 };
+    });
+    expect(question.atEnd).toBe(false);
+    expect(question.top).toBeGreaterThan(40);
+    expect(question.top).toBeLessThan(200);
+    await page.getByTestId("scroll-bottom").and(page.locator(".visible")).waitFor();
+    await shot(page, "as45-long-reply-390");
+    // L6: scrolled up, a reply arriving doesn't move the list.
+    await send("Slow task");
+    await page.waitForTimeout(700);
+    await page.evaluate(() => { document.querySelector<HTMLElement>(".chat-stage > .scroller")!.scrollTop = 0; });
+    await idle();
+    await settle(page);
+    expect(await page.evaluate(() => document.querySelector<HTMLElement>(".chat-stage > .scroller")!.scrollTop)).toBe(0);
+    // L8: ↓ with the message box focused goes to the newest message and keeps the focus (the keyboard).
+    await box.focus();
+    await page.getByTestId("scroll-bottom").tap();
+    await page.waitForFunction(() => { const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!; return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2; });
+    expect(await activeTestID(page)).toBe("composer-input");
+    // K3: a drag on the list keeps the keyboard; K4: a tap on it puts it away.
+    await dragBy(page, 195, 500, 300);
+    expect(await activeTestID(page)).toBe("composer-input");
+    const bubble = (await page.locator('[data-testid="user-message"]').last().boundingBox())!;
+    await page.touchscreen.tap(30, bubble.y + bubble.height / 2);
+    expect(await activeTestID(page)).not.toBe("composer-input");
+    await page.context().close();
+  });
+}, 180_000);

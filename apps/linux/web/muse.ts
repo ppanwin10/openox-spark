@@ -1,4 +1,5 @@
 import { richDescribe } from "./explain";
+import { appShellOn } from "./overlay-kit";
 import type { AgentIdentity, ApprovalReceipt, SoulSnapshot } from "@openox/agent/linux";
 import { api, APIError, ask, closeOnBackdrop, deferRefreshWhileDialogOpen, failed, formDialog, hostConsole, menu, openHostConsole, placeToasts, relativeTime, sheet, toast } from "./client";
 import { h, icon, type IconName } from "./dom";
@@ -235,7 +236,8 @@ function dragToClose(dialog: HTMLDialogElement, close: () => void) {
 function openMoreSheet(host: MuseHost, current: Current, redrawTabs: () => void) {
   const view = sheet({ testID: "more-sheet", className: "more-sheet", label: t("moreOptions") });
   view.dialog.setAttribute("role", "dialog");
-  dragToClose(view.dialog, view.close);
+  // Decision 0061: in the app shell the kit's sheet has the grip and the drag.
+  if (!appShellOn()) dragToClose(view.dialog, view.close);
   const go = (run?: () => void) => () => { view.close(); run?.(); };
   const row = (id: string, href: string, glyph: Node, label: string, selected: boolean, options?: () => void) => h("div", {
     className: `more-row${selected ? " selected" : ""}`, "data-more-row": "", "data-testid": `more-row-${id}`, "aria-current": selected ? "page" : null },
@@ -249,13 +251,13 @@ function openMoreSheet(host: MuseHost, current: Current, redrawTabs: () => void)
     const order = navOrder(host), index = order.indexOf(key), entry = navEntry(host, key, current);
     const menuView = sheet({ testID: "more-actions", className: "more-sheet more-actions", label: entry.label });
     menuView.dialog.setAttribute("role", "dialog");
-    dragToClose(menuView.dialog, menuView.close);
+    if (!appShellOn()) dragToClose(menuView.dialog, menuView.close);
     const move = (by: number) => () => {
       const next = [...order];
       [next[index], next[index + by]] = [next[index + by]!, next[index]!];
       saveOrder(next); menuView.close(); changed();
     };
-    menuView.dialog.append(...[h("span", { className: "more-handle", "aria-hidden": "true" }),
+    menuView.dialog.append(...[(appShellOn() ? null : h("span", { className: "more-handle", "aria-hidden": "true" })),
       index > 0 ? action(t("museMoveUp"), arrow(true), "more-move-up", move(-1)) : null,
       index < order.length - 1 ? action(t("museMoveDown"), arrow(false), "more-move-down", move(1)) : null,
       entry.space ? action(t("museMoveToLibrary"), icon("library", 20), "more-move-library", () => {
@@ -267,7 +269,7 @@ function openMoreSheet(host: MuseHost, current: Current, redrawTabs: () => void)
     const order = navOrder(host);
     const entries = order.map(key => ({ key, entry: navEntry(host, key, current) }));
     const rows = (list: typeof entries) => list.map(({ key, entry }) => row(entry.id, entry.href, entry.glyph(24), entry.label, entry.selected, () => actions(key)));
-    view.dialog.replaceChildren(...[h("span", { className: "more-handle", "aria-hidden": "true" }),
+    view.dialog.replaceChildren(...[(appShellOn() ? null : h("span", { className: "more-handle", "aria-hidden": "true" })),
       h("h3", {}, t("museMoreTabs")), row("chat", "#/main", icon("chat", 24), t("museChat"), current.chat), ...rows(entries.slice(0, tabSlots)),
       // Desktop (decision 0049) is a page, not a space: when it is past the tab bar it still lists with the tabs.
       ...rows(entries.slice(tabSlots).filter(item => item.key === "desktop")),
@@ -337,7 +339,8 @@ function swallowClick(pointerId: number) {
 }
 export function museAgent(host: MuseHost, tab: AgentTab) {
   if (panel) closeMuseAgent();
-  const element = h("aside", { className: "muse-agent", "aria-label": t("museAgent"), "data-testid": "muse-agent", "data-tab": tab });
+  const element = h("aside", { className: "muse-agent", "aria-label": t("museAgent"), "data-testid": "muse-agent", "data-tab": tab,
+    ...(appShellOn() ? { "data-kit": "sheet" } : {}) });
   panel = { element, host, tab, attentionLimit: 30, tasksExpanded: true, lifetime: new AbortController() };
   if (document.documentElement.hasAttribute("data-rich-pages")) {
     // Phones: Muse opens the agent as a bottom sheet over the chat; drag the handle down or tap outside to close it
