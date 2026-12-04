@@ -3951,6 +3951,20 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
   - **AS-21 and AS-26:** the iPhone app on Simulator `ox-1` (iPhone 16 Pro), recorded. The journey pairs by link, then covers chat with the real software keyboard, the tabs, the sidebar, a Space and its menu, Settings, Search, the agent's sheet, menus, Feed, Goals, the Computer page and pairing, Library, a long-press move and a new chat, in English light and Chinese dark. 54/54, read with text recognition and VoiceOver hit-testing; the screens and the recording's motion were reviewed.
   - **Not run:** a pinch in the Simulator (idb has no multi-touch) and a physical iPhone.
 
+**The app shell, fourth round (2026-12-03, AS-27–AS-30, decision 0056):** the owner asked: "the settings page should be the bottom sheet, not the whole page".
+- **Settings sheet (AS-27):** on phones and windows up to 899 px wide, Settings is a sheet, as in Muse.
+  - It stops 10 px below the status bar, with 24 px rounded top corners and a grip, over the dimmed page.
+  - The list's title sits at the sheet's top, and Log out clears the home indicator. A page's Back, title and Close sit at the sheet's top.
+  - Wide screens keep the centred window, and with the gate off phones keep the full-page Settings.
+- **Motion (AS-28):** the sheet slides up as it opens and down as it closes, and its dim fades in and out. With reduced motion it appears and goes at once.
+- **Dragging (AS-29):** a drag down on the grip or the header follows the finger.
+  - Past 100 px, or with a flick, the sheet closes, sliding on from where the finger let go.
+  - A short slow drag settles back.
+  - Taps on Back and Close still work.
+- **Tests:**
+  - **AS-27–AS-29** (Chromium, `app-shell.test.ts`); each failed before the change.
+  - **AS-30:** the recorded iPhone journey in the Simulator opens Settings, a page and Back, and drags the sheet closed.
+
 ## Computer use packet CU (decision 0049, planned)
 
 `OPENOX_COMPUTER_USE` (default off; needs the remote-control bridge). The agent uses desktop apps with the Browser rules (0045). The tools mirror browser jobs: `ox.computer.observe`, `ox.computer.act` and `ox.computer.open_app`. The bridge gains request and reply messages with IDs. The design and full steps are in the business repository's computer control plan. C1 (the Host side) and C2/C3 (rules, visibility and interruptions) results are in the execution record below.

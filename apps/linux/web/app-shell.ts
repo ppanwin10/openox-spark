@@ -12,6 +12,59 @@ export type Haptic = "selection" | "light" | "medium" | "success" | "warning" | 
 export function haptic(kind: Haptic) { if (appShellOn()) nativeShell()?.haptic?.(kind); }
 
 let tracking = false;
+/** Decision 0056: phones (the shell's narrow layout). */
+const narrow = () => matchMedia("(max-width: 899px)").matches;
+
+/** Decision 0056: on a phone, a closing sheet slides down from where it is (mid-drag too) and its dim (a spread shadow) fades, as Muse's do, instead of vanishing.
+ * `done` removes it once it's gone, or at once with reduced motion. */
+export function slideAway(sheet: HTMLElement, done: () => void) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { done(); return; }
+  sheet.inert = true;
+  sheet.setAttribute("data-closing", "");
+  sheet.style.transition = "transform 0.26s cubic-bezier(0.4, 0, 1, 1), box-shadow 0.26s ease-out";
+  sheet.getBoundingClientRect();
+  sheet.style.transform = "translateY(100%)";
+  sheet.style.boxShadow = "0 0 0 100vmax rgb(0 0 0 / 0)";
+  setTimeout(done, 280);
+}
+
+/** Decision 0056: a sheet on a phone follows a finger dragged down from `zone` (its grip or header). Far enough, or a flick, closes it, sliding on from where the finger let
+ * go; a short slow drag settles back. A tap in the zone stays a tap. */
+export function dragToClose(sheet: HTMLElement, zone: string, close: () => void) {
+  let start: { id: number; x: number; y: number } | undefined, dragging = false, last = 0, lastAt = 0, speed = 0;
+  sheet.addEventListener("pointerdown", event => {
+    // A second finger (or a palm) doesn't take over a drag; a new first finger starts afresh.
+    if (start && !event.isPrimary) return;
+    if (dragging) { sheet.style.transition = "transform 0.32s var(--app-spring)"; sheet.style.transform = ""; }
+    start = undefined; dragging = false;
+    if (event.pointerType === "mouse" || !appShellOn() || !narrow() || !(event.target as Element).closest?.(zone)) return;
+    start = { id: event.pointerId, x: event.clientX, y: event.clientY }; dragging = false; last = event.clientY; lastAt = event.timeStamp; speed = 0;
+  });
+  sheet.addEventListener("pointermove", event => {
+    if (!start || event.pointerId !== start.id) return;
+    const dy = event.clientY - start.y;
+    if (!dragging) {
+      if (dy < 8 || Math.abs(event.clientX - start.x) > dy) return;
+      dragging = true;
+      sheet.setPointerCapture(event.pointerId);
+      sheet.style.transition = "none";
+    }
+    if (event.timeStamp > lastAt) speed = (event.clientY - last) / (event.timeStamp - lastAt);
+    last = event.clientY; lastAt = event.timeStamp;
+    sheet.style.transform = `translateY(${Math.max(0, dy)}px)`;
+  });
+  const end = (event: PointerEvent) => {
+    if (!start || event.pointerId !== start.id) return;
+    const moved = (event.type === "pointercancel" ? last : event.clientY) - start.y, flick = event.timeStamp - lastAt < 120 && speed > 0.3, was = dragging;
+    start = undefined; dragging = false;
+    if (!was) return;
+    if (moved > 100 || (moved > 24 && flick)) { haptic("light"); close(); return; }
+    sheet.style.transition = "transform 0.32s var(--app-spring)";
+    sheet.style.transform = "";
+  };
+  sheet.addEventListener("pointerup", end);
+  sheet.addEventListener("pointercancel", end);
+}
 /** Like Muse, focus rings are for keyboards, but WebKit on the iPhone rings what script focuses after a tap (a dialog's first button, a menu's first item).
  * The root says "touch" after a finger or pen until a key that moves focus (Tab, or an arrow, Enter or Space outside a text field); the CSS hides rings meanwhile. */
 export function trackInput() {

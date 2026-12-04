@@ -726,6 +726,8 @@ test("App shell AS-16 with an iPhone's safe areas, Settings, cards and bottom sh
     await iphoneInsets(page);
     await page.evaluate(() => { location.hash = "#/settings"; });
     await page.getByTestId("settings-tab-general").waitFor();
+    // The Settings sheet slides up first (AS-28).
+    await page.waitForTimeout(600);
     const list = await page.locator('[data-testid="settings"] .settings-nav-head').evaluate(element => element.getBoundingClientRect().top);
     expect(list).toBeGreaterThanOrEqual(59);
     const logout = await box(page, '[data-testid="muse-settings-logout"]');
@@ -1038,6 +1040,163 @@ test("App shell AS-16b with an iPhone's safe areas, the full-screen file and dia
       panel.showModal();
     });
     expect(await full("dialog.product-panel")).toMatchObject({ top: 0, bottom: 1000 });
+    await page.context().close();
+  });
+}, 120_000);
+
+// Decision 0056, fourth round: "the settings page should be the bottom sheet, not the whole page".
+const openSettingsSheet = async (page: Page) => {
+  await page.getByTestId("app-menu-button").tap();
+  await settle(page);
+  await page.getByTestId("nav-settings").tap();
+  await page.getByTestId("settings-tab-general").waitFor();
+  await page.waitForTimeout(600);
+};
+
+test("App shell AS-27 Settings on a phone is a sheet below the status bar, with rounded top corners over the dimmed page; its list starts at its top and clears the home indicator; wide screens and the gate off are unchanged", async () => {
+  await fixture(true, async ({ open }) => {
+    const page = await open(390, { hash: "#/main" });
+    await iphoneInsets(page);
+    await openSettingsSheet(page);
+    const sheet = await page.getByTestId("settings").evaluate(element => {
+      const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
+      const title = element.querySelector(".settings-nav-head h2")!.getBoundingClientRect(), logout = element.querySelector('[data-testid="muse-settings-logout"]')!.getBoundingClientRect();
+      return { top: Math.round(rect.top), bottom: Math.round(rect.bottom), left: Math.round(rect.left), width: Math.round(rect.width), radius: style.borderTopLeftRadius, bottomRadius: style.borderBottomLeftRadius,
+        title: Math.round(title.top - rect.top), logout: Math.round(logout.bottom), dim: getComputedStyle(element, "::backdrop").backgroundColor, grip: !!element.querySelector('[data-testid="settings-grip"]') };
+    });
+    expect(sheet).toMatchObject({ top: 69, bottom: 844, left: 0, width: 390, radius: "24px", bottomRadius: "0px", grip: true });
+    expect(sheet.title).toBeLessThan(60);
+    expect(sheet.logout).toBeLessThanOrEqual(844 - 34);
+    expect(sheet.dim).not.toBe("rgba(0, 0, 0, 0)");
+    // A page keeps its Back, title and Close inside the sheet's top.
+    await page.getByTestId("settings-tab-general").tap();
+    const head = await page.locator('[data-testid="settings"] .settings-head').evaluate(element => Math.round(element.getBoundingClientRect().top));
+    expect(head).toBeGreaterThanOrEqual(69);
+    expect((await box(page, '[data-testid="settings-back"]')).top).toBeLessThan(69 + 60);
+    await page.context().close();
+
+    const wide = await open(1280, { hash: "#/settings/general" });
+    await wide.getByTestId("settings-back").waitFor({ state: "attached" });
+    const window = await wide.getByTestId("settings").evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      return { centred: Math.abs(rect.left + rect.width / 2 - innerWidth / 2) < 2 && rect.top > 0 && rect.bottom < innerHeight, radius: getComputedStyle(element).borderBottomLeftRadius, grip: !!element.querySelector('[data-testid="settings-grip"]') };
+    });
+    expect(window).toEqual({ centred: true, radius: "24px", grip: false });
+    await wide.context().close();
+  });
+  await fixture(false, async ({ open }) => {
+    const page = await open(390, { hash: "#/settings" });
+    await page.getByTestId("settings").waitFor();
+    expect(await page.getByTestId("settings").evaluate(element => { const rect = element.getBoundingClientRect(); return { top: Math.round(rect.top), height: Math.round(rect.height) }; })).toEqual({ top: 0, height: 844 });
+    await page.context().close();
+  });
+}, 180_000);
+
+test("App shell AS-28 the Settings sheet slides up on opening and down on closing; with reduced motion it appears and goes at once", async () => {
+  await fixture(true, async ({ open }) => {
+    for (const reducedMotion of [false, true]) {
+      const page = await open(390, { hash: "#/main", reducedMotion });
+      await page.getByTestId("app-menu-button").tap();
+      await settle(page);
+      await page.getByTestId("nav-settings").tap();
+      await page.getByTestId("settings").waitFor();
+      const names = await page.getByTestId("settings").evaluate(element => element.getAnimations().flatMap(animation => animation instanceof CSSAnimation ? [animation.animationName] : []));
+      expect(names.includes("app-sheet-up")).toBe(!reducedMotion);
+      await page.waitForTimeout(600);
+      const openTop = (await page.getByTestId("settings").boundingBox())!.y;
+      await page.getByTestId("muse-settings-list-close").tap();
+      if (!reducedMotion) {
+        await page.waitForTimeout(120);
+        const closing = await page.locator('dialog[data-testid="settings"]').evaluate(element => ({ closing: element.hasAttribute("data-closing"), top: Math.round(element.getBoundingClientRect().top) }));
+        expect(closing.closing).toBe(true);
+        expect(closing.top).toBeGreaterThan(openTop + 20);
+      }
+      await page.waitForTimeout(500);
+      expect(await page.locator('dialog[data-testid="settings"]').count()).toBe(0);
+      await page.context().close();
+    }
+  });
+}, 120_000);
+
+test("App shell AS-29 dragging the Settings sheet's grip or header down closes it; a short slow drag settles back; Back and Close still work with a tap", async () => {
+  await fixture(true, async ({ open }) => {
+    const page = await open(390, { hash: "#/main" });
+    const cdp = await page.context().newCDPSession(page);
+    const sheet = page.locator('dialog[data-testid="settings"]');
+    const centre = async (selector: string) => { const rect = (await page.locator(selector).first().boundingBox())!; return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; };
+    const drag = async (from: { x: number; y: number }, distance: number, steps: number, pause: number) => {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+      for (let step = 1; step <= steps; step++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y + distance * step / steps }] });
+        if (pause) await page.waitForTimeout(pause);
+      }
+    };
+    const lift = () => cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+
+    await openSettingsSheet(page);
+    await drag(await centre('[data-testid="settings-grip"]'), 120, 6, 30);
+    expect((await sheet.boundingBox())!.y).toBeGreaterThan(60);
+    await lift();
+    await page.waitForTimeout(600);
+    expect(await sheet.count()).toBe(0);
+
+    await openSettingsSheet(page);
+    await drag(await centre('[data-testid="settings"] .settings-nav-head h2'), 45, 3, 0);
+    await lift();
+    await page.waitForTimeout(600);
+    expect(await sheet.count()).toBe(0);
+
+    await openSettingsSheet(page);
+    const before = (await sheet.boundingBox())!.y;
+    await drag(await centre('[data-testid="settings"] .settings-nav-head h2'), 30, 3, 90);
+    await page.waitForTimeout(200);
+    await lift();
+    await page.waitForTimeout(600);
+    expect(await sheet.count()).toBe(1);
+    expect(Math.round((await sheet.boundingBox())!.y)).toBe(Math.round(before));
+
+    await page.getByTestId("settings-tab-general").tap();
+    await page.getByTestId("settings-back").tap();
+    await page.getByTestId("muse-settings-list-close").waitFor();
+    await page.getByTestId("muse-settings-list-close").tap();
+    await page.waitForTimeout(600);
+    expect(await sheet.count()).toBe(0);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-29b closing the Settings sheet hands the page back at once: a second Escape doesn't go back further, focus moves straight away, and a second finger doesn't strand a drag", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
+    await page.getByTestId("app-header").waitFor();
+    await page.evaluate(() => { location.hash = "#/main"; });
+    await page.waitForTimeout(800);
+    await openSettingsSheet(page);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(80);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(800);
+    expect(await page.evaluate(() => location.hash)).toBe("#/main");
+
+    await openSettingsSheet(page);
+    await page.getByTestId("muse-settings-list-close").tap();
+    // Straight away, while the sheet is still sliding: the page takes focus, and keeps it.
+    expect(await page.evaluate(() => { const input = document.querySelector<HTMLElement>('[data-testid="composer-input"]')!; input.focus(); return document.activeElement === input; })).toBe(true);
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => document.activeElement === document.querySelector('[data-testid="composer-input"]'))).toBe(true);
+
+    await openSettingsSheet(page);
+    const sheet = page.locator('dialog[data-testid="settings"]'), top = (await sheet.boundingBox())!.y;
+    const grip = (await page.getByTestId("settings-grip").boundingBox())!, x = grip.x + grip.width / 2, y = grip.y + grip.height / 2;
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 0 }] });
+    for (let step = 1; step <= 4; step++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + step * 15, id: 0 }] }); await page.waitForTimeout(60); }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: y + 60, id: 0 }, { x: 200, y: 500, id: 1 }] });
+    await page.waitForTimeout(100);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForTimeout(800);
+    expect(await sheet.count()).toBe(1);
+    expect(Math.round((await sheet.boundingBox())!.y)).toBe(Math.round(top));
     await page.context().close();
   });
 }, 120_000);

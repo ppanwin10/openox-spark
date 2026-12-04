@@ -63,7 +63,7 @@ import { closeDesktopView, renderDesktop } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
-import { appHeader, haptic, renderSidebar as renderShellSidebar, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Connector, type ShellHost, type Where } from "./app-shell";
+import { appHeader, haptic, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Connector, type ShellHost, type Where } from "./app-shell";
 import type { InboxNotice, ProactiveConversation, Space } from "@openox/agent/linux";
 import { noticeConversationID } from "../../../packages/agent/src/adapters/linux/notice-target";
 import { clearSearchHighlight, closeMuseSearch, highlightSearch } from "./search";
@@ -1602,18 +1602,6 @@ function wantsAutomaticAgentPanel() {
   return localStorage.getItem(`ox.agentPanel.${settings.profile.id}`) !== "closed";
 }
 
-/** Decision 0056: on a phone the agent's sheet slides away from where it is (mid-drag too) and its dim fades, as Muse's does, instead of vanishing. */
-function slideAway(sheet: HTMLElement) {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { sheet.remove(); return; }
-  sheet.inert = true;
-  sheet.setAttribute("data-closing", "");
-  sheet.style.transition = "transform 0.26s cubic-bezier(0.4, 0, 1, 1), box-shadow 0.26s ease-out";
-  sheet.getBoundingClientRect();
-  sheet.style.transform = "translateY(100%)";
-  sheet.style.boxShadow = "0 0 0 100vmax rgb(0 0 0 / 0)";
-  setTimeout(() => sheet.remove(), 280);
-}
-
 function showAgentPanel(tab: AgentTab | null, moveFocus: boolean) {
   attentionEpoch++;
   const wasOpen = state.agent !== null, shell = app.querySelector<HTMLElement>(".muse-shell");
@@ -1627,7 +1615,8 @@ function showAgentPanel(tab: AgentTab | null, moveFocus: boolean) {
   }
   state.agent = tab;
   closeMuseAgent();
-  if (previous instanceof HTMLElement && !tab && appShell() && matchMedia("(max-width: 599px)").matches) slideAway(previous);
+  // Decision 0056: on a phone the agent's sheet slides away instead of vanishing.
+  if (previous instanceof HTMLElement && !tab && appShell() && matchMedia("(max-width: 599px)").matches) slideAway(previous, () => previous.remove());
   else previous?.remove();
   shell?.setAttribute("data-agent", tab ? "open" : "closed");
   if (tab) shell?.setAttribute("data-agent-tab", tab); else shell?.removeAttribute("data-agent-tab");

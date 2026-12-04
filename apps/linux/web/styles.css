@@ -3102,10 +3102,20 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .shell.app-shell .muse-chat-header > .topbar-actions { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 :root[data-app-shell] .shell.app-shell .muse-chat-header .model-chip { flex: 0 1 auto; min-width: 0; max-width: 160px; }
 
-/* iPhone app (edge to edge): full-screen Settings, tall cards and bottom sheets stay clear of the status bar and the home indicator */
+/* iPhone app (edge to edge): the Settings sheet, tall cards and bottom sheets stay clear of the status bar and the home indicator */
 @media (max-width: 899px) {
-  :root[data-app-shell] .settings-dialog.muse-settings .settings-nav { padding-top: calc(var(--app-safe-top) + 16px); padding-bottom: calc(var(--app-safe-bottom) + 16px); }
-  :root[data-app-shell] .settings-dialog.muse-settings .settings-head { padding-top: var(--app-safe-top); min-height: calc(60px + var(--app-safe-top)); }
+  /* Settings is a sheet over the dimmed page, as in Muse: it stops below the status bar, and its grip and header drag it down */
+  :root[data-app-shell] .settings-dialog.muse-settings { inset: calc(var(--app-safe-top) + 10px) 0 0; width: 100%; height: auto; max-height: none; margin: 0; border-radius: 24px 24px 0 0;
+    box-shadow: 0 -8px 30px rgb(0 0 0 / 0.12); }
+  :root[data-app-shell] .settings-dialog.muse-settings::backdrop { background: rgb(0 0 0 / 0.32); }
+  /* Closing, it's no longer modal (the page is usable again at once) but stays drawn while it slides away, its shadow standing in for the dim */
+  :root[data-app-shell] .settings-dialog.muse-settings[data-closing] { display: block; position: fixed; z-index: 1000; box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.32); animation: none; }
+  :root[data-app-shell] .settings-dialog.muse-settings > .app-sheet-grip { position: absolute; z-index: 4; top: 0; left: 0; right: 0; height: 24px; touch-action: none; }
+  :root[data-app-shell] .settings-dialog.muse-settings > .app-sheet-grip::before { content: ""; position: absolute; top: 7px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 3px;
+    background: light-dark(rgb(0 0 0 / 0.16), rgb(255 255 255 / 0.28)); }
+  :root[data-app-shell] .settings-dialog.muse-settings :is(.settings-nav-head, .settings-head) { touch-action: none; }
+  :root[data-app-shell] .settings-dialog.muse-settings .settings-nav { padding-top: 24px; padding-bottom: calc(var(--app-safe-bottom) + 16px); }
+  :root[data-app-shell] .settings-dialog.muse-settings .settings-head { padding-top: 12px; min-height: 72px; }
   :root[data-app-shell] .settings-dialog.muse-settings .settings-body { padding-bottom: calc(var(--app-safe-bottom) + 24px); }
   :root[data-app-shell] dialog.dialog[open]:not(.sheet, .feed-image-viewer) { top: var(--app-safe-top); bottom: var(--app-safe-bottom); max-height: calc(100dvh - var(--app-safe-top) - var(--app-safe-bottom) - 24px); }
   /* The full-screen viewers keep their own height (their bars already clear the status bar), as does the product panel where it's a side panel */
@@ -3148,3 +3158,10 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 }
 @keyframes app-push { from { opacity: 0; transform: translateX(40%); } }
 @keyframes app-pop { from { opacity: 0; transform: translateX(-30%); } }
+/* The Settings sheet slides up over a fading dim (it slides back down through slideAway) */
+@media (max-width: 899px) and (prefers-reduced-motion: no-preference) {
+  :root[data-app-shell] .settings-dialog.muse-settings[open] { animation: app-sheet-up 0.44s var(--app-spring); }
+  :root[data-app-shell] .settings-dialog.muse-settings[open]::backdrop { animation: app-dim-in 0.3s ease-out; }
+}
+@keyframes app-sheet-up { from { transform: translateY(100%); } }
+@keyframes app-dim-in { from { opacity: 0; } }

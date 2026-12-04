@@ -1,6 +1,7 @@
 import { richDescribe, explain, sentence } from "./explain";
 import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, nativeShell, openHostConsole, relativeTime, returnFocus, toast, type MenuItem, placeToasts } from "./client";
 import { h, icon, type IconName } from "./dom";
+import { appShellOn, dragToClose, slideAway } from "./app-shell";
 import { hostText, languagePreference, locale, t } from "./i18n";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
@@ -220,10 +221,15 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
   deviceView = null;
   void loadSummaries();
   if (!dialog) {
-    dialog = h("dialog", { className: "settings-dialog", "aria-label": t("settings"), "data-testid": "settings" });
-    dialog.addEventListener("cancel", event => { event.preventDefault(); host.close(); });
-    closeOnBackdrop(dialog, () => host.close());
-    document.body.append(dialog);
+    const own: HTMLDialogElement = h("dialog", { className: "settings-dialog", "aria-label": t("settings"), "data-testid": "settings" });
+    dialog = own;
+    // Only the Settings that's open closes; one already on its way out (decision 0056) doesn't close it again.
+    const close = () => { if (dialog === own) host.close(); };
+    own.addEventListener("cancel", event => { event.preventDefault(); close(); });
+    closeOnBackdrop(own, close);
+    // Decision 0056: on a phone, Settings is a sheet that a drag down on its grip or header closes.
+    dragToClose(own, ".app-sheet-grip, .settings-nav-head, .settings-head", close);
+    document.body.append(own);
   }
   render();
   if (!dialog.open) dialog.showModal();
@@ -242,13 +248,24 @@ export function closeSettings() {
   disposePasswordPage();
   passwordAdvanced = false;
   generation++;
-  dialog?.close();
-  placeToasts();
-  dialog?.remove();
+  const closing = dialog;
   dialog = undefined;
   body = undefined;
   current = null;
   shownDepth = undefined;
+  // Decision 0056: on a phone the Settings sheet slides away. It stops being modal at once, so the page is usable and focus returns straight away, while CSS keeps it
+  // drawn (data-closing) until it has gone.
+  if (closing?.open && appShellOn() && !wide.matches && closing.classList.contains("muse-settings")) {
+    closing.setAttribute("data-closing", "");
+    closing.inert = true;
+    closing.close();
+    placeToasts();
+    slideAway(closing, () => closing.remove());
+    return;
+  }
+  closing?.close();
+  placeToasts();
+  closing?.remove();
 }
 
 export function refreshSettings(tab?: SettingsTab) {
@@ -297,7 +314,9 @@ function render() {
         ...(muse ? { "data-testid": "settings-close" } : {}), onclick: () => host.close() }, icon("close"))),
     body);
   const toasts = dialog.querySelector(":scope > .toasts");
-  dialog.replaceChildren(nav, main, ...(toasts ? [toasts] : []));
+  // Decision 0056: the phone sheet's grip, which a finger can drag down.
+  const grip = muse && appShellOn() && !wide.matches ? h("div", { className: "app-sheet-grip", "aria-hidden": "true", "data-testid": "settings-grip" }) : null;
+  dialog.replaceChildren(...(grip ? [grip] : []), nav, main, ...(toasts ? [toasts] : []));
   placeToasts();
   renderBody();
 }
