@@ -268,7 +268,7 @@ export function sheet(options: { testID: string; className?: string; label?: str
   const opener = (phoneKit() ? typingField() : null) ?? document.activeElement;
   let closed = false;
   // Decision 0061: on a phone in the app shell it slides away (S4), and closing gives the opener its focus back, the message box's keyboard included (K7).
-  const retire = () => { if (closed) return; closed = true; retireSheet(dialog, () => dialog.remove()); placeToasts(); };
+  const retire = () => { if (closed) return; closed = true; retireSheet(dialog, () => dialog.remove(), placeToasts); };
   const close = () => { if (closed) return; retire(); returnFocus(opener); options.onClose?.(); };
   let asking = false;
   const attempt = async () => {
@@ -285,6 +285,9 @@ export function sheet(options: { testID: string; className?: string; label?: str
   });
   closeOnBackdrop(dialog, () => void attempt());
   kitSheet(dialog, () => void attempt());
+  // K6: on a phone the keyboard goes down first, so the dialog doesn't hand the field its focus back by itself as it closes: a choice that opens a picker keeps
+  // the keyboard down until the picker is done; closing without a choice gives the focus back (K7, above).
+  if (phoneKit()) typingField()?.blur();
   document.body.append(dialog);
   dialog.showModal();
   placeToasts();
@@ -434,7 +437,8 @@ export function menu(anchor: HTMLElement, items: MenuItem[], options: { classNam
     onclick: () => {
       const hash = location.hash;
       close(); if (muse && focus && !typing) returnFocus(anchor); item.run();
-      if (typing && location.hash === hash && !document.querySelector("dialog[open]") && (!document.activeElement || document.activeElement === document.body)) refocus(typing);
+      const active = document.activeElement;
+      if (typing && location.hash === hash && !document.querySelector("dialog[open]") && (!active || active === document.body || active === anchor)) refocus(typing);
     } }, item.icon ? icon(item.icon, 18) : null,
     h("span", {}, item.label), item.shortcut ? h("kbd", {}, item.shortcut) : null, item.checked ? icon("check", 16) : null)]));
   if (!focus) element.addEventListener("mousedown", event => event.preventDefault());
@@ -473,7 +477,8 @@ export function menu(anchor: HTMLElement, items: MenuItem[], options: { classNam
     buttons[(index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length]?.focus();
   };
   function close() {
-    const restore = muse && element.contains(document.activeElement);
+    // The field being typed in gets the focus back instead (K7, K8).
+    const restore = muse && !typing && element.contains(document.activeElement);
     element.remove();
     anchor.setAttribute("aria-expanded", "false");
     document.removeEventListener("pointerdown", outside, true);

@@ -59,7 +59,14 @@ export function dragToClose(sheet: HTMLElement, zone: string | ((event: PointerE
     const moved = (event.type === "pointercancel" ? last : event.clientY) - start.y, flick = event.timeStamp - lastAt < 120 && speed > 0.3, was = dragging;
     start = undefined; dragging = false;
     if (!was) return;
-    if (moved > 100 || (moved > 24 && flick)) { haptic("light"); close(); return; }
+    if (moved > 100 || (moved > 24 && flick)) {
+      haptic("light"); close();
+      // A close that was turned down, or is still asking (Discard changes?), puts the sheet back where it was; it slides away from there if it does close.
+      if (sheet.isConnected && !sheet.hasAttribute("data-closing") && !(sheet instanceof HTMLDialogElement && !sheet.open)) {
+        sheet.style.transition = "transform 0.32s var(--app-spring)"; sheet.style.transform = "";
+      }
+      return;
+    }
     sheet.style.transition = "transform 0.32s var(--app-spring)";
     sheet.style.transform = "";
   };
@@ -93,16 +100,19 @@ export function kitSheet(dialog: HTMLDialogElement, close: () => void) {
   if (dialog.matches(".file-viewer, .diagram-viewer")) { dialog.dataset.kit = "screen"; return; }
   dialog.dataset.kit = "sheet";
   if (!phoneKit()) return;
-  dragToClose(dialog, event => dialog.hasAttribute("data-kit-whole") || event.clientY - dialog.getBoundingClientRect().top <= 28
-    || !!(event.target as Element).closest?.("[data-kit-drag], .app-sheet-grip"), close);
+  // The product panel is a sheet only below 700 points; wider, it's a side panel.
+  dragToClose(dialog, event => !(dialog.classList.contains("product-panel") && innerWidth >= 700) && (dialog.hasAttribute("data-kit-whole")
+    || event.clientY - dialog.getBoundingClientRect().top <= 28 || !!(event.target as Element).closest?.("[data-kit-drag], .app-sheet-grip")), close);
   haptic("light");
 }
 
 /** S4: takes a kit sheet off the screen. It stops being modal at once (the page is usable and focus can return straight away); on a phone it stays drawn while it
  * slides away, then `remove` runs. */
-export function retireSheet(dialog: HTMLDialogElement, remove: () => void) {
+export function retireSheet(dialog: HTMLDialogElement, remove: () => void, closed?: () => void) {
   const sliding = phoneKit() && dialog.dataset.kit === "sheet" && dialog.open && !reducedMotion();
   dialog.close();
+  // Between closing and removing, as before: whatever lived in the sheet (its toasts) moves out first.
+  closed?.();
   if (!sliding) { remove(); return; }
   slideAway(dialog, remove);
 }

@@ -3211,19 +3211,27 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] dialog[data-kit]::backdrop { background: var(--kit-dim); }
 @media (max-width: 899px) {
   /* S1, S2: attached to the bottom edge, full width, 24 pt top corners; as tall as its contents, up to 10 pt below the status bar */
-  :root[data-app-shell] dialog[data-kit="sheet"]:not(.settings-dialog) { position: fixed; inset: auto 0 0 0; width: 100%; max-width: none; height: auto;
+  :root[data-app-shell] dialog[data-kit="sheet"]:not(.settings-dialog, .product-panel) { position: fixed; inset: auto 0 0 0; width: 100%; max-width: none; height: auto;
     max-height: calc(100dvh - var(--app-safe-top) - 10px); margin: 0; border: 0; border-radius: 24px 24px 0 0; box-shadow: 0 -8px 30px rgb(0 0 0 / 0.12); }
   /* The grip, drawn by the sheet itself so pages that redraw a sheet keep it */
-  :root[data-app-shell] dialog[data-kit="sheet"]:not(.settings-dialog)::before { content: ""; position: absolute; z-index: 5; top: 7px; left: calc(50% - 18px);
+  :root[data-app-shell] dialog[data-kit="sheet"]:not(.settings-dialog, .product-panel)::before { content: ""; position: absolute; z-index: 5; top: 7px; left: calc(50% - 18px);
     width: 36px; height: 5px; border-radius: 3px; background: light-dark(rgb(0 0 0 / 0.16), rgb(255 255 255 / 0.28)); pointer-events: none; }
   /* S4: closing, it's no longer modal (the page is usable again at once) but stays drawn while it slides away, its shadow standing in for the dim */
   :root[data-app-shell] dialog[data-kit="sheet"][data-closing] { display: block; z-index: 1000; box-shadow: 0 0 0 100vmax var(--kit-dim); animation: none; }
 }
 @media (max-width: 899px) and (prefers-reduced-motion: no-preference) {
   /* S3: it slides up with a spring over a fading dim */
-  :root[data-app-shell] dialog[data-kit="sheet"]:not(.settings-dialog)[open] { animation: app-sheet-up 0.44s var(--app-spring); }
+  :root[data-app-shell] dialog[data-kit="sheet"]:not(.settings-dialog, .product-panel)[open] { animation: app-sheet-up 0.44s var(--app-spring); }
   :root[data-app-shell] dialog[data-kit][open]::backdrop { animation: app-dim-in 0.3s ease-out; }
 }
+
+/* The product panel is the kit's sheet below 700 points (its corners and grip); from 700 it stays a side panel beside the chat, with no dim, as before */
+@media (max-width: 699px) {
+  :root[data-app-shell] dialog.product-panel[data-kit="sheet"] { border-radius: 24px 24px 0 0; }
+  :root[data-app-shell] dialog.product-panel[data-kit="sheet"]::before { content: ""; position: absolute; z-index: 5; top: 7px; left: calc(50% - 18px); width: 36px; height: 5px;
+    border-radius: 3px; background: light-dark(rgb(0 0 0 / 0.16), rgb(255 255 255 / 0.28)); pointer-events: none; }
+}
+@media (min-width: 700px) { :root[data-app-shell] dialog.product-panel::backdrop { background: transparent; } }
 
 /* Round 5 (decision 0056): the "+" sheet on phones: Library tiles, then rows. Decision 0061: the kit's sheet, attached to the bottom edge. Wide screens keep the menu. */
 :root[data-app-shell] dialog.plus-sheet { padding: 22px 16px calc(var(--app-safe-bottom) + 12px); background: light-dark(#F2F2F7, #1C1C1E); color: var(--text);

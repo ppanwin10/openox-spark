@@ -63,12 +63,22 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
     if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
     const body = await request.json() as { messages: { role: string; content: unknown }[] };
     const last = plain(body.messages.findLast(message => message.role === "user")?.content);
-    if (last.includes("Slow task")) await Bun.sleep(Number(/Slow task (\d+)/.exec(last)?.[1] ?? 2.5) * 1_000);
+    if (last.includes("Slow task")) await Bun.sleep(Number(/Slow task (\d+(?:\.\d+)?)/.exec(last)?.[1] ?? 2.5) * 1_000);
     const long = /Long reply (\d+)/.exec(last)?.[1], times = Number(/ x(\d+)/.exec(last)?.[1] ?? 4);
     const content = long ? `Reply ${long}. ${"This answer is long enough to fill a phone screen so the chat has to scroll. ".repeat(times)}${long === "6" ? "NEWEST LINE" : "End."}`
       : Object.entries(replies).find(([prompt]) => last.includes(prompt))?.[1] ?? "Done.";
     const chunk = (value: object, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
       choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
+    // Decision 0061: a reply that streams in, a sentence at a time, as a real model's does.
+    if (last.includes("Stream reply")) {
+      const encoder = new TextEncoder();
+      return new Response(new ReadableStream({ async start(controller) {
+        controller.enqueue(encoder.encode(chunk({ role: "assistant", content: "" }, null)));
+        for (let part = 1; part <= 40; part++) { await Bun.sleep(60); controller.enqueue(encoder.encode(chunk({ content: `Streamed sentence ${part} fills the phone screen bit by bit. ` }, null))); }
+        controller.enqueue(encoder.encode(chunk({ content: "STREAM END" }, null) + chunk({}, "stop") + "data: [DONE]\n\n"));
+        controller.close();
+      } }), { headers: { "content-type": "text/event-stream" } });
+    }
     return new Response(chunk({ role: "assistant", content }, null) + chunk({}, "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
@@ -1785,6 +1795,8 @@ test("App shell AS-44/45/46/47 the chat has no blank space to scroll into; a lon
     // K3: a drag on the list keeps the keyboard; K4: a tap on it puts it away.
     await dragBy(page, 195, 500, 300);
     expect(await activeTestID(page)).toBe("composer-input");
+    // As on the iPhone, where a tap on text doesn't take the focus from a field (Chromium's own blur is held back), only OpenOx puts the keyboard away.
+    await page.evaluate(() => document.addEventListener("mousedown", event => event.preventDefault(), { capture: true }));
     const bubble = (await page.locator('[data-testid="user-message"]').last().boundingBox())!;
     await page.touchscreen.tap(30, bubble.y + bubble.height / 2);
     expect(await activeTestID(page)).not.toBe("composer-input");
@@ -1833,3 +1845,56 @@ test("App shell AS-46b a reply that arrives while the list is still moving to th
   });
 }, 120_000);
 
+
+test("App shell AS-45s a reply streaming in is followed until the question reaches the top, then the list stops there", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[1]}` });
+    const box = page.getByTestId("composer-input");
+    await box.waitFor();
+    await box.fill("Stream reply please");
+    await page.getByTestId("send").tap();
+    // Mid-stream: the list has moved with the reply (the question is no longer where it was sent, above the box).
+    await page.getByText("Streamed sentence 12", { exact: false }).waitFor({ timeout: 15_000 });
+    const where = () => page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!, bubbles = scroller.querySelectorAll('[data-testid="user-message"]');
+      return { question: Math.round(bubbles[bubbles.length - 1]!.getBoundingClientRect().top - scroller.getBoundingClientRect().top),
+        box: Math.round(document.querySelector(".composer-wrap > .composer")!.getBoundingClientRect().top), end: Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) };
+    });
+    const middle = await where();
+    expect(middle.question).toBeLessThan(middle.box - 200);
+    await page.getByText("STREAM END", { exact: false }).waitFor({ timeout: 15_000 });
+    await page.locator('[data-testid="send"][data-state="send"]').waitFor({ state: "attached", timeout: 15_000 });
+    await settle(page);
+    const done = await where();
+    expect(done.question).toBeGreaterThan(40);
+    expect(done.question).toBeLessThan(200);
+    expect(done.end).toBeGreaterThan(48);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-46c on a wide window a wheel scroll up right after sending isn't undone when the reply arrives", async () => {
+  await fixture(true, async ({ ids, open, say }) => {
+    // A chat taller than the window.
+    for (let turn = 1; turn <= 4; turn++) await say(ids.main, `Long reply ${turn} x12`);
+    const page = await open(1280, { hash: `#/c/${ids.main}` });
+    const box = page.getByTestId("composer-input");
+    await box.waitFor();
+    // The reply comes back about half a second later, while the list would still count as on its way to the newest message.
+    await box.fill("Slow task 0.4");
+    await box.press("Enter");
+    await page.waitForTimeout(150);
+    const scroller = page.locator(".chat-stage > .scroller");
+    const area = (await scroller.boundingBox())!;
+    await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+    await page.mouse.wheel(0, -2_000);
+    await page.waitForTimeout(200);
+    const away = () => scroller.evaluate(element => Math.round(element.scrollHeight - element.clientHeight - element.scrollTop));
+    const scrolled = await away();
+    expect(scrolled).toBeGreaterThan(300);
+    await page.getByText("Done.", { exact: true }).last().waitFor({ timeout: 15_000 });
+    await settle(page);
+    expect(await away()).toBeGreaterThan(300);
+    await page.context().close();
+  });
+}, 120_000);

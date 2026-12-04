@@ -982,6 +982,8 @@ function reveal() { if (!revealing) revealing = requestAnimationFrame(frame); }
 
 function frame() {
   revealing = 0;
+  // Decision 0061 (L3, L5): a reply streaming in is followed like any other growth of the list, until its question reaches the top.
+  const follow = appShell() && atEnd;
   let more = false;
   for (const [ref, entry] of live) {
     if (entry.shown >= entry.text.length) continue;
@@ -994,6 +996,7 @@ function frame() {
   if (more) reveal();
   else if (!isBusy()) for (const [ref, entry] of live) { live.delete(ref); paint(ref, { ...entry, shown: entry.text.length }, true); }
   layoutSpacer();
+  if (follow) keepEnd();
   updateJump();
 }
 
@@ -2847,9 +2850,15 @@ function watchChatLayout(element: HTMLElement) {
 /** App shell: Jump to bottom and similar buttons leave the keyboard up while the message box has focus. */
 const keepComposerFocus = (event: Event) => { if (appShell() && composerRefs && document.activeElement === composerRefs.textarea) event.preventDefault(); };
 
+let lastScrollTop = 0;
 function updateJump() {
   const scroller = transcriptRoot?.parentElement;
   if (!scroller || !jump) return;
+  // The person scrolled up (with a wheel, a trackpad or keys as well as a finger): the list is theirs again.
+  if (scroller.scrollTop < lastScrollTop - 2 && (headingToEnd || keyboardPin)) {
+    headingToEnd = keyboardPin = false; clearTimeout(headingTimer); clearTimeout(keyboardPinTimer);
+  }
+  lastScrollTop = scroller.scrollTop;
   // Decision 0061 (L5, L9, K1): in the app shell "at the newest" allows about two lines, so a row added under the last reply (its actions) or a smooth move to the
   // newest that a reply overtakes doesn't lose it; a move to the newest after a send counts as there until the person touches the list.
   const away = contentEnd(scroller) - scroller.scrollTop;
@@ -2884,7 +2893,7 @@ let headingToEnd = false, headingTimer: ReturnType<typeof setTimeout> | undefine
  * view in steps, and can pan the page in between), until the keyboard settles or the person touches the list. */
 let keyboardPin = false, keyboardPinTimer: ReturnType<typeof setTimeout> | undefined;
 function pinForKeyboard() {
-  if (!appShell()) return;
+  if (!appShell() || !matchMedia("(hover: none)").matches) return;
   // Where the list is now (a scroll's own event may not have come yet); a list that isn't at its newest message isn't held, whatever came before.
   updateJump();
   keyboardPin = atEnd;
