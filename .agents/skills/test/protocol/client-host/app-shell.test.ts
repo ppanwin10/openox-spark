@@ -892,10 +892,12 @@ test("App shell AS-22 the agent sheet on a phone: a tap on the dimmed page only 
     const openSheet = async () => { await avatar.tap(); await sheet.waitFor(); await settle(page); };
     const handle = async () => { const rect = (await page.getByTestId("muse-agent-handle").boundingBox())!; return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; };
 
-    // The avatar is under the dimmed page: a tap there closes the sheet and doesn't open it again.
+    // The avatar is under the dimmed page: a tap there closes the sheet and doesn't open it again. Decision 0061: the dim is a layer of its own over the header too
+    // (the iPhone drew the glass header over a spread shadow), so the finger lands on the dim.
     await openSheet();
     const spot = (await avatar.boundingBox())!, x = spot.x + spot.width / 2, y = spot.y + spot.height / 2;
-    expect(await page.evaluate(([x, y]) => !!document.elementFromPoint(x!, y!)?.closest('[data-testid="agent-presence-avatar"]'), [x, y])).toBe(true);
+    expect(await page.evaluate(([x, y]) => { const hit = document.elementFromPoint(x!, y!) as HTMLElement | null;
+      return !!hit?.classList.contains("scrim") && getComputedStyle(hit).backgroundColor === "rgba(0, 0, 0, 0.32)"; }, [x, y])).toBe(true);
     const openTop = (await sheet.boundingBox())!.y;
     await page.touchscreen.tap(x, y);
     // It slides away, out of reach, rather than vanishing.
@@ -1587,6 +1589,15 @@ test("App shell AS-38/39/40/50 on a phone every sheet is the kit's: on the botto
     await page.touchscreen.tap(195, 400);
     await page.getByTestId("menu").waitFor({ state: "detached" });
     expect(await activeTestID(page)).toBe("composer-input");
+    // A drag outside closes it too, and the next tap still works (only a tap's own click is held back).
+    await page.getByTestId("conversation-menu").tap();
+    await page.getByTestId("menu").waitFor();
+    await dragBy(page, 195, 500, 300);
+    await page.getByTestId("menu").waitFor({ state: "detached" });
+    await page.getByTestId("conversation-menu").tap();
+    await page.getByTestId("menu").waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("menu").waitFor({ state: "detached" });
     await page.getByTestId("conversation-menu").tap();
     await page.getByTestId("menu-rename").tap();
     const rename = page.getByTestId("dialog");
@@ -1780,3 +1791,45 @@ test("App shell AS-44/45/46/47 the chat has no blank space to scroll into; a lon
     await page.context().close();
   });
 }, 180_000);
+
+test("App shell AS-46b a reply that arrives while the list is still moving to the newest message is followed to its end, and the keyboard rising then keeps the newest message above the box", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const page = await open(390, { hash: `#/c/${ids.main}` });
+    const box = page.getByTestId("composer-input");
+    await box.waitFor();
+    for (let turn = 0; turn < 3; turn++) {
+      // Far up the chat, so the move to the newest message is long; the reply comes back at once and lands while it's moving.
+      await page.evaluate(() => { document.querySelector<HTMLElement>(".chat-stage > .scroller")!.scrollTop = 0; });
+      await box.fill(`Quick question ${turn}`);
+      await page.getByTestId("send").tap();
+      await page.locator('[data-testid="send"][data-state="send"]').waitFor({ state: "attached", timeout: 15_000 });
+      await settle(page);
+      const state = await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!;
+        return { end: Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) };
+      });
+      expect(state.end).toBeLessThanOrEqual(2);
+      // K1: the keyboard rises; the newest message stays just above the box.
+      await box.focus();
+      await page.evaluate(() => {
+        const view = window.visualViewport!;
+        Object.defineProperty(view, "height", { configurable: true, get: () => innerHeight - 336 });
+        view.dispatchEvent(new Event("resize"));
+      });
+      await page.waitForTimeout(500);
+      const up = await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!, transcript = scroller.firstElementChild as HTMLElement;
+        const last = [...transcript.children].filter(child => (child as HTMLElement).offsetHeight > 0 && !child.classList.contains("turn-spacer")).at(-1)!;
+        return { end: Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop), newest: Math.round(last.getBoundingClientRect().bottom),
+          box: Math.round(document.querySelector(".composer-wrap > .composer")!.getBoundingClientRect().top) };
+      });
+      expect(up.end).toBeLessThanOrEqual(2);
+      expect(up.newest).toBeLessThanOrEqual(up.box);
+      await page.evaluate(() => { delete (window.visualViewport as unknown as Record<string, unknown>).height; window.visualViewport!.dispatchEvent(new Event("resize")); });
+      await box.blur();
+      await page.waitForTimeout(300);
+    }
+    await page.context().close();
+  });
+}, 120_000);
+

@@ -2819,6 +2819,8 @@ function followEnd(scroller: HTMLElement) {
   const top = question.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - presenceCover(scroller) - 12;
   // Gone past it (↓, or a scroll down): from now on the list follows the end.
   if (scroller.scrollTop > top + 2) { replyFollow = null; return end; }
+  // Stopping at the question: the list is no longer heading for the end, nor held there for the keyboard.
+  if (top < end) { headingToEnd = keyboardPin = false; clearTimeout(headingTimer); clearTimeout(keyboardPinTimer); }
   return Math.max(0, Math.min(end, top));
 }
 /** Decision 0056: a list showing its newest message keeps showing it when the keyboard, the floating message box or the window changes its size. */
@@ -2833,7 +2835,7 @@ function watchChatLayout(element: HTMLElement) {
   const wrap = element.querySelector<HTMLElement>(":scope > .composer-wrap"), scroller = transcriptRoot?.parentElement;
   if (!appShell() || !wrap || !scroller) return;
   chatLayout = new ResizeObserver(() => {
-    const follow = atEnd, cover = `${Math.round(wrap.offsetHeight)}px`;
+    const follow = atEnd || keyboardPin, cover = `${Math.round(wrap.offsetHeight)}px`;
     if (element.style.getPropertyValue("--app-cover-bottom") !== cover) element.style.setProperty("--app-cover-bottom", cover);
     layoutSpacer();
     if (follow) keepEnd();
@@ -2848,7 +2850,10 @@ const keepComposerFocus = (event: Event) => { if (appShell() && composerRefs && 
 function updateJump() {
   const scroller = transcriptRoot?.parentElement;
   if (!scroller || !jump) return;
-  atEnd = contentEnd(scroller) - scroller.scrollTop <= 2;
+  // Decision 0061 (L5, L9, K1): in the app shell "at the newest" allows about two lines, so a row added under the last reply (its actions) or a smooth move to the
+  // newest that a reply overtakes doesn't lose it; a move to the newest after a send counts as there until the person touches the list.
+  const away = contentEnd(scroller) - scroller.scrollTop;
+  atEnd = appShell() ? away <= 48 || headingToEnd : away <= 2;
   jump.classList.toggle("visible", contentEnd(scroller) - scroller.scrollTop > 160);
   const view = state.view;
   if (proactiveMode() && view?.proactive?.status === "ready" && transcriptRoot && visibleChat(view.summary.id)
@@ -2873,10 +2878,31 @@ function showAboveBox(element: HTMLElement) {
   else if (room < 0) element.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" });
 }
 
+/** Decision 0061: a send's smooth move to the newest message, until it ends or the person touches the list. */
+let headingToEnd = false, headingTimer: ReturnType<typeof setTimeout> | undefined;
+/** Decision 0061 (K1, L9): a list at its newest message as the keyboard starts to rise or fall stays there through the whole animation (the iPhone resizes the
+ * view in steps, and can pan the page in between), until the keyboard settles or the person touches the list. */
+let keyboardPin = false, keyboardPinTimer: ReturnType<typeof setTimeout> | undefined;
+function pinForKeyboard() {
+  if (!appShell()) return;
+  // Where the list is now (a scroll's own event may not have come yet); a list that isn't at its newest message isn't held, whatever came before.
+  updateJump();
+  keyboardPin = atEnd;
+  if (!keyboardPin) return;
+  clearTimeout(keyboardPinTimer);
+  keyboardPinTimer = setTimeout(() => { keyboardPin = false; }, 1_200);
+  transcriptRoot?.parentElement?.addEventListener("pointerdown", () => { keyboardPin = false; }, { once: true });
+}
 function scrollToEnd(smooth = false) {
   if (searchAnchor?.id === shownId()) return;
   const scroller = transcriptRoot?.parentElement;
   if (!scroller) return;
+  if (smooth && appShell()) {
+    headingToEnd = atEnd = true;
+    clearTimeout(headingTimer);
+    headingTimer = setTimeout(() => { headingToEnd = false; updateJump(); }, 900);
+    scroller.addEventListener("pointerdown", () => { headingToEnd = false; }, { once: true });
+  }
   requestAnimationFrame(() => { if (searchAnchor?.id === shownId()) return; scroller.scrollTo({ top: contentEnd(scroller), behavior: smooth && !reducedMotion.matches ? "smooth" : "auto" }); updateJump(); });
 }
 
@@ -4098,7 +4124,7 @@ let guardTouches: (on: boolean) => void = () => {};
   const root = document.documentElement;
   const update = () => {
     // App shell: capture "at the newest message" before the keyboard changes the list's size.
-    const follow = appShell() && atEnd;
+    const follow = appShell() && (atEnd || keyboardPin);
     const typing = !!document.activeElement?.matches("input, textarea, [contenteditable='true'], [contenteditable='']");
     // iOS 26 shrinks innerHeight together with the visual viewport, so compare with the page's full height.
     const open = typing && root.clientHeight - view.height > 120;
@@ -4109,7 +4135,8 @@ let guardTouches: (on: boolean) => void = () => {};
     layoutSpacer(); if (follow) keepEnd(); updateJump();
   };
   view.addEventListener("resize", update); view.addEventListener("scroll", update);
-  addEventListener("focusin", () => requestAnimationFrame(update)); addEventListener("focusout", () => setTimeout(update, 50));
+  addEventListener("focusin", () => { pinForKeyboard(); requestAnimationFrame(update); });
+  addEventListener("focusout", () => { pinForKeyboard(); setTimeout(update, 50); });
   // Round 5 (decision 0056): while typing, a drag past the end of the chat, or on anything that doesn't scroll, would pan the whole page (iOS moves the visible
   // area and the layout snaps back: a bump). Such a drag is stopped; the gesture is judged once, from its first few pixels. Only while typing with the app shell,
   // as a blocking touch listener delays every scroll's start. Text fields keep their own drags (the caret, selection).

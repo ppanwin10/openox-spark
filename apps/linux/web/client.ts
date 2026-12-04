@@ -443,7 +443,11 @@ export function menu(anchor: HTMLElement, items: MenuItem[], options: { classNam
     if (element.contains(event.target as Node) || anchor.contains(event.target as Node)) return;
     if (typing || phoneKit()) {
       event.preventDefault(); event.stopPropagation();
+      // Only this tap's click: a drag has none, so the next touch (or a second) ends the swallow and its own click goes through.
       document.addEventListener("click", swallow, { capture: true, once: true });
+      const done = () => { document.removeEventListener("click", swallow, true); document.removeEventListener("pointerdown", done, true); };
+      setTimeout(() => document.addEventListener("pointerdown", done, { capture: true, once: true }), 0);
+      setTimeout(done, 1_000);
     }
     close();
     if (typing) refocus(typing);

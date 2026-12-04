@@ -2530,8 +2530,13 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-rich-pages] .muse-agent > .muse-agent-tabs { margin-top: 4px; }
 }
 @media (max-width: 599px) and (prefers-reduced-motion: reduce) { :root[data-rich-pages] .shell.muse-shell > .muse-agent { animation: none; } }
-/* Decision 0061: in the app shell the agent sheet dims the page like every other sheet */
-@media (max-width: 599px) { :root[data-app-shell][data-rich-pages] .shell.muse-shell > .muse-agent { box-shadow: 0 0 0 100vmax var(--kit-dim); } }
+/* Decision 0061: in the app shell the agent sheet dims the page like every other sheet, with a real layer under it (the iPhone draws the glass header over a
+   spread shadow), so the header dims too */
+@media (max-width: 599px) {
+  :root[data-app-shell][data-rich-pages] .shell.muse-shell > .muse-agent { box-shadow: none; }
+  :root[data-app-shell][data-rich-pages] .shell.app-shell[data-agent="open"]:has(> .muse-agent:not([data-closing])) > .scrim { visibility: visible; z-index: 44; background: var(--kit-dim);
+    pointer-events: auto; transition: none; animation: app-dim-in 0.3s ease-out; }
+}
 
 /* Rich pages: Settings → Skills (SK-02) and the Identity tab's Skills card (SK-03). */
 .skills-settings { display: flex; flex-direction: column; gap: 0; }
