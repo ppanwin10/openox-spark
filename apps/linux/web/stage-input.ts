@@ -174,6 +174,8 @@ export function bindPointer(stage: HTMLElement, options: { point(clientX: number
   stage.addEventListener("pointercancel", end);
   stage.addEventListener("lostpointercapture", end);
   stage.addEventListener("contextmenu", event => event.preventDefault());
+  // Two fingers on the screen are a pinch or the computer's scroll, never the page's.
+  stage.addEventListener("touchmove", event => { if (event.touches.length > 1 && event.cancelable) event.preventDefault(); }, { passive: false });
   stage.addEventListener("wheel", event => {
     event.preventDefault();
     const point = options.point(event.clientX, event.clientY);

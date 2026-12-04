@@ -105,6 +105,8 @@ const wide = window.matchMedia("(min-width: 900px)");
 let dialog: HTMLDialogElement | undefined;
 let body: HTMLElement | undefined;
 let current: SettingsTab | null = null;
+// How deep the shown page is (the list, a page, a page's sub-page), so a phone can push in or slide back (decision 0056).
+let shownDepth: number | undefined;
 let host: SettingsHost;
 let generation = 0;
 let pairingOpening = false;
@@ -246,6 +248,7 @@ export function closeSettings() {
   dialog = undefined;
   body = undefined;
   current = null;
+  shownDepth = undefined;
 }
 
 export function refreshSettings(tab?: SettingsTab) {
@@ -267,6 +270,9 @@ export function refreshSettings(tab?: SettingsTab) {
 function render() {
   if (!dialog) return;
   dialog.dataset.view = current ? "tab" : "list";
+  const depth = !current ? 0 : advanced(current) || subPageParents[current] ? 2 : 1;
+  dialog.dataset.move = shownDepth === undefined || depth === shownDepth ? "" : depth > shownDepth ? "push" : "pop";
+  shownDepth = depth;
   const muse = museSettings();
   dialog.classList.toggle("muse-settings", muse);
   dialog.toggleAttribute("data-sub", muse && advanced(current));

@@ -25,9 +25,9 @@ const replies: Record<string, string> = {
 };
 
 type View = { busy: boolean; error?: string | null; messages: { role: string; content: unknown }[] };
-type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; reducedMotion?: boolean; connectors?: boolean };
+type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> };
-  api(path: string, method?: string, body?: unknown): Promise<Response>; open(width: number, options?: OpenOptions): Promise<Page> };
+  api(path: string, method?: string, body?: unknown): Promise<Response>; open(width: number, options?: OpenOptions): Promise<Page>; say(id: number, text: string): Promise<void> };
 
 const plain = (content: unknown): string => typeof content === "string" ? content
   : Array.isArray(content) ? content.map(part => typeof part === "string" ? part : (part as { text?: string }).text ?? "").join("") : JSON.stringify(content ?? "");
@@ -62,7 +62,9 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
     const body = await request.json() as { messages: { role: string; content: unknown }[] };
     const last = plain(body.messages.findLast(message => message.role === "user")?.content);
     if (last.includes("Slow task")) await Bun.sleep(2_500);
-    const content = Object.entries(replies).find(([prompt]) => last.includes(prompt))?.[1] ?? "Done.";
+    const long = /Long reply (\d+)/.exec(last)?.[1];
+    const content = long ? `Reply ${long}. ${"This answer is long enough to fill a phone screen so the chat has to scroll. ".repeat(4)}${long === "6" ? "NEWEST LINE" : "End."}`
+      : Object.entries(replies).find(([prompt]) => last.includes(prompt))?.[1] ?? "Done.";
     const chunk = (value: object, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
       choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
     return new Response(chunk({ role: "assistant", content }, null) + chunk({}, "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
@@ -140,7 +142,12 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() {}, fullControl() {},
           haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); } }), writable: false, configurable: false });
       });
-      const [name, ...value] = mac.split("=");
+      // A paired phone sees the Mac's screen on the Computer page; the Mac's own browser sees its local preview.
+      const cookie = options.phone ? await (async () => {
+        const { code } = await (await api("/api/devices/pairing", "POST")).json() as { code: string };
+        return (await post("/api/pair", { code, name: "QA phone" })).headers.get("set-cookie")!.split(";")[0]!;
+      })() : mac;
+      const [name, ...value] = cookie.split("=");
       await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
       await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
       const page = await context.newPage();
@@ -151,7 +158,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       await page.goto(`${origin}/${options.hash ?? "#/main"}`);
       return page;
     };
-    await work({ host, origin, browser, mac, ids: { main, sides, spaces }, api, open });
+    await work({ host, origin, browser, mac, ids: { main, sides, spaces }, api, open, say });
   } finally {
     clearInterval(streaming);
     socket?.close();
@@ -613,3 +620,424 @@ test("App shell AS-12 in Chinese and dark the labels follow the language; connec
     }
   });
 }, 240_000);
+
+// Not a check: OPENOX_APP_SHELL_CAPTURE=review walks every page, sheet, dialog and menu with the app shell at phone (touch) and wide sizes and saves numbered screens
+// for design review. Steps that fail are logged and the walk goes on.
+test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "review" || !shots)("App shell capture: a review of every page, sheet, dialog and menu", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const problems: string[] = [];
+    for (const [width, language, dark] of [[390, "en", false], [390, "zh", true], [1024, "en", false], [1280, "en", false]] as const) {
+      const page = await open(width, { language, dark, connectors: true });
+      await page.getByTestId("app-header").waitFor();
+      const phone = width < 600, prefix = `${width}-${language}-${dark ? "dark" : "light"}`;
+      let index = 0;
+      const snap = async (name: string) => { await page.waitForTimeout(450); await page.screenshot({ path: join(shots!, "review", `${prefix}-${String(++index).padStart(2, "0")}-${name}.png`) }); };
+      const step = async (name: string, run: () => Promise<void>) => {
+        try { await closed(); await run(); } catch (error) { problems.push(`${prefix} ${name}: ${String(error).split("\n")[0]}`); await snap(`${name}-FAILED`).catch(() => {}); }
+      };
+      const go = async (hash: string) => { await page.evaluate(next => { location.hash = next; }, hash); await page.waitForTimeout(700); };
+      const tap = async (testID: string) => { const target = page.getByTestId(testID).first(); if (phone) await target.tap({ timeout: 5_000 }); else await target.click({ timeout: 5_000 }); };
+      const escape = async () => { await page.keyboard.press("Escape"); await page.waitForTimeout(300); };
+      // Opens the sidebar if it's closed; `closed()` puts a phone back on the page (Esc), since the page card is inert while the sidebar is open.
+      const sidebar = async () => { if (await page.getByTestId("app-menu-button").getAttribute("aria-expanded") === "false") { await tap("app-menu-button"); await page.waitForTimeout(500); } };
+      const closed = async () => { if (phone && await page.evaluate(() => document.querySelector(".shell")?.getAttribute("data-drawer")) === "open") await escape(); };
+      // The phone keyboard, as iOS reports it: the visible area shrinks by 336 px while the composer has focus.
+      const keyboard = async (up: boolean) => page.evaluate(up => {
+        const view = window.visualViewport!;
+        if (up) Object.defineProperty(view, "height", { configurable: true, get: () => innerHeight - 336 }); else delete (view as unknown as Record<string, unknown>).height;
+        view.dispatchEvent(new Event("resize"));
+      }, up);
+
+      await step("main", async () => { await go("#/main"); await snap("main"); });
+      if (phone) await step("keyboard", async () => {
+        await page.getByTestId("composer-input").focus(); await keyboard(true); await snap("keyboard-up");
+        await keyboard(false); await page.getByTestId("composer-input").blur(); await snap("keyboard-down");
+      });
+      await step("sidebar", async () => { await sidebar(); await snap("sidebar"); });
+      await step("settings", async () => {
+        await sidebar(); await tap("nav-settings"); await page.getByTestId("settings").waitFor(); await snap("settings");
+        if (phone) { await tap("settings-tab-general"); await snap("settings-general"); await tap("settings-back"); await snap("settings-back"); }
+        await tap("settings-tab-services"); await page.waitForTimeout(800); await snap("settings-connectors");
+        await tap("settings-tab-help"); await snap("settings-help");
+        if (phone) { await tap("settings-back"); await tap("muse-settings-list-close"); } else await escape();
+        await page.getByTestId("settings").waitFor({ state: "hidden", timeout: 5_000 }); await snap("settings-closed");
+      });
+      await step("search", async () => { await sidebar(); await tap("app-search"); await page.getByTestId("muse-search").waitFor(); await snap("search");
+        await page.getByTestId("muse-search-input").fill("golf"); await page.waitForTimeout(900); await snap("search-results"); await escape(); });
+      await step("agent", async () => {
+        await go("#/main"); await tap("agent-presence-avatar"); await page.getByTestId("muse-agent").waitFor(); await snap("agent-activity");
+        for (const tab of ["approvals", "desktop", "identity"]) if (await page.getByTestId(`muse-agent-${tab}`).count()) { await tap(`muse-agent-${tab}`); await snap(`agent-${tab}`); }
+        await escape(); await snap("agent-closed");
+      });
+      await step("chat-menu", async () => { await go("#/main"); await tap("conversation-menu"); await page.getByTestId("menu").waitFor(); await snap("chat-menu"); await escape(); });
+      await step("side-chat", async () => { await go(`#/c/${ids.sides[0]}`); await snap("side-chat"); });
+      await step("new-chat", async () => { await sidebar(); await tap("app-new-chat"); await snap("new-chat"); });
+      await step("feed", async () => {
+        await go("#/feed"); await snap("feed"); await tap("discovery-menu"); await snap("feed-menu"); await escape();
+        await page.getByRole("button", { name: language === "zh" ? "编辑" : "Edit" }).first().click(); await page.getByTestId("feed-prompt-editor").waitFor(); await snap("feed-prompt"); await escape();
+      });
+      await step("ideas", async () => { await go("#/ideas"); await snap("ideas"); });
+      await step("goals", async () => {
+        await go("#/goals"); await snap("goals"); await tap("goals-menu"); await snap("goals-menu"); await escape();
+        await tap("goal-create-health"); await page.waitForTimeout(400); await snap("goal-create"); await escape();
+      });
+      await step("computer", async () => {
+        await go("#/computer"); await page.getByTestId("computer-page").waitFor(); await page.waitForTimeout(1_200); await snap("computer");
+        await page.getByTestId("computer-page").evaluate(element => element.scrollBy(0, 600)); await snap("computer-scrolled");
+        await page.getByTestId("computer-page").evaluate(element => element.scrollTo(0, 0));
+        await tap("computer-pair"); await page.getByTestId("pairing-dialog").waitFor(); await snap("pairing"); await escape();
+      });
+      await step("library", async () => {
+        await go("#/library/spaces"); await snap("library");
+        if (phone) { await tap("library-phone-title"); await snap("library-sections"); await escape(); }
+        await page.locator('[data-testid^="library-item-menu-"]').first().click(); await snap("library-card-menu"); await escape();
+      });
+      await step("space", async () => {
+        await go(`#/spaces/${ids.spaces["Finance tracker"]}`); await page.waitForTimeout(800); await snap("space");
+        await tap("space-menu"); await snap("space-menu");
+        await page.getByTestId("space-manage").click(); await page.waitForTimeout(900); await snap("space-settings"); await escape();
+      });
+      await step("create-space", async () => { await sidebar(); await tap("app-create-space"); await page.waitForTimeout(900); await snap("create-space"); await go("#/main"); });
+      await step("row-menu", async () => {
+        await sidebar();
+        if (phone) {
+          const row = (await page.getByTestId("app-row-ideas").boundingBox())!, cdp = await page.context().newCDPSession(page);
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: row.x + 60, y: row.y + row.height / 2 }] });
+          await page.waitForTimeout(650); await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        } else { await page.getByTestId("app-row-ideas").hover(); await tap("app-row-more-ideas"); }
+        await page.getByTestId("menu").waitFor(); await snap("row-menu"); await escape(); if (phone) await escape();
+      });
+      for (const [hash, name] of [["#/todos", "tasks"], ["#/activity", "activity"], ["#/memory", "memory"], ["#/files", "files"]] as const) await step(name, async () => { await go(hash); await snap(name); });
+      await page.context().close();
+    }
+    console.log(problems.length ? `REVIEW PROBLEMS:\n${problems.join("\n")}` : "REVIEW: every step ran");
+  });
+}, 600_000);
+
+
+/** iPhone safe areas in a browser: the shell's CSS reads them from --safe-top and --safe-bottom, as env() gives them in the iPhone app. */
+const iphoneInsets = (page: Page) => page.evaluate(() => { document.documentElement.style.setProperty("--safe-top", "59px"); document.documentElement.style.setProperty("--safe-bottom", "34px"); });
+const box = (page: Page, selector: string) => page.locator(selector).first().evaluate(element => { const rect = element.getBoundingClientRect(); return { top: Math.round(rect.top), bottom: Math.round(rect.bottom), height: Math.round(rect.height) }; });
+
+test("App shell AS-16 with an iPhone's safe areas, Settings, cards and bottom sheets keep their headers below the status bar and their ends above the home indicator", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const page = await open(390);
+    await page.getByTestId("app-header").waitFor();
+    await iphoneInsets(page);
+    await page.evaluate(() => { location.hash = "#/settings"; });
+    await page.getByTestId("settings-tab-general").waitFor();
+    const list = await page.locator('[data-testid="settings"] .settings-nav-head').evaluate(element => element.getBoundingClientRect().top);
+    expect(list).toBeGreaterThanOrEqual(59);
+    const logout = await box(page, '[data-testid="muse-settings-logout"]');
+    expect(logout.bottom).toBeLessThanOrEqual(844 - 34);
+    await page.getByTestId("settings-tab-general").tap();
+    for (const selector of ['[data-testid="settings-back"]', '[data-testid="settings"] .muse-settings-close']) expect((await box(page, selector)).top).toBeGreaterThanOrEqual(59);
+    await page.getByTestId("settings-back").tap();
+    await page.getByTestId("muse-settings-list-close").tap();
+    await page.getByTestId("settings").waitFor({ state: "hidden" });
+
+    await page.evaluate(() => { location.hash = "#/computer"; });
+    await page.getByTestId("computer-pair").tap();
+    await page.getByTestId("pairing-dialog").waitFor();
+    const pairing = await box(page, '[data-testid="pairing-dialog"]');
+    expect(pairing.top).toBeGreaterThanOrEqual(59);
+    expect(pairing.bottom).toBeLessThanOrEqual(844 - 34);
+    await page.keyboard.press("Escape");
+
+    await page.evaluate(() => { location.hash = "#/feed"; });
+    await page.getByRole("button", { name: "Edit" }).first().tap();
+    await page.getByTestId("feed-prompt-editor").waitFor();
+    expect((await box(page, '[data-testid="feed-prompt-editor"]')).top).toBeGreaterThanOrEqual(59);
+    await page.keyboard.press("Escape");
+
+    await page.evaluate(next => { location.hash = next; }, `#/spaces/${ids.spaces["Finance tracker"]}`);
+    await page.getByTestId("space-menu").tap();
+    expect(await page.getByTestId("space-menu-pin").count()).toBe(0);
+    expect(await page.getByTestId("app-move-tabs").count()).toBe(1);
+    await page.getByTestId("space-manage").tap();
+    const manage = page.locator("dialog[open]").last();
+    await manage.waitFor();
+    expect(await manage.evaluate(element => Math.round(element.getBoundingClientRect().top))).toBeGreaterThanOrEqual(59);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-17 the Computer page's Screen sharing card has no page padding inside it; watching, a swipe on the screen scrolls the page and two fingers still zoom it", async () => {
+  await fixture(true, async ({ open }) => {
+    for (const [width, phone] of [[390, false], [1280, false], [390, true]] as const) {
+      const page = await open(width, { hash: "#/computer", phone });
+      await page.getByTestId("computer-screen").waitFor();
+      if (phone) await page.getByTestId("desktop-stage").waitFor();
+      await page.waitForTimeout(800);
+      const gap = await page.getByTestId("computer-screen").evaluate(card => {
+        const head = card.querySelector(".computer-card-head, header")!.getBoundingClientRect();
+        const inner = card.querySelector<HTMLElement>(".muse-desktop-page")!;
+        const first = [...inner.children].find(child => child.getBoundingClientRect().height > 0)!.getBoundingClientRect();
+        return { gap: Math.round(first.top - head.bottom), padding: parseFloat(getComputedStyle(inner).paddingTop) };
+      });
+      expect({ width, phone, ...gap, ok: gap.gap <= 24 && gap.padding < 30 }).toMatchObject({ width, phone, ok: true });
+      if (phone) {
+        // Watching, a vertical swipe that starts on the Mac's screen scrolls the page (it used to be swallowed by the screen).
+        const stage = (await page.getByTestId("desktop-stage").boundingBox())!;
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send("Input.synthesizeScrollGesture", { x: stage.x + stage.width / 2, y: Math.min(stage.y + stage.height - 10, 700), yDistance: -260, gestureSourceType: "touch", speed: 600 });
+        await page.waitForTimeout(500);
+        expect(await page.getByTestId("computer-page").evaluate(element => element.scrollTop)).toBeGreaterThan(40);
+        // Two fingers on the screen still zoom it, even when only one moves (down the page): the page doesn't scroll.
+        await page.getByTestId("computer-page").evaluate(element => { element.scrollTop = 0; });
+        await page.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
+        await page.waitForTimeout(300);
+        const image = (await page.locator('[data-testid="desktop-stage"] img.desktop-frame').first().boundingBox())!;
+        const cx = image.x + image.width / 2, cy = image.y + image.height / 2;
+        const fingers = (spread: number) => [{ x: cx, y: cy - 20, id: 0 }, { x: cx, y: cy + 20 + spread, id: 1 }];
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: fingers(0) });
+        for (let step = 1; step <= 6; step++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: fingers(step * 20) }); await page.waitForTimeout(16); }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await page.waitForTimeout(500);
+        expect({ zoomed: await page.getByTestId("desktop-stage").evaluate(element => element.hasAttribute("data-zoomed")),
+          scrolled: await page.getByTestId("computer-page").evaluate(element => element.scrollTop) }).toEqual({ zoomed: true, scrolled: 0 });
+      }
+      await page.context().close();
+    }
+  });
+}, 120_000);
+
+test("App shell AS-18/19 the message box and tab bar float over the chat; the newest message stays above them when the keyboard opens; scrolled up, the keyboard keeps the place; Jump to bottom keeps the keyboard", async () => {
+  await fixture(true, async ({ api, open, say }) => {
+    const id = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+    for (let turn = 1; turn <= 6; turn++) await say(id, `Long reply ${turn}`);
+    const page = await open(390, { hash: `#/c/${id}` });
+    await page.getByText("NEWEST LINE").waitFor();
+    await page.waitForTimeout(600);
+    const layout = () => page.evaluate(() => {
+      const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!, newest = [...document.querySelectorAll(".turn.agent")].at(-1)!.getBoundingClientRect();
+      return { scrollerBottom: Math.round(rect(".chat-stage > .scroller").bottom), mainBottom: Math.round(rect(".shell > .main").bottom), composerTop: Math.round(rect(".composer").top),
+        newestBottom: Math.round(newest.bottom), scrollTop: Math.round(scroller.scrollTop), end: Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop),
+        focused: document.activeElement === document.querySelector(".composer-input"), tabbarTop: Math.round(rect(".app-tabbar").top) };
+    });
+    const keyboard = (up: boolean) => page.evaluate(up => {
+      const view = window.visualViewport!;
+      if (up) Object.defineProperty(view, "height", { configurable: true, get: () => innerHeight - 336 }); else delete (view as unknown as Record<string, unknown>).height;
+      view.dispatchEvent(new Event("resize"));
+    }, up);
+    let now = await layout();
+    expect(now.scrollerBottom).toBe(now.mainBottom);
+    expect(now.newestBottom).toBeLessThanOrEqual(now.composerTop);
+    expect(now.newestBottom).toBeGreaterThan(now.composerTop - 80);
+
+    await page.getByTestId("composer-input").focus();
+    await keyboard(true);
+    await page.waitForTimeout(500);
+    now = await layout();
+    expect(now.newestBottom).toBeLessThanOrEqual(now.composerTop);
+    expect(now.newestBottom).toBeGreaterThan(now.composerTop - 80);
+    await keyboard(false);
+    await page.getByTestId("composer-input").blur();
+    await page.waitForTimeout(400);
+
+    await page.locator(".chat-stage > .scroller").evaluate(element => { element.scrollTop = 0; });
+    await page.waitForTimeout(300);
+    await page.getByTestId("composer-input").focus();
+    await keyboard(true);
+    await page.waitForTimeout(500);
+    expect((await layout()).scrollTop).toBe(0);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 200, y: 360 }] });
+    for (let step = 1; step <= 6; step++) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 200, y: 360 - step * 30 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForTimeout(400);
+    now = await layout();
+    expect(now.scrollTop).toBeGreaterThan(0);
+    expect(now.focused).toBe(true);
+    await page.getByTestId("scroll-bottom").tap();
+    await page.waitForTimeout(900);
+    now = await layout();
+    expect(now.end).toBeLessThanOrEqual(2);
+    expect(now.focused).toBe(true);
+    await page.context().close();
+  });
+}, 180_000);
+
+
+test("App shell AS-22 the agent sheet on a phone: a tap on the dimmed page only closes it, a quick flick of the handle closes it, and so does a drag the browser cancels; it slides away from where it is", async () => {
+  await fixture(true, async ({ open }) => {
+    const page = await open(390, { hash: "#/main" });
+    const sheet = page.getByTestId("muse-agent"), avatar = page.getByTestId("agent-presence-avatar");
+    const cdp = await page.context().newCDPSession(page);
+    const openSheet = async () => { await avatar.tap(); await sheet.waitFor(); await settle(page); };
+    const handle = async () => { const rect = (await page.getByTestId("muse-agent-handle").boundingBox())!; return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; };
+
+    // The avatar is under the dimmed page: a tap there closes the sheet and doesn't open it again.
+    await openSheet();
+    const spot = (await avatar.boundingBox())!, x = spot.x + spot.width / 2, y = spot.y + spot.height / 2;
+    expect(await page.evaluate(([x, y]) => !!document.elementFromPoint(x!, y!)?.closest('[data-testid="agent-presence-avatar"]'), [x, y])).toBe(true);
+    const openTop = (await sheet.boundingBox())!.y;
+    await page.touchscreen.tap(x, y);
+    // It slides away, out of reach, rather than vanishing.
+    await page.waitForTimeout(120);
+    expect(await sheet.evaluate(element => ({ closing: element.hasAttribute("data-closing"), inert: (element as HTMLElement).inert }))).toEqual({ closing: true, inert: true });
+    expect((await sheet.boundingBox())!.y).toBeGreaterThan(openTop + 20);
+    await page.waitForTimeout(700);
+    expect(await sheet.count()).toBe(0);
+
+    // A quick flick: 45 px in three fast moves.
+    await openSheet();
+    let at = await handle();
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+    for (let step = 1; step <= 3; step++) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at.x, y: at.y + step * 15 }] });
+    const released = (await sheet.boundingBox())!.y;
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    // It goes on down from where the finger left it.
+    await page.waitForTimeout(60);
+    expect((await sheet.boundingBox())!.y).toBeGreaterThanOrEqual(released);
+    await page.waitForTimeout(500);
+    expect(await sheet.count()).toBe(0);
+
+    // A slow 120 px drag that the browser then cancels counts from where the finger was.
+    await openSheet();
+    at = await handle();
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+    for (let step = 1; step <= 6; step++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at.x, y: at.y + step * 20 }] }); await page.waitForTimeout(60); }
+    await page.waitForTimeout(200);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+    await page.waitForTimeout(500);
+    expect(await sheet.count()).toBe(0);
+
+    // Toasts float above the dim: a tap on a toast's button still runs it.
+    await openSheet();
+    await page.evaluate(() => {
+      const toasts = Object.assign(document.createElement("div"), { className: "toasts" });
+      toasts.style.cssText = "position:fixed;top:120px;left:16px;right:16px;z-index:70";
+      const fix = Object.assign(document.createElement("button"), { type: "button", textContent: "Fix it" });
+      fix.dataset.testid = "toast-fix";
+      fix.addEventListener("click", () => { (window as unknown as { fixed: boolean }).fixed = true; });
+      toasts.append(fix);
+      document.body.append(toasts);
+    });
+    await page.getByTestId("toast-fix").tap();
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => (window as unknown as { fixed?: boolean }).fixed === true)).toBe(true);
+    await page.evaluate(() => document.querySelector(".toasts")?.remove());
+
+    // A short slow drag still lets the sheet settle back.
+    await openSheet();
+    at = await handle();
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+    for (let step = 1; step <= 4; step++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at.x, y: at.y + step * 10 }] }); await page.waitForTimeout(80); }
+    await page.waitForTimeout(200);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForTimeout(500);
+    expect(await sheet.count()).toBe(1);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-23 menus divide their groups with a hairline", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const page = await open(390, { hash: `#/spaces/${ids.spaces["Finance tracker"]}` });
+    await page.getByTestId("space-menu").tap();
+    const rule = await page.locator('[data-testid="menu"] > hr').first().evaluate(element => {
+      const style = getComputedStyle(element);
+      return { style: style.borderTopStyle, top: parseFloat(style.borderTopWidth), bottom: parseFloat(style.borderBottomWidth), height: element.getBoundingClientRect().height };
+    });
+    expect(rule).toMatchObject({ style: "solid", bottom: 0 });
+    expect(rule.top).toBeLessThanOrEqual(1);
+    expect(rule.height).toBeLessThanOrEqual(1);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-24 after a tap, what script focuses (a dialog's button, a menu's first item) shows no focus ring; after Tab, rings show", async () => {
+  await fixture(true, async ({ open }) => {
+    const page = await open(390, { hash: "#/goals" });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("DOM.enable");
+    await cdp.send("CSS.enable");
+    // Forced :focus-visible, as WebKit on the iPhone sets it after a tap.
+    const ring = async (selector: string) => {
+      const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+      const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector });
+      await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["focus", "focus-visible"] });
+      return page.locator(selector).first().evaluate(element => ({ outline: getComputedStyle(element).outlineColor, background: getComputedStyle(element).backgroundColor }));
+    };
+    const clear = "rgba(0, 0, 0, 0)";
+    await page.getByTestId("goal-create-health").tap();
+    await page.getByTestId("goal-create-dialog").waitFor();
+    const button = '[data-testid="goal-create-dialog"] [data-testid="dialog-confirm"]';
+    expect((await ring(button)).outline).toBe(clear);
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => document.documentElement.dataset.input ?? null)).toBeNull();
+    expect((await ring(button)).outline).not.toBe(clear);
+    await page.getByTestId("dialog-cancel").tap();
+
+    await page.evaluate(() => { location.hash = "#/main"; });
+    await page.getByTestId("conversation-menu").first().tap();
+    await page.getByTestId("menu").waitFor();
+    const item = '[data-testid="menu"] > .menu-item';
+    expect((await ring(item)).background).toBe(clear);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-25 Settings on a phone push a page in from the right and slide the list back from the left; opening and reduced motion don't animate", async () => {
+  await fixture(true, async ({ open }) => {
+    for (const reducedMotion of [false, true]) {
+      const page = await open(390, { hash: "#/main", reducedMotion });
+      const state = () => page.evaluate(() => {
+        const dialog = document.querySelector<HTMLElement>('[data-testid="settings"]')!;
+        const shown = [...dialog.querySelectorAll<HTMLElement>(":scope > .settings-main, :scope > .settings-nav")].find(element => element.getClientRects().length)!;
+        return { move: dialog.dataset.move ?? "", view: dialog.dataset.view, animations: shown.getAnimations().flatMap(animation => animation instanceof CSSAnimation && animation.animationName.startsWith("app-") ? [animation.animationName] : []) };
+      });
+      // As a person opens it: ≡, then Settings in the sidebar's bottom bar.
+      await page.getByTestId("app-menu-button").tap();
+      await settle(page);
+      await page.getByTestId("nav-settings").tap();
+      await page.getByTestId("settings-tab-general").waitFor();
+      expect(await state()).toEqual({ move: "", view: "list", animations: [] });
+      await page.getByTestId("settings-tab-general").tap();
+      await page.getByTestId("settings-back").waitFor();
+      expect(await state()).toEqual({ move: "push", view: "tab", animations: reducedMotion ? [] : ["app-push"] });
+      await page.waitForTimeout(500);
+      await page.getByTestId("settings-back").tap();
+      await page.getByTestId("settings-tab-general").waitFor();
+      expect(await state()).toEqual({ move: "pop", view: "list", animations: reducedMotion ? [] : ["app-pop"] });
+      await page.context().close();
+    }
+  });
+}, 120_000);
+
+test("App shell AS-16b with an iPhone's safe areas, the full-screen file and diagram viewers, the image lightbox and the side product panel keep their full size", async () => {
+  await fixture(true, async ({ open }) => {
+    const page = await open(390, { hash: "#/file/artifacts/finance-tracker.html" });
+    await page.getByTestId("file-viewer").waitFor();
+    await iphoneInsets(page);
+    await page.waitForTimeout(300);
+    const full = (selector: string) => page.locator(selector).last().evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      return { top: Math.round(rect.top), bottom: Math.round(rect.bottom), height: innerHeight, scrolls: element.scrollHeight > element.clientHeight + 1 };
+    });
+    expect(await full('[data-testid="file-viewer"]')).toMatchObject({ top: 0, bottom: 844 });
+    await page.keyboard.press("Escape");
+    // Like the app's own: a diagram viewer and an image lightbox opened the way the app opens them.
+    await page.evaluate(() => {
+      const diagram = Object.assign(document.createElement("dialog"), { className: "dialog sheet diagram-viewer" });
+      const lightbox = Object.assign(document.createElement("dialog"), { className: "dialog feed-image-viewer" });
+      lightbox.append(Object.assign(document.createElement("img"), { width: 400, height: 1600, style: "background:#888" }));
+      document.body.append(diagram, lightbox);
+      diagram.showModal();
+    });
+    expect(await full("dialog.diagram-viewer")).toMatchObject({ top: 0, bottom: 844 });
+    await page.evaluate(() => { document.querySelector<HTMLDialogElement>("dialog.diagram-viewer")!.close(); document.querySelector<HTMLDialogElement>("dialog.feed-image-viewer")!.showModal(); });
+    expect((await full("dialog.feed-image-viewer")).scrolls).toBe(false);
+    await page.setViewportSize({ width: 800, height: 1000 });
+    await page.evaluate(() => {
+      document.querySelector<HTMLDialogElement>("dialog.feed-image-viewer")!.close();
+      const panel = Object.assign(document.createElement("dialog"), { className: "dialog sheet product-panel" });
+      document.body.append(panel);
+      panel.showModal();
+    });
+    expect(await full("dialog.product-panel")).toMatchObject({ top: 0, bottom: 1000 });
+    await page.context().close();
+  });
+}, 120_000);

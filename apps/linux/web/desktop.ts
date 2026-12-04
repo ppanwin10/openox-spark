@@ -121,8 +121,8 @@ class DesktopView {
     bindPointer(this.stage, { point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), frameHeight: () => this.screens.frameHeight,
       send: input => this.send(input), beforeInput: () => this.controlView.flush(),
       // Zooming asks for sharper frames once it settles (a reconnect without a gap).
-      zoom: { scale: () => this.screens.magnification, zoomBy: (factor, x, y) => this.screens.zoomBy(factor, x, y), panBy: (dx, dy) => this.screens.panBy(dx, dy),
-        settle: () => { this.screens.settle(); this.onResize(); } } });
+      zoom: { scale: () => this.screens.magnification, zoomBy: (factor, x, y) => { this.screens.zoomBy(factor, x, y); this.markZoom(); }, panBy: (dx, dy) => this.screens.panBy(dx, dy),
+        settle: () => { this.screens.settle(); this.markZoom(); this.onResize(); } } });
     document.addEventListener("visibilitychange", this.onVisibility);
     window.addEventListener("resize", this.onResize);
   }
@@ -221,8 +221,12 @@ class DesktopView {
         name ? t("desktopDisplayNamed", { number: index + 1, name }) : t("desktopDisplay", { number: index + 1 })))]);
   }
 
+  /** Decision 0056: while watching an unzoomed screen, a vertical swipe on it scrolls the page (the app shell's CSS reads this mark). */
+  private markZoom() { this.stage.toggleAttribute("data-zoomed", this.screens.magnification > 1.01); }
+
   private zoom(id: number | undefined) {
     this.screens.zoomTo(id);
+    this.markZoom();
     for (const button of this.strip.querySelectorAll<HTMLElement>("button")) button.setAttribute("aria-pressed", String(button.dataset.display === String(id ?? "all")));
   }
 

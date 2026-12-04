@@ -11,6 +11,20 @@ export type Haptic = "selection" | "light" | "medium" | "success" | "warning" | 
 /** The iPhone app (build 7+) turns these into the system's haptics; elsewhere they do nothing. */
 export function haptic(kind: Haptic) { if (appShellOn()) nativeShell()?.haptic?.(kind); }
 
+let tracking = false;
+/** Like Muse, focus rings are for keyboards, but WebKit on the iPhone rings what script focuses after a tap (a dialog's first button, a menu's first item).
+ * The root says "touch" after a finger or pen until a key that moves focus (Tab, or an arrow, Enter or Space outside a text field); the CSS hides rings meanwhile. */
+export function trackInput() {
+  if (tracking) return;
+  tracking = true;
+  const root = document.documentElement;
+  document.addEventListener("pointerdown", event => { if (event.pointerType === "mouse") delete root.dataset.input; else root.dataset.input = "touch"; }, { capture: true, passive: true });
+  document.addEventListener("keydown", event => {
+    const typing = !!(event.target as Element | null)?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+    if (event.key === "Tab" || (!typing && (event.key.startsWith("Arrow") || event.key === "Enter" || event.key === " "))) delete root.dataset.input;
+  }, { capture: true, passive: true });
+}
+
 export type PageKey = "feed" | "ideas" | "goals" | "computer" | "library";
 export type Where = { chat: boolean; page: PageKey | null; space: string | null };
 export type Connector = { domain: string; name: string; faviconUrl: string | null };

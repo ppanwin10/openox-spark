@@ -63,7 +63,7 @@ import { closeDesktopView, renderDesktop } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
-import { appHeader, haptic, renderSidebar as renderShellSidebar, spaceMoves, swipeSidebar, updateTabbar, type Connector, type ShellHost, type Where } from "./app-shell";
+import { appHeader, haptic, renderSidebar as renderShellSidebar, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Connector, type ShellHost, type Where } from "./app-shell";
 import type { InboxNotice, ProactiveConversation, Space } from "@openox/agent/linux";
 import { noticeConversationID } from "../../../packages/agent/src/adapters/linux/notice-target";
 import { clearSearchHighlight, closeMuseSearch, highlightSearch } from "./search";
@@ -514,6 +514,7 @@ async function loadSettings() {
     document.documentElement.toggleAttribute("data-app-shell", appShell());
     // The iPhone app (build 7+) lets the page reach under the status bar; the page keeps its controls clear of it.
     nativeShell()?.edgeToEdge?.(appShell());
+    if (appShell()) trackInput();
   }
   if (!proactiveMode()) { foregroundRequest++; clearForegroundNotices(); }
   applyMuseAccent(museMode());
@@ -1444,6 +1445,7 @@ function updatePresence(view: View | null) {
 }
 
 function clearChatView() {
+  chatLayout?.disconnect(); chatLayout = undefined;
   cancelDictation();
   blockCache.clear();
   transcriptRoot = undefined;
@@ -1600,6 +1602,18 @@ function wantsAutomaticAgentPanel() {
   return localStorage.getItem(`ox.agentPanel.${settings.profile.id}`) !== "closed";
 }
 
+/** Decision 0056: on a phone the agent's sheet slides away from where it is (mid-drag too) and its dim fades, as Muse's does, instead of vanishing. */
+function slideAway(sheet: HTMLElement) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { sheet.remove(); return; }
+  sheet.inert = true;
+  sheet.setAttribute("data-closing", "");
+  sheet.style.transition = "transform 0.26s cubic-bezier(0.4, 0, 1, 1), box-shadow 0.26s ease-out";
+  sheet.getBoundingClientRect();
+  sheet.style.transform = "translateY(100%)";
+  sheet.style.boxShadow = "0 0 0 100vmax rgb(0 0 0 / 0)";
+  setTimeout(() => sheet.remove(), 280);
+}
+
 function showAgentPanel(tab: AgentTab | null, moveFocus: boolean) {
   attentionEpoch++;
   const wasOpen = state.agent !== null, shell = app.querySelector<HTMLElement>(".muse-shell");
@@ -1613,7 +1627,8 @@ function showAgentPanel(tab: AgentTab | null, moveFocus: boolean) {
   }
   state.agent = tab;
   closeMuseAgent();
-  previous?.remove();
+  if (previous instanceof HTMLElement && !tab && appShell() && matchMedia("(max-width: 599px)").matches) slideAway(previous);
+  else previous?.remove();
   shell?.setAttribute("data-agent", tab ? "open" : "closed");
   if (tab) shell?.setAttribute("data-agent-tab", tab); else shell?.removeAttribute("data-agent-tab");
   if (tab) {
@@ -1847,11 +1862,13 @@ function renderChat() {
   scroller.addEventListener("scroll", updateJump, { passive: true });
   // Rich pages: older messages fade out under the top edge once the chat is scrolled, like Muse.
   scroller.addEventListener("scroll", () => scroller.toggleAttribute("data-scrolled", scroller.scrollTop > 4), { passive: true });
-  jump = h("button", { type: "button", className: "jump", "aria-label": t("scrollToBottom"), title: t("scrollToBottom"), "data-testid": "scroll-bottom", onclick: () => scrollToEnd(true) }, icon("down", 18));
+  jump = h("button", { type: "button", className: "jump", "aria-label": t("scrollToBottom"), title: t("scrollToBottom"), "data-testid": "scroll-bottom",
+    onpointerdown: keepComposerFocus, onmousedown: keepComposerFocus, onclick: () => scrollToEnd(true) }, icon("down", 18));
   browserPanel?.dispose(); browserPanel = undefined;
   const stage = h("div", { className: "chat-stage" }, scroller, jump);
   if (presenceMode() && !appShell()) stage.append(agentPresence());
   main!.replaceChildren(header, stage, renderComposer(id));
+  watchChatLayout(main!);
   if (state.settings?.features?.browserJobs === true) showComputer();
   if (id !== null && state.settings?.features?.browserJobs === true) {
     // Rich pages with presence: Muse's floating Browser pill on every width; otherwise the phone bar only.
@@ -2697,6 +2714,28 @@ async function stop() {
 }
 
 function contentEnd(scroller: HTMLElement) { return Math.max(0, scroller.scrollHeight - (spacer?.offsetHeight ?? 0) - scroller.clientHeight); }
+/** Decision 0056: a list showing its newest message keeps showing it when the keyboard, the floating message box or the window changes its size. */
+function keepEnd() {
+  const scroller = transcriptRoot?.parentElement;
+  if (scroller && !searchAnchor && !(anchor && anchor.id === state.view?.summary.id)) scroller.scrollTop = contentEnd(scroller);
+}
+let chatLayout: ResizeObserver | undefined;
+/** App shell: the floating message box's height is the space the newest message settles above, and a list at its newest message stays there as sizes change. */
+function watchChatLayout(element: HTMLElement) {
+  chatLayout?.disconnect(); chatLayout = undefined;
+  const wrap = element.querySelector<HTMLElement>(":scope > .composer-wrap"), scroller = transcriptRoot?.parentElement;
+  if (!appShell() || !wrap || !scroller) return;
+  chatLayout = new ResizeObserver(() => {
+    const follow = atEnd, cover = `${Math.round(wrap.offsetHeight)}px`;
+    if (element.style.getPropertyValue("--app-cover-bottom") !== cover) element.style.setProperty("--app-cover-bottom", cover);
+    layoutSpacer();
+    if (follow) keepEnd();
+    updateJump();
+  });
+  chatLayout.observe(wrap); chatLayout.observe(scroller);
+}
+/** App shell: Jump to bottom and similar buttons leave the keyboard up while the message box has focus. */
+const keepComposerFocus = (event: Event) => { if (appShell() && composerRefs && document.activeElement === composerRefs.textarea) event.preventDefault(); };
 
 function updateJump() {
   const scroller = transcriptRoot?.parentElement;
@@ -2743,7 +2782,9 @@ function layoutSpacer() {
   const scroller = transcriptRoot?.parentElement;
   if (!scroller || !spacer) return;
   const target = anchor && anchor.id === state.view?.summary.id && !main?.classList.contains("empty") ? lastUserBubble() : undefined;
-  const height = target ? Math.max(0, scroller.clientHeight - 16 - presenceCover(scroller) - (spacer.offsetTop - target.offsetTop)) : 0;
+  // App shell: the floating message box covers the bottom of the list, and the transcript's padding already makes room for it.
+  const cover = appShell() && transcriptRoot ? parseFloat(getComputedStyle(transcriptRoot).paddingBottom) || 0 : 0;
+  const height = target ? Math.max(0, scroller.clientHeight - 16 - presenceCover(scroller) - cover - (spacer.offsetTop - target.offsetTop)) : 0;
   if (spacer.offsetHeight !== Math.round(height)) spacer.style.height = `${Math.round(height)}px`;
 }
 
@@ -3768,7 +3809,7 @@ document.addEventListener("keydown", event => {
   else if (event.key === ",") { event.preventDefault(); go("#/settings"); }
   else if (event.key === "/") { event.preventDefault(); void shortcuts(); }
 });
-window.addEventListener("resize", () => { layoutSpacer(); updateJump(); });
+window.addEventListener("resize", () => { const follow = appShell() && atEnd; layoutSpacer(); if (follow) keepEnd(); updateJump(); });
 
 // Phones: while the on-screen keyboard is up, fit the app to the visible area (iOS Safari otherwise pans the whole page up and sideways) and let CSS hide the tab bar.
 (() => {
@@ -3776,13 +3817,15 @@ window.addEventListener("resize", () => { layoutSpacer(); updateJump(); });
   if (!view || !matchMedia("(hover: none)").matches) return;
   const root = document.documentElement;
   const update = () => {
+    // App shell: capture "at the newest message" before the keyboard changes the list's size.
+    const follow = appShell() && atEnd;
     const typing = !!document.activeElement?.matches("input, textarea, [contenteditable='true'], [contenteditable='']");
     // iOS 26 shrinks innerHeight together with the visual viewport, so compare with the page's full height.
     const open = typing && root.clientHeight - view.height > 120;
     root.toggleAttribute("data-keyboard", open);
     if (open) { root.style.setProperty("--app-height", `${Math.round(view.height)}px`); if (scrollY || view.offsetTop) requestAnimationFrame(() => scrollTo(0, 0)); }
     else root.style.removeProperty("--app-height");
-    layoutSpacer(); updateJump();
+    layoutSpacer(); if (follow) keepEnd(); updateJump();
   };
   view.addEventListener("resize", update); view.addEventListener("scroll", update);
   addEventListener("focusin", () => requestAnimationFrame(update)); addEventListener("focusout", () => setTimeout(update, 50));

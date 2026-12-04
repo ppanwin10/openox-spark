@@ -3935,6 +3935,22 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
   - **AS-13:** the iPhone app on Simulator `ox-1` against an isolated Host. Edge to edge (the Space's colour reaches the status bar), the tabs, the sidebar and a full-bleed Space, and the haptics in the app's log, in English light and Chinese dark, recorded.
   - **AS-14:** the QA Mac app with its own Host. The sidebar column with no rail; ≡ shows the floating tab bar; Chinese.
 
+**The app shell, second and third rounds (2026-12-03, AS-15–AS-26, decision 0056):** the owner's review ("run the e2e screenshot reviews on each pages, animations and navigations, dialogs, bottom sheets on all pages and features") and a recorded journey in the real iPhone app.
+- **Safe areas (AS-15, AS-16, AS-16b):** with the iPhone app edge to edge, Settings and its pages, tall cards and bottom sheets keep their headers below the status bar and their ends above the home indicator. The full-screen file and diagram viewers, the image lightbox and the side product panel keep their own size.
+- **Computer page (AS-17):** no page padding inside the Screen sharing card. Watching an unzoomed screen, a swipe on it scrolls the page; two fingers still zoom it, and a zoomed or controlled screen takes every touch.
+- **Chat (AS-18/19):** the message box floats over the chat with the tab bar, and messages fade under both and under the glass header. If the list was at its newest message when the keyboard opens, it stays there; otherwise its place is kept. The list scrolls with the keyboard up, and Jump to the latest keeps the keyboard.
+- **Space ⋯ (AS-20):** no Pin/Unpin Space; Move and Hide cover it.
+- **Agent sheet (AS-22):** a tap on the dimmed page only closes it; it used to press what was under it too, so a tap on the avatar opened it again. Toasts and alerts above the dim still work. A flick down, or a drag the system cancels, closes it, and it slides away from where it is.
+- **Menus (AS-23):** a hairline between groups, not iOS's heavy default rule.
+- **Focus (AS-24):** after a tap, what the page focuses (a dialog's first button, a menu's first item) shows no ring; Tab, or an arrow, Enter or Space outside a text field, brings rings back.
+- **Settings motion (AS-25):** on phones a page pushes in from the right and Back slides the list in from the left; nothing animates on opening or with reduced motion.
+- **VoiceOver:** the header avatar's picture no longer takes touches, so VoiceOver finds the avatar's button there instead of the message behind the header.
+- **iPhone app (build 8):** no web form bar (previous, next, Done) above the keyboard while the app shell is on.
+- **Tests:**
+  - **AS-01–AS-25** (Chromium, `app-shell.test.ts`) 17/17; each check added in these rounds failed before its change.
+  - **AS-21 and AS-26:** the iPhone app on Simulator `ox-1` (iPhone 16 Pro), recorded. The journey pairs by link, then covers chat with the real software keyboard, the tabs, the sidebar, a Space and its menu, Settings, Search, the agent's sheet, menus, Feed, Goals, the Computer page and pairing, Library, a long-press move and a new chat, in English light and Chinese dark. 54/54, read with text recognition and VoiceOver hit-testing; the screens and the recording's motion were reviewed.
+  - **Not run:** a pinch in the Simulator (idb has no multi-touch) and a physical iPhone.
+
 ## Computer use packet CU (decision 0049, planned)
 
 `OPENOX_COMPUTER_USE` (default off; needs the remote-control bridge). The agent uses desktop apps with the Browser rules (0045). The tools mirror browser jobs: `ox.computer.observe`, `ox.computer.act` and `ox.computer.open_app`. The bridge gains request and reply messages with IDs. The design and full steps are in the business repository's computer control plan. C1 (the Host side) and C2/C3 (rules, visibility and interruptions) results are in the execution record below.

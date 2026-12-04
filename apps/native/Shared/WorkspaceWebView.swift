@@ -141,7 +141,13 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     }
 
     // A page that leaves or reloads takes its full-screen control with it.
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { if !isPopup { model.fullControl = false; model.edgeToEdge = false } }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard !isPopup else { return }
+        model.fullControl = false; model.edgeToEdge = false
+        #if os(iOS)
+        FormBar.show(in: webView)
+        #endif
+    }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { navigationFailed(error) }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { navigationFailed(error) }
 
@@ -250,7 +256,12 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
               let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
         if action == "hosts" { model.sheet = .hosts }
         if action == "full-control", !isPopup { model.fullControl = body["on"] as? Bool == true }
-        if action == "edge-to-edge", !isPopup { model.edgeToEdge = body["on"] as? Bool == true }
+        if action == "edge-to-edge", !isPopup {
+            model.edgeToEdge = body["on"] as? Bool == true
+            #if os(iOS)
+            if let webView { if model.edgeToEdge { FormBar.hide(in: webView) } else { FormBar.show(in: webView) } }
+            #endif
+        }
         #if os(iOS)
         if action == "haptic", let kind = body["kind"] as? String { Haptics.play(kind) }
         #endif

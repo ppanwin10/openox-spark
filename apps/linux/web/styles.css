@@ -2859,13 +2859,15 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 
 /* Decision 0056: the Muse app shell — a floating glass tab bar, one sidebar (Tabs, Spaces, Connectors, Side chats), a glass header and full-bleed Spaces */
 :root[data-app-shell] {
+  --app-safe-top: var(--safe-top);
+  --app-safe-bottom: var(--safe-bottom);
   --app-side-w: 288px;
   --app-drawer-w: min(84vw, 336px);
   --app-header-h: 92px;
-  --app-top: calc(env(safe-area-inset-top, 0px) + var(--app-header-h));
+  --app-top: calc(var(--app-safe-top) + var(--app-header-h));
   --app-tabbar-h: 58px;
   --app-tabbar-gap: 10px;
-  --app-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--app-tabbar-h) + var(--app-tabbar-gap) * 2);
+  --app-bottom: calc(var(--app-safe-bottom) + var(--app-tabbar-h) + var(--app-tabbar-gap) * 2);
   --app-sidebar-bg: var(--bg);
   --app-glass-bg: light-dark(rgba(255, 255, 255, 0.7), rgba(46, 46, 50, 0.62));
   --app-glass-strong: light-dark(rgba(255, 255, 255, 0.92), rgba(44, 44, 48, 0.9));
@@ -2894,7 +2896,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .shell.muse-shell.app-shell { position: relative; }
 :root[data-app-shell] .shell.app-shell > .sidebar.app-sidebar { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0; background: var(--app-sidebar-bg); overflow: hidden; }
 :root[data-app-shell] .shell.app-shell > .app-header { position: relative; z-index: 20; display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: start; column-gap: 8px;
-  height: var(--app-top); padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px 0; box-sizing: border-box; pointer-events: none; }
+  height: var(--app-top); padding: calc(var(--app-safe-top) + 10px) 14px 0; box-sizing: border-box; pointer-events: none; }
 :root[data-app-shell] .shell.app-shell > .app-header > * { pointer-events: auto; }
 :root[data-app-shell] .shell.app-shell[data-context="space"] .app-menu-button { visibility: hidden; }
 :root[data-app-shell] .shell.app-shell > .app-tabbar { z-index: 25; }
@@ -2910,7 +2912,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-app-shell] .shell.app-shell > :is(.main, .muse-workbench) { position: absolute; inset: 0; z-index: 2; padding-bottom: 0;
     transition: transform 0.42s var(--app-spring), border-radius 0.42s var(--app-spring), box-shadow 0.42s var(--app-spring); }
   :root[data-app-shell] .shell.app-shell > .app-header { position: absolute; top: 0; left: 0; right: 0; transition: transform 0.42s var(--app-spring); }
-  :root[data-app-shell] .shell.app-shell > .app-tabbar { position: absolute; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom, 0px) + var(--app-tabbar-gap)); margin-inline: auto;
+  :root[data-app-shell] .shell.app-shell > .app-tabbar { position: absolute; left: 0; right: 0; bottom: calc(var(--app-safe-bottom) + var(--app-tabbar-gap)); margin-inline: auto;
     transition: transform 0.42s var(--app-spring), opacity 0.2s; }
   :root[data-app-shell] .shell.app-shell > .scrim { position: absolute; inset: 0; z-index: 35; display: block; background: transparent; opacity: 1; visibility: hidden; pointer-events: none;
     touch-action: pan-y; transition: transform 0.42s var(--app-spring), visibility 0s 0.42s; }
@@ -2950,7 +2952,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .app-avatar { pointer-events: auto; width: 52px; height: 52px; padding: 0; border: 0; border-radius: 50%; overflow: hidden; background: light-dark(#F2F2F2, #2C2C2E);
   cursor: pointer; box-shadow: 0 6px 18px light-dark(rgba(24, 39, 75, 0.12), rgba(0, 0, 0, 0.45)); transition: transform 0.2s var(--app-bounce); -webkit-tap-highlight-color: transparent; }
 :root[data-app-shell] .app-avatar:active { transform: scale(0.92); }
-:root[data-app-shell] .app-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
+:root[data-app-shell] .app-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
 :root[data-app-shell] .app-name-pill { pointer-events: auto; position: relative; margin-top: -9px; display: flex; flex-direction: column; align-items: center; max-width: min(72vw, 420px);
   padding: 3px 12px; border-radius: 14px; font-size: 13px; line-height: 18px; font-weight: 600; text-align: center; background: var(--app-glass-strong); }
 :root[data-app-shell] .app-name-pill .agent-presence-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2977,7 +2979,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 
 /* Sidebar: the agent's name, small grey section labels, quiet rows, and a glass bar for Settings, Search and New chat */
 :root[data-app-shell] .app-sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
-  padding: calc(env(safe-area-inset-top, 0px) + 22px) 12px calc(env(safe-area-inset-bottom, 0px) + 96px); }
+  padding: calc(var(--app-safe-top) + 22px) 12px calc(var(--app-safe-bottom) + 96px); }
 :root[data-app-shell] .app-sidebar-scroll::-webkit-scrollbar { display: none; }
 :root[data-app-shell] .app-sidebar-title { margin: 4px 10px 14px; overflow: hidden; color: var(--text); font: 700 28px/34px var(--font-rounded, var(--font)); letter-spacing: -0.4px;
   text-overflow: ellipsis; white-space: nowrap; }
@@ -3010,9 +3012,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .app-sidebar .conversation-row .row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :root[data-app-shell] .app-sidebar .conversation-row.active { background: var(--app-row-selected); }
 :root[data-app-shell] .app-sidebar .conversation-list > .empty-list { margin: 4px 10px; color: var(--text-secondary); font-size: 14px; }
-:root[data-app-shell] .app-sidebar::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: calc(env(safe-area-inset-bottom, 0px) + 84px); pointer-events: none;
+:root[data-app-shell] .app-sidebar::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--app-safe-bottom) + 84px); pointer-events: none;
   background: linear-gradient(color-mix(in srgb, var(--app-sidebar-bg) 0%, transparent), var(--app-sidebar-bg) 55%); }
-:root[data-app-shell] .app-sidebar-bar { position: absolute; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); z-index: 2; display: flex; align-items: center; gap: 10px; }
+:root[data-app-shell] .app-sidebar-bar { position: absolute; left: 12px; right: 12px; bottom: calc(var(--app-safe-bottom) + 12px); z-index: 2; display: flex; align-items: center; gap: 10px; }
 :root[data-app-shell] .app-search { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 16px; border-radius: 22px; cursor: pointer;
   background: var(--app-glass-bg); -webkit-backdrop-filter: var(--app-glass-filter); backdrop-filter: var(--app-glass-filter); border: 0.5px solid var(--app-glass-border);
   box-shadow: var(--app-glass-shadow), var(--app-glass-shine); color: var(--text-secondary); font: 400 16px/22px var(--font); text-align: left; -webkit-tap-highlight-color: transparent;
@@ -3022,7 +3024,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 
 /* Chat: messages scroll under the header; the chat's own actions sit top right in a glass capsule; the composer floats above the tab bar */
 :root[data-app-shell] .shell.app-shell .conversation-header { position: static; }
-:root[data-app-shell] .shell.app-shell .muse-chat-header { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 10px); right: 14px; left: auto; z-index: 21; width: auto; height: auto;
+:root[data-app-shell] .shell.app-shell .muse-chat-header { position: absolute; top: calc(var(--app-safe-top) + 10px); right: 14px; left: auto; z-index: 21; width: auto; height: auto;
   min-height: 0; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; }
 :root[data-app-shell] .shell.app-shell .muse-chat-header > .topbar-start { display: none; }
 :root[data-app-shell] .shell.app-shell .muse-chat-header > .muse-chat-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -3041,7 +3043,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .turn.user .bubble { background: var(--bubble); color: var(--bubble-text); }
 
 /* Pages scroll under the glass header and tab bar */
-:root[data-app-shell] .shell.app-shell > :is(.main, .muse-workbench) :is(.page, .computer-page, .muse-goals-page, .muse-library-page, .muse-discovery-page, .muse-desktop-page) {
+:root[data-app-shell] .shell.app-shell > :is(.main, .muse-workbench) > :is(.page, .computer-page, .muse-goals-page, .muse-library-page, .muse-discovery-page, .muse-desktop-page) {
   padding-top: calc(var(--app-top) + 4px); padding-bottom: calc(var(--app-bottom) + 16px); scroll-padding-top: var(--app-top); }
 :root[data-app-shell] .discovery-context-icon, :root[data-app-shell] .muse-discovery-page ~ .discovery-context-icon { display: none; }
 :root[data-app-shell] .discovery-heading { padding-left: 0; }
@@ -3054,7 +3056,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 
 /* Spaces open full-bleed; only their ⋯ stays, as a glass button top right */
 :root[data-app-shell] .shell.app-shell .muse-space-page.rich { position: relative; height: 100%; padding: 0; overflow: hidden; }
-:root[data-app-shell] .muse-space-page.rich > .space-bar { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 10px); right: 14px; z-index: 21; display: flex; width: auto; height: auto;
+:root[data-app-shell] .muse-space-page.rich > .space-bar { position: absolute; top: calc(var(--app-safe-top) + 10px); right: 14px; z-index: 21; display: flex; width: auto; height: auto;
   margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
 :root[data-app-shell] .muse-space-page.rich > .space-bar > :not([data-testid="space-menu"], h1) { display: none; }
 :root[data-app-shell] .muse-space-page.rich > .space-bar > h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -3099,3 +3101,50 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .shell.app-shell .muse-chat-header { max-width: calc(50% - 48px); justify-content: flex-end; }
 :root[data-app-shell] .shell.app-shell .muse-chat-header > .topbar-actions { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 :root[data-app-shell] .shell.app-shell .muse-chat-header .model-chip { flex: 0 1 auto; min-width: 0; max-width: 160px; }
+
+/* iPhone app (edge to edge): full-screen Settings, tall cards and bottom sheets stay clear of the status bar and the home indicator */
+@media (max-width: 899px) {
+  :root[data-app-shell] .settings-dialog.muse-settings .settings-nav { padding-top: calc(var(--app-safe-top) + 16px); padding-bottom: calc(var(--app-safe-bottom) + 16px); }
+  :root[data-app-shell] .settings-dialog.muse-settings .settings-head { padding-top: var(--app-safe-top); min-height: calc(60px + var(--app-safe-top)); }
+  :root[data-app-shell] .settings-dialog.muse-settings .settings-body { padding-bottom: calc(var(--app-safe-bottom) + 24px); }
+  :root[data-app-shell] dialog.dialog[open]:not(.sheet, .feed-image-viewer) { top: var(--app-safe-top); bottom: var(--app-safe-bottom); max-height: calc(100dvh - var(--app-safe-top) - var(--app-safe-bottom) - 24px); }
+  /* The full-screen viewers keep their own height (their bars already clear the status bar), as does the product panel where it's a side panel */
+  :root[data-app-shell] .dialog.sheet:not(.file-viewer, .diagram-viewer, .product-panel) { max-height: calc(100dvh - var(--app-safe-top) - 12px); padding-bottom: var(--app-safe-bottom); }
+}
+@media (max-width: 699px) { :root[data-app-shell] .dialog.sheet.product-panel { max-height: calc(100dvh - var(--app-safe-top) - 12px); padding-bottom: var(--app-safe-bottom); } }
+
+/* The message box floats over the chat with the tab bar: messages run beneath both, and the newest one settles just above the message box */
+:root[data-app-shell] .shell.app-shell > :is(.main, .muse-context-chat) > .composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; pointer-events: none; }
+:root[data-app-shell] .shell.app-shell > :is(.main, .muse-context-chat) > .composer-wrap > * { pointer-events: auto; }
+:root[data-app-shell] .shell.app-shell .chat-stage > .scroller > .transcript { padding-bottom: calc(var(--app-cover-bottom, 0px) + 8px); }
+:root[data-app-shell] .shell.app-shell .chat-stage > .jump { bottom: calc(var(--app-cover-bottom, 0px) + 12px); }
+
+/* Scroll edges, as on iOS: messages fade out where they pass under the glass header and under the floating message box and tab bar */
+:root[data-app-shell] .shell.app-shell .chat-stage > .scroller, :root[data-app-shell] .shell.app-shell .chat-stage > .scroller[data-scrolled] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent calc(var(--app-top) - 20px), #000 calc(var(--app-top) + 4px), #000 calc(100% - var(--app-cover-bottom, 0px) + 6px), transparent calc(100% - var(--app-cover-bottom, 0px) + 36px));
+  mask-image: linear-gradient(to bottom, transparent calc(var(--app-top) - 20px), #000 calc(var(--app-top) + 4px), #000 calc(100% - var(--app-cover-bottom, 0px) + 6px), transparent calc(100% - var(--app-cover-bottom, 0px) + 36px)); }
+
+/* Pages fade the same way where they pass under the glass header and the floating tab bar; pages with the shared top bar start below the header, so only their bottom fades */
+@media (max-width: 899px) { :root[data-app-shell] { --app-page-bottom: var(--app-bottom); } }
+@media (min-width: 900px) { :root[data-app-shell] .shell.app-shell[data-collapsed="true"] { --app-page-bottom: calc(var(--app-tabbar-h) + 30px); } }
+:root[data-app-shell] .shell.app-shell > :is(.main, .muse-workbench) > :is(.computer-page, .muse-goals-page, .muse-library-page, .muse-discovery-page, .muse-desktop-page) {
+  -webkit-mask-image: linear-gradient(to bottom, transparent calc(var(--app-top) - 20px), #000 calc(var(--app-top) + 4px), #000 calc(100% - var(--app-page-bottom, 0px)), transparent calc(100% - var(--app-page-bottom, 0px) + 28px));
+  mask-image: linear-gradient(to bottom, transparent calc(var(--app-top) - 20px), #000 calc(var(--app-top) + 4px), #000 calc(100% - var(--app-page-bottom, 0px)), transparent calc(100% - var(--app-page-bottom, 0px) + 28px)); }
+:root[data-app-shell] .shell.app-shell > :is(.main, .muse-workbench) > .page {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--app-page-bottom, 0px)), transparent calc(100% - var(--app-page-bottom, 0px) + 28px));
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--app-page-bottom, 0px)), transparent calc(100% - var(--app-page-bottom, 0px) + 28px)); }
+/* Computer page: watching an unzoomed screen, a vertical swipe on it scrolls the page; zoomed or in control, every touch goes to the screen */
+:root[data-app-shell] .muse-desktop-page[data-mode="watch"] .desktop-stage:not([data-zoomed]) { touch-action: pan-y; }
+/* Menus: a hairline between groups, as in Muse (without it, iOS draws its heavy default rule) */
+:root[data-app-shell] .menu > hr { height: 0; margin: 5px 10px; border: 0; border-top: 0.5px solid light-dark(rgba(60, 60, 67, 0.29), rgba(84, 84, 88, 0.65)); }
+/* Like Muse, focus rings are for keyboards: after a tap, what script focuses (a dialog's first button, a menu's first item) shows none */
+:root[data-app-shell][data-input="touch"] :focus-visible { outline-color: transparent !important; }
+:root[data-app-shell][data-input="touch"] .menu-item:focus-visible { background: transparent; }
+:root[data-app-shell][data-input="touch"] .muse-desktop-page[data-mode="watch"] .desktop-stage:focus-visible { box-shadow: none; }
+/* Settings on a phone: a page pushes in from the right and Back brings the list in from the left, as in Muse */
+@media (max-width: 899px) and (prefers-reduced-motion: no-preference) {
+  :root[data-app-shell] .settings-dialog.muse-settings[data-move="push"] > :is(.settings-main, .settings-nav) { animation: app-push 0.36s var(--app-spring); }
+  :root[data-app-shell] .settings-dialog.muse-settings[data-move="pop"] > :is(.settings-main, .settings-nav) { animation: app-pop 0.36s var(--app-spring); }
+}
+@keyframes app-push { from { opacity: 0; transform: translateX(40%); } }
+@keyframes app-pop { from { opacity: 0; transform: translateX(-30%); } }

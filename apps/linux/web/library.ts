@@ -725,7 +725,8 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
           onclick: () => menu(more, [
             ...(extra?.(space) ?? []),
             ...(space.missing ? [] : [{ label: t("spManage"), icon: "gear" as const, testID: "space-manage", run: manage, separatorBefore: !!extra }, { label: t("pageReload"), icon: "reload" as const, testID: "space-refresh", run: reload }]),
-            ...spaceActions(space, mutate, () => { location.hash = libraryHash(); })]) }, icon("more"));
+            // The app shell's Move and Hide place the Space, so its older Pin/Unpin is left out.
+            ...spaceActions(space, mutate, () => { location.hash = libraryHash(); }).filter(item => !extra || item.testID !== "space-menu-pin")]) }, icon("more"));
         heading.className = "space-bar";
         heading.replaceChildren(...(discuss ? [h("button", { type: "button", className: "icon-button", "aria-label": t("discoveryOpenSide"), "data-testid": "space-discuss", onclick: discuss }, icon("sidebar", 20))] : []),
           h("h1", { "data-testid": "space-title" }, space.name), more,

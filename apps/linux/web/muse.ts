@@ -325,6 +325,16 @@ export function switchMuseAgentTab(tab: AgentTab) {
   void renderAgentBody(current.element, current.host, tab);
   return true;
 }
+/** The click that ends this press, if one follows, goes nowhere. */
+function swallowClick(pointerId: number) {
+  const swallow = (event: Event) => { event.preventDefault(); event.stopPropagation(); };
+  const up = (event: PointerEvent) => { if (event.pointerId === pointerId) { stopUp(); setTimeout(done, 400); } };
+  const stopUp = () => { document.removeEventListener("pointerup", up, true); document.removeEventListener("pointercancel", up, true); };
+  const done = () => { stopUp(); document.removeEventListener("click", swallow, true); };
+  document.addEventListener("click", swallow, { capture: true, once: true });
+  document.addEventListener("pointerup", up, true); document.addEventListener("pointercancel", up, true);
+  setTimeout(done, 5_000);
+}
 export function museAgent(host: MuseHost, tab: AgentTab) {
   if (panel) closeMuseAgent();
   const element = h("aside", { className: "muse-agent", "aria-label": t("museAgent"), "data-testid": "muse-agent", "data-tab": tab });
@@ -335,10 +345,25 @@ export function museAgent(host: MuseHost, tab: AgentTab) {
     // The handle is also the sheet's labelled Close button for keyboards and screen readers (the hero with the X is hidden on phones).
     const handle = h("button", { type: "button", className: "muse-agent-handle", "aria-label": t("close"), title: t("close"), "data-testid": "muse-agent-handle", onclick: () => { if (!dragged) close(); } });
     let dragged = false;
-    let start: number | null = null;
-    handle.addEventListener("pointerdown", event => { start = event.clientY; dragged = false; handle.setPointerCapture(event.pointerId); });
-    handle.addEventListener("pointermove", event => { if (start !== null) element.style.transform = `translateY(${Math.max(0, event.clientY - start)}px)`; });
-    const end = (event: PointerEvent) => { if (start === null) return; const moved = event.clientY - start; start = null; element.style.transform = ""; dragged = Math.abs(moved) > 6; if (moved > 80) close(); };
+    let start: number | null = null, last = 0, lastAt = 0, speed = 0;
+    handle.addEventListener("pointerdown", event => { start = last = event.clientY; lastAt = event.timeStamp; speed = 0; dragged = false; handle.setPointerCapture(event.pointerId); });
+    handle.addEventListener("pointermove", event => {
+      if (start === null) return;
+      if (event.timeStamp > lastAt) speed = (event.clientY - last) / (event.timeStamp - lastAt);
+      last = event.clientY; lastAt = event.timeStamp;
+      element.style.transform = `translateY(${Math.max(0, event.clientY - start)}px)`;
+    });
+    const end = (event: PointerEvent) => {
+      if (start === null) return;
+      // Decision 0056: a cancelled drag counts from where the finger last was, and a flick down (still moving when it lifts) closes the sheet too.
+      const shell = document.documentElement.hasAttribute("data-app-shell");
+      const moved = (shell && event.type === "pointercancel" ? last : event.clientY) - start, flick = event.timeStamp - lastAt < 120 && speed > 0.3;
+      const closing = moved > 80 || (shell && moved > 24 && flick);
+      start = null; dragged = Math.abs(moved) > 6;
+      // The app shell slides a closing sheet away from where the finger left it.
+      if (!(shell && closing)) element.style.transform = "";
+      if (closing) close();
+    };
     handle.addEventListener("pointerup", end); handle.addEventListener("pointercancel", end);
     element.append(handle);
     const signal = panel.lifetime.signal;
@@ -348,6 +373,8 @@ export function museAgent(host: MuseHost, tab: AgentTab) {
     setTimeout(() => document.addEventListener("pointerdown", event => {
       if (!phone() || !element.isConnected || element.contains(event.target as Node) || (event.target as Element).closest?.("dialog, .menu, .viewer")) return;
       event.preventDefault(); close();
+      // Decision 0056: a tap on the dimmed page only closes the sheet; it doesn't also press the button under it. Toasts and alerts float above the dim, so theirs still work.
+      if (document.documentElement.hasAttribute("data-app-shell") && (event.target as Element).closest?.(".muse-shell")) swallowClick(event.pointerId);
     }, { signal, capture: true }), 0);
   }
   const hero = h("header", { className: "muse-agent-hero" },
