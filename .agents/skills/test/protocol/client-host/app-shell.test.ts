@@ -88,7 +88,8 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }) });
     const post = (path: string, body: unknown) => native(`${origin}${path}`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body) });
     const mac = (await post("/api/local-workspace", { grant: host.devices.createWorkspaceGrant().grant, name: "Mac browser" })).headers.get("set-cookie")!.split(";")[0]!;
-    await host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"], images: true });
+    // A long model name, like the owner's, so the chat's capsule has to share the header with the avatar.
+    await host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["gemini-3.8-pro-preview-0925"], images: true });
 
     const { secret } = JSON.parse(await readFile(join(data, "computer-bridge.json"), "utf8")) as { secret: string };
     const bridge = new WebSocket(`ws://127.0.0.1:${port}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
@@ -514,10 +515,12 @@ test("App shell AS-08 every page keeps the header and its own content, with titl
           const bottom = pill.offsetParent ? pill.getBoundingClientRect().bottom : header.bottom;
           const title = [...document.querySelectorAll<HTMLElement>(".shell > .main h1, .shell > .main .library-phone-title")]
             .find(element => element.getBoundingClientRect().width > 10 && getComputedStyle(element).display !== "none");
+          const actions = document.querySelector<HTMLElement>(".muse-chat-header > .topbar-actions, .space-bar > [data-testid='space-menu']")?.getBoundingClientRect();
+          const avatar = document.querySelector<HTMLElement>(".app-avatar")!.getBoundingClientRect();
           return { overflow: document.documentElement.scrollWidth - innerWidth, avatar: header.width, menu: document.querySelector(".app-menu-button")!.getBoundingClientRect().width,
-            gap: title ? title.getBoundingClientRect().top - bottom : null };
+            gap: title ? title.getBoundingClientRect().top - bottom : null, clash: !!actions && actions.width > 0 && actions.left < avatar.right + 4 && actions.right > avatar.left };
         });
-        expect({ hash, width, overflow: layout.overflow }).toEqual({ hash, width, overflow: 0 });
+        expect({ hash, width, overflow: layout.overflow, clash: layout.clash }).toEqual({ hash, width, overflow: 0, clash: false });
         expect(layout.avatar).toBe(52);
         expect(layout.menu).toBe(44);
         if (layout.gap !== null) expect({ hash, width, gap: layout.gap >= 0 }).toEqual({ hash, width, gap: true });

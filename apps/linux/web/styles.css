@@ -3095,3 +3095,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-app-shell] .shell.app-shell:not([data-context]):not([data-drawer="open"]) > .app-edge { position: absolute; top: 0; bottom: 0; left: 0; z-index: 15; display: block; width: 12px; touch-action: none; }
   :root[data-app-shell] .app-sidebar-scroll { touch-action: pan-y; }
 }
+/* The chat's capsule stays in the right half beside the avatar (its width is measured against the page); a long model name shortens instead of running under it */
+:root[data-app-shell] .shell.app-shell .muse-chat-header { max-width: calc(50% - 48px); justify-content: flex-end; }
+:root[data-app-shell] .shell.app-shell .muse-chat-header > .topbar-actions { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+:root[data-app-shell] .shell.app-shell .muse-chat-header .model-chip { flex: 0 1 auto; min-width: 0; max-width: 160px; }
