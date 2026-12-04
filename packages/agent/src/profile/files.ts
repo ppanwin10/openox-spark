@@ -67,9 +67,9 @@ export class ProfileFiles {
   record(path: string, reference = true) { return this.physicalStore().record(path, reference); }
   records(paths: string[]) { return this.physicalStore().records(paths); }
   discard(reference: string, conversation: number) { return this.physicalStore().discard(reference, conversation); }
-  removeChecked(input: FileRemovalRequest, fingerprint: string, admit: () => Promise<void>, signal: AbortSignal) {
+  removeChecked(input: FileRemovalRequest, fingerprint: string, admit: () => Promise<void>, signal: AbortSignal, selectedBytes?: number) {
     if (input.profileId !== this.identity) throw new FileError("permission_denied", "Checked deletion belongs to another Profile");
-    return this.physicalStore().removeChecked(input, fingerprint, admit, signal);
+    return this.physicalStore().removeChecked(input, fingerprint, admit, signal, selectedBytes);
   }
   removalProof(scope: FileRemovalScope, requestId: string, fingerprint: string) {
     if (scope.profileId !== this.identity) throw new FileError("permission_denied", "Removal proof belongs to another Profile");

@@ -196,3 +196,23 @@ test("Uploads AS-35e Files uploads into Profile storage stream up to 1 GiB with 
   expect(await staged(on)).toEqual([]);
   expect(await readdir(join(on.files, "Videos"))).toEqual(["trip.mov"]);
 }, 60_000);
+
+test("Uploads AS-35g with the gate on, a large attachment can be deleted from Library (checked removal fits files up to 1 GiB); with the gate off the standard bounds stand", async () => {
+  type Capability = { available: boolean; version: 1; hostId: string; profileId: string; callerId: string; epoch: number; limits: { files: number; selectedBytes: number; requestBytes: number; receipts: number } };
+  type Row = { path: string | null; removal?: { id: string; path: string; size: number; sha256: string; revision: string } };
+  const capability = async (host: Running) => (await (await call(host, "/api/files/removals")).json()) as Capability;
+  expect((await capability(off)).limits.selectedBytes).toBe(32 * MiB);
+  const scope = await capability(on);
+  expect(scope.limits).toEqual({ files: 20, selectedBytes: 20 * GiB, requestBytes: 32 * 1024, receipts: 1_000 });
+  const id = await conversation(on);
+  expect((await attach(on, id, "clip.mov", pattern(40 * MiB).body)).status).toBe(201);
+  // Library › Videos lists it, with what a checked removal needs.
+  const listing = (await (await call(on, "/api/library?q=&sort=modified&limit=60&category=videos")).json()) as { items: Row[] };
+  const row = listing.items.find(item => item.path === `conversations/${id}/clip.mov`);
+  expect(row?.removal?.size).toBe(40 * MiB);
+  const removed = await json(on, "/api/files/removals", "POST", { version: 1, hostId: scope.hostId, profileId: scope.profileId, callerId: scope.callerId, epoch: scope.epoch,
+    requestId: crypto.randomUUID(), confirmed: true, files: [row!.removal] });
+  expect(removed.status).toBe(200);
+  expect(((await removed.json()) as { receipt: { status: string } }).receipt.status).toBe("committed");
+  expect(await stored(on, id)).toEqual([]);
+}, 60_000);

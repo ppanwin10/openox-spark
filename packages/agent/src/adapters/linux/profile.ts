@@ -17,7 +17,7 @@ import { ConversationPresentation, type ConversationReference } from "../../prof
 import type { ConversationIndexCursor } from "../../profile/conversation-index";
 import { profileMounts } from "../../profile/filesystem";
 import { conversationRecordPath, publicDocument, removableProfileFile } from "../../profile/file-store";
-import { fileRemovalInput, fileRemovalLimits, type FileRemovalRequest, type FileRemovalScope } from "../../profile/file-removal";
+import { fileRemovalInput, fileRemovalLimits, type FileRemovalLimits, type FileRemovalRequest, type FileRemovalScope } from "../../profile/file-removal";
 import { mountedFileSystem, type FileBackend, type FileMount } from "../../core/file-mounts";
 import { canonical } from "../../core/file-paths";
 import { resolveFileRequest, validateFileRequest, type FileOperation, type FileRequest } from "../../core/filesystem";
@@ -411,15 +411,15 @@ export class LinuxProfile {
     this.options.onReport?.(error);
     throw new OxError("unavailable", "The original file owner could not verify this operation. No success is confirmed.");
   }
-  async removeFilesChecked(value: unknown, admit: () => Promise<void>, signal: AbortSignal) {
+  async removeFilesChecked(value: unknown, admit: () => Promise<void>, signal: AbortSignal, limits: FileRemovalLimits = fileRemovalLimits) {
     const input = libraryInput(fileRemovalRequestSchema, value);
     if (input.profileId !== this.id || new Set(input.files.map(file => file.id)).size !== input.files.length
       || new Set(input.files.map(file => file.path.toLowerCase())).size !== input.files.length
-      || input.files.reduce((sum, file) => sum + file.size, 0) > fileRemovalLimits.selectedBytes) {
+      || input.files.reduce((sum, file) => sum + file.size, 0) > limits.selectedBytes) {
       throw new OxError("invalid_argument", "Choose distinct current canonical files within the checked removal limits.");
     }
     const fingerprint = digest(new TextEncoder().encode(fileRemovalInput(input)));
-    try { return await this.runtime.files.removeChecked(input as FileRemovalRequest, fingerprint, admit, signal); }
+    try { return await this.runtime.files.removeChecked(input as FileRemovalRequest, fingerprint, admit, signal, limits.selectedBytes); }
     catch (error) { return this.removalFailure(error); }
   }
   async fileRemovalProof(scope: FileRemovalScope, requestId: string, fingerprint: string) {

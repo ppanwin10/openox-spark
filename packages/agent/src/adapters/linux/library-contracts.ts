@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { fileRemovalLimits } from "../../profile/file-removal";
+import { fileRemovalLimits, largeFileRemovalLimits } from "../../profile/file-removal";
 
 const strict = { additionalProperties: false };
 const identity = Type.String({ format: "uuid" });
@@ -14,7 +14,7 @@ const description = Type.String({ maxLength: 2_000 });
 const sha256 = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const slot = Type.String({ pattern: "^[a-z][a-z0-9_-]{0,39}$" });
 export const fileRemovalTargetSchema = Type.Object({
-  id: fileId, path, size: Type.Integer({ minimum: 0, maximum: fileRemovalLimits.selectedBytes }), sha256,
+  id: fileId, path, size: Type.Integer({ minimum: 0, maximum: largeFileRemovalLimits.selectedBytes }), sha256,
   revision: Type.String({ minLength: 1, maxLength: 256 }),
 }, strict);
 export const fileRemovalRequestSchema = Type.Object({

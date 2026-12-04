@@ -1,6 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { basename, extname, join } from "node:path";
-import { fileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
+import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
 import { appShellEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
@@ -359,7 +359,8 @@ async function files(host: Host, request: Request, url: URL, parts: string[], de
     try {
       if (parts.length === 1 && method === "GET") {
         if (url.search) throw new HTTPError(400, "Unknown checked removal query.");
-        return json({ available: true, ...scope, limits: fileRemovalLimits });
+        // Round 5: with uploads up to 1 GiB (the app shell), files that large can be removed too.
+        return json({ available: true, ...scope, limits: appShellEnabled() ? largeFileRemovalLimits : fileRemovalLimits });
       }
       if (parts.length === 1 && method === "POST") {
         if (url.search) throw new HTTPError(400, "Unknown checked removal query.");
@@ -368,7 +369,7 @@ async function files(host: Host, request: Request, url: URL, parts: string[], de
           throw new HTTPError(409, "This removal belongs to an old caller, Host, Profile or content epoch.");
         }
         await scopeCurrent();
-        const result = await host.profile.removeFilesChecked(input, scopeCurrent, request.signal);
+        const result = await host.profile.removeFilesChecked(input, scopeCurrent, request.signal, appShellEnabled() ? largeFileRemovalLimits : fileRemovalLimits);
         if (result.receipt.status !== "committed") return json({ error: "The selected originals changed. Nothing in this selection was deleted.", code: "conflict", receipt: result.receipt }, { status: 409 });
         host.emit({ type: "library" });
         return json(result);

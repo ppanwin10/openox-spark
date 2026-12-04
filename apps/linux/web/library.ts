@@ -7,12 +7,12 @@ import { fileEmbed, fileIcon, fileURL, openFile } from "./file-viewer";
 import { hostText, t, type StringKey } from "./i18n";
 import { manageSpace } from "./space-settings";
 import { spaceIcon } from "./space-icon";
-import { fileRemovalInput, fileRemovalLimits, sameRemovalScope, type FileRemovalReceipt, type FileRemovalRequest, type FileRemovalScope, type FileRemovalTarget } from "../../../packages/agent/src/profile/file-removal";
+import { fileRemovalInput, fileRemovalLimits, largeFileRemovalLimits, sameRemovalScope, type FileRemovalLimits, type FileRemovalReceipt, type FileRemovalRequest, type FileRemovalScope, type FileRemovalTarget } from "../../../packages/agent/src/profile/file-removal";
 
 export type LibrarySection = "spaces" | LibraryCategory;
 type FileRow = LibraryItem & { removal?: FileRemovalTarget };
 type Row = Space | FileRow;
-type RemovalCapability = FileRemovalScope & { available: true; limits: typeof fileRemovalLimits };
+type RemovalCapability = FileRemovalScope & { available: true; limits: FileRemovalLimits };
 type Listing = { available: boolean; total: number; nextCursor: string | null; items?: LibraryItem[]; spaces?: Space[] };
 const sections: { id: LibrarySection; label: StringKey; glyph: IconName }[] = [
   { id: "spaces", label: "librarySpaces", glyph: "globe" }, { id: "documents", label: "libraryDocuments", glyph: "file" },
@@ -56,8 +56,9 @@ async function removalCapability() {
     && typeof value.hostId === "string" && value.hostId.length > 0 && value.hostId.length <= 160
     && typeof value.profileId === "string" && typeof value.callerId === "string" && value.profileId.length === 36 && value.callerId.length === 36
     && Number.isSafeInteger(value.epoch) && value.epoch === getContentEpoch() && !!crypto.subtle
-    && value.limits && Object.keys(value.limits).length === Object.keys(fileRemovalLimits).length
-    && Object.entries(fileRemovalLimits).every(([key, limit]) => value.limits[key as keyof typeof fileRemovalLimits] === limit) ? value : undefined;
+    // The Host's own bounds: the standard ones, or (round 5, the app shell) ones that fit files up to 1 GiB.
+    && value.limits && [fileRemovalLimits, largeFileRemovalLimits].some(known => Object.keys(value.limits).length === Object.keys(known).length
+      && Object.entries(known).every(([key, limit]) => value.limits[key as keyof FileRemovalLimits] === limit)) ? value : undefined;
 }
 const checkedRows = (rows: Row[], capability: RemovalCapability | undefined) => !!capability && rows.length <= capability.limits.files
   && rows.every(row => !spaceRow(row) && removalTarget(row.removal) && row.removal.path === row.path && row.removal.size === row.size && row.removal.sha256 === row.sha256)

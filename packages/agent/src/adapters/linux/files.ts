@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { FileError } from "@earendil-works/pi-durable/env";
 import type { FileRecord } from "../../profile/file-record";
 import type { CheckedFileTrash, FileMutation, FileObservation, ProfileFileBackend } from "../../profile/file-store";
-import { fileRemovalLimits, type FileRemovalTarget } from "../../profile/file-removal";
+import { fileRemovalLimits, largeFileRemovalLimits, type FileRemovalTarget } from "../../profile/file-removal";
 import { artworkPath, validateArtwork } from "./artwork";
 import { isAgentArtwork } from "./identity";
 import { isSpaceArtwork } from "./library";
@@ -103,7 +103,7 @@ export function diskProfileFiles(content: string, state: string, protectArtwork 
   const checkedStructure = (operation: CheckedFileTrash) => {
     if (!/^[a-f0-9-]{36}$/.test(operation.requestId) || !operation.files.length || operation.files.length > fileRemovalLimits.files
       || new Set(operation.files.map(file => file.path.toLowerCase())).size !== operation.files.length
-      || operation.files.reduce((sum, file) => sum + file.size, 0) > fileRemovalLimits.selectedBytes) {
+      || operation.files.reduce((sum, file) => sum + file.size, 0) > largeFileRemovalLimits.selectedBytes) {
       throw new FileError("invalid", "Invalid checked file batch");
     }
     for (const file of operation.files) {

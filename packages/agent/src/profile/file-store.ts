@@ -5,7 +5,7 @@ import { canonical } from "../core/file-paths";
 import type { FileRecord } from "./file-record";
 import { RESERVED_SKILL_NAMES } from "@openox/protocol/skills";
 import { ConversationReadState } from "./conversations";
-import { fileRemovalLimits, sameRemovalScope, type FileRemovalReceipt, type FileRemovalRequest, type FileRemovalScope, type FileRemovalTarget } from "./file-removal";
+import { fileRemovalLimits, largeFileRemovalLimits, sameRemovalScope, type FileRemovalReceipt, type FileRemovalRequest, type FileRemovalScope, type FileRemovalTarget } from "./file-removal";
 
 export type CheckedFileTrash = { op: "trashChecked"; path: string; requestId: string; files: FileRemovalTarget[]; rollback?: true };
 export type FileMutation =
@@ -114,7 +114,7 @@ function removalReceipt(value: unknown): value is FileRemovalReceipt {
   }
   return new Set(receipt.files.map(file => file.id)).size === receipt.files.length
     && new Set(receipt.files.map(file => file.path.toLowerCase())).size === receipt.files.length
-    && receipt.files.reduce((sum, file) => sum + file.size, 0) <= fileRemovalLimits.selectedBytes
+    && receipt.files.reduce((sum, file) => sum + file.size, 0) <= largeFileRemovalLimits.selectedBytes
     && new TextEncoder().encode(JSON.stringify(receipt)).length <= fileRemovalLimits.requestBytes + 256;
 }
 
@@ -557,12 +557,12 @@ export class ProfileFileStore {
       ]);
     }, undefined, [path]);
   }
-  removeChecked(input: FileRemovalRequest, fingerprint: string, admit: () => Promise<void>, signal: AbortSignal) {
+  removeChecked(input: FileRemovalRequest, fingerprint: string, admit: () => Promise<void>, signal: AbortSignal, selectedBytes: number = fileRemovalLimits.selectedBytes) {
     if (!this.checkedRemovalAvailable) throw new FileError("not_supported", "This original file backend does not support checked batch removal");
     if (input.version !== 1 || input.profileId !== this.profileID || input.confirmed !== true || !/^[a-f0-9]{64}$/.test(fingerprint) || !input.files.length || input.files.length > fileRemovalLimits.files
       || new Set(input.files.map(file => file.id)).size !== input.files.length || new Set(input.files.map(file => file.path.toLowerCase())).size !== input.files.length
       || input.files.some(file => !Number.isSafeInteger(file.size) || file.size < 0 || !/^[a-f0-9]{64}$/.test(file.sha256) || !file.revision || file.revision.length > 256)
-      || input.files.reduce((sum, file) => sum + file.size, 0) > fileRemovalLimits.selectedBytes) throw new FileError("invalid", "Invalid bounded checked file selection");
+      || input.files.reduce((sum, file) => sum + file.size, 0) > Math.min(selectedBytes, largeFileRemovalLimits.selectedBytes)) throw new FileError("invalid", "Invalid bounded checked file selection");
     const frozen = { ...input, files: input.files.map(file => ({ ...file })) };
     return this.serialize(async () => {
       await admit(); signal.throwIfAborted();
