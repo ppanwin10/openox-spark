@@ -1627,6 +1627,15 @@ test("Mac unlock MU-06/07 in a follow-through: the first locked check offers the
     expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
     await until(() => screen.locked, "the Mac locked again after the follow-through");
     expect(said(await viewOf(api, second.id)).map(item => (item.followThrough as { kind: string }).kind)).toEqual(["unlocked"]);
+    // Decision 0059: a quiet check can't ask for the Mac unlocked (ox.computer.unlock): refused, and nothing is typed.
+    const asking = encoded({ nonce: "ask", calls: [call("unlock")] });
+    const third = await chat([followThrough({ condition: `${asking} Never` })]);
+    const ask = parsed(third.results[0]!).id as string, before = unlockOps(mac).length;
+    await runNow(api, ask);
+    await poll(() => rowOf(api, ask), row => row.runs.length === 1, "the check");
+    expect(unlockOps(mac).slice(before)).toEqual([]);
+    expect(screen.locked).toBe(true);
+    expect(JSON.stringify(host.logs.snapshot())).toContain("refused=check");
   });
 }, 120_000);
 

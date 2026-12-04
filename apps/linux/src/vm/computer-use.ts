@@ -591,17 +591,21 @@ export const computerUseModule: VMFactory = context => {
   // An unlock the user asked for is theirs: OpenOx doesn't lock the Mac again (a quiet check's isn't, and shows no card).
   if (macUnlockEnabled()) handlers["ox.computer.unlock"] = async call => {
     await allowed(call, "observe");
+    // A quiet check's look already unlocks with a saved password when it needs the Mac (and OpenOx locks it again after); it doesn't unlock it on request.
+    if (follows.get(call.conversationId)?.phase === "check") {
+      log(call, "unlock", null, " refused=check");
+      throw new OxError("permission_denied", "A follow-through check doesn't unlock the Mac on request. Nothing was done.", "Finish this check with one line on what you saw.");
+    }
     const computer = context.computer?.();
     if (!computer?.agentEnabled) {
       follows.blocked(call.conversationId, computer ? "off" : "bridge");
       throw new OxError("unavailable", `Computer use is off on ${host}. Nothing was sent.`,
         "Tell the user to turn on \"Let OpenOx use this Mac\" in Settings › Host and connections on that Mac.");
     }
-    const quiet = follows.get(call.conversationId)?.phase === "check";
     await computer.settled();
     if (!computer.desktop.bridge) throw failure(call, "bridge", "observe");
     // Unlocked already, maybe by OpenOx for a step: the user asked for it, so it stays unlocked.
-    if (!computer.desktop.locked) { log(call, "unlock", null, " result=already"); if (!quiet) computer.keepUnlocked(); return { unlocked: true }; }
+    if (!computer.desktop.locked) { log(call, "unlock", null, " result=already"); computer.keepUnlocked(); return { unlocked: true }; }
     const controllers = computer.controllers;
     if (controllers.length) throw new OxError("unavailable", `${controllers[0]} is in control of ${host}, so OpenOx doesn't unlock it now. Nothing was done.`,
       "Tell the user they can unlock it on that device's screen, where it asks for the Mac's password.");
@@ -609,7 +613,7 @@ export const computerUseModule: VMFactory = context => {
     await computer.settled();
     if (!computer.desktop.bridge) throw failure(call, "bridge", "observe");
     if (computer.desktop.locked) throw failure(call, "locked", "observe");
-    if (!quiet) computer.keepUnlocked();
+    computer.keepUnlocked();
     return { unlocked: true };
   };
 
