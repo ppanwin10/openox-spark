@@ -126,6 +126,7 @@ class DesktopView {
   private readonly lockStatus: HTMLElement;
   private readonly lockInsecure: HTMLElement;
   private unlocking = false;
+  private rendered = false;
   private events?: EventSource;
   private current?: DesktopStatus;
   private control = false;
@@ -240,7 +241,8 @@ class DesktopView {
     const showStage = !ended && !status.local && this.watchable(status);
     this.stage.hidden = !showStage;
     this.bar.hidden = !showStage;
-    this.renderLock(status, showStage && status.locked && status.unlock === true);
+    this.renderLock(status, showStage && status.locked && status.unlock === true, !this.rendered);
+    this.rendered = true;
     this.strip.hidden = !showStage || this.screens.displays.length < 2;
     if (!status.local) this.preview.hidden = true;
     if (!showStage) this.setControl(false);
@@ -283,7 +285,7 @@ class DesktopView {
 
   /** Decision 0059: macOS doesn't share the lock screen, so a locked Mac shows this panel over its screen, in the page and in full-screen control,
    * with a field to unlock it from here (only on a secure connection). The displays redraw the stage's contents, so the panel is put back each time. */
-  private renderLock(status: DesktopStatus, locked: boolean) {
+  private renderLock(status: DesktopStatus, locked: boolean, opening = false) {
     this.stage.toggleAttribute("data-locked", locked);
     if (!locked) {
       if (!this.lock.hidden) {
@@ -298,6 +300,8 @@ class DesktopView {
     // Held keys are let go as the Mac locks, so the keys panel doesn't show them held; its last screen image goes (decision 0060), so nothing shows through.
     if (this.lock.hidden) { this.controlView.letGo(); this.screens.clear(); }
     this.lock.hidden = false;
+    // Decision 0060: a Computer page that opens on a locked Mac brings the panel into view, clear of the tab bar (again once the cards above have drawn).
+    if (opening && this.cards) for (const delay of [0, 400]) setTimeout(() => { if (!this.lock.hidden) this.lockForm.scrollIntoView({ block: "nearest" }); }, delay);
     this.lockTitle.textContent = t("desktopLockTitle", { name: status.name });
     const secure = privateConnection();
     this.lockBody.textContent = t(secure ? "desktopLockBody" : "desktopLockBodyInsecure");

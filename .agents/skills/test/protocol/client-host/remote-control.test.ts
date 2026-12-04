@@ -966,8 +966,8 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
         }
       }, 100));
       const inputs = () => link.messages.filter(message => message.type === "input");
-      const open = async (width: number, language: "en" | "zh-Hans", at = origin) => {
-        const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 860 }, serviceWorkers: "block",
+      const open = async (width: number, language: "en" | "zh-Hans", at = origin, height = width < 600 ? 844 : 860) => {
+        const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: "block",
           colorScheme: language === "en" ? "light" : "dark", ...width < 600 ? { hasTouch: true, isMobile: true } : {} });
         const [name, ...value] = phone.split("=");
         await context.addCookies([{ name: name!, value: value.join("="), url: at }]);
@@ -1033,6 +1033,18 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
       expect(modifiers().at(-1)).toEqual([]);
       expect(await view.getByTestId("control-key-Meta").getAttribute("aria-pressed")).toBe("false");
       await small.context.close();
+
+      // A short phone screen opening the Computer page on a locked Mac: the panel's field is brought into view, clear of the tab bar (decision 0060).
+      link.send({ ...one, type: "status", locked: true });
+      const { context: short, page: shortPage } = await open(390, "en", origin, 680);
+      await shortPage.getByTestId("desktop-lock").waitFor({ timeout: 15_000 });
+      await shortPage.waitForTimeout(900);
+      expect(await shortPage.evaluate(() => {
+        const field = document.querySelector('[data-testid="desktop-lock-password"]')!.getBoundingClientRect();
+        return !!document.elementFromPoint(field.left + field.width / 2, field.top + field.height / 2)?.closest('[data-testid="desktop-lock-password"]');
+      })).toBe(true);
+      await shot(shortPage, "page-390x680-opening");
+      await short.close();
 
       // Locked again: a laptop in Chinese, dark.
       link.send({ ...one, type: "status", locked: true });

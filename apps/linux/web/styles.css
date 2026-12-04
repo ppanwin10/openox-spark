@@ -3077,7 +3077,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 
 /* Pages scroll under the glass header and tab bar */
 :root[data-app-shell] .shell.app-shell > :is(.main, .muse-workbench) > :is(.page, .computer-page, .muse-goals-page, .muse-library-page, .muse-discovery-page, .muse-desktop-page) {
-  padding-top: calc(var(--app-top) + 4px); padding-bottom: calc(var(--app-bottom) + 16px); scroll-padding-top: var(--app-top); }
+  padding-top: calc(var(--app-top) + 4px); padding-bottom: calc(var(--app-bottom) + 16px); scroll-padding-top: var(--app-top); scroll-padding-bottom: calc(var(--app-bottom) + 8px); }
 :root[data-app-shell] .discovery-context-icon, :root[data-app-shell] .muse-discovery-page ~ .discovery-context-icon { display: none; }
 :root[data-app-shell] .discovery-heading { padding-left: 0; }
 :root[data-app-shell] .library-heading { flex-wrap: nowrap; align-items: center; }
