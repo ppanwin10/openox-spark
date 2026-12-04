@@ -4268,6 +4268,10 @@ For this round, run one at a time: computer use 21/21 and remote control 7/7. Ty
   - computer use, remote control, the Computer page, notifications, the Host, media and uploads: 96/96;
   - the workspace suite 366/368, and the two order-dependent tests pass alone;
   - the typecheck, and a Mac Debug build.
+- **Owner's Mac:** `51284c8e` installed at 18:37 UTC on 12-04, after an idle check (the last activity was an automatic Feed run at 17:28 UTC, and the Mac had been idle 11 minutes).
+  - It's a clean, team-signed Release build, since the Mac app changed.
+  - 46 gates and 68 conversations are kept, the bridge reconnected, and the tailnet pairing page responds.
+  - The Host reports the lock panel; no Mac password is saved.
 - **Not run:** MU-31, the owner's real lock screen.
 
 ## Computer page packet CP (decision 0054)
