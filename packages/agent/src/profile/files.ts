@@ -76,6 +76,11 @@ export class ProfileFiles {
     return this.physicalStore().removalProof(scope, requestId, fingerprint);
   }
   writeStaged(path: string, file: FileRecord) { return this.physicalStore().writeStaged(path, file); }
+  writeStream(path: string, chunks: AsyncIterable<Uint8Array>, limit: number, exclusive?: <T>(work: () => Promise<T>) => Promise<T>) {
+    path = canonical(path);
+    if (this.isStoredDocument(path)) throw new FileError("invalid", "Profile documents require UTF-8 text", path);
+    return this.physicalStore().writeStream(path, chunks, limit, exclusive);
+  }
   listFiles(prefix = "") { return this.physicalStore().listFiles(prefix); }
   info(path: string) { return this.physicalStore().info(path); }
   list(path: string) { return this.physicalStore().list(path); }

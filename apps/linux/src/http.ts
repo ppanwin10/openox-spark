@@ -30,6 +30,22 @@ export async function bodyBytes(request: Request, limit: number, message = "Requ
   return data;
 }
 
+export async function* bodyChunks(request: Request, limit: number, message: string) {
+  if (Number(request.headers.get("content-length") ?? 0) > limit) throw new HTTPError(413, message);
+  if (!request.body) return;
+  const reader = request.body.getReader();
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      size += value.length;
+      if (size > limit) throw new HTTPError(413, message);
+      yield value;
+    }
+  } finally { await reader.cancel().catch(() => {}); }
+}
+
 export async function payload<T>(request: Request, limit = jsonLimit): Promise<T> {
   const text = new TextDecoder().decode(await bodyBytes(request, limit));
   try { return JSON.parse(text || "{}") as T; } catch { throw new HTTPError(400, "Expected JSON"); }

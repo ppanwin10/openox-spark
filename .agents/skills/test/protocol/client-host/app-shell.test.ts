@@ -1200,3 +1200,48 @@ test("App shell AS-29b closing the Settings sheet hands the page back at once: a
     await page.context().close();
   });
 }, 120_000);
+
+test("App shell AS-35f attaching a file shows its name and upload progress, then the attachment; over 1 GiB is refused before it uploads, with the limit named, in English and Chinese; the gate off keeps Uploading…", async () => {
+  const { truncate, writeFile } = await import("node:fs/promises");
+  const folder = await mkdtemp(join(tmpdir(), "ox-uploads-")), large = join(folder, "Long recording.mov");
+  await writeFile(large, "");
+  await truncate(large, 1024 ** 3 + 1);
+  try {
+    for (const shell of [true, false]) await fixture(shell, async ({ ids, open }) => {
+      for (const language of shell ? ["en", "zh"] as const : ["en"] as const) {
+        const page = await open(390, { hash: `#/c/${ids.sides[language === "zh" ? 1 : 0]}`, language, dark: language === "zh" });
+        const uploads: string[] = [];
+        page.on("request", request => { if (request.url().includes("/attachments?")) uploads.push(request.method()); });
+        await page.getByTestId("composer-input").waitFor();
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send("Network.enable");
+        await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: 1024 * 1024 });
+        await page.getByTestId("attach-input").setInputFiles({ name: "Screen Recording.mov", mimeType: "video/quicktime", buffer: Buffer.alloc(4 * 1024 * 1024, 7) });
+        if (shell) {
+          const chip = page.getByTestId("upload-chip");
+          await page.waitForFunction(() => {
+            const value = Number(document.querySelector('[data-testid="upload-chip"]')?.getAttribute("aria-valuenow"));
+            return value >= 20 && value < 100;
+          });
+          expect(await chip.getAttribute("aria-label")).toBe(language === "zh" ? "正在上传“Screen Recording.mov”" : "Uploading “Screen Recording.mov”");
+          expect(await chip.textContent()).toMatch(/^Screen Recording\.mov\d{1,2}%$/);
+          expect(await chip.evaluate(element => getComputedStyle(element, "::after").backgroundSize)).toMatch(/^\d+(\.\d+)?% 100%/);
+          expect(await page.locator(".attachment-chips .chip.muted").count()).toBe(0);
+          await shot(page, `as35-upload-progress-${language}`);
+          await page.getByTestId("attachment-chip").filter({ hasText: "Screen Recording.mov" }).waitFor();
+          expect(await chip.count()).toBe(0);
+          await page.getByTestId("attach-input").setInputFiles(large);
+          await page.getByTestId("toast-error").filter({ hasText: language === "zh" ? "文件大小不能超过 1 GiB" : "Files are limited to 1 GiB" }).waitFor();
+          await shot(page, `as35-upload-refused-${language}`);
+          expect(await chip.count()).toBe(0);
+        } else {
+          await page.locator(".attachment-chips .chip.muted").filter({ hasText: "Uploading…" }).waitFor();
+          expect(await page.getByTestId("upload-chip").count()).toBe(0);
+          await page.getByTestId("attachment-chip").filter({ hasText: "Screen Recording.mov" }).waitFor();
+        }
+        expect(uploads).toEqual(["POST"]);
+        await page.context().close();
+      }
+    });
+  } finally { await rm(folder, { recursive: true, force: true }); }
+}, 180_000);

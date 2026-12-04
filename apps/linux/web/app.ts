@@ -6,6 +6,7 @@ import { clearForegroundNotices, closeReadNotifications, showForegroundNotices, 
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
 import { hostText, locale, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
+import { uploadFile } from "./client";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showConnector, type Device, type ModelChoice, type Settings,
   type SettingsHost, type SettingsTab } from "./settings";
@@ -114,6 +115,7 @@ const state = {
   drafts: new Map<string, string>(),
   attachments: [] as { path: string; name: string }[],
   uploading: 0,
+  uploads: new Map<File, HTMLElement>(),
   expanded: new Set<string>(),
   optimistic: null as { id: number; text: string; files: string[]; users: number; skill?: { name: string; argument: string }; element?: HTMLElement } | null,
   online: true,
@@ -2199,7 +2201,7 @@ function updateComposer() {
   composerRefs.chips.replaceChildren(...state.attachments.map(file => h("span", { className: "chip", "data-testid": "attachment-chip" }, icon("file", 14), h("span", {}, file.name),
     h("button", { type: "button", className: "chip-remove", "aria-label": t("removeAttachment"), "data-testid": "remove-attachment", onclick: () => {
       state.attachments = state.attachments.filter(item => item !== file); updateComposer();
-    } }, icon("close", 12)))), ...(state.uploading ? [h("span", { className: "chip muted" }, t("uploading"))] : []));
+    } }, icon("close", 12)))), ...state.uploads.values(), ...(state.uploading && !state.uploads.size ? [h("span", { className: "chip muted" }, t("uploading"))] : []));
   const intents = !busy ? state.view?.follow ?? [] : [];
   composerRefs.follow.replaceChildren(...intents.map(intent => h("button", { type: "button", className: "follow-chip", "data-testid": "follow-chip",
     onclick: () => { composerRefs!.textarea.value = intent.message; void send(); } }, intent.label)),
@@ -2547,6 +2549,19 @@ async function isZip(file: File) {
   return head.length === 4 && head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04;
 }
 
+const uploadLimit = 1024 * 1024 * 1024;
+function uploadChip(file: File) {
+  return h("span", { className: "chip upload-chip", "data-testid": "upload-chip", role: "progressbar", "aria-label": t("uploadingFile", { name: file.name }),
+    "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0" }, icon("file", 14), h("span", {}, file.name), h("span", { className: "upload-percent" }, "0%"));
+}
+function uploadProgress(file: File, fraction: number) {
+  const chip = state.uploads.get(file), percent = Math.min(100, Math.floor(fraction * 100));
+  if (!chip) return;
+  chip.setAttribute("aria-valuenow", String(percent));
+  chip.style.setProperty("--upload-progress", `${percent}%`);
+  chip.querySelector(".upload-percent")!.textContent = `${percent}%`;
+}
+
 async function attach(files: File[]) {
   if (!files.length) return;
   if (museMode() && state.unavailableChats.has(shownId() ?? PENDING)) return;
@@ -2555,6 +2570,13 @@ async function attach(files: File[]) {
     if (/\.service$/i.test(single.name)) void importServiceFile(single); else void importPackage(single);
     return;
   }
+  const shell = appShell();
+  if (shell && files.some(file => file.size > uploadLimit)) {
+    failed(new APIError(413, "Files are limited to 1 GiB"));
+    files = files.filter(file => file.size <= uploadLimit);
+    if (!files.length) return;
+  }
+  if (shell) for (const file of files) state.uploads.set(file, uploadChip(file));
   state.uploading += files.length;
   updateComposer();
   const muse = museMode(), epoch = state.settings?.contentEpoch, profile = state.settings?.profile.id, device = state.deviceID;
@@ -2562,7 +2584,8 @@ async function attach(files: File[]) {
     const id = await ensureConversation(files[0]?.name ?? "", false);
     for (const file of files) {
       try {
-        const stored = await api<Entry>(`/api/conversations/${id}/attachments?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+        const target = `/api/conversations/${id}/attachments?name=${encodeURIComponent(file.name)}`;
+        const stored = shell ? await uploadFile<Entry>(target, file, fraction => uploadProgress(file, fraction)) : await api<Entry>(target, { method: "POST", body: file });
         if (muse && (!state.paired || epoch !== state.settings?.contentEpoch || profile !== state.settings?.profile.id || device !== state.deviceID)) continue;
         const attachment = { path: stored.path, name: stored.name };
         if (!muse || shownId() === id) {
@@ -2571,9 +2594,14 @@ async function attach(files: File[]) {
         } else state.attachmentDrafts.set(String(id), [...state.attachmentDrafts.get(String(id)) ?? [], attachment]);
         updateComposer();
       } catch (error) { failed(error); }
+      finally { if (state.uploads.delete(file)) updateComposer(); }
     }
   } catch (error) { failed(error); }
-  finally { state.uploading -= files.length; updateComposer(); }
+  finally {
+    for (const file of files) state.uploads.delete(file);
+    state.uploading -= files.length;
+    updateComposer();
+  }
 }
 
 function placeholder(text: string, id = PENDING): View {

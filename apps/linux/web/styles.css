@@ -596,6 +596,12 @@ details.code pre.result { color: var(--text-secondary); }
 .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 260px; height: 32px; padding: 0 12px; border-radius: 999px; background: var(--surface-secondary); font-size: 13px; font-weight: 600; text-decoration: none; }
 .chip span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chip.muted { color: var(--text-tertiary); }
+.chip.upload-chip { position: relative; overflow: hidden; }
+.chip.upload-chip .upload-percent { flex: none; overflow: visible; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.chip.upload-chip::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 3px; height: 3px; border-radius: 2px;
+  background: linear-gradient(var(--accent), var(--accent)) 0 0 / var(--upload-progress, 0%) 100% no-repeat, var(--border); transition: background-size .2s linear; }
+:root[data-muse] .attachment-chips .chip.upload-chip { padding-right: 12px; }
+@media (prefers-reduced-motion: reduce) { .chip.upload-chip::after { transition: none; } }
 .page-card .chip { flex: none; height: 26px; font-size: 12px; }
 .chip-remove { display: grid; place-items: center; margin-right: -4px; padding: 4px; border: 0; background: transparent; color: var(--text-tertiary); }
 .avatar.small { width: 24px; height: 24px; border-radius: 6px; font-size: 12px; }

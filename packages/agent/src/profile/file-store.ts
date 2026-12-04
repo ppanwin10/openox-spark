@@ -18,6 +18,8 @@ export type FileMutation =
 export interface ProfileFileBackend {
   checkedRemoval?: true;
   stage(bytes: Uint8Array): Promise<FileRecord>;
+  stageStream?(chunks: AsyncIterable<Uint8Array>, limit: number): Promise<FileRecord>;
+  discard?(staged: FileRecord): Promise<void>;
   apply(operations: FileMutation[]): Promise<void | { conflict: boolean }>;
   snapshot(files: ProfileFileRecord[], prefix?: string): Promise<{ files: FileObservation[]; directories: string[] }>;
   validate(operations: FileMutation[]): Promise<void>;
@@ -443,6 +445,32 @@ export class ProfileFileStore {
       const directories = this.parents(state, path, true);
       return this.publishLocked(path, frozen, true, state, existing, directories, existing?.id ?? await this.identifier(path));
     }, undefined, [path]);
+  }
+  async writeStream(input: string, chunks: AsyncIterable<Uint8Array>, limit: number, exclusive: <T>(work: () => Promise<T>) => Promise<T> = work => work()) {
+    const path = workingFilePath(input);
+    if (managed(path)) throw new FileError("permission_denied", "Conversation directories are managed", path);
+    if (!this.backend.stageStream) throw new FileError("not_supported", "Streamed writes are unavailable", path);
+    await this.serialize(async () => { this.destination(await this.state(), path); }, undefined, [path]);
+    const staged = await this.backend.stageStream(chunks, limit);
+    try {
+      return await exclusive(() => this.serialize(async () => {
+        const state = await this.state(), { existing, directories } = this.destination(state, path);
+        return this.publishLocked(path, staged, true, state, existing, directories, existing?.id ?? await this.identifier(path));
+      }, undefined, [path]));
+    } catch (error) {
+      await this.backend.discard?.(staged);
+      throw error;
+    }
+  }
+  private destination(state: Awaited<ReturnType<ProfileFileStore["state"]>>, path: string) {
+    this.assertActive(state, path);
+    const existingPath = this.findPath(state, path);
+    if (existingPath && (existingPath !== path || state.directories.includes(path))) throw new FileError("invalid", "Destination collides with an existing entry", path);
+    const existing = Object.values(state.files).find(file => file.path === path);
+    if (existing?.hidden) throw new FileError("permission_denied", "Private blobs are not editable", path);
+    const directories = this.parents(state, path, true);
+    if (Object.keys(state.files).length + state.directories.length + directories.length + (existing ? 0 : 1) > 10_000) throw new FileError("invalid", "Profile file entry limit reached");
+    return { existing, directories };
   }
   writeDocument(input: string, content: string, expected?: string) {
     const path = documentPath(input);

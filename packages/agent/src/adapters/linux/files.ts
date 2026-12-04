@@ -280,6 +280,27 @@ export function diskProfileFiles(content: string, state: string, protectArtwork 
       finally { await handle.close(); }
       return { path: `staging/${name}`, size: bytes.length, sha256: digest(bytes) };
     },
+    async stageStream(chunks, limit) {
+      const name = `.stage-${crypto.randomUUID()}`, path = join(staging, name), hash = new Bun.CryptoHasher("sha256");
+      const handle = await open(path, "wx", 0o600);
+      let size = 0;
+      try {
+        for await (const chunk of chunks) {
+          size += chunk.length;
+          if (size > limit) throw new FileError("invalid", "File exceeds size limit");
+          hash.update(chunk);
+          for (let offset = 0; offset < chunk.length;) offset += (await handle.write(chunk, offset)).bytesWritten;
+        }
+        await handle.sync();
+      } catch (error) {
+        await handle.close().catch(() => {});
+        await rm(path, { force: true });
+        throw error;
+      }
+      await handle.close();
+      return { path: `staging/${name}`, size, sha256: hash.digest("hex") };
+    },
+    async discard(staged) { await rm(stagedPath(staged.path), { force: true }); },
     async validate(operations) {
       const checked = operations.filter((operation): operation is CheckedFileTrash => operation.op === "trashChecked");
       if (checked.length) {
