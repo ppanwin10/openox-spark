@@ -248,13 +248,22 @@ test("Client refresh CR-05 a password typed on the Computer page's lock panel ho
   } finally { await browser.close(); }
 }, 120_000);
 
-test("Client refresh CR-06 another chat's unsent draft and file don't hold the reload, and are still there after it", async () => {
+test("Client refresh CR-06 another chat's unsent draft and file don't hold the reload, and are still there after it; a message that may already be sent isn't brought back", async () => {
   const browser = await launch();
   try {
     await fixture(true, async ({ origin, cookie, api }) => {
-      const [first, second] = await Promise.all([0, 1].map(async () => ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id));
-      const { context, page } = await openPage(browser, origin, cookie, `#/c/${first}`);
+      const [first, second, third] = await Promise.all([0, 1, 2].map(async () => ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id));
+      const { context, page } = await openPage(browser, origin, cookie, `#/c/${third}`);
       const box = page.getByTestId("composer-input");
+      // A send whose result is unknown (the Host answered 503): the text comes back to the box, and the app warns before sending it again.
+      const sends = `${origin}/api/conversations/${third}/messages`;
+      await page.route(sends, route => route.fulfill({ status: 503, json: { error: "The Host is restarting" } }));
+      await box.fill("Maybe sent already");
+      await page.getByTestId("send").tap();
+      await page.waitForFunction(() => (document.querySelector('[data-testid="composer-input"]') as HTMLTextAreaElement | null)?.value === "Maybe sent already");
+      await page.unroute(sends);
+      await page.evaluate(id => { location.hash = `#/c/${id}`; }, first);
+      await page.waitForFunction(() => (document.querySelector('[data-testid="composer-input"]') as HTMLTextAreaElement | null)?.value === "");
       await box.fill("A draft I'll finish later");
       await page.getByTestId("attach-input").setInputFiles({ name: "Notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
       await page.getByTestId("attachment-chip").filter({ hasText: "Notes.txt" }).waitFor();
@@ -273,6 +282,11 @@ test("Client refresh CR-06 another chat's unsent draft and file don't hold the r
       await page.evaluate(id => { location.hash = `#/c/${id}`; }, first);
       await page.waitForFunction(() => (document.querySelector('[data-testid="composer-input"]') as HTMLTextAreaElement | null)?.value === "A draft I'll finish later");
       await page.getByTestId("attachment-chip").filter({ hasText: "Notes.txt" }).waitFor();
+      // The chat whose send may have gone through comes back empty, as after any reload, so it can't be sent twice.
+      await page.evaluate(id => { location.hash = `#/c/${id}`; }, third);
+      await page.waitForFunction(id => location.hash === `#/c/${id}` && !!document.querySelector('[data-testid="composer-input"]'), third);
+      await page.waitForTimeout(500);
+      expect(await box.inputValue()).toBe("");
       expect(loads).toBe(1);
       await page.unrouteAll({ behavior: "ignoreErrors" });
       await context.close();

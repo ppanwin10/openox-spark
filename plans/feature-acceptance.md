@@ -4274,6 +4274,68 @@ For this round, run one at a time: computer use 21/21 and remote control 7/7. Ty
   - The Host reports the lock panel; no Mac password is saved.
 - **Not run:** MU-31, the owner's real lock screen.
 
+## Open apps pick up a Host update, Mac unlock third round (decision 0060)
+
+**Report (2026-12-04, 11:19 PT, after 0059 was installed):** "unlock the mac from the phone should be happened in the phone openox, right? I still can't see anything in the phone when the screen is lock, you will need to do the e2e test".
+
+**What happened:**
+- **The phone kept the old page.** The Host served the new pages (its bundle had the lock panel), but the iPhone app's web view kept the page it had loaded before the Host restarted. Nothing reloaded it: the event stream just reconnects, and the app reloads only when its web content process ends.
+- **An iPhone journey found three more problems.** It used the real app on the Simulator, an isolated Host with the owner's gates, a scripted model and a stand-in Mac bridge:
+  - **AS-37:** in a long chat, a new card at the end sat under the floating message box (`scrollIntoView` doesn't know about the box).
+  - **MU-33:** after the Mac locked again, the last screen image showed through the panel.
+  - **Field under the tab bar:** on a Computer page that opened on a locked Mac, the panel's password field sat under the tab bar.
+
+**Behind `OPENOX_CLIENT_REFRESH`:**
+- **The Host names its web build:** a hash of the built `index.html`, which names the hashed scripts and styles.
+  - It writes the name into the page (`<meta name="openox-web">`).
+  - It sends the name in an `x-openox-web` header on every `/api/*` answer, including `/api/health`.
+- **An open page that sees a different name reloads once,** to the same place, when it's safe:
+  - not while anything is in progress: the shown chat's text, files or quote, other typed text, an upload, an open picker, a recording, a message being sent, an edit, an open temporary chat, a dialog, the phone's keyboard or full-screen control;
+  - other chats' unsent drafts, files and quotes go over the reload in the tab's session storage, for the same profile and content, instead of holding it;
+  - it tries again every 15 s, and reloads once per build (session storage);
+  - when the app comes back to the foreground, it asks `/api/health`.
+
+**With the app shell and the 0059 unlock panel:**
+- A new card at the end of the chat scrolls to above the floating message box.
+- When the lock panel appears, the screen images are cleared and the view lets go of held keys; frames that arrive while locked are dropped.
+- A wrong password clears the panel's field.
+- A Computer page that opens on a locked Mac brings the panel's password field into view, once. App-shell pages keep a focused field above the tab bar (`scroll-padding-bottom`).
+
+**Execution:**
+- **CR-01/02** (`client-refresh.test.ts`, Chromium):
+  - without the gate, neither the page nor the API answers name a build; with it, both name the same one;
+  - a page told of a newer build reloads at once when nothing is in progress, to the same place and only once;
+  - with a draft, it waits until the draft is gone.
+- **CR-04–06** (`client-refresh.test.ts`, Chromium, after the code review):
+  - an open temporary chat, the iPhone app's open picker, an upload and an unsent attachment each hold the reload;
+  - leaving the temporary chat (even with words left in it), or removing the attachment, lets it happen;
+  - a password typed on the lock panel holds it when the page learns of the update through its own calls; emptied, the page reloads;
+  - another chat's draft and file don't hold it, and are still there after it.
+- **AS-37** (in the Mac unlock UI case, `computer-use.test.ts`): the card arrives at the end of a long chat in Chinese at 390, and its buttons sit above the message box.
+- **MU-33 and the opening view** (in MU-29, `remote-control.test.ts`):
+  - no screen image is left behind the panel after the Mac locks again;
+  - at 390×680, the field and Unlock are above the tab bar when the page opens.
+- **Mutations:** each case fails without its fix (5 caught).
+- **Code review** found problems in the reload over two passes, all fixed with cases that fail without the fix (7 more mutations caught); none in the opening scroll:
+  - **It would have deleted an open temporary chat.** Leaving the page deletes a temporary chat, and a reload leaves the page. An open temporary chat now holds the reload (CR-04).
+  - **It missed work in progress.** These now hold it too (CR-04, CR-05):
+    - uploads, and the iPhone app's picker while it's open;
+    - a recording or its transcription;
+    - modal screens built without `<dialog>`, such as the live page viewer;
+    - the phone's keyboard being up;
+    - text typed in any field, such as the lock panel's password.
+  - Search boxes aren't counted, since a leftover search would hold every update.
+  - **Other chats' unsent work could hold updates for the rest of the session.** A discarded temporary chat's leftover draft, or a failed reply send, can't be cleared from the screen. Other chats' drafts, files and quotes no longer hold the reload; the page keeps them in the tab's session storage over it, and the new page restores them (CR-06). Only the shown chat's own work holds it.
+- **iPhone journey, 19/19,** run again on the final code, with screenshots and a recording reviewed:
+  - English and Chinese: the Computer page and full-screen control on a locked Mac show the panel, not black;
+  - a wrong password is refused and cleared; the right one unlocks and the screen streams; the Mac locking again brings the panel back with no old image;
+  - the chat card arrives above the message box; Unlock from here unlocks and the step goes on; Stop ends it;
+  - CR-03: the open app reloads into the new build right after the Host restarts with a changed page.
+- **Not run:** MU-31, the owner's real lock screen.
+- **Seen, not changed:**
+  - In the app shell, a toast takes space under the tab bar and pushes the message box and tab bar up while it shows (as in round 5's "Copied."). It is left for an app-shell round.
+  - Coming back to the app redraws the Computer page, which empties a half-typed lock panel password. This happened before 0060.
+
 ## Computer page packet CP (decision 0054)
 
 `OPENOX_COMPUTER_PAGE` (default off): one Computer page (电脑) takes the Desktop entry's place and, in the Mac app, the Host Console window's.

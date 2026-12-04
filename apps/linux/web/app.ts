@@ -3274,9 +3274,15 @@ const carryKey = "ox.refresh-carry";
 function carryOver() {
   const key = shownKey(), settings = state.settings;
   if (!settings) return;
-  const others = <T,>(map: Map<string, T>, keep: (value: T) => boolean) => [...map].filter(([entry, value]) => entry !== key && keep(value));
+  // A chat whose last send may have gone through keeps nothing, as with any reload: its "may already be sent" record doesn't survive one,
+  // so its text and files coming back could be sent twice.
+  const unsure = (entry: string) => state.unconfirmedSends.has(entry) || (replySends.get(entry)?.phase ?? "failed") !== "failed";
+  const others = <T,>(map: Map<string, T>, keep: (value: T, entry: string) => boolean) =>
+    [...map].filter(([entry, value]) => entry !== key && !unsure(entry) && keep(value, entry));
   try {
-    sessionStorage.setItem(carryKey, JSON.stringify({ profile: settings.profile.id, epoch: settings.contentEpoch ?? null, drafts: others(state.drafts, text => !!text.trim()),
+    sessionStorage.setItem(carryKey, JSON.stringify({ profile: settings.profile.id, epoch: settings.contentEpoch ?? null,
+      // The new-Space prompt's untouched wording isn't the person's text (the new build has its own).
+      drafts: others(state.drafts, (text, entry) => !!text.trim() && !(entry === "space-new" && text === t("spaceCreateDraft"))),
       files: others(state.attachmentDrafts, files => files.length > 0), quotes: others(state.replyDrafts, () => true) }));
   } catch {}
 }
