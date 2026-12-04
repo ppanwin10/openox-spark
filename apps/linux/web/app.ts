@@ -7,7 +7,7 @@ import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-v
 import { hostText, locale, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
-import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, type Device, type ModelChoice, type Settings,
+import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showConnector, type Device, type ModelChoice, type Settings,
   type SettingsHost, type SettingsTab } from "./settings";
 import { approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
@@ -57,12 +57,13 @@ import { closeNoticeDetails, closePersonalView, loadNotices, loadPersonalSummary
 import { closeReviewView, loadReviewSummary, memoryHash, renderReview, type MemoryTab, type ReviewSummary } from "./review";
 import { closeAutomationsView, loadWatchSummary, renderAutomations, type WatchSummary } from "./automations";
 import { closeHomeView, renderHome } from "./personal-home";
-import { avatarURL, closeMuseAgent, museAgent, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, shortcuts, type AgentTab, type MuseHost } from "./muse";
+import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, shortcuts, type AgentTab, type MuseHost } from "./muse";
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
 import { closeDesktopView, renderDesktop } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
+import { appHeader, haptic, renderSidebar as renderShellSidebar, spaceMoves, swipeSidebar, updateTabbar, type Connector, type ShellHost, type Where } from "./app-shell";
 import type { InboxNotice, ProactiveConversation, Space } from "@openox/agent/linux";
 import { noticeConversationID } from "../../../packages/agent/src/adapters/linux/notice-target";
 import { clearSearchHighlight, closeMuseSearch, highlightSearch } from "./search";
@@ -138,6 +139,8 @@ const state = {
   pinnedError: false,
 };
 const museMode = () => state.settings?.features?.museParity === true;
+/** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
+const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
 /** Decision 0049: the L1 Desktop page, with OPENOX_REMOTE_CONTROL. */
 const desktopAvailable = () => museMode() && state.settings?.features?.remoteControl === true;
 /** Decision 0054: with OPENOX_COMPUTER_PAGE the Computer page takes the Desktop page's place in the navigation. */
@@ -507,6 +510,11 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-proactive", proactiveMode());
   document.documentElement.toggleAttribute("data-rich-pages", museMode() && state.settings?.features?.richPages === true);
   document.documentElement.toggleAttribute("data-native-app", museMode() && state.settings?.features?.nativeApps === true && !!nativeShell());
+  if (document.documentElement.hasAttribute("data-app-shell") !== appShell()) {
+    document.documentElement.toggleAttribute("data-app-shell", appShell());
+    // The iPhone app (build 7+) lets the page reach under the status bar; the page keeps its controls clear of it.
+    nativeShell()?.edgeToEdge?.(appShell());
+  }
   if (!proactiveMode()) { foregroundRequest++; clearForegroundNotices(); }
   applyMuseAccent(museMode());
   storeReplyProofs(true);
@@ -1170,20 +1178,35 @@ function setCollapsed(collapsed: boolean) {
   state.collapsed = collapsed;
   localStorage.setItem("ox.sidebar", collapsed ? "collapsed" : "open");
   app.querySelector<HTMLElement>(".shell")?.setAttribute("data-collapsed", String(collapsed));
+  // App shell: ≡ lives in the shell's header, so the page itself doesn't change.
+  if (appShell()) { refreshAppShell(); return; }
   if (state.route.name === "chat") renderConversationHeader(); else renderMain();
 }
 
 function syncDrawer() {
   app.querySelector<HTMLElement>(".shell")?.setAttribute("data-drawer", state.drawer ? "open" : "closed");
   sidebar?.toggleAttribute("inert", !wide.matches && !state.drawer);
+  if (appShell()) {
+    // Phones: the open sidebar is modal; the page card behind it only closes it.
+    for (const element of [main, workbench?.element, shellHeader?.element, shellTabbar]) element?.toggleAttribute("inert", !wide.matches && state.drawer);
+    shellHeader?.update();
+  }
 }
 
 function openDrawer() {
+  // App shell: a Space's side chat replaces the sidebar, so there's nothing to open.
+  if (appShell() && !sidebar) return;
   attentionEpoch++;
   if (wide.matches) { setCollapsed(false); return; }
   state.drawer = true;
   renderSidebarList();
   syncDrawer();
+  if (appShell()) {
+    haptic("light"); void loadShellConnectors();
+    // Keyboards land on the open page's row; touch screens don't, so no focus ring appears under a finger.
+    if (!matchMedia("(hover: none)").matches) (sidebar?.querySelector<HTMLElement>('.app-row[aria-current="page"]') ?? sidebar?.querySelector<HTMLElement>(".app-row"))?.focus({ preventScroll: true });
+    return;
+  }
   (sidebar?.querySelector<HTMLElement>(".conversation-row") ?? sidebar?.querySelector<HTMLElement>('[data-testid="library-search"]')
     ?? sidebar?.querySelector<HTMLElement>('[data-testid="close-sidebar"]'))?.focus({ preventScroll: true });
 }
@@ -1192,8 +1215,12 @@ function closeDrawer() {
   if (!state.drawer) return;
   attentionEpoch++;
   state.drawer = false;
-  if (sidebar?.contains(document.activeElement)) main?.querySelector<HTMLElement>('[data-testid="open-sidebar"]')?.focus({ preventScroll: true });
+  // App shell: a tap on the page card leaves focus on the page itself, so it goes back to ≡ as it does from inside the sidebar.
+  const restore = sidebar?.contains(document.activeElement) || appShell() && document.activeElement === document.body;
   syncDrawer();
+  if (restore) (appShell() ? shellHeader?.element.querySelector<HTMLElement>('[data-testid="app-menu-button"]')
+    : main?.querySelector<HTMLElement>('[data-testid="open-sidebar"]'))?.focus({ preventScroll: true });
+  if (appShell()) haptic("light");
   if (chatAttention()) scheduleView();
 }
 
@@ -1212,10 +1239,16 @@ function renderShell() {
   main = background ? h("section", { className: "main muse-context-chat", "data-testid": "space-context-chat", "aria-label": t("museNewSide") }) : h("main", { className: "main" });
   workbench = background ? { element: h("main", { className: "main muse-workbench" }), route: background } : undefined;
   const scrim = h("div", { className: "scrim", "aria-hidden": "true", onclick: () => closeDrawer() });
-  app.replaceChildren(h("div", { className: `shell${museMode() ? " muse-shell" : ""}`, "data-drawer": state.drawer ? "open" : "closed", "data-collapsed": String(state.collapsed),
+  const shellMode = appShell();
+  if (shellMode) { initMuseNav(museHost); shellHeader = appHeader(shellHost); stageStatus = shellHeader.status; shellTabbar = updateTabbar(null, shellHost, shellWhere()); }
+  else { shellHeader = undefined; shellTabbar = undefined; }
+  const shell = h("div", { className: `shell${museMode() ? " muse-shell" : ""}${shellMode ? " app-shell" : ""}`, "data-drawer": state.drawer ? "open" : "closed", "data-collapsed": String(state.collapsed),
     "data-agent": museMode() && state.agent ? "open" : "closed", "data-page": state.route.name, "data-context": background ? "space" : null },
-  museMode() ? rail() : null, sidebar ?? null, main, workbench?.element ?? null,
-  museMode() && state.agent ? museAgent(museHost, state.agent) : null, scrim));
+  museMode() && !shellMode ? rail() : null, sidebar ?? null, main, workbench?.element ?? null, shellHeader?.element ?? null, shellTabbar ?? null,
+  shellMode ? h("div", { className: "app-edge", "aria-hidden": "true" }) : null,
+  museMode() && state.agent ? museAgent(museHost, state.agent) : null, scrim);
+  app.replaceChildren(shell);
+  if (shellMode) { swipeSidebar(shell, shellHost); void loadShellConnectors(true); }
   renderSidebar();
   if (workbench) { renderWorkbench(workbench.element, workbench.route); clearChatView(); renderChat(); }
   else renderMain();
@@ -1271,6 +1304,7 @@ function renderSidebar() {
 }
 
 function renderMuseSidebar() {
+  if (appShell()) { refreshAppShell(true); return; }
   renderMuseRail();
   if (!sidebar) return;
   const shell = app.querySelector<HTMLElement>(".muse-shell");
@@ -1309,7 +1343,7 @@ function renderSidebarList() {
     const indicator = (id: number, unread: boolean) => counts.has(id) ? h("span", { className: "muse-chat-notice-count",
       "data-testid": `chat-notice-count-${id}`, "aria-label": t("noticeUnreadCount", { count: counts.get(id)! }) }, String(counts.get(id)))
       : unread ? h("span", { className: "dot unread", role: "img", "aria-label": t("noticeUnread") }) : null;
-    const mainChat = sidebar?.querySelector('[data-testid="muse-main-chat"]');
+    const mainChat = sidebar?.querySelector('[data-testid="muse-main-chat"], [data-testid="app-row-chat"]');
     const shownBadge = mainChat?.querySelector(".muse-chat-notice-count, .dot");
     const badge = state.mainChatID === null ? null : indicator(state.mainChatID, state.conversations.some(item => item.id === state.mainChatID && item.unread));
     if (shownBadge?.outerHTML !== badge?.outerHTML) { shownBadge?.remove(); if (badge) mainChat?.append(badge); }
@@ -1468,7 +1502,8 @@ const pageContext = (element: HTMLElement, route: string): PageHost => ({ ...pag
 function renderWorkbench(element: HTMLElement, route: WorkbenchRoute) {
   const context = pageContext(element, route.name);
   if (route.name === "library") renderLibrary(context, route.section, startSpaceCreation, contextRoute() ? undefined : sidebarButtons()[0]);
-  else if (route.name === "space") renderSpace(context, route.id, () => startDiscussion(route));
+  else if (route.name === "space") renderSpace(context, route.id, () => startDiscussion(route), appShell() ? space => [
+    { label: t("appEditInChat"), icon: "chat", testID: "space-edit-chat", run: () => startDiscussion(route) }, ...spaceMoves(shellHost, shellWhere(), space)] : undefined);
   else if (route.name === "goals") void renderGoals(context, route.id);
   else renderDiscovery(context, route.name, route.id, {
     discuss: item => {
@@ -1487,6 +1522,7 @@ function rail() {
     visible.name === "feed" || visible.name === "ideas" ? visible.name : null, visible.name === "desktop" || visible.name === "computer");
 }
 function renderMuseRail() {
+  if (appShell()) { refreshAppShell(); return; }
   const shell = app.querySelector(".muse-shell");
   shell?.querySelector(":scope > .muse-rail")?.replaceWith(rail());
   if (!shell) return;
@@ -1677,13 +1713,91 @@ const museHost: MuseHost = {
   newChat: async () => { const { id } = await api<{ id: number }>("/api/conversations", { method: "POST", json: {} }); scheduleList(); return id; },
 };
 
+// Decision 0056: the Muse app shell's header, tab bar and sidebar sections.
+let shellHeader: ReturnType<typeof appHeader> | undefined, shellTabbar: HTMLElement | undefined;
+let shellConnectors: Connector[] | null = null, connectorsRead = 0, shellSignature = "";
+function shellWhere(): Where {
+  const visible = contextRoute() ?? state.route;
+  return { chat: visible.name === "chat" && !!visible.main,
+    page: visible.name === "feed" || visible.name === "ideas" || visible.name === "goals" ? visible.name
+      : visible.name === "computer" || visible.name === "desktop" ? "computer" : visible.name === "library" || visible.name === "files" ? "library" : null,
+    space: visible.name === "space" ? visible.id : null };
+}
+function toggleAppSidebar() { if (!sidebar) return; if (wide.matches) setCollapsed(!state.collapsed); else if (state.drawer) closeDrawer(); else openDrawer(); }
+async function loadShellConnectors(force = false) {
+  if (!appShell() || state.settings?.features?.connectors !== true) { shellConnectors = null; return; }
+  if (!force && Date.now() - connectorsRead < 30_000) return;
+  connectorsRead = Date.now();
+  try {
+    const value = await api<{ available: boolean; connectors?: { domain: string; name: string; faviconUrl: string | null; status?: { connected?: boolean } }[] }>("/api/connectors");
+    shellConnectors = value.available && Array.isArray(value.connectors)
+      ? value.connectors.filter(row => row.status?.connected === true && typeof row.domain === "string" && typeof row.name === "string")
+        .map(row => ({ domain: row.domain, name: row.name, faviconUrl: typeof row.faviconUrl === "string" ? row.faviconUrl : null })) : null;
+  } catch { /* keep the last list; the section shows Add a connector */ shellConnectors ??= []; }
+  refreshAppShell();
+}
+/** Redraws the tab bar and header, and the sidebar when what it shows has changed (or `force`). */
+function refreshAppShell(force = false) {
+  const shell = app.querySelector<HTMLElement>(".shell.app-shell");
+  if (!shell) return;
+  shell.setAttribute("data-page", state.route.name);
+  const where = shellWhere();
+  if (shellTabbar) updateTabbar(shellTabbar, shellHost, where);
+  shellHeader?.update();
+  if (state.route.name !== "chat") updatePresence(null);
+  if (!sidebar) return;
+  const signature = JSON.stringify([where, museAgentName(museHost), state.pinnedSpaces.map(space => [space.id, space.name, space.revision]),
+    state.mainSpaceTabs.map(space => [space.id, space.name, space.revision]), shellConnectors, localStorage.getItem("ox.appNav"), locale]);
+  if (!force && signature === shellSignature && sidebar.querySelector(".app-sidebar-scroll")) return;
+  // As the rail did on each page, re-read the agent's name and avatar.
+  if (force) initMuseNav(museHost);
+  shellSignature = signature;
+  const focused = sidebar.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.testid : undefined;
+  renderShellSidebar(sidebar, shellHost, where);
+  renderSidebarList();
+  if (focused) sidebar.querySelector<HTMLElement>(`[data-testid="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+}
+const shellHost: ShellHost = {
+  agentName: () => museAgentName(museHost),
+  avatar: () => avatarURL(museHost),
+  pages: () => {
+    const features = state.settings?.features;
+    return [
+      ...features?.feed ? [{ key: "feed" as const, href: "#/feed" }] : [],
+      ...features?.ideas ? [{ key: "ideas" as const, href: "#/ideas" }] : [],
+      ...features?.goals ? [{ key: "goals" as const, href: "#/goals" }] : [],
+      ...computerPageAvailable() ? [{ key: "computer" as const, href: "#/computer" }] : desktopAvailable() ? [{ key: "computer" as const, href: "#/desktop", label: t("museDesktop") }] : [],
+      { key: "library" as const, href: features?.library ? "#/library/spaces" : "#/files" },
+    ];
+  },
+  sidebarSpaces: () => state.pinnedSpaces,
+  mainSpaces: () => state.mainSpaceTabs,
+  spacesAvailable: () => state.settings?.features?.spaces === true,
+  connectors: () => shellConnectors,
+  connectorsHref: "#/settings/services",
+  openConnector: domain => showConnector(domain),
+  wide: () => wide.matches,
+  hasSidebar: () => !!sidebar,
+  sidebarShown: () => wide.matches ? !state.collapsed : state.drawer,
+  toggleSidebar: toggleAppSidebar,
+  closeSidebar: () => { if (!wide.matches) closeDrawer(); },
+  openAgent: () => museHost.openAgent("activity", true),
+  search: () => openMuseSearch(museHost),
+  settings: () => go("#/settings"),
+  newChat: () => go("#/side"),
+  createSpace: startSpaceCreation,
+  placeSpace: async (space, patch) => { await api(`/api/spaces/${encodeURIComponent(space.id)}`, { method: "PATCH", json: { expectedRevision: space.revision, ...patch } }); },
+  refreshSpaces: () => loadPinnedSpaces(),
+  changed: () => refreshAppShell(true),
+};
+
 function promptContext(pending: boolean): PromptContext {
   return { conversationId: state.route.name === "chat" ? state.route.id : null, pending, answered: () => scheduleView(), openPage: (id, handoff) => openViewer(id, handoff), isOpen: isPageOpen,
     ...desktopAvailable() ? { openDesktop: () => museHost.openDesktop(true), desktopLabel: t(computerPageAvailable() ? "computerOpen" : "desktopOpen") } : {} };
 }
 
 function sidebarButtons() {
-  if (contextRoute()) return [];
+  if (contextRoute() || appShell()) return [];
   if (museMode()) return wide.matches && !state.collapsed ? [] : [h("button", { type: "button", className: "icon-button",
     "aria-label": t("openSidebar"), title: t("openSidebar"), "data-testid": "open-sidebar", onclick: openDrawer }, icon("sidebar"))];
   if (wide.matches && !state.collapsed) return [];
@@ -1736,7 +1850,7 @@ function renderChat() {
   jump = h("button", { type: "button", className: "jump", "aria-label": t("scrollToBottom"), title: t("scrollToBottom"), "data-testid": "scroll-bottom", onclick: () => scrollToEnd(true) }, icon("down", 18));
   browserPanel?.dispose(); browserPanel = undefined;
   const stage = h("div", { className: "chat-stage" }, scroller, jump);
-  if (presenceMode()) stage.append(agentPresence());
+  if (presenceMode() && !appShell()) stage.append(agentPresence());
   main!.replaceChildren(header, stage, renderComposer(id));
   if (state.settings?.features?.browserJobs === true) showComputer();
   if (id !== null && state.settings?.features?.browserJobs === true) {
@@ -2515,6 +2629,7 @@ async function send(direct?: { skill: string; title: string }) {
     return;
   }
   state.sending = true;
+  haptic("light");
   const route = state.route.name === "chat" ? state.route.id : null;
   if (route !== null && state.view?.summary.id !== route && !main?.classList.contains("empty")) await loadView().catch(() => {});
   if (!composerRefs || shownId() !== (route ?? PENDING)) { state.sending = false; updateComposer(); return; }
@@ -2614,6 +2729,11 @@ function lastUserBubble() {
 
 /** How far the agent's avatar (agent presence) covers the top of the transcript, so a pinned question settles below it. */
 function presenceCover(scroller: HTMLElement) {
+  // App shell: the glass header's avatar and name pill cover the chat wherever they overlap it (not the Space side chat beside it on wide screens).
+  if (appShell()) {
+    const shown = shellHeader?.element.querySelector<HTMLElement>(".app-presence")?.getBoundingClientRect(), area = scroller.getBoundingClientRect();
+    return shown && shown.height && shown.right > area.left && shown.left < area.right ? Math.max(0, shown.bottom + 8 - area.top) : 0;
+  }
   const presence = scroller.closest(".chat-stage")?.querySelector<HTMLElement>(":scope > .agent-presence");
   if (!presence || getComputedStyle(presence).display === "none") return 0;
   return Math.max(0, presence.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top);
@@ -3309,6 +3429,7 @@ function settingsLocation() {
 }
 
 const settingsHost: SettingsHost = {
+  shortcuts: () => void shortcuts(),
   reviewAvailable: () => state.personal?.available === true && state.review?.available === true,
   automationsAvailable: () => state.personal?.available === true && state.watches?.available === true,
   settings: () => state.settings,
@@ -3459,6 +3580,8 @@ function route() {
     if (layout === "context") { clearChatView(); renderChat(); }
     else if (layout !== "restored") renderMain();
     if (state.route.name === "chat" && state.route.id !== null && state.view) void loadView();
+    // App shell: a new page fades and rises in (none with reduced motion).
+    if (appShell() && main && !reducedMotion.matches) { main.classList.remove("app-enter"); void main.offsetWidth; main.classList.add("app-enter"); }
   }
   renderSidebar();
 }

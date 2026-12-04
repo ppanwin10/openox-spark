@@ -59,7 +59,8 @@ struct WorkspaceView: View {
                     phase = ReachProblem.from(error, origin: host.origin).map { .unreachable($0) } ?? .failed(HostProbe.reachability(error))
                 })
                     // Decision 0055: full-screen control reaches under the status bar and the Dynamic Island; the page pads its controls itself.
-                    .ignoresSafeArea(edges: model.fullControl ? .all : .bottom)
+                    // Decision 0056: so does the app shell, whose glass header keeps clear of the status bar.
+                    .ignoresSafeArea(edges: model.fullControl || model.edgeToEdge ? .all : .bottom)
                     .accessibilityIdentifier("workspace.web")
             case .failed(let reason):
                 MessageView(symbol: "wifi.exclamationmark", title: String(localized: "Can't reach \(host.name)"), message: reason) {

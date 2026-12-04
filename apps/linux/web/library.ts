@@ -671,7 +671,8 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
   drawControls(); void load();
 }
 
-export function renderSpace(context: PageHost, id: string, discuss?: () => void) {
+/** `extra`: the app shell's own items (Edit in chat and placement moves, decision 0056) at the top of the Space's ⋯ menu. */
+export function renderSpace(context: PageHost, id: string, discuss?: () => void, extra?: (space: Space) => MenuItem[]) {
   closeLibraryView();
   const version = generation, here = () => version === generation && context.main.isConnected;
   let saving = false, issue = false, request = 0, path: string | null | undefined;
@@ -722,7 +723,8 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void)
         // Muse's space bar: side chat, name, a menu and close; the page fills the rest.
         const more: HTMLButtonElement = h("button", { type: "button", className: "icon-button", "aria-label": t("moreOptions"), "data-testid": "space-menu",
           onclick: () => menu(more, [
-            ...(space.missing ? [] : [{ label: t("spManage"), icon: "gear" as const, testID: "space-manage", run: manage }, { label: t("pageReload"), icon: "reload" as const, testID: "space-refresh", run: reload }]),
+            ...(extra?.(space) ?? []),
+            ...(space.missing ? [] : [{ label: t("spManage"), icon: "gear" as const, testID: "space-manage", run: manage, separatorBefore: !!extra }, { label: t("pageReload"), icon: "reload" as const, testID: "space-refresh", run: reload }]),
             ...spaceActions(space, mutate, () => { location.hash = libraryHash(); })]) }, icon("more"));
         heading.className = "space-bar";
         heading.replaceChildren(...(discuss ? [h("button", { type: "button", className: "icon-button", "aria-label": t("discoveryOpenSide"), "data-testid": "space-discuss", onclick: discuss }, icon("sidebar", 20))] : []),

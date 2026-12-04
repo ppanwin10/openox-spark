@@ -127,9 +127,16 @@ const desktopEntry = (host: MuseHost) => host.computerPageAvailable() ? { href: 
 const button = (label: string, name: IconName, testID: string, run: () => void) =>
   h("button", { type: "button", className: "muse-rail-button", title: label, "aria-label": label, "data-testid": testID, onclick: run }, icon(name, 22));
 
-export function museRail(host: MuseHost, chat: boolean, files: boolean, goals = false, space: string | null = null, creating = false, discovery: "feed" | "ideas" | null = null, desktop = false) {
+/** What the navigation needs from the agent column: its host for refreshes, scheduled tasks opening Activity, and the agent's name and avatar. The rail and,
+ * with decision 0056, the app shell call it. */
+export function initMuseNav(host: MuseHost) {
   railHost = host;
   onShowScheduledTasks(() => { if (panel?.tab !== "activity" || !panel.element.isConnected) host.openAgent("activity", false); });
+  if (host.identityAvailable()) queueMicrotask(() => void readIdentity(host).catch(() => {}));
+}
+
+export function museRail(host: MuseHost, chat: boolean, files: boolean, goals = false, space: string | null = null, creating = false, discovery: "feed" | "ideas" | null = null, desktop = false) {
+  initMuseNav(host);
   const unavailable = (key: "museFeed" | "museIdeas" | "museGoals" | "museSpace", name: IconName) => h("button", {
     type: "button", className: "muse-rail-button", disabled: true, "aria-label": `${t(key)}. ${t("museUnavailable")}`,
     title: `${t(key)}. ${t("museUnavailable")}`, "data-testid": `muse-${key.slice(4).toLowerCase()}`,
@@ -144,7 +151,6 @@ export function museRail(host: MuseHost, chat: boolean, files: boolean, goals = 
   const avatar = host.presenceAvailable() && chat ? null : button(t("museOpenAgent"), "user", "muse-agent-open", () => host.openAgent("activity", true));
   avatar?.classList.add("muse-rail-avatar");
   avatar?.replaceChildren(h("img", { src: avatarURL(host), alt: "", width: 40, height: 40, "data-muse-avatar": "" }));
-  if (host.identityAvailable()) queueMicrotask(() => void readIdentity(host).catch(() => {}));
   const modifier = /Mac/.test(navigator.platform) ? "⌘" : "Ctrl+";
   const more = button(t("moreOptions"), "menu", "muse-menu", () => menu(more, [
     { label: t("museKeyboardShortcuts"), icon: "keyboard", shortcut: modifier + "/", testID: "muse-shortcuts", run: () => void shortcuts() },

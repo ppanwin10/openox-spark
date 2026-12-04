@@ -22,7 +22,7 @@ export type Provider = { id: string; name: string; configured: boolean; custom: 
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
-  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; computerPage?: boolean } };
+  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; computerPage?: boolean; appShell?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
 export const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
@@ -54,6 +54,8 @@ export interface SettingsHost {
   presentPage(id: string): void;
   importConversation(file: File): void;
   startConversation(domain: string): void;
+  /** Decision 0056: with the app shell, Help & support lists the keyboard shortcuts the rail's menu used to. */
+  shortcuts?(): void;
 }
 
 const primaryTabs: SettingsTab[] = ["general", "connections", "models", "profile", "security", "about"];
@@ -146,6 +148,9 @@ let passwordRecovery: PasswordIntent | undefined;
 let passwordRecoveryKey: string | undefined;
 let dataPage: ReturnType<typeof mountDataControls> | undefined;
 let connectorPage: ReturnType<typeof mountConnectors> | undefined;
+let pendingConnector: string | undefined;
+/** Decision 0056: the next Settings › Connectors opens this connector's page. */
+export function showConnector(domain: string) { pendingConnector = domain; }
 let serviceAdvanced = false;
 let permissionPage: ReturnType<typeof mountPermissions> | undefined;
 let permissionAdvanced = false;
@@ -601,7 +606,14 @@ function externalSetting(title: string, href: string, testID: string) {
     h("span", { className: "setting-text" }, title), icon("external", 16));
 }
 function museHelp(target: HTMLElement) {
-  swap(target, group(null, externalSetting(t("museHelpCenter"), "https://github.com/ppanwin10/openox-spark#readme", "muse-help-center")));
+  // Decision 0056: the app shell has no rail menu, so Report an issue and Keyboard shortcuts live here.
+  const shell = document.documentElement.hasAttribute("data-app-shell");
+  const action = (title: string, testID: string, run: () => void) => h("button", { type: "button", className: "setting-row link-row", "data-testid": testID, onclick: run },
+    h("span", { className: "setting-text" }, title), icon("chevron", 16));
+  swap(target, group(null, externalSetting(t("museHelpCenter"), "https://github.com/ppanwin10/openox-spark#readme", "muse-help-center"),
+    shell ? action(t("museReportIssue"), "muse-report", () => void formDialog({ title: t("museReportIssue"), message: t("museSupportUnavailable"), confirm: t("ok"), cancel: false,
+      testID: "muse-report-unavailable" })) : null,
+    shell && host.shortcuts && matchMedia("(hover: hover) and (pointer: fine)").matches ? action(t("museKeyboardShortcuts"), "muse-shortcuts", () => host.shortcuts!()) : null));
 }
 function museLegal(target: HTMLElement) {
   swap(target, h("p", { className: "settings-intro" }, t("museAIWarning")),
@@ -1324,7 +1336,9 @@ async function serviceDetail(target: HTMLElement, domain: string, live: () => bo
 
 async function services(target: HTMLElement, settings: Settings, live: () => boolean) {
   if (museSettings() && !serviceAdvanced) {
-    connectorPage = mountConnectors(target, settings, { live, heading, advanced: () => { serviceAdvanced = true; renderBody(); }, presentPage: id => host.presentPage(id),
+    const initial = pendingConnector;
+    pendingConnector = undefined;
+    connectorPage = mountConnectors(target, settings, { live, heading, advanced: () => { serviceAdvanced = true; renderBody(); }, presentPage: id => host.presentPage(id), initial,
       ...(richSettings() && settings.features?.folders ? { extra: async () => {
         const page = await foldersSettings({ live, refresh: () => connectorPage?.refresh() });
         return page && h("section", { className: "connector-folders", "data-testid": "connector-folders" }, h("h3", { className: "connector-section-title" }, t("foldersOnMac")), page);

@@ -407,6 +407,8 @@ export async function openHostConsole() {
 }
 
 // Decision 0055: fullControl is in apps from build 6; older apps ignore full-screen control.
-type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void };
+// Decision 0056: haptic and edgeToEdge are in apps from build 7.
+type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void;
+  haptic?(kind: "selection" | "light" | "medium" | "success" | "warning" | "error"): void; edgeToEdge?(on: boolean): void };
 /** Decision 0046: the native OpenOx app's bridge; null in a browser. */
 export const nativeShell = () => (window as Window & { openoxNative?: NativeShell }).openoxNative ?? null;

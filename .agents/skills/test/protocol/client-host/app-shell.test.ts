@@ -1,0 +1,612 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ROOT } from "../../../../lib.ts";
+import { Host } from "../../../../../apps/linux/src/host";
+import { startServer } from "../../../../../apps/linux/src/server";
+import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
+
+// Decision 0056, the Muse app shell (AS-01…): an in-process Host with the owner's gates, the scripted model, a synthetic two-display bridge,
+// and seeded chats and Spaces in every placement.
+const hostName = "App shell fixture";
+const displays = [{ id: 1, name: "Built-in Retina Display", x: 0, y: 0, width: 1280, height: 800, main: true }];
+const hello = { type: "hello", version: 1, display: { width: 1280, height: 800 }, displays, screen: true, accessibility: true, locked: false };
+const shots = process.env.OPENOX_TEST_ARTIFACTS;
+const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
+const ownerGates = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_AGENT_PRESENCE", "OPENOX_VOICE_INPUT",
+  "OPENOX_COMPUTER_PAGE", "OPENOX_REMOTE_CONTROL", "OPENOX_COMPUTER_USE", "OPENOX_LOCAL_HOST_ENTRY", "OPENOX_NATIVE_APPS", "OPENOX_BROWSER_JOBS", "OPENOX_MULTI_BROWSER",
+  "OPENOX_BROWSER_TRUST", "OPENOX_PROACTIVE_AGENT", "OPENOX_FOLDER_ACCESS", "OPENOX_SEARCH_ENGINES", "OPENOX_SHOPPING", "OPENOX_ONE_SIGN_IN"];
+const replies: Record<string, string> = {
+  "Book a tee time on Thursday for my trip.": "On it. I'll search golf courses near your hotel, find available tee times, and add them to your Trip planner.",
+  "Plan a weekend in Big Sur": "Here's a relaxed two-day plan with a coastal drive, a short hike and dinner with a view.",
+  "Find a birthday gift for Mia": "I found three ideas under $60. Want me to watch them for a price drop?",
+  "Compare running shoes": "The Pegasus is lighter; the Ghost is softer. Both are on sale this week.",
+};
+
+type View = { busy: boolean; error?: string | null; messages: { role: string; content: unknown }[] };
+type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; reducedMotion?: boolean; connectors?: boolean };
+type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> };
+  api(path: string, method?: string, body?: unknown): Promise<Response>; open(width: number, options?: OpenOptions): Promise<Page> };
+
+const plain = (content: unknown): string => typeof content === "string" ? content
+  : Array.isArray(content) ? content.map(part => typeof part === "string" ? part : (part as { text?: string }).text ?? "").join("") : JSON.stringify(content ?? "");
+const framed = (id: number, jpeg: Uint8Array) => {
+  const bytes = new Uint8Array(4 + jpeg.length);
+  new DataView(bytes.buffer).setUint32(0, id);
+  bytes.set(jpeg, 4);
+  return bytes;
+};
+const spacePage = (title: string, kicker: string, background: string) => `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
+<style>html,body{margin:0;min-height:100%}body{min-height:100vh;background:${background};color:#fff;font-family:-apple-system,system-ui,sans-serif;padding:150px 22px 140px;box-sizing:border-box}
+.kicker{display:inline-block;padding:8px 14px;border-radius:999px;background:rgba(255,255,255,.18);font-size:14px;letter-spacing:.04em}h1{font:700 44px/1.05 Georgia,serif;margin:22px 0 14px}
+p{font-size:18px;line-height:1.45;max-width:560px}.chips{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}.chips span{background:#fff;color:#111;border-radius:999px;padding:9px 14px;font-size:15px}</style></head>
+<body><span class="kicker">${kicker}</span><h1>${title}</h1><p>Five days, three great links on the east coast, then the empty north and west. The good half, done properly.</p>
+<div class="chips"><span>5 days</span><span>3 rounds</span><span>Best: May · June</span></div></body></html>`;
+
+async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>) {
+  const env: Record<string, string> = { ...Object.fromEntries(ownerGates.map(key => [key, "1"])), OPENOX_MUSE_APP_SHELL: shell ? "1" : "0", OPENOX_PAIR_PAGE: "0",
+    OPENOX_EVIDENCE_ONLY: "0", OPENOX_VERTEX_ADC: "0", OPENOX_TAILSCALE_CLI: "", OPENOX_MEDIA_URL: "http://local-media.invalid" };
+  const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const native = globalThis.fetch;
+  globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === "127.0.0.1") return native(input, init);
+    if (url.hostname === "local-media.invalid") return new Response(null, { status: 503 });
+    throw new Error(`Unplanned test request: ${url.href}`);
+  }, { preconnect: native.preconnect });
+  const data = await mkdtemp(join(tmpdir(), "ox-app-shell-"));
+  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
+    const body = await request.json() as { messages: { role: string; content: unknown }[] };
+    const last = plain(body.messages.findLast(message => message.role === "user")?.content);
+    if (last.includes("Slow task")) await Bun.sleep(2_500);
+    const content = Object.entries(replies).find(([prompt]) => last.includes(prompt))?.[1] ?? "Done.";
+    const chunk = (value: object, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
+      choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
+    return new Response(chunk({ role: "assistant", content }, null) + chunk({}, "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+  } });
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined, socket: WebSocket | undefined, streaming: ReturnType<typeof setInterval> | undefined;
+  try {
+    const painter = await browser.newPage({ viewport: { width: 640, height: 400 } });
+    await painter.setContent(`<body style="margin:0;background:linear-gradient(135deg,#1d4e89,#3f8f6b);color:#fff;font:56px system-ui;display:grid;place-items:center;height:100vh">Desktop</body>`);
+    const picture = await painter.screenshot({ type: "jpeg", quality: 70 });
+    await painter.close();
+
+    host = await Host.open({ data, hostID: hostName, version: "fixture", quiet: true });
+    await host.updateSettings({ remoteControl: true });
+    server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
+    const port = server.port!, origin = `http://127.0.0.1:${port}`;
+    host.localWorkspaceOrigin = origin;
+    host.localPort = port;
+    const { token } = await host.devices.add("Fixture reader", "cli");
+    const api = (path: string, method = "GET", body?: unknown) => native(`${origin}${path}`, { method,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(method === "POST" && path === "/api/spaces" ? { "idempotency-key": crypto.randomUUID() } : {}) },
+      ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }) });
+    const post = (path: string, body: unknown) => native(`${origin}${path}`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const mac = (await post("/api/local-workspace", { grant: host.devices.createWorkspaceGrant().grant, name: "Mac browser" })).headers.get("set-cookie")!.split(";")[0]!;
+    await host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"], images: true });
+
+    const { secret } = JSON.parse(await readFile(join(data, "computer-bridge.json"), "utf8")) as { secret: string };
+    const bridge = new WebSocket(`ws://127.0.0.1:${port}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
+    socket = bridge;
+    let capturing: { on?: boolean; displays?: { id: number }[] } = {};
+    bridge.addEventListener("message", event => { const message = JSON.parse(String(event.data)) as { type: string }; if (message.type === "capture") capturing = message; });
+    await new Promise<void>((resolve, reject) => { bridge.addEventListener("open", () => resolve()); bridge.addEventListener("error", () => reject(new Error("bridge refused"))); });
+    bridge.send(JSON.stringify(hello));
+    streaming = setInterval(() => { if (capturing.on) for (const { id } of capturing.displays ?? []) bridge.send(framed(id, picture)); }, 150);
+
+    const say = async (id: number, text: string) => {
+      expect((await api(`/api/conversations/${id}/messages`, "POST", { text, requestId: crypto.randomUUID() })).status).toBe(202);
+      for (const deadline = Date.now() + 30_000; Date.now() < deadline; await Bun.sleep(40)) {
+        const view = await (await api(`/api/conversations/${id}`)).json() as View;
+        if (!view.busy && view.messages.at(-1)?.role === "assistant") return;
+        if (view.error) throw new Error(view.error);
+      }
+      throw new Error("The chat turn did not finish");
+    };
+    const main = ((await (await api("/api/conversations/main", "POST", {})).json()) as { id: number }).id;
+    await say(main, "Book a tee time on Thursday for my trip.");
+    const sides: number[] = [];
+    for (const [prompt, title] of [["Find a birthday gift for Mia", "Birthday gift for Mia"], ["Compare running shoes", "Running shoes"], ["Plan a weekend in Big Sur", "Big Sur weekend"]] as const) {
+      const id = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+      await say(id, prompt);
+      expect((await api(`/api/conversations/${id}`, "PATCH", { title })).status).toBe(200);
+      sides.push(id);
+    }
+    const spaces: Record<string, string> = {};
+    for (const [order, [name, placement, background]] of ([["Trip planner", "main", "linear-gradient(160deg,#27496d 0%,#4f7a5a 55%,#a3b18a 100%)"],
+      ["Finance tracker", "sidebar", "linear-gradient(160deg,#141e46 0%,#2747a8 100%)"], ["Running plan", "sidebar", "linear-gradient(160deg,#ff8a3d,#c2410c)"],
+      ["Recipe box", "hidden", "linear-gradient(160deg,#7c2d12,#f59e0b)"]] as const).entries()) {
+      const file = `artifacts/${name.toLowerCase().replace(/ /g, "-")}.html`;
+      expect((await api(`/api/files/content?path=${encodeURIComponent(file)}&overwrite=1`, "PUT", spacePage(name, name.toUpperCase(), background))).status).toBe(201);
+      const created = await api("/api/spaces", "POST", { name, entryPath: file, placement, order });
+      expect(created.status).toBe(201);
+      spaces[name] = ((await created.json()) as { space: { id: string } }).space.id;
+    }
+
+    const open = async (width: number, options: OpenOptions = {}) => {
+      const context = await browser.newContext({ viewport: { width, height: options.height ?? (width < 600 ? 844 : width < 1100 ? 768 : 860) }, serviceWorkers: "block",
+        locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", hasTouch: width < 1100, isMobile: width < 600,
+        reducedMotion: options.reducedMotion ? "reduce" : "no-preference" });
+      // The iPhone app's bridge (build 7): record what the page asks of it.
+      if (options.native) await context.addInitScript(() => {
+        const calls = { haptics: [] as string[], edge: [] as boolean[] };
+        Object.defineProperty(window, "__native", { value: calls });
+        Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() {}, fullControl() {},
+          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); } }), writable: false, configurable: false });
+      });
+      const [name, ...value] = mac.split("=");
+      await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+      await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+      const page = await context.newPage();
+      await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+      if (options.connectors) await page.route(`${origin}/api/connectors`, route => route.fulfill({ json: { available: true, coverage: "complete", total: 2, categories: [], connectors: [
+        { domain: "gmail.com", name: "Gmail", faviconUrl: null, status: { state: "authorized", connected: true, verifiedAt: null } },
+        { domain: "calendar.google.com", name: "Google Calendar", faviconUrl: null, status: { state: "disconnected", connected: false, verifiedAt: null } }] } }));
+      await page.goto(`${origin}/${options.hash ?? "#/main"}`);
+      return page;
+    };
+    await work({ host, origin, browser, mac, ids: { main, sides, spaces }, api, open });
+  } finally {
+    clearInterval(streaming);
+    socket?.close();
+    await browser.close();
+    server?.stop(true);
+    await host?.close();
+    model.stop(true);
+    globalThis.fetch = native;
+    for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(data, { recursive: true, force: true });
+  }
+}
+
+const shot = async (page: Page, name: string) => {
+  if (!shots) return;
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: join(shots, `${name}.png`), animations: "disabled" });
+};
+
+// Not a check: OPENOX_APP_SHELL_CAPTURE=video records a phone walk through the tabs, the sidebar and a Space (motion review).
+test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "video" || !shots)("App shell capture: a phone walk-through recording", async () => {
+  await fixture(true, async ({ browser, ids, mac, origin }) => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "block",
+      recordVideo: { dir: join(shots!, "video"), size: { width: 390, height: 844 } } });
+    const [name, ...value] = mac.split("=");
+    await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+    await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+    const page = await context.newPage();
+    await page.goto(`${origin}/#/main`);
+    await page.getByTestId("app-tabbar").waitFor();
+    await page.waitForTimeout(1_200);
+    for (const tab of ["feed", "ideas", "goals", "computer", "chat"]) { await page.getByTestId(`app-tab-${tab}`).tap(); await page.waitForTimeout(1_100); }
+    await page.getByTestId("app-menu-button").tap(); await page.waitForTimeout(1_400);
+    await page.getByTestId(`app-row-space-${ids.spaces["Finance tracker"]}`).tap(); await page.waitForTimeout(1_600);
+    await page.getByTestId("app-menu-button").tap(); await page.waitForTimeout(1_200);
+    await page.mouse.click(372, 420); await page.waitForTimeout(1_000);
+    await page.getByTestId(`app-tab-space-${ids.spaces["Trip planner"]}`).tap(); await page.waitForTimeout(1_400);
+    await page.getByTestId("app-tab-chat").tap(); await page.waitForTimeout(1_200);
+    await context.close();
+  });
+}, 120_000);
+
+// Not a check: OPENOX_APP_SHELL_CAPTURE=before|after saves the main pages at phone, iPad and desktop widths for design review.
+test.skipIf(!["before", "after"].includes(process.env.OPENOX_APP_SHELL_CAPTURE ?? ""))("App shell capture: every page at 390, 1024 and 1280", async () => {
+  const after = process.env.OPENOX_APP_SHELL_CAPTURE === "after";
+  await fixture(after, async ({ ids, open }) => {
+    const label = after ? "after" : "before";
+    for (const [width, size] of [[390, "phone"], [1024, "ipad"], [1280, "desktop"]] as const) {
+      for (const dark of [false, true]) {
+        const page = await open(width, { dark });
+        await page.getByText("On it. I'll search golf courses").first().waitFor();
+        const theme = dark ? "dark" : "light";
+        await shot(page, `${label}-${size}-${theme}-main`);
+        if (dark) { await page.context().close(); continue; }
+        for (const [hash, name] of [["#/feed", "feed"], ["#/ideas", "ideas"], ["#/goals", "goals"], ["#/computer", "computer"], ["#/library/spaces", "library"],
+          [`#/spaces/${ids.spaces["Trip planner"]}`, "space"], [`#/c/${ids.sides[0]}`, "side"], ["#/todos", "todos"], ["#/activity", "activity"], ["#/memory", "memory"], ["#/files", "files"]] as const) {
+          await page.evaluate(next => { location.hash = next; }, hash);
+          await page.waitForTimeout(900);
+          await shot(page, `${label}-${size}-${theme}-${name}`);
+        }
+        await page.evaluate(() => { location.hash = "#/main"; });
+        await page.waitForTimeout(600);
+        const opener = page.locator('[data-testid="app-menu-button"], [data-testid="tab-menu"], [data-testid="muse-chat-menu"]').first();
+        if (width < 600 && await opener.count()) { await opener.click(); await shot(page, `${label}-${size}-${theme}-menu`); await page.keyboard.press("Escape"); }
+        if (after) {
+          await page.waitForTimeout(500);
+          await page.getByTestId("agent-presence-avatar").click();
+          await page.getByTestId("muse-agent").waitFor();
+          await shot(page, `${label}-${size}-${theme}-agent`);
+          await page.keyboard.press("Escape");
+          await page.evaluate(() => { location.hash = "#/main"; });
+          await page.waitForTimeout(500);
+          if (width >= 900) { await page.getByTestId("app-menu-button").click(); await shot(page, `${label}-${size}-${theme}-collapsed`); await page.getByTestId("app-menu-button").click(); }
+          else { await page.getByTestId("app-menu-button").click(); await page.waitForTimeout(500); await page.getByTestId("app-search").click(); await shot(page, `${label}-${size}-${theme}-search`); await page.keyboard.press("Escape"); }
+          await page.evaluate(() => { location.hash = "#/library/spaces"; });
+          await page.waitForTimeout(800);
+          if (width < 600) { await page.getByTestId("app-menu-button").click(); await page.waitForTimeout(500); }
+          await page.getByTestId("app-create-space").click();
+          await page.waitForTimeout(900);
+          await shot(page, `${label}-${size}-${theme}-create`);
+          await page.evaluate(() => { location.hash = "#/settings/general"; });
+          await page.waitForTimeout(800);
+          await shot(page, `${label}-${size}-${theme}-settings`);
+        }
+        await page.context().close();
+      }
+    }
+  });
+}, 300_000);
+
+type Native = { haptics: string[]; edge: boolean[] };
+const calls = (page: Page) => page.evaluate(() => (window as unknown as { __native: Native }).__native);
+const texts = (page: Page, selector: string) => page.locator(selector).evaluateAll(list => list.map(element => element.textContent?.trim() ?? ""));
+const drawer = (page: Page) => page.evaluate(() => document.querySelector(".shell")?.getAttribute("data-drawer"));
+const settle = (page: Page) => page.waitForTimeout(550);
+/** After a send, the chat pins the new message near the top; it must settle below the glass header's avatar and name pill. */
+const clearOfHeader = (page: Page) => page.evaluate(() => {
+  const bubble = [...document.querySelectorAll<HTMLElement>(".turn.user .bubble")].at(-1)!.getBoundingClientRect();
+  const presence = document.querySelector<HTMLElement>(".app-presence")!.getBoundingClientRect();
+  return { bubble: Math.round(bubble.top), header: Math.round(presence.bottom), clear: bubble.top >= presence.bottom };
+});
+async function until(check: () => Promise<boolean>, what: string) {
+  for (const deadline = Date.now() + 10_000; Date.now() < deadline; await Bun.sleep(50)) if (await check()) return;
+  throw new Error(`Timed out waiting for ${what}`);
+}
+
+test("App shell AS-01 with the gate off, the rail, the phone tab bar with ≡ and the side-chats column are unchanged, and the Host doesn't offer appShell", async () => {
+  await fixture(false, async ({ api, open }) => {
+    const settings = await (await api("/api/settings")).json() as { features?: Record<string, unknown> };
+    expect(settings.features?.museParity).toBe(true);
+    expect(settings.features?.appShell).toBeUndefined();
+    const phone = await open(390);
+    await phone.getByTestId("muse-tabbar").waitFor();
+    expect(await phone.getByTestId("tab-menu").isVisible()).toBe(true);
+    expect(await phone.locator("html").getAttribute("data-app-shell")).toBeNull();
+    expect(await phone.locator('[data-testid="app-tabbar"], [data-testid="app-header"]').count()).toBe(0);
+    await phone.context().close();
+    const desktop = await open(1280);
+    await desktop.getByTestId("muse-rail").waitFor();
+    expect(await desktop.getByTestId("muse-search-open").isVisible()).toBe(true);
+    expect(await desktop.getByTestId("muse-main-chat").isVisible()).toBe(true);
+    expect(await desktop.locator('[data-testid="app-tabbar"], [data-testid="app-header"]').count()).toBe(0);
+    await desktop.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-02/03/04/09/10 on a phone: the tab bar holds Main chat, Feed, Ideas, Goals and Computer; ≡ opens the sidebar's sections; rows and the bottom bar go where they say and close it; the name pill shows the step; the iPhone app gets haptics and edge to edge", async () => {
+  await fixture(true, async ({ api, ids, open }) => {
+    expect(((await (await api("/api/settings")).json()) as { features?: Record<string, unknown> }).features?.appShell).toBe(true);
+    const page = await open(390, { native: true });
+    await page.getByTestId("app-tabbar").waitFor();
+    expect(await page.locator("html").getAttribute("data-app-shell")).toBe("");
+    expect((await calls(page)).edge).toEqual([true]);
+    expect(await page.getByTestId("app-tabbar").locator(".app-tab").evaluateAll(list => list.map(tab => tab.getAttribute("aria-label"))))
+      .toEqual(["Main chat", "Feed", "Ideas", "Goals", "Computer", "Trip planner"]);
+    expect(await page.getByTestId("app-tab-chat").getAttribute("aria-current")).toBe("page");
+    expect(await page.locator('[data-testid="muse-search-open"], [data-testid="tab-menu"], [data-testid="muse-rail"], [data-testid="muse-main-space-tabs"]').count()).toBe(0);
+
+    await page.getByTestId("app-tab-feed").click();
+    await page.waitForFunction(() => location.hash === "#/feed");
+    await settle(page);
+    expect(await page.getByTestId("app-tab-feed").getAttribute("aria-current")).toBe("page");
+    expect(await page.getByTestId("app-tab-chat").getAttribute("aria-current")).toBeNull();
+    const [capsule, feed] = await Promise.all([page.locator(".app-tab-indicator").boundingBox(), page.getByTestId("app-tab-feed").boundingBox()]);
+    expect(Math.abs(capsule!.x - feed!.x)).toBeLessThan(2);
+    expect(Math.abs(capsule!.width - feed!.width)).toBeLessThan(2);
+    expect((await calls(page)).haptics).toEqual(["selection"]);
+
+    await page.getByTestId("app-menu-button").click();
+    await until(async () => await drawer(page) === "open", "the sidebar");
+    expect((await calls(page)).haptics.at(-1)).toBe("light");
+    expect(await page.getByTestId("app-sidebar-title").textContent()).toBe("OpenOx");
+    expect(await texts(page, '[data-testid="app-section-tabs"] .app-row-label')).toEqual(["Main chat", "Feed", "Ideas", "Goals", "Computer", "Trip planner"]);
+    expect(await texts(page, '[data-testid="app-section-spaces"] .app-row-label')).toEqual(["Library", "Finance tracker", "Running plan", "Create a space"]);
+    expect(await texts(page, '[data-testid="app-section-connectors"] .app-row-label')).toEqual(["Add a connector"]);
+    expect(await texts(page, '[data-testid="app-section-side"] .row-title')).toEqual(["Big Sur weekend", "Running shoes", "Birthday gift for Mia"]);
+    expect(await texts(page, ".app-section-label")).toEqual(["Tabs", "Spaces", "Connectors", "Side chats"]);
+    expect(await page.getByTestId("app-row-feed").getAttribute("aria-current")).toBe("page");
+    expect(await page.locator(".shell > main.main").getAttribute("inert")).toBe("");
+    expect(await page.getByTestId("app-sidebar-bar").locator("button").evaluateAll(list => list.map(button => button.getAttribute("aria-label")))).toEqual(["Settings", "Search", "New chat"]);
+    await settle(page);
+    const card = await page.locator(".shell > main.main").boundingBox();
+    expect(card!.x).toBeGreaterThan(300);
+
+    await page.getByTestId(`conversation-${ids.sides[0]}`).click();
+    await page.waitForFunction(id => location.hash === `#/c/${id}`, ids.sides[0]);
+    expect(await drawer(page)).toBe("closed");
+    expect(await page.locator(".shell > main.main").getAttribute("inert")).toBeNull();
+
+    await page.getByTestId("app-menu-button").click();
+    await settle(page);
+    await page.mouse.click(372, 420);
+    await until(async () => await drawer(page) === "closed", "the card to close the sidebar");
+    expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.testid)).toBe("app-menu-button");
+    await page.getByTestId("app-menu-button").click();
+    await page.keyboard.press("Escape");
+    await until(async () => await drawer(page) === "closed", "Esc to close the sidebar");
+
+    await page.getByTestId("app-menu-button").click();
+    await page.getByTestId("nav-settings").click();
+    await page.getByTestId("settings").waitFor();
+    expect(await page.evaluate(() => location.hash.startsWith("#/settings"))).toBe(true);
+    await page.evaluate(() => { location.hash = "#/main"; });
+    await until(async () => !(await page.getByTestId("settings").isVisible()), "Settings to close");
+    await page.getByTestId("app-menu-button").click();
+    await page.getByTestId("app-search").click();
+    await page.getByTestId("muse-search").waitFor();
+    expect(await drawer(page)).toBe("closed");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("app-menu-button").click();
+    await page.getByTestId("app-new-chat").click();
+    await page.waitForFunction(() => location.hash === "#/side");
+
+    await page.evaluate(() => { location.hash = "#/main"; });
+    await page.getByTestId("composer-input").fill("Slow task: check the tee times");
+    await page.getByTestId("send").click();
+    await page.waitForTimeout(700);
+    expect((await clearOfHeader(page)).clear).toBe(true);
+    const status = page.getByTestId("agent-presence-status");
+    await status.waitFor();
+    expect(await status.textContent()).toBe("Thinking");
+    expect((await calls(page)).haptics.at(-1)).toBe("light");
+    await status.waitFor({ state: "hidden", timeout: 20_000 });
+    expect(await page.getByTestId("agent-presence-name").textContent()).toBe("OpenOx");
+    const composer = await page.getByTestId("composer").boundingBox(), bar = await page.getByTestId("app-tabbar").boundingBox();
+    expect(composer!.y + composer!.height).toBeLessThanOrEqual(bar!.y);
+    await page.evaluate(() => document.documentElement.setAttribute("data-keyboard", ""));
+    await until(async () => await page.getByTestId("app-tabbar").evaluate(element => getComputedStyle(element).opacity === "0"), "the tab bar to step aside for the keyboard");
+    await page.evaluate(() => document.documentElement.removeAttribute("data-keyboard"));
+    await page.context().close();
+
+    const browser = await open(390);
+    await browser.getByTestId("app-tabbar").waitFor();
+    await browser.getByTestId("app-tab-goals").click();
+    await browser.getByTestId("app-menu-button").click();
+    await until(async () => await drawer(browser) === "open", "the sidebar without the app's bridge");
+    await browser.context().close();
+  });
+}, 180_000);
+
+test("App shell AS-05 Tabs and Spaces rows move: ⋯ or a long press offers Move to Tabs or Spaces, up and down, and Hide; Spaces change their Host placement and pages stay on this device", async () => {
+  await fixture(true, async ({ api, ids, open }) => {
+    const placement = async (name: string) => {
+      const nav = await (await api("/api/spaces/navigation")).json() as { sidebar: { name: string }[]; main: { name: string }[] };
+      return nav.main.some(space => space.name === name) ? "main" : nav.sidebar.some(space => space.name === name) ? "sidebar" : "hidden";
+    };
+    const page = await open(1280);
+    await page.getByTestId("app-section-spaces").waitFor();
+    const options = async (id: string) => {
+      await page.getByTestId(`app-row-${id}`).hover();
+      await page.getByTestId(`app-row-more-${id}`).click();
+      await page.getByTestId("menu").waitFor();
+    };
+    const tabs = () => texts(page, '[data-testid="app-section-tabs"] .app-row-label'), spaces = () => texts(page, '[data-testid="app-section-spaces"] .app-row-label');
+    const finance = `space-${ids.spaces["Finance tracker"]}`, running = `space-${ids.spaces["Running plan"]}`;
+
+    await options(finance);
+    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Move to Tabs", "Move down", "Hide"]);
+    await page.getByTestId("app-move-tabs").click();
+    await page.getByText("Tabs are full. Move one to Spaces first.").waitFor();
+    expect(await placement("Finance tracker")).toBe("sidebar");
+
+    await options("feed");
+    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Move to Spaces", "Move down"]);
+    await page.getByTestId("app-move-spaces").click();
+    await until(async () => !(await tabs()).includes("Feed"), "Feed to leave Tabs");
+    expect(await spaces()).toEqual(["Feed", "Library", "Finance tracker", "Running plan", "Create a space"]);
+
+    await options(finance);
+    await page.getByTestId("app-move-tabs").click();
+    await until(async () => await placement("Finance tracker") === "main", "Finance tracker's Host placement");
+    await until(async () => (await tabs()).at(-1) === "Finance tracker", "Finance tracker in Tabs");
+    await page.getByTestId("app-menu-button").click();
+    await page.getByTestId("app-tabbar").waitFor();
+    expect(await page.getByTestId("app-tabbar").locator(".app-tab").evaluateAll(list => list.map(tab => tab.getAttribute("aria-label"))))
+      .toEqual(["Main chat", "Ideas", "Goals", "Computer", "Trip planner", "Finance tracker"]);
+    await page.getByTestId("app-menu-button").click();
+    await options(finance);
+    await page.getByTestId("app-move-spaces").click();
+    await until(async () => await placement("Finance tracker") === "sidebar", "Finance tracker back in Spaces");
+
+    await until(async () => (await spaces()).join() === "Feed,Library,Finance tracker,Running plan,Create a space", "the Spaces list");
+    await options(running);
+    await page.getByTestId("app-move-up").click();
+    await until(async () => (await spaces()).join() === "Feed,Library,Running plan,Finance tracker,Create a space", "Running plan to move up");
+
+    await options(running);
+    await page.getByTestId("app-hide").click();
+    await page.getByText("Hidden. You can still open it from Library.").waitFor();
+    await until(async () => await placement("Running plan") === "hidden", "Running plan hidden");
+    await until(async () => !(await spaces()).includes("Running plan"), "Running plan to leave the sidebar");
+
+    await page.reload();
+    await page.getByTestId("app-section-spaces").waitFor();
+    await until(async () => (await spaces()).join() === "Feed,Library,Finance tracker,Create a space", "the order after reload");
+    await page.context().close();
+
+    const phone = await open(390);
+    await phone.getByTestId("app-menu-button").click();
+    await settle(phone);
+    const row = (await phone.getByTestId("app-row-ideas").boundingBox())!;
+    const cdp = await phone.context().newCDPSession(phone);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: row.x + 60, y: row.y + row.height / 2 }] });
+    await phone.waitForTimeout(700);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await phone.getByTestId("menu").waitFor();
+    expect(await texts(phone, '[data-testid="menu"] .menu-item')).toContain("Move to Spaces");
+    expect(await phone.evaluate(() => location.hash)).toBe("#/main");
+    await phone.context().close();
+  });
+}, 180_000);
+
+test("App shell AS-06 a Space opens full-bleed under the glass header and tab bar, as the selected tab when it's placed there, with Edit in chat and the moves in its ⋯", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const id = ids.spaces["Trip planner"]!;
+    const page = await open(390, { hash: `#/spaces/${id}` });
+    const tab = page.getByTestId(`app-tab-space-${id}`);
+    await tab.waitFor();
+    await page.getByTestId("space-canvas").locator("iframe").waitFor();
+    expect(await tab.getAttribute("aria-current")).toBe("page");
+    expect(await page.getByTestId("space-canvas").boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+    expect(await page.locator(".app-name-pill").isVisible()).toBe(false);
+    expect((await page.getByTestId("app-menu-button").boundingBox())!.y).toBeLessThan(40);
+    await page.getByTestId("space-menu").click();
+    const items = await texts(page, '[data-testid="menu"] .menu-item');
+    expect(items.slice(0, 3)).toEqual(["Edit in chat", "Move to Spaces", "Hide"]);
+    expect(items).toContain("Manage space");
+    await page.getByTestId("space-edit-chat").click();
+    await page.getByTestId("space-context-chat").waitFor();
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-07 on wide screens the sidebar is a column with no rail; ≡ hides it, the tab bar appears, and the choice survives a reload; the agent's own name and a sent message clear the header", async () => {
+  await fixture(true, async ({ api, open }) => {
+    const identity = await (await api("/api/identity")).json() as { agent: { revision: number } };
+    expect((await api("/api/identity", "PATCH", { expectedRevision: identity.agent.revision, name: "Juniper" })).status).toBe(200);
+    for (const width of [1280, 1024]) {
+      const page = await open(width);
+      const sidebar = page.getByTestId("muse-sidebar");
+      await sidebar.getByTestId("app-section-tabs").waitFor();
+      await until(async () => await page.getByTestId("app-sidebar-title").textContent() === "Juniper" && await page.getByTestId("agent-presence-name").textContent() === "Juniper",
+        "the agent's name in the sidebar and header");
+      await page.getByTestId("composer-input").fill("Plan a weekend in Big Sur");
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(700);
+      expect({ width, ...(await clearOfHeader(page)) }).toMatchObject({ width, clear: true });
+      expect(await sidebar.boundingBox()).toMatchObject({ x: 0, y: 0, width: 288 });
+      expect(await page.getByTestId("muse-rail").count()).toBe(0);
+      expect(await page.getByTestId("app-tabbar").isVisible()).toBe(false);
+      expect(await page.getByTestId("app-menu-button").getAttribute("aria-label")).toBe("Hide sidebar");
+      await page.getByTestId("app-menu-button").click();
+      await page.getByTestId("app-tabbar").waitFor();
+      await until(async () => !(await sidebar.isVisible()), "the sidebar to hide");
+      expect(await page.getByTestId("app-menu-button").getAttribute("aria-label")).toBe("Show sidebar");
+      await page.reload();
+      await page.getByTestId("app-tabbar").waitFor();
+      expect(await page.getByTestId("muse-sidebar").isVisible()).toBe(false);
+      await page.getByTestId("app-menu-button").click();
+      await until(async () => await page.getByTestId("muse-sidebar").isVisible(), "the sidebar to show");
+      expect(await page.getByTestId("app-tabbar").isVisible()).toBe(false);
+      await page.getByTestId("agent-presence-avatar").click();
+      await page.getByTestId("muse-agent").waitFor();
+      await page.context().close();
+    }
+  });
+}, 120_000);
+
+test("App shell AS-08 every page keeps the header and its own content, with titles below it and no sideways scrolling at 320, 390, 1024 and 1280", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    for (const width of [320, 390, 1024, 1280]) {
+      const page = await open(width);
+      await page.getByTestId("app-header").waitFor();
+      for (const hash of ["#/main", "#/feed", "#/ideas", "#/goals", "#/computer", "#/library/spaces", `#/c/${ids.sides[0]}`, `#/spaces/${ids.spaces["Running plan"]}`,
+        "#/todos", "#/activity", "#/memory", "#/files"]) {
+        await page.evaluate(next => { location.hash = next; }, hash);
+        await settle(page);
+        const layout = await page.evaluate(() => {
+          const header = document.querySelector(".app-avatar")!.getBoundingClientRect();
+          const pill = document.querySelector<HTMLElement>(".app-name-pill")!;
+          const bottom = pill.offsetParent ? pill.getBoundingClientRect().bottom : header.bottom;
+          const title = [...document.querySelectorAll<HTMLElement>(".shell > .main h1, .shell > .main .library-phone-title")]
+            .find(element => element.getBoundingClientRect().width > 10 && getComputedStyle(element).display !== "none");
+          return { overflow: document.documentElement.scrollWidth - innerWidth, avatar: header.width, menu: document.querySelector(".app-menu-button")!.getBoundingClientRect().width,
+            gap: title ? title.getBoundingClientRect().top - bottom : null };
+        });
+        expect({ hash, width, overflow: layout.overflow }).toEqual({ hash, width, overflow: 0 });
+        expect(layout.avatar).toBe(52);
+        expect(layout.menu).toBe(44);
+        if (layout.gap !== null) expect({ hash, width, gap: layout.gap >= 0 }).toEqual({ hash, width, gap: true });
+      }
+      await page.context().close();
+    }
+  });
+}, 180_000);
+
+test("App shell AS-05b on a touch screen a swipe from the left edge opens the sidebar and a swipe on the page card closes it; in a Space's side chat it does nothing", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const page = await open(390, { hash: "#/feed" });
+    await page.getByTestId("app-tabbar").waitFor();
+    const cdp = await page.context().newCDPSession(page);
+    const swipe = async (from: number, to: number, y = 420) => {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from, y }] });
+      for (let step = 1; step <= 8; step++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from + (to - from) * step / 8, y }] }); await page.waitForTimeout(16); }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await settle(page);
+    };
+    await swipe(6, 226);
+    expect(await drawer(page)).toBe("open");
+    await swipe(250, 40);
+    expect(await drawer(page)).toBe("closed");
+    await swipe(360, 140, 300);
+    expect(await drawer(page)).toBe("closed");
+    await page.getByTestId("app-menu-button").click();
+    await settle(page);
+    await swipe(370, 120);
+    expect(await drawer(page)).toBe("closed");
+
+    await page.evaluate(next => { location.hash = next; }, `#/spaces/${ids.spaces["Trip planner"]}`);
+    await page.getByTestId("space-menu").click();
+    await page.getByTestId("space-edit-chat").click();
+    await page.getByTestId("space-context-chat").waitFor();
+    await swipe(6, 226);
+    expect(await drawer(page)).toBe("closed");
+    expect(await page.evaluate(() => [...document.querySelectorAll(".shell > [inert]")].length)).toBe(0);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-11 with reduced motion the sidebar, tabs and pages change without transitions or animations", async () => {
+  await fixture(true, async ({ open }) => {
+    const page = await open(390, { reducedMotion: true });
+    await page.getByTestId("app-tabbar").waitFor();
+    const durations = await page.evaluate(() => [".shell > .main", ".app-header", ".app-tabbar", ".app-tab-indicator", ".shell > .sidebar", ".app-tab"]
+      .map(selector => getComputedStyle(document.querySelector(selector)!).transitionDuration));
+    expect(durations.every(value => value.split(",").every(part => parseFloat(part) === 0))).toBe(true);
+    await page.getByTestId("app-tab-goals").click();
+    await page.waitForFunction(() => location.hash === "#/goals");
+    expect(await page.evaluate(() => document.querySelector(".shell > .main")!.classList.contains("app-enter"))).toBe(false);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-12 in Chinese and dark the labels follow the language; connected connectors list in the sidebar and open their page; Help & support has Report an issue", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const page = await open(390, { language: "zh", dark: true, connectors: true });
+    await page.getByTestId("app-tabbar").waitFor();
+    expect(await page.getByTestId("app-tabbar").locator(".app-tab").evaluateAll(list => list.map(tab => tab.getAttribute("aria-label"))))
+      .toEqual(["主对话", "动态", "灵感", "目标", "电脑", "Trip planner"]);
+    await page.getByTestId("app-menu-button").click();
+    await until(async () => await drawer(page) === "open", "the sidebar");
+    await page.getByTestId("app-connector-gmail.com").waitFor();
+    expect(await texts(page, ".app-section-label")).toEqual(["标签页", "空间", "连接器", "分支对话"]);
+    expect(await texts(page, '[data-testid="app-section-connectors"] .app-row-label')).toEqual(["Gmail", "添加连接器"]);
+    expect(await page.getByTestId("app-sidebar-bar").locator("button").evaluateAll(list => list.map(button => button.getAttribute("aria-label")))).toEqual(["设置", "搜索", "新对话"]);
+    await shot(page, "as12-zh-dark-sidebar");
+    const detail = page.waitForRequest(request => new URL(request.url()).pathname === "/api/connectors/gmail.com");
+    await page.getByTestId("app-connector-gmail.com").click();
+    await detail;
+    expect(await page.evaluate(() => location.hash)).toBe("#/settings/services");
+    await page.evaluate(() => { location.hash = "#/settings/help"; });
+    await page.getByTestId("muse-report").waitFor();
+    await page.getByTestId("muse-report").click();
+    await page.getByTestId("muse-report-unavailable").waitFor();
+    await page.context().close();
+    for (const [width, language, dark] of [[390, "en", false], [390, "zh", true], [1280, "en", false], [1280, "zh", true]] as const) {
+      const view = await open(width, { language, dark, connectors: true });
+      await view.getByTestId("app-header").waitFor();
+      const label = `as12-${width}-${language}-${dark ? "dark" : "light"}`;
+      for (const [hash, name] of [["#/main", "main"], ["#/feed", "feed"], ["#/goals", "goals"], ["#/computer", "computer"], [`#/spaces/${ids.spaces["Trip planner"]}`, "space"]] as const) {
+        await view.evaluate(next => { location.hash = next; }, hash);
+        await settle(view);
+        await shot(view, `${label}-${name}`);
+      }
+      if (width < 600) { await view.getByTestId("app-menu-button").click(); await settle(view); await shot(view, `${label}-sidebar`); }
+      await view.context().close();
+    }
+  });
+}, 240_000);

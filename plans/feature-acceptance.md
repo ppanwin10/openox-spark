@@ -3911,6 +3911,30 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
 - **Also passing:** remote control 10/10, Computer page 8/8, and the take-over viewer, which shares the touch code without zoom (services 1/1, browser jobs BJ-14 and SS-01 2/2).
 - **Not run:** a pinch on the iPhone Simulator or a device (idb has no multi-touch).
 
+**The Muse app shell (2026-12-03, AS-01–AS-14, decision 0056):** the owner asked for the Muse app's information architecture, navigation, glass, colour, motion and haptics, with Main chat, Feed, Ideas, Goals and Computer in the bottom bar and a left sidebar with Tabs, Connectors, Spaces and Side chats whose bottom bar holds Search, New chat and Settings.
+- **Gate:** `OPENOX_MUSE_APP_SHELL` (default off; needs Muse parity and rich answers). The Host reports `appShell`; the page marks the document `data-app-shell`.
+- **Tab bar:** a floating glass capsule with Main chat, Feed, Ideas, Goals and Computer, then Spaces placed in the main tabs (at most six). The selected tab's capsule slides between tabs.
+  - Phones: always shown, except while typing, in Settings and in full-screen control.
+  - Wide screens: shown only while the sidebar is hidden.
+- **Sidebar:** the agent's name, then Tabs, Spaces (Library, sidebar Spaces, Create a space), Connectors (connected ones, Add a connector) and Side chats. A glass bottom bar holds Settings, Search and New chat.
+  - Phones: ≡ slides it in, with the page moving right as a rounded card. The card, a swipe left or Esc closes it.
+  - Wide screens: a column; ≡ hides and shows it, remembered on the device.
+- **Moving rows:** ⋯ on hover, right-click or a long press offers Move to Tabs or Spaces, Move up or down, and Hide for a Space.
+  - Spaces change their Host placement and order, so every device follows.
+  - Pages are remembered on the device (`ox.appNav`).
+- **Header:** ≡, the avatar with a glass name pill that shows the step while the agent works, and each page's own actions in a glass capsule.
+- **Spaces:** open full-bleed, with Edit in chat and the moves in ⋯.
+- **Look:** user bubbles tinted from the chosen accent, a slimmer composer above the tab bar, and short chats sitting at the bottom. Reduced motion turns off the transitions.
+- **Help & support:** gains Report an issue and Keyboard shortcuts, which the rail's menu held.
+- **iPhone app (build 7):**
+  - `openoxNative.haptic(kind)` plays the system haptics: a selection tick for tabs and sidebar pages, a light tap for the sidebar and sending, and a medium tap for a long press.
+  - `openoxNative.edgeToEdge(on)` lets the page reach under the status bar.
+  - Older builds ignore both.
+- **Tests:**
+  - **AS-01–AS-12** (Chromium, `app-shell.test.ts`), with the gate off and on, at 320, 390, 1024 and 1280, in English and Chinese, light and dark: a fake iPhone bridge, reduced motion, a CDP long press and a stubbed connector list.
+  - **AS-13:** the iPhone app on Simulator `ox-1` against an isolated Host. Edge to edge (the Space's colour reaches the status bar), the tabs, the sidebar and a full-bleed Space, and the haptics in the app's log, in English light and Chinese dark, recorded.
+  - **AS-14:** the QA Mac app with its own Host. The sidebar column with no rail; ≡ shows the floating tab bar; Chinese.
+
 ## Computer use packet CU (decision 0049, planned)
 
 `OPENOX_COMPUTER_USE` (default off; needs the remote-control bridge). The agent uses desktop apps with the Browser rules (0045). The tools mirror browser jobs: `ox.computer.observe`, `ox.computer.act` and `ox.computer.open_app`. The bridge gains request and reply messages with IDs. The design and full steps are in the business repository's computer control plan. C1 (the Host side) and C2/C3 (rules, visibility and interruptions) results are in the execution record below.

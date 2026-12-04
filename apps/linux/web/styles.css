@@ -2856,3 +2856,242 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages] .muse-run-problem { grid-template-columns: auto auto 1fr; }
 :root[data-rich-pages] .muse-run-problem > :not(.button) { grid-column: 1 / -1; }
 :root[data-rich-pages] .muse-run-problem > .button { justify-self: start; }
+
+/* Decision 0056: the Muse app shell — a floating glass tab bar, one sidebar (Tabs, Spaces, Connectors, Side chats), a glass header and full-bleed Spaces */
+:root[data-app-shell] {
+  --app-side-w: 288px;
+  --app-drawer-w: min(84vw, 336px);
+  --app-header-h: 92px;
+  --app-top: calc(env(safe-area-inset-top, 0px) + var(--app-header-h));
+  --app-tabbar-h: 58px;
+  --app-tabbar-gap: 10px;
+  --app-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--app-tabbar-h) + var(--app-tabbar-gap) * 2);
+  --app-sidebar-bg: var(--bg);
+  --app-glass-bg: light-dark(rgba(255, 255, 255, 0.7), rgba(46, 46, 50, 0.62));
+  --app-glass-strong: light-dark(rgba(255, 255, 255, 0.92), rgba(44, 44, 48, 0.9));
+  --app-glass-border: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.11));
+  --app-glass-shadow: 0 8px 28px light-dark(rgba(24, 39, 75, 0.1), rgba(0, 0, 0, 0.5)), 0 1px 3px light-dark(rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.35));
+  --app-glass-shine: inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.07));
+  --app-glass-filter: blur(22px) saturate(180%);
+  --app-row-selected: light-dark(rgba(0, 0, 0, 0.055), rgba(255, 255, 255, 0.09));
+  --app-label: light-dark(#8A8A8F, #8E8E93);
+  --app-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --app-bounce: cubic-bezier(0.34, 1.36, 0.64, 1);
+  /* Muse tints your messages with the accent you chose (Settings › General) */
+  --bubble: color-mix(in srgb, var(--accent) 22%, var(--bg));
+  --bubble-text: var(--text);
+}
+:root[data-app-shell] .app-glass { background: var(--app-glass-bg); -webkit-backdrop-filter: var(--app-glass-filter); backdrop-filter: var(--app-glass-filter);
+  border: 0.5px solid var(--app-glass-border); box-shadow: var(--app-glass-shadow), var(--app-glass-shine); color: var(--text); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { :root[data-app-shell] .app-glass { background: var(--app-glass-strong); } }
+:root[data-app-shell] .app-circle { display: grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; border-radius: 50%; cursor: pointer;
+  -webkit-tap-highlight-color: transparent; transition: transform 0.2s var(--app-bounce), background-color 0.2s; }
+:root[data-app-shell] .app-circle:active { transform: scale(0.9); }
+:root[data-app-shell] .app-circle:focus-visible, :root[data-app-shell] .app-tab:focus-visible, :root[data-app-shell] .app-row:focus-visible, :root[data-app-shell] .app-search:focus-visible,
+:root[data-app-shell] .app-avatar:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* The shell: phones stack the page card over the sidebar; wide screens put the sidebar in a column */
+:root[data-app-shell] .shell.muse-shell.app-shell { position: relative; }
+:root[data-app-shell] .shell.app-shell > .sidebar.app-sidebar { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0; background: var(--app-sidebar-bg); overflow: hidden; }
+:root[data-app-shell] .shell.app-shell > .app-header { position: relative; z-index: 20; display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: start; column-gap: 8px;
+  height: var(--app-top); padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px 0; box-sizing: border-box; pointer-events: none; }
+:root[data-app-shell] .shell.app-shell > .app-header > * { pointer-events: auto; }
+:root[data-app-shell] .shell.app-shell[data-context="space"] .app-menu-button { visibility: hidden; }
+:root[data-app-shell] .shell.app-shell > .app-tabbar { z-index: 25; }
+
+@media (max-width: 899px) {
+  :root[data-app-shell] #app { overflow: hidden; }
+  :root[data-app-shell] .shell.muse-shell.app-shell, :root[data-app-shell] .shell.muse-shell.app-shell[data-agent="open"],
+  :root[data-app-shell] .shell.muse-shell.app-shell[data-collapsed="true"], :root[data-app-shell] .shell.muse-shell.app-shell[data-collapsed="true"][data-agent="open"] {
+    display: block; height: 100%; overflow: hidden; }
+  :root[data-app-shell] .shell.app-shell > .sidebar.app-sidebar { position: absolute; inset: 0 auto 0 0; z-index: 1; width: var(--app-drawer-w); transform: none;
+    visibility: hidden; border: 0; box-shadow: none; transition: visibility 0s 0.42s; touch-action: pan-y; }
+  :root[data-app-shell] .shell.app-shell[data-drawer="open"] > .sidebar.app-sidebar { visibility: visible; transition: none; }
+  :root[data-app-shell] .shell.app-shell > :is(.main, .muse-workbench) { position: absolute; inset: 0; z-index: 2; padding-bottom: 0;
+    transition: transform 0.42s var(--app-spring), border-radius 0.42s var(--app-spring), box-shadow 0.42s var(--app-spring); }
+  :root[data-app-shell] .shell.app-shell > .app-header { position: absolute; top: 0; left: 0; right: 0; transition: transform 0.42s var(--app-spring); }
+  :root[data-app-shell] .shell.app-shell > .app-tabbar { position: absolute; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom, 0px) + var(--app-tabbar-gap)); margin-inline: auto;
+    transition: transform 0.42s var(--app-spring), opacity 0.2s; }
+  :root[data-app-shell] .shell.app-shell > .scrim { position: absolute; inset: 0; z-index: 35; display: block; background: transparent; opacity: 1; visibility: hidden; pointer-events: none;
+    touch-action: pan-y; transition: transform 0.42s var(--app-spring), visibility 0s 0.42s; }
+  :root[data-app-shell] .shell.app-shell[data-drawer="open"] > .scrim { visibility: visible; pointer-events: auto; transition: transform 0.42s var(--app-spring); }
+  :root[data-app-shell] .shell.app-shell[data-drawer="open"] > :is(.main, .muse-workbench, .app-header, .app-tabbar, .scrim) { transform: translateX(var(--app-drawer-w)); }
+  :root[data-app-shell] .shell.app-shell[data-drawer="open"] > :is(.main, .muse-workbench) { border-radius: 30px; overflow: hidden;
+    box-shadow: -18px 0 48px light-dark(rgba(24, 39, 75, 0.16), rgba(0, 0, 0, 0.6)); }
+  :root[data-app-shell] .shell.app-shell > .muse-agent { z-index: 45; }
+  :root[data-app-shell] .shell.app-shell[data-context="space"] > .app-tabbar { display: none; }
+  :root[data-app-shell][data-keyboard] .shell.app-shell > .app-tabbar { opacity: 0; pointer-events: none; transform: translateY(24px); }
+  :root[data-app-shell] .shell.app-shell:not([data-context="space"]) .composer-wrap { padding-bottom: calc(var(--app-bottom) + 2px); }
+  :root[data-app-shell][data-keyboard] .shell.app-shell .composer-wrap { padding-bottom: 8px; }
+}
+@media (min-width: 900px) {
+  :root[data-app-shell] .shell.muse-shell.app-shell { grid-template-columns: var(--app-side-w) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  :root[data-app-shell] .shell.muse-shell.app-shell[data-agent="open"] { grid-template-columns: var(--app-side-w) minmax(0, 1fr) 359px; }
+  :root[data-app-shell] .shell.muse-shell.app-shell[data-collapsed="true"] { grid-template-columns: 0 minmax(0, 1fr); }
+  :root[data-app-shell] .shell.muse-shell.app-shell[data-collapsed="true"][data-agent="open"] { grid-template-columns: 0 minmax(0, 1fr) 359px; }
+  :root[data-app-shell] .shell.muse-shell.app-shell[data-context="space"] { grid-template-columns: 364px minmax(0, 1fr); }
+  :root[data-app-shell] .shell.muse-shell.app-shell[data-context="space"][data-agent="open"] { grid-template-columns: 364px minmax(0, 1fr) 359px; }
+  :root[data-app-shell] .shell.app-shell > .sidebar.app-sidebar { grid-column: 1; grid-row: 1; position: relative; inset: auto; width: auto; visibility: visible; transform: none;
+    border-right: 1px solid var(--outline); }
+  :root[data-app-shell] .shell.app-shell[data-collapsed="true"] > .sidebar.app-sidebar { visibility: hidden; border: 0; }
+  :root[data-app-shell] .shell.app-shell > :is(.main, .muse-workbench) { grid-column: 2; grid-row: 1; }
+  :root[data-app-shell] .shell.app-shell[data-context="space"] > .muse-context-chat { grid-column: 1; }
+  :root[data-app-shell] .shell.app-shell[data-context="space"] > .muse-workbench { grid-column: 2; }
+  :root[data-app-shell] .shell.app-shell > .app-header { grid-column: 2; grid-row: 1; align-self: start; }
+  :root[data-app-shell] .shell.app-shell > .app-tabbar { grid-column: 2; grid-row: 1; align-self: end; justify-self: center; margin-bottom: 18px; display: none; }
+  :root[data-app-shell] .shell.app-shell[data-collapsed="true"]:not([data-context]) > .app-tabbar { display: flex; }
+  :root[data-app-shell] .shell.app-shell > .muse-agent { grid-column: 3; grid-row: 1; }
+  :root[data-app-shell] .shell.app-shell > .scrim { display: none; }
+  :root[data-app-shell] .shell.app-shell[data-collapsed="true"]:not([data-context]) .composer-wrap { padding-bottom: calc(var(--app-tabbar-h) + 30px); }
+}
+
+/* Header: ≡, then the agent's avatar with a glass name pill that also shows what the agent is doing */
+:root[data-app-shell] .app-presence { grid-column: 2; justify-self: center; display: flex; flex-direction: column; align-items: center; min-width: 0; max-width: 100%; pointer-events: none; }
+:root[data-app-shell] .app-avatar { pointer-events: auto; width: 52px; height: 52px; padding: 0; border: 0; border-radius: 50%; overflow: hidden; background: light-dark(#F2F2F2, #2C2C2E);
+  cursor: pointer; box-shadow: 0 6px 18px light-dark(rgba(24, 39, 75, 0.12), rgba(0, 0, 0, 0.45)); transition: transform 0.2s var(--app-bounce); -webkit-tap-highlight-color: transparent; }
+:root[data-app-shell] .app-avatar:active { transform: scale(0.92); }
+:root[data-app-shell] .app-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
+:root[data-app-shell] .app-name-pill { pointer-events: auto; position: relative; margin-top: -9px; display: flex; flex-direction: column; align-items: center; max-width: min(72vw, 420px);
+  padding: 3px 12px; border-radius: 14px; font-size: 13px; line-height: 18px; font-weight: 600; text-align: center; background: var(--app-glass-strong); }
+:root[data-app-shell] .app-name-pill .agent-presence-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell] .app-name-pill .agent-presence-status { display: flex; align-items: center; gap: 4px; max-width: 100%; padding: 0; color: var(--text-secondary); font-size: 12px; line-height: 16px; font-weight: 400;
+  animation: app-status-in 0.3s var(--app-spring); }
+:root[data-app-shell] .app-name-pill .agent-presence-status[hidden] { display: none; }
+:root[data-app-shell] .app-name-pill .agent-presence-status > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell] .shell.app-shell[data-page="space"]:not([data-context]) .app-name-pill { display: none; }
+@keyframes app-status-in { from { opacity: 0; transform: translateY(-4px); } }
+
+/* Tab bar: a floating glass capsule; the selected tab's capsule slides between tabs */
+:root[data-app-shell] .app-tabbar { position: relative; display: flex; align-items: center; gap: 2px; width: fit-content; max-width: calc(100% - 28px); height: var(--app-tabbar-h); padding: 5px;
+  box-sizing: border-box; border-radius: 999px; background: var(--app-glass-bg); -webkit-backdrop-filter: var(--app-glass-filter); backdrop-filter: var(--app-glass-filter);
+  border: 0.5px solid var(--app-glass-border); box-shadow: var(--app-glass-shadow), var(--app-glass-shine); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { :root[data-app-shell] .app-tabbar { background: var(--app-glass-strong); } }
+:root[data-app-shell] .app-tab { position: relative; z-index: 1; display: grid; place-items: center; flex: 0 1 60px; min-width: 44px; height: 48px; border-radius: 999px; color: var(--text);
+  -webkit-tap-highlight-color: transparent; transition: transform 0.2s var(--app-bounce); }
+:root[data-app-shell] .app-tab:active { transform: scale(0.88); }
+:root[data-app-shell] .app-tab:not([aria-current="page"]) { color: light-dark(#3A3A3C, #D1D1D6); }
+:root[data-app-shell] .app-tab[aria-current="page"] svg { stroke-width: 2.2; }
+:root[data-app-shell] .app-tab .space-icon, :root[data-app-shell] .app-tab img { border-radius: 6px; }
+:root[data-app-shell] .app-tab-indicator { position: absolute; z-index: 0; top: 4px; left: 0; height: 48px; border-radius: 999px; background: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.13));
+  opacity: 0; pointer-events: none; transition: transform 0.4s var(--app-bounce), width 0.4s var(--app-spring), opacity 0.2s; }
+
+/* Sidebar: the agent's name, small grey section labels, quiet rows, and a glass bar for Settings, Search and New chat */
+:root[data-app-shell] .app-sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+  padding: calc(env(safe-area-inset-top, 0px) + 22px) 12px calc(env(safe-area-inset-bottom, 0px) + 96px); }
+:root[data-app-shell] .app-sidebar-scroll::-webkit-scrollbar { display: none; }
+:root[data-app-shell] .app-sidebar-title { margin: 4px 10px 14px; overflow: hidden; color: var(--text); font: 700 28px/34px var(--font-rounded, var(--font)); letter-spacing: -0.4px;
+  text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell] .app-section + .app-section { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--outline); }
+:root[data-app-shell] .app-section-label { margin: 6px 10px 4px; color: var(--app-label); font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0.05em; text-transform: uppercase; }
+:root[data-app-shell] .app-rows { display: flex; flex-direction: column; gap: 1px; }
+:root[data-app-shell] .app-row-wrap { position: relative; }
+:root[data-app-shell] .app-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 0 10px; box-sizing: border-box; border: 0; border-radius: 14px;
+  background: none; color: var(--text); font: 400 16px/22px var(--font); text-align: left; text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; transition: background-color 0.15s, transform 0.2s var(--app-bounce); }
+:root[data-app-shell] .app-row > svg, :root[data-app-shell] .app-row > .space-icon, :root[data-app-shell] .app-row > .app-connector-icon { flex: none; }
+:root[data-app-shell] .app-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell] .app-row-wrap.selected > .app-row, :root[data-app-shell] .app-row:active { background: var(--app-row-selected); }
+:root[data-app-shell] .app-row:active { transform: scale(0.985); }
+:root[data-app-shell] .app-row-action { color: var(--text-secondary); }
+:root[data-app-shell] .app-row-more { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%;
+  background: none; color: var(--text-secondary); opacity: 0; cursor: pointer; }
+:root[data-app-shell] .app-row-more:focus-visible, :root[data-app-shell] .app-row-more[aria-expanded="true"] { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  :root[data-app-shell] .app-row:hover { background: var(--app-row-selected); }
+  :root[data-app-shell] .app-row-wrap:hover > .app-row-more { opacity: 1; }
+  :root[data-app-shell] .app-row-more:hover { background: var(--app-row-selected); }
+}
+@media (hover: none) { :root[data-app-shell] .app-row-more { display: none; } }
+:root[data-app-shell] .app-connector-icon { display: grid; place-items: center; width: 22px; height: 22px; overflow: hidden; border-radius: 6px; color: var(--text); }
+:root[data-app-shell] .app-connector-icon img { width: 100%; height: 100%; object-fit: contain; }
+:root[data-app-shell] .app-sidebar .conversation-list { flex: none; max-height: none; overflow: visible; padding: 0; }
+:root[data-app-shell] .app-sidebar .conversation-row { display: flex; align-items: center; gap: 8px; height: auto; min-height: 44px; padding: 0 10px; border-radius: 14px; color: var(--text);
+  font-size: 16px; line-height: 22px; -webkit-touch-callout: none; transition: background-color 0.15s; }
+:root[data-app-shell] .app-sidebar .conversation-row .row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell] .app-sidebar .conversation-row.active { background: var(--app-row-selected); }
+:root[data-app-shell] .app-sidebar .conversation-list > .empty-list { margin: 4px 10px; color: var(--text-secondary); font-size: 14px; }
+:root[data-app-shell] .app-sidebar::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: calc(env(safe-area-inset-bottom, 0px) + 84px); pointer-events: none;
+  background: linear-gradient(color-mix(in srgb, var(--app-sidebar-bg) 0%, transparent), var(--app-sidebar-bg) 55%); }
+:root[data-app-shell] .app-sidebar-bar { position: absolute; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); z-index: 2; display: flex; align-items: center; gap: 10px; }
+:root[data-app-shell] .app-search { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 16px; border-radius: 22px; cursor: pointer;
+  background: var(--app-glass-bg); -webkit-backdrop-filter: var(--app-glass-filter); backdrop-filter: var(--app-glass-filter); border: 0.5px solid var(--app-glass-border);
+  box-shadow: var(--app-glass-shadow), var(--app-glass-shine); color: var(--text-secondary); font: 400 16px/22px var(--font); text-align: left; -webkit-tap-highlight-color: transparent;
+  transition: transform 0.2s var(--app-bounce); }
+:root[data-app-shell] .app-search:active { transform: scale(0.97); }
+:root[data-app-shell] .app-search > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Chat: messages scroll under the header; the chat's own actions sit top right in a glass capsule; the composer floats above the tab bar */
+:root[data-app-shell] .shell.app-shell .conversation-header { position: static; }
+:root[data-app-shell] .shell.app-shell .muse-chat-header { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 10px); right: 14px; left: auto; z-index: 21; width: auto; height: auto;
+  min-height: 0; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; }
+:root[data-app-shell] .shell.app-shell .muse-chat-header > .topbar-start { display: none; }
+:root[data-app-shell] .shell.app-shell .muse-chat-header > .muse-chat-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+:root[data-app-shell] .shell.app-shell .muse-chat-header > .topbar-actions { display: flex; align-items: center; gap: 0; height: 44px; padding: 0 4px; border-radius: 22px;
+  background: var(--app-glass-bg); -webkit-backdrop-filter: var(--app-glass-filter); backdrop-filter: var(--app-glass-filter); border: 0.5px solid var(--app-glass-border);
+  box-shadow: var(--app-glass-shadow), var(--app-glass-shine); }
+:root[data-app-shell] .shell.app-shell .muse-chat-header > .topbar-actions:empty { display: none; }
+:root[data-app-shell] .shell.app-shell .muse-chat-header .icon-button { width: 36px; height: 36px; border-radius: 50%; }
+:root[data-app-shell] .shell.app-shell .muse-chat-header .model-chip { max-width: 120px; background: none; }
+:root[data-app-shell] .shell.app-shell .conversation-header > :not(.muse-chat-header) { margin-top: var(--app-top); }
+:root[data-app-shell] .shell.app-shell .chat-stage .transcript { padding-top: calc(var(--app-top) + 6px); }
+:root[data-app-shell] .shell.app-shell .main.empty .chat-stage .transcript { padding-top: 0; }
+:root[data-app-shell] .shell.app-shell .composer { background: var(--app-glass-strong); -webkit-backdrop-filter: var(--app-glass-filter); backdrop-filter: var(--app-glass-filter);
+  border: 0.5px solid var(--app-glass-border); box-shadow: 0 6px 24px light-dark(rgba(24, 39, 75, 0.1), rgba(0, 0, 0, 0.45)), var(--app-glass-shine); }
+:root[data-app-shell] .shell.app-shell .composer-wrap { background: none; }
+:root[data-app-shell] .turn.user .bubble { background: var(--bubble); color: var(--bubble-text); }
+
+/* Pages scroll under the glass header and tab bar */
+:root[data-app-shell] .shell.app-shell > :is(.main, .muse-workbench) :is(.page, .computer-page, .muse-goals-page, .muse-library-page, .muse-discovery-page, .muse-desktop-page) {
+  padding-top: calc(var(--app-top) + 4px); padding-bottom: calc(var(--app-bottom) + 16px); scroll-padding-top: var(--app-top); }
+:root[data-app-shell] .discovery-context-icon, :root[data-app-shell] .muse-discovery-page ~ .discovery-context-icon { display: none; }
+:root[data-app-shell] .discovery-heading { padding-left: 0; }
+:root[data-app-shell] .library-heading { flex-wrap: nowrap; align-items: center; }
+:root[data-app-shell] .library-heading > h1, :root[data-app-shell] .library-heading > .icon-button, :root[data-app-shell] .library-heading > .sidebar-toggle { display: none; }
+:root[data-app-shell] .library-phone-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: var(--text);
+  font: 600 28px/36px var(--font-rounded, inherit); letter-spacing: -0.35px; text-align: left; cursor: pointer; }
+:root[data-app-shell] .library-phone-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell] .library-phone-title > svg { flex: none; color: var(--text-secondary); transform: rotate(90deg); }
+
+/* Spaces open full-bleed; only their ⋯ stays, as a glass button top right */
+:root[data-app-shell] .shell.app-shell .muse-space-page.rich { position: relative; height: 100%; padding: 0; overflow: hidden; }
+:root[data-app-shell] .muse-space-page.rich > .space-bar { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 10px); right: 14px; z-index: 21; display: flex; width: auto; height: auto;
+  margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+:root[data-app-shell] .muse-space-page.rich > .space-bar > :not([data-testid="space-menu"], h1) { display: none; }
+:root[data-app-shell] .muse-space-page.rich > .space-bar > h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+:root[data-app-shell] .muse-space-page.rich > .space-bar > [data-testid="space-menu"] { width: 44px; height: 44px; border-radius: 50%; color: var(--text);
+  background: var(--app-glass-bg); -webkit-backdrop-filter: var(--app-glass-filter); backdrop-filter: var(--app-glass-filter); border: 0.5px solid var(--app-glass-border);
+  box-shadow: var(--app-glass-shadow), var(--app-glass-shine); }
+:root[data-app-shell] .muse-space-page.rich > .muse-space-canvas { position: absolute; inset: 0; height: auto; margin: 0; border: 0; border-radius: 0; }
+:root[data-app-shell] .muse-space-page.rich > .library-status:not(:empty) { position: absolute; top: var(--app-top); left: 16px; right: 16px; z-index: 3; }
+
+/* Motion: a new page fades and rises in */
+@keyframes app-page-in { from { opacity: 0; transform: translateY(8px); } }
+:root[data-app-shell] .shell.app-shell > .main.app-enter > :not(.conversation-header) { animation: app-page-in 0.28s var(--app-spring) both; }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-app-shell] .shell.app-shell, :root[data-app-shell] .shell.app-shell * { transition: none !important; animation: none !important; }
+}
+:root[data-app-shell] button.setting-row.link-row { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+/* Muse keeps a short conversation at the bottom, just above the composer; a long one scrolls as before */
+:root[data-app-shell] .shell.app-shell .main:not(.empty) .chat-stage > .scroller { display: flex; flex-direction: column; }
+:root[data-app-shell] .shell.app-shell .main:not(.empty) .chat-stage > .scroller > .transcript { margin-top: auto; flex: none; }
+/* A slimmer composer, like Muse's */
+:root[data-app-shell] .shell.app-shell .composer-controls { min-height: 48px; }
+:root[data-app-shell] .shell.app-shell .composer .icon-button { width: 40px; height: 40px; }
+/* Sidebar type: Muse's labels are a touch heavier and its title a little smaller */
+:root[data-app-shell] .app-row, :root[data-app-shell] .app-sidebar .conversation-row { font-weight: 500; }
+:root[data-app-shell] .app-row-action { font-weight: 400; }
+:root[data-app-shell] .app-sidebar-title { font-size: 26px; line-height: 32px; }
+/* Phones: the tab bar spans the screen with evenly spaced tabs, as in the Muse app; wide screens keep the compact capsule */
+@media (max-width: 899px) {
+  :root[data-app-shell] .shell.app-shell > .app-tabbar { width: auto; max-width: none; left: 14px; right: 14px; margin-inline: 0; justify-content: space-between; }
+  :root[data-app-shell] .shell.app-shell > .app-tabbar > .app-tab { flex: 1 1 0; max-width: 72px; }
+}
+/* Pages with the shared top bar (Tasks, Activity, Memory, Files) start below the glass header */
+:root[data-app-shell] .shell.app-shell > .main > .workspace-header:not(.conversation-header) { padding-top: var(--app-top); }
+:root[data-app-shell] .shell.app-shell > .main > .workspace-header:not(.conversation-header) ~ .page { padding-top: 8px; }
+/* Phones: a thin strip along the left edge takes the swipe that opens the sidebar; the sidebar's list pans only vertically */
+:root[data-app-shell] .app-edge { display: none; }
+@media (max-width: 899px) {
+  :root[data-app-shell] .shell.app-shell:not([data-context]):not([data-drawer="open"]) > .app-edge { position: absolute; top: 0; bottom: 0; left: 0; z-index: 15; display: block; width: 12px; touch-action: none; }
+  :root[data-app-shell] .app-sidebar-scroll { touch-action: pan-y; }
+}

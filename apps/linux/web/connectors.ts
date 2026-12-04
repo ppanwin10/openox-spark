@@ -15,7 +15,7 @@ type Inventory = { available: boolean; coverage: "complete" | "incomplete"; tota
 type Intent = { requestId: string; domain: string };
 type Result = { requestId: string; state: string; replayed?: boolean; fields?: Detail["setup"]["fields"]; page?: { id: string }; sessions?: { id: string; label: string }[];
   authorization?: { issuer: string; resource: string; scopes: string[]; registration: string }; authorizationUrl?: string; connector?: Detail; error?: string; local?: string; revocation?: string };
-type Bridge = { live(): boolean; heading(title: string, sub: boolean): void; advanced(): void; presentPage(id: string): void; extra?(): Promise<Node | null> };
+type Bridge = { live(): boolean; heading(title: string, sub: boolean): void; advanced(): void; presentPage(id: string): void; extra?(): Promise<Node | null>; initial?: string };
 const categoryKeys: Record<Category, StringKey> = { productivity: "cnProductivity", social: "cnSocial", health: "cnHealth", business: "cnBusiness", other: "cnOther" };
 const categoryIcons: Record<Category, IconName> = { productivity: "clock", social: "chat", health: "heart", business: "cube", other: "plug" };
 const policyScopeKeys = new Map<string, StringKey>([["action", "cnPolicyAction"], ["source", "cnPolicySource"],
@@ -345,7 +345,8 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
   }
   const leave = () => { clearFields(); void cancel(true); };
   window.addEventListener("pagehide", leave);
-  if (intent) { unknown(); void readResult(); } else void loadDirectory();
+  // Decision 0056: a connector chosen in the sidebar opens on its own page.
+  if (intent) { unknown(); void readResult(); } else if (bridge.initial) void openDetail(bridge.initial); else void loadDirectory();
   return { target, refresh: () => {
     if (!active() || busy || ["credentials", "review", "disconnect"].includes(mode)) return;
     if (intent) void readResult(true); else if (mode === "directory") void loadDirectory(); else if (mode === "detail" && detail) void openDetail(detail.domain);
