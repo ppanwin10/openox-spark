@@ -45,6 +45,25 @@ export function uploadFile<T>(path: string, file: Blob, progress: (fraction: num
   });
 }
 
+/** The iPhone app uploads a file it picked from disk, as `uploadFile` does a page's file; progress comes as `openox-native-upload` events. */
+export async function nativeUpload<T>(id: string, path: string, progress: (fraction: number) => void): Promise<T> {
+  const native = nativeShell();
+  if (!native?.upload) throw new TypeError("Failed to fetch");
+  const listener = (event: Event) => {
+    const detail = (event as CustomEvent<{ id?: string; sent?: number; total?: number }>).detail;
+    if (detail?.id === id && detail.total) progress((detail.sent ?? 0) / detail.total);
+  };
+  addEventListener("openox-native-upload", listener);
+  try {
+    const result = await native.upload(id, path, contentEpoch === undefined ? {} : { "x-openox-content-epoch": String(contentEpoch) });
+    if (!result?.status) throw new Error(result?.error || "Failed to fetch");
+    const body = (() => { try { return JSON.parse(result.body || "{}") as { error?: string; code?: string }; } catch { return {}; } })();
+    if (result.status === 401) unauthorized();
+    if (result.status < 200 || result.status > 299) throw new APIError(result.status, body.error ?? `${t("error")} (${result.status})`, typeof body.code === "string" ? body.code : undefined);
+    return body as T;
+  } finally { removeEventListener("openox-native-upload", listener); }
+}
+
 function dismissToast(element: HTMLElement) {
   element.classList.add("leaving");
   setTimeout(() => element.remove(), 300);
@@ -427,7 +446,13 @@ export async function openHostConsole() {
 
 // Decision 0055: fullControl is in apps from build 6; older apps ignore full-screen control.
 // Decision 0056: haptic and edgeToEdge are in apps from build 7.
+/** A file the iPhone app's picker copied into its own storage, to upload from disk. */
+export type NativeFile = { id: string; name: string; size: number; type: string };
 type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void;
-  haptic?(kind: "selection" | "light" | "medium" | "success" | "warning" | "error"): void; edgeToEdge?(on: boolean): void };
+  haptic?(kind: "selection" | "light" | "medium" | "success" | "warning" | "error"): void; edgeToEdge?(on: boolean): void;
+  /** Round 5 (build 9): the system's pickers (null: not on this device), then an upload from disk to the Host, or the file let go. */
+  pick?(kind: "camera" | "photos" | "videos" | "files"): Promise<NativeFile[] | null>;
+  upload?(id: string, path: string, headers: Record<string, string>): Promise<{ status: number; body?: string; error?: string }>;
+  discard?(id: string): Promise<unknown> };
 /** Decision 0046: the native OpenOx app's bridge; null in a browser. */
 export const nativeShell = () => (window as Window & { openoxNative?: NativeShell }).openoxNative ?? null;

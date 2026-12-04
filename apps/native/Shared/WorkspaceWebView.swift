@@ -23,6 +23,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     private var handled: UUID?
     private weak var webView: WKWebView?
     private var destinations: [ObjectIdentifier: URL] = [:]
+    #if os(iOS)
+    /// Round 5: the "+" sheet's system pickers and uploads from disk.
+    private var files: NativeFiles?
+    #endif
     private var model: AppModel { .shared }
 
     init(host: HostRecord, start: NavigationRequest?, isPopup: Bool = false, failed: @escaping (any Error) -> Void) {
@@ -62,6 +66,12 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         if !isPopup {
             view.configuration.userContentController.removeScriptMessageHandler(forName: Self.bridgeName)
             view.configuration.userContentController.add(WeakScriptHandler(self), name: Self.bridgeName)
+            #if os(iOS)
+            let files = NativeFiles(host: host, webView: view)
+            self.files = files
+            view.configuration.userContentController.removeScriptMessageHandler(forName: NativeFiles.handlerName, contentWorld: .page)
+            view.configuration.userContentController.addScriptMessageHandler(files, contentWorld: .page, name: NativeFiles.handlerName)
+            #endif
         }
         #if DEBUG
         view.isInspectable = true
@@ -91,6 +101,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     func dismantle(_ view: WKWebView) {
         view.stopLoading()
         view.configuration.userContentController.removeScriptMessageHandler(forName: Self.bridgeName)
+        #if os(iOS)
+        view.configuration.userContentController.removeScriptMessageHandler(forName: NativeFiles.handlerName, contentWorld: .page)
+        files = nil
+        #endif
         view.navigationDelegate = nil
         view.uiDelegate = nil
         if model.webView === view { model.webView = nil }
@@ -309,7 +323,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
           const shell = Object.freeze({ platform: "\(platform)", version: "\(version)", showHosts() { handler.postMessage({ action: "hosts" }); },
             fullControl(on) { handler.postMessage({ action: "full-control", on: on === true }); },
             haptic(kind) { handler.postMessage({ action: "haptic", kind: String(kind) }); },
-            edgeToEdge(on) { handler.postMessage({ action: "edge-to-edge", on: on === true }); } });
+            edgeToEdge(on) { handler.postMessage({ action: "edge-to-edge", on: on === true }); },
+            ...(window.webkit.messageHandlers.openoxNativeFiles ? {
+              pick(kind) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "pick", kind: String(kind) }); },
+              upload(id, path, headers) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "upload", id: String(id), path: String(path), headers: headers || {} }); },
+              discard(id) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "discard", id: String(id) }); } } : {}) });
           Object.defineProperty(window, "\(bridgeName)", { value: shell, writable: false, configurable: false });
         })();
         """

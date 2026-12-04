@@ -25,7 +25,9 @@ const replies: Record<string, string> = {
 };
 
 type View = { busy: boolean; error?: string | null; messages: { role: string; content: unknown }[] };
-type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean };
+type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean;
+  /** The iPhone app's pickers (build 9): `window.__picks` holds what each pick returns; uploads go to the Host from the page, with progress events. */
+  nativeFiles?: boolean };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> };
   api(path: string, method?: string, body?: unknown): Promise<Response>; open(width: number, options?: OpenOptions): Promise<Page>; say(id: number, text: string): Promise<void> };
 
@@ -136,12 +138,32 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", hasTouch: width < 1100, isMobile: width < 600,
         reducedMotion: options.reducedMotion ? "reduce" : "no-preference" });
       // The iPhone app's bridge (build 7): record what the page asks of it.
-      if (options.native) await context.addInitScript(() => {
-        const calls = { haptics: [] as string[], edge: [] as boolean[] };
+      if (options.native) await context.addInitScript(files => {
+        const calls = { haptics: [] as string[], edge: [] as boolean[], picks: [] as string[], uploads: [] as string[], discards: [] as string[] };
         Object.defineProperty(window, "__native", { value: calls });
+        const queue = (window as unknown as { __picks: ({ id: string; name: string; size: number; type: string; text?: string }[] | null)[] }).__picks = [];
+        const known = new Map<string, string>();
+        const picker = files ? {
+          pick(kind: string) {
+            calls.picks.push(kind);
+            const next = queue.length ? queue.shift()! : [];
+            for (const file of next ?? []) known.set(file.id, file.text ?? "");
+            return Promise.resolve(next && next.map(({ text: _, ...file }) => file));
+          },
+          async upload(id: string, path: string, headers: Record<string, string>) {
+            calls.uploads.push(id);
+            const send = (sent: number) => dispatchEvent(new CustomEvent("openox-native-upload", { detail: { id, sent, total: 100 } }));
+            send(40);
+            await new Promise(resolve => setTimeout(resolve, 600));
+            const response = await fetch(path, { method: "POST", headers, body: known.get(id) ?? "" });
+            send(100);
+            return { status: response.status, body: await response.text() };
+          },
+          discard(id: string) { calls.discards.push(id); return Promise.resolve(true); },
+        } : {};
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() {}, fullControl() {},
-          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); } }), writable: false, configurable: false });
-      });
+          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, ...picker }), writable: false, configurable: false });
+      }, options.nativeFiles === true);
       // A paired phone sees the Mac's screen on the Computer page; the Mac's own browser sees its local preview.
       const cookie = options.phone ? await (async () => {
         const { code } = await (await api("/api/devices/pairing", "POST")).json() as { code: string };
@@ -250,7 +272,7 @@ test.skipIf(!["before", "after"].includes(process.env.OPENOX_APP_SHELL_CAPTURE ?
 }, 300_000);
 
 type Native = { haptics: string[]; edge: boolean[] };
-const calls = (page: Page) => page.evaluate(() => (window as unknown as { __native: Native }).__native);
+const calls = (page: Page) => page.evaluate(() => (window as unknown as { __native: Native & { picks: string[]; uploads: string[]; discards: string[] } }).__native);
 const texts = (page: Page, selector: string) => page.locator(selector).evaluateAll(list => list.map(element => element.textContent?.trim() ?? ""));
 const drawer = (page: Page) => page.evaluate(() => document.querySelector(".shell")?.getAttribute("data-drawer"));
 const settle = (page: Page) => page.waitForTimeout(550);
@@ -1397,6 +1419,7 @@ test("App shell AS-34 with the keyboard up, a drag past the end of the chat does
     expect((await prevented()).some(Boolean)).toBe(false);
     await page.context().close();
   });
+}, 180_000);
 
 test("App shell AS-35f attaching a file shows its name and upload progress, then the attachment; over 1 GiB is refused before it uploads, with the limit named, in English and Chinese; the gate off keeps Uploading…", async () => {
   const { truncate, writeFile } = await import("node:fs/promises");
@@ -1442,3 +1465,39 @@ test("App shell AS-35f attaching a file shows its name and upload progress, then
     });
   } finally { await rm(folder, { recursive: true, force: true }); }
 }, 180_000);
+
+test("App shell AS-36 in the iPhone app (build 9) the \"+\" sheet's choices open the app's own pickers, not a file chooser; picked files upload from the app with progress and attach; too big is refused and let go; no camera says so", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}`, native: true, nativeFiles: true });
+    await page.getByTestId("composer-input").waitFor();
+    const sheet = page.getByTestId("plus-sheet");
+    const choose = async (testID: string) => {
+      await page.getByTestId("composer-input").focus(); await page.getByTestId("attach").tap(); await sheet.waitFor(); await page.getByTestId(testID).tap();
+      await sheet.waitFor({ state: "detached" });
+    };
+    let choosers = 0;
+    page.on("filechooser", () => { choosers++; });
+    await page.evaluate(() => (window as unknown as { __picks: unknown[] }).__picks.push(
+      [{ id: "p1", name: "IMG_0001.jpg", size: 2_048, type: "image/jpeg", text: "a photo" }, { id: "p2", name: "Recording.mov", size: 1024 ** 3 + 1, type: "video/quicktime" }]));
+    await choose("plus-photos");
+    const progress = page.getByTestId("upload-chip");
+    await progress.waitFor();
+    expect(await progress.innerText()).toContain("IMG_0001.jpg");
+    await page.locator(".attachment-chips").getByText("IMG_0001.jpg").waitFor();
+    await progress.waitFor({ state: "detached" });
+    expect(await page.getByText("Files are limited to 1 GiB").count()).toBeGreaterThan(0);
+    let native = await calls(page);
+    expect([native.picks, native.uploads, native.discards]).toEqual([["photos"], ["p1"], ["p2"]]);
+    expect(await activeTestID(page)).toBe("composer-input");
+    // Add videos and Add files ask for their own kinds; a camera this device lacks says so.
+    await page.evaluate(() => (window as unknown as { __picks: unknown[] }).__picks.push([], [], null));
+    await choose("plus-videos");
+    await choose("plus-files");
+    await choose("plus-camera");
+    await page.getByText("The camera isn't available on this device.").waitFor();
+    native = await calls(page);
+    expect(native.picks).toEqual(["photos", "videos", "files", "camera"]);
+    expect(choosers).toBe(0);
+    await page.context().close();
+  });
+}, 120_000);

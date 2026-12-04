@@ -10,6 +10,7 @@
 		04422FBA34851BCFBA1CFFED /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 971A74CB6AB0A3BD9F5E60D0 /* WorkspaceView.swift */; };
 		05ADEB25B0F13FF5FCCC5CE6 /* Invitation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D476D0FE670A45230DC0AC12 /* Invitation.swift */; };
 		15A379556319C7858A69A89C /* HostStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E2437FA36970F2FFF891E7A /* HostStore.swift */; };
+		1EAA53CDF16FEA8ACFFBEE8C /* NativeFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7294C27A5A8B23ED93C9A80C /* NativeFiles.swift */; };
 		22E998ED10056CAA0E6C8103 /* OpenOxApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8893785B0A13EFACD193D952 /* OpenOxApp.swift */; };
 		2474050DD4267D7F980B8197 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 02F492BDDE1ABC41E7F87322 /* Localizable.xcstrings */; };
 		2786CE7F90554EC211783B10 /* HostStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E2437FA36970F2FFF891E7A /* HostStore.swift */; };
@@ -65,6 +66,7 @@
 		39B457FD2A912340FF0D68BA /* Dialogs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dialogs.swift; sourceTree = "<group>"; };
 		3E2437FA36970F2FFF891E7A /* HostStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostStore.swift; sourceTree = "<group>"; };
 		524AC7F87620C90C2975D626 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
+		7294C27A5A8B23ED93C9A80C /* NativeFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeFiles.swift; sourceTree = "<group>"; };
 		78C4378FA75A834F5C569CE6 /* FormBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormBar.swift; sourceTree = "<group>"; };
 		8893785B0A13EFACD193D952 /* OpenOxApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenOxApp.swift; sourceTree = "<group>"; };
 		971A74CB6AB0A3BD9F5E60D0 /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceView.swift; sourceTree = "<group>"; };
@@ -153,6 +155,7 @@
 				F7D70F687D55D9C117E2BE87 /* Haptics.swift */,
 				17285EA3DA3F90085914A557 /* Info.plist */,
 				DCD90BCD8E16A2D32B358D23 /* InfoPlist.xcstrings */,
+				7294C27A5A8B23ED93C9A80C /* NativeFiles.swift */,
 				EB114C5D038AB96D658D199E /* OpenOx.entitlements */,
 				D670F9CB0638011726A3ADDE /* OpenOxApp.swift */,
 				1EA59280AEB29A14EE24AA07 /* PrivacyInfo.xcprivacy */,
@@ -337,6 +340,7 @@
 				AB2D730EDDD5E74CF680CE06 /* HostViews.swift in Sources */,
 				05ADEB25B0F13FF5FCCC5CE6 /* Invitation.swift in Sources */,
 				483E431C0A473A2DFAE2DCC1 /* Log.swift in Sources */,
+				1EAA53CDF16FEA8ACFFBEE8C /* NativeFiles.swift in Sources */,
 				C05595508809E56931E8D2CA /* OpenOxApp.swift in Sources */,
 				377B911F45039F4342A8A5A5 /* Theme.swift in Sources */,
 				D1E97B59D8878F54E9466D7C /* WorkspaceView.swift in Sources */,
@@ -384,7 +388,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = "$(OX_NATIVE_TEAM)";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -455,7 +459,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = "$(OX_NATIVE_TEAM)";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

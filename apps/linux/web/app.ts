@@ -6,7 +6,7 @@ import { clearForegroundNotices, closeReadNotifications, showForegroundNotices, 
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
 import { hostText, locale, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
-import { uploadFile } from "./client";
+import { nativeUpload, uploadFile, type NativeFile } from "./client";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showConnector, type Device, type ModelChoice, type Settings,
   type SettingsHost, type SettingsTab } from "./settings";
@@ -116,7 +116,7 @@ const state = {
   drafts: new Map<string, string>(),
   attachments: [] as { path: string; name: string }[],
   uploading: 0,
-  uploads: new Map<File, HTMLElement>(),
+  uploads: new Map<object, HTMLElement>(),
   expanded: new Set<string>(),
   optimistic: null as { id: number; text: string; files: string[]; users: number; skill?: { name: string; argument: string }; element?: HTMLElement } | null,
   online: true,
@@ -2031,15 +2031,19 @@ function renderComposer(id: number | null) {
   const photos = input("attach-photos-input", { accept: "image/*,video/*", multiple: true });
   const images = input("attach-images-input", { accept: "image/*", multiple: true });
   const videos = input("attach-videos-input", { accept: "video/*", multiple: true });
+  // The iPhone app (build 9) opens its own picker; a browser opens the file chooser.
+  const choose = (kind: "camera" | "photos" | "videos" | "files", fallback: HTMLInputElement) => {
+    if (nativeShell()?.pick) void attachNative(kind, afterPick); else fallback.click();
+  };
   const sendButton = h("button", { type: "button", className: "send-button", "data-testid": "send", onclick: () => void (isBusy() ? stop() : send()) }, icon("send"));
   const row = h("div", { className: "composer-row" });
   const attachButton: HTMLButtonElement = h("button", { type: "button", className: "icon-button composer-attach", "aria-label": t("attach"), title: t("attach"), "aria-haspopup": "menu", "data-testid": "attach",
     onmousedown: (event: Event) => event.preventDefault(),
     onclick: () => appShell() && !wide.matches ? plusSheet({ field: textarea, opener: attachButton, picked: typing => { refocus = typing; },
-      tiles: [...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "plus-camera", run: () => camera.click() }] : []),
-        { label: t("photos"), icon: "image", testID: "plus-photos", run: () => images.click() }],
-      rows: [{ label: t("plusAddFiles"), icon: "clip", testID: "plus-files", run: () => picker.click() },
-        { label: t("plusAddVideos"), icon: "playCircle", testID: "plus-videos", run: () => videos.click() },
+      tiles: [...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "plus-camera", run: () => choose("camera", camera) }] : []),
+        { label: t("photos"), icon: "image", testID: "plus-photos", run: () => choose("photos", images) }],
+      rows: [{ label: t("plusAddFiles"), icon: "clip", testID: "plus-files", run: () => choose("files", picker) },
+        { label: t("plusAddVideos"), icon: "playCircle", testID: "plus-videos", run: () => choose("videos", videos) },
         { label: t("services"), icon: "plug", testID: "plus-services", run: () => { refocus = false; startMention(); } }] })
       : menu(attachButton, [
         ...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "attach-camera", run: () => camera.click() }] : []),
@@ -2563,11 +2567,13 @@ async function isZip(file: File) {
 }
 
 const uploadLimit = 1024 * 1024 * 1024;
-function uploadChip(file: File) {
+/** A file to attach: from a file input (sent by the page) or from the iPhone app's own pickers (sent from disk by the app). */
+type Upload = { name: string; size: number; send(target: string, progress: (fraction: number) => void): Promise<Entry>; drop?(): void };
+function uploadChip(file: { name: string }) {
   return h("span", { className: "chip upload-chip", "data-testid": "upload-chip", role: "progressbar", "aria-label": t("uploadingFile", { name: file.name }),
     "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0" }, icon("file", 14), h("span", {}, file.name), h("span", { className: "upload-percent" }, "0%"));
 }
-function uploadProgress(file: File, fraction: number) {
+function uploadProgress(file: object, fraction: number) {
   const chip = state.uploads.get(file), percent = Math.min(100, Math.floor(fraction * 100));
   if (!chip) return;
   chip.setAttribute("aria-valuenow", String(percent));
@@ -2584,21 +2590,41 @@ async function attach(files: File[]) {
     return;
   }
   const shell = appShell();
+  await attachUploads(files.map(file => ({ name: file.name, size: file.size,
+    send: (target, progress) => shell ? uploadFile<Entry>(target, file, progress) : api<Entry>(target, { method: "POST", body: file }) })), shell);
+}
+
+/** Round 5 (decision 0056): in the iPhone app (build 9) the "+" sheet's choices open the system's own pickers, with no second menu, and the app uploads the
+ * files from disk with the same progress. `picked` runs as the picker closes (the message box gets its focus back). */
+async function attachNative(kind: "camera" | "photos" | "videos" | "files", picked: () => void) {
+  const native = nativeShell();
+  if (!native?.pick || !native.upload || museMode() && state.unavailableChats.has(shownId() ?? PENDING)) return;
+  let files: NativeFile[] | null;
+  try { files = await native.pick(kind); } catch (error) { failed(error); return; } finally { picked(); }
+  if (files === null) { toast(t("cameraUnavailable")); return; }
+  await attachUploads(files.map(file => ({ name: file.name, size: file.size, send: (target, progress) => nativeUpload<Entry>(file.id, target, progress),
+    drop: () => { void native.discard?.(file.id); } })), true);
+}
+
+async function attachUploads(files: Upload[], shell: boolean) {
   if (shell && files.some(file => file.size > uploadLimit)) {
     failed(new APIError(413, "Files are limited to 1 GiB"));
+    for (const file of files) if (file.size > uploadLimit) file.drop?.();
     files = files.filter(file => file.size <= uploadLimit);
-    if (!files.length) return;
   }
+  if (!files.length) return;
   if (shell) for (const file of files) state.uploads.set(file, uploadChip(file));
   state.uploading += files.length;
   updateComposer();
   const muse = museMode(), epoch = state.settings?.contentEpoch, profile = state.settings?.profile.id, device = state.deviceID;
+  const sent = new Set<Upload>();
   try {
     const id = await ensureConversation(files[0]?.name ?? "", false);
     for (const file of files) {
       try {
         const target = `/api/conversations/${id}/attachments?name=${encodeURIComponent(file.name)}`;
-        const stored = shell ? await uploadFile<Entry>(target, file, fraction => uploadProgress(file, fraction)) : await api<Entry>(target, { method: "POST", body: file });
+        sent.add(file);
+        const stored = await file.send(target, fraction => uploadProgress(file, fraction));
         if (muse && (!state.paired || epoch !== state.settings?.contentEpoch || profile !== state.settings?.profile.id || device !== state.deviceID)) continue;
         const attachment = { path: stored.path, name: stored.name };
         if (!muse || shownId() === id) {
@@ -2611,7 +2637,8 @@ async function attach(files: File[]) {
     }
   } catch (error) { failed(error); }
   finally {
-    for (const file of files) state.uploads.delete(file);
+    // What never went (the chat couldn't be made, say) leaves nothing behind in the iPhone app.
+    for (const file of files) { state.uploads.delete(file); if (!sent.has(file)) file.drop?.(); }
     state.uploading -= files.length;
     updateComposer();
   }
