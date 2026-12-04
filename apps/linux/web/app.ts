@@ -523,6 +523,8 @@ async function loadSettings() {
   if (!proactiveMode()) { foregroundRequest++; clearForegroundNotices(); }
   applyMuseAccent(museMode());
   storeReplyProofs(true);
+  // Decision 0060: what an automatic reload into a newer Host build carried over.
+  takeCarried();
   if (!offered(state.settings, state.draftModel)) state.draftModel = state.settings.defaultModel;
   main?.querySelector(".workspace-context-bar")?.replaceWith(workspaceContext());
 }
@@ -2012,6 +2014,7 @@ function renderComposer(id: number | null) {
   const key = draftKey();
   const textarea = h("textarea", { className: "composer-input", rows: 1, placeholder: t("messagePlaceholder"), "aria-label": t("messagePlaceholder"), "data-testid": "composer-input" });
   textarea.value = state.drafts.get(key) ?? "";
+  takeCarriedFiles(key);
   textarea.addEventListener("input", () => { state.drafts.set(draftKey(), textarea.value); resizeComposer(); updateComposer(); updatePicker(); });
   textarea.addEventListener("keyup", event => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(event.key)) updatePicker(); });
   textarea.addEventListener("click", () => updatePicker());
@@ -3239,28 +3242,79 @@ function itemKey(item: Item) {
 }
 
 const followBlocked = { locked: "followBlockedLocked", bridge: "followBlockedBridge", screen: "followBlockedScreen", accessibility: "followBlockedAccessibility", off: "followBlockedOff" } as const;
-/** Decision 0060: the Host was updated while this page was open. It reloads into the new version once nothing would be lost
- * (no draft, file on the way, recording, dialog, typed text or control session), so the person never has to close the app. Once per build. */
+/** Decision 0060: the Host was updated while this page was open. It reloads into the new version once nothing is in progress here (typing,
+ * a file on the way, a recording, a dialog, a control session…), so the person never has to close the app. Once per build. Other chats' unsent
+ * drafts, files and quotes go over the reload instead of holding it: nothing on screen would end them, so they'd hold every update. */
 let refreshRetry: ReturnType<typeof setTimeout> | undefined;
 // Text fields whose text would be lost. Search boxes aren't counted: a leftover search would otherwise hold every update.
 const textFields = "textarea:not([readonly]):not([disabled]), [contenteditable]:not([contenteditable='false']), "
   + "input:not([readonly]):not([disabled]):is(:not([type]), [type='text'], [type='password'], [type='email'], [type='url'], [type='tel'], [type='number'])";
 const onScreen = (element: Element) => element.getClientRects().length > 0 && !element.closest("[inert]");
+/** The shown chat's draft key; null away from a chat. */
+const shownKey = () => state.route.name === "chat" ? draftKey() : null;
 function refreshBusy() {
-  const shown = draftKey();
-  const drafts = [...state.drafts].some(([key, text]) => text.trim() && !(key === "space-new" && text === t("spaceCreateDraft")));
-  // The shown chat's files are `state.attachments`; its entry here can be stale.
-  const filesElsewhere = [...state.attachmentDrafts].some(([key, files]) => key !== shown && files.length > 0);
+  const key = shownKey(), box = composerRefs?.textarea.isConnected ? composerRefs.textarea : null;
+  const typed = (text: string | undefined) => !!text?.trim() && !(key === "space-new" && text === t("spaceCreateDraft"));
+  // The shown chat's own work: its message box, files and quote.
+  const composing = key !== null && (typed(box?.value) || typed(state.drafts.get(key)) || state.attachments.length > 0 || state.replyDrafts.has(key));
   // A temporary chat ends when the page goes, so a reload would delete it.
   const temporary = temporaryID !== null || state.temporaryDraft;
-  const written = [...document.querySelectorAll(textFields)].some(field => onScreen(field)
+  // Text typed in any other field on screen, such as the lock panel's password or a card's answer.
+  const written = [...document.querySelectorAll(textFields)].some(field => field !== box && onScreen(field)
     && (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? !!field.value.trim() : !!field.textContent?.trim()));
   const modal = !!document.querySelector("dialog[open]") || [...document.querySelectorAll("[role='dialog'][aria-modal='true']")].some(onScreen);
-  return drafts || filesElsewhere || temporary || written || modal || !!composerRefs?.textarea.value.trim() || state.attachments.length > 0
-    || state.replyDrafts.size > 0 || replySends.size > 0 || state.uploading > 0 || state.uploads.size > 0 || filesUploading || nativePicking > 0
-    || dictating() || state.sending || !!state.editBackup || document.documentElement.hasAttribute("data-control-view")
+  const root = document.documentElement;
+  return composing || temporary || written || modal || state.uploading > 0 || state.uploads.size > 0 || filesUploading || nativePicking > 0
+    || dictating() || state.sending || !!state.editBackup || root.hasAttribute("data-control-view")
     // A phone's keyboard is up: the person is typing.
-    || document.documentElement.hasAttribute("data-keyboard");
+    || root.hasAttribute("data-keyboard");
+}
+// Other chats' drafts, files and quotes, kept in this tab's session storage over the reload, for the same profile and content.
+const carryKey = "ox.refresh-carry";
+function carryOver() {
+  const key = shownKey(), settings = state.settings;
+  if (!settings) return;
+  const others = <T,>(map: Map<string, T>, keep: (value: T) => boolean) => [...map].filter(([entry, value]) => entry !== key && keep(value));
+  try {
+    sessionStorage.setItem(carryKey, JSON.stringify({ profile: settings.profile.id, epoch: settings.contentEpoch ?? null, drafts: others(state.drafts, text => !!text.trim()),
+      files: others(state.attachmentDrafts, files => files.length > 0), quotes: others(state.replyDrafts, () => true) }));
+  } catch {}
+}
+// Only a page's first settings load takes it: the page that wrote it can still load settings while it goes.
+let carryTaken = false;
+const carriedFiles = new Set<string>();
+function takeCarried() {
+  if (carryTaken) return;
+  carryTaken = true;
+  let carried: { profile?: unknown; epoch?: unknown; drafts?: unknown; files?: unknown; quotes?: unknown } | null;
+  try { carried = JSON.parse(sessionStorage.getItem(carryKey) ?? "null"); sessionStorage.removeItem(carryKey); } catch { return; }
+  const settings = state.settings;
+  if (!carried || typeof carried !== "object" || !settings || carried.profile !== settings.profile.id || carried.epoch !== (settings.contentEpoch ?? null)) return;
+  const entries = (value: unknown) => Array.isArray(value) ? value.filter((entry): entry is [string, unknown] => Array.isArray(entry) && typeof entry[0] === "string") : [];
+  for (const [key, text] of entries(carried.drafts)) if (typeof text === "string" && !state.drafts.get(key)?.trim()) state.drafts.set(key, text);
+  for (const [key, files] of entries(carried.files)) {
+    if (!Array.isArray(files) || state.attachmentDrafts.get(key)?.length) continue;
+    const kept = files.filter((file): file is { path: string; name: string } => typeof file?.path === "string" && typeof file?.name === "string");
+    if (kept.length) { state.attachmentDrafts.set(key, kept.map(({ path, name }) => ({ path, name }))); carriedFiles.add(key); }
+  }
+  for (const [key, ref] of entries(carried.quotes)) {
+    const quote = ref as Partial<MessageRef> | null;
+    if (!state.replyDrafts.has(key) && typeof quote?.profileId === "string" && Number.isSafeInteger(quote.conversationId) && typeof quote.source === "string"
+      && typeof quote.revision === "string" && typeof quote.epoch === "number")
+      state.replyDrafts.set(key, { profileId: quote.profileId, conversationId: quote.conversationId!, source: quote.source, revision: quote.revision, epoch: quote.epoch });
+  }
+  // A chat whose message box is already showing (it was opened while the page started) takes what it had at once.
+  const key = shownKey();
+  if (key === null || !composerRefs?.textarea.isConnected) return;
+  takeCarriedFiles(key);
+  const text = state.drafts.get(key);
+  if (text && !composerRefs.textarea.value) { composerRefs.textarea.value = text; resizeComposer(); }
+  updateComposer();
+}
+/** The first message box shown for a chat takes the files carried over for it (`state.attachments`, as after a route change); later ones
+ * don't, so a file the person removes stays removed. */
+function takeCarriedFiles(key: string) {
+  if (carriedFiles.delete(key) && !state.attachments.length) state.attachments = state.attachmentDrafts.get(key) ?? [];
 }
 function refreshWhenSafe() {
   const build = hostUpdate();
@@ -3269,6 +3323,7 @@ function refreshWhenSafe() {
   clearTimeout(refreshRetry);
   if (refreshBusy()) { refreshRetry = setTimeout(refreshWhenSafe, 15_000); return; }
   try { sessionStorage.setItem("ox.refreshed", build); } catch {}
+  carryOver();
   location.reload();
 }
 document.addEventListener("openox-update", refreshWhenSafe);

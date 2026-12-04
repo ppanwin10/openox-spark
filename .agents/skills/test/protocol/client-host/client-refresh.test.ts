@@ -177,7 +177,8 @@ test("Client refresh CR-04 nothing in progress is lost: an open temporary chat, 
       // An open temporary chat: leaving the page ends it, so a reload would delete it.
       await look();
       expect([loads, (await api(`/api/conversations/${temporary}`)).status]).toEqual([0, 200]);
-      // Going elsewhere ends it, as before; then the page reloads where the person went.
+      // Going elsewhere ends it, as before, even with words left in it; then the page reloads where the person went (the leftover draft can't hold it).
+      await page.getByTestId("composer-input").fill("words left in the temporary chat");
       await page.evaluate(() => { location.hash = "#/main"; });
       await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]') && !document.querySelector(".empty-state.temporary"));
       let load = reloaded();
@@ -244,5 +245,37 @@ test("Client refresh CR-05 a password typed on the Computer page's lock panel ho
       await page.unrouteAll({ behavior: "ignoreErrors" });
       await context.close();
     }, true);
+  } finally { await browser.close(); }
+}, 120_000);
+
+test("Client refresh CR-06 another chat's unsent draft and file don't hold the reload, and are still there after it", async () => {
+  const browser = await launch();
+  try {
+    await fixture(true, async ({ origin, cookie, api }) => {
+      const [first, second] = await Promise.all([0, 1].map(async () => ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id));
+      const { context, page } = await openPage(browser, origin, cookie, `#/c/${first}`);
+      const box = page.getByTestId("composer-input");
+      await box.fill("A draft I'll finish later");
+      await page.getByTestId("attach-input").setInputFiles({ name: "Notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
+      await page.getByTestId("attachment-chip").filter({ hasText: "Notes.txt" }).waitFor();
+      // The person moves to another chat, leaving both unsent.
+      await page.evaluate(id => { location.hash = `#/c/${id}`; }, second);
+      await page.waitForFunction(() => (document.querySelector('[data-testid="composer-input"]') as HTMLTextAreaElement | null)?.value === "");
+      expect(await page.getByTestId("attachment-chip").count()).toBe(0);
+      let loads = 0;
+      page.on("load", () => { loads++; });
+      await nameNewer(page, () => "cccc000000000001");
+      const load = page.waitForEvent("load", { timeout: 10_000 });
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await load;
+      expect(await page.evaluate(() => location.hash)).toBe(`#/c/${second}`);
+      // Back in the first chat after the reload: the draft and the file are there.
+      await page.evaluate(id => { location.hash = `#/c/${id}`; }, first);
+      await page.waitForFunction(() => (document.querySelector('[data-testid="composer-input"]') as HTMLTextAreaElement | null)?.value === "A draft I'll finish later");
+      await page.getByTestId("attachment-chip").filter({ hasText: "Notes.txt" }).waitFor();
+      expect(loads).toBe(1);
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await context.close();
+    });
   } finally { await browser.close(); }
 }, 120_000);
