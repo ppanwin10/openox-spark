@@ -1380,7 +1380,8 @@ test("App shell AS-34 with the keyboard up, a drag past the end of the chat does
     await page.evaluate(() => {
       const record = window as unknown as { __prevented: boolean[] };
       record.__prevented = [];
-      addEventListener("touchmove", event => record.__prevented.push(event.defaultPrevented), { passive: true });
+      // Read once the event has reached every listener (the guard's is added when the keyboard opens, after this one).
+      addEventListener("touchmove", event => { setTimeout(() => record.__prevented.push(event.defaultPrevented)); }, { passive: true });
     });
     const prevented = async () => page.evaluate(() => { const record = window as unknown as { __prevented: boolean[] }; const list = record.__prevented; record.__prevented = []; return list; });
     const scroll = () => page.locator(".chat-stage > .scroller").evaluate(element => ({ top: Math.round(element.scrollTop), end: Math.round(element.scrollHeight - element.clientHeight - element.scrollTop) }));
@@ -1408,6 +1409,27 @@ test("App shell AS-34 with the keyboard up, a drag past the end of the chat does
     expect((await prevented()).some(Boolean)).toBe(false);
     expect((await scroll()).top).toBeLessThan(before);
     expect(await activeTestID(page)).toBe("composer-input");
+    // A slow drag in mid-chat, whose first moves are a pixel or none (as iOS reports them), still scrolls: it's judged once it has moved a few pixels.
+    const middle = (await scroll()).top;
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 200, y: 300 }] });
+    for (const y of [300, 300, 301, 302, 330, 360, 390]) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 200, y }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForTimeout(400);
+    expect((await prevented()).some(Boolean)).toBe(false);
+    expect((await scroll()).top).toBeLessThan(middle);
+    // At the newest message, a finger that first jitters a pixel the wrong way and then drags up the chat still scrolls it (Chromium drops moves inside its
+    // touch slop, so the jitter itself is checked in the iPhone journey, where WebKit sends every sample).
+    await page.getByTestId("scroll-bottom").tap();
+    await page.waitForTimeout(900);
+    expect((await scroll()).end).toBeLessThanOrEqual(2);
+    const bottom = (await scroll()).top;
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 200, y: 300 }] });
+    for (const y of [299, 300, 330, 360, 390]) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 200, y }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForTimeout(400);
+    expect((await prevented()).some(Boolean)).toBe(false);
+    expect((await scroll()).top).toBeLessThan(bottom);
     // Keyboard down: untouched.
     await keyboard(false);
     await page.getByTestId("composer-input").blur();
@@ -1490,7 +1512,8 @@ test("App shell AS-36 in the iPhone app (build 9) the \"+\" sheet's choices open
     expect([native.picks, native.uploads, native.discards]).toEqual([["photos"], ["p1"], ["p2"]]);
     expect(await activeTestID(page)).toBe("composer-input");
     // Add videos and Add files ask for their own kinds; a camera this device lacks says so.
-    await page.evaluate(() => (window as unknown as { __picks: unknown[] }).__picks.push([], [], null));
+    // No camera: WebKit turns an app's bare nil reply into undefined; null and undefined both say so.
+    await page.evaluate(() => (window as unknown as { __picks: unknown[] }).__picks.push([], [], undefined));
     await choose("plus-videos");
     await choose("plus-files");
     await choose("plus-camera");

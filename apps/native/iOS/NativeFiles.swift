@@ -15,9 +15,10 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
     private let host: HostRecord
     private weak var webView: WKWebView?
     private var picked: [String: Picked] = [:]
-    private var photosDone: (([PHPickerResult]) -> Void)?
-    private var documentsDone: (([URL]) -> Void)?
-    private var cameraDone: ((UIImage?) -> Void)?
+    /// The open picker's request, with a token so that a late fallback for an earlier picker can't end a newer one.
+    private var photosDone: (token: UUID, done: ([PHPickerResult]) -> Void)?
+    private var documentsDone: (token: UUID, done: ([URL]) -> Void)?
+    private var cameraDone: (token: UUID, done: (UIImage?) -> Void)?
 
     init(host: HostRecord, webView: WKWebView) {
         self.host = host
@@ -39,7 +40,8 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
               let body = message.body as? [String: Any] else { replyHandler(nil, "refused"); return }
         Task { @MainActor in
             switch body["action"] as? String {
-            case "pick": replyHandler(await pick(body["kind"] as? String ?? "files"), nil)
+            // No picker here (no camera) is null to the page; a bare nil would arrive as undefined.
+            case "pick": replyHandler(await pick(body["kind"] as? String ?? "files") ?? NSNull(), nil)
             case "upload": replyHandler(await upload(id: body["id"] as? String ?? "", path: body["path"] as? String ?? "", headers: body["headers"] as? [String: String] ?? [:]), nil)
             case "discard": discard(body["id"] as? String ?? ""); replyHandler(true, nil)
             default: replyHandler(nil, "unknown")
@@ -86,9 +88,13 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
         configuration.preferredAssetRepresentationMode = videos ? .current : .compatible
         let picker = PHPickerViewController(configuration: configuration)
         picker.delegate = self
+        let token = UUID()
         let results: [PHPickerResult] = await withCheckedContinuation { continuation in
-            photosDone = { continuation.resume(returning: $0) }
-            show(picker, from: presenter) { [weak self] in self?.photosDone?([]); self?.photosDone = nil }
+            photosDone = (token, { continuation.resume(returning: $0) })
+            show(picker, from: presenter) { [weak self] in
+                guard let self, self.photosDone?.token == token else { return }
+                self.photosDone?.done([]); self.photosDone = nil
+            }
         }
         var files: [(URL, String?)] = []
         for result in results {
@@ -100,7 +106,7 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
     nonisolated func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         MainActor.assumeIsolated {
             picker.dismiss(animated: true)
-            photosDone?(results)
+            photosDone?.done(results)
             photosDone = nil
         }
     }
@@ -126,9 +132,13 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = self
+        let token = UUID()
         let urls: [URL] = await withCheckedContinuation { continuation in
-            documentsDone = { continuation.resume(returning: $0) }
-            show(picker, from: presenter) { [weak self] in self?.documentsDone?([]); self?.documentsDone = nil }
+            documentsDone = (token, { continuation.resume(returning: $0) })
+            show(picker, from: presenter) { [weak self] in
+                guard let self, self.documentsDone?.token == token else { return }
+                self.documentsDone?.done([]); self.documentsDone = nil
+            }
         }
         return urls.compactMap { url in
             let file = Self.folder().appending(path: url.lastPathComponent)
@@ -137,11 +147,11 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
     }
 
     nonisolated func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        MainActor.assumeIsolated { documentsDone?(urls); documentsDone = nil }
+        MainActor.assumeIsolated { documentsDone?.done(urls); documentsDone = nil }
     }
 
     nonisolated func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        MainActor.assumeIsolated { documentsDone?([]); documentsDone = nil }
+        MainActor.assumeIsolated { documentsDone?.done([]); documentsDone = nil }
     }
 
     private func camera(_ presenter: UIViewController) async -> [URL] {
@@ -149,9 +159,13 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
         picker.sourceType = .camera
         picker.mediaTypes = [UTType.image.identifier]
         picker.delegate = self
+        let token = UUID()
         let image: UIImage? = await withCheckedContinuation { continuation in
-            cameraDone = { continuation.resume(returning: $0) }
-            show(picker, from: presenter) { [weak self] in self?.cameraDone?(nil); self?.cameraDone = nil }
+            cameraDone = (token, { continuation.resume(returning: $0) })
+            show(picker, from: presenter) { [weak self] in
+                guard let self, self.cameraDone?.token == token else { return }
+                self.cameraDone?.done(nil); self.cameraDone = nil
+            }
         }
         guard let data = image?.jpegData(compressionQuality: 0.9) else { return [] }
         let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false)).replacingOccurrences(of: ":", with: "-")
@@ -162,7 +176,7 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
     nonisolated func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         MainActor.assumeIsolated {
             picker.dismiss(animated: true)
-            cameraDone?(info[.originalImage] as? UIImage)
+            cameraDone?.done(info[.originalImage] as? UIImage)
             cameraDone = nil
         }
     }
@@ -170,7 +184,7 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
     nonisolated func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
         MainActor.assumeIsolated {
             picker.dismiss(animated: true)
-            cameraDone?(nil)
+            cameraDone?.done(nil)
             cameraDone = nil
         }
     }

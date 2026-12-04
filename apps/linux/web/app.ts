@@ -2601,7 +2601,8 @@ async function attachNative(kind: "camera" | "photos" | "videos" | "files", pick
   if (!native?.pick || !native.upload || museMode() && state.unavailableChats.has(shownId() ?? PENDING)) return;
   let files: NativeFile[] | null;
   try { files = await native.pick(kind); } catch (error) { failed(error); return; } finally { picked(); }
-  if (files === null) { toast(t("cameraUnavailable")); return; }
+  // No picker on this device (no camera): null, or undefined from an app that replies nothing.
+  if (files == null) { toast(t("cameraUnavailable")); return; }
   await attachUploads(files.map(file => ({ name: file.name, size: file.size, send: (target, progress) => nativeUpload<Entry>(file.id, target, progress),
     drop: () => { void native.discard?.(file.id); } })), true);
 }
@@ -3925,6 +3926,7 @@ document.addEventListener("keydown", event => {
 });
 window.addEventListener("resize", () => { const follow = appShell() && atEnd; layoutSpacer(); if (follow) keepEnd(); updateJump(); });
 
+let guardTouches: (on: boolean) => void = () => {};
 // Phones: while the on-screen keyboard is up, fit the app to the visible area (iOS Safari otherwise pans the whole page up and sideways) and let CSS hide the tab bar.
 (() => {
   const view = window.visualViewport;
@@ -3937,6 +3939,7 @@ window.addEventListener("resize", () => { const follow = appShell() && atEnd; la
     // iOS 26 shrinks innerHeight together with the visual viewport, so compare with the page's full height.
     const open = typing && root.clientHeight - view.height > 120;
     root.toggleAttribute("data-keyboard", open);
+    guardTouches(open && appShell());
     if (open) { root.style.setProperty("--app-height", `${Math.round(view.height)}px`); if (scrollY || view.offsetTop) requestAnimationFrame(() => scrollTo(0, 0)); }
     else root.style.removeProperty("--app-height");
     layoutSpacer(); if (follow) keepEnd(); updateJump();
@@ -3944,26 +3947,41 @@ window.addEventListener("resize", () => { const follow = appShell() && atEnd; la
   view.addEventListener("resize", update); view.addEventListener("scroll", update);
   addEventListener("focusin", () => requestAnimationFrame(update)); addEventListener("focusout", () => setTimeout(update, 50));
   // Round 5 (decision 0056): while typing, a drag past the end of the chat, or on anything that doesn't scroll, would pan the whole page (iOS moves the visible
-  // area and the layout snaps back: a bump). The drag stops there instead. Text fields keep their own drags (the caret, selection).
-  let last: { x: number; y: number } | undefined;
-  addEventListener("touchstart", (event: Event) => {
+  // area and the layout snaps back: a bump). Such a drag is stopped; the gesture is judged once, from its first few pixels. Only while typing with the app shell,
+  // as a blocking touch listener delays every scroll's start. Text fields keep their own drags (the caret, selection).
+  let start: { x: number; y: number } | undefined, verdict: "allow" | "stop" | undefined;
+  const touchStart = (event: Event) => {
     const touches = (event as TouchEvent).touches, finger = touches[0];
-    last = finger && touches.length === 1 ? { x: finger.clientX, y: finger.clientY } : undefined;
-  }, { passive: true });
-  addEventListener("touchmove", (move: Event) => {
-    const event = move as TouchEvent, finger = event.touches[0];
-    if (!last || !finger || event.touches.length !== 1 || !event.cancelable || !appShell() || !root.hasAttribute("data-keyboard")) return;
-    const dx = finger.clientX - last.x, dy = finger.clientY - last.y;
-    last = { x: finger.clientX, y: finger.clientY };
-    const target = event.target as Element | null;
-    if (Math.abs(dx) > Math.abs(dy) || target?.closest?.("input, textarea, [contenteditable]")) return;
+    start = finger && touches.length === 1 ? { x: finger.clientX, y: finger.clientY } : undefined;
+    verdict = undefined;
+  };
+  const judge = (target: Element | null, dx: number, dy: number) => {
+    if (Math.abs(dx) > Math.abs(dy) || target?.closest?.("input, textarea, [contenteditable]")) return "allow";
+    // Anything from the finger outwards that can still move this way takes the drag.
     for (let node = target; node && node !== document.body; node = node.parentElement) {
       if (!/(auto|scroll)/.test(getComputedStyle(node).overflowY) || node.scrollHeight <= node.clientHeight + 1) continue;
-      if ((dy > 0 && node.scrollTop > 0) || (dy < 0 && node.scrollTop + node.clientHeight < node.scrollHeight - 1)) return;
-      break;
+      if ((dy > 0 && node.scrollTop > 0) || (dy < 0 && node.scrollTop + node.clientHeight < node.scrollHeight - 1)) return "allow";
     }
-    event.preventDefault();
-  }, { passive: false });
+    return "stop";
+  };
+  const touchMove = (move: Event) => {
+    const event = move as TouchEvent, finger = event.touches[0];
+    if (!start || verdict === "allow" || !finger || event.touches.length !== 1 || !event.cancelable) return;
+    if (!verdict) {
+      const dx = finger.clientX - start.x, dy = finger.clientY - start.y;
+      if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+      verdict = judge(event.target as Element | null, dx, dy);
+    }
+    // A stopped drag stays stopped, so the page can't start panning partway through it.
+    if (verdict === "stop") event.preventDefault();
+  };
+  let guarding = false;
+  guardTouches = (on: boolean) => {
+    if (on === guarding) return;
+    guarding = on;
+    if (on) { addEventListener("touchstart", touchStart, { passive: true }); addEventListener("touchmove", touchMove, { passive: false }); }
+    else { removeEventListener("touchstart", touchStart); removeEventListener("touchmove", touchMove); start = undefined; }
+  };
 })();
 document.addEventListener("visibilitychange", () => {
   attentionEpoch++;

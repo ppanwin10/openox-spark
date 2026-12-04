@@ -3965,6 +3965,39 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
   - **AS-27–AS-29** (Chromium, `app-shell.test.ts`); each failed before the change.
   - **AS-30:** the recorded iPhone journey in the Simulator opens Settings, a page and Back, and drags the sheet closed.
 
+**The app shell, fifth round (2026-12-04, AS-31–AS-36, decision 0056):** the owner asked, with recordings of Muse and of OpenOx:
+- "Rework the "+" menu into a bottom sheet matching how Muse does it, and replicate Muse's dismissal logic when tapping an option or closing."
+- "Long-press a message to bring up emoji reactions and action options (like in Muse)."
+- "When typing in the inbox, scrolling down while already at the bottom causes the screen to flicker/bump."
+
+Behind `OPENOX_MUSE_APP_SHELL`:
+- **"+" sheet (phones):** Muse's inset card over the dimmed page: Library tiles (Camera, Photos), then Add files, Add videos and Services.
+  - Opening it lowers the keyboard.
+  - A tap outside, a drag down or Escape closes it and brings the keyboard back.
+  - A choice closes it and opens the picker in the same tap.
+  - In the iPhone app (build 9) the choices open the system's own pickers, with no second menu. The app uploads the files from disk with the same progress chips.
+  - Wide screens keep the menu.
+- **Long press (a right-click on a desktop):** the message lifts over the dimmed page.
+  - Above it: OpenOx's six reactions. Below it: Reply, Copy, Select, Share and the message's own actions.
+  - A reaction, an action, a tap outside or Escape closes it. Select shows the text to select, with Copy.
+  - On phones a long press no longer selects message text.
+- **Typing:** a drag past the end of the chat, or on anything that doesn't scroll, no longer pans the page. That pan was the bump: iOS moved the visible area and the layout snapped it back. Scrolling up and text fields are unaffected.
+- **Large files:** they can be deleted from Library. Its checked removal fits files up to 1 GiB: 20 files and 20 GiB a selection, comparing recorded hashes and reading nothing.
+
+**Execution:**
+- **AS-31/32, AS-33 (with the gate off too) and AS-34** (Chromium, `app-shell.test.ts`, phone and desktop, screenshots reviewed): pass. A mutation that removes the scroll guard is caught.
+- **AS-36** (a mock app bridge in Chromium): the sheet's choices call the app's pickers and never open a file chooser. Upload, progress, the 1 GiB refusal with the file let go, and no-camera all behave as described.
+- **AS-35g** (`linux-host-uploads.test.ts`): Library removes a 40 MiB attachment with the gate on; with the gate off the 32 MiB bounds stand.
+- **iPhone Simulator journey** with build 9, recorded (session evidence `journey-as5`), English light and Chinese dark: all 28 checks pass.
+  - Covered: no movement when dragging past the end with the keyboard up; a slow drag up the chat still scrolling while typing; the "+" sheet with the keyboard down, and a tap outside bringing the keyboard back; the Files and Photos pickers opening straight from the sheet; a photo uploaded from disk and stored by the Host; the long-press menu on a reply and on your own message; Copy.
+- **Code review:** it found four issues, each fixed.
+  - **Scroll guard direction:** the typing scroll guard judged each move separately, so a slow drag (first samples a pixel or none) could be stopped mid-chat. It also gave up at the first scroller at its end. Each gesture is now judged once, from its first few pixels, and a stopped drag stays stopped. Any scroller from the finger outwards that can move that way takes the drag.
+  - **Gate-off cost:** its blocking listener was installed on all phones, even with the gate off. It's now added only while typing with the app shell, and removed after.
+  - **Picker fallback:** a picker's 2-second fallback could end a newer picker's request. Each request now has its own token.
+  - **No camera:** the app's "no camera" reply arrived as undefined and threw. It now replies null, and the page accepts either.
+  - **Coverage:** AS-34 now covers a slow drag in mid-chat and a jitter at the bottom; Chromium drops moves inside its touch slop, so the per-sample case is covered on the iPhone. AS-36 covers an undefined reply, and the mutation that reverts it is caught.
+- **Not run:** a physical iPhone (haptics, the real camera), and build 9 in TestFlight.
+
 **Uploads, fifth round (2026-12-04, AS-35, decision 0056):** the owner asked: "Increase the OpenOx file upload size limit (to at least 1 GB) so video recordings and large files aren't blocked." An iPhone screen recording had failed with "File exceeds size limit": the Host let audio and video in up to 200 MB, but its file store refused anything over 32 MiB.
 - **Limit:** with `OPENOX_MUSE_APP_SHELL`, a chat attachment of any type, and a Files upload into the Profile, can be up to 1 GiB. Folders shared from the computer keep 32 MiB. Over 1 GiB is refused with "Files are limited to 1 GiB", from the declared size or as soon as the bytes pass it. A refused or abandoned upload leaves nothing behind.
 - **Host:** the body streams to a staging file, then is published like any other write. A file of 200 KiB or less takes the old path, so text is still decoded. The server accepts bodies up to 1.25 GiB so the Host's own message is shown; every other route keeps its own limit.
