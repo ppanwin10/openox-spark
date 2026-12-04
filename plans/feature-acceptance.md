@@ -4256,6 +4256,18 @@ For this round, run one at a time: computer use 21/21 and remote control 7/7. Ty
     - full-screen control, where typing in the panel sends no input;
     - a wrong password is said there, and the right one unlocks it and the screen streams;
     - the plain-HTTP note.
+- **Code review** (two passes) found six issues, each fixed with a case that fails without its fix (6 mutations caught):
+  - **A Mac app that disconnected looked unlocked:** its state resets to unlocked, so the card closed as "Unlocked". The wait now needs a connected Mac reporting itself unlocked, and Stop while the app is away ends the step as stopped (MU-19/20/24).
+  - **`ox.computer.unlock` and an already unlocked Mac:** when OpenOx had unlocked it for a step, it was still locked again after; it now stays the user's (MU-27).
+  - **A misleading line:** saving the password from the card the user asked for posted "It locks again when I'm done" although it wouldn't (MU-27).
+  - **Held keys while locked:** dropping all input on a locked Mac also dropped releases, so ⌘ could stay held after unlocking. Releases go through, the keys panel lets go as the Mac locks, and the Host releases devices' held keys (MU-29).
+  - **Two passwords at once:** the saved password and a device's could be typed together. One queue now types them one at a time, whichever starts first (new MU-32).
+  - **A quiet check calling `ox.computer.unlock`:** that left the Mac unlocked with no relock or notice. It's refused (MU-06/07).
+- **Regression on `0c973afe`:**
+  - app shell 26 pass, with three capture-only runs skipped;
+  - computer use, remote control, the Computer page, notifications, the Host, media and uploads: 96/96;
+  - the workspace suite 366/368, and the two order-dependent tests pass alone;
+  - the typecheck, and a Mac Debug build.
 - **Not run:** MU-31, the owner's real lock screen.
 
 ## Computer page packet CP (decision 0054)
