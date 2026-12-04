@@ -23,7 +23,7 @@ export function messageActionsStatus(source: string, host: MessageActionHost) {
   return current ? operations.get(keyOf(current.target.ref)) : undefined;
 }
 
-async function react(source: string, emoji: ReactionEmoji, host: MessageActionHost) {
+export async function react(source: string, emoji: ReactionEmoji, host: MessageActionHost) {
   const current = host.current(source);
   if (!current) return;
   const key = keyOf(current.target.ref);

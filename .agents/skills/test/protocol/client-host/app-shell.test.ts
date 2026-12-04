@@ -1200,3 +1200,201 @@ test("App shell AS-29b closing the Settings sheet hands the page back at once: a
     await page.context().close();
   });
 }, 120_000);
+
+// Round 5 (AS-31–AS-34): Muse's "+" sheet, a long press on a message, and no bump while typing.
+const activeTestID = (page: Page) => page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.tagName ?? null);
+const touchAt = async (page: Page, x: number, y: number, hold: number) => {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  await page.waitForTimeout(hold);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+};
+const dragBy = async (page: Page, x: number, from: number, to: number) => {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: from }] });
+  for (let step = 1; step <= 6; step++) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: from + (to - from) * step / 6 }] });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+};
+
+test("App shell AS-31/32 on a phone \"+\" opens Muse's inset sheet (Library tiles, then rows) and lowers the keyboard; a tap outside, a drag down or Escape closes it and gives the message box its focus back; a choice closes it and opens the file chooser at once; wide screens keep the menu", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}`, native: true });
+    await page.getByTestId("composer-input").waitFor();
+    await iphoneInsets(page);
+    const sheet = page.getByTestId("plus-sheet"), plus = page.getByTestId("attach");
+    const openSheet = async () => { await page.getByTestId("composer-input").focus(); await plus.tap(); await sheet.waitFor(); await page.waitForTimeout(500); };
+    await openSheet();
+    expect(await activeTestID(page)).not.toBe("composer-input");
+    const geometry = await sheet.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      return { left: Math.round(rect.left), right: Math.round(innerWidth - rect.right), bottom: Math.round(innerHeight - rect.bottom), radius: getComputedStyle(element).borderTopLeftRadius };
+    });
+    expect(geometry).toEqual({ left: 8, right: 8, bottom: 34 + 8, radius: "34px" });
+    expect(await sheet.locator(".plus-label").innerText()).toBe("Library");
+    expect(await sheet.locator(".plus-tile").evaluateAll(list => list.map(element => element.getAttribute("data-testid")))).toEqual(["plus-camera", "plus-photos"]);
+    expect(await sheet.locator(".plus-row").allInnerTexts()).toEqual(["Add files", "Add videos", "Services"]);
+    await shot(page, "as31-plus-sheet-390");
+    // A tap outside closes it and the message box has its focus back (the keyboard returns).
+    await page.touchscreen.tap(195, 160);
+    await sheet.waitFor({ state: "detached" });
+    expect(await activeTestID(page)).toBe("composer-input");
+    // So do Escape and a drag down.
+    await openSheet();
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
+    expect(await activeTestID(page)).toBe("composer-input");
+    await openSheet();
+    const top = (await sheet.boundingBox())!.y;
+    await dragBy(page, 195, top + 40, top + 240);
+    await sheet.waitFor({ state: "detached" });
+    expect(await activeTestID(page)).toBe("composer-input");
+    // A choice closes it and opens the chooser in the same tap; afterwards the file is attached and the message box has its focus back.
+    await openSheet();
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByTestId("plus-files").tap();
+    const files = await chooser;
+    expect(files.isMultiple()).toBe(true);
+    await files.setFiles({ name: "packing-list.txt", mimeType: "text/plain", buffer: Buffer.from("Passport, charger") });
+    await page.locator(".attachment-chips").getByText("packing-list.txt").waitFor();
+    await sheet.waitFor({ state: "detached" });
+    expect(await activeTestID(page)).toBe("composer-input");
+    await openSheet();
+    const videos = page.waitForEvent("filechooser");
+    await page.getByTestId("plus-videos").tap();
+    expect(await (await videos).element().getAttribute("accept")).toBe("video/*");
+    await sheet.waitFor({ state: "detached" });
+    // Opening (light) each time, the drag that closed it (light), and each choice (selection).
+    expect((await calls(page)).haptics.filter(kind => kind === "light" || kind === "selection")).toEqual(["light", "light", "light", "light", "light", "selection", "light", "selection"]);
+    await page.context().close();
+    // Wide screens keep the menu.
+    const wide = await open(1280, { hash: `#/c/${ids.sides[0]}` });
+    await wide.getByTestId("attach").click();
+    await wide.locator(".attach-menu").waitFor();
+    expect(await wide.getByTestId("plus-sheet").count()).toBe(0);
+    await wide.context().close();
+  });
+}, 180_000);
+
+test("App shell AS-33 a long press on a message (a right-click on a desktop) lifts it over the dimmed page, the reactions above and its actions below; a reaction, an action or a tap outside closes it", async () => {
+  await fixture(true, async ({ ids, open, api }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}`, native: true });
+    const reply = page.locator(".message-part > .message-text").first(), bubble = page.locator(".turn.user .bubble").first();
+    await reply.waitFor(); await bubble.waitFor();
+    await page.waitForTimeout(400);
+    const layer = page.getByTestId("press-layer");
+    const press = async (target: typeof reply) => { const box = (await target.boundingBox())!; await touchAt(page, box.x + Math.min(60, box.width / 2), box.y + Math.min(20, box.height / 2), 700); };
+    const geometry = () => page.evaluate(() => {
+      const rect = (selector: string) => { const value = document.querySelector(selector)!.getBoundingClientRect(); return { top: value.top, bottom: value.bottom, left: value.left, right: value.right }; };
+      return { reactions: rect(".press-reactions"), lift: rect(".press-lift"), menu: rect(".press-menu") };
+    });
+    await press(reply);
+    await layer.waitFor();
+    // Lifting the finger that opened it doesn't close it.
+    await page.waitForTimeout(400);
+    expect(await layer.count()).toBe(1);
+    let at = await geometry();
+    expect(at.reactions.bottom).toBeLessThanOrEqual(at.lift.top);
+    expect(at.menu.top).toBeGreaterThanOrEqual(at.lift.bottom);
+    expect(Math.round(at.menu.left)).toBe(Math.round(at.lift.left));
+    expect(await page.getByTestId("press-reactions").locator("button").allInnerTexts()).toEqual(["👍", "❤️", "😂", "🎉", "😮", "🙏"]);
+    expect((await page.getByTestId("press-menu").locator(".press-item").allInnerTexts()).slice(0, 3)).toEqual(["Reply", "Copy", "Select"]);
+    expect(await reply.evaluate(element => element.style.visibility)).toBe("hidden");
+    expect((await calls(page)).haptics).toContain("medium");
+    await shot(page, "as33-press-reply-390");
+    // A reaction is saved and closes it.
+    const source = await reply.evaluate(element => element.closest<HTMLElement>(".message-part")!.querySelector<HTMLElement>("[data-message-actions]")!.dataset.messageActions!);
+    await page.getByTestId("press-reaction-1").tap();
+    await layer.waitFor({ state: "detached" });
+    expect(await reply.evaluate(element => element.style.visibility)).toBe("");
+    await until(async () => ((await (await api(`/api/conversations/${ids.sides[0]}`)).json()) as { messageActions?: { targets: Record<string, { emoji: string | null }> } })
+      .messageActions?.targets[source]?.emoji === "❤️", "the reaction saved");
+    // Your own message: the reactions and the menu sit on its right; a tap outside closes it.
+    await press(bubble);
+    await layer.waitFor();
+    at = await geometry();
+    expect(Math.round(at.menu.right)).toBe(Math.round(at.lift.right));
+    expect(Math.round(at.reactions.right)).toBe(Math.round(at.lift.right));
+    await shot(page, "as33-press-mine-390");
+    await page.touchscreen.tap(30, 120);
+    await layer.waitFor({ state: "detached" });
+    // Select shows the text to select, with Copy.
+    await press(bubble);
+    await page.getByTestId("press-select").tap();
+    await page.getByTestId("select-text-dialog").waitFor();
+    expect(await page.getByTestId("select-text").innerText()).toBe("Find a birthday gift for Mia");
+    await page.keyboard.press("Escape");
+    await page.context().close();
+    // A desktop: a right-click on a reply opens the same menu; Escape closes it.
+    const wide = await open(1280, { hash: `#/c/${ids.sides[0]}` });
+    const text = wide.locator(".message-part > .message-text").first();
+    await text.waitFor();
+    await text.click({ button: "right" });
+    await wide.getByTestId("press-layer").waitFor();
+    await shot(wide, "as33-press-1280");
+    await wide.keyboard.press("Escape");
+    await wide.getByTestId("press-layer").waitFor({ state: "detached" });
+    await wide.context().close();
+  });
+  // With the gate off a long press does nothing new.
+  await fixture(false, async ({ ids, open }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
+    const reply = page.locator(".message-part > .message-text").first();
+    await reply.waitFor();
+    const box = (await reply.boundingBox())!;
+    await touchAt(page, box.x + 40, box.y + 12, 700);
+    await page.waitForTimeout(300);
+    expect(await page.getByTestId("press-layer").count()).toBe(0);
+    await page.context().close();
+  });
+}, 240_000);
+
+test("App shell AS-34 with the keyboard up, a drag past the end of the chat doesn't move the page (no bump); scrolling up still works, and with the keyboard down nothing changes", async () => {
+  await fixture(true, async ({ api, open, say }) => {
+    const id = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+    for (let turn = 1; turn <= 6; turn++) await say(id, `Long reply ${turn}`);
+    const page = await open(390, { hash: `#/c/${id}` });
+    await page.getByText("NEWEST LINE").waitFor();
+    await page.waitForTimeout(600);
+    await page.evaluate(() => {
+      const record = window as unknown as { __prevented: boolean[] };
+      record.__prevented = [];
+      addEventListener("touchmove", event => record.__prevented.push(event.defaultPrevented), { passive: true });
+    });
+    const prevented = async () => page.evaluate(() => { const record = window as unknown as { __prevented: boolean[] }; const list = record.__prevented; record.__prevented = []; return list; });
+    const scroll = () => page.locator(".chat-stage > .scroller").evaluate(element => ({ top: Math.round(element.scrollTop), end: Math.round(element.scrollHeight - element.clientHeight - element.scrollTop) }));
+    const keyboard = (up: boolean) => page.evaluate(up => {
+      const view = window.visualViewport!;
+      if (up) Object.defineProperty(view, "height", { configurable: true, get: () => innerHeight - 336 }); else delete (view as unknown as Record<string, unknown>).height;
+      view.dispatchEvent(new Event("resize"));
+    }, up);
+    await page.getByTestId("composer-input").focus();
+    await keyboard(true);
+    await page.waitForTimeout(500);
+    expect((await scroll()).end).toBeLessThanOrEqual(2);
+    // Past the end: stopped there.
+    await dragBy(page, 200, 400, 200);
+    await page.waitForTimeout(300);
+    const atEnd = await prevented();
+    expect(atEnd.length).toBeGreaterThan(0);
+    expect(atEnd.every(Boolean)).toBe(true);
+    expect((await scroll()).end).toBeLessThanOrEqual(2);
+    expect(await page.evaluate(() => [scrollY, Math.round(window.visualViewport!.offsetTop)])).toEqual([0, 0]);
+    // Back up the chat: it scrolls.
+    const before = (await scroll()).top;
+    await dragBy(page, 200, 200, 400);
+    await page.waitForTimeout(400);
+    expect((await prevented()).some(Boolean)).toBe(false);
+    expect((await scroll()).top).toBeLessThan(before);
+    expect(await activeTestID(page)).toBe("composer-input");
+    // Keyboard down: untouched.
+    await keyboard(false);
+    await page.getByTestId("composer-input").blur();
+    await page.waitForTimeout(400);
+    await page.getByTestId("scroll-bottom").tap().catch(() => {});
+    await page.waitForTimeout(800);
+    await dragBy(page, 200, 400, 200);
+    await page.waitForTimeout(300);
+    expect((await prevented()).some(Boolean)).toBe(false);
+    await page.context().close();
+  });
+}, 180_000);

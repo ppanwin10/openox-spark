@@ -3173,3 +3173,59 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 }
 @keyframes app-sheet-up { from { transform: translateY(100%); } }
 @keyframes app-dim-in { from { opacity: 0; } }
+
+/* Round 5 (decision 0056): the "+" sheet on phones, Muse's inset card over the dimmed page: Library tiles, then rows. Wide screens keep the menu. */
+:root[data-app-shell] .plus-sheet { position: fixed; inset: auto 8px calc(var(--app-safe-bottom) + 8px); width: auto; max-width: 560px; max-height: none; margin: 0 auto;
+  padding: 16px 16px 16px; border: 0; border-radius: 34px; background: light-dark(#F2F2F7, #1C1C1E); color: var(--text); box-shadow: 0 10px 40px rgb(0 0 0 / 0.16);
+  overflow: visible; touch-action: none; }
+:root[data-app-shell] .plus-sheet::backdrop { background: rgb(0 0 0 / 0.22); }
+/* Closing, it's no longer modal (the page is usable again at once) but stays drawn while it slides away, its shadow standing in for the dim */
+:root[data-app-shell] .plus-sheet[data-closing] { display: block; z-index: 1000; box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.22); }
+:root[data-app-shell] .plus-sheet .plus-label { margin: 2px 6px 10px; font-size: 15px; line-height: 20px; color: var(--app-label); }
+:root[data-app-shell] .plus-sheet .plus-tiles { display: flex; gap: 12px; margin-bottom: 16px; }
+:root[data-app-shell] .plus-sheet .plus-tile { display: grid; place-items: center; width: 68px; height: 68px; padding: 0; border: 0; border-radius: 18px;
+  background: light-dark(#FFFFFF, #2C2C2E); color: var(--text); cursor: pointer; transition: transform 0.18s var(--app-spring), background-color 0.18s; }
+:root[data-app-shell] .plus-sheet .plus-rows { display: flex; flex-direction: column; border-radius: 20px; background: light-dark(#FFFFFF, #2C2C2E); overflow: hidden; }
+:root[data-app-shell] .plus-sheet .plus-row { position: relative; display: flex; align-items: center; gap: 14px; min-height: 52px; padding: 0 18px; border: 0; background: none;
+  color: var(--text); font: inherit; font-size: 17px; line-height: 22px; text-align: left; cursor: pointer; }
+:root[data-app-shell] .plus-sheet .plus-row + .plus-row::before { content: ""; position: absolute; top: 0; left: 54px; right: 0; height: 0.5px; background: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.12)); }
+:root[data-app-shell] .plus-sheet :is(.plus-tile, .plus-row):active { background: var(--app-row-selected); }
+:root[data-app-shell] .plus-sheet .plus-tile:active { transform: scale(0.94); }
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-app-shell] .plus-sheet[open] { animation: plus-sheet-up 0.44s var(--app-spring); }
+  :root[data-app-shell] .plus-sheet[open]::backdrop { animation: app-dim-in 0.3s ease-out; }
+}
+@keyframes plus-sheet-up { from { transform: translateY(calc(100% + 64px)); } }
+
+/* Round 5: a long press on a message (a right-click on a desktop) lifts it over the dimmed page, with the reactions above it and its actions below, as in Muse */
+:root[data-app-shell] .press-layer { position: fixed; inset: 0; z-index: 900; }
+:root[data-app-shell] .press-dim { position: absolute; inset: 0; background: light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.5)); }
+:root[data-app-shell] .press-lift { position: fixed; overflow: hidden; pointer-events: none; border-radius: 24px; }
+:root[data-app-shell] .press-lift > .turn { display: block; width: 100%; max-width: none; margin: 0; padding: 0; animation: none; }
+:root[data-app-shell] .press-lift > .turn > :is(.bubble, .markdown) { margin: 0; max-width: none; box-shadow: 0 10px 30px rgb(0 0 0 / 0.14); }
+:root[data-app-shell] .press-lift[data-clipped] { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent); }
+:root[data-app-shell] :is(.press-reactions, .press-menu) { position: fixed; border: 0.5px solid var(--app-glass-border); background: var(--app-glass-strong);
+  -webkit-backdrop-filter: var(--app-glass-filter); backdrop-filter: var(--app-glass-filter); box-shadow: var(--app-glass-shadow); }
+:root[data-app-shell] .press-reactions { display: flex; gap: 2px; padding: 5px; border-radius: 999px; }
+:root[data-app-shell] .press-emoji { display: grid; place-items: center; width: 42px; height: 42px; padding: 0; border: 0; border-radius: 50%; background: none;
+  font-size: 27px; line-height: 1; cursor: pointer; transition: transform 0.16s var(--app-bounce), background-color 0.16s; }
+:root[data-app-shell] .press-emoji.selected { background: var(--app-row-selected); }
+:root[data-app-shell] .press-emoji:active { transform: scale(1.22); }
+:root[data-app-shell] .press-menu { display: flex; flex-direction: column; min-width: 200px; padding: 6px 0; border-radius: 20px; }
+:root[data-app-shell] .press-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 42px; padding: 0 18px 0 16px; border: 0; background: none;
+  color: var(--text); font: inherit; font-size: 16px; line-height: 21px; text-align: left; white-space: nowrap; cursor: pointer; }
+:root[data-app-shell] .press-item:active { background: var(--app-row-selected); }
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-app-shell] .press-dim { animation: app-dim-in 0.2s ease-out; }
+  :root[data-app-shell] :is(.press-reactions, .press-menu) { animation: press-pop 0.36s var(--app-bounce); }
+  :root[data-app-shell] .press-layer { transition: opacity 0.16s ease-out; }
+  :root[data-app-shell] .press-layer[data-closing] { opacity: 0; }
+}
+@keyframes press-pop { from { opacity: 0; transform: scale(0.84); } }
+/* On phones a long press is the message's menu, so it doesn't select text or bring up the system's callout (its Select does that) */
+@media (pointer: coarse) {
+  :root[data-app-shell] .shell.app-shell .transcript :is(.turn.user .bubble, .message-part > .message-text) { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+}
+:root[data-app-shell] .select-text { max-height: 50dvh; overflow-y: auto; padding: 2px; font-size: 16px; line-height: 24px; white-space: pre-wrap; overflow-wrap: anywhere;
+  -webkit-user-select: text; user-select: text; }
+:root[data-app-shell] .press-layer:focus { outline: none; }

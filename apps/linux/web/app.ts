@@ -63,7 +63,8 @@ import { closeDesktopView, renderDesktop, saveMacPassword, unlockMyself, type Co
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
-import { appHeader, haptic, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Connector, type ShellHost, type Where } from "./app-shell";
+import { appHeader, haptic, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Connector, type ShellHost, type Where } from "./app-shell";
+import { closePressMenu, pressMessages } from "./message-press";
 import type { InboxNotice, ProactiveConversation, Space } from "@openox/agent/linux";
 import { noticeConversationID } from "../../../packages/agent/src/adapters/linux/notice-target";
 import { clearSearchHighlight, closeMuseSearch, highlightSearch } from "./search";
@@ -2014,24 +2015,36 @@ function renderComposer(id: number | null) {
     if (pickerKey(event)) return;
     if (event.key === "Enter" && !event.shiftKey && wide.matches) { event.preventDefault(); if (!isBusy()) void send(); }
   });
+  // Round 5: after a choice in the "+" sheet, the message box gets its focus back once the picker is done, if it had it.
+  let refocus = false;
+  const afterPick = () => { if (refocus) { refocus = false; textarea.focus({ preventScroll: true }); } };
   const input = (testID: string, extra: Record<string, string | boolean> = {}) => {
     const element = h("input", { type: "file", hidden: true, "data-testid": testID, ...extra });
-    element.addEventListener("change", () => { void attach([...element.files ?? []]); element.value = ""; });
+    element.addEventListener("change", () => { void attach([...element.files ?? []]); element.value = ""; afterPick(); });
+    element.addEventListener("cancel", afterPick);
     return element;
   };
   const picker = input("attach-input", { multiple: true });
   const camera = input("attach-camera-input", { accept: "image/*", capture: "environment" });
   const photos = input("attach-photos-input", { accept: "image/*,video/*", multiple: true });
+  const images = input("attach-images-input", { accept: "image/*", multiple: true });
+  const videos = input("attach-videos-input", { accept: "video/*", multiple: true });
   const sendButton = h("button", { type: "button", className: "send-button", "data-testid": "send", onclick: () => void (isBusy() ? stop() : send()) }, icon("send"));
   const row = h("div", { className: "composer-row" });
   const attachButton: HTMLButtonElement = h("button", { type: "button", className: "icon-button composer-attach", "aria-label": t("attach"), title: t("attach"), "aria-haspopup": "menu", "data-testid": "attach",
     onmousedown: (event: Event) => event.preventDefault(),
-    onclick: () => menu(attachButton, [
-      ...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "attach-camera", run: () => camera.click() }] : []),
-      { label: t("photos"), icon: "image", testID: "attach-photos", run: () => photos.click() },
-      { label: t("files"), icon: "clip", testID: "attach-files", run: () => picker.click() },
-      { label: t("services"), icon: "plug", testID: "attach-services", run: () => startMention() },
-    ], { className: "attach-menu", focus: document.activeElement !== textarea }) }, icon("plus", 22));
+    onclick: () => appShell() && !wide.matches ? plusSheet({ field: textarea, opener: attachButton, picked: typing => { refocus = typing; },
+      tiles: [...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "plus-camera", run: () => camera.click() }] : []),
+        { label: t("photos"), icon: "image", testID: "plus-photos", run: () => images.click() }],
+      rows: [{ label: t("plusAddFiles"), icon: "clip", testID: "plus-files", run: () => picker.click() },
+        { label: t("plusAddVideos"), icon: "playCircle", testID: "plus-videos", run: () => videos.click() },
+        { label: t("services"), icon: "plug", testID: "plus-services", run: () => { refocus = false; startMention(); } }] })
+      : menu(attachButton, [
+        ...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "attach-camera", run: () => camera.click() }] : []),
+        { label: t("photos"), icon: "image", testID: "attach-photos", run: () => photos.click() },
+        { label: t("files"), icon: "clip", testID: "attach-files", run: () => picker.click() },
+        { label: t("services"), icon: "plug", testID: "attach-services", run: () => startMention() },
+      ], { className: "attach-menu", focus: document.activeElement !== textarea }) }, icon("plus", 22));
   let box: HTMLElement | null = null;
   const insert = (text: string, key: string) => {
     const join = (value: string) => {
@@ -2072,7 +2085,7 @@ function renderComposer(id: number | null) {
   const suggestions = h("div", { className: "suggestions", "data-testid": "suggestions" }, ...[t("suggestion1"), t("suggestion2"), t("suggestion3")].map(text =>
     h("button", { type: "button", className: "suggestion", onclick: () => { if (composerRefs) { composerRefs.textarea.value = text; void send(); } } }, text)));
   box = h("div", { className: "composer", "data-testid": "composer" }, follow, id === null ? suggestions : null, museMode() ? reply : null, chips, row);
-  return h("div", { className: "composer-wrap" }, servicePicker, services, box, picker, camera, photos);
+  return h("div", { className: "composer-wrap" }, servicePicker, services, box, picker, camera, photos, images, videos);
 }
 
 const genericImage = (file: File) => file.type.startsWith("image/") && (!file.name || /^image\.(png|jpe?g|gif|webp|heic|heif|avif|bmp|tiff?)$/i.test(file.name));
@@ -3736,7 +3749,16 @@ async function start() {
     { workspace: state.settings.profile.name, host: state.settings.host.id });
 }
 
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { closePressMenu(); route(); });
+// Round 5 (decision 0056): a long press on a message (a right-click on a desktop) lifts it, with the reactions above it and its actions below.
+pressMessages(document, { ...messageActionHost, on: () => appShell(), copy: text => void copyMuseMessage(text), select: selectMessageText });
+/** "Select" in a message's long-press menu: its text, selectable, with Copy for the selection (or all of it). */
+function selectMessageText(text: string) {
+  const content = h("div", { className: "select-text", tabIndex: 0, "data-testid": "select-text" }, text);
+  void formDialog({ title: t("pressSelectTitle"), content, confirm: t("pressCopy"), testID: "select-text-dialog",
+    submit: async () => { await copyMuseMessage(getSelection()?.toString().trim() || text); } });
+  requestAnimationFrame(() => getSelection()?.selectAllChildren(content));
+}
 window.addEventListener("ox-say", event => {
   const text = (event as CustomEvent<string>).detail;
   if (!composerRefs || state.sending || typeof text !== "string" || !text) return;
@@ -3866,6 +3888,27 @@ window.addEventListener("resize", () => { const follow = appShell() && atEnd; la
   };
   view.addEventListener("resize", update); view.addEventListener("scroll", update);
   addEventListener("focusin", () => requestAnimationFrame(update)); addEventListener("focusout", () => setTimeout(update, 50));
+  // Round 5 (decision 0056): while typing, a drag past the end of the chat, or on anything that doesn't scroll, would pan the whole page (iOS moves the visible
+  // area and the layout snaps back: a bump). The drag stops there instead. Text fields keep their own drags (the caret, selection).
+  let last: { x: number; y: number } | undefined;
+  addEventListener("touchstart", (event: Event) => {
+    const touches = (event as TouchEvent).touches, finger = touches[0];
+    last = finger && touches.length === 1 ? { x: finger.clientX, y: finger.clientY } : undefined;
+  }, { passive: true });
+  addEventListener("touchmove", (move: Event) => {
+    const event = move as TouchEvent, finger = event.touches[0];
+    if (!last || !finger || event.touches.length !== 1 || !event.cancelable || !appShell() || !root.hasAttribute("data-keyboard")) return;
+    const dx = finger.clientX - last.x, dy = finger.clientY - last.y;
+    last = { x: finger.clientX, y: finger.clientY };
+    const target = event.target as Element | null;
+    if (Math.abs(dx) > Math.abs(dy) || target?.closest?.("input, textarea, [contenteditable]")) return;
+    for (let node = target; node && node !== document.body; node = node.parentElement) {
+      if (!/(auto|scroll)/.test(getComputedStyle(node).overflowY) || node.scrollHeight <= node.clientHeight + 1) continue;
+      if ((dy > 0 && node.scrollTop > 0) || (dy < 0 && node.scrollTop + node.clientHeight < node.scrollHeight - 1)) return;
+      break;
+    }
+    event.preventDefault();
+  }, { passive: false });
 })();
 document.addEventListener("visibilitychange", () => {
   attentionEpoch++;

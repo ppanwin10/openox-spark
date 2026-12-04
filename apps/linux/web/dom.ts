@@ -89,6 +89,8 @@ const paths: Record<string, string> = {
   clock: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5l3 2",
   calendar: "M5 5h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2zM3 10h18M8 3v4M16 3v4M7 14h2M12 14h2M7 17h2",
   play: "M8 5v14l11-7z",
+  playCircle: "M12 21a9 9 0 100-18 9 9 0 000 18zM10 8.6v6.8l5.4-3.4z",
+  crop: "M6 2v14a2 2 0 002 2h14M2 6h14a2 2 0 012 2v14",
   pause: "M8 5v14M16 5v14",
   enter: "M20 5v7a3 3 0 01-3 3H5M9 11l-4 4 4 4",
   erase: "M21 5H9l-6 7 6 7h12zM12 9l6 6M18 9l-6 6",

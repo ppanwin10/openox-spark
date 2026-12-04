@@ -1,5 +1,5 @@
 import type { Space } from "@openox/agent/linux";
-import { menu, nativeShell, toast, type MenuItem } from "./client";
+import { closeOnBackdrop, menu, nativeShell, toast, type MenuItem } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { t } from "./i18n";
 import { spaceIcon } from "./space-icon";
@@ -17,13 +17,13 @@ const narrow = () => matchMedia("(max-width: 899px)").matches;
 
 /** Decision 0056: on a phone, a closing sheet slides down from where it is (mid-drag too) and its dim (a spread shadow) fades, as Muse's do, instead of vanishing.
  * `done` removes it once it's gone, or at once with reduced motion. */
-export function slideAway(sheet: HTMLElement, done: () => void) {
+export function slideAway(sheet: HTMLElement, done: () => void, distance = "100%") {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) { done(); return; }
   sheet.inert = true;
   sheet.setAttribute("data-closing", "");
   sheet.style.transition = "transform 0.26s cubic-bezier(0.4, 0, 1, 1), box-shadow 0.26s ease-out";
   sheet.getBoundingClientRect();
-  sheet.style.transform = "translateY(100%)";
+  sheet.style.transform = `translateY(${distance})`;
   sheet.style.boxShadow = "0 0 0 100vmax rgb(0 0 0 / 0)";
   setTimeout(done, 280);
 }
@@ -64,6 +64,40 @@ export function dragToClose(sheet: HTMLElement, zone: string, close: () => void)
   };
   sheet.addEventListener("pointerup", end);
   sheet.addEventListener("pointercancel", end);
+}
+export type SheetChoice = { label: string; icon: IconName; testID: string; run(): void };
+/** Round 5: Muse's "+" sheet on phones. An inset card over the dimmed page: Library tiles, then rows. Opening it lowers the keyboard; closing it without a choice
+ * (a tap outside, a drag down, Escape) gives the message box its focus back if it had it, so the keyboard comes back. A choice closes it and runs at once (a file
+ * chooser has to open in the same tap). */
+export function plusSheet(options: { tiles: SheetChoice[]; rows: SheetChoice[]; field: HTMLElement; opener: HTMLElement; picked(typing: boolean): void }) {
+  const typing = document.activeElement === options.field;
+  // Lowers the keyboard; the field gets its focus back when the sheet closes without a choice, or after the picker.
+  if (typing) options.field.blur();
+  const sheet: HTMLDialogElement = h("dialog", { className: "plus-sheet", "aria-label": t("attach"), "data-testid": "plus-sheet" });
+  let closed = false;
+  const close = (choice?: SheetChoice) => {
+    if (closed) return;
+    closed = true;
+    // The page is usable again at once; the sheet stays drawn while it slides away.
+    sheet.close();
+    if (choice) { haptic("selection"); options.picked(typing); choice.run(); }
+    else (typing ? options.field : options.opener).focus({ preventScroll: true });
+    // An inset card goes all the way off the screen, past its margin and the home indicator.
+    slideAway(sheet, () => sheet.remove(), "calc(100% + 64px)");
+  };
+  const button = (choice: SheetChoice, className: string, labelled: boolean) => h("button", { type: "button", className, "data-testid": choice.testID,
+    ...labelled ? {} : { "aria-label": choice.label, title: choice.label }, onclick: () => close(choice) }, icon(choice.icon, labelled ? 22 : 26),
+    labelled ? h("span", {}, choice.label) : null);
+  sheet.append(h("p", { className: "plus-label" }, t("plusLibrary")),
+    h("div", { className: "plus-tiles" }, ...options.tiles.map(choice => button(choice, "plus-tile", false))),
+    h("div", { className: "plus-rows" }, ...options.rows.map(choice => button(choice, "plus-row", true))));
+  sheet.addEventListener("cancel", event => { event.preventDefault(); close(); });
+  closeOnBackdrop(sheet, () => close());
+  dragToClose(sheet, ".plus-sheet", () => close());
+  document.body.append(sheet);
+  sheet.showModal();
+  haptic("light");
+  return sheet;
 }
 /** Like Muse, focus rings are for keyboards, but WebKit on the iPhone rings what script focuses after a tap (a dialog's first button, a menu's first item).
  * The root says "touch" after a finger or pen until a key that moves focus (Tab, or an arrow, Enter or Space outside a text field); the CSS hides rings meanwhile. */
