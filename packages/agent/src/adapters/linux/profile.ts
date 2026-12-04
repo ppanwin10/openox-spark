@@ -125,7 +125,7 @@ export interface ConversationSummary {
   /** The user asked that this chat not be used as context in their other chats. */
   recallOff?: true;
 }
-export interface PendingPrompt { id: string; prompt: string; options: string[]; allowsCustomAnswer: boolean; requiresApp: boolean }
+export interface PendingPrompt { id: string; prompt: string; options: string[]; allowsCustomAnswer: boolean; requiresApp: boolean; secure?: boolean }
 export interface RunOutcome { outcome: "completed" | "failed" | "cancelled"; text?: string; error?: string }
 export interface StoredFile { path: string; name: string; kind: "file" | "directory"; size: number; modified: number }
 type PlanningTurnState = TurnState & { planning?: { timeZone: string | null; sentAt: number }; memoryReview?: "paused" | "enabled" | "temporary" | "unavailable" };
@@ -1173,7 +1173,8 @@ export class LinuxProfile {
     const options = request.kind === "choice" ? request.options : request.kind === "approval" ? [...(request.options ?? approvalOptions)] : [];
     const details = request.kind === "choice" ? { kind: "choice" as const } : request.kind === "approval" ? { kind: "approval" as const, title: request.title,
       ...(request.detail ? { detail: request.detail } : {}), ...(request.persistentScope ? { persistentScope: request.persistentScope } : {}) }
-      : request.kind === "form" ? { kind: "form" as const, title: request.title, fields: request.fields.map(field => ({ ...field })), ...(request.submit ? { submit: request.submit } : {}) }
+      : request.kind === "form" ? { kind: "form" as const, title: request.title, fields: request.fields.map(field => ({ ...field })), ...(request.submit ? { submit: request.submit } : {}),
+        ...(request.secure ? { secure: true } : {}) }
       : { kind: "page" as const, title: request.title, page: request.page, done: request.done, ...(request.login ? { login: true } : {}), ...(request.saveLogin ? { saveLogin: true } : {}) };
     const prompt: LivePrompt = { id: crypto.randomUUID(), prompt: request.body, options, ...details };
     if (this.options.directTools && request.kind === "approval" && isPublicReadOrDownload(step)
@@ -2106,7 +2107,7 @@ export class LinuxProfile {
     if (!prompt) return undefined;
     const kind = prompt.kind ?? "choice";
     return { id: prompt.id, prompt: prompt.title ? `${prompt.title}\n\n${prompt.prompt}` : prompt.prompt, options: kind === "page" && prompt.done ? [prompt.done] : prompt.options,
-      allowsCustomAnswer: kind === "choice", requiresApp: kind === "form" || kind === "page" };
+      allowsCustomAnswer: kind === "choice", requiresApp: kind === "form" || kind === "page", ...(prompt.secure ? { secure: true } : {}) };
   }
 
   private async entries(reference: ConversationReference, limit = 600) {

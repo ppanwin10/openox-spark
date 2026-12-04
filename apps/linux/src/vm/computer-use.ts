@@ -1,10 +1,11 @@
 import { OxError, type FunctionCall, type PromptRequest } from "@openox/agent/linux";
-import { computerPageEnabled, computerUseEnabled } from "../config";
+import { userInfo } from "node:os";
+import { computerPageEnabled, computerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
 import type { VMFactory } from "./context";
-import { blockerOf, FollowThroughRuns, type Blocker } from "./follow-through";
+import { blockerOf, FollowThroughRuns, noticeBody, type Blocker, type FollowNotice } from "./follow-through";
 import { acceptsImages } from "./web/attach";
 
 type App = { name: string; bundleID: string; pid: number };
@@ -203,6 +204,64 @@ export const computerUseModule: VMFactory = context => {
       forget(call.conversationId);
     }
   };
+  /** One line in the chat and a notification, by the Host (decision 0058). */
+  const tell = async (chat: number, notice: FollowNotice) => {
+    void context.chatNotice?.(chat, { ...notice, name: host, host, at: Date.now() })?.catch(() => {});
+    const summary = await context.profile().summary(chat).catch(() => undefined);
+    context.notify({ tag: `conversation-${chat}`, url: `/#/c/${chat}`, urgency: "normal", title: () => summary?.mainChat ? "Main chat" : summary?.title ?? host,
+      body: language => noticeBody(notice, host, language) });
+  };
+  /** A follow-through's chat hears "Unlocked" once, though each of its checks unlocks the Mac and it locks again in between. */
+  const toldUnlocked = new Set<string>();
+  const unlocked = async (call: FunctionCall, chat: number) => {
+    const schedule = follows.get(call.conversationId)?.schedule;
+    if (schedule) {
+      if (toldUnlocked.has(schedule)) return;
+      toldUnlocked.add(schedule);
+      if (toldUnlocked.size > 200) toldUnlocked.delete(toldUnlocked.values().next().value!);
+    }
+    await tell(chat, { kind: "unlocked" });
+  };
+  /** Decision 0058: the Mac is locked. With a saved password the Mac app unlocks it; the first time, the user chooses how (never in a quiet check). */
+  const unlockFor = async (call: FunctionCall, computer: Computer) => {
+    const follow = follows.get(call.conversationId), chat = follow?.chat ?? call.conversationId, quiet = follow?.phase === "check";
+    let note = "";
+    if (computer.desktop.unlockSaved) {
+      const outcome = await computer.unlock();
+      log(call, "unlock", null, ` result=${outcome}`);
+      if (outcome === "unlocked") { await unlocked(call, chat); return; }
+      if (outcome !== "rejected") return;
+      await computer.forgetPassword();
+      if (quiet) { await tell(chat, { kind: "unlockFailed" }); return; }
+      note = `Your saved password didn't unlock ${host}, so OpenOx stopped using it.\n`;
+    } else if (quiet || context.settings().macUnlock === "manual") return;
+    const choice = await call.untimed(() => call.ask({ kind: "choice", options: ["Save my Mac password", "I'll unlock it myself"],
+      body: `${note}${host} is locked. OpenOx can unlock it for you with your Mac password: it's checked first, kept in the Mac's Keychain by the OpenOx app and typed only at the lock screen, and the assistant never sees it. Or unlock it yourself and OpenOx carries on.` }));
+    if (choice.kind !== "answer") return;
+    if (choice.text === "I'll unlock it myself") { await context.updateSettings({ macUnlock: "manual" }); log(call, "unlock", null, " choice=manual"); return; }
+    const user = userInfo().username;
+    let problem = "";
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const answer = await call.untimed(() => call.ask({ kind: "form", title: "Save your Mac password", submit: "Save and unlock", secure: true,
+        fields: [{ name: "password", label: `Password for ${user} on ${host}`, secret: true }],
+        body: `${problem}It's checked against this Mac's account, kept in the Mac's Keychain by the OpenOx app and typed only at the lock screen. The assistant never sees it.` }));
+      if (answer.kind !== "values") return;
+      const saved = await computer.savePassword(answer.values.password ?? "");
+      if (saved === "wrong") { problem = `That isn't the password for ${user} on ${host}.\n`; continue; }
+      if (saved === "limited") {
+        follows.blocked(call.conversationId, "locked");
+        throw new OxError("unavailable", `${host} is locked, and too many wrong passwords were entered. Nothing was done.`,
+          `Tell the user to unlock ${host} themselves, or to save the password again in ${computer.passwordWait()} min.`);
+      }
+      if (saved !== "saved") return;
+      if (context.settings().macUnlock) await context.updateSettings({ macUnlock: undefined });
+      for (let tries = 0; tries < 30 && !computer.desktop.unlockSaved; tries++) await Bun.sleep(50);
+      const outcome = await computer.unlock();
+      log(call, "unlock", null, ` result=${outcome}`);
+      if (outcome === "unlocked") await unlocked(call, chat);
+      return;
+    }
+  };
   const begin = async (call: FunctionCall, need: "screen" | "accessibility", op: "observe" | "open_app" | "act"): Promise<{ computer: Computer; task: AgentTask; result?: undefined } | { result: Interrupted }> => {
     await allowed(call, op);
     const computer = context.computer?.(), stopped = computer?.stoppedTask(call.conversationId);
@@ -212,18 +271,49 @@ export const computerUseModule: VMFactory = context => {
       throw new OxError("unavailable", `Computer use is off on ${host}. Nothing was sent.`,
         "Tell the user to turn on \"Let OpenOx use this Mac\" in Settings › Host and connections on that Mac.");
     }
-    ready(computer, need, call);
-    const follow = follows.get(call.conversationId);
-    const summary = await call.profile.summary(follow?.phase === "check" ? follow.chat : call.conversationId);
-    const task = computer.beginAgent(call.conversationId, summary.mainChat ? { chat: "Main chat", mainChat: true } : { chat: summary.title, mainChat: false });
+    // Decision 0058: unlock only when the lock is all that's in the way, and not while a device is in control: it may not know the password.
+    // The first time this asks the user, so nothing is claimed while it waits; it waits for a lock already on its way first.
+    const lockOnly = () => {
+      const state = computer.desktop;
+      return macUnlockEnabled() && state.bridge && state.locked && (need === "screen" ? state.screen : state.accessibility);
+    };
+    await computer.settled();
+    if (lockOnly() && !computer.controllers.length) await unlockFor(call, computer);
+    // Claimed before looking at the lock again, so OpenOx doesn't lock the Mac again between this look and the task starting.
+    const release = computer.claim();
+    let task: AgentTask | null, controlled = false;
+    try {
+      await computer.settled();
+      // Still locked while a device is in control: the step pauses, as for any device in control, and the next step unlocks once control has ended.
+      controlled = lockOnly() && computer.controllers.length > 0;
+      if (!controlled) ready(computer, need, call);
+      const follow = follows.get(call.conversationId);
+      const summary = await call.profile.summary(follow?.phase === "check" ? follow.chat : call.conversationId);
+      const label = summary.mainChat ? { chat: "Main chat", mainChat: true } : { chat: summary.title, mainChat: false };
+      task = computer.beginAgent(call.conversationId, label);
+      // A quiet follow-through check has the Mac (one resumed as the password was saved, say): it's short and nobody sees it, so a step the user
+      // can see waits for it, up to 30 seconds, instead of failing. The same check, by its conversation: it stops being a check before its chat is removed.
+      const holder = computer.agentConversation;
+      if (!task && holder !== undefined && !follows.check(call.conversationId) && follows.check(holder)) task = await call.untimed(async () => {
+        let next: AgentTask | null = null;
+        for (let waited = 0; !next && waited < 30_000 && computer.agentConversation === holder && !call.signal.aborted; waited += 250) {
+          await Bun.sleep(250);
+          next = computer.beginAgent(call.conversationId, label);
+        }
+        return next;
+      });
+    } finally { release(); }
     if (!task) {
       follows.retry(call.conversationId);
       throw new OxError("unavailable", `OpenOx is using ${host} in another chat right now. Nothing was done.`, "Tell the user to try again when that chat is done.");
     }
     session(task);
-    follows.available(call.conversationId, need);
+    if (!controlled) follows.available(call.conversationId, need);
     const result = await pause(call, computer, task);
-    return result ? { result } : { computer, task };
+    if (result) return { result };
+    // Control ended before the pause looked: still locked, so this step says so and the next one unlocks.
+    if (controlled) ready(computer, need, call);
+    return { computer, task };
   };
   const send = (call: FunctionCall, computer: Computer, task: AgentTask, op: string, args: Record<string, unknown>) =>
     call.untimed(() => new Promise<CommandResult | "stopped">((resolve, reject) => {

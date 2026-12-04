@@ -2,8 +2,8 @@ import { isUtf8 } from "node:buffer";
 import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
-import { appShellEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, computerPageEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
-import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
+import { appShellEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
+import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { machineURL } from "./host";
 import { HTTPError, json, payload, bodyBytes } from "./http";
@@ -172,7 +172,7 @@ function events(host: Host, request: Request, device: DeviceInfo, url: URL) {
 async function settings(host: Host) {
   return { host: { id: host.hostID, version: host.version }, profile: host.settings.profile, storage: join(host.paths.profiles, host.settings.profile.id, "files"), contentEpoch: host.contentEpoch,
     ...(quietDiscoveryAvailable() ? { quietDiscovery: quietDiscoveryEnabled(host.settings) } : {}),
-    ...(museParityEnabled() ? { features: { museParity: true, ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, secureStore: true, dataControls: true, connectors: true, permissions: true,
+    ...(museParityEnabled() ? { features: { museParity: true, ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, secureStore: true, dataControls: true, connectors: true, permissions: true,
       ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}) } } : {}),
     defaultModel: host.defaultModel() ?? null, providers: host.providers.catalog(), custom: host.settings.custom ?? null,
     customKey: host.providers.hasKey(customProviderID),
@@ -307,6 +307,10 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     const body = await payload<{ promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown }>(request);
     const values = body.values && typeof body.values === "object" && !Array.isArray(body.values)
       ? Object.fromEntries(Object.entries(body.values as Record<string, unknown>).map(([key, value]) => [key, String(value ?? "")])) : undefined;
+    // Decision 0058: a form that asks for a secret like the Mac password takes it only over HTTPS or on this computer (the page doesn't offer it otherwise).
+    const pending = host.profile.pendingPrompt(id);
+    if (body.cancel !== true && pending?.secure && pending.id === String(body.promptId ?? "") && !encryptedTransport(request))
+      throw new HTTPError(403, "Send the Mac password only from this Mac or over an encrypted connection.");
     if (browserJobsEnabled() && body.cancel !== true) host.renewTask(id);
     host.profile.respond(id, String(body.promptId ?? ""), body.cancel === true ? { cancel: true } : values ? { values } : String(body.answer ?? ""));
     return json({ answered: true });

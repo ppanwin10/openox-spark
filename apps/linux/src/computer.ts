@@ -2,8 +2,8 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
-import { localDeviceID, requestToken, type DeviceInfo } from "./auth";
-import { computerUseEnabled, followThroughEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
+import { encryptedTransport, localDeviceID, requestToken, type DeviceInfo } from "./auth";
+import { computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host } from "./host";
 import { HTTPError, json, payload } from "./http";
 
@@ -53,6 +53,11 @@ function heldOf(value: unknown) {
 }
 const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const holdForRightClick = 600, dragStart = 0.012, previewInterval = 1_000;
+/** Decision 0058: how long after the agent's task the Mac waits before OpenOx locks it again, so the next step of the same work needn't unlock it again. */
+const relockGrace = 2_000;
+/** `already`: someone else unlocked it first; `failed`: it didn't unlock this time; `rejected`: the saved password no longer works;
+ * `controlled`: a device took control meanwhile, so it's locked again. */
+type UnlockOutcome = "unlocked" | "already" | "failed" | "rejected" | "controlled" | "unavailable";
 const appRules: ReadonlySet<string> = new Set<AppRule>(["allow", "ask", "block"]);
 const bundleID = /^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$/;
 
@@ -124,7 +129,18 @@ export class Computer {
   private readonly host: Host;
   private readonly secret: Buffer;
   private bridge: ServerWebSocket<BridgeSocket> | null = null;
-  private state = { display: null as Size | null, displays: [] as Display[], screen: false, accessibility: false, locked: false };
+  private state = { display: null as Size | null, displays: [] as Display[], screen: false, accessibility: false, locked: false, unlockSaved: false };
+  /** Decision 0058: OpenOx unlocked the Mac, so it locks it again once nothing of the agent's needs it. */
+  private unlockedByOx = false;
+  private relockTimer?: ReturnType<typeof setTimeout>;
+  private relockTries = 0;
+  /** Steps deciding whether to unlock and about to start their task: no relock meanwhile. */
+  private claims = 0;
+  /** A lock sent to the Mac app and not yet confirmed. */
+  private locking?: Promise<void>;
+  /** Wrong Mac passwords in a row, and until when no more are checked. */
+  private passwordFailures = { count: 0, until: 0 };
+  private passwordChecks: Promise<unknown> = Promise.resolve();
   private readonly viewers = new Map<string, Viewer>();
   private readonly frameSizes = new Map<number | undefined, Size>();
   /** Each display's newest frame, for a viewer that joins while nothing on the screen changes (the bridge sends frames only on change). */
@@ -163,6 +179,106 @@ export class Computer {
     this.sync();
   }
 
+  /** Decision 0058: the Mac app types the saved password at the lock screen; this waits for the Mac to report it unlocked.
+   * One at a time: two chats needing the Mac share the same attempt, so their keystrokes never mix. */
+  private unlocking?: Promise<UnlockOutcome>;
+  unlock() {
+    this.unlocking ??= this.unlockOnce().finally(() => { this.unlocking = undefined; });
+    return this.unlocking;
+  }
+  private async unlockOnce(): Promise<UnlockOutcome> {
+    if (!this.state.locked) return "already";
+    const result = await this.command("unlock", {}, 20_000);
+    // Someone unlocked it (Touch ID, a Watch or the password) before or while the Mac app typed, and it stopped typing at once: theirs, not OpenOx's.
+    const theirs = !result.ok && result.error === "already_unlocked";
+    if (!result.ok && !theirs) {
+      this.host.logs.info("computer", `unlock error=${result.error}`);
+      // The saved password isn't the account's anymore (changed since), or none is saved; a miss this time keeps it.
+      return result.error === "wrong_password" || result.error === "no_password" ? "rejected" : result.error === "not_unlocked" ? "failed" : "unavailable";
+    }
+    // The Mac app's status follows its reply.
+    for (let tries = 0; tries < 50 && this.state.locked; tries++) await Bun.sleep(100);
+    if (this.state.locked) { this.host.logs.info("computer", "unlock error=still_locked"); return "failed"; }
+    if (theirs) { this.host.logs.info("computer", "unlocked by the person"); return "already"; }
+    this.unlockedByOx = true;
+    this.relockTries = 0;
+    this.host.logs.info("computer", "unlocked by OpenOx");
+    // A device took control while the Mac app typed: it may not know the password, so the Mac locks again at once, as when control is taken later.
+    if ([...this.viewers.values()].some(viewer => viewer.control && viewer.device.id !== localDeviceID)) {
+      this.host.logs.info("computer", "locking: a device took control while OpenOx unlocked the Mac");
+      void this.lockNow(true);
+      return "controlled";
+    }
+    return "unlocked";
+  }
+
+  /** The Mac app checks the password against this Mac's account and keeps it in its Keychain; it never comes back.
+   * One check at a time, and after five wrong passwords in a row the next waits (30 seconds, doubling up to 15 minutes), so nobody can guess with it. */
+  savePassword(password: string): Promise<"saved" | "wrong" | "limited" | "unavailable"> {
+    const next = this.passwordChecks.then(() => this.checkPassword(password));
+    this.passwordChecks = next.catch(() => {});
+    return next;
+  }
+  private async checkPassword(password: string): Promise<"saved" | "wrong" | "limited" | "unavailable"> {
+    if (this.passwordWait()) return "limited";
+    const result = await this.command("unlock_save", { password }, 15_000);
+    this.host.logs.info("computer", `unlock password ${result.ok ? "saved" : `not saved error=${result.error}`}`);
+    if (result.ok) { this.passwordFailures = { count: 0, until: 0 }; return "saved"; }
+    if (result.error !== "wrong_password") return "unavailable";
+    const count = this.passwordFailures.count + 1;
+    this.passwordFailures = { count, until: count >= 5 ? Date.now() + Math.min(30_000 * 2 ** (count - 5), 15 * 60_000) : 0 };
+    return "wrong";
+  }
+  /** Minutes until another Mac password is checked (0: now). */
+  passwordWait() { return Math.max(0, Math.ceil((this.passwordFailures.until - Date.now()) / 60_000)); }
+
+  async forgetPassword() {
+    const result = await this.command("unlock_forget", {}, 10_000);
+    this.host.logs.info("computer", `unlock password ${result.ok ? "forgotten" : `not forgotten error=${result.error}`}`);
+    return result.ok;
+  }
+
+  /** A step is about to use the Mac: until it releases, OpenOx doesn't lock it again. Releasing re-arms the relock if no task started (the step failed). */
+  claim() {
+    this.claims++;
+    clearTimeout(this.relockTimer);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.claims--;
+      this.relock();
+    };
+  }
+  /** Waits for a lock on its way, so a step sees the Mac as it will be. */
+  async settled() { await this.locking; }
+
+  /** Once the agent's task is over, lock the Mac again if OpenOx unlocked it, even while a follow-through waits (its next check unlocks it again).
+   * A short grace lets the next step of the same work start without a lock in between. The Mac app confirms the lock, and refuses if someone used the Mac since. */
+  private relock(delay = relockGrace) {
+    clearTimeout(this.relockTimer);
+    if (!this.unlockedByOx || this.task || this.claims || this.state.locked) return;
+    this.relockTimer = setTimeout(() => void this.lockNow(), delay);
+    this.relockTimer.unref?.();
+  }
+  /** `now`: a device took control, so it locks even while a task is running. */
+  private lockNow(now = false) {
+    if (!this.locking && this.unlockedByOx && !this.state.locked && (now || !this.task && !this.claims))
+      this.locking = this.lockOnce().finally(() => { this.locking = undefined; });
+    return this.locking;
+  }
+  private async lockOnce() {
+    this.host.logs.info("computer", "locking again after OpenOx unlocked it");
+    const result = await this.command("lock", {}, 8_000);
+    // The Mac app's status follows its reply.
+    if (result.ok) for (let tries = 0; tries < 50 && !this.state.locked; tries++) await Bun.sleep(100);
+    if (!this.unlockedByOx) return;
+    if (result.ok || this.state.locked) { this.unlockedByOx = false; return; }
+    if (result.error === "in_use") { this.unlockedByOx = false; this.host.logs.info("computer", "no relock: someone is using the Mac"); return; }
+    this.host.logs.warning("computer", `relock error=${result.error}`);
+    if (++this.relockTries < 3) this.relock(30_000);
+  }
+
   private desktopChanged() {
     for (const listener of this.desktopListeners) {
       try { listener(); } catch (error) { this.host.logs.warning("computer", String(error)); }
@@ -194,6 +310,8 @@ export class Computer {
   get appPolicy(): AppPolicy { return this.host.settings.computerUseApps ?? { mode: "all", rules: {} }; }
 
   get controllers() { return [...new Set([...this.viewers.values()].filter(viewer => viewer.control).map(viewer => viewer.device.name))]; }
+  /** The conversation whose agent task is using the Mac. */
+  get agentConversation() { return this.task?.conversation; }
 
   stoppedTask(conversation: number): AgentTask | null { return this.stoppedChats.get(conversation) ?? null; }
 
@@ -209,6 +327,7 @@ export class Computer {
       return this.task;
     }
     const stop = new AbortController();
+    clearTimeout(this.relockTimer);
     this.task = { conversation, ...label, stopped: stop.signal, stop, state: { kind: "working" }, asking: 0, quietUntil: 0 };
     this.watching = setInterval(() => { if (this.task && !this.running(this.task.conversation)) this.endAgent(); }, 500);
     this.watching.unref?.();
@@ -236,6 +355,7 @@ export class Computer {
     task.stop.abort(by);
     this.sync();
     this.agentChanged();
+    this.relock();
   }
 
   recordAgent(conversation: number, app: AgentApp | null, action: string) {
@@ -257,9 +377,12 @@ export class Computer {
     if (task) this.host.logs.info("computer", `agent ended conversation=${task.conversation}`);
     this.sync();
     this.agentChanged();
+    this.relock();
   }
 
   private interrupt(by: "local" | "control") {
+    // Someone at the Mac itself is using it, so it's theirs now: OpenOx won't lock it again. A device taking control doesn't count: it may not know the password.
+    if (by === "local" && this.unlockedByOx) { this.unlockedByOx = false; clearTimeout(this.relockTimer); this.host.logs.info("computer", "no relock: someone is using the Mac"); }
     const task = this.task;
     if (!task || task.state.kind !== "working" || task.asking > 0 || Date.now() < task.quietUntil) return;
     task.state = { kind: "paused", by };
@@ -279,7 +402,8 @@ export class Computer {
 
   private agentStatus(device: DeviceInfo) {
     return { name: this.host.hostID, enabled: this.agentEnabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
-      local: device.id === localDeviceID, task: this.task && { conversation: this.task.conversation, ...labelOf(this.task), state: this.task.state.kind }, actions: [...this.actions].reverse() };
+      local: device.id === localDeviceID, task: this.task && { conversation: this.task.conversation, ...labelOf(this.task), state: this.task.state.kind }, actions: [...this.actions].reverse(),
+      ...macUnlockEnabled() ? { unlock: { saved: this.state.unlockSaved, choice: this.state.unlockSaved ? "saved" : this.host.settings.macUnlock ?? null } } : {} };
   }
 
   /** Computer use: one request to the bridge and its reply; a lost bridge or no reply in time answers "bridge". */
@@ -321,7 +445,7 @@ export class Computer {
   closed(socket: ServerWebSocket<BridgeSocket>) {
     if (this.bridge !== socket) return;
     this.bridge = null;
-    this.state = { display: null, displays: [], screen: false, accessibility: false, locked: false };
+    this.state = { display: null, displays: [], screen: false, accessibility: false, locked: false, unlockSaved: false };
     this.frameSizes.clear();
     this.latest.clear();
     for (const settle of [...this.pending.values()]) settle({ ok: false, error: "bridge", message: "The computer bridge disconnected." });
@@ -341,11 +465,14 @@ export class Computer {
       const display = isObject(value.display) && finite(value.display.width) && finite(value.display.height) && value.display.width > 0 && value.display.height > 0
         ? { width: Math.round(value.display.width), height: Math.round(value.display.height) } : main ? { width: main.width, height: main.height } : null;
       const before = this.state;
-      this.state = { display, displays, screen: value.screen === true, accessibility: value.accessibility === true, locked: value.locked === true };
+      this.state = { display, displays, screen: value.screen === true, accessibility: value.accessibility === true, locked: value.locked === true, unlockSaved: value.unlockSaved === true };
+      // Locked again, by the person or by OpenOx: nothing of OpenOx's is left to lock.
+      if (this.state.locked) { this.unlockedByOx = false; clearTimeout(this.relockTimer); }
       for (const id of this.latest.keys()) if (id !== undefined && !displays.some(item => item.id === id)) this.latest.delete(id);
       this.broadcast();
       this.sync();
-      if (value.type === "hello" || before.locked !== this.state.locked || before.screen !== this.state.screen || before.accessibility !== this.state.accessibility) this.desktopChanged();
+      if (value.type === "hello" || before.locked !== this.state.locked || before.screen !== this.state.screen || before.accessibility !== this.state.accessibility
+        || before.unlockSaved !== this.state.unlockSaved) this.desktopChanged();
     } else if (value.type === "stop") {
       this.host.logs.info("computer", "remote sessions stopped at the Host computer");
       this.endAll("stopped");
@@ -369,6 +496,7 @@ export class Computer {
 
   async route(request: Request, url: URL, parts: string[], device: DeviceInfo) {
     const [action, sub, ...rest] = parts;
+    if (action === "agent" && sub === "unlock" && rest.length === 1 && rest[0] === "password" && macUnlockEnabled()) return await this.passwordRoute(request, device);
     if (rest.length) throw new HTTPError(404, "Not found");
     if (action === "agent" && computerUseEnabled()) return await this.agentRoute(request, sub, device);
     if (!action && request.method === "GET") return json(this.status(device));
@@ -408,6 +536,13 @@ export class Computer {
       this.agentChanged();
       return json(this.agentStatus(device));
     }
+    if (sub === "unlock" && request.method === "PUT" && macUnlockEnabled()) {
+      const body = await payload<{ choice?: unknown }>(request);
+      if (body.choice !== "manual" && body.choice !== null) throw new HTTPError(400, "Send choice manual, or null to be asked again.");
+      await this.host.updateSettings({ macUnlock: body.choice === "manual" ? "manual" : undefined });
+      this.host.logs.info("computer", `unlock choice ${body.choice ?? "unset"}`);
+      return json(this.agentStatus(device));
+    }
     if (sub === "apps" && request.method === "GET") return json(this.appPolicy);
     if (sub === "apps" && request.method === "PUT") {
       if (!local) throw new HTTPError(403, "Change which apps the assistant may use at the Host computer.");
@@ -418,6 +553,27 @@ export class Computer {
       return json(policy);
     }
     throw new HTTPError(404, "Not found");
+  }
+
+  /** Decision 0058: the Mac password goes straight to the Mac app (never kept here), only over this Mac's own or an encrypted connection. */
+  private async passwordRoute(request: Request, device: DeviceInfo) {
+    if (!this.bridge) throw new HTTPError(409, "OpenOx isn't running on the Host computer.");
+    // Removing it sends nothing secret, so any device may.
+    if (request.method === "DELETE") {
+      if (!await this.forgetPassword()) throw new HTTPError(503, "The Mac app couldn't remove the saved password.");
+      return json(this.agentStatus(device));
+    }
+    if (request.method !== "POST") throw new HTTPError(404, "Not found");
+    if (!encryptedTransport(request)) throw new HTTPError(403, "Send the Mac password only from this Mac or over an encrypted connection.");
+    const body = await payload<{ password?: unknown }>(request);
+    if (typeof body.password !== "string" || !body.password || body.password.length > 1_024) throw new HTTPError(400, "Enter the Mac password.");
+    const saved = await this.savePassword(body.password);
+    if (saved === "wrong") throw new HTTPError(400, `That isn't the password for this Mac's account.`);
+    if (saved === "limited") throw new HTTPError(429, `Too many wrong passwords. Try again in ${this.passwordWait()} min.`);
+    if (saved !== "saved") throw new HTTPError(503, "The Mac app couldn't keep the password.");
+    if (this.host.settings.macUnlock) await this.host.updateSettings({ macUnlock: undefined });
+    for (let tries = 0; tries < 30 && !this.state.unlockSaved; tries++) await Bun.sleep(50);
+    return json({ saved: true });
   }
 
   private ready() {
@@ -524,6 +680,11 @@ export class Computer {
     viewer.control = on;
     this.host.logs.info("computer", `remote control ${on ? "taken" : "ended"} device=${viewer.device.id}`);
     if (on) this.interrupt("control");
+    // Decision 0058: the device may not know the Mac's password, so a Mac OpenOx unlocked is locked at once; the agent unlocks it again to go on, once control ends.
+    if (on && viewer.device.id !== localDeviceID && this.unlockedByOx) {
+      this.host.logs.info("computer", "locking: a device took control of a Mac OpenOx unlocked");
+      void this.lockNow(true);
+    }
     this.agentChanged();
   }
 
@@ -648,7 +809,8 @@ export class Computer {
     const sessions = JSON.stringify({ type: "sessions", devices: [...new Set(watchers.map(item => item.device.name))] });
     const enabled = JSON.stringify({ type: "enabled", on: this.enabled });
     const agent = computerUseEnabled() ? JSON.stringify(this.task ? { type: "agent", on: true, ...labelOf(this.task) } : { type: "agent", on: false }) : "";
-    const awake = followThroughEnabled() ? JSON.stringify({ type: "awake", on: this.awake }) : "";
+    // Decision 0058: with a saved password the display may sleep while a follow-through waits, so the person's own auto-lock applies; OpenOx unlocks it when needed.
+    const awake = followThroughEnabled() ? JSON.stringify({ type: "awake", on: this.awake, ...macUnlockEnabled() && this.state.unlockSaved ? { displaySleep: true } : {} }) : "";
     for (const [key, value] of [["enabled", enabled], ["capture", capture], ["sessions", sessions], ["agent", agent], ["awake", awake]] as const) {
       if (value && this.sent[key] !== value) { this.sent[key] = value; this.bridge.send(value); }
     }

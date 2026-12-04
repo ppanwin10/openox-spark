@@ -4089,6 +4089,72 @@ For this round, run one at a time: computer use 21/21 and remote control 7/7. Ty
 - **FT-12** (the owner's real model, Gemini 3.8 Flash on Vertex, isolated Host with the owner's gates, fixture Terminal, recorded): "Tell the agent … once it's finished" got "…I'll wait for it to finish, send your message, and let you know here" and a follow-through without a card; a quiet check left nothing in the chat; when the agent finished, the message was typed, Run a command approved in the page, and the reply said it was sent. With the Mac locked, the reply said it would carry on once the Mac was back, the chat was told once that it was blocked, and unlocking carried on to the same end. All checks passed.
 - **Regression:** computer use, remote control, Computer page and notifications 47/47; the workspace, services and app-shell suites 475/477, with the 2 order-dependent tests passing alone.
 
+## Mac unlock packet MU (decision 0058)
+
+**Request (2026-12-04, 00:50 PT):** "for the first time agent trying to unlock the host screen, should ask user to add the credential (store in the credential storage) or if user would like to manually unlock the screen by themselves."
+
+**Behind `OPENOX_MAC_UNLOCK`** (default off; needs `OPENOX_COMPUTER_USE` and the Mac app):
+- **First time locked:**
+  - **In a chat the user started,** a card offers **Save my Mac password** or **I'll unlock it myself**.
+  - **In a quiet follow-through check,** the "locked" line offers the same two.
+  - **The choice is remembered** (`macUnlock: manual`, or a saved password).
+- **Saving:**
+  - The password goes once to the Mac app, and only from a page on HTTPS or on this computer (Tailscale's HTTPS and an SSH tunnel arrive on this computer too). On any other page the form has no field and says how to answer, and Settings explains instead of asking; the Host refuses it too.
+  - After five wrong passwords in a row, the next waits 30 seconds, doubling up to 15 minutes.
+  - The Mac app checks it against the account (Open Directory) and keeps it in its Keychain (generic password `com.openox.agent.mac-unlock`, this device only, available after first unlock).
+  - The Host never keeps it; it isn't in the model's context, the chat, logs, files or exports.
+  - Secure store lists it as "This Mac" with Remove.
+- **Unlocking:**
+  - With a saved password, the Host asks the Mac app to unlock: wake the display, type the password with the layout's keys, press Return, and wait for the unlock.
+  - The lock is checked before every key and before Return. If the Mac unlocks some other way first (Touch ID, a Watch, the person), typing stops at once and the Mac is theirs. Remote control's input is ignored while the password is typed.
+  - The chat gets one line, and a notification is sent; a follow-through's chat hears it once.
+  - It unlocks only when the lock is all that's in the way (not, say, when Screen Recording isn't allowed), and a step waits for a lock already on its way.
+  - If OpenOx unlocked the Mac, it locks it again 2 seconds after the agent's task ends, also between a follow-through's checks. The Mac app presses ⌃⌘ and the key that types Q with ⌘ in the current layout, and reports done only once the Mac is locked; a lock that doesn't happen is tried again.
+  - Not if someone used the Mac's own mouse or keys since OpenOx unlocked it: then it's theirs. With a saved password, a waiting follow-through keeps only the Mac on and lets its display sleep, so the person's own auto-lock applies.
+  - A paired device taking control of a Mac OpenOx unlocked locks it at once (also while the password is being typed), as the device may not know the password, and nothing unlocks it while a device is in control. The agent pauses as before ("… is in control"), and its next step after Continue unlocks.
+  - A step in a chat that finds a quiet follow-through check using the Mac (one resumed as the password was saved, say) waits for it, up to 30 seconds, instead of failing.
+  - A password that no longer works is forgotten and the choice asked again. A miss this time (the lock screen was slow, say) keeps it.
+- **Settings › Host and connections:** "Unlock this Mac" shows the choice, with Save password or Remove.
+
+## Mac unlock execution record
+
+- **MU-01–MU-08** (`computer-use.test.ts`, scripted model and a fixture lock screen and Keychain on the synthetic bridge): 3 cases, all passing; each failed before the change.
+  - **MU-01/02/03:**
+    - With the gate off, a locked Mac is only reported.
+    - With it on, the first time asks once: "I'll unlock it myself" is remembered; "Save my Mac password" rejects a wrong password and keeps the right one, then unlocks, tells the chat and notifies.
+    - The password is in none of the model requests, the view, the logs or the data folder.
+    - The Mac is locked again after the task.
+  - **MU-04/05/08:**
+    - A saved password unlocks with no card and locks again after.
+    - One that no longer works is forgotten, said and asked again; a miss keeps it, and the chat hears the Mac is locked.
+    - The transport rule: plain HTTP from another address is refused; HTTPS and this computer's own connections are accepted (a paired device over loopback saves it).
+  - **MU-06/07:**
+    - A quiet check's "locked" line comes first; saving the password carries the follow-through on at once.
+    - With a saved password each check unlocks with no locked line and the Mac locks again after it while the follow-through still waits; the chat hears "Unlocked" once.
+- **Review round (2026-12-04, MU-11–MU-15):** a code review found six issues; each fix has a case that fails without it (8 mutations, all caught).
+  - **MU-11:** Touch ID unlocks as the Mac app types: no "Unlocked" line, no lock after.
+  - **MU-12:** a paired device takes control while the agent works; the Mac still locks once the work is done. (Second round: it locks at once on takeover, see below.)
+  - **MU-13:** a lock refused because someone used the Mac is left alone; one that didn't lock is tried again at the next task's end.
+  - **MU-14:** after five wrong passwords (four in Settings, one in the chat's form) the next is refused unchecked with "Try again in 1 min.", and the chat says why.
+  - **MU-15** (Chromium, a plain-HTTP page at another address, 390): the chat's password form has no field or Save, says how to answer, and Cancel works; Settings' Save password explains instead of asking.
+- **Second review round (MU-12 revised, MU-16, MU-17):** five more issues, each fixed with a case that fails without it (5 mutations, all caught).
+  - **MU-12 (revised):** taking control locks the Mac at once; another chat's step doesn't unlock it while the device is in control; after Continue, the next step unlocks, and the Mac locks again once the work is done.
+  - **MU-16:** a step that starts while the relock is on its way waits for it and unlocks again, instead of failing mid-step (the fixture refuses commands once locked, as the Mac app does).
+  - **MU-17:** without Screen Recording, the Mac isn't unlocked, as that wouldn't help.
+  - **MU-06/07:** the Mac app is told to let the display sleep only while a password is saved.
+  - **Layouts:** the ⌘-table lookup gives key 12 on US and "Dvorak – QWERTY ⌘" (7 without ⌘), 7 on Dvorak and 0 on French AZERTY (a one-off check against this Mac's layouts).
+- **Third review round (MU-18–MU-20):** two more issues, plus a race the UI test exposed; each case fails without its fix (3 mutations, all caught).
+  - **MU-18:** a device takes control while the Mac app types the password: locked again at once, no "Unlocked" line, and the step pauses for it.
+  - **MU-19:** while a chat waits on the first-time card, another chat's work with a password saved in Settings still locks the Mac again.
+  - **MU-20:** a chat's step waits for a slow quiet check that has the Mac, then goes on.
+- **MU-09** (Chromium, app shell on), with screenshots: the line's two choices in Chinese at 390 (dark), and in English at 1280:
+  - the card;
+  - the password form, with a password-type field and the wrong-password message;
+  - the "Unlocked" line;
+  - the Settings row;
+  - Secure store's "This Mac" row, whose Remove works (from any page: removing sends nothing secret).
+- **MU-10, the owner's own check:** waits for the owner. With the Mac locked, ask from the phone, save the password, and the Mac should unlock, run the step and lock again.
+
 ## Computer page packet CP (decision 0054)
 
 `OPENOX_COMPUTER_PAGE` (default off): one Computer page (电脑) takes the Desktop entry's place and, in the Mac app, the Host Console window's.

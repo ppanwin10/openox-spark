@@ -42,10 +42,13 @@ final class ComputerBridge {
     private var agentStops = 0
     private let localInput = LocalInput()
     /// Decision 0057: the Host has a follow-through waiting that needs this Mac, so the display stays awake (and the Mac doesn't lock itself)
-    /// until it's done, unless the person chooses to let the Mac sleep.
+    /// until it's done, unless the person chooses to let the Mac sleep. Decision 0058: with a saved Mac password only the Mac stays on;
+    /// its display may sleep, so the person's own auto-lock applies, and OpenOx unlocks it when it needs it.
     private var awakeWanted = false
     private var sleepAllowed = false
+    private var displaySleep = false
     private var awakeAssertion: IOPMAssertionID = 0
+    private var awakeKind = ""
     private lazy var statusItem = RemoteControlStatusItem(stop: { [weak self] in self?.stopSessions() }, stopAgent: { [weak self] in self?.stopAgent() },
                                                           allowSleep: { [weak self] in self?.allowSleep() })
 
@@ -54,7 +57,12 @@ final class ComputerBridge {
         self.localHost = localHost
         let distributed = DistributedNotificationCenter.default()
         distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.locked = true; self?.sendStatus() }
+            MainActor.assumeIsolated {
+                MacUnlock.lockedAgain()
+                self?.locked = true
+                self?.watchInput()
+                self?.sendStatus()
+            }
         }
         distributed.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.locked = false; self?.sendStatus() }
@@ -106,13 +114,18 @@ final class ComputerBridge {
 
     private func applyAwake() {
         let keep = awakeWanted && !sleepAllowed
-        if keep, awakeAssertion == 0 {
-            var assertion: IOPMAssertionID = 0
-            if IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                                           "OpenOx is finishing a request" as CFString, &assertion) == kIOReturnSuccess { awakeAssertion = assertion }
-        } else if !keep, awakeAssertion != 0 {
+        let kind = displaySleep ? kIOPMAssertionTypePreventUserIdleSystemSleep : kIOPMAssertionTypePreventUserIdleDisplaySleep
+        if awakeAssertion != 0, !keep || awakeKind != kind {
             IOPMAssertionRelease(awakeAssertion)
             awakeAssertion = 0
+        }
+        if keep, awakeAssertion == 0 {
+            var assertion: IOPMAssertionID = 0
+            if IOPMAssertionCreateWithName(kind as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                           "OpenOx is finishing a request" as CFString, &assertion) == kIOReturnSuccess {
+                awakeAssertion = assertion
+                awakeKind = kind
+            }
         }
     }
 
@@ -122,9 +135,16 @@ final class ComputerBridge {
         showIndicators()
     }
 
+    /// The person's own mouse or keys: they pause the agent's work, and after OpenOx unlocked the Mac, the Mac is theirs (decision 0058: no relock).
     private func sendLocalInput() {
-        guard agentChat != nil else { return }
+        MacUnlock.sawLocalInput()
+        watchInput()
+        guard agentChat != nil || MacUnlock.touched else { return }
         socket?.send(.string(#"{"type":"local-input"}"#)) { _ in }
+    }
+
+    private func watchInput() {
+        localInput.watch((agentChat != nil || MacUnlock.openedAt != nil && !MacUnlock.touched) && AXIsProcessTrusted())
     }
 
     private static func secret(in data: URL) -> String? {
@@ -134,7 +154,7 @@ final class ComputerBridge {
         return secret
     }
 
-    private static func screenLocked() -> Bool {
+    static func screenLocked() -> Bool {
         (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
     }
 
@@ -183,7 +203,7 @@ final class ComputerBridge {
         if agentChat == nil { agentNotice.hide() } else {
             agentNotice.show(text: String(localized: "OpenOx is using this Mac"), name: "bridge.agent", stopName: "bridge.agent-stop", below: notice) { [weak self] in self?.stopAgent() }
         }
-        localInput.watch(agentChat != nil && AXIsProcessTrusted())
+        watchInput()
     }
 
     private func handle(_ text: String) async {
@@ -196,7 +216,7 @@ final class ComputerBridge {
         case "capture":
             if message["on"] as? Bool == true, CGPreflightScreenCaptureAccess() { await capture(message) } else { await capture([:]) }
         case "input":
-            if let event = message["event"] as? [String: Any], AXIsProcessTrusted() {
+            if let event = message["event"] as? [String: Any], AXIsProcessTrusted(), !MacUnlock.typing {
                 input.handle(event)
                 releaseKeysLater()
             }
@@ -209,6 +229,7 @@ final class ComputerBridge {
             showIndicators()
         case "awake":
             awakeWanted = message["on"] as? Bool == true
+            displaySleep = message["displaySleep"] as? Bool == true
             if !awakeWanted { sleepAllowed = false }
             applyAwake()
             showIndicators()
@@ -216,6 +237,25 @@ final class ComputerBridge {
             requestPermissions()
         case "cancel":
             if let id = message["id"] as? String, runningCommands.contains(id) { cancelledCommands.insert(id) }
+        case "command" where ["unlock", "unlock_save", "unlock_forget", "lock"].contains(message["op"] as? String ?? ""):
+            // Decision 0058: the Mac's lock screen. These run outside the agent's commands, which refuse everything while the Mac is locked.
+            let id = message["id"] as? String ?? "", op = message["op"] as? String ?? ""
+            Task { [weak self] in
+                var reply: [String: Any]
+                switch op {
+                case "unlock_save": reply = MacUnlock.save(message["password"] as? String ?? "")
+                case "unlock_forget": reply = MacUnlock.forget()
+                case "lock": reply = await MacUnlock.lock()
+                default: reply = await MacUnlock.unlock()
+                }
+                guard let self else { return }
+                reply["type"] = "result"
+                reply["id"] = id
+                if let body = try? JSONSerialization.data(withJSONObject: reply), let text = String(data: body, encoding: .utf8) { socket?.send(.string(text)) { _ in } }
+                locked = ComputerBridge.screenLocked()
+                watchInput()
+                sendStatus()
+            }
         case "command":
             // Agent computer use (0049): commands run one at a time and each gets a reply matched by its ID, while other messages, a cancel among them, keep arriving.
             let id = message["id"] as? String ?? "", stops = agentStops, previous = commands
@@ -326,7 +366,7 @@ final class ComputerBridge {
         guard let socket else { return }
         let bounds = CGDisplayBounds(CGMainDisplayID())
         let status: [String: Any] = ["version": 1, "display": ["width": Int(bounds.width), "height": Int(bounds.height)], "displays": Self.displays(),
-                                     "screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(), "locked": locked]
+                                     "screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(), "locked": locked, "unlockSaved": MacUnlock.saved]
         guard let state = try? JSONSerialization.data(withJSONObject: status, options: .sortedKeys), let key = String(data: state, encoding: .utf8) else { return }
         if type == "status", key == lastStatus { return }
         lastStatus = key

@@ -59,7 +59,7 @@ import { closeAutomationsView, loadWatchSummary, renderAutomations, type WatchSu
 import { closeHomeView, renderHome } from "./personal-home";
 import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, shortcuts, type AgentTab, type MuseHost } from "./muse";
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
-import { closeDesktopView, renderDesktop } from "./desktop";
+import { closeDesktopView, renderDesktop, saveMacPassword, unlockMyself, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
@@ -1011,7 +1011,7 @@ function connectEvents() {
     const { epoch } = JSON.parse((event as MessageEvent).data) as { epoch: number };
     if (Number.isSafeInteger(epoch) && epoch >= 0 && epoch !== state.settings?.contentEpoch) reloadContent();
   });
-  events.addEventListener("settings", () => { void loadSettings().then(() => { refreshSettings(); renderConversationHeader(); refreshComputerPage("status", "agent"); }).catch(() => {}); });
+  events.addEventListener("settings", () => { macUnlock = undefined; void loadSettings().then(() => { refreshSettings(); renderConversationHeader(); refreshComputerPage("status", "agent"); }).catch(() => {}); });
   events.addEventListener("devices", () => { void checkSession(); refreshSettings("security"); refreshComputerPage("devices"); });
   events.addEventListener("skills", () => { refreshSettings("profile"); refreshSkills(); if (state.review?.available) refreshReview(); });
   events.addEventListener("pages", () => {
@@ -1050,7 +1050,7 @@ function connectEvents() {
   events.addEventListener("library", () => { refreshPins(); refreshLibrary(); refreshDiscovery(); if (museMode()) { refreshMuseAgent(); window.dispatchEvent(new Event("ox-search-changed")); } });
   events.addEventListener("identity", () => { if (museMode()) refreshMuseAgent(); });
   events.addEventListener("approvalHistory", () => { if (museMode()) refreshMuseAgent(); });
-  events.addEventListener("computer", () => { if (museMode() && state.agent === "activity") refreshMuseAgent(); refreshComputerPage("agent"); });
+  events.addEventListener("computer", () => { macUnlock = undefined; if (museMode() && state.agent === "activity") refreshMuseAgent(); refreshComputerPage("agent"); });
   events.addEventListener("discovery", refreshDiscovery);
   events.addEventListener("notifications", refreshPersonal);
   events.addEventListener("notifications", () => { refreshNoticeDetails(); if (state.route.name === "chat" && state.route.id !== null && visibleChat(state.route.id)) scheduleView(); });
@@ -3012,7 +3012,9 @@ function renderConversation(initial = false) {
     const content = JSON.stringify(kind);
     const signature = content + (state.expanded.has(block.id) ? "+" : "") + (liveTrace ? "~" : "") + (kind.type === "confirm" ? String(pending) : "")
       + (museMode() ? `:actions:${view.messageActions?.revision ?? "unready"}:${view.busy}` : "")
-      + (kind.type === "userText" ? `${editable}:${view.summary.id}` : "") + (kind.type === "thinking" ? `@${block.createdAt}` : "");
+      + (kind.type === "userText" ? `${editable}:${view.summary.id}` : "") + (kind.type === "thinking" ? `@${block.createdAt}` : "")
+      // Decision 0058: a "locked" line shows the unlock choice only while it's open, so its block redraws when that changes.
+      + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && unlockOffered(item.followThrough)) ? ":unlock" : "");
     const skillKind = kind.skill as { name: string; argument: string } | undefined;
     const matches = state.optimistic?.skill ? skillKind?.name === state.optimistic.skill.name && skillKind.argument === state.optimistic.skill.argument : String(kind.text ?? "") === state.optimistic?.text;
     if (kind.type === "userText" && state.optimistic?.element && !blockCache.has(block.id) && matches) {
@@ -3141,20 +3143,41 @@ function itemKey(item: Item) {
   if (item.text !== undefined) return `text:${item.ref ?? ""}`;
   if (item.progress !== undefined) return `progress:${item.progress}`;
   if (item.downloadedText) return `download:${item.downloadedText}`;
-  if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}`;
+  if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}:${unlockOffered(item.followThrough) ? "choose" : ""}`;
   return `page:${JSON.stringify(item.page)}:${item.page ? isPageOpen(item.page.id) : false}`;
 }
 
 const followBlocked = { locked: "followBlockedLocked", bridge: "followBlockedBridge", screen: "followBlockedScreen", accessibility: "followBlockedAccessibility", off: "followBlockedOff" } as const;
-/** Decision 0057: the Host's line when a follow-through is blocked or ends, in the reader's language. */
+/** Decision 0058: whether the Mac's lock-screen choice is still open; loaded once, refreshed on settings and computer events. */
+let macUnlock: ComputerUseStatus["unlock"] | null | undefined, macUnlockLoading = false;
+function unlockState() {
+  if (state.settings?.features?.macUnlock !== true) return null;
+  if (macUnlock === undefined && !macUnlockLoading) {
+    macUnlockLoading = true;
+    void api<ComputerUseStatus>("/api/computer/agent").then(status => { macUnlock = status.unlock ?? null; }, () => { macUnlock = null; })
+      .finally(() => { macUnlockLoading = false; scheduleView(0); });
+  }
+  return macUnlock;
+}
+const unlockOffered = (note: FollowNote) => note.kind === "blocked" && note.reason === "locked" && unlockState()?.saved === false && unlockState()?.choice === null;
+/** Decision 0057: the Host's line when a follow-through is blocked or ends, in the reader's language; 0058 adds unlocking. */
 function followNote(note: FollowNote) {
   const host = note.host ?? "";
   const text = note.kind === "blocked" ? t(followBlocked[note.reason as keyof typeof followBlocked] ?? "followBlockedLocked", { host })
     : note.kind === "expired" ? t("followExpired") : note.kind === "failed" ? t("followFailed", { message: note.message ?? "" })
-    : note.kind === "stopped" ? t("followStopped", { host }) : t("followInterrupted");
+    : note.kind === "stopped" ? t("followStopped", { host }) : note.kind === "unlocked" ? t("followUnlocked", { host })
+    : note.kind === "unlockFailed" ? t("followUnlockFailed", { host }) : t("followInterrupted");
+  const symbol = note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "expired" ? "clock" : note.kind === "stopped" ? "stop" : "warning";
+  const settle = (next: NonNullable<ComputerUseStatus["unlock"]>) => (done: boolean) => { if (done) { macUnlock = next; scheduleView(0); } };
   return h("div", { className: `follow-note ${note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },
-    h("p", { className: "follow-note-name" }, icon(note.kind === "blocked" ? "lock" : note.kind === "expired" ? "clock" : note.kind === "stopped" ? "stop" : "warning", 14), h("span", {}, note.name ?? "")),
-    h("p", { className: "follow-note-text" }, text));
+    h("p", { className: "follow-note-name" }, icon(symbol, 14), h("span", {}, note.name ?? "")),
+    h("p", { className: "follow-note-text" }, text),
+    // The first time the Mac is found locked in a quiet check, the line offers the choice the chat card would (decision 0058).
+    unlockOffered(note) ? h("div", { className: "button-row follow-note-actions" },
+      h("button", { type: "button", className: "button primary small", "data-testid": "follow-unlock-save",
+        onclick: () => void saveMacPassword(host).then(settle({ saved: true, choice: "saved" })) }, t("unlockChoiceSave")),
+      h("button", { type: "button", className: "button secondary small", "data-testid": "follow-unlock-manual",
+        onclick: () => void unlockMyself(host).then(settle({ saved: false, choice: "manual" })) }, t("unlockChoiceManual"))) : null);
 }
 
 function downloadedTextCard(path: string) {

@@ -401,6 +401,8 @@ export function relativeTime(milliseconds: number | null) {
 
 /** Decision 0042: a browser signed in as the Host machine's own entry can ask the Host to open its console. */
 export const hostConsole = { available: false };
+/** Decision 0058: a page that doesn't send a secret in the clear: HTTPS, or OpenOx on this computer itself (an SSH tunnel to it counts too). */
+export const privateConnection = () => location.protocol === "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 export async function openHostConsole() {
   try { await api("/api/local-console", { method: "POST" }); toast(t("hostConsoleOpening")); }
   catch (error) { toast(hostText(error instanceof Error ? error.message : String(error)), "error"); }

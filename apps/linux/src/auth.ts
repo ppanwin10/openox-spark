@@ -227,6 +227,12 @@ export function sameOrigin(request: Request) {
 }
 
 const secure = (request: Request) => request.headers.get("x-forwarded-proto") === "https" || new URL(request.url).protocol === "https:";
+/** Each request's connection address, recorded by the server as it arrives. */
+export const requestAddresses = new WeakMap<Request, string | undefined>();
+const loopbackAddresses = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+/** Decision 0058: a connection that doesn't carry a secret in the clear: HTTPS, or this computer's loopback, which is also how Tailscale's HTTPS
+ * and an SSH tunnel reach the Host (it listens only on loopback unless configured otherwise). */
+export const encryptedTransport = (request: Request, address = requestAddresses.get(request)) => secure(request) || !!address && loopbackAddresses.has(address);
 export function deviceCookie(request: Request, token: string, name = cookieName) {
   return `${name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000${secure(request) ? "; Secure" : ""}`;
 }

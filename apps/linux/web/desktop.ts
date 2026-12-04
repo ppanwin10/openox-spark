@@ -1,4 +1,4 @@
-import { api, APIError, failed, formDialog } from "./client";
+import { api, APIError, failed, formDialog, privateConnection, toast } from "./client";
 import { ControlView, type ControlInput } from "./control-view";
 import type { PageHost } from "./capabilities";
 import { callout, cardChip, cardHead, setChip } from "./computer-card";
@@ -14,7 +14,9 @@ export type DesktopStatus = { name: string; enabled: boolean; bridge: boolean; s
   display: { width: number; height: number } | null; displays?: DesktopDisplay[]; local: boolean; sessions: { device: string; since: string; you: boolean }[];
   agent?: { chat: string; mainChat?: true; state: "working" | "paused" | "stopped" } | null };
 export type DesktopFrame = { data: string; width: number; height: number; display?: number };
-export type ComputerUseStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean; local: boolean };
+export type ComputerUseStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean; local: boolean;
+  /** Decision 0058: how the Mac gets past its lock screen when the agent needs it. */
+  unlock?: { saved: boolean; choice: "saved" | "manual" | null } };
 type Input = PointerInput | ControlInput;
 type Ended = "stopped" | "off" | "revoked" | "bridge";
 
@@ -40,6 +42,30 @@ export async function setRemoteControl(enabled: boolean): Promise<DesktopStatus 
     if (enabled && status.bridge && (!status.screen || !status.accessibility)) await api("/api/computer/permissions", { method: "POST" }).catch(() => {});
     return status;
   } catch (error) { failed(error); return null; }
+}
+
+/** Decision 0058: the Mac password goes straight to the Mac app, which checks it and keeps it in its Keychain. */
+export async function saveMacPassword(name: string) {
+  if (!privateConnection()) {
+    await formDialog({ title: t("unlockInsecureTitle"), message: t("unlockInsecureBody", { host: name }), confirm: t("ok"), cancel: false, testID: "unlock-insecure-dialog" });
+    return false;
+  }
+  const saved = await formDialog({ title: t("unlockSaveTitle"), message: t("unlockSaveBody"), testID: "unlock-dialog", confirm: t("unlockSaveConfirm"),
+    fields: [{ name: "password", label: t("unlockPasswordLabel"), kind: "password", testID: "unlock-password" }],
+    submit: async values => {
+      try { await api("/api/computer/agent/unlock/password", { method: "POST", json: { password: String(values.password ?? "") } }); }
+      catch (error) { throw error instanceof APIError ? new Error(hostText(error.message)) : error; }
+    } }).catch(error => { failed(error); return false; });
+  if (saved) toast(t("unlockSavedToast", { host: name }));
+  return saved;
+}
+export async function unlockMyself(name: string) {
+  try { await api("/api/computer/agent/unlock", { method: "PUT", json: { choice: "manual" } }); toast(t("unlockManualToast", { host: name })); return true; }
+  catch (error) { failed(error); return false; }
+}
+export async function removeMacPassword(name: string) {
+  try { await api("/api/computer/agent/unlock/password", { method: "DELETE" }); toast(t("unlockRemovedToast", { host: name })); return true; }
+  catch (error) { failed(error); return false; }
 }
 
 export async function setComputerUse(enabled: boolean): Promise<ComputerUseStatus | null> {

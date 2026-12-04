@@ -20,6 +20,8 @@ export interface HostSettings {
   remoteControl?: boolean;
   computerUse?: boolean;
   computerUseApps?: AppPolicy;
+  /** Decision 0058: the user chose to unlock the Mac themselves when the agent finds it locked (a saved password is the Mac app's, in its Keychain). */
+  macUnlock?: "manual";
 }
 export type AppRule = "allow" | "ask" | "block";
 export interface AppPolicy { mode: "all" | "allowlist"; rules: Record<string, AppRule> }
@@ -31,6 +33,8 @@ export const personalAgentEnabled = () => process.env.OPENOX_PERSONAL_AGENT === 
 export const remoteControlEnabled = () => process.env.OPENOX_REMOTE_CONTROL === "1";
 /** Decision 0049: the agent uses the Host Mac's apps through the same bridge. */
 export const computerUseEnabled = () => process.env.OPENOX_COMPUTER_USE === "1";
+/** Decision 0058: the first time the agent finds the Mac locked, the user chooses a saved password (the Mac app unlocks with it) or unlocking it themselves. */
+export const macUnlockEnabled = () => computerUseEnabled() && process.env.OPENOX_MAC_UNLOCK === "1";
 /** Decision 0054: one Computer page for the Host's status, screen sharing, computer use and devices; it replaces the Desktop entry and the Mac app's console window. */
 export const computerPageEnabled = () => process.env.OPENOX_COMPUTER_PAGE === "1";
 /** Decision 0042: the Host machine has its own fixed, non-revocable entry. */
@@ -137,6 +141,7 @@ export async function createJSON(path: string, value: unknown) {
 export async function loadSettings(paths: HostPaths): Promise<HostSettings> {
   const stored = await readJSON<Partial<HostSettings>>(paths.settings, {});
   if (stored.quietDiscovery !== undefined && typeof stored.quietDiscovery !== "boolean") throw new Error("Invalid quiet discovery preference.");
+  if (stored.macUnlock !== undefined && stored.macUnlock !== "manual") delete stored.macUnlock;
   if (stored.defaultReminderTime !== undefined && stored.defaultReminderTime !== null
     && (typeof stored.defaultReminderTime !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(stored.defaultReminderTime))) {
     throw new Error("The saved default reminder time is invalid. Repair it before starting this Host.");

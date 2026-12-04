@@ -9,7 +9,7 @@ import { webSearchSettings } from "./web-search";
 import { avatar, connectRepositoryForm, importServiceFile, keepFocus, openSkillsSheet, repositoryRow, serviceRow, skillsContent, type RepositoryRow, type SecretRow, type ServiceRow } from "./capabilities";
 import { qrCode } from "./qr";
 import { openTailscaleGuide, pairQR, phoneGuide, phoneRoute, type PhoneSetup } from "./phone-guide";
-import { setComputerUse, setRemoteControl, type ComputerUseStatus, type DesktopStatus } from "./desktop";
+import { removeMacPassword, saveMacPassword, setComputerUse, setRemoteControl, type ComputerUseStatus, type DesktopStatus } from "./desktop";
 import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
 import { mountDataControls } from "./data-controls";
@@ -23,7 +23,7 @@ export type Provider = { id: string; name: string; configured: boolean; custom: 
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
-  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; computerPage?: boolean; appShell?: boolean } };
+  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; appShell?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
 export const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
@@ -877,7 +877,8 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
         control: value.computer.local ? button(t(value.computer.enabled ? "desktopTurnOff" : "desktopTurnOn"), "connection-remote-switch", () => {
           void setRemoteControl(!value.computer!.enabled).then(status => { if (status && valid()) renderBody(); });
         }) : value.computer.enabled ? button(t("connRemoteOpen"), "connection-remote-open", () => { closeSettings(); location.hash = "#/desktop"; }) : null }) : null,
-      value.agent ? agentRow(value.agent, () => { if (valid()) renderBody(); }) : null),
+      value.agent ? agentRow(value.agent, () => { if (valid()) renderBody(); }) : null,
+      value.agent?.unlock ? unlockRow(value.agent, () => { if (valid()) renderBody(); }) : null),
     group(t("connOtherComputers"), document.documentElement.hasAttribute("data-native-app")
       ? row({ title: t("connAppSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "native-hosts", () => nativeShell()?.showHosts()) })
       : row({ title: t("connSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "host-switch", () => {
@@ -890,6 +891,15 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
       }) })),
     h("p", { className: "settings-footnote" }, t("connFooter", { host: value.host.name }), " ",
       h("button", { type: "button", className: "link-button", "data-testid": "connection-info", onclick: info }, t("learnMore"))));
+}
+
+/** Decision 0058: how the Mac gets past its lock screen when the agent needs it: asked the first time, changeable here. */
+function unlockRow(agent: ComputerUseStatus, changed: () => void) {
+  const unlock = agent.unlock!;
+  return row({ title: t("unlockRowTitle"), testID: "connection-unlock",
+    description: t(unlock.saved ? "unlockRowSaved" : unlock.choice === "manual" ? "unlockRowManual" : "unlockRowUnset"),
+    control: unlock.saved ? button(t("unlockRemove"), "connection-unlock-remove", () => { void removeMacPassword(agent.name).then(done => { if (done) changed(); }); })
+      : button(t("unlockSavePassword"), "connection-unlock-save", () => { void saveMacPassword(agent.name).then(done => { if (done) changed(); }); }) });
 }
 
 export function agentRow(agent: ComputerUseStatus, changed: () => void) {
@@ -1610,13 +1620,17 @@ async function musePasswords(target: HTMLElement, settings: Settings, live: () =
     swap(target, intro(false), group(t("musePasswords"), message(t("musePasswordLoading"), "muse-password-loading")), recovery(), privacy(), advancedEntry());
     try {
       if (settings.features?.secureStore !== true) throw new APIError(503, t("musePasswordUnavailable"));
-      const result = await api<{ available: boolean; passwords: PasswordRow[] }>("/api/passwords");
+      const [result, agent] = await Promise.all([api<{ available: boolean; passwords: PasswordRow[] }>("/api/passwords"),
+        settings.features?.macUnlock === true ? api<ComputerUseStatus>("/api/computer/agent").catch(() => null) : null]);
       if (!currentView(token)) return;
       if (result.available !== true || !Array.isArray(result.passwords)) throw new APIError(503, t("musePasswordUnavailable"));
       state = "list";
       const extensions = await browserExtensionsGroup(() => void load());
       if (!currentView(token)) return;
-      swap(target, intro(true), group(t("musePasswords"),
+      // Decision 0058: the Mac's login password lives in the Mac's Keychain, kept by the OpenOx app; it's listed here so it can be removed.
+      const thisMac = agent?.unlock?.saved ? row({ title: t("passwordsThisMac", { host: agent.name }), description: t("passwordsThisMacBody"), testID: "muse-password-this-mac",
+        control: button(t("unlockRemove"), "muse-password-this-mac-remove", () => { void removeMacPassword(agent.name).then(done => { if (done) void load(); }); }) }) : null;
+      swap(target, intro(true), group(t("musePasswords"), thisMac,
         h("div", { "data-testid": "muse-passwords" }, ...(result.passwords.length ? result.passwords.map(entry => {
           const actions = more(entry.site, "muse-password-menu", () => [
             { label: t("edit"), icon: "pencil", testID: "muse-password-edit", run: () => form(entry) },

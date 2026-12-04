@@ -1,7 +1,11 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import CoreGraphics
+import IOKit.pwr_mgt
+import OpenDirectory
 import ScreenCaptureKit
+import Security
 
 /// Decision 0049, agent computer use: the Host's `ox.computer.*` tools reach the Mac through these bridge commands.
 /// The Host decides what may run (rules, app policy, cards and hand-over). Each step names the app it was checked against, and the bridge acts only while
@@ -232,5 +236,161 @@ final class DesktopAgent {
         var result: [String: Any] = ["ok": false, "error": error]
         if let message { result["message"] = message }
         return result
+    }
+}
+
+/// Decision 0058: the Mac's login password, kept in the Keychain by this app, to get past the lock screen when the agent needs the Mac.
+/// The Host never keeps it: it passes it here once to be checked and saved, and only asks for `unlock` and `lock` afterwards.
+enum MacUnlock {
+    private static let service = "com.openox.agent.mac-unlock"
+    private static var item: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: NSUserName()]
+    }
+
+    static var saved: Bool { SecItemCopyMatching(item as CFDictionary, nil) == errSecSuccess }
+
+    /// When OpenOx last unlocked the Mac, and whether someone used its own mouse or keys since: then it's theirs, and OpenOx doesn't lock it.
+    private(set) static var openedAt: Date?
+    private(set) static var touched = false
+    /// Typing the password at the lock screen: remote control's input is ignored meanwhile, so it never mixes with it.
+    private(set) static var typing = false
+    /// The bridge's listen-only tap saw real input (never OpenOx's own events); the first half second after unlocking doesn't count.
+    static func sawLocalInput() {
+        if let openedAt, Date().timeIntervalSince(openedAt) > 0.5 { touched = true }
+    }
+    static func lockedAgain() {
+        openedAt = nil
+        touched = false
+    }
+
+    /// Checks the password against this Mac's own account (Open Directory, nothing signs in), then keeps it; a wrong one is never kept.
+    static func save(_ password: String) -> [String: Any] {
+        guard !password.isEmpty, verify(password) else { return ["ok": false, "error": "wrong_password"] }
+        SecItemDelete(item as CFDictionary)
+        var add = item
+        add[kSecValueData as String] = Data(password.utf8)
+        add[kSecAttrLabel as String] = "OpenOx: unlock this Mac"
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(add as CFDictionary, nil)
+        return status == errSecSuccess ? ["ok": true] : ["ok": false, "error": "failed", "message": "The Keychain didn't keep the password (\(status))."]
+    }
+
+    static func forget() -> [String: Any] {
+        let status = SecItemDelete(item as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound ? ["ok": true] : ["ok": false, "error": "failed", "message": "The Keychain didn't remove it (\(status))."]
+    }
+
+    private static func password() -> String? {
+        var query = item
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func verify(_ password: String) -> Bool {
+        guard let node = try? ODNode(session: ODSession.default(), type: ODNodeType(kODNodeTypeLocalNodes)),
+              let record = try? node.record(withRecordType: kODRecordTypeUsers, name: NSUserName(), attributes: nil) else { return false }
+        return (try? record.verifyPassword(password)) != nil
+    }
+
+    /// Wakes the display, types the saved password at the lock screen with the keys of the current layout, presses Return,
+    /// and waits up to eight seconds for the Mac to report it's unlocked. The lock is checked again before every key and before Return:
+    /// if the Mac unlocks some other way first (Touch ID, a Watch, the person), it stops at once, so no key of the password reaches an app.
+    static func unlock() async -> [String: Any] {
+        let already: [String: Any] = ["ok": false, "error": "already_unlocked"]
+        guard ComputerBridge.screenLocked() else { return already }
+        guard AXIsProcessTrusted() else { return ["ok": false, "error": "no_accessibility"] }
+        guard let password = password() else { return ["ok": false, "error": "no_password"] }
+        var activity: IOPMAssertionID = 0
+        IOPMAssertionDeclareUserActivity("OpenOx is unlocking this Mac" as CFString, kIOPMUserActiveLocal, &activity)
+        defer { if activity != 0 { IOPMAssertionRelease(activity) } }
+        try? await Task.sleep(for: .milliseconds(1_200))
+        guard ComputerBridge.screenLocked() else { return already }
+        typing = true
+        defer { typing = false }
+        // A Shift tap brings up the password field without typing anything into it.
+        press(CGKeyCode(kVK_Shift), flags: [])
+        try? await Task.sleep(for: .milliseconds(400))
+        let keys = layoutKeys()
+        for character in password {
+            guard ComputerBridge.screenLocked() else { return already }
+            if let (code, shift) = keys[character] { press(code, flags: shift ? .maskShift : []) } else { typeUnicode(String(character)) }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        guard ComputerBridge.screenLocked() else { return already }
+        press(CGKeyCode(kVK_Return), flags: [])
+        typing = false
+        for _ in 0..<40 {
+            try? await Task.sleep(for: .milliseconds(200))
+            if !ComputerBridge.screenLocked() {
+                openedAt = Date()
+                touched = false
+                return ["ok": true]
+            }
+        }
+        // Still locked: a password that's no longer the account's is told apart from a miss this time (the lock screen was slow, say), which keeps it.
+        return ["ok": false, "error": verify(password) ? "not_unlocked" : "wrong_password"]
+    }
+
+    /// ⌃⌘Q, the system's Lock Screen shortcut, on the key that types Q with ⌘ held in the current layout (shortcuts use the layout's ⌘ table,
+    /// which differs on "Dvorak – QWERTY ⌘"); done once the Mac reports it's locked. Refused if someone used the Mac's own mouse or keys since OpenOx unlocked it.
+    static func lock() async -> [String: Any] {
+        if ComputerBridge.screenLocked() { lockedAgain(); return ["ok": true] }
+        if touched { return ["ok": false, "error": "in_use"] }
+        guard AXIsProcessTrusted() else { return ["ok": false, "error": "no_accessibility"] }
+        press(layoutKeys(command: true)["q"]?.0 ?? CGKeyCode(kVK_ANSI_Q), flags: [.maskCommand, .maskControl])
+        for _ in 0..<15 {
+            try? await Task.sleep(for: .milliseconds(200))
+            if ComputerBridge.screenLocked() { lockedAgain(); return ["ok": true] }
+        }
+        return ["ok": false, "error": "not_locked"]
+    }
+
+    /// Marked like the agent's own input, so the bridge's watch for the person's input ignores these keys.
+    private static func press(_ code: CGKeyCode, flags: CGEventFlags) {
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
+            event.flags = flags
+            event.setIntegerValueField(.eventSourceUserData, value: DesktopInput.marker)
+            event.post(tap: .cghidEventTap)
+        }
+    }
+
+    private static func typeUnicode(_ text: String) {
+        let units = Array(text.utf16)
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { continue }
+            units.withUnsafeBufferPointer { event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
+            event.flags = []
+            event.setIntegerValueField(.eventSourceUserData, value: DesktopInput.marker)
+            event.post(tap: .cghidEventTap)
+        }
+    }
+
+    /// Which key (and whether Shift) types each character in the current keyboard layout, so the lock screen gets real key presses;
+    /// `command`: with ⌘ held, as shortcuts are matched.
+    private static func layoutKeys(command: Bool = false) -> [Character: (CGKeyCode, Bool)] {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return [:] }
+        let data = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue() as Data
+        var keys: [Character: (CGKeyCode, Bool)] = [:]
+        data.withUnsafeBytes { raw in
+            guard let layout = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return }
+            for code in 0..<128 {
+                for shift in [false, true] {
+                    var dead: UInt32 = 0, length = 0
+                    var characters = [UniChar](repeating: 0, count: 4)
+                    let modifiers: UInt32 = (shift ? UInt32(shiftKey >> 8) & 0xFF : 0) | (command ? UInt32(cmdKey >> 8) & 0xFF : 0)
+                    let status = UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDown), modifiers, UInt32(LMGetKbdType()),
+                                                OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, characters.count, &length, &characters)
+                    guard status == noErr, length == 1, let scalar = Unicode.Scalar(characters[0]) else { continue }
+                    let character = Character(scalar)
+                    if keys[character] == nil { keys[character] = (CGKeyCode(code), shift) }
+                }
+            }
+        }
+        return keys
     }
 }

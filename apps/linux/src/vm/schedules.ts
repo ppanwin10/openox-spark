@@ -6,7 +6,7 @@ import { hostTimeZone, isoDate, nextOccurrence, parseISODate, recurrenceSummary,
 import { scheduleErrors, ScheduleStore, type Schedule, type ScheduleEdit, type ScheduleOutcome } from "./schedules-store";
 import { FunctionApprovals } from "./skills-approval";
 import { attentionTitle, preview } from "../notifications";
-import { assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, goalSoftBudgetEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, goalSoftBudgetEnabled, macUnlockEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
 import { FollowThroughRuns, noticeBody, type Blocker, type FollowNotice } from "./follow-through";
 import { Approvals } from "./approvals";
 import { isObject, same } from "./services/support";
@@ -129,7 +129,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     if (!computer) return "bridge";
     if (!computer.agentEnabled) return "off";
     const state = computer.desktop;
-    return !state.bridge ? "bridge" : state.locked ? "locked" : !state.screen ? "screen" : !state.accessibility ? "accessibility" : undefined;
+    // Decision 0058: with a saved password the check unlocks the Mac itself, so a lock doesn't hold it back.
+    return !state.bridge ? "bridge" : state.locked && !(macUnlockEnabled() && state.unlockSaved) ? "locked" : !state.screen ? "screen" : !state.accessibility ? "accessibility" : undefined;
   };
   function keepAwake() {
     if (!followThroughEnabled() || store.failure) return;

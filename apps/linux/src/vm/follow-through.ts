@@ -1,6 +1,8 @@
 /** Decision 0057, follow-through: what a quiet check or the final step of a follow-through found, shared by the schedules and computer-use modules. */
 export type Blocker = "locked" | "bridge" | "screen" | "accessibility" | "off";
-export type FollowNotice = { kind: "blocked"; reason: Blocker } | { kind: "expired" } | { kind: "failed"; message: string } | { kind: "interrupted" } | { kind: "stopped" };
+export type FollowNotice = { kind: "blocked"; reason: Blocker } | { kind: "expired" } | { kind: "failed"; message: string } | { kind: "interrupted" } | { kind: "stopped" }
+  /** Decision 0058: OpenOx unlocked the Mac with the saved password, or the saved password didn't work and was forgotten. */
+  | { kind: "unlocked" } | { kind: "unlockFailed" };
 /** `retry`: the Mac was busy with another chat, so try again at the next check; `stopped`: the person pressed Stop at the Mac. */
 type Run = { schedule: string; chat: number; phase: "check" | "final"; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean };
 type Language = "en" | "zh-Hans";
@@ -80,5 +82,8 @@ export function noticeBody(notice: FollowNotice, host: string, language: Languag
       : "OpenOx restarted while I was doing this, so I've paused it. Check whether it happened, then resume it from its card.";
     case "stopped": return zh ? `已在 ${host} 上停止。在你从卡片里恢复之前，我不会再为这件事使用它。`
       : `Stopped at ${host}. I won't use it for this again until you resume it from its card.`;
+    case "unlocked": return zh ? `已用保存的密码解锁 ${host}，以便继续。完成后会重新锁定。` : `Unlocked ${host} with your saved password to carry on. It locks again when I'm done.`;
+    case "unlockFailed": return zh ? `保存的密码没能解锁 ${host}，我已停止使用它。下次需要时会再问你。`
+      : `Your saved password didn't unlock ${host}, so I've stopped using it. I'll ask you again next time.`;
   }
 }

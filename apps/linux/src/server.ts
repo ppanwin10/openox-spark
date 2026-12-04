@@ -3,7 +3,7 @@ import type { Server, ServerWebSocket } from "bun";
 import type { Host } from "./host";
 import { handleAPI, json } from "./api";
 import { handleRPC, changedNotification } from "./rpc";
-import { requestToken, sameOrigin, type DeviceInfo } from "./auth";
+import { requestAddresses, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { museParityEnabled } from "./config";
 import type { BridgeSocket } from "./computer";
 
@@ -55,6 +55,7 @@ export async function startServer(host: Host, options: { hostname: string; port:
   const server: Server<SocketData> = Bun.serve<SocketData>({
     hostname: options.hostname, port: options.port, tls: options.tls, idleTimeout: 120, maxRequestBodySize: 210 * 1024 * 1024, development: false,
     async fetch(request, server) {
+      requestAddresses.set(request, server.requestIP(request)?.address);
       const url = new URL(request.url);
       if (url.pathname === "/oauth/mcp/callback") {
         const route = host.route("mcp-oauth");

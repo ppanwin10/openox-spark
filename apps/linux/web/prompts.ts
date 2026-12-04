@@ -1,11 +1,13 @@
 import { recurrenceText } from "./capabilities";
-import { api, failed, formDialog } from "./client";
+import { api, failed, formDialog, privateConnection } from "./client";
 import { h, icon } from "./dom";
 import { hostText, t } from "./i18n";
 
 export type Field = { name: string; label: string; secret?: boolean; optional?: boolean; multiline?: boolean };
 export type PromptKind = { type: string; promptKind?: string; prompt: string; options: string[]; answer?: string; resolution?: string; promptId?: string; publicWebApproval?: boolean;
-  title?: string; detail?: string; persistentScope?: "site"; fields?: Field[]; page?: string; done?: string; submit?: string; login?: boolean; saveLogin?: boolean };
+  title?: string; detail?: string; persistentScope?: "site"; fields?: Field[]; page?: string; done?: string; submit?: string; login?: boolean; saveLogin?: boolean;
+  /** Decision 0058: the answer is a secret (the Mac password) sent only from an HTTPS page or on the Host computer. */
+  secure?: boolean };
 export type PageCard = { id: string; title: string; url: string };
 export interface Handoff { conversationId: number | null; promptId: string; title: string; body: string; done: string; respond?(): Promise<unknown> }
 export interface PromptContext { conversationId: number | null; pending: boolean; answered(): void; openPage(id: string, handoff?: Handoff): void; isOpen(id: string): boolean;
@@ -140,8 +142,8 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
 
 export function formCard(kind: PromptKind, context: PromptContext) {
   if (!kind.promptId || !context.pending) return resolved(kind, "resolved-form");
-  const muse = document.documentElement.hasAttribute("data-muse");
-  const inputs = (kind.fields ?? []).map(field => {
+  const muse = document.documentElement.hasAttribute("data-muse"), blocked = kind.secure === true && !privateConnection();
+  const inputs = (blocked ? [] : kind.fields ?? []).map(field => {
     const props = { className: "field", name: field.name, required: !field.optional, autocomplete: field.secret ? "new-password" : "off", autocapitalize: "off",
       spellcheck: "false", "aria-label": hostText(field.label), "data-testid": `form-field-${field.name}` };
     const input = field.multiline ? h("textarea", { ...props, rows: 4 }) : h("input", { ...props, type: field.secret ? "password" : "text" });
@@ -155,10 +157,11 @@ export function formCard(kind: PromptKind, context: PromptContext) {
   } },
     h("div", { className: "request-head" }, icon("key", 18), h("h3", { className: "request-title" }, hostText(kind.title || kind.prompt))),
     kind.title ? h("p", { className: "request-prompt" }, hostText(kind.prompt)) : null,
+    blocked ? h("p", { className: "request-prompt request-insecure", role: "note", "data-testid": "form-insecure" }, t("secureFormInsecure")) : null,
     ...inputs.map(({ field, input }) => h("label", { className: "stack" },
       h("span", { className: "label" }, hostText(field.label), field.optional ? h("span", { className: "tag" }, t("optional")) : null), input)),
     h("div", { className: "button-row" },
-      h("button", { type: "submit", className: "button primary", "data-testid": "form-submit" }, hostText(kind.submit) || t("save")),
+      blocked ? null : h("button", { type: "submit", className: "button primary", "data-testid": "form-submit" }, hostText(kind.submit) || t("save")),
       h("button", { type: "button", className: "button secondary", "data-testid": "form-cancel", onclick: async () => {
         if (!muse) for (const { input } of inputs) input.value = "";
         if (await respond(context, card, { promptId: kind.promptId, cancel: true }) && muse) for (const { input } of inputs) input.value = "";
