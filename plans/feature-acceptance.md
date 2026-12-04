@@ -3996,7 +3996,18 @@ Behind `OPENOX_MUSE_APP_SHELL`:
   - **Picker fallback:** a picker's 2-second fallback could end a newer picker's request. Each request now has its own token.
   - **No camera:** the app's "no camera" reply arrived as undefined and threw. It now replies null, and the page accepts either.
   - **Coverage:** AS-34 now covers a slow drag in mid-chat and a jitter at the bottom; Chromium drops moves inside its touch slop, so the per-sample case is covered on the iPhone. AS-36 covers an undefined reply, and the mutation that reverts it is caught.
-- **Not run:** a physical iPhone (haptics, the real camera), and build 9 in TestFlight.
+  - A second look at the fixes found nothing further.
+- **Regression on `544da85c`:**
+  - app shell and uploads: 32 pass, with three capture-only runs skipped;
+  - computer use, remote control, the Computer page, notifications, the Host and media: 87/87;
+  - the workspace suite: 366/368, and the two order-dependent tests pass alone;
+  - the typecheck.
+- **Owner's Mac:** `544da85c` installed at 13:25 UTC on 12-04, after an idle check; the last activity was an automatic Feed run at 11:46 UTC.
+  - It's a clean, team-signed Release build whose `BUILD.json` names the commit.
+  - 46 gates and 65 conversations are kept, the bridge reconnected, and the tailnet pairing page responds.
+  - `OPENOX_MUSE_APP_SHELL` was already on, so this round is live there.
+- **iPhone build 0.1.0 (9):** archived and team-signed. Its export waits for the owner to approve the keychain prompt for the Apple Distribution key, as builds 7 and 8 did.
+- **Not run:** a physical iPhone (haptics, the real camera).
 
 **Uploads, fifth round (2026-12-04, AS-35, decision 0056):** the owner asked: "Increase the OpenOx file upload size limit (to at least 1 GB) so video recordings and large files aren't blocked." An iPhone screen recording had failed with "File exceeds size limit": the Host let audio and video in up to 200 MB, but its file store refused anything over 32 MiB.
 - **Limit:** with `OPENOX_MUSE_APP_SHELL`, a chat attachment of any type, and a Files upload into the Profile, can be up to 1 GiB. Folders shared from the computer keep 32 MiB. Over 1 GiB is refused with "Files are limited to 1 GiB", from the declared size or as soon as the bytes pass it. A refused or abandoned upload leaves nothing behind.
@@ -4005,7 +4016,7 @@ Behind `OPENOX_MUSE_APP_SHELL`:
 - **Gate off:** unchanged, including the 32 MiB store limit, the 210 MiB server limit and the plain Uploading… chip.
 - **After upload:** the model gets the attachment's path, not its bytes, and downloads stream. Readers keep their limits: Profile reads 32 MiB, media tools 200 MiB, conversation export 32 MiB a file; Data controls refuse a content operation while a file over 32 MiB exists.
 - **Tests:** AS-35a–e (`linux-host-uploads.test.ts`) and AS-35f (Chromium, `app-shell.test.ts`). AS-35a pins the gate-off behaviour; the others failed before the change.
-- **Not run:** the iPhone app (large files from its native pickers come with build 9, AS-36) and a physical device.
+- **Not run:** a large file from the iPhone app's pickers (the build 9 journey uploaded a photo from disk, AS-36) and a physical device.
 
 ## Computer use packet CU (decision 0049, planned)
 
