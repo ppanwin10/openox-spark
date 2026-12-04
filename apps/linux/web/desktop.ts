@@ -23,6 +23,8 @@ type Input = PointerInput | ControlInput;
 type Ended = "stopped" | "off" | "revoked" | "bridge";
 
 const gestureLimit = 200;
+const releases = (input: Input) => input.type === "modifiers" ? !input.held.length : input.type === "mouse" ? input.kind === "up" || input.kind === "cancel"
+  : input.type === "touch" && input.events.every(event => event.kind === "end" || event.kind === "cancel");
 
 let view: DesktopView | undefined;
 export function closeDesktopView() { view?.close(); view = undefined; }
@@ -293,6 +295,8 @@ class DesktopView {
       return;
     }
     if (this.lock.parentElement !== this.stage) this.stage.append(this.lock);
+    // Held keys are let go as the Mac locks, so the keys panel doesn't show them held.
+    if (this.lock.hidden) this.controlView.letGo();
     this.lock.hidden = false;
     this.lockTitle.textContent = t("desktopLockTitle", { name: status.name });
     const secure = privateConnection();
@@ -509,8 +513,8 @@ class DesktopView {
   }
 
   private send(input: Input) {
-    // Decision 0059: nothing goes to a locked Mac's lock screen from the stage or the keys; its panel unlocks it.
-    if (!this.control || this.closed || this.current?.unlock && this.current.locked) return;
+    // Decision 0059: nothing goes to a locked Mac's lock screen from the stage or the keys (its panel unlocks it), except releases, so nothing stays held.
+    if (!this.control || this.closed || this.current?.unlock && this.current.locked && !releases(input)) return;
     const tail = this.outbox.at(-1);
     if (tail?.type === "touch" && input.type === "touch" && tail.display === input.display && tail.events.length + input.events.length <= gestureLimit) tail.events.push(...input.events);
     else if (tail?.type === "scroll" && input.type === "scroll" && tail.display === input.display)

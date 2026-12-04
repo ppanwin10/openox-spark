@@ -1768,7 +1768,7 @@ test("Mac unlock MU-19/20/24 two chats waiting on the unlock card both go on aft
   await fixture({ rich: true, follow: true, planning: true, unlock: true }, async ({ host, api, bridge, chat }) => {
     let mac!: Bridge, slow: (() => void) | undefined;
     const screen = lockScreen(() => mac), desk = desktop();
-    mac = await bridge({ ...ready, locked: true }, command => {
+    const handle = (command: Command): Reply => {
       if (slow && command.op === "observe") {
         slow();
         slow = undefined;
@@ -1776,7 +1776,8 @@ test("Mac unlock MU-19/20/24 two chats waiting on the unlock card both go on aft
         return undefined;
       }
       return screen.handle(command) ?? desk(command);
-    });
+    };
+    mac = await bridge({ ...ready, locked: true }, handle);
     // MU-19: two chats wait on the card; one unlock from here closes both, and their steps go on, one at a time.
     let cards = 0;
     const both = Promise.all([0, 1].map(() => chat([call("observe", { screenshot: false })], { answer: () => { cards++; return undefined; } })));
@@ -1788,6 +1789,29 @@ test("Mac unlock MU-19/20/24 two chats waiting on the unlock card both go on aft
     expect(outcomes.some(outcome => outcome.app?.name === "QA Notes")).toBe(true);
     for (const outcome of outcomes) if (!outcome.app) expect(outcome.error).toContain("in another chat right now");
     expect(unlockOps(mac)).toEqual(["unlock_with"]);
+    // The Mac app restarts while the card waits: that isn't taken as unlocked; the card waits for the Mac to come back and be unlocked.
+    screen.lock();
+    await until(() => host.computer!.desktop.locked, "locked");
+    const across = await chat([call("observe", { screenshot: false })], { answer: async () => {
+      await mac.close();
+      await Bun.sleep(400);
+      mac = await bridge({ ...ready, locked: true }, handle);
+      screen.unlock();
+      return undefined;
+    } });
+    expect(across.prompts).toHaveLength(1);
+    expect(parsed(across.results[0]!)).toMatchObject({ app: notes });
+    expect(unlockCards(await viewOf(api, across.id))).toMatchObject([{ answer: "Unlocked" }]);
+    // Stop while the Mac app is away: the step ends as stopped, not as if the Mac were unlocked.
+    screen.lock();
+    await until(() => host.computer!.desktop.locked, "locked");
+    const away = await chat([call("observe", { screenshot: false })], { answer: async () => {
+      await mac.close();
+      await until(() => !host.computer!.desktop.bridge, "the Mac app gone");
+      return { cancel: true };
+    } });
+    expect(parsed(away.results[0]!).error).toContain("the user stopped unlocking it");
+    mac = await bridge({ ...ready, locked: true }, handle);
     // MU-24: the card waits and the password is saved (from the card's Save my Mac password, or Settings): the Host unlocks with it once,
     // the card closes, the chat hears it was unlocked with the saved password, and the Mac locks again after the work.
     screen.lock();
@@ -1801,7 +1825,8 @@ test("Mac unlock MU-19/20/24 two chats waiting on the unlock card both go on aft
     expect(unlockCards(view)).toMatchObject([{ answer: "Unlocked" }]);
     expect(said(view)).toMatchObject([{ followThrough: { kind: "unlocked" } }]);
     await until(() => unlockOps(mac).at(-1) === "lock", "locked again after the work");
-    expect(unlockOps(mac)).toEqual(["unlock_with", "unlock_save", "unlock", "lock"]);
+    // (The Mac app restarted above, so this bridge only saw these.)
+    expect(unlockOps(mac)).toEqual(["unlock_save", "unlock", "lock"]);
     // MU-20: a follow-through's quiet check is looking (slowly) when a chat needs the Mac: the chat's step waits for it.
     await until(() => screen.locked, "locked");
     const check = encoded({ nonce: "check", calls: [call("observe", { screenshot: false })] });
@@ -1872,6 +1897,62 @@ test("Mac unlock MU-27 ox.computer.unlock joins the tools with the gate: unlocke
     expect(carded.prompts.map(prompt => prompt.options)).toEqual([["Unlocked"]]);
     expect(parsed(carded.results[0]!)).toEqual({ unlocked: true });
     expect(unlockOps(mac).slice(-2)).toEqual(["unlock_forget", "unlock_with"]);
+    // The card, then the password saved from it: the Host unlocks with it, but the user asked, so there's no "locks again" line and no relock.
+    screen.lock();
+    await until(() => host.computer!.desktop.locked, "locked");
+    const saved = await chat([call("unlock")], { answer: async () => {
+      expect((await api("/api/computer/agent/unlock/password", "POST", { password: macPassword })).status).toBe(200);
+      return undefined;
+    } });
+    expect(parsed(saved.results[0]!)).toEqual({ unlocked: true });
+    expect(said(await viewOf(api, saved.id))).toEqual([]);
+    await Bun.sleep(2_600);
+    expect(unlockOps(mac).slice(-2)).toEqual(["unlock_save", "unlock"]);
+    expect(screen.locked).toBe(false);
+    // OpenOx unlocks it for a step, then the user asks for it unlocked: it stays unlocked after the task.
+    screen.lock();
+    await until(() => host.computer!.desktop.locked, "locked");
+    const both = await chat([call("observe", { screenshot: false }), call("unlock")]);
+    expect(parsed(both.results[0]!)).toMatchObject({ app: notes });
+    expect(parsed(both.results[1]!)).toEqual({ unlocked: true });
+    await Bun.sleep(2_600);
+    expect(unlockOps(mac).slice(-1)).toEqual(["unlock"]);
+    expect(screen.locked).toBe(false);
+  });
+}, 60_000);
+
+test("Mac unlock MU-32 the saved password and a device's password are typed at the lock screen one at a time, whichever starts first", async () => {
+  await fixture({ rich: true, planning: true, unlock: true }, async ({ host, api, bridge, chat }) => {
+    let mac!: Bridge, typing = 0, most = 0, first: "device" | "saved" = "device", device: Promise<Response> | undefined, step: Promise<Chat> | undefined;
+    const screen = lockScreen(() => mac), desk = desktop();
+    mac = await bridge({ ...ready, locked: true }, command => {
+      if (command.op !== "unlock" && command.op !== "unlock_with") return screen.handle(command) ?? desk(command);
+      // As one starts typing, the other begins: a chat's step needing the Mac, or the user unlocking from a device.
+      if (first === "device" && command.op === "unlock_with" && !step) step = chat([call("observe", { screenshot: false })]);
+      if (first === "saved" && command.op === "unlock" && !device) device = api("/api/computer/unlock", "POST", { password: macPassword });
+      most = Math.max(most, ++typing);
+      setTimeout(() => { typing--; mac.reply(command, screen.handle(command) as { ok: boolean }); }, 300);
+      return undefined;
+    });
+    expect((await api("/api/computer/agent/unlock/password", "POST", { password: macPassword })).status).toBe(200);
+    await until(() => host.computer!.desktop.unlockSaved, "the saved password reported");
+    // The device first: the step's saved password waits, finds the Mac unlocked and isn't typed.
+    const here = await api("/api/computer/unlock", "POST", { password: macPassword });
+    expect(here.status).toBe(200);
+    expect(parsed((await step!).results[0]!)).toMatchObject({ app: notes });
+    expect(most).toBe(1);
+    expect(unlockOps(mac)).toEqual(["unlock_save", "unlock_with"]);
+    // The saved password first: the device's waits, finds the Mac unlocked and isn't typed.
+    screen.lock();
+    await until(() => host.computer!.desktop.locked, "locked");
+    first = "saved";
+    const run = await chat([call("observe", { screenshot: false })]);
+    expect(parsed(run.results[0]!)).toMatchObject({ app: notes });
+    const reply = await device!;
+    expect(reply.status).toBe(200);
+    expect(await reply.json()).toEqual({ unlocked: true, already: true });
+    expect(most).toBe(1);
+    expect(unlockOps(mac).slice(2)).toEqual(["unlock"]);
   });
 }, 60_000);
 

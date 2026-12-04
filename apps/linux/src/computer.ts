@@ -186,8 +186,15 @@ export class Computer {
    * One at a time: two chats needing the Mac share the same attempt, so their keystrokes never mix. */
   private unlocking?: Promise<UnlockOutcome>;
   unlock() {
-    this.unlocking ??= this.unlockOnce().finally(() => { this.unlocking = undefined; });
+    this.unlocking ??= this.atLockScreen(() => this.unlockOnce()).finally(() => { this.unlocking = undefined; });
     return this.unlocking;
+  }
+  /** Decision 0059: the saved password and a device's are typed at the lock screen one at a time, so their keys never mix. */
+  private typing: Promise<unknown> = Promise.resolve();
+  private atLockScreen<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.typing.then(work, work);
+    this.typing = next.catch(() => {});
+    return next;
   }
   private async unlockOnce(): Promise<UnlockOutcome> {
     if (!this.state.locked) return "already";
@@ -241,14 +248,12 @@ export class Computer {
   /** Decision 0059: a paired device unlocks the Mac with the password typed there. The Mac app checks it against the account, types it once
    * and keeps nothing. It's the person's unlock, so OpenOx doesn't lock it again. One check at a time, sharing the limit on wrong passwords. */
   unlockWith(password: string): Promise<DeviceUnlock> {
-    const next = this.passwordChecks.then(() => this.typeOnce(password));
+    const next = this.passwordChecks.then(() => this.atLockScreen(() => this.typeOnce(password)));
     this.passwordChecks = next.catch(() => {});
     return next;
   }
   private async typeOnce(password: string): Promise<DeviceUnlock> {
     if (this.passwordWait()) return "limited";
-    // A saved password being typed goes first, so the keys never mix.
-    await this.unlocking?.catch(() => {});
     if (!this.state.locked) return "already";
     const result = await this.command("unlock_with", { password }, 25_000);
     const theirs = !result.ok && result.error === "already_unlocked";
@@ -508,6 +513,11 @@ export class Computer {
       this.state = { display, displays, screen: value.screen === true, accessibility: value.accessibility === true, locked: value.locked === true, unlockSaved: value.unlockSaved === true };
       // Locked again, by the person or by OpenOx: nothing of OpenOx's is left to lock.
       if (this.state.locked) { this.unlockedByOx = false; clearTimeout(this.relockTimer); }
+      // Decision 0059: a locked Mac takes no input from devices but releases, so it lets go of the keys devices held; nothing stays held once it's unlocked.
+      if (this.state.locked && !before.locked && macUnlockEnabled() && [...this.viewers.values()].some(viewer => viewer.held.length)) {
+        for (const viewer of this.viewers.values()) viewer.held = [];
+        this.sendHeld();
+      }
       for (const id of this.latest.keys()) if (id !== undefined && !displays.some(item => item.id === id)) this.latest.delete(id);
       this.broadcast();
       this.sync();

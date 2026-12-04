@@ -243,7 +243,8 @@ export class ControlView {
   }
 
   /** Releases held keys when the viewer looks away (another window, app or tab), so nothing stays down on the Mac. */
-  private letGo() {
+  /** Lets go of every held modifier (the window lost focus, or the Mac locked). */
+  letGo() {
     if (!this.panelHeld.size && !this.hardwareHeld.size) return;
     this.panelHeld.clear(); this.hardwareHeld.clear(); this.switching = false;
     this.renderModifiers();

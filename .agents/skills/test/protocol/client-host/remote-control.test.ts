@@ -1018,6 +1018,17 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
       expect(inputs()).toEqual([]);
       expect(link.messages.filter(message => message.type === "command").map(message => message.op)).toEqual(["unlock_with", "unlock_with"]);
       await shot(page, "control-unlocked-390-en-light");
+      // Held keys are let go as the Mac locks: the Mac app releases them, and the keys panel no longer shows them held.
+      const modifiers = () => link.messages.filter(message => message.type === "input" && message.event?.type === "modifiers").map(message => message.event.held);
+      await view.getByTestId("control-keys").tap();
+      await view.getByTestId("control-key-Meta").tap();
+      for (let tries = 0; tries < 60 && JSON.stringify(modifiers().at(-1)) !== JSON.stringify(["Meta"]); tries++) await Bun.sleep(50);
+      expect(modifiers().at(-1)).toEqual(["Meta"]);
+      link.send({ ...one, type: "status", locked: true });
+      await view.getByTestId("desktop-lock").waitFor({ timeout: 15_000 });
+      for (let tries = 0; tries < 60 && modifiers().at(-1)?.length; tries++) await Bun.sleep(50);
+      expect(modifiers().at(-1)).toEqual([]);
+      expect(await view.getByTestId("control-key-Meta").getAttribute("aria-pressed")).toBe("false");
       await small.context.close();
 
       // Locked again: a laptop in Chinese, dark.
