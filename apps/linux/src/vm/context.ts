@@ -27,7 +27,7 @@ export interface VMContext {
   readonly browser: BrowserManager;
   profile(): LinuxProfile;
   submit(id: number, text: string, attachments?: string[], origin?: Parameters<LinuxProfile["send"]>[3], requestID?: string,
-    schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string): ReturnType<LinuxProfile["send"]>;
+    schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string): ReturnType<LinuxProfile["send"]>;
   settings(): HostSettings;
   updateSettings(change: Partial<HostSettings>): Promise<void>;
   defaultModel(): ModelChoice | undefined;
@@ -51,6 +51,10 @@ export interface VMContext {
   spaceTask(call: FunctionCall): SpaceScheduleBinding | undefined;
   goalTask?(conversationId: number): GoalTaskBinding | undefined;
   computer?(): Computer | null;
+  /** Decision 0057: a follow-through's step as a hidden-prompt turn in the user's chat, with the rules of the user's own turn. */
+  continueChat?(id: number, text: string, options: { title: string }): ReturnType<LinuxProfile["send"]>;
+  /** Decision 0057: a message from the Host in a chat (a follow-through is blocked or ended); shown, not part of the model's context. */
+  chatNotice?(id: number, notice: Record<string, string | number>): Promise<void>;
 }
 export interface VMModule {
   quietConnectorProofs?(): Promise<ReadonlyMap<string, string>>;
@@ -85,6 +89,8 @@ export interface VMModule {
   spaceConnectionProof?(domain: string): Promise<SpaceConnectionProof>;
   spaceTask?(call: FunctionCall): SpaceScheduleBinding | undefined;
   goalTask?(conversationId: number): GoalTaskBinding | undefined;
+  /** A run nobody sees (a follow-through check): no notification when it finishes. */
+  quietRun?(conversationId: number): boolean;
   beforeFunction?(call: FunctionCall): Promise<void>;
   afterFunction?(call: FunctionCall, result: unknown): Promise<void>;
   beforeModelRequest?(conversationId: number): Promise<void>;

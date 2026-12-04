@@ -91,6 +91,7 @@ export async function createVM(context: VMContext, factories: readonly VMFactory
     contentBusy: () => modules.some(module => module.content?.busy?.()),
     spaceTask: (call: FunctionCall) => modules.map(module => module.spaceTask?.(call)).find(Boolean),
     goalTask: (id: number) => modules.map(module => module.goalTask?.(id)).find(Boolean),
+    quietRun: (id: number) => modules.some(module => module.quietRun?.(id) === true),
     spaceConnectionProof: async (domain: string) => {
       const owner = modules.find(module => module.spaceConnectionProof);
       if (!owner?.spaceConnectionProof) throw new HTTPError(503, "The original connector owner is unavailable.");

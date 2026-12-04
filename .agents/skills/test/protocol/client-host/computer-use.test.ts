@@ -16,7 +16,7 @@ type Command = { type: "command"; id: string; op: string; [key: string]: unknown
 type Reply = { ok: boolean; data?: unknown; error?: string; message?: string } | "close" | undefined;
 type Bridge = { commands: Command[]; messages: any[]; send(value: unknown): void; reply(command: Command, value: Exclude<Reply, "close" | undefined>): void; close(): Promise<void> };
 type Chat = { id: number; script: string; results: string[]; prompts: Prompt[] };
-type Fixture = { host: Host; data: string; origin: string; requests: any[]; localCookie: string;
+type Fixture = { host: Host; data: string; origin: string; requests: any[]; localCookie: string; flags: Set<string>; notices: any[];
   api(path: string, method?: string, body?: unknown): Promise<Response>; local(path: string, method?: string, body?: unknown): Promise<Response>;
   bridge(hello?: Record<string, unknown>, answer?: (command: Command) => Reply): Promise<Bridge>;
   chat(calls: Call[], options?: ChatOptions): Promise<Chat> };
@@ -113,11 +113,12 @@ async function stored(directory: string, needle: string): Promise<string[]> {
   return found;
 }
 
-async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean }, work: (fixture: Fixture) => Promise<void>) {
+async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean }, work: (fixture: Fixture) => Promise<void>) {
   const rich = options.rich ? "1" : "0";
   const env: Record<string, string> = { OPENOX_COMPUTER_USE: options.gate === false ? "0" : "1", OPENOX_REMOTE_CONTROL: options.remote ? "1" : "0", OPENOX_LOCAL_HOST_ENTRY: "1",
     OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_ASSISTANT_VOICE: rich, OPENOX_RICH_ANSWERS: rich,
-    OPENOX_EVIDENCE_ONLY: "0", OPENOX_BROWSER_JOBS: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid" };
+    OPENOX_EVIDENCE_ONLY: "0", OPENOX_BROWSER_JOBS: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
+    OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0" };
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
   const native = globalThis.fetch;
@@ -128,17 +129,18 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     throw new Error(`Unplanned test request: ${url.href}`);
   }, { preconnect: native.preconnect });
   const data = await mkdtemp(join(tmpdir(), "ox-computer-use-"));
-  const requests: any[] = [], bridges: Bridge[] = [];
+  const requests: any[] = [], bridges: Bridge[] = [], flags = new Set<string>(), notices: any[] = [];
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
     const body = await request.json() as { messages: { role: string; content: unknown }[] };
     requests.push(body);
     const index = body.messages.findLastIndex(message => message.role === "user" && plain(message.content).includes("SCRIPT:"));
     const script = JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}") as
-      { nonce?: string; calls?: Call[]; waits?: Record<string, number> };
+      { nonce?: string; calls?: Call[]; waits?: Record<string, number>; when?: string; then?: Call[] };
     const results = body.messages.slice(index + 1).filter(message => message.role === "tool").map(message => plain(message.content));
     if (script.waits?.[results.length]) await Bun.sleep(script.waits[results.length]!);
-    const next = script.calls?.[results.length];
+    // A script can branch on a flag the test sets, as a real model would on what it sees.
+    const next = (script.when && flags.has(script.when) ? script.then : script.calls)?.[results.length];
     const delta = next ? { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: next.name, arguments: JSON.stringify(next.arguments) } }] }
       : { content: `RESULT ${script.nonce} ${JSON.stringify(results)}` };
     const chunk = (value: object, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
@@ -148,6 +150,8 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined;
   try {
     host = await Host.open({ data, hostID: hostName, version: "fixture", quiet: true });
+    const notify = (host as unknown as { notify(notice: unknown): void }).notify.bind(host);
+    (host as unknown as { notify(notice: unknown): void }).notify = notice => { notices.push(notice); notify(notice); };
     await host.updateSettings({ ...options.gate !== false && options.on !== false ? { computerUse: true } : {}, ...options.remote ? { remoteControl: true } : {} });
     server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
     const opened = host, port = server.port, origin = `http://127.0.0.1:${port}`, { token } = await host.devices.add("Fixture reader", "cli");
@@ -207,7 +211,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
       }
       throw new Error("The chat turn did not finish");
     };
-    await work({ host, data, origin, requests, localCookie, api, local, bridge, chat });
+    await work({ host, data, origin, requests, localCookie, flags, notices, api, local, bridge, chat });
   } finally {
     for (const item of bridges) await item.close().catch(() => {});
     server?.stop(true);
@@ -945,6 +949,461 @@ test("Computer use UI CU-06/08/10/12/14 the turn-on row, the hand-over and pause
       expect(parsed((await pausing).results[2]!)).toEqual({ paused: true });
       poke = false;
       await phone.context.close();
+    });
+  } finally { await browser.close(); }
+}, 180_000);
+
+// Decision 0057, follow-through (FT-01–FT-10): a wait-then-act request becomes quiet checks; the step itself runs in the chat, and a block or an ending is told once.
+type Row = { id: string; state: string; nextFireAt: number | null; conversationId: number | null; runs: { at: number; outcome: string }[];
+  followThrough?: { blocked: string | null; computer: boolean; finishing: boolean } };
+type View = { busy: boolean; blocks: { kind: Record<string, unknown> }[]; messages: { role: string; content: unknown }[]; pendingPrompt?: Prompt | null };
+const encoded = (value: object) => `SCRIPT:${Buffer.from(JSON.stringify(value)).toString("base64")}`;
+const later = (milliseconds: number) => new Date(Date.now() + milliseconds).toISOString();
+const scheduleCall = (name: string, args: Record<string, unknown> = {}): Call => name === "complete"
+  ? { name: "execute", arguments: { purpose: "Condition met", source: "return await ox.schedule.complete({ purpose: \"Condition met\" });" } }
+  : { name: `ox_schedule_${name}`, arguments: { purpose: `Schedule ${name}`, ...args } };
+const followThrough = (args: Record<string, unknown> = {}) => scheduleCall("create", { name: "Send the prompt to the Terminal agent", frequency: "interval", intervalSeconds: 60,
+  deadline: later(2 * 3_600_000), conversation: "current", condition: "The Terminal agent has finished", prompt: "Type the prompt into Terminal and press Return", ...args });
+async function poll<T>(load: () => Promise<T>, done: (value: T) => boolean, what: string, timeout = 20_000): Promise<T> {
+  for (const deadline = Date.now() + timeout; ; await Bun.sleep(50)) {
+    const value = await load();
+    if (done(value)) return value;
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}: ${JSON.stringify(value).slice(0, 800)}`);
+  }
+}
+const rowOf = async (api: Fixture["api"], id: string) => ((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules.find(row => row.id === id)!;
+const viewOf = async (api: Fixture["api"], id: number) => (await (await api(`/api/conversations/${id}`)).json()) as View;
+const runNow = async (api: Fixture["api"], id: string) => expect((await api(`/api/schedules/${encodeURIComponent(id)}/run`, "POST")).status).toBe(200);
+const said = (view: View) => view.blocks.flatMap(block => block.kind.type === "agentContent" ? (block.kind.items as Record<string, unknown>[]) : []).filter(item => item.followThrough);
+const userBubbles = (view: View) => view.blocks.filter(block => block.kind.type === "userText").length;
+const toolResults = (requests: any[], marker: string) => {
+  const sent = (message: { role: string; content: unknown }) => message.role === "user" && plain(message.content).includes(marker);
+  const body = [...requests].reverse().find(request => request.messages.some(sent));
+  if (!body) return [];
+  const messages = body.messages as { role: string; content: unknown }[];
+  return messages.slice(messages.findLastIndex(sent) + 1).filter(message => message.role === "tool").map(message => plain(message.content));
+};
+
+test("Follow-through FT-01/02/10 without the gate a condition check asks; with it one the user asked for in this chat is created without a card within its bounds, and the guidance is there", async () => {
+  await fixture({ rich: true, planning: true }, async ({ requests, chat }) => {
+    const cards: Prompt[] = [];
+    await chat([followThrough()], { answer: prompt => { cards.push(prompt); return prompt.options.at(-1); } });
+    expect(cards).toHaveLength(1);
+    expect(plain(requests[0].messages[0].content)).not.toContain("<follow_through>");
+  });
+  await fixture({ rich: true, follow: true, planning: true }, async ({ api, requests, chat }) => {
+    const first = await chat([followThrough()]);
+    expect(first.prompts).toEqual([]);
+    const created = parsed(first.results[0]!);
+    expect(created).toMatchObject({ status: "active", condition: "The Terminal agent has finished", followThrough: true });
+    expect((await rowOf(api, created.id)).followThrough).toEqual({ blocked: null, computer: false, finishing: false });
+    const system = plain(requests[0].messages[0].content);
+    expect(system).toContain("<follow_through>");
+    for (const rule of ["don't ask whether they want you to", "Never say you're watching", "can't wait or sleep inside a step"]) expect(system).toContain(rule);
+    const cards: string[] = [];
+    const answer = (prompt: Prompt) => { cards.push(prompt.prompt); return prompt.options.at(-1); };
+    for (const args of [{ services: ["example.com"] }, { deadline: later(30 * 3_600_000) }, { intervalSeconds: 2 * 3_600, deadline: later(3 * 3_600_000) }, { conversation: "new" }])
+      await chat([followThrough(args)], { conversation: first.id, answer });
+    expect(cards).toHaveLength(4);
+    expect(parsed((await chat([followThrough({ intervalSeconds: 10 })], { conversation: first.id })).results[0]!).error).toContain("intervalSeconds: expected >= 30");
+    for (let count = 0; count < 2; count++) expect((await chat([followThrough()], { conversation: first.id })).prompts).toEqual([]);
+    await chat([followThrough()], { conversation: first.id, answer });
+    expect(cards).toHaveLength(5);
+  });
+}, 120_000);
+
+test("Follow-through FT-03/04/05/09 a check is quiet and only looks; when the condition is met the step runs in the chat, its reply is pushed, and the Mac stays awake only meanwhile", async () => {
+  await fixture({ rich: true, follow: true, planning: true }, async ({ api, requests, flags, notices, bridge, chat }) => {
+    const mac = await bridge();
+    const main = ((await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+    const check = encoded({ nonce: "check", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false }), call("act", { action: "click", target: { element: "t1" } }),
+      followThrough()], when: "done", then: [call("observe", { screenshot: false }), scheduleCall("complete")] });
+    const final = encoded({ nonce: "final", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })] });
+    const made = await chat([call("observe", { screenshot: false }), followThrough({ condition: `${check} The Terminal agent has finished`, prompt: `${final} Type Buy milk into QA Notes` })],
+      { conversation: main });
+    const id = parsed(made.results[1]!).id as string;
+    expect((await rowOf(api, id)).followThrough).toMatchObject({ computer: true });
+    const awake = () => mac.messages.filter(message => message.type === "awake");
+    await until(() => awake().at(-1)?.on === true, "the Mac to keep awake");
+
+    // FT-03/04: the check looks (open_app, observe) and is refused anything else; the chat, its list and notifications don't change.
+    const before = { view: await viewOf(api, main), list: await (await api("/api/conversations")).json(), notices: notices.length, commands: mac.commands.length };
+    await runNow(api, id);
+    const checked = await poll(() => rowOf(api, id), row => row.runs.length === 1 && row.state === "active", "the first check");
+    expect(checked.conversationId).toBe(main);
+    expect(mac.commands.slice(before.commands).map(command => command.op)).toEqual(["open_app", "observe"]);
+    const results = toolResults(requests, check);
+    expect(results[2]).toContain("A follow-through check only looks");
+    expect(results[3]).toContain("A follow-through check can't set up more work");
+    expect((await viewOf(api, main)).blocks).toEqual(before.view.blocks);
+    expect(await (await api("/api/conversations")).json()).toEqual(before.list);
+    expect(notices).toHaveLength(before.notices);
+
+    // FT-05: met; the step runs in the chat with no user bubble; its reply is the one notification, named by the follow-through, not its hidden prompt.
+    flags.add("done");
+    await runNow(api, id);
+    const done = await poll(() => rowOf(api, id), row => row.state === "completed", "the final step");
+    expect(done.runs).toHaveLength(2);
+    expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
+    const view = await poll(() => viewOf(api, main), view => !view.busy && plain(view.messages.at(-1)?.content).startsWith("RESULT final "), "the reply");
+    expect(userBubbles(view)).toBe(userBubbles(before.view));
+    const pushed = notices.slice(before.notices);
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0].title("en")).toBe("Send the prompt to the Terminal agent");
+    expect(pushed[0].body("en")).toStartWith("RESULT final ");
+    await until(() => awake().at(-1)?.on === false, "the Mac to sleep again");
+
+    // FT-09: a follow-through that never touches the Mac keeps nothing awake.
+    const quiet = await chat([followThrough({ condition: `${encoded({ nonce: "never", calls: [] })} Never` })]);
+    expect((await rowOf(api, parsed(quiet.results[0]!).id)).followThrough).toMatchObject({ computer: false });
+    await Bun.sleep(300);
+    expect(awake().at(-1)).toEqual({ type: "awake", on: false });
+  });
+}, 90_000);
+
+test("Follow-through FT-06 a final step that needs a card asks in the chat with an attention notice, and runs after Approve; it can't remove its own follow-through", async () => {
+  await fixture({ rich: true, follow: true, planning: true }, async ({ api, requests, flags, notices, bridge, chat }) => {
+    const mac = await bridge();
+    flags.add("ready");
+    const check = encoded({ nonce: "check", calls: [], when: "ready", then: [scheduleCall("complete")] });
+    // Like a real model following the planning guidance, the step also tries to remove "its" pending check once done; Ox keeps and completes it.
+    const remove = { name: "execute", arguments: { purpose: "Remove the check", source: "const all = await ox.schedule.list({ purpose: \"List\" }); const own = all.find(item => item.followThrough); return await ox.schedule.delete({ purpose: \"Remove\", id: own.id });" } };
+    const final = encoded({ nonce: "final", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false }),
+      call("act", { action: "type", target: { element: "t1" }, text: "Next task" }), call("act", { action: "press", key: "Enter" }), remove] });
+    const made = await chat([followThrough({ condition: `${check} Ready`, prompt: `${final} Send the next task` })]);
+    const id = parsed(made.results[0]!).id as string;
+    await runNow(api, id);
+    const asking = await poll(() => viewOf(api, made.id), view => !!view.pendingPrompt, "the card");
+    expect(asking.pendingPrompt!.prompt).toContain("Run a command");
+    expect(notices.filter(notice => notice.urgency === "high")).toHaveLength(1);
+    expect(acts(mac).some(step => step.key === "Enter")).toBe(false);
+    expect((await api(`/api/conversations/${made.id}/respond`, "POST", { promptId: asking.pendingPrompt!.id, answer: "Approve once" })).status).toBe(200);
+    await poll(() => rowOf(api, id), row => row.state === "completed", "the final step");
+    expect(acts(mac).at(-1)).toEqual({ action: "press", key: "Enter" });
+    expect(toolResults(requests, final)[4]).toContain("Ox marks this follow-through done itself");
+  });
+}, 60_000);
+
+test("Follow-through FT-07 when the Mac is locked the chat hears it once, checks pause without the model, and unlocking carries on at once; a new lock is told again", async () => {
+  await fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, notices, bridge, chat }) => {
+    const mac = await bridge();
+    const status = async (locked: boolean) => { mac.send({ ...ready, type: "status", locked }); await until(() => host.computer!.desktop.locked === locked, "the lock state"); };
+    // Each chat's own replies are notified too; these count what came after the follow-through was set up.
+    const since = new Map<number, number>();
+    const told = (id: number) => notices.filter(notice => notice.tag === `conversation-${id}`).slice(since.get(id) ?? 0);
+    const final = encoded({ nonce: "final", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })] });
+
+    // A was made after looking at the Mac, so the Host knows it needs it and doesn't ask the model while it's locked.
+    const check = encoded({ nonce: "check-a", calls: [call("observe", { screenshot: false })], when: "done", then: [call("observe", { screenshot: false }), scheduleCall("complete")] });
+    const a = await chat([call("observe", { screenshot: false }), followThrough({ condition: `${check} Done`, prompt: `${final} Type it` })]);
+    const id = parsed(a.results[1]!).id as string;
+    since.set(a.id, notices.filter(notice => notice.tag === `conversation-${a.id}`).length);
+    await status(true);
+    const asked = requests.length;
+    await runNow(api, id);
+    const blocked = await poll(() => viewOf(api, a.id), view => said(view).length === 1, "the blocked message");
+    expect(said(blocked)[0]!.followThrough).toMatchObject({ kind: "blocked", reason: "locked", name: "Send the prompt to the Terminal agent" });
+    expect(told(a.id)).toHaveLength(1);
+    expect(told(a.id)[0].body("en")).toContain("is locked");
+    expect((await rowOf(api, id)).followThrough).toMatchObject({ blocked: "locked" });
+    const waiting = await rowOf(api, id);
+    await runNow(api, id);
+    await poll(() => rowOf(api, id), row => row.nextFireAt !== null && row.nextFireAt > Date.now() + 30_000 && row.nextFireAt !== waiting.nextFireAt, "the next wait");
+    expect(requests.length).toBe(asked);
+    expect(said(await viewOf(api, a.id))).toHaveLength(1);
+    expect(told(a.id)).toHaveLength(1);
+    flags.add("done");
+    await status(false);
+    await poll(() => rowOf(api, id), row => row.state === "completed", "carrying on after unlocking");
+    expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
+    expect(told(a.id)).toHaveLength(2);
+
+    // B never looked first: its check finds the lock and is told once; once unlocked it waits as before, and a new lock is told again.
+    const b = await chat([followThrough({ condition: `${encoded({ nonce: "check-b", calls: [call("observe", { screenshot: false })] })} Never`, prompt: `${final} Type it` })]);
+    const other = parsed(b.results[0]!).id as string;
+    since.set(b.id, notices.filter(notice => notice.tag === `conversation-${b.id}`).length);
+    await status(true);
+    await runNow(api, other);
+    await poll(() => viewOf(api, b.id), view => said(view).length === 1, "B's blocked message");
+    expect((await rowOf(api, other)).followThrough).toMatchObject({ blocked: "locked", computer: true });
+    const runs = (await rowOf(api, other)).runs.length;
+    await status(false);
+    await poll(() => rowOf(api, other), row => row.runs.length === runs + 1 && row.state === "active" && row.followThrough?.blocked === null, "B checking again");
+    await status(true);
+    await runNow(api, other);
+    await poll(() => viewOf(api, b.id), view => said(view).length === 2, "B's second blocked message");
+    expect(told(b.id)).toHaveLength(2);
+  });
+}, 90_000);
+
+test("Follow-through FT-08 at its deadline it stops waiting and says so; a Host restart resumes an interrupted check but pauses an interrupted final step", async () => {
+  await fixture({ rich: true, follow: true, planning: true }, async ({ api, notices, chat }) => {
+    const made = await chat([followThrough({ intervalSeconds: 30, deadline: later(31_000), condition: `${encoded({ nonce: "never", calls: [] })} Never` })]);
+    const id = parsed(made.results[0]!).id as string, before = notices.filter(notice => notice.tag === `conversation-${made.id}`).length;
+    await poll(() => rowOf(api, id), row => row.state === "expired", "the deadline", 50_000);
+    const view = await poll(() => viewOf(api, made.id), view => said(view).length === 1, "the message");
+    expect(said(view)[0]!.followThrough).toMatchObject({ kind: "expired", name: "Send the prompt to the Terminal agent" });
+    expect(notices.filter(notice => notice.tag === `conversation-${made.id}`)).toHaveLength(before + 1);
+  });
+  const directory = await mkdtemp(join(tmpdir(), "ox-follow-store-"));
+  try {
+    const { ScheduleStore } = await import("../../../../../apps/linux/src/vm/schedules-store");
+    const store = new ScheduleStore(directory, () => {});
+    await store.load();
+    const draft = { name: "Wait", prompt: "Type it", services: [], condition: "Done", deadline: Date.now() + 3_600_000, conversationId: 1,
+      recurrence: { type: "interval" as const, seconds: 60 }, followThrough: { computer: true, blocked: null, finishing: false } };
+    const checking = (await store.create(draft, Date.now())).schedule, finishing = (await store.create(draft, Date.now())).schedule;
+    await store.claim(checking.id, Date.now());
+    await store.finishing(finishing.id, await store.claim(finishing.id, Date.now()), true);
+    expect(await store.recover(true)).toBe(2);
+    expect(store.get(checking.id)).toMatchObject({ state: "active", followThrough: { finishing: false } });
+    expect(store.get(finishing.id)).toMatchObject({ state: "paused", followThrough: { finishing: true }, lastOutcome: { kind: "failed" } });
+    // With the gate off, an interrupted check pauses like any other scheduled run.
+    const gateOff = (await store.create(draft, Date.now())).schedule;
+    await store.claim(gateOff.id, Date.now());
+    expect(await store.recover(false)).toBe(1);
+    expect(store.get(gateOff.id)).toMatchObject({ state: "paused", lastOutcome: { kind: "failed" } });
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}, 90_000);
+
+test("Follow-through FT-07b Stop at the Mac during a check pauses it and says so; a Mac busy with another chat makes the step wait for the next check; with the gate off a saved one pauses instead of running", async () => {
+  await fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, notices, bridge, chat }) => {
+    const desk = desktop();
+    let stopNext = false, mac!: Bridge;
+    mac = await bridge(ready, command => {
+      if (stopNext && command.op === "observe") { stopNext = false; setTimeout(() => mac.send({ type: "agent-stop" }), 50); return undefined; }
+      return desk(command);
+    });
+    const told = (id: number, since: number) => notices.filter(notice => notice.tag === `conversation-${id}`).slice(since);
+    const final = encoded({ nonce: "final", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })] });
+
+    // Stop at the Mac while a check looks.
+    const stopped = await chat([followThrough({ condition: `${encoded({ nonce: "check-s", calls: [call("observe", { screenshot: false })] })} Never`, prompt: `${final} Type it` })]);
+    const stoppedID = parsed(stopped.results[0]!).id as string, before = notices.filter(notice => notice.tag === `conversation-${stopped.id}`).length;
+    stopNext = true;
+    await runNow(api, stoppedID);
+    await poll(() => rowOf(api, stoppedID), row => row.state === "paused", "the pause");
+    const note = await poll(() => viewOf(api, stopped.id), view => said(view).length === 1, "the stopped line");
+    expect(said(note)[0]!.followThrough).toMatchObject({ kind: "stopped" });
+    expect(told(stopped.id, before)).toHaveLength(1);
+    expect(told(stopped.id, before)[0].body("en")).toBe(`Stopped at ${hostName}. I won't use it for this again until you resume it from its card.`);
+
+    // Another chat has the Mac when the step runs: it waits for the next check instead of being marked done.
+    flags.add("ready");
+    const waiting = await chat([followThrough({ condition: `${encoded({ nonce: "check-b", calls: [], when: "ready", then: [scheduleCall("complete")] })} Ready`, prompt: `${final} Type it` })]);
+    const waitingID = parsed(waiting.results[0]!).id as string;
+    const holding = chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false })], { waits: { 1: 4_000 } });
+    await until(() => host.computer!.agentTask !== null && host.computer!.agentTask.conversation !== waiting.id, "another chat to hold the Mac");
+    await runNow(api, waitingID);
+    const back = await poll(() => rowOf(api, waitingID), row => row.runs.length === 1 && row.state === "active", "the step to wait again");
+    expect(back.followThrough).toMatchObject({ finishing: false });
+    expect(acts(mac).some(step => step.text === "Buy milk")).toBe(false);
+    await holding;
+    await runNow(api, waitingID);
+    await poll(() => rowOf(api, waitingID), row => row.state === "completed", "the step after the other chat");
+    expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
+
+    // Gate off: a saved follow-through pauses rather than running as an ordinary schedule in the chat.
+    const saved = await chat([followThrough({ condition: `${encoded({ nonce: "never", calls: [] })} Never` })]);
+    const savedID = parsed(saved.results[0]!).id as string, asked = requests.length;
+    process.env.OPENOX_FOLLOW_THROUGH = "0";
+    try {
+      await runNow(api, savedID);
+      await poll(() => rowOf(api, savedID), row => row.state === "paused", "the pause with the gate off");
+      expect(requests.length).toBe(asked);
+    } finally { process.env.OPENOX_FOLLOW_THROUGH = "1"; }
+  });
+}, 90_000);
+
+test("Follow-through FT-07c repeated checks share one approval record; a stop at the Mac holds only its own step; a busy Mac that frees up mid-step still completes; pausing mid-step isn't an interruption", async () => {
+  await fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, bridge, chat }) => {
+    const desk = desktop();
+    let stopOn: string | undefined, mac!: Bridge;
+    mac = await bridge(ready, command => {
+      if (stopOn && command.op === "act" && command.text === stopOn) { stopOn = undefined; setTimeout(() => mac.send({ type: "agent-stop" }), 50); return undefined; }
+      return desk(command);
+    });
+    flags.add("ready");
+    const met = (nonce: string) => `${encoded({ nonce, calls: [], when: "ready", then: [scheduleCall("complete")] })} Ready`;
+
+    // A check that reads with the user's Allow rule, twice: the second check is allowed like the first, sharing its approval record.
+    expect((await api("/api/permissions", "PUT", { scope: "action", id: "ox.feed.list", policy: "allow" })).status).toBe(200);
+    const reading = encoded({ nonce: "read", calls: [{ name: "ox_feed_list", arguments: { purpose: "Read the Feed" } }] });
+    const policy = await chat([followThrough({ condition: `${reading} Never` })]);
+    const policyID = parsed(policy.results[0]!).id as string;
+    const readOnce = async (count: number) => {
+      await runNow(api, policyID);
+      await poll(() => rowOf(api, policyID), row => row.runs.length === count && row.state === "active", `check ${count}`);
+      expect(toolResults(requests, reading)[0]).not.toContain("conflict");
+      expect(parsed(toolResults(requests, reading)[0]!)).not.toHaveProperty("error");
+    };
+    for (const count of [1, 2]) await readOnce(count);
+    // Editing or regenerating in the chat moves the follow-through to the chat's new conversation; its next check still reads.
+    const moved = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+    await (host as unknown as { vm: { functions: { conversationReplaced(source: number, replacement: number): Promise<void> } } }).vm.functions.conversationReplaced(policy.id, moved);
+    await readOnce(3);
+
+    // Stop at the Mac during the final step pauses it; once resumed, the step runs again and isn't held by that old stop.
+    const typing = encoded({ nonce: "final-s", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Pick up the cake" })] });
+    const stopped = await chat([followThrough({ condition: met("check-s"), prompt: `${typing} Type it` })]);
+    const stoppedID = parsed(stopped.results[0]!).id as string;
+    stopOn = "Pick up the cake";
+    await runNow(api, stoppedID);
+    await poll(() => rowOf(api, stoppedID), row => row.state === "paused", "the pause after Stop");
+    expect((await rowOf(api, stoppedID)).followThrough).toMatchObject({ finishing: false });
+    expect((await api(`/api/schedules/${stoppedID}`, "PUT", { enabled: true })).status).toBe(200);
+    await runNow(api, stoppedID);
+    await poll(() => rowOf(api, stoppedID), row => row.state === "completed", "the resumed step");
+    expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Pick up the cake" });
+
+    // The Mac is busy with another chat at the step's first try but free at its second: it's done, not sent again later.
+    const retrying = encoded({ nonce: "final-r", calls: [call("open_app", { app: "QA Notes" }), call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })],
+      waits: { 1: 3_000 } });
+    const busy = await chat([followThrough({ condition: met("check-r"), prompt: `${retrying} Type it` })]);
+    const busyID = parsed(busy.results[0]!).id as string;
+    const holding = chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false })], { waits: { 1: 2_000 } });
+    await until(() => host.computer!.agentTask !== null && host.computer!.agentTask.conversation !== busy.id, "another chat to hold the Mac");
+    await runNow(api, busyID);
+    await holding;
+    await poll(() => rowOf(api, busyID), row => row.state === "completed", "the step that got the Mac");
+    expect(acts(mac).filter(step => step.text === "Buy milk")).toHaveLength(1);
+
+    // Accessibility is off: the step can't open the app, and a later look at the screen doesn't count as the Mac being usable;
+    // it waits, and carries on once the permission is granted.
+    const needing = encoded({ nonce: "final-a", calls: [call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false })] });
+    const access = await chat([followThrough({ condition: met("check-a"), prompt: `${needing} Look at it` })]);
+    const accessID = parsed(access.results[0]!).id as string;
+    mac.send({ ...ready, type: "status", accessibility: false });
+    await until(() => host.computer!.desktop.accessibility === false, "Accessibility off");
+    await runNow(api, accessID);
+    await poll(() => rowOf(api, accessID), row => row.state === "active" && row.followThrough?.blocked === "accessibility", "the wait for Accessibility");
+    mac.send({ ...ready, type: "status" });
+    await poll(() => rowOf(api, accessID), row => row.state === "completed", "the step once Accessibility is on");
+
+    // Screen Recording is off: the step can't look, but it opens the app and types anyway; that went through, so it's done, not run again later.
+    const blind = encoded({ nonce: "final-v", calls: [call("observe", { screenshot: false }), call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Parcel's here" })] });
+    const unseen = await chat([followThrough({ condition: met("check-v"), prompt: `${blind} Type it` })]);
+    const unseenID = parsed(unseen.results[0]!).id as string;
+    mac.send({ ...ready, type: "status", screen: false });
+    await until(() => host.computer!.desktop.screen === false, "Screen Recording off");
+    await runNow(api, unseenID);
+    await poll(() => rowOf(api, unseenID), row => row.state === "completed", "the step done without looking");
+    expect(acts(mac).filter(step => step.text === "Parcel's here")).toHaveLength(1);
+    mac.send({ ...ready, type: "status" });
+    await until(() => host.computer!.desktop.screen === true, "Screen Recording back");
+
+    // Paused while its step runs: no longer finishing, so a restart won't call it interrupted.
+    const slow = encoded({ nonce: "final-p", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Later" })], waits: { 1: 2_000 } });
+    const paused = await chat([followThrough({ condition: met("check-p"), prompt: `${slow} Type it` })]);
+    const pausedID = parsed(paused.results[0]!).id as string;
+    await runNow(api, pausedID);
+    await poll(() => viewOf(api, paused.id), view => view.busy, "the step");
+    expect((await api(`/api/schedules/${pausedID}`, "PUT", { enabled: false })).status).toBe(200);
+    await poll(() => viewOf(api, paused.id), view => !view.busy, "the step to end");
+    await Bun.sleep(300);
+    expect(await rowOf(api, pausedID)).toMatchObject({ state: "paused", followThrough: { finishing: false } });
+  });
+}, 120_000);
+
+test("Follow-through FT-08b a Host shutting down during the final step leaves it to the restart, which pauses it rather than sending again", async () => {
+  await fixture({ rich: true, follow: true, planning: true }, async ({ host, data, api, flags, bridge, chat }) => {
+    await bridge();
+    flags.add("ready");
+    const final = encoded({ nonce: "final", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })], waits: { 1: 3_000 } });
+    const made = await chat([followThrough({ condition: `${encoded({ nonce: "check", calls: [], when: "ready", then: [scheduleCall("complete")] })} Ready`, prompt: `${final} Type it` })]);
+    const id = parsed(made.results[0]!).id as string;
+    await runNow(api, id);
+    await poll(() => viewOf(api, made.id), view => view.busy, "the final step");
+    await (host as unknown as { vm: { close(): Promise<void> } }).vm.close();
+    expect((await api(`/api/conversations/${made.id}/stop`, "POST")).status).toBeLessThan(300);
+    await poll(() => viewOf(api, made.id), view => !view.busy, "the stop");
+    await Bun.sleep(300);
+    const file = (await readdir(data, { recursive: true })).find(path => String(path).endsWith(join("vm", "state", "schedules.json")))!;
+    const saved = (JSON.parse(await readFile(join(data, String(file)), "utf8")) as { schedules: Row[] }).schedules.find(row => row.id === id)!;
+    expect(saved).toMatchObject({ state: "running", followThrough: { finishing: true } });
+    const copy = await mkdtemp(join(tmpdir(), "ox-follow-restart-"));
+    try {
+      await Bun.write(join(copy, "schedules.json"), await readFile(join(data, String(file))));
+      const { ScheduleStore } = await import("../../../../../apps/linux/src/vm/schedules-store");
+      const store = new ScheduleStore(copy, () => {});
+      await store.load();
+      expect(await store.recover(true)).toBe(1);
+      expect(store.get(id)).toMatchObject({ state: "paused", followThrough: { finishing: true } });
+    } finally { await rm(copy, { recursive: true, force: true }); }
+  });
+}, 60_000);
+
+test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting, blocked, done, stopped) and the Host's own lines, in English and Chinese, on a phone and a desktop", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const shots = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    await fixture({ rich: true, follow: true, planning: true, shell: true }, async ({ host, origin, api, localCookie, flags, bridge, chat }) => {
+      const mac = await bridge();
+      const status = async (locked: boolean) => { mac.send({ ...ready, type: "status", locked }); await until(() => host.computer!.desktop.locked === locked, "the lock state"); };
+      const final = encoded({ nonce: "final", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })] });
+      const expiring = await chat([followThrough({ name: "Book the table once it opens", intervalSeconds: 30, deadline: later(31_000), condition: `${encoded({ nonce: "never", calls: [] })} Never` })]);
+      const main = ((await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+      const check = encoded({ nonce: "check", calls: [call("observe", { screenshot: false })], when: "done", then: [call("observe", { screenshot: false }), scheduleCall("complete")] });
+      const made = await chat([call("observe", { screenshot: false }), followThrough({ condition: `${check} Done`, prompt: `${final} Type it` })], { conversation: main });
+      const id = parsed(made.results[1]!).id as string;
+      await status(true);
+      await runNow(api, id);
+      await poll(() => viewOf(api, main), view => said(view).length === 1, "the blocked line");
+      const waiting = await chat([followThrough({ name: "Send the report when the export finishes", condition: `${encoded({ nonce: "never", calls: [] })} Never` })]);
+
+      const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: "block", locale: "en-US" });
+      const [name, ...value] = localCookie.split("=");
+      await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+      const page = await context.newPage();
+      const onboarded = async () => {
+        const start = page.getByTestId("onboarding-start");
+        if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+      };
+      const open = async (chatID: number) => { await page.goto(`${origin}/#/c/${chatID}`); await page.reload(); await onboarded(); };
+      const card = (scheduleID: string) => page.locator(`[data-testid="schedule-card"][data-schedule="${scheduleID}"]`);
+      await page.goto(origin); await onboarded();
+
+      await open(main);
+      const note = page.getByTestId("follow-note");
+      await note.waitFor();
+      expect(await note.getAttribute("data-kind")).toBe("blocked");
+      expect(await note.locator(".follow-note-name").innerText()).toBe("Send the prompt to the Terminal agent");
+      expect(await note.locator(".follow-note-text").innerText()).toBe(`${hostName} is locked, so I can't carry on yet. I'll continue by myself once it's unlocked, so there's no need to tell me.`);
+      await card(id).getByTestId("schedule-card-summary").filter({ hasText: "Waiting for the Mac to unlock" }).waitFor();
+      if (shots) await page.screenshot({ path: join(shots, "follow-blocked-1280.png"), animations: "disabled" });
+      flags.add("done");
+      await status(false);
+      await poll(() => rowOf(api, id), row => row.state === "completed", "the final step");
+      await card(id).getByTestId("schedule-card-summary").filter({ hasText: "Done" }).waitFor();
+      await page.locator('[data-testid="agent-message"]').filter({ hasText: "RESULT final" }).last().waitFor();
+      if (shots) await page.screenshot({ path: join(shots, "follow-done-1280.png"), animations: "disabled" });
+
+      await open(waiting.id);
+      const summary = await card(parsed(waiting.results[0]!).id).getByTestId("schedule-card-summary").innerText();
+      expect(summary).toStartWith("Waiting · until ");
+
+      await poll(() => viewOf(api, expiring.id), view => said(view).length === 1, "the deadline line", 50_000);
+      await open(expiring.id);
+      await page.getByTestId("follow-note").filter({ hasText: "It didn't happen before the deadline, so I've stopped waiting." }).waitFor();
+      await card(parsed(expiring.results[0]!).id).getByTestId("schedule-card-summary").filter({ hasText: "Stopped waiting" }).waitFor();
+      if (shots) await page.screenshot({ path: join(shots, "follow-expired-1280.png"), animations: "disabled" });
+      await context.close();
+
+      const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block", colorScheme: "dark", hasTouch: true, isMobile: true });
+      await phone.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+      const mobile = await phone.newPage();
+      await mobile.goto(origin); await mobile.evaluate(() => localStorage.setItem("ox.language", "zh-Hans"));
+      await mobile.goto(`${origin}/#/c/${main}`); await mobile.reload();
+      const start = mobile.getByTestId("onboarding-start");
+      if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await mobile.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+      const zhNote = mobile.getByTestId("follow-note");
+      await zhNote.waitFor();
+      expect(await zhNote.locator(".follow-note-text").innerText()).toBe(`${hostName} 已锁屏，我暂时没法继续。解锁后我会自己接着做，不用再告诉我。`);
+      await mobile.locator(`[data-testid="schedule-card"][data-schedule="${id}"]`).getByTestId("schedule-card-summary").filter({ hasText: "已完成" }).waitFor();
+      expect(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      if (shots) await mobile.screenshot({ path: join(shots, "follow-zh-390-dark.png"), animations: "disabled" });
+      await phone.close();
     });
   } finally { await browser.close(); }
 }, 180_000);

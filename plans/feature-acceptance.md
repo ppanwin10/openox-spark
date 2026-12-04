@@ -4060,6 +4060,35 @@ For this round, run one at a time: computer use 21/21 and remote control 7/7. Ty
   - Task A took 36 steps, because the model looks at the screen again after nearly every action. Returning the new state from each step would roughly halve that.
   - The Desktop page's "using this Mac for “…”" quotes a long chat title cut mid-word, with no ellipsis; the chat title itself is cut without one.
 
+## Follow-through packet FT (decision 0057)
+
+**Request (2026-12-04, from the owner's review of the Main chat):** "these request should not be happened. also, the agent should be able to actively telling user that it is blocked when later the screen is locked, or it should tell user that it has completed the request, don't wait for the user to ask, it should automatically monitor the job and completed by its own and announce user". In that chat the agent asked twice whether to send a message the user had told it to send, said "I'm watching the terminal" with nothing watching, tried to wait inside a step, and asked to be told once the Mac was unlocked.
+
+**Behind `OPENOX_FOLLOW_THROUGH`** (default off; needs `OPENOX_MUSE_PARITY`):
+- **Guidance (`follow_through`):** do what was asked without re-confirming; a step that must wait for something checkable becomes a follow-through; never promise later work without one; steps can't sleep; a locked Mac is not a reason to ask the user to report back; plain words.
+- **No card** for a condition check the user asked for in a chat they started: interval up to 1 h, deadline within 24 h, current chat, no services, fewer than 3 pending. Scheduled, Goal, page, discovery and temporary runs keep the explicit card.
+- **Quiet checks:** each runs in a temporary chat with the chat's model, removed afterwards; no chat entries, chat-list row, notification or attention notice. A check may observe and open apps but not act, can't create more work, can't ask for approval, and ends quietly if the person uses the Mac. Its approval receipts share one key per follow-through.
+- **Final step:** when a check reports the condition met, the step runs in the user's chat as a hidden-prompt turn with the rules of the user's own turn (computer use, browser trust, cards for commit steps); its reply is pushed under the follow-through's name. It can't delete or pause its own follow-through; Ox marks it done.
+- **Blocked:** a locked Mac, OpenOx not running, a missing permission or computer use turned off is told once in the chat (a Host-written line, not model context) with a high-urgency notification. Ticks then wait without the model, and a change on the Mac checks at once. A Mac busy with another chat makes the step wait for the next check. Stop at the Mac pauses it and says so.
+- **Endings and restarts:** expiry and failures are told in the chat. A restart resumes an interrupted check and pauses an interrupted final step with a message. With the gate off, saved follow-throughs pause.
+- **Mac app:** while a follow-through that uses the Mac waits, the bridge holds a display-sleep assertion; the menu shows "Keeping this Mac awake for OpenOx" and "Let this Mac sleep".
+
+## Follow-through execution record
+
+- **FT-01–FT-10** (`computer-use.test.ts`, scripted model and the fixture bridge): 8 cases, all passing; each failed before the change or before its review fix.
+  - FT-01/02/10: the card without the gate and outside the bounds; none within them; the guidance.
+  - FT-03/04/05/09: a quiet check (only open_app and observe reach the bridge; act and new schedules refused; chat, list and notifications unchanged); met, the step in the chat with no user bubble and one notification named by the follow-through; the Mac kept awake meanwhile, and not for a follow-through that never used it.
+  - FT-06: Return in Terminal asks "Run a command" in the chat with an attention notification; the step's attempt to delete its own follow-through is refused.
+  - FT-07: locked, told once; no model requests while locked; unlocking carries on at once; a new lock is told again.
+  - FT-07b: Stop at the Mac pauses and says so; another chat holding the Mac makes the step wait; gate off pauses a saved one.
+  - FT-07c: repeated checks share one approval record, also after the chat is edited; a Stop at the Mac holds only its own step; a busy Mac that frees up mid-step completes once; a look at the screen doesn't clear a missing Accessibility; a step that types without looking is done once; pausing mid-step isn't an interruption.
+  - FT-08/08b: the deadline is told; a restart resumes a check but pauses an interrupted final step, also after a Host shutdown mid-step.
+- **Code review:** four passes found 14 problems, all fixed with tests: approval-history growth, a shutdown mid-step, a Mac busy with another chat, attention notices for hidden checks, Stop at the Mac, discovery runs, the gate turned off, then record conflicts (also after an edit), a stale stop, sticky retry and blocker flags, `finishing` left set by a pause, and a step that acted without looking being run again.
+- **Regression:** computer use, remote control, Computer page and notifications 51/51 on the final code.
+- **FT-11** (Chromium, app shell on): the card reads Waiting · until …, Waiting for the Mac to unlock, Done and Stopped waiting; the Host's lines in English (1280) and Chinese (390, dark), with no sideways overflow.
+- **FT-12** (the owner's real model, Gemini 3.8 Flash on Vertex, isolated Host with the owner's gates, fixture Terminal, recorded): "Tell the agent … once it's finished" got "…I'll wait for it to finish, send your message, and let you know here" and a follow-through without a card; a quiet check left nothing in the chat; when the agent finished, the message was typed, Run a command approved in the page, and the reply said it was sent. With the Mac locked, the reply said it would carry on once the Mac was back, the chat was told once that it was blocked, and unlocking carried on to the same end. All checks passed.
+- **Regression:** computer use, remote control, Computer page and notifications 47/47; the workspace, services and app-shell suites 475/477, with the 2 order-dependent tests passing alone.
+
 ## Computer page packet CP (decision 0054)
 
 `OPENOX_COMPUTER_PAGE` (default off): one Computer page (电脑) takes the Desktop entry's place and, in the Mac app, the Host Console window's.

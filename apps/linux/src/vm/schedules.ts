@@ -6,7 +6,8 @@ import { hostTimeZone, isoDate, nextOccurrence, parseISODate, recurrenceSummary,
 import { scheduleErrors, ScheduleStore, type Schedule, type ScheduleEdit, type ScheduleOutcome } from "./schedules-store";
 import { FunctionApprovals } from "./skills-approval";
 import { attentionTitle, preview } from "../notifications";
-import { assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, goalSoftBudgetEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, goalSoftBudgetEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { FollowThroughRuns, noticeBody, type Blocker, type FollowNotice } from "./follow-through";
 import { Approvals } from "./approvals";
 import { isObject, same } from "./services/support";
 
@@ -76,6 +77,20 @@ function editOf(body: Record<string, unknown>): ScheduleEdit {
   return { name, prompt, condition: condition as string | null, deadline: deadline as number | null, recurrence: parsed };
 }
 
+/** Decision 0057: what a follow-through may be without a card, because the user asked for it in this chat. */
+const followBounds = { seconds: 3_600, window: 24 * 3_600_000, pending: 3 };
+const checkIntent = (schedule: Schedule) => `This is a quiet follow-through check for a request in one of the user's chats. Nobody reads this run's reply.
+Wait condition: ${schedule.condition}
+Check it now by looking only: observe the screen with ox.computer.observe (bring an app to the front with ox.computer.open_app if you need to) or read pages. Don't click, type, send or change anything, and don't do the final step here.
+If the condition is true, call ox.schedule.complete({ purpose: "Condition met" }) and end with one sentence on what you saw; Ox then does the final step in the user's chat.
+If it's false, or you can't tell yet, end with one short line; Ox checks again later. Don't sleep or poll.
+For context only, the final step (don't do it now): ${schedule.prompt}`;
+const finalIntent = (schedule: Schedule, evidence: string) => `Follow-through: do this now for the user, as they asked earlier in this chat: ${schedule.prompt}
+A quiet check found what you were waiting for (${schedule.condition}). What it saw: ${evidence.trim().slice(0, 1_000) || "the condition is met"}
+Look again before you act, in case things changed. Don't ask the user to confirm what they already asked for; a card appears by itself when a step needs their approval.
+If the computer is locked or unavailable, say so in one sentence; Ox continues on its own once it's back, so don't ask the user to tell you.
+Don't delete or pause this follow-through; Ox marks it done when you finish. When you're done, tell the user in one or two sentences what you did.`;
+
 const intent = (schedule: Schedule) => schedule.condition === null ? schedule.prompt : `${schedule.prompt}
 
 This is a scheduled condition check. Stop condition: ${schedule.condition}
@@ -83,7 +98,11 @@ Check the condition now. If it is true, perform the requested final action and c
 If it is false, finish this check without completing the schedule; Ox will check again later. Do not sleep or poll inside this run.`;
 
 export const schedulesModule: VMFactory = (context: VMContext) => {
-  const store = new ScheduleStore(context.paths.state, () => context.emit({ type: "schedules" }));
+  const store = new ScheduleStore(context.paths.state, () => { context.emit({ type: "schedules" }); keepAwake(); });
+  const follows = FollowThroughRuns.for(context.paths.state);
+  /** Follow-through final steps under way in their chats, by schedule. */
+  const finals = new Set<string>();
+  let unwatch: (() => void) | undefined;
   const approvals = FunctionApprovals.for(context.paths.state);
   // Rich answers: one chat's schedule creates run one at a time, so the pending-check count (and its approval) can't be raced by parallel calls.
   const creating = new Map<number, Promise<unknown>>();
@@ -95,7 +114,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     return next;
   };
   const permissions = Approvals.for(context.paths.state);
-  const runs = new Map<number, { id: string; token: string; space?: SpaceScheduleBinding; goal?: GoalRun }>();
+  const runs = new Map<number, { id: string; token: string; space?: SpaceScheduleBinding; goal?: GoalRun; follow?: { met: boolean } }>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let work: Promise<void> | undefined;
   let active: { id: string; conversationId?: number; stopped?: boolean } | undefined;
@@ -103,6 +122,61 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   let chain: Promise<void> = Promise.resolve();
   const log = (error: unknown) => context.logs.warning("schedules", describe(error));
   const uuid = (id: number) => conversationUUID(context.settings().profile.id, id);
+  const following = (schedule: Schedule | undefined) => !!schedule?.followThrough && followThroughEnabled();
+  /** What keeps a follow-through that uses the Mac from looking at it, without asking the model. */
+  const blockerNow = (): Blocker | undefined => {
+    const computer = context.computer?.();
+    if (!computer) return "bridge";
+    if (!computer.agentEnabled) return "off";
+    const state = computer.desktop;
+    return !state.bridge ? "bridge" : state.locked ? "locked" : !state.screen ? "screen" : !state.accessibility ? "accessibility" : undefined;
+  };
+  function keepAwake() {
+    if (!followThroughEnabled() || store.failure) return;
+    context.computer?.()?.keepAwake(store.list().some(schedule => schedule.followThrough?.computer && ["active", "running"].includes(schedule.state)));
+  }
+  /** One message in the chat and one notification; the chat renders the message in the reader's language. */
+  async function tell(schedule: Schedule, notice: FollowNotice) {
+    const chat = schedule.conversationId;
+    if (chat === null) return;
+    context.logs.info("schedules", `follow-through id=${schedule.id} told=${notice.kind}${notice.kind === "blocked" ? `:${notice.reason}` : ""}`);
+    void context.chatNotice?.(chat, { ...notice, schedule: schedule.id, name: schedule.name, host: context.hostID, at: Date.now() })?.catch(log);
+    context.notify({ id: stableID(`follow-notice:${schedule.id}:${notice.kind}:${Date.now()}`), tag: `conversation-${chat}`, url: `/#/c/${chat}`,
+      urgency: notice.kind === "blocked" ? "high" : "normal", title: () => schedule.name, body: language => noticeBody(notice, context.hostID, language) });
+  }
+  async function tellBlocked(schedule: Schedule, reason: Blocker) {
+    if (schedule.followThrough?.blocked === reason) return;
+    const updated = await store.followUpdate(schedule.id, { blocked: reason });
+    if (updated) await tell(updated, { kind: "blocked", reason });
+  }
+  /** The Mac changed (unlocked, back, permission or switch on): a blocked follow-through checks again at once. */
+  async function resumeBlocked() {
+    if (!followThroughEnabled() || store.failure || blockerNow()) return;
+    let fired = false;
+    for (const schedule of store.list()) {
+      if (!schedule.followThrough?.blocked || schedule.state !== "active") continue;
+      await store.fireNow(schedule.id, Date.now()).then(() => { fired = true; }, log);
+    }
+    if (fired) void refresh();
+  }
+  /** Decision 0057: the follow-through's own final step doesn't remove or pause it; Ox marks it done when the step finishes. */
+  const finishingOwn = (call: FunctionCall, schedule: Schedule) => {
+    const run = follows.get(call.conversationId);
+    if (run?.phase === "final" && run.schedule === schedule.id) throw new OxError("invalid_state", "Ox marks this follow-through done itself when this step finishes, so it wasn't changed.",
+      "Don't delete or pause it; just tell the user what you did.");
+  };
+  /** A run's outcome, or "attention" if it waits on a card the user can't see. */
+  async function settled(profile: LinuxProfile, conversationId: number, run: ReturnType<VMContext["submit"]>) {
+    let poll: ReturnType<typeof setInterval> | undefined;
+    const attention = new Promise<"attention">(resolve => {
+      poll = setInterval(() => { if (profile.pendingPrompt(conversationId)) resolve("attention"); }, 200);
+    });
+    try {
+      const value = await Promise.race([run, attention]);
+      if (value === "attention") { await profile.stop(conversationId).catch(log); await run.catch(() => {}); }
+      return value;
+    } finally { clearInterval(poll); }
+  }
 
   const result = (schedule: Schedule) => ({
     id: schedule.id, name: schedule.name, prompt: schedule.prompt, status: schedule.state, enabled: schedule.state === "active" || schedule.state === "running",
@@ -115,12 +189,14 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     ...(schedule.lastOutcome ? { lastOutcome: schedule.lastOutcome.kind, ...(schedule.lastOutcome.kind === "failed" ? { lastError: schedule.lastOutcome.message } : {}) } : {}),
     ...(schedule.lastConversationId !== null ? { lastConversationId: uuid(schedule.lastConversationId) } : {}),
     ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.lastReport ? { lastReport: schedule.lastReport } : {}),
+    ...(schedule.followThrough ? { followThrough: true, ...(schedule.followThrough.blocked ? { blocked: schedule.followThrough.blocked } : {}) } : {}),
   });
   const row = (schedule: Schedule) => ({ id: schedule.id, name: schedule.name, prompt: schedule.prompt, recurrence: schedule.recurrence, summary: recurrenceSummary(schedule.recurrence), state: schedule.state,
     condition: schedule.condition, deadline: schedule.deadline,
     nextFireAt: schedule.nextFireAt, lastRunAt: schedule.lastRunAt, lastOutcome: schedule.lastOutcome?.kind ?? null,
     lastError: schedule.lastOutcome?.kind === "failed" ? schedule.lastOutcome.message : null, conversationId: schedule.lastConversationId ?? schedule.conversationId,
     runs: schedule.runs ?? [],
+    ...(schedule.followThrough ? { followThrough: { ...schedule.followThrough } } : {}),
     ...(schedule.space ? { space: schedule.space, lastCommit: schedule.lastCommit ?? null, modelAvailable: !!context.defaultModel() } : {}),
     ...(schedule.goal ? { goal: schedule.goal, limits: limits(), lastReport: schedule.lastReport ?? null,
       modelAvailable: context.providers.configured(schedule.goal.model.provider) && !!context.providers.models.getModel(schedule.goal.model.provider, schedule.goal.model.modelId) } : {}) });
@@ -238,9 +314,96 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     finally { clearInterval(poll); clearTimeout(deadline); }
   }
 
-  async function execute(schedule: Schedule, token: string): Promise<{ outcome: ScheduleOutcome; conversationId?: number }> {
+  /** A quiet follow-through check: a temporary chat that only looks; when the condition is met, the step runs in the user's chat. */
+  async function followCheck(schedule: Schedule, token: string): Promise<{ outcome: ScheduleOutcome; conversationId?: number; detached?: true }> {
+    const profile = context.profile(), chat = schedule.conversationId!;
+    const summary = await profile.summary(chat).catch(() => undefined);
+    if (!summary) return { outcome: failed("The chat this follow-through belongs to is gone.") };
+    // One permission receipt per follow-through, not one per check.
+    if (museParityEnabled()) await permissions.backgroundDecision(context, `ox.schedule.execute:${schedule.id}`, `follow:${schedule.id}`, false);
+    const model = summary.model ?? context.defaultModel();
+    if (!model) return { outcome: failed("Choose a default model in Settings so this follow-through can check."), conversationId: chat };
+    const conversationId = await profile.create(model, { temporary: true });
+    const run = follows.begin(conversationId, { schedule: schedule.id, chat, phase: "check" }), state = { met: false };
+    let outcome: Awaited<ReturnType<typeof settled>>;
+    try {
+      await profile.rename(conversationId, schedule.name).catch(log);
+      runs.set(conversationId, { id: schedule.id, token, follow: state });
+      outcome = await settled(profile, conversationId, context.submit(conversationId, checkIntent(schedule), [], { schedule: schedule.name }, crypto.randomUUID(),
+        { id: schedule.id, followUp: true, audit: { key: `follow:${schedule.id}:${chat}`, conversation: chat }, active: () => { const current = store.get(schedule.id); return !closed && current?.state === "running" && current.token === token; } }));
+    } finally {
+      runs.delete(conversationId);
+      follows.end(conversationId, run);
+      await profile.remove(conversationId).catch(log);
+    }
+    if (run.computer) await store.followUpdate(schedule.id, { computer: true });
+    const current = store.get(schedule.id) ?? schedule;
+    // Stop at the Mac: the person doesn't want it used for this now, so it pauses until resumed from its card.
+    if (run.stopped) { await tell(current, { kind: "stopped" }); return { outcome: { kind: "cancelled" }, conversationId: chat }; }
+    if (run.blocked) { await tellBlocked(current, run.blocked); return { outcome: { kind: "succeeded" }, conversationId: chat }; }
+    if (outcome === "attention") return { outcome: failed("A check needed an approval, and checks can't ask for one."), conversationId: chat };
+    if (outcome.outcome === "cancelled") return { outcome: { kind: "cancelled" }, conversationId: chat };
+    if (outcome.outcome !== "completed") return { outcome: failed(outcome.error || "The check failed."), conversationId: chat };
+    if (current.followThrough?.blocked) await store.followUpdate(schedule.id, { blocked: null });
+    if (!state.met) return { outcome: { kind: "succeeded" }, conversationId: chat };
+    finals.add(schedule.id);
+    void finish(schedule, token, outcome.text ?? "").finally(() => { finals.delete(schedule.id); void refresh(); });
+    return { outcome: { kind: "succeeded" }, conversationId: chat, detached: true };
+  }
+
+  /** The follow-through's step, in the user's chat with its own rules; its reply is the announcement. */
+  async function finish(schedule: Schedule, token: string, evidence: string) {
+    const profile = context.profile(), chat = schedule.conversationId!;
+    const live = () => { const current = store.get(schedule.id); return !closed && current?.state === "running" && current.token === token; };
+    // Unset when nothing should be written: the Host is closing (so a restart pauses it as interrupted), or the person paused or deleted it.
+    let outcome: ScheduleOutcome | undefined;
+    try {
+      await store.finishing(schedule.id, token, true);
+      while (live() && profile.busy(chat)) await Bun.sleep(1_000);
+      if (!live()) return;
+      const run = follows.begin(chat, { schedule: schedule.id, chat, phase: "final" });
+      let result: Awaited<ReturnType<VMContext["submit"]>>;
+      try { result = await context.continueChat!(chat, finalIntent(schedule, evidence), { title: schedule.name }); }
+      finally { follows.end(chat, run); }
+      if (!live()) return;
+      if (run.computer) await store.followUpdate(schedule.id, { computer: true });
+      if (run.stopped) { outcome = { kind: "cancelled" }; return; }
+      if (run.blocked) {
+        // The step couldn't run: wait again. The reply said why, so the chat isn't told twice.
+        await store.followUpdate(schedule.id, { blocked: run.blocked });
+        if (result.outcome !== "completed") await tell(store.get(schedule.id) ?? schedule, { kind: "blocked", reason: run.blocked });
+        outcome = { kind: "succeeded" };
+        return;
+      }
+      // Another chat had the Mac: try again at the next check.
+      if (run.retry) { outcome = { kind: "succeeded" }; return; }
+      if (result.outcome === "completed") { await store.complete(schedule.id, token, Date.now(), true); outcome = { kind: "succeeded" }; return; }
+      outcome = result.outcome === "cancelled" ? { kind: "cancelled" } : failed(result.error || "The final step failed.");
+      if (outcome.kind === "failed") await tell(schedule, { kind: "failed", message: outcome.message });
+    } catch (error) {
+      if (!live()) return;
+      const message = describe(error);
+      outcome = failed(message);
+      await tell(schedule, { kind: "failed", message });
+    } finally {
+      if (outcome) {
+        if (store.get(schedule.id)?.followThrough?.finishing) await store.finishing(schedule.id, null, false).catch(log);
+        const wasRunning = store.get(schedule.id)?.state === "running";
+        await store.record(schedule.id, token, outcome, chat, Date.now()).catch(log);
+        const ended = store.get(schedule.id);
+        if (wasRunning && ended?.state === "expired") await tell(ended, { kind: "expired" });
+      }
+      context.logs.info("schedules", `follow-through id=${schedule.id} final=${store.get(schedule.id)?.state ?? "deleted"}`);
+    }
+  }
+
+  async function execute(schedule: Schedule, token: string): Promise<{ outcome: ScheduleOutcome; conversationId?: number; detached?: true }> {
     const profile = context.profile();
     let conversationId: number | undefined;
+    if (following(schedule)) {
+      try { return await followCheck(schedule, token); }
+      catch (error) { return { outcome: failed(describe(error)), conversationId: schedule.conversationId ?? undefined }; }
+    }
     try {
       let goal: Goal | undefined;
       if (schedule.goal) {
@@ -280,15 +443,27 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     for (const due of store.due(Date.now())) {
       if (closed || context.contentBlocked?.()) return;
       if (store.get(due.id)?.state !== "active") continue;
+      const waiting = store.get(due.id) ?? due;
+      // With the gate off, a saved follow-through doesn't run as an ordinary schedule; it pauses until the gate is back.
+      if (waiting.followThrough && !followThroughEnabled()) { await store.setEnabled(due.id, false, Date.now()).catch(log); continue; }
+      if (following(waiting) && waiting.followThrough!.computer) {
+        // Decision 0057: while the Mac can't be used, a follow-through that needs it waits without asking the model; the chat hears it once.
+        const blocker = blockerNow();
+        if (blocker) { await tellBlocked(waiting, blocker).catch(log); await store.defer(due.id, Date.now()).catch(log); continue; }
+      }
       active = { id: due.id };
       let token: string;
       try { token = await store.claim(due.id, Date.now()); }
       catch (error) { active = undefined; log(error); continue; }
-      const { outcome, conversationId } = await execute(store.get(due.id) ?? due, token);
+      const { outcome, conversationId, detached } = await execute(store.get(due.id) ?? due, token);
       active = undefined;
       if (closed) return;
+      if (detached) continue;
       await store.record(due.id, token, outcome, conversationId ?? null, Date.now()).catch(log);
       context.logs.info("schedules", `run id=${due.id} conversation=${conversationId ?? "none"} outcome=${outcome.kind}`);
+      const recorded = store.get(due.id);
+      if (following(recorded) && outcome.kind === "failed") { await tell(recorded!, { kind: "failed", message: outcome.message }); continue; }
+      if (following(recorded) && recorded!.state === "expired") { await tell(recorded!, { kind: "expired" }); continue; }
       if (outcome.kind === "failed") {
         const name = (store.get(due.id) ?? due).name, message = outcome.message;
         context.logs.warning("schedules", `schedule needs attention id=${due.id}: ${message}`);
@@ -300,7 +475,9 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
 
   async function update() {
     if (!started || closed || store.failure || context.contentBlocked?.()) return;
+    const expiring = store.list().filter(schedule => following(schedule) && schedule.state === "active" && schedule.deadline !== null && schedule.deadline <= Date.now());
     await store.expire(Date.now()).catch(log);
+    for (const schedule of expiring) if (store.get(schedule.id)?.state === "expired") await tell(schedule, { kind: "expired" });
     if (active?.conversationId !== undefined) {
       const state = store.get(active.id)?.state;
       if (state !== "running" && state !== "completed") stop(context.profile(), active.conversationId);
@@ -327,6 +504,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     handlers: {
       "ox.schedule.create": call => serialCreate(call, async () => {
         ready();
+        if (follows.check(call.conversationId)) throw new OxError("permission_denied", "A follow-through check can't set up more work.", "Finish this check; Ox checks again later.");
         const input = call.args as CreateInput;
         if (input.goalId !== undefined) {
           if (!proactiveAgentEnabled() || evidenceOnlyEnabled() && !evidenceGoalChecksEnabled()) throw new OxError("not_supported", "Goal follow-through is unavailable in this Host mode.");
@@ -393,11 +571,20 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         const pendingChecks = store.list().filter(item => item.conversationId === call.conversationId && item.recurrence.type === "once" && item.state === "active").length;
         // Anything else the agent creates (recurring without a Goal, for another chat) also asks; a Goal watch keeps its own designed scope.
         const followUp = recurrence.type === "once" && input.conversation === "current" && next - now <= 7 * 86_400_000 && pendingChecks < 3;
+        // Decision 0057: wait-then-act the user asked for in this chat they started is a follow-through, without a card within its bounds.
+        const pendingFollows = store.list().filter(item => item.conversationId === call.conversationId && item.followThrough && ["active", "running"].includes(item.state)).length;
+        const followThrough = followThroughEnabled() && condition !== null && recurrence.type === "interval" && recurrence.seconds <= followBounds.seconds
+          && input.conversation === "current" && !input.services?.length && deadline !== null && deadline - now <= followBounds.window && pendingFollows < followBounds.pending
+          && !permissions.scheduled(call) && !context.goalTask?.(call.conversationId) && !call.page && !(await permissions.discoveryRun?.(call.conversationId))
+          && !(await context.profile().summary(call.conversationId)).temporary;
         const beyondFollowUp = richAnswersEnabled() && assistantVoiceEnabled() && input.goalId === undefined && !followUp;
-        await approvals.require(call, { action: "ox.schedule.create", title: "Create a schedule", ...beyondFollowUp ? { explicit: true } : {},
+        if (!followThrough) await approvals.require(call, { action: "ox.schedule.create", title: "Create a schedule", ...beyondFollowUp ? { explicit: true } : {},
           args: { ...call.args, ...(recurrence.type === "daily" || recurrence.type === "weekly" ? { timeZone: recurrence.timeZone } : {}) } });
+        const usedComputer = context.computer?.()?.agentTask?.conversation === call.conversationId;
         const { schedule } = await store.create({ name: input.name, prompt: input.prompt, services: input.services ?? [], condition, deadline,
-          conversationId: input.conversation === "current" ? call.conversationId : null, recurrence }, Date.now());
+          conversationId: input.conversation === "current" ? call.conversationId : null, recurrence,
+          ...(followThrough ? { followThrough: { computer: usedComputer, blocked: null, finishing: false } } : {}) }, Date.now());
+        if (followThrough) await permissions.set(`ox.schedule.execute:${schedule.id}`, "allow");
         // A one-time follow-up the user asked for in this chat carries consent for that single run, as creating a Goal watch does.
         if (assistantVoiceEnabled() && recurrence.type === "once" && input.conversation === "current" && !input.services?.length && condition === null)
           await permissions.set(`ox.schedule.execute:${schedule.id}`, "allow");
@@ -408,6 +595,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       "ox.schedule.complete": async call => {
         const run = runs.get(call.conversationId);
         if (!run) throw new OxError("invalid_state", "Only an active scheduled check can complete its own schedule.", "If the condition is false, finish this check without calling ox.schedule.complete.");
+        // A follow-through check only reports the condition; the step itself runs in the user's chat.
+        if (run.follow) { run.follow.met = true; context.logs.info("schedules", `follow-through id=${run.id} met`); return { id: run.id, completed: true }; }
         await store.complete(run.id, run.token, Date.now());
         context.logs.info("schedules", `complete id=${run.id} conversation=${call.conversationId}`);
         void refresh();
@@ -416,6 +605,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       "ox.schedule.list": async () => { ready(); return store.list().map(result); },
       "ox.schedule.delete": async call => {
         const schedule = owned(String(call.args.id));
+        finishingOwn(call, schedule);
         await approvals.require(call, { action: "ox.schedule.delete", title: "Delete a schedule", args: { purpose: call.args.purpose, id: schedule.id, name: schedule.name } });
         await store.delete(schedule.id);
         context.logs.info("schedules", `delete id=${schedule.id}`);
@@ -424,6 +614,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       },
       "ox.schedule.enable": async call => {
         const schedule = owned(String(call.args.id));
+        finishingOwn(call, schedule);
         const enabled = call.args.enabled === true;
         await approvals.require(call, { action: "ox.schedule.enable", title: "Change a schedule", args: { purpose: call.args.purpose, id: schedule.id, name: schedule.name, enabled } });
         const updated = await store.setEnabled(schedule.id, enabled, Date.now());
@@ -532,6 +723,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       },
     } : {}),
     conversationReplaced: async (source, replacement) => { await store.rebind(source, replacement); },
+    quietRun: (id: number) => follows.check(id),
     permissionSchedules: async () => { ready(); return store.list().map(schedule => ({ id: schedule.id, name: schedule.name })); },
     conversationWatches: async id => {
       ready();
@@ -622,19 +814,27 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       closed = false;
       try {
         await store.load();
-        const recovered = await store.recover();
-        if (recovered) context.logs.warning("schedules", `paused ${recovered} interrupted scheduled check(s)`);
+        const recovered = await store.recover(followThroughEnabled());
+        if (recovered) context.logs.warning("schedules", `recovered ${recovered} interrupted scheduled check(s)`);
+        for (const schedule of store.list()) {
+          if (!following(schedule) || schedule.state !== "paused" || !schedule.followThrough!.finishing) continue;
+          await tell(schedule, { kind: "interrupted" });
+          await store.finishing(schedule.id, null, false);
+        }
       } catch (error) { context.logs.error("schedules", describe(error)); }
+      if (followThroughEnabled()) unwatch = context.computer?.()?.watchDesktop(() => void resumeBlocked().catch(log));
       started = true;
+      keepAwake();
       void refresh();
     },
     close: async () => {
       closed = true;
+      unwatch?.();
       if (timer) clearTimeout(timer);
       timer = undefined;
       await chain;
       await work;
     },
-    content: { busy: () => !!work || !!active, snapshot: () => store.contentSnapshot(), reset: expected => store.resetContent(expected["vm/state/schedules.json"]) },
+    content: { busy: () => !!work || !!active || finals.size > 0, snapshot: () => store.contentSnapshot(), reset: expected => store.resetContent(expected["vm/state/schedules.json"]) },
   };
 };

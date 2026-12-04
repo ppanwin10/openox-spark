@@ -66,6 +66,8 @@ export const voiceInputEnabled = () => process.env.OPENOX_VOICE_INPUT === "1";
 export const shoppingEnabled = () => searchEnginesEnabled() && process.env.OPENOX_SHOPPING === "1";
 export const multiBrowserEnabled = () => browserJobsEnabled() && process.env.OPENOX_MULTI_BROWSER === "1";
 export const richAnswersEnabled = () => assistantVoiceEnabled() && process.env.OPENOX_RICH_ANSWERS === "1";
+/** Decision 0057: a wait-then-act request becomes quiet checks; the step runs in the chat, and a block or an ending is told once. */
+export const followThroughEnabled = () => museParityEnabled() && process.env.OPENOX_FOLLOW_THROUGH === "1";
 export const agentPresenceEnabled = () => museParityEnabled() && process.env.OPENOX_AGENT_PRESENCE === "1";
 export const assistantVoiceEnabled = () => museParityEnabled() && process.env.OPENOX_ASSISTANT_VOICE === "1";
 export const learnedSkillsEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_LEARNED_SKILLS === "1";

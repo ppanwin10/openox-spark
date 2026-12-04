@@ -481,6 +481,26 @@
         }
       }
     },
+    "Keeping this Mac awake for OpenOx": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenOx 正在让这台 Mac 保持唤醒"
+          }
+        }
+      }
+    },
+    "Let this Mac sleep": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许这台 Mac 睡眠"
+          }
+        }
+      }
+    },
     "Main chat": {
       "localizations": {
         "zh-Hans": {

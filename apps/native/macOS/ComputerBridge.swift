@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreImage
 import CoreMedia
 import ImageIO
+import IOKit.pwr_mgt
 import ScreenCaptureKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -40,7 +41,13 @@ final class ComputerBridge {
     private var cancelledCommands: Set<String> = []
     private var agentStops = 0
     private let localInput = LocalInput()
-    private lazy var statusItem = RemoteControlStatusItem(stop: { [weak self] in self?.stopSessions() }, stopAgent: { [weak self] in self?.stopAgent() })
+    /// Decision 0057: the Host has a follow-through waiting that needs this Mac, so the display stays awake (and the Mac doesn't lock itself)
+    /// until it's done, unless the person chooses to let the Mac sleep.
+    private var awakeWanted = false
+    private var sleepAllowed = false
+    private var awakeAssertion: IOPMAssertionID = 0
+    private lazy var statusItem = RemoteControlStatusItem(stop: { [weak self] in self?.stopSessions() }, stopAgent: { [weak self] in self?.stopAgent() },
+                                                          allowSleep: { [weak self] in self?.allowSleep() })
 
     func start(localHost: LocalHost) {
         guard loop == nil else { return }
@@ -97,6 +104,24 @@ final class ComputerBridge {
         showIndicators()
     }
 
+    private func applyAwake() {
+        let keep = awakeWanted && !sleepAllowed
+        if keep, awakeAssertion == 0 {
+            var assertion: IOPMAssertionID = 0
+            if IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                           "OpenOx is finishing a request" as CFString, &assertion) == kIOReturnSuccess { awakeAssertion = assertion }
+        } else if !keep, awakeAssertion != 0 {
+            IOPMAssertionRelease(awakeAssertion)
+            awakeAssertion = 0
+        }
+    }
+
+    func allowSleep() {
+        sleepAllowed = true
+        applyAwake()
+        showIndicators()
+    }
+
     private func sendLocalInput() {
         guard agentChat != nil else { return }
         socket?.send(.string(#"{"type":"local-input"}"#)) { _ in }
@@ -142,13 +167,16 @@ final class ComputerBridge {
         remoteOn = false
         controllers = []
         agentChat = nil
+        awakeWanted = false
+        sleepAllowed = false
+        applyAwake()
         showIndicators()
     }
 
     /// The menu bar item while remote control is on or the agent uses the Mac; a floating notice while a device is connected,
     /// and another, below it, while the agent works. Only then does the bridge watch for the person's own mouse and keys.
     private func showIndicators() {
-        statusItem.update(on: remoteOn, controllers: controllers, agent: agentChat)
+        statusItem.update(on: remoteOn, controllers: controllers, agent: agentChat, awake: awakeAssertion != 0)
         if controllers.isEmpty { notice.hide() } else {
             notice.show(text: String(localized: "Controlled from \(controllers.joined(separator: ", "))"), name: "bridge.controllers", stopName: "bridge.stop") { [weak self] in self?.stopSessions() }
         }
@@ -178,6 +206,11 @@ final class ComputerBridge {
             showIndicators()
         case "agent":
             agentChat = message["on"] as? Bool != true ? nil : message["mainChat"] as? Bool == true ? String(localized: "Main chat") : message["chat"] as? String ?? ""
+            showIndicators()
+        case "awake":
+            awakeWanted = message["on"] as? Bool == true
+            if !awakeWanted { sleepAllowed = false }
+            applyAwake()
             showIndicators()
         case "permissions":
             requestPermissions()
@@ -710,14 +743,16 @@ final class RemoteControlStatusItem: NSObject {
     private var item: NSStatusItem?
     private let stop: () -> Void
     private let stopAgent: () -> Void
+    private let allowSleep: () -> Void
 
-    init(stop: @escaping () -> Void, stopAgent: @escaping () -> Void) {
+    init(stop: @escaping () -> Void, stopAgent: @escaping () -> Void, allowSleep: @escaping () -> Void) {
         self.stop = stop
         self.stopAgent = stopAgent
+        self.allowSleep = allowSleep
     }
 
-    func update(on: Bool, controllers: [String], agent: String?) {
-        guard on || agent != nil else {
+    func update(on: Bool, controllers: [String], agent: String?, awake: Bool = false) {
+        guard on || agent != nil || awake else {
             if let item { NSStatusBar.system.removeStatusItem(item) }
             item = nil
             return
@@ -738,6 +773,11 @@ final class RemoteControlStatusItem: NSObject {
             menu.addItem(NSMenuItem(title: String(localized: "Controlled from \(controllers.joined(separator: ", "))"), action: nil, keyEquivalent: ""))
             menu.addItem(action(String(localized: "Stop"), #selector(stopSessions)))
         }
+        if awake {
+            if agent != nil || on { menu.addItem(.separator()) }
+            menu.addItem(NSMenuItem(title: String(localized: "Keeping this Mac awake for OpenOx"), action: nil, keyEquivalent: ""))
+            menu.addItem(action(String(localized: "Let this Mac sleep"), #selector(letSleep)))
+        }
         item.menu = menu
     }
 
@@ -754,6 +794,10 @@ final class RemoteControlStatusItem: NSObject {
     @objc private func stopAgentTask() {
         stopAgent()
     }
+
+    @objc private func letSleep() {
+        allowSleep()
+    }
 }
 
 #if DEBUG
@@ -762,7 +806,7 @@ extension ComputerBridge {
     var debugIndicators: String {
         let menu = statusItem.debugMenu
         let state: [String: Any] = ["on": remoteOn, "controllers": controllers, "agent": agentChat as Any? ?? NSNull(), "menu": menu.map(\.title), "enabled": menu.map(\.isEnabled),
-                                    "notice": notice.isVisible, "agentNotice": agentNotice.isVisible, "watchingInput": localInput.watching]
+                                    "notice": notice.isVisible, "agentNotice": agentNotice.isVisible, "watchingInput": localInput.watching, "awake": awakeAssertion != 0]
         return (try? JSONSerialization.data(withJSONObject: state, options: .sortedKeys)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 

@@ -5,10 +5,13 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { nextOccurrence, validRecurrence, validTimeZone, type Recurrence } from "./schedules-recurrence";
 import { contentState, resetSource, syncContentState } from "./content-state";
+import type { Blocker } from "./follow-through";
 
 export type ScheduleState = "active" | "running" | "paused" | "completed" | "expired";
 export type SpaceCommit = { fileId: string; requestId: string; revision: number; fingerprint: string; at: string; submissionId: string };
 export type ScheduleOutcome = { kind: "succeeded"; commit?: SpaceCommit; report?: GoalRunReport } | { kind: "cancelled" } | { kind: "failed"; message: string };
+/** Decision 0057: a condition check the user asked for in a chat; checks run quietly and the step runs in that chat. */
+export type FollowThrough = { computer: boolean; blocked: Blocker | null; finishing: boolean };
 export interface Schedule {
   id: string; name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null;
   recurrence: Recurrence; nextFireAt: number | null; state: ScheduleState; token: string | null; createdAt: number;
@@ -18,9 +21,10 @@ export interface Schedule {
   lastProgressReport?: Extract<GoalRunReport, { outcome: "updated" }>;
   /** Newest first; the last `scheduleLimits.runs` runs, for the scheduled-task dialog's run history. */
   runs?: ScheduleRun[];
+  followThrough?: FollowThrough;
 }
 export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"] };
-export interface ScheduleDraft { name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null; recurrence: Recurrence; space?: SpaceScheduleBinding; goal?: GoalTaskBinding }
+export interface ScheduleDraft { name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null; recurrence: Recurrence; space?: SpaceScheduleBinding; goal?: GoalTaskBinding; followThrough?: FollowThrough }
 export interface ScheduleEdit { name: string; prompt: string; condition: string | null; deadline: number | null; recurrence: Recurrence }
 
 export const scheduleLimits = { count: 100, text: 10_000, outcome: 500, requests: 1_000, runs: 20 };
@@ -39,6 +43,11 @@ const formatOf = (schedules: readonly Schedule[]) => schedules.some(schedule => 
   || schedule.lastOutcome?.kind === "succeeded" && schedule.lastOutcome.report !== undefined) ? 2 : 1;
 const text = (value: unknown, maximum: number) => typeof value === "string" && !!value.trim() && value.length <= maximum;
 const instant = (value: unknown) => value === null || (typeof value === "number" && Number.isFinite(value));
+const blockers = ["locked", "bridge", "screen", "accessibility", "off"];
+const followThroughValid = (schedule: Schedule) => schedule.followThrough === undefined || !!schedule.followThrough && typeof schedule.followThrough === "object"
+  && typeof schedule.followThrough.computer === "boolean" && typeof schedule.followThrough.finishing === "boolean"
+  && (schedule.followThrough.blocked === null || blockers.includes(schedule.followThrough.blocked))
+  && schedule.condition !== null && schedule.conversationId !== null && schedule.goal === undefined && schedule.space === undefined;
 const commitSchema = Type.Object({
   fileId: Type.String({ minLength: 1, maxLength: 512 }), requestId: Type.String({ format: "uuid" }), submissionId: Type.String({ format: "uuid" }),
   revision: Type.Integer({ minimum: 1 }), fingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }), at: Type.String({ format: "date-time" }),
@@ -60,7 +69,8 @@ function validated(schedules: Schedule[]) {
       && (outcome === null || ["succeeded", "cancelled"].includes(outcome.kind) || (outcome.kind === "failed" && text(outcome.message, scheduleLimits.outcome)))
       && !!schedule.recurrence && validRecurrence(schedule.recurrence)
       && (schedule.runs === undefined || Array.isArray(schedule.runs) && schedule.runs.length <= scheduleLimits.runs
-        && schedule.runs.every(run => typeof run?.at === "number" && Number.isFinite(run.at) && ["succeeded", "cancelled", "failed"].includes(run.outcome)));
+        && schedule.runs.every(run => typeof run?.at === "number" && Number.isFinite(run.at) && ["succeeded", "cancelled", "failed"].includes(run.outcome)))
+      && followThroughValid(schedule);
     if (!valid || schedule.space !== undefined && !Value.Check(spaceScheduleSchema, schedule.space)
       || schedule.lastCommit !== undefined && !Value.Check(commitSchema, schedule.lastCommit)
       || schedule.goal !== undefined && (!Value.Check(goalTaskSchema, schedule.goal) || !validTimeZone(schedule.goal.timeZone) || schedule.space !== undefined || schedule.conversationId !== null)
@@ -243,8 +253,43 @@ export class ScheduleStore {
       }
       schedule.state = value ? "active" : "paused";
       schedule.token = null;
+      if (schedule.followThrough) schedule.followThrough = { ...schedule.followThrough, ...(value ? { blocked: null } : {}), finishing: false };
       await this.save(schedules);
       return structuredClone(schedule);
+    });
+  }
+
+  /** Follow-through: the final step is under way in the chat, so a restart pauses it rather than checking again. */
+  finishing(id: string, token: string | null, value: boolean) {
+    return this.mutate(async schedules => {
+      const schedule = ScheduleStore.find(schedules, id);
+      if (!schedule.followThrough || token !== null && (schedule.state !== "running" || schedule.token !== token)) throw scheduleErrors.invalid();
+      schedule.followThrough = { ...schedule.followThrough, finishing: value };
+      await this.save(schedules);
+    });
+  }
+
+  /** Follow-through: what keeps it from carrying on (null once it can), and whether it has used the Mac. */
+  followUpdate(id: string, change: { blocked?: Blocker | null; computer?: true }) {
+    return this.mutate(async schedules => {
+      const schedule = schedules.find(entry => entry.id === id);
+      if (!schedule?.followThrough) return undefined;
+      const next = { ...schedule.followThrough, ...change };
+      if (next.blocked === schedule.followThrough.blocked && next.computer === schedule.followThrough.computer) return structuredClone(schedule);
+      schedule.followThrough = next;
+      await this.save(schedules);
+      return structuredClone(schedule);
+    });
+  }
+
+  /** Follow-through: a tick while still blocked waits for the next one without a check. */
+  defer(id: string, now: number) {
+    return this.mutate(async schedules => {
+      const schedule = ScheduleStore.find(schedules, id);
+      if (schedule.state !== "active") return;
+      schedule.nextFireAt = nextOccurrence(schedule.recurrence, now) ?? null;
+      if (schedule.nextFireAt === null) Object.assign(schedule, { state: "expired", token: null });
+      await this.save(schedules);
     });
   }
 
@@ -265,6 +310,7 @@ export class ScheduleStore {
       if (schedule.state !== "active" || (schedule.deadline !== null && schedule.deadline <= now)) throw scheduleErrors.missing();
       const token = crypto.randomUUID();
       Object.assign(schedule, { state: "running", token, lastConversationId: null });
+      if (schedule.followThrough) schedule.followThrough = { ...schedule.followThrough, finishing: false };
       await this.save(schedules);
       return token;
     });
@@ -279,10 +325,12 @@ export class ScheduleStore {
     });
   }
 
-  complete(id: string, token: string, now: number) {
+  /** `finished`: a follow-through's step already ran in its chat, so it's done even if the deadline passed meanwhile. */
+  complete(id: string, token: string, now: number, finished = false) {
     return this.mutate(async schedules => {
       const schedule = schedules.find(entry => entry.id === id);
-      if (!schedule || schedule.state !== "running" || schedule.token !== token || schedule.condition === null || (schedule.deadline !== null && schedule.deadline <= now)) throw scheduleErrors.invalid();
+      if (!schedule || schedule.state !== "running" || schedule.token !== token || schedule.condition === null
+        || (!finished && schedule.deadline !== null && schedule.deadline <= now)) throw scheduleErrors.invalid();
       Object.assign(schedule, { state: "completed", token: null, nextFireAt: null });
       await this.save(schedules);
     });
@@ -311,7 +359,8 @@ export class ScheduleStore {
     return this.mutate(async schedules => {
       let changed = false;
       for (const schedule of schedules) {
-        if (!enabled(schedule) || schedule.deadline === null || schedule.deadline > now) continue;
+        // A follow-through's step is under way in its chat; it completes or records its own outcome.
+        if (!enabled(schedule) || schedule.deadline === null || schedule.deadline > now || schedule.followThrough?.finishing) continue;
         Object.assign(schedule, { state: "expired", token: null, nextFireAt: null });
         changed = true;
       }
@@ -319,10 +368,12 @@ export class ScheduleStore {
     });
   }
 
-  recover() {
+  /** `followThrough`: the gate is on, so a follow-through's quiet check (it only looks) goes back to waiting; its final step may or may not have happened, so that pauses. */
+  recover(followThrough = false) {
     return this.mutate(async schedules => {
       const running = schedules.filter(schedule => schedule.state === "running");
-      for (const schedule of running) Object.assign(schedule, { state: "paused", token: null, lastOutcome: { kind: "failed", message: interrupted } });
+      for (const schedule of running) Object.assign(schedule, followThrough && schedule.followThrough && !schedule.followThrough.finishing ? { state: "active", token: null }
+        : { state: "paused", token: null, lastOutcome: { kind: "failed", message: interrupted } });
       if (running.length) await this.save(schedules);
       return running.length;
     });

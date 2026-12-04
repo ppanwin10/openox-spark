@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunOutcome, type StreamUpdate } from "@openox/agent/linux";
-import { localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, followThroughEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, localMachines, machinePrefix, withSendTimes, withoutMachine } from "./providers";
 import { MediaClient } from "./media";
@@ -201,6 +201,8 @@ export class Host {
       spaceTask: call => host.vm!.spaceTask(call),
       goalTask: id => host.vm!.goalTask(id),
       computer: () => host.computer,
+      continueChat: (id, text, follow) => host.submitTask(false, id, text, [], { continuation: true }, crypto.randomUUID(), undefined, undefined, undefined, { trusted: true, title: follow.title }),
+      chatNotice: (id, notice) => host.profile.postNotice(id, notice),
     };
     host.vm = await createVM(context, factories);
     if (host.dataControls.pending) {
@@ -219,6 +221,7 @@ export class Host {
       directTools: museParityEnabled(),
       evidenceOnly: evidenceOnlyEnabled(), researchPages: researchPagesEnabled(), priceSummary: priceSummaryEnabled(), sourceLabels: sourceLabelsEnabled(), readableQuotes: readableQuotesEnabled(), evidenceGoalChecks: evidenceGoalChecksEnabled(), renderedReads: renderedReadsEnabled(),
       agentInterpretation: agentInterpretationEnabled(), continuation: continuationEnabled(), browserJobs: browserJobsEnabled(), assistantVoice: assistantVoiceEnabled(), richAnswers: richAnswersEnabled(), quickAnswers: quickAnswersEnabled(), checkedSpaces: checkedSpacesEnabled(),
+      followThrough: followThroughEnabled(),
       ...(learnedSkillsEnabled() ? { learnedSkills: true, renderPage: (url: string, code: string | undefined, signal: AbortSignal) => host.renderPage(url, code, signal) } : {}),
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => quietDiscoveryEnabled(host.settings) } } : {}),
@@ -325,13 +328,13 @@ export class Host {
   }
 
   finished(id: number, outcome: RunOutcome, requestID?: string, request?: string) {
-    if (this.vm?.goalTask(id)) return;
+    if (this.vm?.goalTask(id) || this.vm?.quietRun(id)) return;
     if (outcome.outcome !== "completed") return;
-    const body = preview(outcome.text ?? "");
+    const body = preview(outcome.text ?? ""), named = requestID ? this.followTitles.get(requestID) : undefined;
     void this.profile.summary(id).then(summary => {
       if (!summary.temporary) this.notify({ ...(this.inbox && requestID ? { id: stableID(`notification:${this.profile.id}:${id}:${requestID}`) } : {}), tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "normal",
         // The Main chat's own title is its first message, so its updates are named by the request they answer.
-        title: () => summary.mainChat && request?.trim() ? preview(request) : summary.title, body: language => body || noticeText(language, "finished") });
+        title: () => named ?? (summary.mainChat && request?.trim() ? preview(request) : summary.title), body: language => body || noticeText(language, "finished") });
     }, error => this.logs.warning("notifications", describe(error)));
   }
 
@@ -357,6 +360,7 @@ export class Host {
   }
 
   attention(id: number, request: PromptRequest) {
+    if (this.vm?.quietRun(id)) return;
     const text = request.kind === "approval" ? "approval" : request.kind === "page" && request.page !== "desktop" ? "login" : "input";
     void this.profile.summary(id).then(summary => this.notify({ tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "high",
       title: () => summary.title, body: language => noticeText(language, text) }), error => this.logs.warning("notifications", describe(error)));
@@ -380,15 +384,18 @@ export class Host {
   renewTask(conversationId: number) { Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")).renewTask(conversationId); }
   async saveBrowserLogin(url: string, username: string, password: string) { if (!this.vm) throw new Error("The Host is not ready"); await this.vm.saveLogin(url, username, password); }
   submit(...args: Parameters<VMContext["submit"]>) { return this.submitTask(true, ...args); }
+  /** Decision 0057: a follow-through's step runs with the rules of the user's own turn, and its notification is named by the follow-through. */
+  private readonly followTitles = new Map<string, string>();
   private submitTask(foreground: boolean, id: number, text: string, attachments: string[] = [], origin?: Parameters<LinuxProfile["send"]>[3], requestID: string = crypto.randomUUID(),
-    schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string) {
+    schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string,
+    follow?: { trusted: true; title: string }) {
     const approvals = Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state"));
     const lookup = foreground && !schedule && !origin && !attachments.length && !submission?.reply ? requestedPublicLookup(text) : undefined;
     const ordinary = foreground && !origin && !schedule && !attachments.length && !submission?.reply;
     const chatOnly = ordinary && requestsChatOnly(text);
     const namedSources = ordinary && !chatOnly && quietDiscoveryEnabled(this.settings) ? discoveryLinks(text) : undefined;
     const task = approvals.withTask(id, requestID, schedule, async () => {
-      this.computer?.turnStarted(id, foreground);
+      this.computer?.turnStarted(id, foreground || !!follow?.trusted);
       if (chatOnly && quietDiscoveryAvailable()) {
         await this.profile.quietDiscovery.excludeChat(id);
         if (quietDiscoveryEnabled(this.settings)) this.emit({type:"discovery"});
@@ -400,7 +407,12 @@ export class Host {
       }
       return result;
     }, lookup,
-      ordinary && !chatOnly, namedSources);
+      ordinary && !chatOnly || !!follow?.trusted, namedSources);
+    if (follow) {
+      this.followTitles.set(requestID, follow.title);
+      const forget = () => { setTimeout(() => this.followTitles.delete(requestID), 5_000); };
+      void task.then(forget, forget);
+    }
     if (!continuationEnabled() || schedule || origin && "continuation" in origin) return task;
     return task.then(result => {
       const remaining = result.outcome === "completed" ? this.profile.takeContinuation(id) : undefined;

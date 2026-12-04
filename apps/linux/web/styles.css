@@ -401,6 +401,13 @@ textarea.field { resize: vertical; }
 .file-link { text-decoration: underline dotted; text-decoration-color: var(--text-tertiary); text-decoration-thickness: 1.5px; text-underline-offset: 4px; }
 .progress-line { display: flex; align-items: flex-start; gap: 8px; margin: 4px 0 12px; color: var(--text-secondary); font-size: 15px; line-height: 22px; }
 .progress-line svg { flex: none; margin-top: 4px; color: var(--accent); }
+/* Decision 0057: the Host's own line in a chat, when a follow-through is blocked or ends. */
+.follow-note { margin: 4px 0 12px; }
+.follow-note p { margin: 0; }
+.follow-note-name { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 13px; line-height: 18px; font-weight: 600; }
+.follow-note-name svg { flex: none; color: var(--accent); }
+.follow-note.blocked .follow-note-name svg, .follow-note.failed .follow-note-name svg { color: var(--warning, #b25e09); }
+.follow-note-text { margin-top: 2px !important; font-size: 15px; line-height: 22px; }
 .reply-actions { display: flex; gap: 2px; margin: -18px 0 0 -6px; }
 .icon-button.action { width: 32px; height: 32px; color: var(--text-secondary); }
 @media (hover: hover) { .icon-button.action:hover { color: var(--text); } }

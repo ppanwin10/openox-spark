@@ -3,7 +3,7 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { localDeviceID, requestToken, type DeviceInfo } from "./auth";
-import { computerUseEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
+import { computerUseEnabled, followThroughEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host } from "./host";
 import { HTTPError, json, payload } from "./http";
 
@@ -129,7 +129,10 @@ export class Computer {
   private readonly frameSizes = new Map<number | undefined, Size>();
   /** Each display's newest frame, for a viewer that joins while nothing on the screen changes (the bridge sends frames only on change). */
   private readonly latest = new Map<number | undefined, Frame>();
-  private sent = { capture: "", sessions: "", enabled: "", agent: "", held: "" };
+  private sent = { capture: "", sessions: "", enabled: "", agent: "", held: "", awake: "" };
+  /** Decision 0057: a follow-through that uses this Mac is waiting, so the Mac app keeps the display awake. */
+  private awake = false;
+  private readonly desktopListeners = new Set<() => void>();
   private readonly pending = new Map<string, (result: CommandResult) => void>();
   private commands = 0;
   private task: (AgentTask & { readonly stop: AbortController }) | null = null;
@@ -141,7 +144,29 @@ export class Computer {
   private constructor(host: Host, secret: Buffer) {
     this.host = host;
     this.secret = secret;
-    host.subscribe(event => { if (event.type === "devices") void this.recheck(); });
+    host.subscribe(event => {
+      if (event.type === "devices") void this.recheck();
+      if (event.type === "settings") this.desktopChanged();
+    });
+  }
+
+  /** Called when the Mac becomes usable or unusable for the agent: locked, the bridge, a permission or the switch. */
+  watchDesktop(listener: () => void) {
+    this.desktopListeners.add(listener);
+    return () => { this.desktopListeners.delete(listener); };
+  }
+
+  keepAwake(on: boolean) {
+    if (this.awake === on) return;
+    this.awake = on;
+    this.host.logs.info("computer", `keep awake ${on ? "on" : "off"}`);
+    this.sync();
+  }
+
+  private desktopChanged() {
+    for (const listener of this.desktopListeners) {
+      try { listener(); } catch (error) { this.host.logs.warning("computer", String(error)); }
+    }
   }
 
   /** Writes a fresh secret that only the OpenOx app on this computer (same OS user) can read; it changes at every Host start. */
@@ -288,7 +313,7 @@ export class Computer {
   opened(socket: ServerWebSocket<BridgeSocket>) {
     if (this.bridge) { socket.close(4409, "Another bridge is connected"); return; }
     this.bridge = socket;
-    this.sent = { capture: "", sessions: "", enabled: "", agent: "", held: "" };
+    this.sent = { capture: "", sessions: "", enabled: "", agent: "", held: "", awake: "" };
     this.host.logs.info("computer", "bridge connected");
     this.sync();
   }
@@ -302,6 +327,7 @@ export class Computer {
     for (const settle of [...this.pending.values()]) settle({ ok: false, error: "bridge", message: "The computer bridge disconnected." });
     this.host.logs.info("computer", "bridge disconnected");
     this.broadcast();
+    this.desktopChanged();
   }
 
   message(socket: ServerWebSocket<BridgeSocket>, message: string | Buffer) {
@@ -314,10 +340,12 @@ export class Computer {
       const displays = displaysOf(value.displays), main = displays.find(item => item.main);
       const display = isObject(value.display) && finite(value.display.width) && finite(value.display.height) && value.display.width > 0 && value.display.height > 0
         ? { width: Math.round(value.display.width), height: Math.round(value.display.height) } : main ? { width: main.width, height: main.height } : null;
+      const before = this.state;
       this.state = { display, displays, screen: value.screen === true, accessibility: value.accessibility === true, locked: value.locked === true };
       for (const id of this.latest.keys()) if (id !== undefined && !displays.some(item => item.id === id)) this.latest.delete(id);
       this.broadcast();
       this.sync();
+      if (value.type === "hello" || before.locked !== this.state.locked || before.screen !== this.state.screen || before.accessibility !== this.state.accessibility) this.desktopChanged();
     } else if (value.type === "stop") {
       this.host.logs.info("computer", "remote sessions stopped at the Host computer");
       this.endAll("stopped");
@@ -620,7 +648,8 @@ export class Computer {
     const sessions = JSON.stringify({ type: "sessions", devices: [...new Set(watchers.map(item => item.device.name))] });
     const enabled = JSON.stringify({ type: "enabled", on: this.enabled });
     const agent = computerUseEnabled() ? JSON.stringify(this.task ? { type: "agent", on: true, ...labelOf(this.task) } : { type: "agent", on: false }) : "";
-    for (const [key, value] of [["enabled", enabled], ["capture", capture], ["sessions", sessions], ["agent", agent]] as const) {
+    const awake = followThroughEnabled() ? JSON.stringify({ type: "awake", on: this.awake }) : "";
+    for (const [key, value] of [["enabled", enabled], ["capture", capture], ["sessions", sessions], ["agent", agent], ["awake", awake]] as const) {
       if (value && this.sent[key] !== value) { this.sent[key] = value; this.bridge.send(value); }
     }
   }

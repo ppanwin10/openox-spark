@@ -1,0 +1,84 @@
+/** Decision 0057, follow-through: what a quiet check or the final step of a follow-through found, shared by the schedules and computer-use modules. */
+export type Blocker = "locked" | "bridge" | "screen" | "accessibility" | "off";
+export type FollowNotice = { kind: "blocked"; reason: Blocker } | { kind: "expired" } | { kind: "failed"; message: string } | { kind: "interrupted" } | { kind: "stopped" };
+/** `retry`: the Mac was busy with another chat, so try again at the next check; `stopped`: the person pressed Stop at the Mac. */
+type Run = { schedule: string; chat: number; phase: "check" | "final"; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean };
+type Language = "en" | "zh-Hans";
+
+const registries = new Map<string, FollowThroughRuns>();
+
+/** The runs a follow-through has going, by conversation: a check in its own temporary chat, or the final step in the user's chat. */
+export class FollowThroughRuns {
+  static for(state: string) {
+    let found = registries.get(state);
+    if (!found) registries.set(state, found = new FollowThroughRuns());
+    return found;
+  }
+  private readonly runs = new Map<number, Run>();
+  begin(conversation: number, run: Run) { this.runs.set(conversation, run); return run; }
+  end(conversation: number, run: Run) { if (this.runs.get(conversation) === run) this.runs.delete(conversation); }
+  get(conversation: number) { return this.runs.get(conversation); }
+  /** A quiet check: it may look at the Mac but not act, and it can't set up more work. */
+  check(conversation: number) { return this.runs.get(conversation)?.phase === "check"; }
+  /** The latest thing in the way; an action that then succeeds clears it (see `acted`). */
+  blocked(conversation: number, reason: Blocker) {
+    const run = this.runs.get(conversation);
+    if (run) run.blocked = reason;
+  }
+  usedComputer(conversation: number) {
+    const run = this.runs.get(conversation);
+    if (run) run.computer = true;
+  }
+  retry(conversation: number) {
+    const run = this.runs.get(conversation);
+    if (run) run.retry = true;
+  }
+  stopped(conversation: number) {
+    const run = this.runs.get(conversation);
+    if (run) run.stopped = true;
+  }
+  /** An app opened or an action went through: the step went ahead, so nothing earlier in this run holds it back. */
+  acted(conversation: number) {
+    const run = this.runs.get(conversation);
+    if (run) { run.retry = false; run.blocked = undefined; }
+  }
+  /** The Mac answered this run after all: an earlier busy Mac, or a blocker this call checked (the lock, the bridge, the switch, and the
+   * permission it needs), no longer holds the follow-through back. */
+  available(conversation: number, need: "screen" | "accessibility") {
+    const run = this.runs.get(conversation);
+    if (!run) return;
+    run.retry = false;
+    if (run.blocked && (["locked", "bridge", "off"].includes(run.blocked) || run.blocked === need)) run.blocked = undefined;
+  }
+}
+
+/** The computer-use error codes that mean the Mac can't be used until something changes on it. */
+export const blockerOf = (error: string): Blocker | undefined =>
+  error === "locked" ? "locked" : error === "no_screen" ? "screen" : error === "no_accessibility" ? "accessibility" : undefined;
+
+/** What a notification about a follow-through says; the chat shows the same in the reader's language. */
+export function noticeBody(notice: FollowNotice, host: string, language: Language) {
+  const zh = language === "zh-Hans";
+  switch (notice.kind) {
+    case "blocked":
+      switch (notice.reason) {
+        case "locked": return zh ? `${host} 已锁屏，我暂时没法继续。解锁后我会自己接着做，不用再告诉我。`
+          : `${host} is locked, so I can't carry on yet. I'll continue by myself once it's unlocked, so there's no need to tell me.`;
+        case "bridge": return zh ? `${host} 上的 OpenOx 没有运行，我暂时没法继续。等它重新打开，我会自己接着做。`
+          : `OpenOx isn't running on ${host}, so I can't carry on yet. I'll continue by myself once it's open again.`;
+        case "screen": return zh ? `要继续，${host} 上的 OpenOx 需要“屏幕录制”权限。在“系统设置 › 隐私与安全性”中打开后，我会自己接着做。`
+          : `To carry on, OpenOx needs Screen Recording on ${host}. Turn it on in System Settings › Privacy & Security, and I'll continue by myself.`;
+        case "accessibility": return zh ? `要继续，${host} 上的 OpenOx 需要“辅助功能”权限。在“系统设置 › 隐私与安全性”中打开后，我会自己接着做。`
+          : `To carry on, OpenOx needs Accessibility on ${host}. Turn it on in System Settings › Privacy & Security, and I'll continue by myself.`;
+        case "off": return zh ? `${host} 上的“让 OpenOx 使用这台 Mac”已关闭。在“设置 › 主机与连接”中打开后，我会自己接着做。`
+          : `"Let OpenOx use this Mac" is off on ${host}. Turn it on in Settings › Host and connections, and I'll continue by myself.`;
+      }
+      break;
+    case "expired": return zh ? "到截止时间还没等到，我已经停止等待。" : "It didn't happen before the deadline, so I've stopped waiting.";
+    case "failed": return zh ? `有一次检查没能完成，我先停止等待：${notice.message}` : `A check couldn't finish, so I've stopped waiting: ${notice.message}`;
+    case "interrupted": return zh ? "做这一步时 OpenOx 重启了，所以我先暂停了。请确认这一步有没有完成，再从卡片里恢复。"
+      : "OpenOx restarted while I was doing this, so I've paused it. Check whether it happened, then resume it from its card.";
+    case "stopped": return zh ? `已在 ${host} 上停止。在你从卡片里恢复之前，我不会再为这件事使用它。`
+      : `Stopped at ${host}. I won't use it for this again until you resume it from its card.`;
+  }
+}

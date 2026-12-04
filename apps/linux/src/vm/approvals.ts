@@ -22,7 +22,9 @@ export type PermissionChange = { operation: "default"; target: keyof RiskDefault
 type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL?: string; detail?: string;
   browser?: { site: string | null; capability: string; familiar: boolean }; anonymousSearch?: boolean; connection?: boolean; originalAction?: string; standing?: string; explicit?: boolean };
 const trustedBrowser = new Set(["visit", "publicPages", "read", "interact", "download"]);
-type TaskScope = { id: string; expires: number; foreground: boolean; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string> };
+type TaskScope = { id: string; expires: number; foreground: boolean; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string>;
+  /** Decision 0057: one audit record for all of a follow-through's checks (same key, same chat), so repeated checks don't each add one. */
+  audit?: { key: string; conversation: number } };
 const initialDefaults = (): RiskDefaults => ({ connectors: "some", web: "some" });
 const ownerUnavailable = () => new HTTPError(503, "The original action policy is unavailable, changed or invalid. No permission was granted.");
 const taskLifetime = () => Number(process.env.OX_TEST_TASK_TTL_MS) || 15 * 60_000;
@@ -106,9 +108,10 @@ export function describeAction(action: string, policy: Policy): ApprovalEntry {
   return { action, policy, kind: "service", label: separator < 0 ? action : action.slice(separator + 1), target: sourceID(action) };
 }
 const auditRequests = new WeakMap<FunctionCall, string>();
-export async function recordApproval(call: FunctionCall, action: string, decision: ApprovalReceipt["decision"], scope: ApprovalReceipt["scope"], sourceURL?: string) {
+export async function recordApproval(call: FunctionCall, action: string, decision: ApprovalReceipt["decision"], scope: ApprovalReceipt["scope"], sourceURL?: string,
+  audit?: { key: string; conversation: number }) {
   if (!museParityEnabled()) return;
-  let request = call.requestID ?? auditRequests.get(call);
+  let request = audit?.key ?? call.requestID ?? auditRequests.get(call);
   if (!request) { request = crypto.randomUUID(); auditRequests.set(call, request); }
   const named = /^ox\.[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*$/.test(action);
   const browser = action.startsWith("ox.web.browser:");
@@ -123,7 +126,7 @@ export async function recordApproval(call: FunctionCall, action: string, decisio
   }
   const origin = call.page || call.conversationId < 0 ? "page" : "conversation";
   await call.profile.approvalHistory.record({ action: safeAction, label: named ? actionLabel(action) ?? safeAction : browser ? "Browser access" : "Service action",
-    source, decision, scope, conversationId: origin === "conversation" ? call.conversationId : null, origin },
+    source, decision, scope, conversationId: origin === "conversation" ? audit?.conversation ?? call.conversationId : null, origin },
   `${request}:${sha256(action)}:${safeAction}:${source ?? ""}:${decision}:${scope}`);
 }
 export async function approvalAnswer(call: FunctionCall, action: string, scope: ApprovalReceipt["scope"], request: Parameters<FunctionCall["ask"]>[0], sourceURL?: string) {
@@ -348,10 +351,10 @@ export class Approvals {
       this.file = next;
     });
   }
-  async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>) {
+  async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>) {
     if (!museParityEnabled()) return work();
     if (this.tasks.has(conversation) || this.tasks.size >= 128) throw fail("conflict", "This task's original permission identity is unavailable.");
-    const task: TaskScope = { id, foreground, discoveryURLs, expires: Date.now() + taskLifetime(), ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}) } : { publicLookup }),
+    const task: TaskScope = { id, foreground, discoveryURLs, expires: Date.now() + taskLifetime(), ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
       grants: new Set(schedule?.goal ? ["ox.goal.update"] : []), denials: new Set() };
     this.tasks.set(conversation, task);
     try {
@@ -549,7 +552,7 @@ export class Approvals {
         || /^web:[a-z0-9.-]+:search$/.test(action) || ["read", "background"].includes(options.browser?.capability ?? "")));
     const taskGrant = !options.connection && !options.standing && snapshot.policy === "ask" && (snapshot.task?.grants.has(action) || researchRead || snapshot.implicitLookup);
     const scope = taskGrant ? "task" : snapshot.scope;
-    const record = (decision: ApprovalReceipt["decision"], selected = scope) => recordApproval(call, action, decision, selected, options.sourceURL);
+    const record = (decision: ApprovalReceipt["decision"], selected = scope) => recordApproval(call, action, decision, selected, options.sourceURL, snapshot.task?.audit);
     const check = () => this.serial.run(async () => {
       await this.verifyOwnerPolicy();
       if (snapshot.revision !== this.revision || call.signal.aborted || !this.validTask(call, snapshot.task)) throw permissionDenied();

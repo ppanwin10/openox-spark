@@ -12,7 +12,8 @@ export type Recurrence = Record<string, unknown> & { kind?: string; type?: strin
 export type ScheduleRow = { id: string; name: string; prompt: string; recurrence: Recurrence | string; summary?: string; state: string; nextFireAt: number | string | null; lastRunAt: number | string | null;
   lastOutcome: string | { outcome?: string; kind?: string; status?: string } | null; lastError?: string | null; conversationId: number | string | null; condition?: string | null; deadline?: number | string | null;
   goal?: import("@openox/agent/linux").GoalTaskBinding; lastReport?: import("@openox/agent/linux").GoalRunReport | null;
-  limits?: { requests: number; milliseconds: number }; modelAvailable?: boolean; runs?: { at: number | string; outcome: string }[] };
+  limits?: { requests: number; milliseconds: number }; modelAvailable?: boolean; runs?: { at: number | string; outcome: string }[];
+  followThrough?: { blocked: string | null; computer: boolean; finishing: boolean } };
 export interface PageHost { main: HTMLElement; topbar(title: string, ...actions: (Node | null)[]): HTMLElement; openPage(id: string): void; draftChat(text: string): void; route(): string }
 
 const time = (value: number | string | null | undefined) => {
@@ -339,9 +340,15 @@ const dateTime = (value: number | string | null | undefined, zone?: unknown) => 
   return other ? `${text} (${other})` : text;
 };
 
+const followCard = { locked: "followCardLocked", bridge: "followCardBridge", screen: "followCardScreen", accessibility: "followCardAccessibility", off: "followCardOff" } as const;
 export function scheduleSummary(schedule: ScheduleRow | null | undefined) {
   if (schedule === undefined) return "";
   if (schedule === null) return t("scheduleUnavailable");
+  // Decision 0057: a follow-through says what it's waiting for, what's in its way, or how it ended.
+  const follow = schedule.followThrough;
+  if (follow && scheduleOn(schedule)) return follow.blocked ? t(followCard[follow.blocked as keyof typeof followCard] ?? "followCardLocked") : t("followCardWaiting", { time: when(schedule.deadline) });
+  if (follow && schedule.state === "completed") return t("followCardDone");
+  if (follow && schedule.state === "expired") return t("followCardExpired");
   return scheduleOn(schedule) ? recurrenceText(schedule.recurrence, schedule.summary) : translated("state", schedule.state);
 }
 

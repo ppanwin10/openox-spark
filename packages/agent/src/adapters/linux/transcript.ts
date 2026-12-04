@@ -43,6 +43,8 @@ export function assistantError(message?: TranscriptMessage) {
 const referenceSeconds = 978_307_200;
 const previewLimit = 4_000;
 const hiddenKinds = new Set(["pi.reset", "pi.compaction"]);
+/** Decision 0057: a message from the Host in a chat (a follow-through is blocked or ended); shown, not part of the model's context. */
+export const followNoticeKind = "ox.follow.notice";
 const attachment = /^\[Attachment: (.+)\]$/;
 
 const date = (milliseconds: number) => milliseconds / 1000 - referenceSeconds;
@@ -236,6 +238,14 @@ class Blocks {
     }
   }
   at(milliseconds: number | undefined) { if (milliseconds) this.time = milliseconds; }
+  notice(record: EntryRecord) {
+    const data = record.data && typeof record.data === "object" && !Array.isArray(record.data) ? record.data.followThrough : undefined;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return;
+    this.closeTrace(); this.closeContent();
+    this.at(typeof data.at === "number" ? data.at : undefined);
+    this.item(`notice:${record.id}`, { followThrough: data });
+    this.closeContent();
+  }
   stopped(seed: string) { this.closeTrace(); this.item(`${seed}:aborted`, { text: "Stopped." }, true); }
   finish() { this.closeTrace(); return this.blocks; }
 }
@@ -249,6 +259,7 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
   let publicMode = false;
   const unique = (seed: string) => { let value = seed; for (let copy = 1; seeds.has(value); copy++) value = `${seed}#${copy}`; seeds.add(value); return value; };
   for (const entry of entries) {
+    if (entry.kind === followNoticeKind) { builder.notice(entry); continue; }
     if (!displayed(entry)) continue;
     entry.model!.forEach((message, index) => {
       builder.at(message.timestamp);

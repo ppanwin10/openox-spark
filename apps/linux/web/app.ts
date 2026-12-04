@@ -82,7 +82,8 @@ type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "sp
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true };
-type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string };
+type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string };
+type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote };
 type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string } }[]; completedAt?: number };
 type StreamEvent = { id: number; ref: string; kind: string; offset: number; delta: string; final?: boolean };
 type LiveText = { text: string; shown: number; kind: string; final?: boolean };
@@ -2802,9 +2803,18 @@ function cachedBlock(block: Block, signature: string, build: (previous?: HTMLEle
 let schedulesRequested = false;
 function createdSchedules(block: Block) {
   return ((block.kind.trace as Trace | undefined)?.entries ?? []).flatMap(entry => {
-    const result = entry.invocation?.name === "ox.schedule.create" ? entry.invocation.outcome.succeeded?._0 : undefined;
+    const result = entry.invocation?.name === "ox.schedule.create" ? entry.invocation.outcome.succeeded?._0
+      : entry.invocation?.name === "ox_schedule_create" ? followThroughCreated(entry.invocation.outcome.succeeded?._0) : undefined;
     return result && typeof result === "object" && typeof (result as { id?: unknown }).id === "string" ? [result as { id: string; name?: string }] : [];
   });
+}
+/** Decision 0057: a follow-through the agent set up with the direct tool shows its card in the chat, with its state and Stop. */
+function followThroughCreated(output: unknown) {
+  if (typeof output !== "string") return undefined;
+  try {
+    const value = JSON.parse(output) as { id?: unknown; name?: unknown; followThrough?: unknown };
+    return value.followThrough === true && typeof value.id === "string" ? { id: value.id, ...(typeof value.name === "string" ? { name: value.name } : {}) } : undefined;
+  } catch { return undefined; }
 }
 
 function scheduleRow(key: string, created: { id: string; name?: string }) {
@@ -2814,7 +2824,8 @@ function scheduleRow(key: string, created: { id: string; name?: string }) {
     void loadSchedules().then(() => renderConversation(), () => {});
   }
   const schedule = list ? list.find(row => row.id === created.id) ?? null : undefined;
-  const signature = JSON.stringify([created, schedule === undefined ? "loading" : schedule && [schedule.name, schedule.state, schedule.recurrence, schedule.summary]]);
+  const signature = JSON.stringify([created, schedule === undefined ? "loading" : schedule && [schedule.name, schedule.state, schedule.recurrence, schedule.summary,
+    ...schedule.followThrough ? [schedule.followThrough.blocked, schedule.deadline] : []]]);
   const cached = blockCache.get(key);
   if (cached && cached.signature === signature) return cached.element;
   const element = scheduleCard(created, schedule, cached?.element as HTMLButtonElement | undefined);
@@ -3130,7 +3141,20 @@ function itemKey(item: Item) {
   if (item.text !== undefined) return `text:${item.ref ?? ""}`;
   if (item.progress !== undefined) return `progress:${item.progress}`;
   if (item.downloadedText) return `download:${item.downloadedText}`;
+  if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}`;
   return `page:${JSON.stringify(item.page)}:${item.page ? isPageOpen(item.page.id) : false}`;
+}
+
+const followBlocked = { locked: "followBlockedLocked", bridge: "followBlockedBridge", screen: "followBlockedScreen", accessibility: "followBlockedAccessibility", off: "followBlockedOff" } as const;
+/** Decision 0057: the Host's line when a follow-through is blocked or ends, in the reader's language. */
+function followNote(note: FollowNote) {
+  const host = note.host ?? "";
+  const text = note.kind === "blocked" ? t(followBlocked[note.reason as keyof typeof followBlocked] ?? "followBlockedLocked", { host })
+    : note.kind === "expired" ? t("followExpired") : note.kind === "failed" ? t("followFailed", { message: note.message ?? "" })
+    : note.kind === "stopped" ? t("followStopped", { host }) : t("followInterrupted");
+  return h("div", { className: `follow-note ${note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },
+    h("p", { className: "follow-note-name" }, icon(note.kind === "blocked" ? "lock" : note.kind === "expired" ? "clock" : note.kind === "stopped" ? "stop" : "warning", 14), h("span", {}, note.name ?? "")),
+    h("p", { className: "follow-note-text" }, text));
 }
 
 function downloadedTextCard(path: string) {
@@ -3185,6 +3209,7 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
     const element = text ? actionable ? h("div", { className: "message-part", "data-search-source": item.source! }, text, messageControls(item.source!, messageActionHost)) : text
       : item.progress !== undefined ? h("div", { className: "progress-line", "data-testid": "progress" }, icon("spark", 14), h("span", {}, item.progress))
       : item.downloadedText && museMode() ? downloadedTextCard(item.downloadedText)
+      : item.followThrough ? followNote(item.followThrough)
       : item.page ? pageItem(item.page, promptContext(pending)) : h("div");
     element.dataset.key = key;
     // Rich pages, like Muse: on phones a tap on the message shows its actions (desktop shows them on hover).

@@ -4,6 +4,7 @@ import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from 
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
 import type { VMFactory } from "./context";
+import { blockerOf, FollowThroughRuns, type Blocker } from "./follow-through";
 import { acceptsImages } from "./web/attach";
 
 type App = { name: string; bundleID: string; pid: number };
@@ -91,7 +92,7 @@ function elementOf(raw: unknown): Element | undefined {
 /** Decision 0049, computer use: the agent sees and acts in the Host Mac's apps through the OpenOx Mac app's bridge, with the Browser rules (0045). */
 export const computerUseModule: VMFactory = context => {
   if (!computerUseEnabled()) return {};
-  const host = context.hostID, approvals = Approvals.for(context.paths.state), announced = new WeakSet<AgentTask>();
+  const host = context.hostID, approvals = Approvals.for(context.paths.state), announced = new WeakSet<AgentTask>(), follows = FollowThroughRuns.for(context.paths.state);
   let owner: AgentTask | undefined, latest: Observation | undefined, front = unknownFront(), focused: Element | undefined, cardAnswered = false;
   const log = (call: FunctionCall, op: string, app: Named | null, detail = "") =>
     context.logs.info("computer", `${op} conversation=${call.conversationId} app=${JSON.stringify(app?.name ?? "")} bundle=${app?.bundleID || "none"}${detail}`);
@@ -124,19 +125,35 @@ export const computerUseModule: VMFactory = context => {
     focused = undefined;
     cardAnswered = false;
   };
-  const allowed = async (call: FunctionCall) => {
+  /** Decision 0057: a follow-through's quiet check may look (observe, open an app) but not act; its final step runs in the chat like the user's own turn. */
+  const allowed = async (call: FunctionCall, op: "observe" | "open_app" | "act") => {
+    const follow = follows.get(call.conversationId);
+    if (follow) follows.usedComputer(call.conversationId);
+    if (follow?.phase === "check") {
+      if (op === "act") throw new OxError("permission_denied", "A follow-through check only looks, so nothing was sent. The final step runs in the chat once the condition is met.",
+        "Finish this check with one line on what you saw.");
+      return;
+    }
     if (approvals.scheduled(call) || context.goalTask?.(call.conversationId) || await approvals.discoveryRun?.(call.conversationId)) {
       throw new OxError("permission_denied", "The assistant uses this computer only in chats the user starts.", "Tell the user to ask for this in a chat.");
     }
   };
-  const ready = (computer: Computer, need: "screen" | "accessibility") => {
+  const failure = (call: FunctionCall, error: string, op: "observe" | "open_app" | "act", message?: string) => {
+    const blocker = blockerOf(error);
+    if (blocker) follows.blocked(call.conversationId, blocker);
+    return problem(error, op, message);
+  };
+  const ready = (computer: Computer, need: "screen" | "accessibility", call?: FunctionCall) => {
     const state = computer.desktop, op = need === "screen" ? "observe" : "act";
+    const blocker: Blocker | undefined = !state.bridge ? "bridge" : state.locked ? "locked" : need === "screen" ? state.screen ? undefined : "screen" : state.accessibility ? undefined : "accessibility";
+    if (blocker && call) follows.blocked(call.conversationId, blocker);
     if (!state.bridge) throw problem("bridge", op);
     if (state.locked) throw problem("locked", op);
     if (need === "screen" ? !state.screen : !state.accessibility) throw problem(need === "screen" ? "no_screen" : "no_accessibility", op);
   };
   const halted = async (call: FunctionCall, task: AgentTask): Promise<Interrupted> => {
     const off = task.stopped.reason === "off";
+    if (off) follows.blocked(call.conversationId, "off"); else follows.stopped(call.conversationId);
     if (!announced.has(task)) {
       announced.add(task);
       await call.update({ message: off ? `Computer use was turned off on ${host}.` : `Stopped at ${host}.` });
@@ -171,6 +188,8 @@ export const computerUseModule: VMFactory = context => {
         if (paused) computer.recordAgent(call.conversationId, app, "paused");
         return paused ? { paused: true } : undefined;
       }
+      // Nobody sees a quiet check, so it doesn't wait on a card: it ends, and the next check tries again.
+      if (follows.check(call.conversationId)) { log(call, "paused", app, " by=check"); return { paused: true }; }
       paused = true;
       const by = controllers.length ? "control" : "local";
       task.state = { kind: "paused", by };
@@ -184,17 +203,25 @@ export const computerUseModule: VMFactory = context => {
       forget(call.conversationId);
     }
   };
-  const begin = async (call: FunctionCall, need: "screen" | "accessibility"): Promise<{ computer: Computer; task: AgentTask; result?: undefined } | { result: Interrupted }> => {
-    await allowed(call);
+  const begin = async (call: FunctionCall, need: "screen" | "accessibility", op: "observe" | "open_app" | "act"): Promise<{ computer: Computer; task: AgentTask; result?: undefined } | { result: Interrupted }> => {
+    await allowed(call, op);
     const computer = context.computer?.(), stopped = computer?.stoppedTask(call.conversationId);
     if (stopped) return { result: await halted(call, stopped) };
-    if (!computer?.agentEnabled) throw new OxError("unavailable", `Computer use is off on ${host}. Nothing was sent.`,
-      "Tell the user to turn on \"Let OpenOx use this Mac\" in Settings › Host and connections on that Mac.");
-    ready(computer, need);
-    const summary = await call.profile.summary(call.conversationId);
+    if (!computer?.agentEnabled) {
+      follows.blocked(call.conversationId, computer ? "off" : "bridge");
+      throw new OxError("unavailable", `Computer use is off on ${host}. Nothing was sent.`,
+        "Tell the user to turn on \"Let OpenOx use this Mac\" in Settings › Host and connections on that Mac.");
+    }
+    ready(computer, need, call);
+    const follow = follows.get(call.conversationId);
+    const summary = await call.profile.summary(follow?.phase === "check" ? follow.chat : call.conversationId);
     const task = computer.beginAgent(call.conversationId, summary.mainChat ? { chat: "Main chat", mainChat: true } : { chat: summary.title, mainChat: false });
-    if (!task) throw new OxError("unavailable", `OpenOx is using ${host} in another chat right now. Nothing was done.`, "Tell the user to try again when that chat is done.");
+    if (!task) {
+      follows.retry(call.conversationId);
+      throw new OxError("unavailable", `OpenOx is using ${host} in another chat right now. Nothing was done.`, "Tell the user to try again when that chat is done.");
+    }
     session(task);
+    follows.available(call.conversationId, need);
     const result = await pause(call, computer, task);
     return result ? { result } : { computer, task };
   };
@@ -287,13 +314,13 @@ export const computerUseModule: VMFactory = context => {
     .sort((a, b) => a.width * a.height - b.width * b.height)[0];
   const handlers: Record<string, (call: FunctionCall) => Promise<unknown>> = {
     "ox.computer.observe": async call => {
-      const begun = await begin(call, "screen");
+      const begun = await begin(call, "screen", "observe");
       if (begun.result) return begun.result;
       const { computer, task } = begun;
       const images = call.args.screenshot !== false && await acceptsImages(call, context);
       const result = await send(call, computer, task, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: limits.elements });
       if (result === "stopped") return halted(call, task);
-      if (!result.ok) { log(call, "observe", front.app, ` error=${result.error}`); throw problem(result.error, "observe", result.message); }
+      if (!result.ok) { log(call, "observe", front.app, ` error=${result.error}`); throw failure(call, result.error, "observe", result.message); }
       const data = isObject(result.data) ? result.data : {};
       const observation: Observation = { id: `observation-${crypto.randomUUID()}`, conversation: call.conversationId, app: appOf(data.app), window: windowOf(data.window), elements: new Map() };
       if (!sameApp(observation.app, front.app)) focused = undefined;
@@ -317,12 +344,12 @@ export const computerUseModule: VMFactory = context => {
         screenshot: screenshot ? "attached" : call.args.screenshot === false ? "not requested" : images ? "not available from the Mac" : "not available: this chat's model doesn't accept images" };
     },
     "ox.computer.open_app": async call => {
-      const begun = await begin(call, "accessibility");
+      const begun = await begin(call, "accessibility", "open_app");
       if (begun.result) return begun.result;
       const { computer, task } = begun, name = String(call.args.app).trim(), policy = computer.appPolicy;
       const missing = (result: Exclude<CommandResult, { ok: true }>) => {
         log(call, "open_app", front.app, ` error=${result.error}`);
-        return problem(result.error, "open_app", result.error === "not_found" ? `No app called "${name}" is on ${host}.` : result.message);
+        return failure(call, result.error, "open_app", result.error === "not_found" ? `No app called "${name}" is on ${host}.` : result.message);
       };
       let target: Named = { name };
       if (policy.mode === "allowlist" || Object.keys(policy.rules).length) {
@@ -332,11 +359,13 @@ export const computerUseModule: VMFactory = context => {
         target = appOf(isObject(resolved.data) ? resolved.data.app : undefined) ?? target;
       }
       const asking = await enforce(call, computer, [target]), install = isInstaller(target);
+      if ((install || asking) && follows.check(call.conversationId)) throw new OxError("permission_denied", `A follow-through check can't ask for approval, so ${name} wasn't opened.`,
+        "Finish this check with what you could see; the final step in the chat can ask.");
       if (install || asking) {
         const lines = [...install ? [reasons.install] : [], ...asking ? ["This app asks before each step"] : [], `Open "${name}"`];
         const decision = await confirm(call, task, target, lines, install ? "ox.computer.install" : "ox.computer.app", install ? "install" : "app", false);
         if (typeof decision === "object") return decision;
-        ready(computer, "accessibility");
+        ready(computer, "accessibility", call);
       }
       const result = await send(call, computer, task, "open_app", { app: name });
       if (result === "stopped") return halted(call, task);
@@ -347,11 +376,12 @@ export const computerUseModule: VMFactory = context => {
       focused = undefined;
       cardAnswered = false;
       log(call, "open_app", app);
+      follows.acted(call.conversationId);
       computer.recordAgent(call.conversationId, app, "open_app");
       return { app };
     },
     "ox.computer.act": async call => {
-      const begun = await begin(call, "accessibility");
+      const begun = await begin(call, "accessibility", "act");
       if (begun.result) return begun.result;
       const { computer, task } = begun;
       const action = String(call.args.action), target = isObject(call.args.target) ? call.args.target : undefined;
@@ -387,7 +417,7 @@ export const computerUseModule: VMFactory = context => {
         const decision = await confirm(call, task, where, lines, commit ? "ox.computer.act" : kind ? `ox.computer.${kind}` : "ox.computer.app", commit ? undefined : kind ?? "app", commit);
         if (decision === "handover") return handOver(call, computer, task, where, "commit", commits || step);
         if (decision !== "approved") return decision;
-        ready(computer, "accessibility");
+        ready(computer, "accessibility", call);
         return undefined;
       };
       const perform = (trash: boolean) => send(call, computer, task, "act", { action, ...(element ? { element: element.id } : point ?? {}),
@@ -422,7 +452,7 @@ export const computerUseModule: VMFactory = context => {
           forget(call.conversationId);
           throw new OxError("permission_denied", `The assistant can't use OpenOx itself on ${host}, so nothing was sent.`, "Use ox.computer.open_app to bring back the app you were using.");
         }
-        throw problem(result.error, "act", result.message);
+        throw failure(call, result.error, "act", result.message);
       }
       const data = isObject(result.data) ? result.data : {}, next = appOf(data.app);
       if (!sameApp(next, checked)) { latest = undefined; focused = undefined; }
@@ -431,6 +461,7 @@ export const computerUseModule: VMFactory = context => {
       front = { app: next, window: windowOf(data.window) };
       cardAnswered = false;
       log(call, "act", checked, ` action=${action}${action === "type" ? ` chars=${typed.length}` : ""}${action === "press" ? ` key=${character(key) ? "character" : key}` : ""}${committing ? " committed" : ""}`);
+      follows.acted(call.conversationId);
       computer.recordAgent(call.conversationId, checked, action);
       return front;
     },

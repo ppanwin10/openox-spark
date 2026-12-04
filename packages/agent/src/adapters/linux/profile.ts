@@ -33,7 +33,7 @@ import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { browserJobFunctions, checkedCall, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, displayed, isPublicReadOrDownload, stepsOf, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type Step } from "./transcript";
+import { assistantError, assistantSeed, displayed, followNoticeKind, isPublicReadOrDownload, stepsOf, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type Step } from "./transcript";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { InboxStore } from "./inbox";
 import { TodoStore } from "./todos";
@@ -107,6 +107,8 @@ export interface LinuxProfileOptions {
   richAnswers?: boolean;
   /** Decision 0044: reply first; goal bookkeeping goes in the same step after the reply text. */
   quickAnswers?: boolean;
+  /** Decision 0057: do what was asked, and hand wait-then-act to a follow-through instead of promising it. */
+  followThrough?: boolean;
   renderPage?(url: string, code: string | undefined, signal: AbortSignal): Promise<{ url: string; title: string; text: string; result: unknown }>;
   onResearchPage?(page: { spaceId: string; title: string }): void;
   planning?: { defaultReminderTime(): string | null; quietDiscovery?(): boolean };
@@ -798,6 +800,7 @@ export class LinuxProfile {
         const state = (await read.snapshot(ConversationApplicationMetadata, conversationId, sectionContext))?.fields.turnState;
         return this.options.functions?.goalTask?.(conversationId) ? this.goalPlanningPrompt() : this.planningPrompt(state as unknown as PlanningTurnState | undefined);
       })] : []),
+      ...(this.options.followThrough ? [section("follow_through", ({ conversationId }) => this.options.functions?.goalTask?.(conversationId) ? "" : this.followThroughPrompt())] : []),
       ...turnKeys.map(key => section(key, async ({ conversationId, read }, sectionContext) => {
         const state = (await read.snapshot(ConversationApplicationMetadata, conversationId, sectionContext))?.fields.turnState;
         return this.turnSections(state as unknown as PlanningTurnState | undefined)[key];
@@ -1762,6 +1765,13 @@ export class LinuxProfile {
     this.changed(id);
   }
 
+  /** Decision 0057: a message from the Host (a follow-through is blocked or ended), shown in the chat but not part of the model's context. */
+  async postNotice(id: number, notice: Record<string, string | number>) {
+    const conversation = await this.handle(id);
+    await conversation.submit({ type: "write", requestId: crypto.randomUUID(), entry: { kind: followNoticeKind, data: { followThrough: notice } } }, context);
+    this.changed(id);
+  }
+
   /** Rich answers: include or leave out this chat from recent-chats context in the user's other chats. */
   async setRecall(id: number, use: boolean) {
     if (!(this.options.assistantVoice && this.options.richAnswers)) throw new OxError("invalid_argument", "Recent chats aren't used on this Host.");
@@ -2148,6 +2158,7 @@ export class LinuxProfile {
       ...(this.directNames.length ? { direct_tools: directToolGuidance(this.offeredDirectNames(id)) } : {}),
       ...(this.options.functions?.goalTask?.(id) ? { memory: "" } : this.options.identityEnabled ? { agent_identity: await this.identityPrompt() } : {}),
       ...(this.options.planning ? { personal_planning: this.options.functions?.goalTask?.(id) ? this.goalPlanningPrompt() : this.planningPrompt(state) } : {}),
+      ...(this.options.followThrough && !this.options.functions?.goalTask?.(id) ? { follow_through: this.followThroughPrompt() } : {}),
       ...this.turnSections(state), cwd: this.cwd(id) });
   }
 
@@ -2174,6 +2185,18 @@ export class LinuxProfile {
       "Saving a Goal starts no work and never completes the outcome. Only explicit continuing or periodic research delegation can request authorized daily follow-through; do not activate old Goals or create work from opening a page. Model, scope, cost/step bounds and permission checks still apply. A queued notification is not a displayed or read reminder.",
       "For an explicit continuing public-research delegation, create the Goal then call ox_schedule_create with its goalId and explicit user timeZone. " + (this.options.assistantVoice ? "Use frequency:daily with the user's stated hour/minute; if they gave no time, ask first as described above. To change an existing watch's time, pause the old schedule with ox_schedule_enable (enabled false) before creating the replacement, so it never runs twice." : "Use frequency:daily with a stated hour/minute, or frequency:interval and intervalSeconds:86400 for one check per day without an invented clock time.") + " If the user gives an end date or duration (for example \"through November 26\"), pass deadline as the end of that day in the user's time zone (ISO 8601 with offset); never describe an end date the saved schedule does not have. When the delegation watches for new items or changes, also check the public source once now in this conversation with public search and page reads (not the interactive browser) before finishing, and tell the user the current baseline (the latest relevant item and its date, or that you could not read it), so later checks are understood as reporting only what is new. The tool itself presents the required exact standing-confirmation UI before enabling any work; invoke it to obtain that consent rather than asking a preliminary conversational confirmation or ending with a prose proposal. Honor the tool's approval/denial and actual receipt. The current conversation's selected model is pinned. Do not silently use the global default or create an unbound schedule instead.",
     ].join("\n\n");
+  }
+
+  private followThroughPrompt() {
+    const create = this.directNames.includes("ox.schedule.create") ? "ox_schedule_create" : "ox.schedule.create", list = this.directNames.includes("ox.schedule.list") ? "ox_schedule_list" : "ox.schedule.list";
+    return [
+      "Follow through on what the user asks, the way a dependable assistant would.",
+      "When the user tells you to do something (\"tell the agent …\", \"send it\", \"reply to …\"), do it; don't ask whether they want you to. Cards for final send, pay, order, book and delete steps, Terminal commands and the user's own Ask rules appear by themselves, so don't ask in text first.",
+      `When the step can only happen after something else finishes or changes (an app or agent finishes, a download completes, a page changes) and your tools can check it, look now. If it's already true, do the step now. If not, set up a follow-through: call ${create} with frequency interval, intervalSeconds 60 (up to 600 for slow things), a condition saying what must be true, a deadline within 24 hours (2 hours from now if the user gave none), conversation current, and a self-contained prompt with the exact final step, including the full text to type or send. Then tell the user in one plain sentence what you're waiting for and that you'll do it and tell them here, without naming follow-throughs, schedules or checks. Ox checks quietly, does the step in this chat once the condition is met, tells the user if it gets blocked (for example the Mac is locked) and carries on by itself once it's unblocked.`,
+      "Never say you're watching, waiting or will do something later unless you set up a follow-through or a scheduled check in this turn: once you reply, nothing else runs. You can't wait or sleep inside a step.",
+      "If the Mac is locked or unavailable when you need it, set up the follow-through anyway and say it will carry on once the Mac is back. Don't ask the user to tell you when it's unlocked.",
+      `When the user asks whether something you're following through on is done, check it with ${list} before answering.`,
+    ].join("\n");
   }
 
   private goalPlanningPrompt() {
