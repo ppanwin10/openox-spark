@@ -6,7 +6,7 @@ import { appShellEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeApps
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { machineURL } from "./host";
-import { HTTPError, json, payload, bodyBytes } from "./http";
+import { HTTPError, json, payload, bodyBytes, bodyChunks } from "./http";
 import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
@@ -64,6 +64,21 @@ function bytes(request: Request, limit = fileLimit) {
 }
 const content = (data: Uint8Array, preserveBOM = false) => data.length <= textLimit && isUtf8(data)
   ? new TextDecoder("utf-8", { ignoreBOM: preserveBOM }).decode(data) : data;
+export const uploadLimit = 1024 * 1024 * 1024;
+async function upload(host: Host, request: Request, path: string, preserveBOM = false) {
+  const body = bodyChunks(request, uploadLimit, "Files are limited to 1 GiB");
+  try {
+    const head: Uint8Array[] = [];
+    let size = 0;
+    while (size <= textLimit) {
+      const next = await body.next();
+      if (next.done) return await host.profile.writeFile(path, content(new Uint8Array(Bun.concatArrayBuffers(head)), preserveBOM));
+      head.push(next.value);
+      size += next.value.length;
+    }
+    return await host.profile.writeFileStream(path, (async function* () { yield* head; yield* body; })(), uploadLimit);
+  } finally { await body.return(undefined); }
+}
 const parameter = (url: URL, name: string) => {
   const value = url.searchParams.get(name);
   if (value === null) throw new HTTPError(400, `Missing ${name}`);
@@ -318,6 +333,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   if (method === "POST" && action === "read") { await host.profile.markRead(id); return json({ read: true }); }
   if (method === "POST" && action === "attachments") {
     const path = await availablePath(host, `conversations/${id}`, safeName(parameter(url, "name")));
+    if (appShellEnabled()) return json(await upload(host, request, path), { status: 201 });
     return json(await host.profile.writeFile(path, content(await bytes(request, media.has(extname(path).toLowerCase()) ? mediaLimit : fileLimit))), { status: 201 });
   }
   throw new HTTPError(404, "Not found");
@@ -424,6 +440,7 @@ async function files(host: Host, request: Request, url: URL, parts: string[], de
     if (method === "PUT") {
       const exists = await host.profile.statFile(path).then(() => true, () => false);
       if (exists && url.searchParams.get("overwrite") !== "1") throw new HTTPError(409, "A file with this name already exists");
+      if (appShellEnabled() && !host.profile.inSharedFolder(path)) return json(await changed(upload(host, request, path, extname(path).toLowerCase() === ".svg")), { status: 201 });
       return json(await changed(host.profile.writeFile(path, content(await bytes(request), extname(path).toLowerCase() === ".svg"))), { status: 201 });
     }
   }

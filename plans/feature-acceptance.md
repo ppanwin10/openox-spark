@@ -3965,6 +3965,15 @@ The bridge received exactly the tap, text, click, ⌘C and typed input.
   - **AS-27–AS-29** (Chromium, `app-shell.test.ts`); each failed before the change.
   - **AS-30:** the recorded iPhone journey in the Simulator opens Settings, a page and Back, and drags the sheet closed.
 
+**Uploads, fifth round (2026-12-04, AS-35, decision 0056):** the owner asked: "Increase the OpenOx file upload size limit (to at least 1 GB) so video recordings and large files aren't blocked." An iPhone screen recording had failed with "File exceeds size limit": the Host let audio and video in up to 200 MB, but its file store refused anything over 32 MiB.
+- **Limit:** with `OPENOX_MUSE_APP_SHELL`, a chat attachment of any type, and a Files upload into the Profile, can be up to 1 GiB. Folders shared from the computer keep 32 MiB. Over 1 GiB is refused with "Files are limited to 1 GiB", from the declared size or as soon as the bytes pass it. A refused or abandoned upload leaves nothing behind.
+- **Host:** the body streams to a staging file, then is published like any other write. A file of 200 KiB or less takes the old path, so text is still decoded. The server accepts bodies up to 1.25 GiB so the Host's own message is shown; every other route keeps its own limit.
+- **Web:** each file shows a chip with its name, percentage and a thin bar, then becomes the attachment. A file over 1 GiB is refused before it uploads.
+- **Gate off:** unchanged, including the 32 MiB store limit, the 210 MiB server limit and the plain Uploading… chip.
+- **After upload:** the model gets the attachment's path, not its bytes, and downloads stream. Readers keep their limits: Profile reads 32 MiB, media tools 200 MiB, conversation export 32 MiB a file; Data controls refuse a content operation while a file over 32 MiB exists.
+- **Tests:** AS-35a–e (`linux-host-uploads.test.ts`) and AS-35f (Chromium, `app-shell.test.ts`). AS-35a pins the gate-off behaviour; the others failed before the change.
+- **Not run:** the iPhone app (large files from its native pickers come with build 9, AS-36) and a physical device.
+
 ## Computer use packet CU (decision 0049, planned)
 
 `OPENOX_COMPUTER_USE` (default off; needs the remote-control bridge). The agent uses desktop apps with the Browser rules (0045). The tools mirror browser jobs: `ox.computer.observe`, `ox.computer.act` and `ox.computer.open_app`. The bridge gains request and reply messages with IDs. The design and full steps are in the business repository's computer control plan. C1 (the Host side) and C2/C3 (rules, visibility and interruptions) results are in the execution record below.

@@ -2304,6 +2304,12 @@ export class LinuxProfile {
     if (target === "MEMORY.md") await this.loadMemory();
     return this.statFile(target);
   }
+  inSharedFolder(path: string) { return this.sharedFolder(path) !== undefined; }
+  async writeFileStream(path: string, chunks: AsyncIterable<Uint8Array>, limit: number) {
+    const target = this.writable(path);
+    await this.runtime.files.writeStream(target, chunks, limit, work => this.fileSerial(work));
+    return this.statFile(target);
+  }
   async makeDirectory(path: string) { await this.runtime.files.mkdir(this.writable(path), true); return this.statFile(path); }
   async moveFile(from: string, to: string) { await this.fileSerial(() => this.runtime.files.move(canonical(from), this.writable(to))); return this.statFile(to); }
   async openFile(path: string): Promise<{ entry: StoredFile; file: Blob }> {

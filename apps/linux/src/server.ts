@@ -1,10 +1,10 @@
 import { basename, dirname, join } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import type { Host } from "./host";
-import { handleAPI, json } from "./api";
+import { handleAPI, json, uploadLimit } from "./api";
 import { handleRPC, changedNotification } from "./rpc";
 import { requestAddresses, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { museParityEnabled } from "./config";
+import { appShellEnabled, museParityEnabled } from "./config";
 import type { BridgeSocket } from "./computer";
 
 type SocketData = { device: DeviceInfo | undefined; token: string | undefined; epoch: number } | BridgeSocket;
@@ -53,7 +53,7 @@ export async function startServer(host: Host, options: { hostname: string; port:
   const assets = await webAssets();
   const sockets = new Set<ServerWebSocket<SocketData>>();
   const server: Server<SocketData> = Bun.serve<SocketData>({
-    hostname: options.hostname, port: options.port, tls: options.tls, idleTimeout: 120, maxRequestBodySize: 210 * 1024 * 1024, development: false,
+    hostname: options.hostname, port: options.port, tls: options.tls, idleTimeout: 120, maxRequestBodySize: appShellEnabled() ? uploadLimit + 256 * 1024 * 1024 : 210 * 1024 * 1024, development: false,
     async fetch(request, server) {
       requestAddresses.set(request, server.requestIP(request)?.address);
       const url = new URL(request.url);

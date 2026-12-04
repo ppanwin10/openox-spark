@@ -28,6 +28,23 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
   return body as T;
 }
 
+export function uploadFile<T>(path: string, file: Blob, progress: (fraction: number) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", path);
+    if (contentEpoch !== undefined) request.setRequestHeader("x-openox-content-epoch", String(contentEpoch));
+    request.upload.addEventListener("progress", event => { if (event.lengthComputable && event.total) progress(event.loaded / event.total); });
+    request.addEventListener("load", () => {
+      const body = (() => { try { return JSON.parse(request.responseText) as { error?: string; code?: string }; } catch { return {}; } })();
+      if (request.status === 401) unauthorized();
+      if (request.status < 200 || request.status > 299) reject(new APIError(request.status, body.error ?? `${t("error")} (${request.status})`, typeof body.code === "string" ? body.code : undefined));
+      else resolve(body as T);
+    });
+    request.addEventListener("loadend", () => reject(new TypeError("Failed to fetch")));
+    request.send(file);
+  });
+}
+
 function dismissToast(element: HTMLElement) {
   element.classList.add("leaving");
   setTimeout(() => element.remove(), 300);
