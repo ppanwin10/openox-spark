@@ -29,6 +29,8 @@ let starting = false;
 let transcribing = false;
 
 export function cancelDictation() { active?.cancel(); }
+/** A recording is starting, running or being transcribed. */
+export const dictating = () => !!active || starting || transcribing;
 
 type RecordMode = { kind: "tap" } | { kind: "hold"; gesture: HoldGesture };
 type HoldGesture = { id: number; x: number; y: number; holding: boolean; started: boolean; timer?: ReturnType<typeof setTimeout>;

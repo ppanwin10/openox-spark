@@ -53,7 +53,7 @@ async function openForLivePage() {
     if (pages.some(page => page.conversationId === id && page.owner.startsWith(`browser:${id}`))) showAgentPanel("activity", false);
   } finally { livePageCheck = false; }
 }
-import { cancelDictation, canDictate, canSpeak, dictationButton, loadMedia, readAloudButton } from "./voice";
+import { cancelDictation, canDictate, canSpeak, dictating, dictationButton, loadMedia, readAloudButton } from "./voice";
 import { closeNoticeDetails, closePersonalView, loadNotices, loadPersonalSummary, openNoticeDetails, personalTimeline, refreshNoticeDetails, renderPersonal, validNotice, type PersonalSummary } from "./personal-agent";
 import { closeReviewView, loadReviewSummary, memoryHash, renderReview, type MemoryTab, type ReviewSummary } from "./review";
 import { closeAutomationsView, loadWatchSummary, renderAutomations, type WatchSummary } from "./automations";
@@ -2599,13 +2599,16 @@ async function attach(files: File[]) {
     send: (target, progress) => shell ? uploadFile<Entry>(target, file, progress) : api<Entry>(target, { method: "POST", body: file }) })), shell);
 }
 
+/** The iPhone app's picker is open (the "+" sheet has already closed). */
+let nativePicking = 0;
 /** Round 5 (decision 0056): in the iPhone app (build 9) the "+" sheet's choices open the system's own pickers, with no second menu, and the app uploads the
  * files from disk with the same progress. `picked` runs as the picker closes (the message box gets its focus back). */
 async function attachNative(kind: "camera" | "photos" | "videos" | "files", picked: () => void) {
   const native = nativeShell();
   if (!native?.pick || !native.upload || museMode() && state.unavailableChats.has(shownId() ?? PENDING)) return;
   let files: NativeFile[] | null;
-  try { files = await native.pick(kind); } catch (error) { failed(error); return; } finally { picked(); }
+  nativePicking++;
+  try { files = await native.pick(kind); } catch (error) { failed(error); return; } finally { nativePicking--; picked(); }
   // No picker on this device (no camera): null, or undefined from an app that replies nothing.
   if (files == null) { toast(t("cameraUnavailable")); return; }
   await attachUploads(files.map(file => ({ name: file.name, size: file.size, send: (target, progress) => nativeUpload<Entry>(file.id, target, progress),
@@ -3237,17 +3240,34 @@ function itemKey(item: Item) {
 
 const followBlocked = { locked: "followBlockedLocked", bridge: "followBlockedBridge", screen: "followBlockedScreen", accessibility: "followBlockedAccessibility", off: "followBlockedOff" } as const;
 /** Decision 0060: the Host was updated while this page was open. It reloads into the new version once nothing would be lost
- * (no draft, file on the way, dialog or control session), so the person never has to close the app. Once per build. */
+ * (no draft, file on the way, recording, dialog, typed text or control session), so the person never has to close the app. Once per build. */
 let refreshRetry: ReturnType<typeof setTimeout> | undefined;
+// Text fields whose text would be lost. Search boxes aren't counted: a leftover search would otherwise hold every update.
+const textFields = "textarea:not([readonly]):not([disabled]), [contenteditable]:not([contenteditable='false']), "
+  + "input:not([readonly]):not([disabled]):is(:not([type]), [type='text'], [type='password'], [type='email'], [type='url'], [type='tel'], [type='number'])";
+const onScreen = (element: Element) => element.getClientRects().length > 0 && !element.closest("[inert]");
+function refreshBusy() {
+  const shown = draftKey();
+  const drafts = [...state.drafts].some(([key, text]) => text.trim() && !(key === "space-new" && text === t("spaceCreateDraft")));
+  // The shown chat's files are `state.attachments`; its entry here can be stale.
+  const filesElsewhere = [...state.attachmentDrafts].some(([key, files]) => key !== shown && files.length > 0);
+  // A temporary chat ends when the page goes, so a reload would delete it.
+  const temporary = temporaryID !== null || state.temporaryDraft;
+  const written = [...document.querySelectorAll(textFields)].some(field => onScreen(field)
+    && (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? !!field.value.trim() : !!field.textContent?.trim()));
+  const modal = !!document.querySelector("dialog[open]") || [...document.querySelectorAll("[role='dialog'][aria-modal='true']")].some(onScreen);
+  return drafts || filesElsewhere || temporary || written || modal || !!composerRefs?.textarea.value.trim() || state.attachments.length > 0
+    || state.replyDrafts.size > 0 || replySends.size > 0 || state.uploading > 0 || state.uploads.size > 0 || filesUploading || nativePicking > 0
+    || dictating() || state.sending || !!state.editBackup || document.documentElement.hasAttribute("data-control-view")
+    // A phone's keyboard is up: the person is typing.
+    || document.documentElement.hasAttribute("data-keyboard");
+}
 function refreshWhenSafe() {
   const build = hostUpdate();
   if (!build) return;
   try { if (sessionStorage.getItem("ox.refreshed") === build) return; } catch {}
-  const drafts = [...state.drafts].some(([key, text]) => text.trim() && !(key === "space-new" && text === t("spaceCreateDraft")));
-  const busy = drafts || !!composerRefs?.textarea.value.trim() || state.attachments.length > 0 || state.sending || !!state.editBackup
-    || !!document.querySelector("dialog[open]") || document.documentElement.hasAttribute("data-control-view");
   clearTimeout(refreshRetry);
-  if (busy) { refreshRetry = setTimeout(refreshWhenSafe, 15_000); return; }
+  if (refreshBusy()) { refreshRetry = setTimeout(refreshWhenSafe, 15_000); return; }
   try { sessionStorage.setItem("ox.refreshed", build); } catch {}
   location.reload();
 }
