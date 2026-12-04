@@ -11,7 +11,9 @@ export type PromptKind = { type: string; promptKind?: string; prompt: string; op
 export type PageCard = { id: string; title: string; url: string };
 export interface Handoff { conversationId: number | null; promptId: string; title: string; body: string; done: string; respond?(): Promise<unknown> }
 export interface PromptContext { conversationId: number | null; pending: boolean; answered(): void; openPage(id: string, handoff?: Handoff): void; isOpen(id: string): boolean;
-  send?(body: Record<string, unknown>): Promise<unknown>; openDesktop?(): void; desktopLabel?: string }
+  send?(body: Record<string, unknown>): Promise<unknown>; openDesktop?(): void; desktopLabel?: string;
+  /** Decision 0059: the unlock card's buttons: type the Mac password here once, or save it for OpenOx (hidden once saved). */
+  unlockHere?(): Promise<unknown>; saveUnlock?(): Promise<unknown>; unlockSaved?: boolean }
 
 const approvalLabels: Record<string, () => string> = { Approve: () => t("approve"), "Always approve": () => t("alwaysApprove"), Deny: () => t("deny"),
   "Approve for this task": () => t("ppApproveTask"), "Approve once": () => t("approveOnce"), "I'll do it myself": () => t("doItMyself"),
@@ -19,9 +21,9 @@ const approvalLabels: Record<string, () => string> = { Approve: () => t("approve
 const resolvedLabels: Record<string, () => string> = { Approve: () => t("approved"), "Always approve": () => t("alwaysApproved"), Deny: () => t("denied"),
   "Approve for this task": () => t("ppApprovedTask"), Submitted: () => t("submitted"), Cancelled: () => t("cancelled"), Closed: () => t("cancelled"), Done: () => t("done"),
   "Approve once": () => t("approved"), "I'll do it myself": () => t("tookOver"), "Hand back": () => t("handedBack"),
-  "Let OpenOx try": () => t("openOxTried"), "I'll do it": () => t("tookOver"), Continue: () => t("continued") };
+  "Let OpenOx try": () => t("openOxTried"), "I'll do it": () => t("tookOver"), Continue: () => t("continued"), Unlocked: () => t("unlockedDone") };
 const doneLabel = (done: string | undefined) => !done || done === "Done" ? t("done") : done === "Hand back" ? t("handBack") : done === "Continue" ? t("continueTask") : hostText(done);
-const desktopPage = "desktop";
+const desktopPage = "desktop", unlockPage = "unlock";
 export const host = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 
 function detailView(detail: string) {
@@ -53,7 +55,7 @@ function resolved(kind: PromptKind, testID: string) {
     : kind.persistentScope === "site" && kind.answer === "Always approve" ? t("ppAllowedSite") : resolvedLabels[kind.answer]?.() ?? hostText(kind.answer);
   const approvalReceipt = kind.promptKind === "approval" && (kind.answer !== undefined || (kind.publicWebApproval && kind.resolution === "Not recorded"));
   return h("div", { className: `request-card resolved${approvalReceipt ? " approval-receipt" : ""}`, "data-testid": testID },
-    h("div", { className: "request-head" }, icon(kind.promptKind === "form" ? "key" : kind.page === desktopPage ? "monitor" : kind.promptKind === "page" ? "globe" : "shield", 18),
+    h("div", { className: "request-head" }, icon(kind.promptKind === "form" ? "key" : kind.page === unlockPage ? "lock" : kind.page === desktopPage ? "monitor" : kind.promptKind === "page" ? "globe" : "shield", 18),
       h("span", { className: "request-title" }, hostText(kind.title || kind.prompt)), h("span", { className: "request-result" }, answer)),
     approvalReceipt && kind.publicWebApproval && document.documentElement.hasAttribute("data-muse")
       ? h("p", { className: "request-note" }, hostText(kind.prompt)) : null);
@@ -171,6 +173,7 @@ export function formCard(kind: PromptKind, context: PromptContext) {
 
 export function pageHandoffCard(kind: PromptKind, context: PromptContext) {
   if (kind.page === desktopPage) return desktopHandoffCard(kind, context);
+  if (kind.page === unlockPage) return unlockCard(kind, context);
   if (!kind.promptId || !context.pending || !kind.page) return resolved(kind, "resolved-page");
   const done = kind.done || "Done", send = context.send;
   const handoff: Handoff = { conversationId: context.conversationId, promptId: kind.promptId, title: hostText(kind.title) || t("livePage"), body: hostText(kind.prompt), done,
@@ -202,6 +205,27 @@ export function pageHandoffCard(kind: PromptKind, context: PromptContext) {
 
 const signIns = new Set<() => void>();
 export function refreshSignIns() { for (const refresh of [...signIns]) refresh(); }
+
+/** Decision 0059: the card to unlock the Mac. Its buttons act on this device: the password goes to the Mac app once, or is saved for OpenOx.
+ * The Host closes the card as "Unlocked" once the Mac reports it's unlocked, however that happened; Stop ends the step. */
+function unlockCard(kind: PromptKind, context: PromptContext) {
+  if (!kind.promptId || !context.pending) return resolved(kind, "resolved-unlock");
+  const card = h("div", { className: "request-card computer-turn unlock-card", "data-testid": "pending-unlock" },
+    h("div", { className: "request-head" }, icon("lock", 18), h("h3", { className: "request-title" }, hostText(kind.title))),
+    h("p", { className: "request-prompt" }, hostText(kind.prompt)));
+  const action = (label: string, testID: string, primary: boolean, run: () => Promise<unknown>) => {
+    const button: HTMLButtonElement = h("button", { type: "button", className: `button ${primary ? "primary" : "secondary"}`, "data-testid": testID, onclick: async () => {
+      button.disabled = true;
+      try { await run(); } finally { button.disabled = false; }
+    } }, label);
+    return button;
+  };
+  card.append(h("div", { className: "button-row" },
+    context.unlockHere ? action(t("unlockFromHere"), "unlock-here", true, context.unlockHere) : null,
+    context.saveUnlock && !context.unlockSaved ? action(t("unlockChoiceSave"), "unlock-save", false, context.saveUnlock) : null,
+    h("button", { type: "button", className: "button secondary", "data-testid": "unlock-stop", onclick: () => void respond(context, card, { promptId: kind.promptId, cancel: true }) }, t("stop"))));
+  return card;
+}
 
 function desktopHandoffCard(kind: PromptKind, context: PromptContext) {
   if (!kind.promptId || !context.pending) return resolved(kind, "resolved-desktop");

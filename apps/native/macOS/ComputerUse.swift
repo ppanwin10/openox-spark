@@ -295,14 +295,23 @@ enum MacUnlock {
         return (try? record.verifyPassword(password)) != nil
     }
 
-    /// Wakes the display, types the saved password at the lock screen with the keys of the current layout, presses Return,
+    /// Wakes the display, types the password at the lock screen with the keys of the current layout, presses Return,
     /// and waits up to eight seconds for the Mac to report it's unlocked. The lock is checked again before every key and before Return:
     /// if the Mac unlocks some other way first (Touch ID, a Watch, the person), it stops at once, so no key of the password reaches an app.
-    static func unlock() async -> [String: Any] {
+    /// Decision 0059: `given` is a password typed on a paired device to unlock the Mac once. It's checked against the account first (a wrong one
+    /// is never typed), it's never kept, and the unlock is the person's, so it isn't marked as OpenOx's own.
+    static func unlock(with given: String? = nil) async -> [String: Any] {
         let already: [String: Any] = ["ok": false, "error": "already_unlocked"]
         guard ComputerBridge.screenLocked() else { return already }
         guard AXIsProcessTrusted() else { return ["ok": false, "error": "no_accessibility"] }
-        guard let password = password() else { return ["ok": false, "error": "no_password"] }
+        let password: String
+        if let given {
+            guard !given.isEmpty, verify(given) else { return ["ok": false, "error": "wrong_password"] }
+            password = given
+        } else {
+            guard let saved = Self.password() else { return ["ok": false, "error": "no_password"] }
+            password = saved
+        }
         var activity: IOPMAssertionID = 0
         IOPMAssertionDeclareUserActivity("OpenOx is unlocking this Mac" as CFString, kIOPMUserActiveLocal, &activity)
         defer { if activity != 0 { IOPMAssertionRelease(activity) } }
@@ -325,8 +334,10 @@ enum MacUnlock {
         for _ in 0..<40 {
             try? await Task.sleep(for: .milliseconds(200))
             if !ComputerBridge.screenLocked() {
-                openedAt = Date()
-                touched = false
+                if given == nil {
+                    openedAt = Date()
+                    touched = false
+                }
                 return ["ok": true]
             }
         }

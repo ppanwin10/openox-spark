@@ -1,5 +1,4 @@
-import { OxError, type FunctionCall, type PromptRequest } from "@openox/agent/linux";
-import { userInfo } from "node:os";
+import { OxError, type FunctionCall, type PromptAnswer, type PromptRequest } from "@openox/agent/linux";
 import { computerPageEnabled, computerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
@@ -103,7 +102,8 @@ export const computerUseModule: VMFactory = context => {
         "Tell the user to turn on Screen Recording for OpenOx in System Settings › Privacy & Security, then ask again.");
       case "no_accessibility": return new OxError("unavailable", `Allow Accessibility for OpenOx on ${host} so the assistant can use its apps. Nothing was sent.`,
         "Tell the user to turn on Accessibility for OpenOx in System Settings › Privacy & Security, then ask again.");
-      case "locked": return new OxError("unavailable", `The Mac is locked, so the assistant can't use ${host} right now. Nothing was done.`, "Tell the user to unlock the Mac, then ask again.");
+      case "locked": return new OxError("unavailable", `The Mac is locked, so the assistant can't use ${host} right now. Nothing was done.`,
+        macUnlockEnabled() ? "Say in one sentence that it's locked. If the user wants OpenOx to unlock it, call ox.computer.unlock." : "Tell the user to unlock the Mac, then ask again.");
       case "element_gone": return new OxError("invalid_state", "That element is no longer on the screen.", "Call ox.computer.observe again and use an element ID from its result.");
       case "not_found": return new OxError("not_found", message || "That wasn't found on the screen.", "Observe the screen, or ask the user which app to use.");
       case "bridge": return message ? new OxError("unavailable", `${message}${op === "act" ? " The step may or may not have happened." : ""}`, "Observe the screen before trying again.")
@@ -222,44 +222,70 @@ export const computerUseModule: VMFactory = context => {
     }
     await tell(chat, { kind: "unlocked" });
   };
-  /** Decision 0058: the Mac is locked. With a saved password the Mac app unlocks it; the first time, the user chooses how (never in a quiet check). */
-  const unlockFor = async (call: FunctionCall, computer: Computer) => {
+  /** Decision 0058: the Mac is locked. With a saved password the Mac app unlocks it. Decision 0059: otherwise, in a chat the user can see,
+   * the unlock card waits until it's unlocked (never in a quiet check). `asked`: the user asked for it (ox.computer.unlock), so the model says so. */
+  const unlockFor = async (call: FunctionCall, computer: Computer, asked = false) => {
     const follow = follows.get(call.conversationId), chat = follow?.chat ?? call.conversationId, quiet = follow?.phase === "check";
-    let note = "";
+    let note = "", missed = false;
     if (computer.desktop.unlockSaved) {
       const outcome = await computer.unlock();
       log(call, "unlock", null, ` result=${outcome}`);
-      if (outcome === "unlocked") { await unlocked(call, chat); return; }
-      if (outcome !== "rejected") return;
-      await computer.forgetPassword();
-      if (quiet) { await tell(chat, { kind: "unlockFailed" }); return; }
-      note = `Your saved password didn't unlock ${host}, so OpenOx stopped using it.\n`;
-    } else if (quiet || context.settings().macUnlock === "manual") return;
-    const choice = await call.untimed(() => call.ask({ kind: "choice", options: ["Save my Mac password", "I'll unlock it myself"],
-      body: `${note}${host} is locked. OpenOx can unlock it for you with your Mac password: it's checked first, kept in the Mac's Keychain by the OpenOx app and typed only at the lock screen, and the assistant never sees it. Or unlock it yourself and OpenOx carries on.` }));
-    if (choice.kind !== "answer") return;
-    if (choice.text === "I'll unlock it myself") { await context.updateSettings({ macUnlock: "manual" }); log(call, "unlock", null, " choice=manual"); return; }
-    const user = userInfo().username;
-    let problem = "";
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const answer = await call.untimed(() => call.ask({ kind: "form", title: "Save your Mac password", submit: "Save and unlock", secure: true,
-        fields: [{ name: "password", label: `Password for ${user} on ${host}`, secret: true }],
-        body: `${problem}It's checked against this Mac's account, kept in the Mac's Keychain by the OpenOx app and typed only at the lock screen. The assistant never sees it.` }));
-      if (answer.kind !== "values") return;
-      const saved = await computer.savePassword(answer.values.password ?? "");
-      if (saved === "wrong") { problem = `That isn't the password for ${user} on ${host}.\n`; continue; }
-      if (saved === "limited") {
-        follows.blocked(call.conversationId, "locked");
-        throw new OxError("unavailable", `${host} is locked, and too many wrong passwords were entered. Nothing was done.`,
-          `Tell the user to unlock ${host} themselves, or to save the password again in ${computer.passwordWait()} min.`);
+      if (outcome === "unlocked") { if (!asked) await unlocked(call, chat); return; }
+      if (outcome === "already" || outcome === "controlled") return;
+      if (outcome === "rejected") {
+        await computer.forgetPassword();
+        for (let tries = 0; tries < 30 && computer.desktop.unlockSaved; tries++) await Bun.sleep(50);
+        if (quiet) { await tell(chat, { kind: "unlockFailed" }); return; }
+        note = `Your saved password didn't unlock ${host}, so OpenOx stopped using it.\n`;
+      } else if (quiet) return;
+      else { note = `OpenOx couldn't unlock ${host} with your saved password this time.\n`; missed = true; }
+    } else if (quiet) return;
+    await waitUnlocked(call, computer, note, missed);
+  };
+  /** Decision 0059: the card to unlock the Mac: from this device, by saving the password, or at the Mac. However the Mac gets unlocked,
+   * the Host answers the card "Unlocked" and the step goes on; a password saved meanwhile (from the card or Settings) unlocks it once. Stop ends the step.
+   * `missed`: the saved password didn't unlock it this time, so only unlocking ends the wait. */
+  const waitUnlocked = async (call: FunctionCall, computer: Computer, note: string, missed: boolean) => {
+    const chat = follows.get(call.conversationId)?.chat ?? call.conversationId;
+    let triedSaved = missed;
+    while (computer.desktop.locked) {
+      const body = `${note}${triedSaved ? `Unlock ${host} from here or at the Mac, and OpenOx carries on.`
+        : `${host} is locked. Unlock it from here or at the Mac, and OpenOx carries on. Or save your Mac password so OpenOx can unlock it itself; it stays in the Mac's Keychain, and the assistant never sees it.`}`;
+      const before = call.profile.pendingPrompt(call.conversationId)?.id;
+      const reply = call.untimed(() => call.ask({ kind: "page", title: `Unlock ${host}`, body, page: "unlock", done: "Unlocked" }));
+      reply.catch(() => {});
+      const shown = call.profile.pendingPrompt(call.conversationId)?.id, card = shown !== before ? shown : undefined;
+      log(call, "unlock", null, " card=shown");
+      let answer: PromptAnswer | undefined;
+      while (!answer) {
+        let stop = () => {};
+        const changed = new Promise<"changed">(resolve => {
+          const check = () => { const state = computer.desktop; if (!state.locked || state.unlockSaved && !triedSaved) resolve("changed"); };
+          stop = computer.watchDesktop(check);
+          check();
+        });
+        const next = await Promise.race([reply, changed]).finally(() => stop());
+        if (next !== "changed") { answer = next; break; }
+        if (computer.desktop.locked && computer.desktop.unlockSaved && !triedSaved) {
+          triedSaved = true;
+          const outcome = await computer.unlock();
+          log(call, "unlock", null, ` result=${outcome}`);
+          if (outcome === "unlocked") await unlocked(call, chat);
+        }
+        if (!computer.desktop.locked) {
+          if (card) { try { call.profile.respond(call.conversationId, card, "Unlocked"); } catch {} }
+          await reply.catch(() => {});
+          log(call, "unlock", null, " card=unlocked");
+          return;
+        }
       }
-      if (saved !== "saved") return;
-      if (context.settings().macUnlock) await context.updateSettings({ macUnlock: undefined });
-      for (let tries = 0; tries < 30 && !computer.desktop.unlockSaved; tries++) await Bun.sleep(50);
-      const outcome = await computer.unlock();
-      log(call, "unlock", null, ` result=${outcome}`);
-      if (outcome === "unlocked") await unlocked(call, chat);
-      return;
+      if (!computer.desktop.locked) return;
+      if (answer.kind === "cancelled") {
+        log(call, "unlock", null, " card=stopped");
+        throw new OxError("cancelled", `${host} is still locked: the user stopped unlocking it. Nothing was done.`,
+          "Don't use the computer again for this request unless the user asks. If they want OpenOx to unlock it, call ox.computer.unlock.");
+      }
+      // "Unlocked" from a client while the Mac is still locked: the card asks again.
     }
   };
   const begin = async (call: FunctionCall, need: "screen" | "accessibility", op: "observe" | "open_app" | "act"): Promise<{ computer: Computer; task: AgentTask; result?: undefined } | { result: Interrupted }> => {
@@ -555,6 +581,28 @@ export const computerUseModule: VMFactory = context => {
       computer.recordAgent(call.conversationId, checked, action);
       return front;
     },
+  };
+
+  // Decision 0059: the user asks the assistant to unlock the Mac, or offers the password: a saved password unlocks it; otherwise the unlock card waits.
+  // An unlock the user asked for is theirs: OpenOx doesn't lock the Mac again (a quiet check's isn't, and shows no card).
+  if (macUnlockEnabled()) handlers["ox.computer.unlock"] = async call => {
+    await allowed(call, "observe");
+    const computer = context.computer?.();
+    if (!computer?.agentEnabled) {
+      follows.blocked(call.conversationId, computer ? "off" : "bridge");
+      throw new OxError("unavailable", `Computer use is off on ${host}. Nothing was sent.`,
+        "Tell the user to turn on \"Let OpenOx use this Mac\" in Settings › Host and connections on that Mac.");
+    }
+    await computer.settled();
+    if (!computer.desktop.bridge) throw failure(call, "bridge", "observe");
+    if (!computer.desktop.locked) { log(call, "unlock", null, " result=already"); return { unlocked: true }; }
+    const controllers = computer.controllers;
+    if (controllers.length) throw new OxError("unavailable", `${controllers[0]} is in control of ${host}, so OpenOx doesn't unlock it now. Nothing was done.`,
+      "Tell the user they can unlock it on that device's screen, where it asks for the Mac's password.");
+    await unlockFor(call, computer, true);
+    if (computer.desktop.locked) throw failure(call, "locked", "observe");
+    if (follows.get(call.conversationId)?.phase !== "check") computer.keepUnlocked();
+    return { unlocked: true };
   };
 
   return {

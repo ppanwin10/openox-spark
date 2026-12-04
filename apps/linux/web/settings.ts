@@ -893,11 +893,11 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
       h("button", { type: "button", className: "link-button", "data-testid": "connection-info", onclick: info }, t("learnMore"))));
 }
 
-/** Decision 0058: how the Mac gets past its lock screen when the agent needs it: asked the first time, changeable here. */
+/** Decision 0058: how the Mac gets past its lock screen when the agent needs it. Decision 0059: without a saved password OpenOx asks each time. */
 function unlockRow(agent: ComputerUseStatus, changed: () => void) {
   const unlock = agent.unlock!;
   return row({ title: t("unlockRowTitle"), testID: "connection-unlock",
-    description: t(unlock.saved ? "unlockRowSaved" : unlock.choice === "manual" ? "unlockRowManual" : "unlockRowUnset"),
+    description: t(unlock.saved ? "unlockRowSaved" : "unlockRowAsk"),
     control: unlock.saved ? button(t("unlockRemove"), "connection-unlock-remove", () => { void removeMacPassword(agent.name).then(done => { if (done) changed(); }); })
       : button(t("unlockSavePassword"), "connection-unlock-save", () => { void saveMacPassword(agent.name).then(done => { if (done) changed(); }); }) });
 }

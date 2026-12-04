@@ -237,12 +237,14 @@ final class ComputerBridge {
             requestPermissions()
         case "cancel":
             if let id = message["id"] as? String, runningCommands.contains(id) { cancelledCommands.insert(id) }
-        case "command" where ["unlock", "unlock_save", "unlock_forget", "lock"].contains(message["op"] as? String ?? ""):
+        case "command" where ["unlock", "unlock_with", "unlock_save", "unlock_forget", "lock"].contains(message["op"] as? String ?? ""):
             // Decision 0058: the Mac's lock screen. These run outside the agent's commands, which refuse everything while the Mac is locked.
+            // Decision 0059: `unlock_with` types a password typed on a paired device, once; it's never kept.
             let id = message["id"] as? String ?? "", op = message["op"] as? String ?? ""
             Task { [weak self] in
                 var reply: [String: Any]
                 switch op {
+                case "unlock_with": reply = await MacUnlock.unlock(with: message["password"] as? String ?? "")
                 case "unlock_save": reply = MacUnlock.save(message["password"] as? String ?? "")
                 case "unlock_forget": reply = MacUnlock.forget()
                 case "lock": reply = await MacUnlock.lock()

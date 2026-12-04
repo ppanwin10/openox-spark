@@ -60,7 +60,7 @@ import { closeAutomationsView, loadWatchSummary, renderAutomations, type WatchSu
 import { closeHomeView, renderHome } from "./personal-home";
 import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, shortcuts, type AgentTab, type MuseHost } from "./muse";
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
-import { closeDesktopView, renderDesktop, saveMacPassword, unlockMyself, type ComputerUseStatus } from "./desktop";
+import { closeDesktopView, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
@@ -1800,8 +1800,13 @@ const shellHost: ShellHost = {
 };
 
 function promptContext(pending: boolean): PromptContext {
+  const host = state.settings?.host.id ?? "";
   return { conversationId: state.route.name === "chat" ? state.route.id : null, pending, answered: () => scheduleView(), openPage: (id, handoff) => openViewer(id, handoff), isOpen: isPageOpen,
-    ...desktopAvailable() ? { openDesktop: () => museHost.openDesktop(true), desktopLabel: t(computerPageAvailable() ? "computerOpen" : "desktopOpen") } : {} };
+    ...desktopAvailable() ? { openDesktop: () => museHost.openDesktop(true), desktopLabel: t(computerPageAvailable() ? "computerOpen" : "desktopOpen") } : {},
+    // Decision 0059: the unlock card's buttons.
+    ...state.settings?.features?.macUnlock === true ? { unlockHere: () => unlockFromHere(macName() || host),
+      saveUnlock: () => saveMacPassword(macName() || host).then(done => { if (done) { macUnlock = { saved: true, choice: "saved" }; scheduleView(0); } return done; }),
+      unlockSaved: unlockState()?.saved === true } : {} };
 }
 
 function sidebarButtons() {
@@ -3030,6 +3035,8 @@ function renderConversation(initial = false) {
   if (!transcriptRoot || state.route.name !== "chat" || main?.classList.contains("empty")) return false;
   const view = state.view;
   if (!view || view.summary.id !== shownId()) return false;
+  // Decision 0056: a list showing its newest message keeps showing it when a redraw adds to it (a card's buttons arriving, say).
+  const follow = appShell() && atEnd && !initial;
   // The main chat (#/main) learns its id after its first render; mount its browser once the view arrives.
   const header = main?.querySelector<HTMLElement>(":scope > .conversation-header");
   if (!browserPanel && view && header && state.route.name === "chat" && state.settings?.features?.browserJobs === true) mountChatBrowser(view.summary.id, header);
@@ -3160,6 +3167,7 @@ function renderConversation(initial = false) {
   layoutSpacer();
   if (pendingScroll) { pendingScroll = false; anchorScroll(); }
   else if (newPrompt && !initial) newPrompt.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" });
+  else if (follow) keepEnd();
   updateJump();
   if (live.size) reveal();
   applySearchAnchor();
@@ -3217,18 +3225,20 @@ function itemKey(item: Item) {
 }
 
 const followBlocked = { locked: "followBlockedLocked", bridge: "followBlockedBridge", screen: "followBlockedScreen", accessibility: "followBlockedAccessibility", off: "followBlockedOff" } as const;
-/** Decision 0058: whether the Mac's lock-screen choice is still open; loaded once, refreshed on settings and computer events. */
-let macUnlock: ComputerUseStatus["unlock"] | null | undefined, macUnlockLoading = false;
+/** Decision 0058: whether a Mac password is saved; loaded once, refreshed on settings and computer events. */
+let macUnlock: ComputerUseStatus["unlock"] | null | undefined, macUnlockLoading = false, macUnlockName = "";
 function unlockState() {
   if (state.settings?.features?.macUnlock !== true) return null;
   if (macUnlock === undefined && !macUnlockLoading) {
     macUnlockLoading = true;
-    void api<ComputerUseStatus>("/api/computer/agent").then(status => { macUnlock = status.unlock ?? null; }, () => { macUnlock = null; })
+    void api<ComputerUseStatus>("/api/computer/agent").then(status => { macUnlock = status.unlock ?? null; macUnlockName = status.name; }, () => { macUnlock = null; })
       .finally(() => { macUnlockLoading = false; scheduleView(0); });
   }
   return macUnlock;
 }
-const unlockOffered = (note: FollowNote) => note.kind === "blocked" && note.reason === "locked" && unlockState()?.saved === false && unlockState()?.choice === null;
+const macName = () => { unlockState(); return macUnlockName; };
+/** Decision 0059: whenever a follow-through is blocked by the lock and no password is saved, its line offers both ways to unlock the Mac. */
+const unlockOffered = (note: FollowNote) => note.kind === "blocked" && note.reason === "locked" && unlockState()?.saved === false;
 /** Decision 0057: the Host's line when a follow-through is blocked or ends, in the reader's language; 0058 adds unlocking. */
 function followNote(note: FollowNote) {
   const host = note.host ?? "";
@@ -3241,12 +3251,12 @@ function followNote(note: FollowNote) {
   return h("div", { className: `follow-note ${note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },
     h("p", { className: "follow-note-name" }, icon(symbol, 14), h("span", {}, note.name ?? "")),
     h("p", { className: "follow-note-text" }, text),
-    // The first time the Mac is found locked in a quiet check, the line offers the choice the chat card would (decision 0058).
+    // When the Mac is found locked in a quiet check and no password is saved, the line offers what the chat's card would (decision 0059).
     unlockOffered(note) ? h("div", { className: "button-row follow-note-actions" },
-      h("button", { type: "button", className: "button primary small", "data-testid": "follow-unlock-save",
-        onclick: () => void saveMacPassword(host).then(settle({ saved: true, choice: "saved" })) }, t("unlockChoiceSave")),
-      h("button", { type: "button", className: "button secondary small", "data-testid": "follow-unlock-manual",
-        onclick: () => void unlockMyself(host).then(settle({ saved: false, choice: "manual" })) }, t("unlockChoiceManual"))) : null);
+      h("button", { type: "button", className: "button primary small", "data-testid": "follow-unlock-here",
+        onclick: () => void unlockFromHere(host) }, t("unlockFromHere")),
+      h("button", { type: "button", className: "button secondary small", "data-testid": "follow-unlock-save",
+        onclick: () => void saveMacPassword(host).then(settle({ saved: true, choice: "saved" })) }, t("unlockChoiceSave"))) : null);
 }
 
 function downloadedTextCard(path: string) {

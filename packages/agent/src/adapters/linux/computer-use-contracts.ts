@@ -60,4 +60,12 @@ export const computerUseContracts = {
     inputSchema: Type.Object({ purpose, app: Type.String({ minLength: 1, maxLength: 200, description: "The app's name or bundle ID." }) }, strict),
     outputSchema: Type.Union([Type.Object({ app }, strict), ...interrupted]),
   },
+  "ox.computer.unlock": {
+    description: "Unlock this Mac when the user asks you to, or offers you their Mac password. OpenOx can unlock it: with a saved password, the OpenOx app on the Mac types it at the lock screen. "
+      + "Without one, the user gets a card to unlock it from their phone or computer (the password goes straight to the Mac, never to you) or to save the password; this waits until the Mac is unlocked. "
+      + "Never ask for a password in the chat, and never use one typed there: call this instead. The other computer tools unlock the Mac by themselves when they need it, "
+      + "so call this only when the user asks. The Mac stays unlocked afterwards. If the user stops, the result says so: don't try again unless they ask.",
+    inputSchema: Type.Object({ purpose }, strict),
+    outputSchema: Type.Object({ unlocked: Type.Literal(true) }, strict),
+  },
 };

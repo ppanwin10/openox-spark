@@ -33,7 +33,7 @@ export const personalAgentEnabled = () => process.env.OPENOX_PERSONAL_AGENT === 
 export const remoteControlEnabled = () => process.env.OPENOX_REMOTE_CONTROL === "1";
 /** Decision 0049: the agent uses the Host Mac's apps through the same bridge. */
 export const computerUseEnabled = () => process.env.OPENOX_COMPUTER_USE === "1";
-/** Decision 0058: the first time the agent finds the Mac locked, the user chooses a saved password (the Mac app unlocks with it) or unlocking it themselves. */
+/** Decisions 0058 and 0059: a locked Mac is unlocked with a saved password (the Mac app types it), or the user unlocks it from a device or at the Mac. */
 export const macUnlockEnabled = () => computerUseEnabled() && process.env.OPENOX_MAC_UNLOCK === "1";
 /** Decision 0054: one Computer page for the Host's status, screen sharing, computer use and devices; it replaces the Desktop entry and the Mac app's console window. */
 export const computerPageEnabled = () => process.env.OPENOX_COMPUTER_PAGE === "1";

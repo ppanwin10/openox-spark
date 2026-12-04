@@ -29,7 +29,7 @@ export const planningDirectFunctions = [
 ] as const;
 export const browserJobFunctions = ["ox.web.browser.interact", "ox.web.browser.readText", "ox.web.browser.signIn", "ox.web.browser.humanCheck", "ox.web.browser.waitForUserInteraction",
   "ox.web.browser.extensions.install", "ox.web.browser.extensions.list", "ox.web.browser.extensions.remove"] as const;
-export const computerUseFunctions = ["ox.computer.observe", "ox.computer.act", "ox.computer.open_app"] as const;
+export const computerUseFunctions = ["ox.computer.observe", "ox.computer.act", "ox.computer.open_app", "ox.computer.unlock"] as const;
 export const goalTaskFunctions = ["ox.web.fetch", "ox.web.search", "ox.goal.update", "ox.schedule.report"] as const;
 export const directToolName = (name: string) => name.replaceAll(".", "_");
 export function directToolSource(tool: string, args: unknown, readSources = false, options: { engine?: boolean } = {}) {

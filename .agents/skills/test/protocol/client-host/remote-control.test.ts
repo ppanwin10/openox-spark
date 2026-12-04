@@ -930,3 +930,118 @@ test("Remote control RC-27 on a phone, two fingers pinch to zoom the screens wit
     keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; });
   }
 }, 90_000);
+
+test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over its screen instead of black, on the Computer page and in full-screen control, with a field that unlocks it from here; nothing typed there reaches the Mac as input, and a page that isn't secure explains instead", async () => {
+  const keys = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_COMPUTER_USE", "OPENOX_MAC_UNLOCK",
+    "OPENOX_COMPUTER_PAGE", "OPENOX_MUSE_APP_SHELL"] as const;
+  const previous = keys.map(key => process.env[key]);
+  for (const key of keys) process.env[key] = "1";
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  // openox-lan.test stands for the Host's address on a local network over plain HTTP.
+  const browser = await chromium.launch({ headless: true, args: ["--host-resolver-rules=MAP openox-lan.test 127.0.0.1"] });
+  const artifacts = process.env.OPENOX_TEST_ARTIFACTS;
+  const timers: ReturnType<typeof setInterval>[] = [];
+  try {
+    await fixture(true, async ({ origin, mac, phone, api, bridge }) => {
+      await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } });
+      const painter = await browser.newPage();
+      await painter.setViewportSize({ width: 640, height: 400 });
+      await painter.setContent(`<body style="margin:0;background:#2f7d55;color:#fff;font:64px system-ui;display:grid;place-items:center;height:100vh">Desktop</body>`);
+      const picture = await painter.screenshot({ type: "jpeg", quality: 70 });
+      await painter.close();
+      const one = { ...ready, displays: [displays[0]] };
+      const link = await bridge();
+      link.send({ ...one, locked: true });
+      const answered = new Set<string>();
+      // The Mac app: frames while capture is on; `unlock_with` checks the password and unlocks.
+      timers.push(setInterval(() => {
+        const capture = link.messages.filter(message => message.type === "capture").at(-1);
+        if (capture?.on) for (const { id } of capture.displays ?? []) link.send(framed(id, picture));
+        for (const message of link.messages) {
+          if (message.type !== "command" || answered.has(message.id)) continue;
+          answered.add(message.id);
+          if (message.op !== "unlock_with") link.send({ type: "result", id: message.id, ok: false, error: "unsupported" });
+          else if (message.password !== "correct horse") link.send({ type: "result", id: message.id, ok: false, error: "wrong_password" });
+          else { link.send({ type: "result", id: message.id, ok: true }); link.send({ ...one, type: "status", locked: false }); }
+        }
+      }, 100));
+      const inputs = () => link.messages.filter(message => message.type === "input");
+      const open = async (width: number, language: "en" | "zh-Hans", at = origin) => {
+        const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 860 }, serviceWorkers: "block",
+          colorScheme: language === "en" ? "light" : "dark", ...width < 600 ? { hasTouch: true, isMobile: true } : {} });
+        const [name, ...value] = phone.split("=");
+        await context.addCookies([{ name: name!, value: value.join("="), url: at }]);
+        const page = await context.newPage();
+        await page.goto(`${at}/#/computer`); await page.evaluate(lang => localStorage.setItem("ox.language", lang), language); await page.reload();
+        const start = page.getByTestId("onboarding-start");
+        if (await start.waitFor({ timeout: 2_000 }).then(() => true, () => false)) { await start.click(); await page.goto(`${at}/#/computer`); await page.reload(); }
+        return { context, page };
+      };
+      const shot = async (page: { screenshot(options: object): Promise<unknown> }, name: string) => {
+        if (artifacts) await page.screenshot({ path: join(artifacts, `mu29-${name}.png`), animations: "disabled" });
+      };
+
+      // The Computer page on a phone: the lock panel fills the screen's box, with the password field.
+      const small = await open(390, "en");
+      const page = small.page;
+      const panel = page.getByTestId("desktop-lock");
+      await panel.waitFor({ timeout: 15_000 });
+      expect(await page.getByTestId("desktop-lock-title").innerText()).toBe("Remote control fixture is locked");
+      expect(await panel.innerText()).toContain("macOS doesn't share the lock screen.");
+      expect(await page.getByTestId("desktop-lock-password").getAttribute("type")).toBe("password");
+      const [stage, cover] = [await page.getByTestId("desktop-stage").boundingBox(), await panel.boundingBox()];
+      expect(cover).toEqual(stage);
+      expect(stage!.height).toBeGreaterThanOrEqual(280);
+      // The panel says it's locked; the line above it doesn't repeat it.
+      expect(await page.getByTestId("desktop-status").isVisible()).toBe(false);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await shot(page, "page-390-en-light");
+
+      // Control opens full screen with the panel over the black screen. Keys typed in its field never reach the Mac as input;
+      // a wrong password is said there, the right one unlocks it and the screen appears.
+      await page.getByTestId("desktop-control").click();
+      const view = page.getByTestId("control-view");
+      await view.waitFor();
+      expect(await view.getByTestId("desktop-lock").isVisible()).toBe(true);
+      const field = view.getByTestId("desktop-lock-password");
+      await field.tap();
+      await page.keyboard.type("wrong pass");
+      await page.keyboard.press("Enter");
+      await view.getByTestId("desktop-lock-status").filter({ hasText: "That isn't the password for this Mac's account." }).waitFor({ timeout: 15_000 });
+      await view.getByTestId("desktop-lock").tap({ position: { x: 20, y: 20 } });
+      expect(inputs()).toEqual([]);
+      await shot(page, "control-wrong-390-en-light");
+      await field.fill("correct horse");
+      await field.press("Enter");
+      await view.getByTestId("desktop-lock").waitFor({ state: "hidden", timeout: 15_000 });
+      await page.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor({ timeout: 15_000 });
+      expect(inputs()).toEqual([]);
+      expect(link.messages.filter(message => message.type === "command").map(message => message.op)).toEqual(["unlock_with", "unlock_with"]);
+      await shot(page, "control-unlocked-390-en-light");
+      await small.context.close();
+
+      // Locked again: a laptop in Chinese, dark.
+      link.send({ ...one, type: "status", locked: true });
+      const wide = await open(1280, "zh-Hans");
+      await wide.page.getByTestId("desktop-lock").waitFor({ timeout: 15_000 });
+      expect(await wide.page.getByTestId("desktop-lock-title").innerText()).toBe("Remote control fixture 已锁定");
+      expect(await wide.page.getByTestId("desktop-lock-unlock").innerText()).toBe("解锁");
+      await shot(wide.page, "page-1280-zh-dark");
+      await wide.context.close();
+
+      // A plain-HTTP page from another address explains instead of asking.
+      const lan = await open(390, "en", origin.replace("127.0.0.1", "openox-lan.test"));
+      await lan.page.getByTestId("desktop-lock").waitFor({ timeout: 15_000 });
+      expect(await lan.page.getByTestId("desktop-lock-insecure").innerText()).toBe("To unlock it from here, open OpenOx at its https:// address, such as your Tailscale address.");
+      expect(await lan.page.getByTestId("desktop-lock-body").innerText()).not.toContain("Type the Mac's password");
+      expect(await lan.page.getByTestId("desktop-lock-password").isVisible()).toBe(false);
+      expect(await lan.page.getByTestId("desktop-lock-unlock").isVisible()).toBe(false);
+      await shot(lan.page, "insecure-390-en-light");
+      await lan.context.close();
+    });
+  } finally {
+    for (const timer of timers) clearInterval(timer);
+    await browser.close();
+    keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; });
+  }
+}, 180_000);

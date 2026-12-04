@@ -4208,6 +4208,56 @@ For this round, run one at a time: computer use 21/21 and remote control 7/7. Ty
   - Secure store's "This Mac" row, whose Remove works (from any page: removing sends nothing secret).
 - **MU-10, the owner's own check:** waits for the owner. With the Mac locked, ask from the phone, save the password, and the Mac should unlock, run the step and lock again.
 
+## Unlocking from a device, Mac unlock second round (decision 0059)
+
+**Report (2026-12-04, 09:22 PT, after the owner tried 0058 from the iPhone with the Mac locked):** "When the screen is locked, the screen sharing is showing black fully and I can't see the lock screen and don't know if I can type password directly under control. Once I said I will unlock myself, there is nothing happened, the agent should send me a card to control the screen. And once I changed my mind to want the agent store the password and do it for me, it is not working".
+
+**What happened (Main chat and Host log, 09:14–09:19 PT):**
+- **Black screen:** the Host stops capture while the Mac is locked, and full-screen control had no locked state.
+- **"I'll unlock it myself" (09:15:36):** the step failed with "Tell the user to unlock the Mac, then ask again", and the remembered choice hid the card from then on.
+- **"I will give you the password":** the assistant had no tool to offer the password form again, so it refused twice and said macOS blocks automated input at the lock screen.
+
+**Behind `OPENOX_MAC_UNLOCK`:**
+- **The unlock card:** a step that needs the locked Mac without a saved password shows "Unlock <Mac>" (a page card, `page: "unlock"`, done "Unlocked").
+  - **Unlock from here:** a password dialog, sent to `POST /api/computer/unlock`.
+  - **Save my Mac password:** 0058's dialog. Once saved, the Host unlocks with it once and the chat hears "Unlocked …".
+  - **Stop:** the step ends with "… is still locked: the user stopped unlocking it".
+  - **The step waits;** however the Mac is unlocked (from here, at the Mac, Touch ID), the Host answers the card "Unlocked" and the step goes on.
+  - **Replaces 0058's first-time choice:** the remembered "I'll unlock it myself" no longer hides the card.
+  - **A saved password that misses this time:** the card follows, with a note. One that no longer works is forgotten first, and the card offers saving again.
+- **`POST /api/computer/unlock` (`{ password }`):**
+  - **Who:** only over HTTPS or this computer's own connections, and only while remote control or computer use is on (409 otherwise). It's routed with computer use alone.
+  - **Limit:** it shares 0058's limit on wrong passwords (after five in a row, 429 with the wait).
+  - **Typing:** the Mac app's new `unlock_with` checks the password against the account first (a wrong one is never typed), types it once with 0058's guards and keeps nothing.
+  - **It's the person's unlock:** no relock after, no lock when they take control, and no "Unlocked" line.
+- **`ox.computer.unlock`:** for when the user asks the assistant to unlock the Mac or offers the password. Already unlocked says so; with a saved password it unlocks with no card and the Mac stays unlocked; otherwise the card waits. Its description tells the model never to ask for or use a password in the chat.
+- **The lock panel,** on the Computer page and in full-screen control, instead of black:
+  - a lock, "<Mac> is locked", and that macOS doesn't share the lock screen;
+  - a password field with Unlock;
+  - keys, taps and wheel events in the panel never reach the stage, and the view sends nothing while the Mac is locked;
+  - on a page that isn't secure it explains how to open OpenOx securely instead;
+  - the status line above it is hidden while it shows.
+- **The follow-through's locked line:** without a saved password it always offers Unlock from here and Save my Mac password.
+- **Settings › Host and connections:** "Unlock this Mac" says either that the saved password is used, or that OpenOx asks.
+- **The chat:** a list showing its newest message keeps showing it when a redraw adds to it. The locked line's buttons had arrived after the first scroll and sat under the floating message box (in 0058's screenshot too).
+
+**Execution:**
+- **Host cases** (`computer-use.test.ts`, scripted model, the fixture lock screen and Keychain on the synthetic bridge), all passing:
+  - **MU-01/21/22/23/25/26:** gate off unchanged (no route); the card; a wrong password from here refused with nothing typed; the right one typed once; the step goes on; the password is nowhere else; no relock; unlocking at the Mac closes the card; Stop; the remembered choice no longer hides it.
+  - **MU-04/05/08:** a miss keeps the password and shows the card with its note; a password that no longer works is forgotten and the card offers saving again.
+  - **MU-19/20/24:** two chats' cards close on one unlock from here; a password saved while the card waits unlocks once, closes it, tells the chat and locks again after.
+  - **MU-14/28:** five wrong passwords from here or Settings, then 429 for both; 409 with remote control and computer use off.
+  - **MU-27:** `ox.computer.unlock` joins the tools only with the gate; already unlocked; saved (no card, no relock); not saved (the card).
+  - **Unchanged:** MU-06/07, MU-11/12/13/18 and MU-16/17 pass.
+- **Browser** (Chromium, screenshots reviewed):
+  - **MU-09/15/30:** the card and its dialogs at 1280 in English and 390 in Chinese dark; the locked line, whose buttons sit above the message box; Settings and Passwords; a plain-HTTP page explains instead of asking, and Stop still works.
+  - **MU-29** (`remote-control.test.ts`):
+    - the Computer page at 390 and 1280 (Chinese dark);
+    - full-screen control, where typing in the panel sends no input;
+    - a wrong password is said there, and the right one unlocks it and the screen streams;
+    - the plain-HTTP note.
+- **Not run:** MU-31, the owner's real lock screen.
+
 ## Computer page packet CP (decision 0054)
 
 `OPENOX_COMPUTER_PAGE` (default off): one Computer page (电脑) takes the Desktop entry's place and, in the Mac app, the Host Console window's.
