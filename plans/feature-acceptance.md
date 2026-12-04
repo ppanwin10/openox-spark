@@ -4316,7 +4316,7 @@ For this round, run one at a time: computer use 21/21 and remote control 7/7. Ty
   - no screen image is left behind the panel after the Mac locks again;
   - at 390×680, the field and Unlock are above the tab bar when the page opens.
 - **Mutations:** each case fails without its fix (5 caught).
-- **Code review** found problems in the reload over two passes, all fixed with cases that fail without the fix (7 more mutations caught); none in the opening scroll:
+- **Code review** found problems in the reload over three passes, all fixed with cases that fail without the fix (8 more mutations caught); none in the opening scroll:
   - **It would have deleted an open temporary chat.** Leaving the page deletes a temporary chat, and a reload leaves the page. An open temporary chat now holds the reload (CR-04).
   - **It missed work in progress.** These now hold it too (CR-04, CR-05):
     - uploads, and the iPhone app's picker while it's open;
@@ -4326,11 +4326,21 @@ For this round, run one at a time: computer use 21/21 and remote control 7/7. Ty
     - text typed in any field, such as the lock panel's password.
   - Search boxes aren't counted, since a leftover search would hold every update.
   - **Other chats' unsent work could hold updates for the rest of the session.** A discarded temporary chat's leftover draft, or a failed reply send, can't be cleared from the screen. Other chats' drafts, files and quotes no longer hold the reload; the page keeps them in the tab's session storage over it, and the new page restores them (CR-06). Only the shown chat's own work holds it.
+  - **A message that may already be sent could come back and be sent twice.** Its "may already be sent" record doesn't survive a reload. A chat with an unconfirmed send, or a reply still sending or unknown, carries nothing; it comes back empty, as after any reload (CR-06).
 - **iPhone journey, 19/19,** run again on the final code, with screenshots and a recording reviewed:
   - English and Chinese: the Computer page and full-screen control on a locked Mac show the panel, not black;
   - a wrong password is refused and cleared; the right one unlocks and the screen streams; the Mac locking again brings the panel back with no old image;
   - the chat card arrives above the message box; Unlock from here unlocks and the step goes on; Stop ends it;
   - CR-03: the open app reloads into the new build right after the Host restarts with a changed page.
+- **Regression on `ce409437`:**
+  - app shell, client refresh, computer use, remote control, the Computer page, uploads, notifications, the Host and media: 127 pass, with three capture-only runs skipped;
+  - the workspace suite 366/368, and the two order-dependent tests pass alone;
+  - the typecheck.
+- **Owner's Mac:** `ce409437` installed at 21:15 UTC on 12-04, after an idle check (the last activity was an automatic Feed run at 19:40 UTC, and no chat or remote session was running).
+  - It's a clean, team-signed Release build, since the Mac app bundles the Host.
+  - `OPENOX_CLIENT_REFRESH` was added (47 gates). The page and API answers name build `f4b532a813b54ed4`.
+  - 69 conversations are kept, the bridge reconnected, and the tailnet pairing page responds.
+  - The iPhone app has to be closed and reopened once to load the page that reloads itself.
 - **Not run:** MU-31, the owner's real lock screen.
 - **Seen, not changed:**
   - In the app shell, a toast takes space under the tab bar and pushes the message box and tab bar up while it shows (as in round 5's "Copied."). It is left for an app-shell round.
