@@ -2043,10 +2043,19 @@ test("Mac unlock UI MU-09/15/30 the unlock card and its dialogs in the chat, the
       await until(() => host.computer!.desktop.locked, "locked");
       const mobile = await open(390, "zh-Hans", "dark");
       const second = await conversation();
-      const saving = chat([call("observe", { screenshot: false })], { conversation: second, answer: () => undefined });
+      // A chat long enough to scroll, open on the phone before the card arrives.
+      for (let turn = 0; turn < 3; turn++) await chat([], { conversation: second });
       await mobile.page.goto(`${origin}/#/c/${second}`); await mobile.page.reload();
+      await mobile.page.getByText(/^RESULT /).last().waitFor({ timeout: 15_000 });
+      const saving = chat([call("observe", { screenshot: false })], { conversation: second, answer: () => undefined });
       const zhCard = mobile.page.getByTestId("pending-unlock");
       await zhCard.waitFor({ timeout: 15_000 });
+      // AS-37 (decision 0060): the card arrived at the end of the chat, and its buttons sit above the floating message box.
+      await mobile.page.waitForTimeout(800);
+      expect(await mobile.page.evaluate(() => {
+        const button = document.querySelector('[data-testid="pending-unlock"] [data-testid="unlock-stop"]')!.getBoundingClientRect();
+        return !!document.elementFromPoint(button.left + button.width / 2, button.top + button.height / 2)?.closest('[data-testid="unlock-stop"]');
+      })).toBe(true);
       expect(await zhCard.locator(".request-title").innerText()).toBe(`解锁 ${hostName}`);
       expect(await zhCard.locator(".request-prompt").innerText()).toStartWith(`${hostName} 已锁定。在这里或在 Mac 上解锁后，OpenOx 会接着做。`);
       expect(await zhCard.getByRole("button").allInnerTexts()).toEqual(["在这里解锁", "保存我的 Mac 密码", "停止"]);

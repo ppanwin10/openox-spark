@@ -6,7 +6,7 @@ import { clearForegroundNotices, closeReadNotifications, showForegroundNotices, 
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
 import { hostText, locale, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
-import { nativeUpload, uploadFile, type NativeFile } from "./client";
+import { buildNamed, hostUpdate, nativeUpload, noteHostBuild, uploadFile, type NativeFile } from "./client";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showConnector, type Device, type ModelChoice, type Settings,
   type SettingsHost, type SettingsTab } from "./settings";
@@ -2818,6 +2818,17 @@ document.addEventListener("content-change", () => {
   layoutSpacer();
   updateJump();
 });
+/** Decision 0060: a new card shows in full above the floating message box, which covers the bottom of the list (scrollIntoView doesn't know it). */
+function showAboveBox(element: HTMLElement) {
+  const scroller = transcriptRoot?.parentElement;
+  if (!scroller || !transcriptRoot) return;
+  const cover = parseFloat(getComputedStyle(transcriptRoot).paddingBottom) || 0;
+  const area = scroller.getBoundingClientRect(), box = element.getBoundingClientRect();
+  const hidden = box.bottom - (area.bottom - cover), room = box.top - (area.top + presenceCover(scroller));
+  if (hidden > 0) scroller.scrollBy({ top: Math.min(hidden, Math.max(0, room)), behavior: reducedMotion.matches ? "auto" : "smooth" });
+  else if (room < 0) element.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" });
+}
+
 function scrollToEnd(smooth = false) {
   if (searchAnchor?.id === shownId()) return;
   const scroller = transcriptRoot?.parentElement;
@@ -3166,7 +3177,7 @@ function renderConversation(initial = false) {
   syncFilesChip();
   layoutSpacer();
   if (pendingScroll) { pendingScroll = false; anchorScroll(); }
-  else if (newPrompt && !initial) newPrompt.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" });
+  else if (newPrompt && !initial) { if (appShell()) showAboveBox(newPrompt); else newPrompt.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" }); }
   else if (follow) keepEnd();
   updateJump();
   if (live.size) reveal();
@@ -3225,6 +3236,28 @@ function itemKey(item: Item) {
 }
 
 const followBlocked = { locked: "followBlockedLocked", bridge: "followBlockedBridge", screen: "followBlockedScreen", accessibility: "followBlockedAccessibility", off: "followBlockedOff" } as const;
+/** Decision 0060: the Host was updated while this page was open. It reloads into the new version once nothing would be lost
+ * (no draft, file on the way, dialog or control session), so the person never has to close the app. Once per build. */
+let refreshRetry: ReturnType<typeof setTimeout> | undefined;
+function refreshWhenSafe() {
+  const build = hostUpdate();
+  if (!build) return;
+  try { if (sessionStorage.getItem("ox.refreshed") === build) return; } catch {}
+  const drafts = [...state.drafts].some(([key, text]) => text.trim() && !(key === "space-new" && text === t("spaceCreateDraft")));
+  const busy = drafts || !!composerRefs?.textarea.value.trim() || state.attachments.length > 0 || state.sending || !!state.editBackup
+    || !!document.querySelector("dialog[open]") || document.documentElement.hasAttribute("data-control-view");
+  clearTimeout(refreshRetry);
+  if (busy) { refreshRetry = setTimeout(refreshWhenSafe, 15_000); return; }
+  try { sessionStorage.setItem("ox.refreshed", build); } catch {}
+  location.reload();
+}
+document.addEventListener("openox-update", refreshWhenSafe);
+// Coming back into view, the page asks the Host first, so an update shows as soon as the app is opened.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && buildNamed()) void fetch("/api/health", { credentials: "same-origin" }).then(response => noteHostBuild(response), () => {});
+  refreshWhenSafe();
+});
+
 /** Decision 0058: whether a Mac password is saved; loaded once, refreshed on settings and computer events. */
 let macUnlock: ComputerUseStatus["unlock"] | null | undefined, macUnlockLoading = false, macUnlockName = "";
 function unlockState() {

@@ -22,11 +22,25 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
         ? { "x-openox-time-zone": Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
       ...(json === undefined ? {} : { "content-type": "application/json" }), ...rest.headers },
     body: json === undefined ? rest.body : JSON.stringify(json) });
+  noteBuild(response.headers.get("x-openox-web"));
   const body = await response.json().catch(() => ({})) as { error?: string; code?: string };
   if (response.status === 401) unauthorized();
   if (!response.ok) throw new APIError(response.status, body.error ?? `${t("error")} (${response.status})`, typeof body.code === "string" ? body.code : undefined);
   return body as T;
 }
+
+/** Decision 0060: the web build this page runs, as the Host named it when it served the page; an API answer naming another means the Host was updated. */
+const loadedBuild = document.querySelector<HTMLMetaElement>('meta[name="openox-web"]')?.content;
+let newerBuild: string | undefined;
+function noteBuild(build: string | null) {
+  if (!loadedBuild || !build || build === loadedBuild || build === newerBuild) return;
+  newerBuild = build;
+  document.dispatchEvent(new Event("openox-update"));
+}
+/** The Host's newer web build, if it was updated since this page loaded. */
+export const hostUpdate = () => newerBuild;
+export const buildNamed = () => !!loadedBuild;
+export const noteHostBuild = (response: Response) => noteBuild(response.headers.get("x-openox-web"));
 
 export function uploadFile<T>(path: string, file: Blob, progress: (fraction: number) => void): Promise<T> {
   return new Promise((resolve, reject) => {

@@ -77,7 +77,7 @@ export async function unlockFromHere(name: string) {
 }
 async function sendUnlock(password: string) {
   try { await api("/api/computer/unlock", { method: "POST", json: { password } }); }
-  catch (error) { throw error instanceof APIError ? new Error(hostText(error.message)) : error; }
+  catch (error) { throw error instanceof APIError ? Object.assign(new Error(hostText(error.message)), { status: error.status }) : error; }
 }
 export async function removeMacPassword(name: string) {
   try { await api("/api/computer/agent/unlock/password", { method: "DELETE" }); toast(t("unlockRemovedToast", { host: name })); return true; }
@@ -295,8 +295,8 @@ class DesktopView {
       return;
     }
     if (this.lock.parentElement !== this.stage) this.stage.append(this.lock);
-    // Held keys are let go as the Mac locks, so the keys panel doesn't show them held.
-    if (this.lock.hidden) this.controlView.letGo();
+    // Held keys are let go as the Mac locks, so the keys panel doesn't show them held; its last screen image goes (decision 0060), so nothing shows through.
+    if (this.lock.hidden) { this.controlView.letGo(); this.screens.clear(); }
     this.lock.hidden = false;
     this.lockTitle.textContent = t("desktopLockTitle", { name: status.name });
     const secure = privateConnection();
@@ -322,6 +322,8 @@ class DesktopView {
     } catch (error) {
       this.lockStatus.dataset.error = "";
       this.lockStatus.textContent = error instanceof Error ? error.message : String(error);
+      // As at the Mac's own lock screen, a wrong password is cleared (decision 0060).
+      if ((error as { status?: number }).status === 400) this.lockPassword.value = "";
     } finally {
       this.unlocking = false;
       this.lockButton.disabled = this.lockPassword.disabled = false;
@@ -452,7 +454,8 @@ class DesktopView {
       if (previous) void this.settled().then(() => previous.close());
     });
     events.addEventListener("frame", event => {
-      if (this.events !== events) return;
+      // Decision 0060: a frame still on its way as the Mac locks doesn't repaint the old screen behind the lock panel.
+      if (this.events !== events || this.current?.unlock && this.current.locked) return;
       const first = !screens.live;
       screens.show(JSON.parse((event as MessageEvent).data) as DesktopFrame);
       if (first && !local && this.current) this.render(this.current);

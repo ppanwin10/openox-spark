@@ -4,7 +4,7 @@ import type { Host } from "./host";
 import { handleAPI, json, uploadLimit } from "./api";
 import { handleRPC, changedNotification } from "./rpc";
 import { requestAddresses, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { appShellEnabled, museParityEnabled } from "./config";
+import { appShellEnabled, clientRefreshEnabled, museParityEnabled } from "./config";
 import type { BridgeSocket } from "./computer";
 
 type SocketData = { device: DeviceInfo | undefined; token: string | undefined; epoch: number } | BridgeSocket;
@@ -49,8 +49,21 @@ function admissionFailure(text: string) {
   return JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32001, message: admission } });
 }
 
+/** Decision 0060: the web build's name (a hash of the page, which names its hashed scripts and styles), written into the page so it can tell
+ * when the Host it talks to serves a newer one. */
+async function nameBuild(assets: Awaited<ReturnType<typeof webAssets>>) {
+  const index = assets.get("/");
+  if (!index) return undefined;
+  const html = await index.body.text();
+  const build = new Bun.CryptoHasher("sha256").update(html).digest("hex").slice(0, 16);
+  const named = { body: new Blob([html.replace("<head>", `<head><meta name="openox-web" content="${build}">`)], { type: index.type }), type: index.type };
+  for (const [path, value] of assets) if (value === index) assets.set(path, named);
+  return build;
+}
+
 export async function startServer(host: Host, options: { hostname: string; port: number; tls?: { cert: string; key: string } }) {
   const assets = await webAssets();
+  const build = clientRefreshEnabled() ? await nameBuild(assets) : undefined;
   const sockets = new Set<ServerWebSocket<SocketData>>();
   const server: Server<SocketData> = Bun.serve<SocketData>({
     hostname: options.hostname, port: options.port, tls: options.tls, idleTimeout: 120, maxRequestBodySize: appShellEnabled() ? uploadLimit + 256 * 1024 * 1024 : 210 * 1024 * 1024, development: false,
@@ -87,6 +100,7 @@ export async function startServer(host: Host, options: { hostname: string; port:
         if (request.method !== "GET" && !sameOrigin(request)) return json({ error: "Cross-origin request refused" }, { status: 403 });
         const response = await handleAPI(host, request, url);
         for (const [key, value] of Object.entries(security)) response.headers.set(key, value);
+        if (build) response.headers.set("x-openox-web", build);
         return response;
       }
       return asset(assets, url.pathname) ?? (request.method === "GET" && !url.pathname.includes(".") ? asset(assets, "/") : undefined)

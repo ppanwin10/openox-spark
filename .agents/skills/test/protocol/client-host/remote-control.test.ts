@@ -1026,6 +1026,9 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
       expect(modifiers().at(-1)).toEqual(["Meta"]);
       link.send({ ...one, type: "status", locked: true });
       await view.getByTestId("desktop-lock").waitFor({ timeout: 15_000 });
+      // MU-33 (decision 0060): the last screen image goes as the Mac locks, so nothing shows through the panel.
+      await page.waitForTimeout(600);
+      expect(await view.locator("img.desktop-frame").evaluateAll(images => images.every(image => !image.getAttribute("src")))).toBe(true);
       for (let tries = 0; tries < 60 && modifiers().at(-1)?.length; tries++) await Bun.sleep(50);
       expect(modifiers().at(-1)).toEqual([]);
       expect(await view.getByTestId("control-key-Meta").getAttribute("aria-pressed")).toBe("false");
