@@ -4006,7 +4006,7 @@ Behind `OPENOX_MUSE_APP_SHELL`:
   - It's a clean, team-signed Release build whose `BUILD.json` names the commit.
   - 46 gates and 65 conversations are kept, the bridge reconnected, and the tailnet pairing page responds.
   - `OPENOX_MUSE_APP_SHELL` was already on, so this round is live there.
-- **iPhone build 0.1.0 (9):** archived and team-signed. Its export waits for the owner to approve the keychain prompt for the Apple Distribution key, as builds 7 and 8 did.
+- **iPhone build 0.1.0 (9):** in TestFlight since about 16:40 UTC on 12-04, once the owner approved the keychain prompt for the Apple Distribution key. It's valid, with What to Test in English and Chinese, and was approved for the public link at once.
 - **Not run:** a physical iPhone (haptics, the real camera).
 
 **Uploads, fifth round (2026-12-04, AS-35, decision 0056):** the owner asked: "Increase the OpenOx file upload size limit (to at least 1 GB) so video recordings and large files aren't blocked." An iPhone screen recording had failed with "File exceeds size limit": the Host let audio and video in up to 200 MB, but its file store refused anything over 32 MiB.
