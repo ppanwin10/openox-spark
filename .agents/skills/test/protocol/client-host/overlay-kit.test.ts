@@ -121,9 +121,9 @@ test("Overlay kit on a phone: a \"+\" choice runs with the keyboard still down (
   await page.context().close();
 });
 
-test("Overlay kit: the product panel is the kit's sheet on a phone and stays a side panel with no dim from 700 points (820 in the app shell)", async () => {
+test("Overlay kit: the product panel is the kit's sheet on a phone and stays a side panel with no dim from 700 points (820 in the app shell), closing at once there as before", async () => {
   const shape = async (page: Page) => {
-    await page.evaluate(() => { (window as unknown as { kit: Kit }).kit.sheet({ testID: "panel", className: "product-panel" }); });
+    await page.evaluate(() => { (window as unknown as { panel: object }).panel = (window as unknown as { kit: Kit }).kit.sheet({ testID: "panel", className: "product-panel" }); });
     // Once it has slid in.
     await page.waitForTimeout(600);
     return page.evaluate(() => {
@@ -136,10 +136,29 @@ test("Overlay kit: the product panel is the kit's sheet on a phone and stays a s
   await wide.waitForTimeout(100);
   const side = await shape(wide);
   expect({ left: side.left, right: side.right, top: side.top, dim: side.dim }).toEqual({ left: 420, right: 0, top: 0, dim: "rgba(0, 0, 0, 0)" });
+  // Beside the chat there's no drag to close: a drag down from its top leaves it where it is.
+  const cdp = await wide.context().newCDPSession(wide);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 600, y: 12 }] });
+  for (let step = 1; step <= 6; step++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 600, y: 12 + step * 30 }] }); await wide.waitForTimeout(30); }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await wide.waitForTimeout(400);
+  expect(await wide.evaluate(() => {
+    const dialog = document.querySelector<HTMLDialogElement>('[data-testid="panel"]');
+    return { open: !!dialog?.open, transform: dialog ? getComputedStyle(dialog).transform : "" };
+  })).toEqual({ open: true, transform: "none" });
+  // Closing: the side panel goes at once, with no dim over the page and no slide (as before the kit); the phone's sheet slides away.
+  const close = (page: Page) => page.evaluate(() => {
+    (window as unknown as { panel: { close(): void } }).panel.close();
+    const dialog = document.querySelector<HTMLElement>('[data-testid="panel"]');
+    return { there: !!dialog, closing: !!dialog?.hasAttribute("data-closing") };
+  });
+  expect(await close(wide)).toEqual({ there: false, closing: false });
   await wide.context().close();
   const phone = await kitPage(390, "shell");
   await phone.waitForTimeout(100);
   const sheetShape = await shape(phone);
   expect({ left: sheetShape.left, right: sheetShape.right, dim: sheetShape.dim, radius: sheetShape.radius }).toEqual({ left: 0, right: 0, dim: "rgba(0, 0, 0, 0.32)", radius: "24px" });
+  expect(await close(phone)).toEqual({ there: true, closing: true });
+  await phone.getByTestId("panel").waitFor({ state: "detached", timeout: 2_000 });
   await phone.context().close();
 });

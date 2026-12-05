@@ -69,20 +69,23 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       : Object.entries(replies).find(([prompt]) => last.includes(prompt))?.[1] ?? "Done.";
     const chunk = (value: object, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
       choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
-    // Decision 0061: a reply that streams in, a sentence at a time, as a real model's does.
+    // Decision 0061: a reply that streams in, a sentence at a time, as a real model's does ("Stream reply slow": a sentence every quarter second; "Stream reply
+    // 100ms": 60 sentences, one every 100 ms).
     if (last.includes("Stream reply")) {
-      const encoder = new TextEncoder();
+      const timed = /Stream reply (\d+)ms/.exec(last), encoder = new TextEncoder();
+      const gap = timed ? Number(timed[1]) : last.includes("Stream reply slow") ? 250 : 60, parts = timed ? 60 : 40;
       return new Response(new ReadableStream({ async start(controller) {
         controller.enqueue(encoder.encode(chunk({ role: "assistant", content: "" }, null)));
-        for (let part = 1; part <= 40; part++) { await Bun.sleep(60); controller.enqueue(encoder.encode(chunk({ content: `Streamed sentence ${part} fills the phone screen bit by bit. ` }, null))); }
+        for (let part = 1; part <= parts; part++) { await Bun.sleep(gap); controller.enqueue(encoder.encode(chunk({ content: `Streamed sentence ${part} fills the phone screen bit by bit. ` }, null))); }
         controller.enqueue(encoder.encode(chunk({ content: "STREAM END" }, null) + chunk({}, "stop") + "data: [DONE]\n\n"));
         controller.close();
       } }), { headers: { "content-type": "text/event-stream" } });
     }
     return new Response(chunk({ role: "assistant", content }, null) + chunk({}, "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
-  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const engines = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  // OX_ENGINE=webkit runs the same cases in WebKit, the iPhone's engine (page errors are printed).
+  const browser = await (process.env.OX_ENGINE === "webkit" ? engines.webkit : engines.chromium).launch({ headless: true });
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined, socket: WebSocket | undefined, streaming: ReturnType<typeof setInterval> | undefined;
   try {
     const painter = await browser.newPage({ viewport: { width: 640, height: 400 } });
@@ -147,6 +150,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       const context = await browser.newContext({ viewport: { width, height: options.height ?? (width < 600 ? 844 : width < 1100 ? 768 : 860) }, serviceWorkers: "block",
         locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", hasTouch: width < 1100, isMobile: width < 600,
         reducedMotion: options.reducedMotion ? "reduce" : "no-preference" });
+      if (process.env.OX_ENGINE) context.on("page", page => { page.on("pageerror", error => console.error("PAGEERROR", error.message)); page.on("console", message => { if (message.type() === "error") console.error("CONSOLE-ERROR", message.text()); }); });
       // The iPhone app's bridge (build 7): record what the page asks of it.
       if (options.native) await context.addInitScript(files => {
         const calls = { haptics: [] as string[], edge: [] as boolean[], picks: [] as string[], uploads: [] as string[], discards: [] as string[] };
@@ -1869,9 +1873,238 @@ test("App shell AS-45s a reply streaming in is followed until the question reach
     expect(done.question).toBeGreaterThan(40);
     expect(done.question).toBeLessThan(200);
     expect(done.end).toBeGreaterThan(48);
+    // Scrolled far up first (the list is the person's): a send still takes it to the newest message, and the reply streaming in while it's on its way there is
+    // followed too, until the question reaches the top.
+    await page.evaluate(() => { document.querySelector<HTMLElement>(".chat-stage > .scroller")!.scrollTop = 0; });
+    await page.waitForTimeout(300);
+    await box.fill("Stream reply again");
+    await page.getByTestId("send").tap();
+    await page.waitForFunction(() => document.body.innerText.split("STREAM END").length > 2, undefined, { timeout: 15_000 });
+    await page.locator('[data-testid="send"][data-state="send"]').waitFor({ state: "attached", timeout: 15_000 });
+    await settle(page);
+    const again = await where();
+    expect(again.question).toBeGreaterThan(40);
+    expect(again.question).toBeLessThan(200);
+    // L8: ↓ while a reply is still streaming in goes to its end and follows it from there (no stop at the question).
+    const jump = page.getByTestId("scroll-bottom").and(page.locator(".visible"));
+    await box.fill("Stream reply 100ms");
+    await page.getByTestId("send").tap();
+    await jump.waitFor({ state: "detached" });
+    await jump.waitFor({ timeout: 20_000 });
+    await page.getByTestId("scroll-bottom").tap();
+    await page.waitForTimeout(1_000);
+    const caught = await where();
+    await page.waitForTimeout(1_000);
+    const following = await where();
+    // (Still streaming when measured: only the two earlier replies had ended.)
+    expect(await page.evaluate(() => document.body.innerText.split("STREAM END").length)).toBe(3);
+    expect([caught.end, following.end].every(end => end <= 48)).toBe(true);
+    await page.context().close();
+  });
+}, 150_000);
+
+test("App shell AS-45t a view asked for before the Host had the message (a refresh still on its way as the person sends) doesn't end the stop at the question", async () => {
+  await fixture(true, async ({ ids, open, api }) => {
+    const chat = ids.sides[1]!;
+    const page = await open(390, { hash: `#/c/${chat}` });
+    const box = page.getByTestId("composer-input");
+    await box.waitFor();
+    await page.getByTestId("user-message").first().waitFor();
+    // The chat's next view is asked for before the send and comes back late, mid-reply, saying the chat isn't busy (as it was when asked).
+    let hold = false, asked: () => void = () => {};
+    const askedFor = new Promise<void>(resolve => { asked = resolve; });
+    await page.route(url => url.pathname === `/api/conversations/${chat}`, async route => {
+      if (!hold || route.request().method() !== "GET") { await route.continue(); return; }
+      hold = false;
+      const response = await route.fetch();
+      asked();
+      await new Promise(resolve => setTimeout(resolve, 600));
+      await route.fulfill({ response });
+    });
+    // Another device renames the chat, so this one asks for it again.
+    hold = true;
+    expect((await api(`/api/conversations/${chat}`, "PATCH", { title: "Running shoes again" })).status).toBe(200);
+    await askedFor;
+    await box.fill("Stream reply please");
+    await page.getByTestId("send").tap();
+    await page.getByText("STREAM END", { exact: false }).waitFor({ timeout: 15_000 });
+    await page.locator('[data-testid="send"][data-state="send"]').waitFor({ state: "attached", timeout: 15_000 });
+    await settle(page);
+    const question = await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!, bubbles = scroller.querySelectorAll('[data-testid="user-message"]');
+      return Math.round(bubbles[bubbles.length - 1]!.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+    });
+    expect(question).toBeGreaterThan(40);
+    expect(question).toBeLessThan(200);
     await page.context().close();
   });
 }, 120_000);
+
+test("App shell AS-46d while a reply streams in, the list stays where the person puts it: under a resting finger, after a drag up in small steps, after a short scroll by the scroll bar or keys, and after small wheel steps; back at the newest message it follows again", async () => {
+  await fixture(true, async ({ ids, open, say }) => {
+    // A chat taller than the window: long answers, then short ones.
+    for (let turn = 1; turn <= 4; turn++) await say(ids.main, `Long reply ${turn} x12`);
+    for (let turn = 1; turn <= 10; turn++) await say(ids.main, `Long reply ${turn} x1`);
+    const where = (page: Page) => page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!;
+      return { top: Math.round(scroller.scrollTop), away: Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) };
+    });
+    // The person scrolls back to the end (with the scroll bar, say).
+    const toEnd = (page: Page) => page.evaluate(() => { const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!; scroller.scrollTop = scroller.scrollHeight; });
+    const streaming = async (page: Page, send: () => Promise<void>) => {
+      const box = page.getByTestId("composer-input");
+      await box.waitFor();
+      await box.fill("Stream reply slow");
+      await send();
+      await page.getByText("Streamed sentence 2 ", { exact: false }).waitFor({ timeout: 15_000 });
+      // The list follows the reply.
+      await page.waitForFunction(() => { const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!;
+        return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 4; }, undefined, { timeout: 5_000 });
+    };
+
+    // A phone.
+    const phone = await open(390, { hash: `#/c/${ids.main}` });
+    // L9: at the newest message of a long chat, turning the phone and back keeps the newest message there (the list reflows, and the browser moves it to keep
+    // what's on screen in place; that isn't the person scrolling).
+    await phone.getByTestId("composer-input").waitFor();
+    await phone.waitForTimeout(600);
+    for (const size of [{ width: 844, height: 390 }, { width: 390, height: 844 }]) {
+      await phone.setViewportSize(size);
+      await phone.waitForTimeout(600);
+      expect((await where(phone)).away).toBeLessThanOrEqual(2);
+    }
+    // L10: reading older messages, turning the phone and back keeps the place: a message read near the top stays there (the long answers above it reflow).
+    const offset = () => phone.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!, kids = scroller.querySelectorAll(".transcript > .turn");
+      return Math.round(kids[kids.length - 12]!.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+    });
+    await phone.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!, kids = scroller.querySelectorAll(".transcript > .turn");
+      scroller.scrollTop += kids[kids.length - 12]!.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 40;
+    });
+    await phone.waitForTimeout(300);
+    const reading = await offset();
+    expect([reading, (await where(phone)).away > 48]).toEqual([40, true]);
+    for (const size of [{ width: 844, height: 390 }, { width: 390, height: 844 }]) {
+      await phone.setViewportSize(size);
+      await phone.waitForTimeout(600);
+      expect(Math.abs(await offset() - reading)).toBeLessThanOrEqual(24);
+    }
+    // K5, L9: the keyboard going down at the newest message makes the list taller and the browser pulls it back; a redraw that adds to the chat before that
+    // move's own scroll event comes still keeps the newest message above the box (it isn't the person scrolling).
+    await toEnd(phone);
+    const typing = phone.getByTestId("composer-input");
+    await typing.focus();
+    await phone.evaluate(() => { const view = window.visualViewport!; Object.defineProperty(view, "height", { configurable: true, get: () => innerHeight - 336 }); view.dispatchEvent(new Event("resize")); });
+    await phone.waitForTimeout(500);
+    expect((await where(phone)).away).toBeLessThanOrEqual(2);
+    const lowered = await phone.evaluate(() => {
+      document.documentElement.style.removeProperty("--app-height");
+      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!;
+      void scroller.scrollTop;
+      const extra = Object.assign(document.createElement("div"), { className: "test-growth" });
+      extra.style.height = "60px";
+      scroller.querySelector(".transcript")!.append(extra);
+      document.dispatchEvent(new Event("content-change"));
+      const away = Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop);
+      extra.remove();
+      return away;
+    });
+    await phone.evaluate(() => { delete (window.visualViewport as unknown as Record<string, unknown>).height; window.visualViewport!.dispatchEvent(new Event("resize")); });
+    await typing.blur();
+    await phone.waitForTimeout(400);
+    expect(lowered).toBeLessThanOrEqual(2);
+    await streaming(phone, () => phone.getByTestId("send").tap());
+    const cdp = await phone.context().newCDPSession(phone);
+    // A finger resting on the list (short of a long press, and clear of the sidebar's edge strip): the list doesn't move under it, though the reply grows.
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 24, y: 360 }] });
+    const rest = await where(phone);
+    await phone.waitForTimeout(400);
+    const rested = await where(phone);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    expect(Math.abs(rested.top - rest.top)).toBeLessThanOrEqual(1);
+    expect(rested.away).toBeGreaterThan(rest.away);
+    // Back at the newest message, the list follows the reply again.
+    await toEnd(phone);
+    await phone.waitForTimeout(600);
+    expect((await where(phone)).away).toBeLessThanOrEqual(48);
+    // With only a finger, a move up without one isn't the person's (the iPhone reports earlier positions after OpenOx moves the list): the list keeps following.
+    await phone.evaluate(() => { document.querySelector<HTMLElement>(".chat-stage > .scroller")!.scrollTop -= 30; });
+    await phone.waitForTimeout(600);
+    expect((await where(phone)).away).toBeLessThanOrEqual(48);
+    // A quick flick up: the finger lifts at once and the list moves on after it; that's the person's, and isn't undone.
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 24, y: 300 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 24, y: 360 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 24, y: 480 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await phone.waitForTimeout(700);
+    const flicked = await where(phone);
+    await phone.waitForTimeout(500);
+    expect(flicked.away).toBeGreaterThan(100);
+    expect(Math.abs((await where(phone)).top - flicked.top)).toBeLessThanOrEqual(4);
+    await toEnd(phone);
+    await phone.waitForTimeout(600);
+    expect((await where(phone)).away).toBeLessThanOrEqual(48);
+    // A drag up, 12 points at a time; the finger rests, then lets go: the list stays where it was left as the reply goes on.
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 24, y: 300 }] });
+    for (let step = 1; step <= 25; step++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 24, y: 300 + step * 12 }] }); await phone.waitForTimeout(16); }
+    await phone.waitForTimeout(300);
+    const held = await where(phone);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await phone.waitForTimeout(400);
+    expect(held.away).toBeGreaterThan(150);
+    expect(Math.abs((await where(phone)).top - held.top)).toBeLessThanOrEqual(2);
+    await phone.getByText("STREAM END", { exact: false }).waitFor({ timeout: 20_000 });
+    await settle(phone);
+    expect(Math.abs((await where(phone)).top - held.top)).toBeLessThanOrEqual(2);
+    await phone.context().close();
+
+    // A wide window, with no touch.
+    const wide = await open(1280, { hash: `#/c/${ids.main}` });
+    await streaming(wide, () => wide.getByTestId("composer-input").press("Enter"));
+    // 30 points up with the scroll bar or keys (within the "about two lines" the list allows itself) aren't undone by the reply's next words.
+    const moved = await wide.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!, from = scroller.scrollTop;
+      scroller.scrollBy(0, -30);
+      return { by: Math.round(from - scroller.scrollTop), top: Math.round(scroller.scrollTop) };
+    });
+    await wide.waitForTimeout(500);
+    const after = await where(wide);
+    expect(moved.by).toBe(30);
+    // (A line growing under it can shift the list a point or two; going back to the end would be 30 or more.)
+    expect(Math.abs(after.top - moved.top)).toBeLessThanOrEqual(4);
+    expect(after.away).toBeGreaterThan(30);
+    // The same move with a redraw before its own scroll event comes (a diagram finishing at that moment): still the person's.
+    await toEnd(wide);
+    await wide.waitForTimeout(400);
+    const raced = await wide.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!;
+      scroller.scrollBy(0, -30);
+      document.dispatchEvent(new Event("content-change"));
+      return Math.round(scroller.scrollTop);
+    });
+    await wide.waitForTimeout(500);
+    expect(Math.abs((await where(wide)).top - raced)).toBeLessThanOrEqual(4);
+    // Back at the newest message it follows again; wheel steps of 12 points up aren't undone either.
+    await toEnd(wide);
+    await wide.waitForTimeout(400);
+    expect((await where(wide)).away).toBeLessThanOrEqual(48);
+    const area = (await wide.locator(".chat-stage > .scroller").boundingBox())!;
+    await wide.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+    for (let step = 0; step < 25; step++) { await wide.mouse.wheel(0, -12); await wide.waitForTimeout(16); }
+    await wide.waitForTimeout(300);
+    const wheeled = await where(wide);
+    await wide.waitForTimeout(500);
+    expect(wheeled.away).toBeGreaterThan(150);
+    expect(Math.abs((await where(wide)).top - wheeled.top)).toBeLessThanOrEqual(4);
+    // Wheeled back down to the end, it follows the reply again.
+    await wide.mouse.wheel(0, 5_000);
+    await wide.waitForTimeout(500);
+    expect((await where(wide)).away).toBeLessThanOrEqual(48);
+    await wide.getByText("STREAM END", { exact: false }).waitFor({ timeout: 20_000 });
+    await wide.context().close();
+  });
+}, 150_000);
 
 test("App shell AS-46c on a wide window a wheel scroll up right after sending isn't undone when the reply arrives", async () => {
   await fixture(true, async ({ ids, open, say }) => {
@@ -1898,3 +2131,109 @@ test("App shell AS-46c on a wide window a wheel scroll up right after sending is
     await page.context().close();
   });
 }, 120_000);
+
+test("App shell AS-52 on a phone the message box is a pill while it's empty or one line and a card from a second line (the text on top; +, the microphone and send under it) until it's emptied; the change grows from the bottom edge, the text glides and the chat follows; the gate off is unchanged", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const shape = (page: Page) => page.evaluate(() => {
+      const rect = (selector: string) => {
+        const element = document.querySelector<HTMLElement>(selector);
+        if (!element || element.offsetParent === null) return null;
+        const box = element.getBoundingClientRect();
+        return { top: Math.round(box.top), bottom: Math.round(box.bottom), left: Math.round(box.left), right: Math.round(box.right), height: Math.round(box.height) };
+      };
+      const composer = document.querySelector<HTMLElement>(".composer")!, scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!;
+      const last = [...scroller.firstElementChild!.children].filter(child => (child as HTMLElement).offsetHeight > 0 && !child.classList.contains("turn-spacer")).at(-1)!;
+      return { card: composer.hasAttribute("data-expanded"), composer: rect(".composer")!, text: rect('[data-testid="composer-input"]')!, plus: rect('[data-testid="attach"]')!,
+        mic: rect('[data-testid="dictate"]'), send: rect('[data-testid="send"]'), gap: Math.round(composer.getBoundingClientRect().top - last.getBoundingClientRect().bottom),
+        moving: { composer: composer.getAnimations().length, text: document.querySelector('[data-testid="composer-input"]')!.getAnimations().length,
+          mic: document.querySelector('[data-testid="dictate"]')?.getAnimations().length ?? 0 } };
+    });
+    const sameRow = (a: { top: number; bottom: number }, b: { top: number; bottom: number }) => a.top < b.bottom && a.bottom > b.top;
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
+    const box = page.getByTestId("composer-input");
+    await box.waitFor();
+    await box.focus();
+    // B1: empty, a pill: the placeholder beside +, no send button.
+    let now = await shape(page);
+    expect([now.card, sameRow(now.text, now.plus), now.send]).toEqual([false, true, null]);
+    await shot(page, "as52-pill-empty");
+    // B2: the first character: the send button grows in.
+    await box.pressSequentially("Plan my week");
+    expect(await page.getByTestId("send").evaluate(element => getComputedStyle(element).animationName)).toBe("app-send-in");
+    await settle(page);
+    const pill = await shape(page);
+    expect([pill.card, sameRow(pill.text, pill.plus), !!pill.send]).toEqual([false, true, true]);
+    await shot(page, "as52-pill-text");
+    // B3: Return: a card, growing upward from its bottom edge while the text glides to the top left; +, the microphone and send stay in place.
+    await box.press("Enter");
+    const moving = await shape(page);
+    expect(moving.card).toBe(true);
+    expect(moving.moving.composer).toBeGreaterThan(0);
+    expect(moving.moving.text).toBeGreaterThan(0);
+    await shot(page, "as52-card-growing");
+    await box.pressSequentially("and the weekend");
+    await settle(page);
+    const card = await shape(page);
+    expect(card.card).toBe(true);
+    expect(Math.abs(card.composer.bottom - pill.composer.bottom)).toBeLessThanOrEqual(1);
+    expect(card.composer.top).toBeLessThan(pill.composer.top - 30);
+    expect(card.text.bottom).toBeLessThanOrEqual(card.plus.top + 4);
+    expect(Math.abs(card.text.left - card.plus.left)).toBeLessThanOrEqual(12);
+    expect([card.plus, card.mic, card.send].map((rect, index) => Math.abs(rect!.top - [pill.plus, pill.mic, pill.send][index]!.top) <= 3 && Math.abs(rect!.left - [pill.plus, pill.mic, pill.send][index]!.left) <= 3))
+      .toEqual([true, true, true]);
+    // L9: the chat rose with it: its newest message is still just above the box.
+    expect(card.gap).toBeGreaterThanOrEqual(0);
+    expect(card.gap).toBeLessThanOrEqual(32);
+    await shot(page, "as52-card");
+    // Dictating in a card: the recording strip takes the row, as in a pill (the controls are hidden while it records).
+    expect(await page.evaluate(() => {
+      const row = document.querySelector<HTMLElement>(".composer-row")!;
+      row.classList.add("recording");
+      const display = getComputedStyle(row.querySelector(".composer-controls")!).display;
+      row.classList.remove("recording");
+      return display;
+    })).toBe("none");
+    // B5: deleting back to one line keeps the card.
+    for (let key = 0; key <= "and the weekend".length; key++) await box.press("Backspace");
+    await settle(page);
+    now = await shape(page);
+    expect([now.card, now.text.bottom <= now.plus.top + 4]).toEqual([true, true]);
+    await shot(page, "as52-card-one-line");
+    // B6: emptied: a pill again; the send button goes and the microphone slides into its place.
+    await box.press("ControlOrMeta+a");
+    await box.press("Backspace");
+    now = await shape(page);
+    expect([now.card, now.moving.composer > 0, now.moving.mic > 0]).toEqual([false, true, true]);
+    await settle(page);
+    now = await shape(page);
+    expect([now.card, sameRow(now.text, now.plus), now.send, now.gap >= 0 && now.gap <= 32]).toEqual([false, true, null, true]);
+    // B3: a line that wraps makes a card too.
+    await box.pressSequentially("Find a quiet restaurant near the hotel for Friday night");
+    await settle(page);
+    expect((await shape(page)).card).toBe(true);
+    await shot(page, "as52-card-wrapped");
+    await page.context().close();
+    // B7: with reduced motion the shape changes at once.
+    const still = await open(390, { hash: `#/c/${ids.sides[0]}`, reducedMotion: true });
+    const stillBox = still.getByTestId("composer-input");
+    await stillBox.waitFor();
+    await stillBox.focus();
+    await stillBox.fill("");
+    await stillBox.pressSequentially("Plan");
+    await stillBox.press("Enter");
+    now = await shape(still);
+    expect([now.card, now.moving.composer, now.moving.text]).toEqual([true, 0, 0]);
+    await still.context().close();
+  });
+  // The gate off: the message box grows as before, with no card.
+  await fixture(false, async ({ ids, open }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
+    const box = page.getByTestId("composer-input");
+    await box.waitFor();
+    await box.pressSequentially("Plan");
+    await box.press("Enter");
+    await box.pressSequentially("more");
+    expect(await page.locator(".composer").evaluate(element => element.hasAttribute("data-expanded"))).toBe(false);
+    await page.context().close();
+  });
+}, 180_000);

@@ -207,7 +207,27 @@ let revealing = 0;
 let anchor: { id: number; users: number } | null = null;
 /** Decision 0061 (L5): the chat whose reply the list follows, until the question sent reaches the top. */
 let replyFollow: number | null = null;
+/** Decision 0061 (L5): the reply is in only when a view asked for after the Host took the message says the chat isn't busy; one asked for before (a chat still
+ * loading as the person sent) says so too. Views are numbered as they're asked for; this is the last number asked for when the Host took it (none yet: ∞). */
+let replyAccepted = Number.POSITIVE_INFINITY, viewRequests = 0;
+const viewRequested = new WeakMap<View, number>();
 let atEnd = false;
+/** Decision 0061 (L6): the furthest down the list has come since OpenOx last put it somewhere (following the newest message). A move up from there, however slow,
+ * is the person's, unless the list has changed size since: the keyboard going down or a rotation makes the browser move it (while it follows, the list has no
+ * scroll anchoring, so nothing else does). */
+let placedTop = 0, placedSize = "";
+/** Decision 0061 (L6): the person moved the list up from the newest message (a finger, a wheel or trackpad, keys or the scroll bar). Until they're back at its very
+ * end, or ask for it (↓, a send), nothing moves the list for them, however near the end they stopped. */
+let leftEnd = false;
+/** Decision 0061 (L6): a finger is on the list. Nothing moves the list under it: a slow drag moves less than a point at a time, and a move would fight the finger. */
+let touchingList = false;
+/** Decision 0061 (L6): when a finger last left the list after moving it (its momentum carries on for a moment). */
+let swipedAt = Number.NEGATIVE_INFINITY, touchMoved = false;
+/** Decision 0061 (L6): whether the person can be moving the list. With a pointer that scrolls (a wheel, keys, the scroll bar) any move can be theirs; with only a
+ * finger (iPhone), only while it's on the list or just after it swiped. The iPhone also reports a list's earlier positions after OpenOx has moved it, which
+ * mustn't count as the person scrolling up. */
+const fingerOnly = matchMedia("(hover: none) and (pointer: coarse)");
+const personScrolls = () => !fingerOnly.matches || touchingList || performance.now() - swipedAt < 1_000;
 let pendingScroll = false;
 let revealFrom = Number.POSITIVE_INFINITY;
 let spacer: HTMLElement | undefined;
@@ -842,6 +862,7 @@ async function loadView() {
         catch (failure) { noticeProblem(id, failure); }
       }
       const searched = searchAnchor?.id === id && !searchAnchor.failed ? searchAnchor : undefined;
+      const requested = ++viewRequests;
       const view = searched ? searched.load ? await searched.load() : (await api<{ target: { view: View } }>(`/api/search/targets/${searched.reference}`)).target.view
         : await api<View>(`/api/conversations/${id}`);
       if (state.route.name !== "chat" || state.route.id !== id || searched !== (searchAnchor?.id === id && !searchAnchor.failed ? searchAnchor : undefined)) return;
@@ -850,6 +871,7 @@ async function loadView() {
       state.unavailableChats.delete(id);
       if (viewCache.size > 30) viewCache.delete(viewCache.keys().next().value!);
       state.view = view;
+      viewRequested.set(view, requested);
       if (view.summary.temporary) temporaryID = id;
       syncLive(view);
       const rendered = renderConversation();
@@ -1880,6 +1902,7 @@ function renderChat() {
   spacer = h("div", { className: "turn-spacer", "aria-hidden": "true" });
   workingDot = h("div", { className: "working", "data-testid": "working", role: "status" }, loader(16), h("span", { className: "shimmer" }, t("working")));
   const scroller = h("div", { className: "scroller" }, transcriptRoot);
+  leftEnd = touchingList = false; placedTop = 0; placedSize = "";
   scroller.addEventListener("scroll", updateJump, { passive: true });
   // Rich pages: older messages fade out under the top edge once the chat is scrolled, like Muse.
   scroller.addEventListener("scroll", () => scroller.toggleAttribute("data-scrolled", scroller.scrollTop > 4), { passive: true });
@@ -1890,7 +1913,9 @@ function renderChat() {
     composerRefs.textarea.blur();
   });
   jump = h("button", { type: "button", className: "jump", "aria-label": t("scrollToBottom"), title: t("scrollToBottom"), "data-testid": "scroll-bottom",
-    onpointerdown: keepComposerFocus, onmousedown: keepComposerFocus, onclick: () => scrollToEnd(true) }, icon("down", 18));
+    onpointerdown: keepComposerFocus, onmousedown: keepComposerFocus,
+    // Decision 0061 (L5, L8): ↓ goes to the newest message and follows it from there, even while a reply is still streaming in (no stop at the question).
+    onclick: () => { replyFollow = null; scrollToEnd(true); } }, icon("down", 18));
   browserPanel?.dispose(); browserPanel = undefined;
   const stage = h("div", { className: "chat-stage" }, scroller, jump);
   if (presenceMode() && !appShell()) stage.append(agentPresence());
@@ -2033,8 +2058,55 @@ function conversationMenu(id: number, anchor: HTMLElement) {
 function resizeComposer() {
   const textarea = composerRefs?.textarea;
   if (!textarea) return;
-  textarea.style.height = "auto";
-  textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
+  const fit = () => { textarea.style.height = "auto"; textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`; };
+  fit();
+  // Decision 0061 (B3, B5, B6): on a phone in the app shell the box becomes a card once the text needs a second line, and a pill again only once it's empty.
+  const box = textarea.closest<HTMLElement>(".composer");
+  if (!box) return;
+  const card = box.hasAttribute("data-expanded");
+  const style = getComputedStyle(textarea), oneLine = (parseFloat(style.lineHeight) || 24) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+  const want = phoneKit() && (card ? textarea.value !== "" : textarea.value.includes("\n") || textarea.scrollHeight > oneLine + 2);
+  if (want === card) return;
+  box.toggleAttribute("data-expanded", want);
+  fit();
+}
+/** Decision 0061 (B3, B6): the message box's changes of shape move as Muse's do. Call it before a change (typing, sending) and run what it returns after: the card
+ * grows or shrinks from its bottom edge (the chat above follows it), the text glides to its new place, and when the send button goes, the microphone slides into
+ * its place. Phones in the app shell only; nothing with reduced motion. */
+let reshaping: Animation | undefined;
+function composerMotion() {
+  const refs = composerRefs, box = refs?.textarea.closest<HTMLElement>(".composer");
+  if (!refs || !box?.isConnected || !phoneKit() || reducedMotion.matches || main?.classList.contains("empty")) return undefined;
+  const mic = box.querySelector<HTMLElement>(".composer-mic"), shown = () => refs.send.offsetParent !== null;
+  const before = { box: box.getBoundingClientRect(), text: refs.textarea.getBoundingClientRect(), mic: mic?.getBoundingClientRect(), card: box.hasAttribute("data-expanded"),
+    send: shown() };
+  return () => {
+    if (!box.isConnected) return;
+    const reshaped = box.hasAttribute("data-expanded") !== before.card, sendGone = before.send && !shown();
+    if (!reshaped && !sendGone) return;
+    // Measured from Muse at 60 frames a second: about 0.18 s, easing out (a quarter of the way after one frame, half after two).
+    const timing = { duration: 180, easing: "cubic-bezier(0.33, 1, 0.68, 1)" };
+    // An offset rather than a transform, so the glide keeps step with the box's height (the iPhone runs transforms apart, a frame ahead).
+    const glide = (element: HTMLElement, from: DOMRect) => {
+      element.getAnimations().forEach(animation => animation.cancel());
+      const to = element.getBoundingClientRect(), x = from.left - to.left, y = from.top - to.top;
+      if (Math.abs(x) > 0.5 || Math.abs(y) > 0.5) {
+        element.animate([{ position: "relative", left: `${x}px`, top: `${y}px` }, { position: "relative", left: "0px", top: "0px" }], timing);
+      }
+    };
+    if (reshaped) {
+      if (reshaping?.effect && (reshaping.effect as KeyframeEffect).target === box) reshaping.cancel();
+      const height = box.getBoundingClientRect().height;
+      // The contents sit on the box's bottom edge and are clipped by it while it grows or shrinks.
+      box.setAttribute("data-shaping", "");
+      const change = reshaping = box.animate([{ height: `${before.box.height}px` }, { height: `${height}px` }], timing);
+      // A change cut short by the next one leaves the clip to it.
+      const done = () => { if (reshaping === change) box.removeAttribute("data-shaping"); };
+      change.addEventListener("finish", done); change.addEventListener("cancel", done);
+      glide(refs.textarea, before.text);
+    }
+    if (mic && before.mic) glide(mic, before.mic);
+  };
 }
 
 function renderComposer(id: number | null) {
@@ -2042,7 +2114,7 @@ function renderComposer(id: number | null) {
   const textarea = h("textarea", { className: "composer-input", rows: 1, placeholder: t("messagePlaceholder"), "aria-label": t("messagePlaceholder"), "data-testid": "composer-input" });
   textarea.value = state.drafts.get(key) ?? "";
   takeCarriedFiles(key);
-  textarea.addEventListener("input", () => { state.drafts.set(draftKey(), textarea.value); resizeComposer(); updateComposer(); updatePicker(); });
+  textarea.addEventListener("input", () => { const motion = composerMotion(); state.drafts.set(draftKey(), textarea.value); resizeComposer(); updateComposer(); updatePicker(); motion?.(); });
   textarea.addEventListener("keyup", event => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(event.key)) updatePicker(); });
   textarea.addEventListener("click", () => updatePicker());
   textarea.addEventListener("blur", () => { if (composerRefs) composerRefs.picker.hidden = true; });
@@ -2751,6 +2823,7 @@ async function send(direct?: { skill: string; title: string }) {
   let target = route;
   state.attachments = [];
   state.attachmentDrafts.delete(retryKey);
+  const motion = composerMotion();
   composerRefs.textarea.value = "";
   resizeComposer();
   state.drafts.delete(draftKey());
@@ -2762,15 +2835,17 @@ async function send(direct?: { skill: string; title: string }) {
   state.view = current ? { ...current, busy: true, follow: [], error: null } : placeholder(direct?.title ?? (invocation ? text : text || files[0] || ""), shown);
   state.optimistic = { id: shown, text, files, users, ...(invocation ? { skill: invocation } : {}) };
   // Decision 0061 (L1, L3–L5): the app shell keeps no blank space for the answer; it goes to the newest message and follows the reply instead.
-  if (appShell()) replyFollow = shown; else anchor = { id: shown, users: users + 1 };
+  if (appShell()) { replyFollow = shown; replyAccepted = Number.POSITIVE_INFINITY; } else anchor = { id: shown, users: users + 1 };
   pendingScroll = true;
   if (moveComposerDown()) transcriptRoot?.replaceChildren();
   renderConversation();
   updateComposer();
+  motion?.();
   try {
     target = await ensureConversation(direct?.title ?? text);
     if (direct && route === null) await api(`/api/conversations/${target}`, { method: "PATCH", json: { title: direct.title } });
     await api(`/api/conversations/${target}/messages`, { method: "POST", json: invocation ? { skill: invocation.name, text: invocation.argument, attachments: files } : { text, attachments: files } });
+    replyAccepted = viewRequests;
     state.unconfirmedSends.delete(retryKey);
     state.unconfirmedSends.delete(String(target));
     scheduleView(120);
@@ -2781,7 +2856,7 @@ async function send(direct?: { skill: string; title: string }) {
     if (direct && route === null && target !== null && error instanceof APIError && error.status >= 400 && error.status < 500) {
       const created = target;
       state.optimistic = null;
-      anchor = null;
+      anchor = replyFollow = null;
       if (state.view?.summary.id === created) state.view = null;
       viewCache.delete(created);
       state.conversations = state.conversations.filter(item => item.id !== created);
@@ -2796,7 +2871,7 @@ async function send(direct?: { skill: string; title: string }) {
     const key = target === null ? retryKey : String(target);
     if (text && !state.drafts.get(key)) state.drafts.set(key, text);
     state.optimistic = null;
-    anchor = null;
+    anchor = replyFollow = null;
     if (shownId() === (target ?? PENDING)) {
       state.attachments = attachments;
       if (composerRefs && !composerRefs.textarea.value) { composerRefs.textarea.value = text; resizeComposer(); }
@@ -2829,7 +2904,14 @@ function followEnd(scroller: HTMLElement) {
 /** Decision 0056: a list showing its newest message keeps showing it when the keyboard, the floating message box or the window changes its size. */
 function keepEnd() {
   const scroller = transcriptRoot?.parentElement;
-  if (scroller && !searchAnchor && !(anchor && anchor.id === state.view?.summary.id)) scroller.scrollTop = followEnd(scroller);
+  if (scroller && !searchAnchor && !(anchor && anchor.id === state.view?.summary.id) && !movedUp(scroller)) place(scroller, followEnd(scroller));
+}
+/** Decision 0061 (L6): a move up whose own scroll event hasn't come yet (it comes with the next frame) is still the person's, so a redraw in between doesn't put
+ * the list back. A list made shorter under it ends at the newest message, so doesn't count. */
+function movedUp(scroller: HTMLElement) {
+  if (!appShell() || leftEnd || !personScrolls() || sizeOf(scroller) !== placedSize || scroller.scrollTop >= placedTop - 0.5 || contentEnd(scroller) - scroller.scrollTop <= 2) return false;
+  leaveEnd();
+  return true;
 }
 let chatLayout: ResizeObserver | undefined;
 /** App shell: the floating message box's height is the space the newest message settles above, and a list at its newest message stays there as sizes change. */
@@ -2850,19 +2932,44 @@ function watchChatLayout(element: HTMLElement) {
 /** App shell: Jump to bottom and similar buttons leave the keyboard up while the message box has focus. */
 const keepComposerFocus = (event: Event) => { if (appShell() && composerRefs && document.activeElement === composerRefs.textarea) event.preventDefault(); };
 
-let lastScrollTop = 0;
+function leaveEnd() { leftEnd = true; atEnd = false; headingToEnd = keyboardPin = false; clearTimeout(headingTimer); clearTimeout(keyboardPinTimer); }
+const sizeOf = (scroller: HTMLElement) => `${scroller.clientWidth}x${scroller.clientHeight}`;
+function settleAt(scroller: HTMLElement) { placedTop = scroller.scrollTop; placedSize = sizeOf(scroller); }
+function place(scroller: HTMLElement, top: number) { scroller.scrollTop = top; settleAt(scroller); }
+document.addEventListener("touchstart", event => {
+  if (event.touches.length === 1) touchingList = false;
+  if (!appShell() || !transcriptRoot?.parentElement?.contains(event.target as Node)) return;
+  touchingList = true; touchMoved = false;
+  // The finger may lift over something a redraw has replaced (the touch keeps its first target), so the touched node hears the lift too.
+  event.target?.addEventListener("touchend", liftFromList, { once: true, passive: true });
+  event.target?.addEventListener("touchcancel", liftFromList, { once: true, passive: true });
+  updateJump();
+}, { capture: true, passive: true });
+function liftFromList(event: Event) {
+  if (!touchingList || (event as TouchEvent).touches.length) return;
+  touchingList = false;
+  if (touchMoved) swipedAt = performance.now();
+  updateJump();
+}
+document.addEventListener("touchmove", () => { if (touchingList) touchMoved = true; }, { capture: true, passive: true });
+document.addEventListener("touchend", liftFromList, { capture: true, passive: true });
+document.addEventListener("touchcancel", liftFromList, { capture: true, passive: true });
 function updateJump() {
   const scroller = transcriptRoot?.parentElement;
   if (!scroller || !jump) return;
-  // The person scrolled up (with a wheel, a trackpad or keys as well as a finger): the list is theirs again.
-  if (scroller.scrollTop < lastScrollTop - 2 && (headingToEnd || keyboardPin)) {
-    headingToEnd = keyboardPin = false; clearTimeout(headingTimer); clearTimeout(keyboardPinTimer);
-  }
-  lastScrollTop = scroller.scrollTop;
-  // Decision 0061 (L5, L9, K1): in the app shell "at the newest" allows about two lines, so a row added under the last reply (its actions) or a smooth move to the
-  // newest that a reply overtakes doesn't lose it; a move to the newest after a send counts as there until the person touches the list.
   const away = contentEnd(scroller) - scroller.scrollTop;
-  atEnd = appShell() ? away <= 48 || headingToEnd : away <= 2;
+  // At the newest message the list follows it again. Elsewhere, a move up from the furthest down it has come (a list made shorter under it ends at the newest
+  // message, so doesn't count) is the person's: the list is theirs.
+  if (away <= 2) leftEnd = false;
+  else if (!leftEnd && personScrolls() && sizeOf(scroller) === placedSize && scroller.scrollTop < placedTop - 0.5) leaveEnd();
+  if (leftEnd || away <= 2) settleAt(scroller); else placedTop = Math.max(placedTop, scroller.scrollTop);
+  // Decision 0061 (L5, L6, L9, K1): in the app shell "at the newest" allows about two lines, so a row added under the last reply (its actions) or a smooth move to the
+  // newest that a reply overtakes doesn't lose it; a move to the newest after a send counts as there until the person touches the list. Once the person has moved
+  // the list up, only its very end counts, and never while a finger is on it.
+  atEnd = appShell() ? !touchingList && (away <= 2 || (!leftEnd && (away <= 48 || headingToEnd))) : away <= 2;
+  // While the list follows the newest message, or a finger is on it, the chat rules move it, so the browser's scroll anchoring is off: it would follow a growing
+  // reply under a resting finger and move the list as a rotation reflows it. Once the person has the list, anchoring keeps their place through a reflow.
+  scroller.toggleAttribute("data-at-end", appShell() && (touchingList || (!leftEnd && away <= 48)));
   jump.classList.toggle("visible", contentEnd(scroller) - scroller.scrollTop > 160);
   const view = state.view;
   if (proactiveMode() && view?.proactive?.status === "ready" && transcriptRoot && visibleChat(view.summary.id)
@@ -2872,7 +2979,7 @@ function updateJump() {
 document.addEventListener("content-change", () => {
   const scroller = transcriptRoot?.parentElement;
   if (!scroller?.isConnected) return;
-  if (atEnd && !searchAnchor && !(anchor && anchor.id === state.view?.summary.id)) scroller.scrollTop = followEnd(scroller);
+  if (atEnd && !searchAnchor && !(anchor && anchor.id === state.view?.summary.id) && !movedUp(scroller)) place(scroller, followEnd(scroller));
   layoutSpacer();
   updateJump();
 });
@@ -2906,13 +3013,21 @@ function scrollToEnd(smooth = false) {
   if (searchAnchor?.id === shownId()) return;
   const scroller = transcriptRoot?.parentElement;
   if (!scroller) return;
+  // The person asked for the newest message (↓, a send) or a chat is opening: the list follows it again, from where it is now.
+  leftEnd = false; settleAt(scroller);
   if (smooth && appShell()) {
     headingToEnd = atEnd = true;
     clearTimeout(headingTimer);
     headingTimer = setTimeout(() => { headingToEnd = false; updateJump(); }, 900);
     scroller.addEventListener("pointerdown", () => { headingToEnd = false; }, { once: true });
   }
-  requestAnimationFrame(() => { if (searchAnchor?.id === shownId()) return; scroller.scrollTo({ top: contentEnd(scroller), behavior: smooth && !reducedMotion.matches ? "smooth" : "auto" }); updateJump(); });
+  requestAnimationFrame(() => {
+    if (searchAnchor?.id === shownId()) return;
+    scroller.scrollTo({ top: contentEnd(scroller), behavior: smooth && !reducedMotion.matches ? "smooth" : "auto" });
+    // Where it is now (where a smooth move starts): a move up from there is the person's.
+    settleAt(scroller);
+    updateJump();
+  });
 }
 
 function lastUserBubble() {
@@ -3259,7 +3374,7 @@ function renderConversation(initial = false) {
   else if (newPrompt && !initial) { if (appShell()) showAboveBox(newPrompt); else newPrompt.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" }); }
   else if (follow) keepEnd();
   // L5: the reply is in (its last part was followed above), so the next height change follows the end again.
-  if (!view.busy && replyFollow === view.summary.id) replyFollow = null;
+  if (!view.busy && replyFollow === view.summary.id && (viewRequested.get(view) ?? 0) > replyAccepted) replyFollow = null;
   updateJump();
   if (live.size) reveal();
   applySearchAnchor();

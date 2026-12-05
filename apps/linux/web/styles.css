@@ -3115,10 +3115,27 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] button.setting-row.link-row { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 /* Muse keeps a short conversation at the bottom, just above the composer; a long one scrolls as before */
 :root[data-app-shell] .shell.app-shell .main:not(.empty) .chat-stage > .scroller { display: flex; flex-direction: column; }
+/* Decision 0061 (L6, L9, L10): while the list follows the newest message, or a finger is on it, the chat rules move it, so the browser's scroll anchoring is off
+   (it would follow a growing reply and shift the list on a rotation); once the person has the list, anchoring keeps their place */
+:root[data-app-shell] .shell.app-shell .main:not(.empty) .chat-stage > .scroller[data-at-end] { overflow-anchor: none; }
 :root[data-app-shell] .shell.app-shell .main:not(.empty) .chat-stage > .scroller > .transcript { margin-top: auto; flex: none; }
 /* A slimmer composer, like Muse's */
 :root[data-app-shell] .shell.app-shell .composer-controls { min-height: 48px; }
 :root[data-app-shell] .shell.app-shell .composer .icon-button { width: 40px; height: 40px; }
+/* Decision 0061 (B1–B7): on phones the message box is a pill while it's empty or one line, and a card from a second line, with the text on top and +, the
+   microphone and send in a row under it. While it changes shape its contents sit on its bottom edge and it clips them; the send button grows in. */
+@keyframes app-send-in { from { transform: scale(0.4); opacity: 0; } }
+@media (max-width: 899px) {
+  :root[data-app-shell] .shell.app-shell .composer { align-content: end; }
+  :root[data-app-shell] .shell.app-shell .composer[data-shaping] { overflow: clip; }
+  :root[data-app-shell] .shell.app-shell .composer[data-expanded] .composer-row:not(.recording) .composer-controls { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-rows: auto minmax(48px, auto); grid-template-areas: "text text text text" "plus . mic send"; align-items: center; column-gap: 4px; row-gap: 0; }
+  :root[data-app-shell] .shell.app-shell .composer[data-expanded] .composer-input { grid-area: text; padding: 8px 8px 2px; }
+  :root[data-app-shell] .shell.app-shell .composer[data-expanded] .composer-attach { grid-area: plus; }
+  :root[data-app-shell] .shell.app-shell .composer[data-expanded] .composer-mic { grid-area: mic; }
+  :root[data-app-shell] .shell.app-shell .composer[data-expanded] .send-button { grid-area: send; }
+  :root[data-app-shell] .shell.app-shell .composer .send-button:not([hidden], :disabled) { animation: app-send-in 0.16s cubic-bezier(0.2, 0.9, 0.3, 1); }
+}
 /* Sidebar type: Muse's labels are a touch heavier and its title a little smaller */
 :root[data-app-shell] .app-row, :root[data-app-shell] .app-sidebar .conversation-row { font-weight: 500; }
 :root[data-app-shell] .app-row-action { font-weight: 400; }

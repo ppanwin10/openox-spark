@@ -92,6 +92,9 @@ export function refocus(field: HTMLElement | null) {
   if (field?.isConnected && !field.closest("[inert]")) field.focus({ preventScroll: true });
 }
 
+/** The product panel is the kit's sheet only below 700 points; wider, it's a side panel beside the chat, with no dim, drag or slide (as before the kit). */
+const sidePanel = (dialog: HTMLElement) => dialog.classList.contains("product-panel") && matchMedia("(min-width: 700px)").matches;
+
 /** S1–S5 for a `<dialog>` shown as a sheet: the kit's mark (its shape and the grip are CSS, so pages that redraw a sheet keep them), and on a phone a drag down to
  * close from the grip's strip at the top, a title marked `data-kit-drag`, or anywhere on a sheet marked `data-kit-whole` (one that doesn't scroll), and the opening
  * haptic. `close` is the sheet's own close (it may ask first). */
@@ -100,8 +103,7 @@ export function kitSheet(dialog: HTMLDialogElement, close: () => void) {
   if (dialog.matches(".file-viewer, .diagram-viewer")) { dialog.dataset.kit = "screen"; return; }
   dialog.dataset.kit = "sheet";
   if (!phoneKit()) return;
-  // The product panel is a sheet only below 700 points; wider, it's a side panel.
-  dragToClose(dialog, event => !(dialog.classList.contains("product-panel") && innerWidth >= 700) && (dialog.hasAttribute("data-kit-whole")
+  dragToClose(dialog, event => !sidePanel(dialog) && (dialog.hasAttribute("data-kit-whole")
     || event.clientY - dialog.getBoundingClientRect().top <= 28 || !!(event.target as Element).closest?.("[data-kit-drag], .app-sheet-grip")), close);
   haptic("light");
 }
@@ -109,7 +111,7 @@ export function kitSheet(dialog: HTMLDialogElement, close: () => void) {
 /** S4: takes a kit sheet off the screen. It stops being modal at once (the page is usable and focus can return straight away); on a phone it stays drawn while it
  * slides away, then `remove` runs. */
 export function retireSheet(dialog: HTMLDialogElement, remove: () => void, closed?: () => void) {
-  const sliding = phoneKit() && dialog.dataset.kit === "sheet" && dialog.open && !reducedMotion();
+  const sliding = phoneKit() && dialog.dataset.kit === "sheet" && !sidePanel(dialog) && dialog.open && !reducedMotion();
   dialog.close();
   // Between closing and removing, as before: whatever lived in the sheet (its toasts) moves out first.
   closed?.();

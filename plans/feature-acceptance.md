@@ -4009,6 +4009,101 @@ Behind `OPENOX_MUSE_APP_SHELL`:
 - **iPhone build 0.1.0 (9):** in TestFlight since about 16:40 UTC on 12-04, once the owner approved the keychain prompt for the Apple Distribution key. It's valid, with What to Test in English and Chinese, and was approved for the public link at once.
 - **Not run:** a physical iPhone (haptics, the real camera).
 
+**The app shell, sixth round: one overlay kit and the chat rules (2026-12-04, AS-38–AS-51, decision 0061):** the owner asked for an end-to-end review of every page, sheet, dialog and menu on the phone, naming these problems, with a recording from 09:17 PT:
+- "the dropdown menu of the model selection is not working in phone, we can use the bottom sheet for the model selection";
+- "the "reconnecting host" label should be centralized text";
+- "the bottom sheet of the "+" selection is not all covering the bottom";
+- "shouldn't all dialogs, bottomsheets are having a UI library (common component) … and the behavior of the common components should be aligned";
+- "the message can be scroll down to the empty space (even when it is focusing the input box)";
+- a clear plan for the list, keyboard and sheets in every situation.
+
+The rules (L1–L12, K1–K9, S1–S8, D1–D4, M1–M4, T1–T3) are in the business repo's `plans/personal-agent/app-shell-interaction-rules.md`.
+
+**Behind `OPENOX_MUSE_APP_SHELL`, on phones:**
+- **`web/overlay-kit.ts`:** one set of rules for every sheet, dialog and menu.
+  - **Sheets:** `sheet()` is a bottom sheet attached to the bottom edge: full width, 24 pt corners, a grip, one dim. A drag down from the grip's strip (or anywhere on a short sheet) closes it, and it slides away. Closing gives the field being typed in its focus back. New `actionSheet()`.
+  - **Built on `sheet()` or sharing its dim and marks:** the "+" sheet, Settings, the agent sheet (its dim is now a layer of its own), Muse's More sheet, `ask()`, `formDialog()` and the long-press layer.
+  - **Menus:** a menu lowers the keyboard, stays above it, and passes no outside tap on. It brings the keyboard back after a close without a choice, or after a choice that opened nothing.
+- **The model chip opens a sheet.** While a reply runs it opens anyway, says why, and greys the rows out; the Host refuses a change then. Wide screens keep the select.
+- **The chat:**
+  - no blank space to scroll into (no pin);
+  - sending goes to the newest message;
+  - a reply is followed until the question reaches the top;
+  - a tap on the list lowers the keyboard;
+  - at the newest message, the keyboard rising or falling keeps it there;
+  - "at the newest" allows about two lines;
+  - once the person moves the list up (a finger, wheel, trackpad, keys or the scroll bar), it's theirs until they're back at its very end, tap ↓ or send; nothing moves it under a finger;
+  - ↓ goes to the newest message and follows it, even while a reply streams in;
+  - the newest message settles above the box's border box.
+- **Toasts float** above the message box and tab bar. **The reconnecting pill** is centred on one line below the header.
+
+**Execution:**
+- **Chromium** (`app-shell.test.ts`, phone 390, English light and Chinese dark, screenshots reviewed):
+  - new AS-38/39/40/50, AS-41/42, AS-43/48, AS-44/45/46/47, AS-45s, AS-45t, AS-46b, AS-46c and AS-46d pass;
+  - AS-31/32 now expects the attached sheet, and AS-22 the dim layer;
+  - mutations that remove each rule are caught (12 of 12).
+- **iPhone journey AS-51** (the real app on the Simulator, recorded, session evidence `journey-as6`), English light and Chinese dark: 49/49 at first. The final run, with the review and iPhone fixes and AS-53 (the message box; a small scroll up, ↓ and a quick flick during a streaming reply): 56/56.
+  - **It covered:**
+    - the chat at rest and after a send, with no blank space;
+    - the model sheet; "+" with the keyboard;
+    - a long reply stopping at its question, and ↓;
+    - the keyboard with the list;
+    - ⋯, Rename, a toast, a long press, the agent sheet;
+    - every tab, the Goals question;
+    - the sidebar and Settings (a page pushed in, then dragged closed);
+    - the reconnecting pill while the Host was stopped.
+  - **The run found three problems, each fixed:**
+    - **The agent sheet's dim:** the iPhone drew the glass header over its spread-shadow dim.
+    - **Keyboard after a send:** the keyboard rising after a send left the list a few lines short of the newest message. A row added under the reply wasn't followed, and the iPhone resizes the view in steps.
+    - **A stale bottom inset:** the message box's padding changes weren't observed.
+- **Code review** found seven problems, all fixed, each with a case that fails without its fix (7 more mutations caught). The menu fix has two layers, and reverting both is caught.
+  - **A reply streaming in wasn't followed:** only renders moved the list, and the fixture model sent each reply in one chunk. The streaming paint now follows it too (AS-45s, a reply in 40 parts).
+  - **Gate off: a toast shown in a sheet was lost when the sheet closed** on classic pages. The order (close, move the toasts, remove) is back.
+  - **A drag that "Discard changes?" turns down left the sheet shifted.** It springs back now.
+  - **No keyboard after a menu choice that opens nothing:** the menu handed the focus to its button first.
+  - **A "+" choice brought the keyboard back before the picker opened:** the dialog restored the focus as it closed. Sheets lower the keyboard before opening.
+  - **A wheel or trackpad scroll right after sending was undone** by the reply. Any scroll up ends the move to the newest message (AS-46c).
+  - **The product panel:** it became a bottom sheet at 700–899 points and its side-panel backdrop was dimmed. It is the kit's sheet below 700 only.
+  - The generic cases are in the new `overlay-kit.test.ts`, which runs the web client's own modules on a bare page, gate off and on.
+- **A second review pass** found three more problems, all fixed with cases that fail without them:
+  - **Scrolling up while a reply streamed in was undone every frame**, except with a fast flick. "At the newest" allowed about two lines (48 points), and a slow drag or a small wheel step moves less than that between two frames. Now a move up from the furthest down the list has come leaves it to the person, and nothing moves it under a finger (AS-46d: a resting finger; a drag in 12-point steps; 30 points with the scroll bar or keys; wheel steps of 12 points; back at the end, it follows again).
+  - **↓ while a reply streamed in never caught up with it:** the stop at the question took the list back. ↓ now ends that stop (AS-45s, a reply of 60 sentences at 100 ms).
+  - **The product panel at 700–899 points still dimmed the page and slid down as it closed.** From 700 it closes at once, as before the kit, and a drag from its top doesn't move it.
+  - **A third look found a race:** a redraw (a view arriving, a diagram finishing) between the person's scroll and that scroll's own event put the list back, and AS-46d failed 2 runs in 9. A move up not yet reported now counts before any move of the list. AS-46d repeats it every time: 30 points up with a redraw at the same moment.
+  - **A fourth and fifth look:** in Chromium, turning the phone at the newest message left the newest line under the box (70 points short).
+    - The browser's scroll anchoring moved the list as it reflowed, which counted as the person scrolling. Anchoring also followed a growing reply under a resting finger.
+    - Turning anchoring off altogether lost a reader's place in older messages instead.
+    - So anchoring is off only while the list follows the newest message or a finger is on it. Once the person has the list, it keeps their place.
+    - On the iPhone (WebKit doesn't anchor here) nothing changes.
+    - AS-46d turns the phone and back at the newest message of a long chat, and while reading older messages.
+- **The iPhone journey then found three more, which Chromium and desktop WebKit didn't show:**
+  - After a send, the answer stopped 16 points short of the end.
+  - With the keyboard rising after ↓, the newest line went under it.
+  - ↓ during a streaming reply didn't follow it.
+  - **The cause, seen with a temporary readout on the iPhone's screen:** after OpenOx moves the list, the iPhone briefly reports earlier positions. For example, 1052 just after a move to 1068, and 2349 during the keyboard's rise after a move to 2578. Those counted as the person scrolling up, and the list stopped following.
+  - **The fix:**
+    - With only a finger to scroll with (iPhone), a move up counts as the person's only while a finger is on the list, or within a second after it swiped (its momentum). With a pointer (a wheel, keys, the scroll bar), any move up counts, as before.
+    - A move up also doesn't count if the list has changed size since OpenOx last moved it (the keyboard going down or up, a rotation), as the review first suggested.
+  - **AS-46d** adds a move with no finger on a phone, a quick flick, and the keyboard going down with a redraw in the same moment. The journey adds a quick flick during a streaming reply.
+- **Found while measuring:** AS-45s failed about 1 run in 5, before and after the change. A view asked for before the Host had the message (a refresh in flight as the person sent) said the chat wasn't busy, which ended the stop at the question at once. Views are now numbered as they're asked for, and only one asked for after the Host took the message can end the stop (AS-45t: such a view held back and delivered mid-reply). After all the fixes, the six list cases (AS-44/45/46/47, AS-45s, AS-45t, AS-46b, AS-46c and AS-46d) passed three rounds of three, alongside the workspace suite.
+- **Mutations for this pass:** 15 caught, including the code the review saw, anchoring left on everywhere and anchoring turned off everywhere. The reset at ↓ or a send has two layers, and reverting both is caught. Four can't fail a test here:
+  - moves of under half a point a frame (an iPhone's slow drag): Chromium's scroll offsets are whole pixels;
+  - recording OpenOx's own moves of the list;
+  - noting when the Host took the message: without it, the stop lasts until the question is passed or the next send, with no visible difference;
+  - turning anchoring off under a finger as well as at the newest message: it mirrors the hold, but no case here shows the difference.
+- **Regression** on the final code: type check clean. The eleven web and Host UI suites: 142 pass, 3 capture tests skipped. The workspace suite: 366/368, and the two order-dependent tests pass alone. One earlier run also failed NA-25/27 once: the Host answered before it had recorded its port, a start-up race. No Host code changed in this round, and it passed on 3 reruns and in the final run.
+
+**The message box, sixth round (2026-12-04, AS-52–AS-53, decision 0061, rules B1–B7):** the owner asked, with a recording of Muse from 16:51 PT: "look at the behavior of the inbox when typing long message with multiple lanes, and removing to one lane only, i like this design in muse, do the same, check its animations".
+- **Muse, measured at 60 frames a second:**
+  - The box is a pill while it holds one line.
+  - From a second line (Return, or a line that wraps) it becomes a card, in about 0.15 s with an ease-out. It grows upward from its bottom edge, and the text glides from beside + to the top left. +, the microphone and send stay where they are, in a row under the text. The chat above rises with it.
+  - It stays a card back down to one line, and turns back into a pill only once it's emptied. Then the placeholder glides back, and the microphone slides into the send button's place.
+  - The first character makes the send button grow in.
+- **Behind `OPENOX_MUSE_APP_SHELL`, on phones:** `resizeComposer()` decides the shape. `composerMotion()` animates a change of shape: the box's height (its contents sit on its bottom edge and it clips them), the text's glide, and the microphone's slide when the send button goes. The list follows the height as it changes (L9). Gate off, and wide screens: unchanged.
+- **AS-52** (Chromium phone): every rule, with reduced motion and the gate off, and dictation in a card. Screenshots reviewed: the pill, the card growing, two lines, one line, and a wrapped line.
+- **Review:** dictating in a card squeezed the recording strip beside the controls, because the card's layout outranked the rule that hides them while recording. The card layout now applies only when the box isn't recording; AS-52 checks it.
+- **On the iPhone** (AS-53, the journey's recording at 60 frames a second): the card grew from the bottom edge and the text glided, but almost all of it in the first frame. The timing is now Muse's measured curve: 0.18 s, an ease-out cubic.
+
 **Uploads, fifth round (2026-12-04, AS-35, decision 0056):** the owner asked: "Increase the OpenOx file upload size limit (to at least 1 GB) so video recordings and large files aren't blocked." An iPhone screen recording had failed with "File exceeds size limit": the Host let audio and video in up to 200 MB, but its file store refused anything over 32 MiB.
 - **Limit:** with `OPENOX_MUSE_APP_SHELL`, a chat attachment of any type, and a Files upload into the Profile, can be up to 1 GiB. Folders shared from the computer keep 32 MiB. Over 1 GiB is refused with "Files are limited to 1 GiB", from the declared size or as soon as the bytes pass it. A refused or abandoned upload leaves nothing behind.
 - **Host:** the body streams to a staging file, then is published like any other write. A file of 200 KiB or less takes the old path, so text is still decoded. The server accepts bodies up to 1.25 GiB so the Host's own message is shown; every other route keeps its own limit.
