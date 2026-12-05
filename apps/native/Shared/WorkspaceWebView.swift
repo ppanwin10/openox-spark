@@ -154,12 +154,14 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         HostTrust.response(to: challenge, origin: host.origin, fingerprint: host.caFingerprint)
     }
 
-    // A page that leaves or reloads takes its full-screen control with it.
+    // A page that leaves or reloads takes its full-screen control with it, and on a Mac its request not to zoom.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard !isPopup else { return }
         model.fullControl = false; model.edgeToEdge = false
         #if os(iOS)
         FormBar.show(in: webView)
+        #else
+        if !model.appZoom { setAppZoom(true) }
         #endif
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { navigationFailed(error) }
@@ -278,8 +280,21 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         }
         #if os(iOS)
         if action == "haptic", let kind = body["kind"] as? String { Haptics.play(kind) }
+        #else
+        if action == "app-zoom", !isPopup { setAppZoom(body["on"] as? Bool == true) }
         #endif
     }
+
+    #if os(macOS)
+    /// Decision 0063: whether the app itself zooms. Off, a trackpad pinch and smart zoom don't magnify the page, View has no zoom items, and a zoomed window goes back
+    /// to actual size; the page's own zoom (files, photos, diagrams) still gets the pinch.
+    private func setAppZoom(_ on: Bool) {
+        model.appZoom = on
+        guard let webView else { return }
+        webView.allowsMagnification = on
+        if !on { webView.magnification = 1; webView.pageZoom = 1 }
+    }
+    #endif
 
     private static func safeName(_ suggested: String) -> String {
         let name = URL(fileURLWithPath: suggested).lastPathComponent
@@ -312,9 +327,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
 
     private static var bridgeScript: String {
         #if os(iOS)
-        let platform = "ios"
+        let platform = "ios", appZoomScript = ""
         #else
         let platform = "macos"
+        let appZoomScript = "\n            appZoom(on) { handler.postMessage({ action: \"app-zoom\", on: on === true }); },"
         #endif
         return """
         (() => {
@@ -323,7 +339,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
           const shell = Object.freeze({ platform: "\(platform)", version: "\(version)", showHosts() { handler.postMessage({ action: "hosts" }); },
             fullControl(on) { handler.postMessage({ action: "full-control", on: on === true }); },
             haptic(kind) { handler.postMessage({ action: "haptic", kind: String(kind) }); },
-            edgeToEdge(on) { handler.postMessage({ action: "edge-to-edge", on: on === true }); },
+            edgeToEdge(on) { handler.postMessage({ action: "edge-to-edge", on: on === true }); },\(appZoomScript)
             ...(window.webkit.messageHandlers.openoxNativeFiles ? {
               pick(kind) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "pick", kind: String(kind) }); },
               upload(id, path, headers) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "upload", id: String(id), path: String(path), headers: headers || {} }); },

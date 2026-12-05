@@ -9,7 +9,7 @@ import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOp
 import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
-import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showConnector, type Device, type ModelChoice, type Settings,
+import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
   type SettingsHost, type SettingsTab } from "./settings";
 import { approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
@@ -65,7 +65,8 @@ import { closeDesktopView, renderDesktop, saveMacPassword, unlockFromHere, type 
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
-import { appHeader, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type Connector, type ShellHost, type Where } from "./app-shell";
+import { appHeader, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
+import { mountConnectors } from "./connectors";
 import { closePressMenu, pressMessages } from "./message-press";
 import type { InboxNotice, ProactiveConversation, Space } from "@openox/agent/linux";
 import { noticeConversationID } from "../../../packages/agent/src/adapters/linux/notice-target";
@@ -86,7 +87,7 @@ type Invocation = { id: string; name: string; purpose: string; args: { source?: 
 type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "space"; id: string } | { name: "goals" | "feed" | "ideas"; id: string | null };
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
-  | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true };
+  | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
 type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string };
 type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote };
 type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string } }[]; completedAt?: number };
@@ -461,6 +462,8 @@ function parseRoute(): Route {
   if (name === "goals" && museMode()) return { name, id: rest[0] || null };
   if (name === "desktop" && museMode() && !rest.length) return computerPageAvailable() ? { name: "computer" } : { name };
   if (name === "computer" && computerPageAvailable() && (!rest.length || rest.join("/") === "pair")) return { name, ...rest.length ? { pair: true as const } : {} };
+  // Decision 0063: the app shell's Connectors page (Main chat when the Host doesn't offer connectors).
+  if (name === "connectors" && !rest.length && appShell()) return { name };
   if ((name === "feed" || name === "ideas") && museMode()) {
     try { if (rest.length <= 1) return { name, id: rest[0] ? decodeURIComponent(rest[0]) : null }; } catch {}
     toast(t("discoveryLinkInvalid"), "error"); return { name, id: null };
@@ -614,6 +617,8 @@ async function loadSettings() {
 let viewportBase: string | undefined, gesturesRefused = false;
 const refuseGesture = (event: Event) => { if (appShell() && fingerOnly.matches) event.preventDefault(); };
 function lockZoom(on: boolean) {
+  // Decision 0063 (Z3): the Mac app doesn't zoom the app itself either; it zooms again when the page leaves.
+  nativeShell()?.appZoom?.(!on);
   const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
   if (meta) { viewportBase ??= meta.content; meta.content = on ? `${viewportBase}, maximum-scale=1, user-scalable=no` : viewportBase; }
   if (on && !gesturesRefused) { gesturesRefused = true; for (const name of ["gesturestart", "gesturechange"]) document.addEventListener(name, refuseGesture, { passive: false }); }
@@ -1165,6 +1170,8 @@ function connectEvents() {
   for (const [name, tabs] of [["services", ["services", "permissions"]], ["repositories", ["repositories", "services"]], ["secrets", ["secrets"]]] as const) {
     events.addEventListener(name, () => { for (const tab of tabs) refreshSettings(tab); });
   }
+  // Decision 0063: the Connectors page follows the same changes as Settings › Connectors.
+  for (const name of ["services", "repositories"]) events.addEventListener(name, () => connectorsPage?.directory.refresh());
   events.addEventListener("schedules", () => {
     if (proactiveMode()) refreshGoals();
     if (museMode()) window.dispatchEvent(new Event("ox-schedules-changed"));
@@ -1210,7 +1217,10 @@ async function refresh() {
   if (museMode()) { void loadPinnedSpaces(); refreshLibrary(); refreshDiscovery(); }
   refreshSchedules();
   refreshSkills();
-  if (state.route.name === "chat") await loadView(); else renderMain();
+  if (state.route.name === "chat") await loadView();
+  // Decision 0063: the Connectors page keeps its place and any connection being set up (a rebuild would cancel it); its directory reads itself again.
+  else if (state.route.name === "connectors" && connectorsPage?.element.isConnected && connectorsPageAvailable()) connectorsPage.directory.refresh();
+  else renderMain();
 }
 
 function renderOffline() {
@@ -1335,7 +1345,7 @@ function openDrawer() {
   renderSidebarList();
   syncDrawer();
   if (appShell()) {
-    haptic("light"); void loadShellConnectors();
+    haptic("light");
     // Keyboards land on the open page's row; touch screens don't, so no focus ring appears under a finger.
     if (!matchMedia("(hover: none)").matches) (sidebar?.querySelector<HTMLElement>('.app-row[aria-current="page"]') ?? sidebar?.querySelector<HTMLElement>(".app-row"))?.focus({ preventScroll: true });
     return;
@@ -1381,7 +1391,7 @@ function renderShell() {
   shellMode ? h("div", { className: "app-edge", "aria-hidden": "true" }) : null,
   museMode() && state.agent ? museAgent(museHost, state.agent) : null, scrim);
   app.replaceChildren(shell);
-  if (shellMode) { swipeSidebar(shell, shellHost); void loadShellConnectors(true); }
+  if (shellMode) swipeSidebar(shell, shellHost);
   renderSidebar();
   if (workbench) { renderWorkbench(workbench.element, workbench.route); clearChatView(); renderChat(); }
   else renderMain();
@@ -1610,8 +1620,10 @@ function renderMain() {
   closeDiscoveryView();
   closeDesktopView();
   closeComputerPage();
+  closeConnectorsPage();
   main.classList.remove("empty");
   if (state.route.name === "computer") showComputerPage(state.route.pair === true);
+  else if (state.route.name === "connectors") showConnectorsPage();
   else if (state.route.name === "desktop") { if (desktopAvailable()) renderDesktop(pageHost, desktopControlRequested); else go("#/main", true); desktopControlRequested = false; }
   else if (state.route.name === "files") renderFiles(state.route.path);
   else if (state.route.name === "schedules") { if (state.watches?.available) void renderAutomations(pageHost, null); else void renderSchedules(pageHost); }
@@ -1633,6 +1645,28 @@ function showComputerPage(pair: boolean) {
     openActivity: () => museHost.openAgent("activity", true),
     signedOut: () => { closeComputerPage(); state.paired = false; events?.close(); renderPairing(); } });
   desktopControlRequested = false;
+}
+
+/** Decision 0063: the Connectors page: the connectors directory Settings › Connectors shows, with its own title, and ‹ in a category or on a connector's page. */
+let connectorsPage: { element: HTMLElement; directory: ReturnType<typeof mountConnectors> } | undefined;
+const connectorsPageAvailable = () => appShell() && state.settings?.features?.connectors === true;
+function closeConnectorsPage() { connectorsPage?.directory.dispose(); connectorsPage = undefined; }
+function showConnectorsPage() {
+  if (!connectorsPageAvailable() || !state.settings || !main) { go("#/main", true); return; }
+  const title = h("h1", { className: "connectors-title", "data-testid": "connectors-title" }, t("museConnectors"));
+  const back = h("button", { type: "button", className: "icon-button connectors-back", hidden: true, "aria-label": t("back"), title: t("back"), "data-testid": "connectors-back",
+    onclick: () => { haptic("selection"); connectorsPage?.directory.back(); } }, icon("back", 20));
+  const target = h("div", { className: "connectors-directory" });
+  const element = h("div", { className: "muse-connectors-page", "data-testid": "connectors-page" },
+    h("div", { className: "connectors-content" }, h("div", { className: "connectors-head" }, back, title), target));
+  main.replaceChildren(element);
+  const directory = mountConnectors(target, state.settings, {
+    live: () => state.route.name === "connectors" && element.isConnected,
+    // A new title is a new view (a category, a connector, back): it starts at the top, as Settings' does.
+    heading: (text, sub) => { if (title.textContent !== text) element.scrollTop = 0; title.textContent = text; back.hidden = !sub; },
+    advanced: () => { showAdvancedServices(); go("#/settings/services"); },
+    presentPage: id => openViewer(id) });
+  connectorsPage = { element, directory };
 }
 
 const pageHost: PageHost = {
@@ -1866,27 +1900,16 @@ const museHost: MuseHost = {
 
 // Decision 0056: the Muse app shell's header, tab bar and sidebar sections.
 let shellHeader: ReturnType<typeof appHeader> | undefined, shellTabbar: HTMLElement | undefined;
-let shellConnectors: Connector[] | null = null, connectorsRead = 0, shellSignature = "";
+let shellSignature = "";
 function shellWhere(): Where {
   const visible = contextRoute() ?? state.route;
   return { chat: visible.name === "chat" && !!visible.main,
     page: visible.name === "feed" || visible.name === "ideas" || visible.name === "goals" ? visible.name
-      : visible.name === "computer" || visible.name === "desktop" ? "computer" : visible.name === "library" || visible.name === "files" ? "library" : null,
+      : visible.name === "computer" || visible.name === "desktop" ? "computer" : visible.name === "connectors" ? "connectors"
+      : visible.name === "library" || visible.name === "files" ? "library" : null,
     space: visible.name === "space" ? visible.id : null };
 }
 function toggleAppSidebar() { if (!sidebar) return; if (wide.matches) setCollapsed(!state.collapsed); else if (state.drawer) closeDrawer(); else openDrawer(); }
-async function loadShellConnectors(force = false) {
-  if (!appShell() || state.settings?.features?.connectors !== true) { shellConnectors = null; return; }
-  if (!force && Date.now() - connectorsRead < 30_000) return;
-  connectorsRead = Date.now();
-  try {
-    const value = await api<{ available: boolean; connectors?: { domain: string; name: string; faviconUrl: string | null; status?: { connected?: boolean } }[] }>("/api/connectors");
-    shellConnectors = value.available && Array.isArray(value.connectors)
-      ? value.connectors.filter(row => row.status?.connected === true && typeof row.domain === "string" && typeof row.name === "string")
-        .map(row => ({ domain: row.domain, name: row.name, faviconUrl: typeof row.faviconUrl === "string" ? row.faviconUrl : null })) : null;
-  } catch { /* keep the last list; the section shows Add a connector */ shellConnectors ??= []; }
-  refreshAppShell();
-}
 /** Redraws the tab bar and header, and the sidebar when what it shows has changed (or `force`). */
 function refreshAppShell(force = false) {
   const shell = app.querySelector<HTMLElement>(".shell.app-shell");
@@ -1898,7 +1921,7 @@ function refreshAppShell(force = false) {
   if (state.route.name !== "chat") updatePresence(null);
   if (!sidebar) return;
   const signature = JSON.stringify([where, museAgentName(museHost), state.pinnedSpaces.map(space => [space.id, space.name, space.revision]),
-    state.mainSpaceTabs.map(space => [space.id, space.name, space.revision]), shellConnectors, state.settings?.appNavigation ?? null, localPlacement(), locale]);
+    state.mainSpaceTabs.map(space => [space.id, space.name, space.revision]), connectorsPageAvailable(), state.settings?.appNavigation ?? null, localPlacement(), locale]);
   if (!force && signature === shellSignature && sidebar.querySelector(".app-sidebar-scroll")) return;
   // As the rail did on each page, re-read the agent's name and avatar.
   if (force) initMuseNav(museHost);
@@ -1918,15 +1941,14 @@ const shellHost: ShellHost = {
       ...features?.ideas ? [{ key: "ideas" as const, href: "#/ideas" }] : [],
       ...features?.goals ? [{ key: "goals" as const, href: "#/goals" }] : [],
       ...computerPageAvailable() ? [{ key: "computer" as const, href: "#/computer" }] : desktopAvailable() ? [{ key: "computer" as const, href: "#/desktop", label: t("museDesktop") }] : [],
+      // Decision 0063: Connectors is a page, before Library as in Muse.
+      ...connectorsPageAvailable() ? [{ key: "connectors" as const, href: "#/connectors" }] : [],
       { key: "library" as const, href: features?.library ? "#/library/spaces" : "#/files" },
     ];
   },
   sidebarSpaces: () => state.pinnedSpaces,
   mainSpaces: () => state.mainSpaceTabs,
   spacesAvailable: () => state.settings?.features?.spaces === true,
-  connectors: () => shellConnectors,
-  connectorsHref: "#/settings/services",
-  openConnector: domain => showConnector(domain),
   wide: () => wide.matches,
   hasSidebar: () => !!sidebar,
   sidebarShown: () => wide.matches ? !state.collapsed : state.drawer,

@@ -108,11 +108,28 @@ struct HostCommands: Commands {
         }
         CommandGroup(before: .toolbar) {
             Button(String(localized: "Reload")) { model.reload() }.keyboardShortcut("r")
-            Button(String(localized: "Actual Size")) { model.webView?.pageZoom = 1 }.keyboardShortcut("0")
-            Button(String(localized: "Zoom In")) { model.webView.map { $0.pageZoom = min($0.pageZoom + 0.1, 3) } }.keyboardShortcut("+")
-            Button(String(localized: "Zoom Out")) { model.webView.map { $0.pageZoom = max($0.pageZoom - 0.1, 0.5) } }.keyboardShortcut("-")
+            ZoomCommands().environment(model)
             Divider()
         }
+    }
+}
+
+/// Decision 0063: View's zoom items, there only while the app itself may zoom (the workspace's app shell keeps it at its size). A view, so the menu follows the model.
+struct ZoomCommands: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.appZoom {
+            Button(String(localized: "Actual Size")) { zoom { _ in 1 } }.keyboardShortcut("0")
+            Button(String(localized: "Zoom In")) { zoom { min($0 + 0.1, 3) } }.keyboardShortcut("+")
+            Button(String(localized: "Zoom Out")) { zoom { max($0 - 0.1, 0.5) } }.keyboardShortcut("-")
+        }
+    }
+
+    /// A menu drawn before the page asked (macOS can show it, or take its shortcut, before SwiftUI redraws it) still doesn't zoom.
+    private func zoom(_ next: (CGFloat) -> CGFloat) {
+        guard model.appZoom, let webView = model.webView else { return }
+        webView.pageZoom = next(webView.pageZoom)
     }
 }
 

@@ -55,6 +55,14 @@ extension AppModel {
             record("info: webView=\(webView.map { "\(ObjectIdentifier($0))" } ?? "nil") url=\(webView?.url?.absoluteString ?? "nil") host=\(store.selected?.name ?? "nil") state=\(localHost.state) sheet=\(sheet.map { "\($0)" } ?? "nil") popup=\(popup != nil) console=\(consoleURL?.absoluteString.prefix(60) ?? "nil") windows=\(NSApp.windows.map { "\($0.title)[\($0.isVisible)][\($0.identifier?.rawValue ?? "-")]" }) key=\(NSApp.keyWindow?.title ?? "none")")
         case "snapshot":
             snapshot(to: URL(fileURLWithPath: value))
+        case "zoom":
+            // Decision 0063: the app's own zoom as the model, the web view and the View menu have it; "set" zooms the window first, as a person might have.
+            if value == "set", let webView { webView.pageZoom = 1.3; webView.magnification = 1.5 }
+            let view = NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.items.contains { $0.title == String(localized: "Reload") } }
+            // As when the menu opens: its delegate fills it, then its items are validated.
+            if let view { view.delegate?.menuNeedsUpdate?(view); view.update() }
+            let items = view?.items.map(\.title).filter { !$0.isEmpty } ?? []
+            record("zoom: app=\(appZoom) magnify=\(webView?.allowsMagnification ?? false) magnification=\(webView?.magnification ?? 0) pageZoom=\(webView?.pageZoom ?? 0) menu=\(items.joined(separator: "|"))")
         case "remote":
             record("remote: \(ComputerBridge.shared.debugIndicators)")
         case "input-check":

@@ -5,7 +5,8 @@ import { h, icon, type IconName } from "./dom";
 import { t } from "./i18n";
 import { spaceIcon } from "./space-icon";
 
-/** Decision 0056: the Muse app shell. One sidebar (Tabs, Spaces, Connectors, Side chats) and a floating tab bar on every client. */
+/** Decision 0056: the Muse app shell. One sidebar (Tabs, then the rest of the pages and the Spaces, then Side chats) and a floating tab bar on every client. Decision 0063:
+ * Connectors is one of the pages. */
 // Decision 0061: the shell's sheet helpers live in the overlay kit, shared with client.ts.
 export { appShellOn, dragToClose, haptic, slideAway, type Haptic } from "./overlay-kit";
 
@@ -46,9 +47,8 @@ export function trackInput() {
   }, { capture: true, passive: true });
 }
 
-export type PageKey = "feed" | "ideas" | "goals" | "computer" | "library";
+export type PageKey = "feed" | "ideas" | "goals" | "computer" | "connectors" | "library";
 export type Where = { chat: boolean; page: PageKey | null; space: string | null };
-export type Connector = { domain: string; name: string; faviconUrl: string | null };
 export interface ShellHost {
   agentName(): string;
   avatar(): string;
@@ -57,11 +57,6 @@ export interface ShellHost {
   sidebarSpaces(): Space[];
   mainSpaces(): Space[];
   spacesAvailable(): boolean;
-  /** Connected connectors; null while unknown or when the Host has none to offer. */
-  connectors(): Connector[] | null;
-  /** Settings › Connectors; openConnector first asks it to open one connector's page. */
-  connectorsHref: string;
-  openConnector(domain: string): void;
   wide(): boolean;
   /** False while a Space's side chat takes the sidebar's place. */
   hasSidebar(): boolean;
@@ -87,9 +82,10 @@ export interface ShellHost {
 export type Arrangement = { tabs: string[]; others: string[] };
 /** Decision 0062: Tabs hold Main chat and four more (five in all). */
 const tabLimit = 4;
-const pageGlyphs: Record<PageKey, IconName> = { feed: "feedPages", ideas: "bulb", goals: "goal", computer: "monitor", library: "library" };
+const pageGlyphs: Record<PageKey, IconName> = { feed: "feedPages", ideas: "bulb", goals: "goal", computer: "monitor", connectors: "grid", library: "library" };
 const pageLabels: Record<PageKey, () => string> = {
-  feed: () => t("museFeed"), ideas: () => t("museIdeas"), goals: () => t("museGoals"), computer: () => t("museComputer"), library: () => t("museLibrary"),
+  feed: () => t("museFeed"), ideas: () => t("museIdeas"), goals: () => t("museGoals"), computer: () => t("museComputer"), connectors: () => t("museConnectors"),
+  library: () => t("museLibrary"),
 };
 
 // Decision 0056 kept where the pages sit on each device. Decision 0062 keeps the whole arrangement on the Host; a device's own one is carried over once.
@@ -103,8 +99,10 @@ export function pagePlacement(available: PageKey[]): Placement {
   const tabs = known(saved.tabs), spaces = known(saved.spaces).filter(key => !tabs.includes(key));
   const preferred: PageKey[] = ["feed", "ideas", "goals", "computer"];
   if (!available.includes("computer")) preferred.push("library");
-  for (const key of available) if (!tabs.includes(key) && !spaces.includes(key)) (preferred.includes(key) ? tabs : spaces).push(key);
-  return { tabs, spaces };
+  // Decision 0063 (N21): pages new to the placement join the top of the rest, in the Host's order (Connectors, then Library).
+  const fresh: PageKey[] = [];
+  for (const key of available) if (!tabs.includes(key) && !spaces.includes(key)) (preferred.includes(key) ? tabs : fresh).push(key);
+  return { tabs, spaces: [...fresh, ...spaces] };
 }
 
 type Entry = { id: string; href: string; label: string; glyph(size: number): Node; selected: boolean; page?: PageKey; space?: Space };
@@ -117,7 +115,7 @@ function pageEntry(host: ShellHost, key: PageKey, where: Where): Entry {
 const spaceEntry = (space: Space, where: Where): Entry => ({ id: `space-${space.id}`, href: `#/spaces/${encodeURIComponent(space.id)}`, label: space.name,
   glyph: size => spaceIcon(space, size, size - 2), selected: where.space === space.id, space });
 /** Decision 0062: what the sidebar and tab bar show. The saved arrangement gives the order; a Space's own placement on the Host says which section it's in (a
- * Space moved elsewhere, by its page's menu, the classic pages or the assistant, joins the end of its section), and pages new to the Host join the rest. Before
+ * Space moved elsewhere, by its page's menu, the classic pages or the assistant, joins the end of its section), and pages new to the Host join the top of the rest (0063). Before
  * any arrangement is saved, pages sit where this device kept them and Spaces follow. Tabs past the limit wait at the top of the rest. */
 export function arrange(host: ShellHost): Arrangement {
   const pages = host.pages().map(page => page.key), main = host.mainSpaces().map(space => `space:${space.id}`), side = host.sidebarSpaces().map(space => `space:${space.id}`);
@@ -127,7 +125,8 @@ export function arrange(host: ShellHost): Arrangement {
     tabs = saved.tabs.filter(id => pages.includes(id as PageKey) || main.includes(id));
     others = saved.others.filter(id => pages.includes(id as PageKey) || side.includes(id));
     tabs.push(...main.filter(id => !tabs.includes(id)));
-    others.push(...side.filter(id => !others.includes(id)), ...pages.filter(key => !tabs.includes(key) && !others.includes(key)));
+    // Decision 0063 (N21): a page the Host didn't offer when this was saved (Connectors) joins the top of the rest; new Spaces join its end.
+    others = [...pages.filter(key => !tabs.includes(key) && !others.includes(key)), ...others, ...side.filter(id => !others.includes(id))];
   } else {
     const placement = pagePlacement(pages);
     tabs = [...placement.tabs, ...main];
@@ -420,7 +419,6 @@ export function renderSidebar(element: HTMLElement, host: ShellHost, where: Wher
   element.classList.add("app-sidebar");
   element.setAttribute("aria-label", t("personalNavigation"));
   element.setAttribute("data-testid", "muse-sidebar");
-  const connectors = host.connectors();
   const action = (label: string, glyph: IconName, testID: string, run: () => void) => h("div", { className: "app-row-wrap" },
     h("button", { type: "button", className: "app-row app-row-action", "data-testid": testID, onclick: () => { haptic("selection"); host.closeSidebar(); run(); } },
       icon(glyph, 22), h("span", { className: "app-row-label" }, label)));
@@ -432,17 +430,6 @@ export function renderSidebar(element: HTMLElement, host: ShellHost, where: Wher
       h("div", { className: "app-more-rule", "aria-hidden": "true" }),
       h("nav", { className: "app-rows", "aria-label": t("appMoreSection") }, ...spaces.map(entry => row(host, where, entry, true)),
         host.spacesAvailable() ? action(t("museSpace"), "plus", "app-create-space", host.createSpace) : null)),
-    connectors ? section("connectors", t("museConnectors"), h("nav", { className: "app-rows", "aria-label": t("museConnectors") },
-      ...connectors.map(item => {
-        const glyph = h("span", { className: "app-connector-icon", "aria-hidden": "true" }, icon("plug", 18));
-        if (item.faviconUrl) {
-          const image = h("img", { src: item.faviconUrl, alt: "", loading: "lazy", referrerpolicy: "no-referrer", onerror: () => image.remove(), onload: () => glyph.firstElementChild?.remove() });
-          glyph.append(image);
-        }
-        return h("div", { className: "app-row-wrap" }, h("a", { href: host.connectorsHref, className: "app-row", "data-testid": `app-connector-${item.domain}`,
-          onclick: () => { haptic("selection"); host.closeSidebar(); host.openConnector(item.domain); } }, glyph, h("span", { className: "app-row-label" }, item.name)));
-      }),
-      action(t("appAddConnector"), "plus", "app-add-connector", () => { location.hash = host.connectorsHref; }))) : null,
     section("side", t("museSideChats"), h("nav", { className: "conversation-list", "data-testid": "conversation-list", "aria-label": t("museSideChats") })));
   pressChats(body.querySelector<HTMLElement>(".conversation-list")!, host);
   arrangeRows(body, host);

@@ -42,8 +42,12 @@ const displayIcon = (row: Row, large = false) => {
 };
 const identityBody = (detail: Detail, requestId: string) => ({ requestId, expectedRevision: detail.revision, kind: detail.kind, repository: detail.repository, definition: detail.definition, confirm: true });
 
+// Decision 0063: the Connectors page and Settings › Connectors can both be open. One directory at a time owns the connection kept for recovery: another one
+// neither picks it up nor cancels it when it closes.
+const owners = new Map<string, object>();
 export function mountConnectors(target: HTMLElement, settings: Settings, bridge: Bridge) {
-  const recoveryKey = `ox.connectors.request.${settings.host.id}.${settings.profile.id}`;
+  const recoveryKey = `ox.connectors.request.${settings.host.id}.${settings.profile.id}`, self = {};
+  if (!owners.has(recoveryKey)) owners.set(recoveryKey, self);
   let disposed = false, mode: "directory" | "detail" | "review" | "credentials" | "flow" | "disconnect" | "result" = "directory", generation = 0, busy = false;
   let inventory: Inventory | undefined, detail: Detail | undefined, intent: Intent | undefined, query = "", tab = "available", category: Category | null = null;
   let clearFields = () => {}, polling: ReturnType<typeof setTimeout> | undefined;
@@ -54,7 +58,7 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
     intent = value;
     try { if (value) sessionStorage.setItem(recoveryKey, JSON.stringify(value)); else sessionStorage.removeItem(recoveryKey); } catch {}
   };
-  if (settings.features?.connectors) {
+  if (settings.features?.connectors && owners.get(recoveryKey) === self) {
     try {
       const text = sessionStorage.getItem(recoveryKey), value = text && text.length < 512 ? JSON.parse(text) : null;
       if (value && Object.keys(value).length === 2 && safeID(value.requestId) && typeof value.domain === "string" && value.domain.length <= 253) intent = value;
@@ -355,5 +359,8 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
     else if (mode === "directory") return false;
     else { clearFields(); void cancel(true); if (detail && ["review", "credentials", "flow", "disconnect", "result"].includes(mode)) drawDetail(); else void loadDirectory(); }
     return true;
-  }, dispose: () => { disposed = true; generation++; clearFields(); clearTimeout(polling); window.removeEventListener("pagehide", leave); void cancel(true); } };
+  }, dispose: () => {
+    disposed = true; generation++; clearFields(); clearTimeout(polling); window.removeEventListener("pagehide", leave); void cancel(true);
+    if (owners.get(recoveryKey) === self) owners.delete(recoveryKey);
+  } };
 }

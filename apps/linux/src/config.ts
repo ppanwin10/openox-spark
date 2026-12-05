@@ -144,7 +144,8 @@ export async function createJSON(path: string, value: unknown) {
 
 /** Decision 0062: page keys and `space:<id>` in Tabs after Main chat (at most four), then the others under them, each once. */
 export type AppNavigation = { tabs: string[]; others: string[] };
-const navigationPages = new Set(["feed", "ideas", "goals", "computer", "library"]);
+// Decision 0063: Connectors is a page too.
+const navigationPages = new Set(["feed", "ideas", "goals", "computer", "connectors", "library"]);
 export function appNavigationOf(value: unknown): AppNavigation | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const { tabs, others, ...rest } = value as Record<string, unknown>;

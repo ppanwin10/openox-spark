@@ -155,9 +155,11 @@ let passwordRecovery: PasswordIntent | undefined;
 let passwordRecoveryKey: string | undefined;
 let dataPage: ReturnType<typeof mountDataControls> | undefined;
 let connectorPage: ReturnType<typeof mountConnectors> | undefined;
-let pendingConnector: string | undefined;
+let pendingConnector: string | undefined, pendingAdvanced = false;
 /** Decision 0056: the next Settings › Connectors opens this connector's page. */
 export function showConnector(domain: string) { pendingConnector = domain; }
+/** Decision 0063: the Connectors page's Advanced opens Settings › Connectors at its advanced list (custom services and repositories). */
+export function showAdvancedServices() { pendingAdvanced = true; }
 let serviceAdvanced = false;
 let permissionPage: ReturnType<typeof mountPermissions> | undefined;
 let permissionAdvanced = false;
@@ -1377,6 +1379,7 @@ async function serviceDetail(target: HTMLElement, domain: string, live: () => bo
 }
 
 async function services(target: HTMLElement, settings: Settings, live: () => boolean) {
+  if (pendingAdvanced) { pendingAdvanced = false; serviceAdvanced = true; }
   if (museSettings() && !serviceAdvanced) {
     const initial = pendingConnector;
     pendingConnector = undefined;

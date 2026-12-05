@@ -4157,6 +4157,51 @@ The rules (N1–N18, Z1, Z2, P1, P2, and T1 for toasts over the sidebar) are in 
 - **Regression:** type check clean; `app-shell.test.ts` 42 pass, 3 skipped; the other eleven web and Host UI suites 121 pass; the workspace suite 366/368 before the toast change (which only touches the app shell), and the two order-dependent tests pass alone.
 - **Not run:** a physical iPhone (the drag's feel, haptics, a real pinch on screen sharing). The Mac app still magnifies with a trackpad pinch (`allowsMagnification`), an open question in 0062.
 
+**The app shell, eighth round: Connectors as a page, and no app zoom in the Mac app (2026-12-04 to 12-05, AS-67–AS-74, decision 0063):** the owner answered 0062's open questions, then asked for the apps to be published:
+- "yes, mac app shouldnt have the zoom ability on the app itself. make connectors movable tab like other tabs";
+- "remember to publish the apps after all fixes".
+
+The rules (N19–N21, Z3) are in the business repo's `plans/personal-agent/app-shell-interaction-rules.md`.
+
+**Behind `OPENOX_MUSE_APP_SHELL`:**
+- **Connectors is a page** (`connectors` in the arrangement):
+  - a sidebar row with a grid icon, at the top of the rest at first (above Library);
+  - it moves like the other pages: a drag, the Move menu, into Tabs and the tab bar;
+  - `#/connectors` mounts the connectors directory Settings › Connectors shows (`mountConnectors`), with the page's own title, and ‹ in a category or on a connector's page.
+  - The sidebar's Connectors section is gone.
+  - A page new to a saved arrangement, or to a device's carried-over one, now joins the top of the rest instead of the end.
+- **The Mac app doesn't zoom the app itself.** Each load asks it through the bridge (`appZoom(false)`, offered on Macs only):
+  - no trackpad magnification and no smart zoom;
+  - View has no Actual Size, Zoom In or Zoom Out, and their actions do nothing if a menu drawn earlier is used;
+  - a zoomed window goes back to actual size.
+  - Each new page lets the app zoom again, so with the gate off, or another Host, it zooms as before. Files, photos and diagrams still zoom on their own.
+- **Host:** an arrangement may name `connectors`.
+- **Gate off:** unchanged.
+
+**Execution:**
+- **Chromium** (`app-shell.test.ts`):
+  - new AS-67, AS-67b, AS-68, AS-69 and AS-71;
+  - AS-65 extended: with the gate off, no page, and the route is still 404;
+  - AS-01/02, AS-05/64, AS-12, AS-38 and AS-61/62/63 updated for Connectors in the rest.
+  - **Screenshot review:** the first page was wider than a phone, because the featured connectors' row set the column's width. Fixed; AS-67 checks the width once the page has slid in.
+- **The Mac app (AS-72):** a QA build (`OX_NATIVE_BUNDLE_ID=com.openox.agent.qa`) with its own Host, read through a new DEBUG command, `zoom`: 9/9.
+  - **Gate on:** no magnification, at actual size, and no zoom items in View; a zoomed window is back at actual size after a reload; a page that leaves gives the zoom back.
+  - **Gate off:** as before.
+  - **Found by it:** SwiftUI didn't redraw View's items from the commands' own body. They're now a view reading the model, and their actions check it.
+- **Code review** found three problems:
+  - **Coming back to the app, or a reconnect, rebuilt the page**, which cancelled a connection being set up. The page's directory now reads itself again instead (AS-67, AS-67b).
+  - **Settings › Connectors opened over the page** picked up the page's stored connection and cancelled it when it closed. One directory at a time now owns the stored connection (AS-67b).
+  - **The page didn't scroll to the top on a new view.** A new title now starts at the top, as in Settings. This can't fail a test in Chromium: each view is first drawn with its lists empty, which already brings the page to the top.
+- **Mutations:** 14 on the web, 13 caught; the one left is the scroll reset above. Two native ones were also caught: the magnification switch, and giving the zoom back when a page leaves.
+- **iPhone journey AS-73** (the real app on the Simulator, build 10, recorded, session evidence `journey-as8`), English light and Chinese dark: 18/18. It covered:
+  - the row and the page;
+  - a category and a connector, each with ‹;
+  - Connectors dragged into full Tabs, with the last tab moving out;
+  - the tab bar's grid icon, and its tab opening the page.
+  - The frames were reviewed: the page fits the phone, and the featured row scrolls sideways.
+- **Regression:** type check clean; `app-shell.test.ts` 47 pass, 3 skipped; the other eleven web and Host UI suites 121 pass; the workspace suite 366/368, and the two order-dependent tests pass alone.
+- **Not run:** a physical iPhone and a real trackpad pinch. The pinch is read from the web view's settings, not performed, because the Mac is locked during these runs.
+
 **Uploads, fifth round (2026-12-04, AS-35, decision 0056):** the owner asked: "Increase the OpenOx file upload size limit (to at least 1 GB) so video recordings and large files aren't blocked." An iPhone screen recording had failed with "File exceeds size limit": the Host let audio and video in up to 200 MB, but its file store refused anything over 32 MiB.
 - **Limit:** with `OPENOX_MUSE_APP_SHELL`, a chat attachment of any type, and a Files upload into the Profile, can be up to 1 GiB. Folders shared from the computer keep 32 MiB. Over 1 GiB is refused with "Files are limited to 1 GiB", from the declared size or as soon as the bytes pass it. A refused or abandoned upload leaves nothing behind.
 - **Host:** the body streams to a staging file, then is published like any other write. A file of 200 KiB or less takes the old path, so text is still decoded. The server accepts bodies up to 1.25 GiB so the Host's own message is shown; every other route keeps its own limit.

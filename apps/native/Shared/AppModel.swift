@@ -55,6 +55,8 @@ final class AppModel {
     var edgeToEdge = false
     @ObservationIgnored weak var webView: WKWebView?
     #if os(macOS)
+    /// Decision 0063: the workspace's app shell asks that the app itself not zoom (a trackpad pinch, smart zoom, View › Zoom); each new page lets it zoom again.
+    var appZoom = true
     let localHost = LocalHost()
     var consoleURL: URL?
     @ObservationIgnored var showMainWindow: (() -> Void)?

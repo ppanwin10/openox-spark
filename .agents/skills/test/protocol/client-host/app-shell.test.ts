@@ -27,7 +27,7 @@ const replies: Record<string, string> = {
 };
 
 type View = { busy: boolean; error?: string | null; messages: { role: string; content: unknown }[] };
-type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean;
+type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; mac?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean;
   /** The iPhone app's pickers (build 9): `window.__picks` holds what each pick returns; uploads go to the Host from the page, with progress events. */
   nativeFiles?: boolean };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> }; modelBase: string;
@@ -180,6 +180,14 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() {}, fullControl() {},
           haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, ...picker }), writable: false, configurable: false });
       }, options.nativeFiles === true);
+      // Decision 0063: the Mac app's bridge, which also takes the app shell's request not to zoom the app.
+      if (options.mac) await context.addInitScript(() => {
+        const calls = { haptics: [] as string[], edge: [] as boolean[], zoom: [] as boolean[] };
+        Object.defineProperty(window, "__native", { value: calls });
+        Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "macos", version: "0.1.0", showHosts() {}, fullControl() {},
+          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, appZoom(on: boolean) { calls.zoom.push(on); } }),
+          writable: false, configurable: false });
+      });
       // A paired phone sees the Mac's screen on the Computer page; the Mac's own browser sees its local preview.
       const cookie = options.phone ? await (async () => {
         const { code } = await (await api("/api/devices/pairing", "POST")).json() as { code: string };
@@ -190,9 +198,12 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
       const page = await context.newPage();
       await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
-      if (options.connectors) await page.route(`${origin}/api/connectors`, route => route.fulfill({ json: { available: true, coverage: "complete", total: 2, categories: [], connectors: [
-        { domain: "gmail.com", name: "Gmail", faviconUrl: null, status: { state: "authorized", connected: true, verifiedAt: null } },
-        { domain: "calendar.google.com", name: "Google Calendar", faviconUrl: null, status: { state: "disconnected", connected: false, verifiedAt: null } }] } }));
+      // Two connectors, Gmail connected, in the directory's own shape.
+      const stubbed = (domain: string, name: string, connected: boolean) => ({ id: `stub-${domain}`, domain, kind: "builtin", repository: "bundled", provenance: "bundled", revision: 1,
+        name, description: `${name} for this check`, available: true, reason: null, category: "productivity", featured: false, faviconUrl: null, saved: false, attached: 0,
+        status: { state: connected ? "authorized" : "disconnected", connected, verifiedAt: null } });
+      if (options.connectors) await page.route(`${origin}/api/connectors`, route => route.fulfill({ json: { available: true, coverage: "complete", total: 2,
+        categories: [{ id: "productivity", count: 2 }], connectors: [stubbed("gmail.com", "Gmail", true), stubbed("calendar.google.com", "Google Calendar", false)] } }));
       await page.goto(`${origin}/${options.hash ?? "#/main"}`);
       return page;
     };
@@ -351,10 +362,10 @@ test("App shell AS-02/03/04/09/10 on a phone: the tab bar holds Main chat, Feed,
     expect(await page.getByTestId("app-sidebar-title").textContent()).toBe("OpenOx");
     expect(await texts(page, '[data-testid="app-section-tabs"] .app-row-label')).toEqual(["Main chat", "Feed", "Ideas", "Goals", "Computer"]);
     // Decision 0062: Tabs hold five; Trip planner, placed in Tabs, waits at the top of the rest.
-    expect(await texts(page, '[data-testid="app-section-spaces"] .app-row-label')).toEqual(["Trip planner", "Library", "Finance tracker", "Running plan", "Create a space"]);
-    expect(await texts(page, '[data-testid="app-section-connectors"] .app-row-label')).toEqual(["Add a connector"]);
+    // Decision 0063: Connectors is a page above Library, and there's no Connectors section.
+    expect(await texts(page, '[data-testid="app-section-spaces"] .app-row-label')).toEqual(["Trip planner", "Connectors", "Library", "Finance tracker", "Running plan", "Create a space"]);
     expect(await texts(page, '[data-testid="app-section-side"] .row-title')).toEqual(["Big Sur weekend", "Running shoes", "Birthday gift for Mia"]);
-    expect(await texts(page, ".app-section-label")).toEqual(["Tabs", "Connectors", "Side chats"]);
+    expect(await texts(page, ".app-section-label")).toEqual(["Tabs", "Side chats"]);
     expect(await page.getByTestId("app-row-feed").getAttribute("aria-current")).toBe("page");
     expect(await page.locator(".shell > main.main").getAttribute("inert")).toBe("");
     expect(await page.getByTestId("app-sidebar-bar").locator("button").evaluateAll(list => list.map(button => button.getAttribute("aria-label")))).toEqual(["Settings", "Search", "New chat"]);
@@ -434,7 +445,7 @@ test("App shell AS-05/64 with a mouse or keyboard, a row's menu moves it: Move t
     const tabs = () => texts(page, '[data-testid="app-section-tabs"] .app-row-label'), more = () => texts(page, '[data-testid="app-section-spaces"] .app-row-label');
     const space = (name: string) => `space:${ids.spaces[name]}`, finance = `space-${ids.spaces["Finance tracker"]}`, running = `space-${ids.spaces["Running plan"]}`;
     expect(await tabs()).toEqual(["Main chat", "Feed", "Ideas", "Goals", "Computer"]);
-    expect(await more()).toEqual(["Trip planner", "Library", "Finance tracker", "Running plan", "Create a space"]);
+    expect(await more()).toEqual(["Trip planner", "Connectors", "Library", "Finance tracker", "Running plan", "Create a space"]);
     // A mouse press let go just off its row (moved less than a drag) ends there; the sidebar keeps redrawing.
     const last = (await page.getByTestId(`app-row-${running}`).boundingBox())!;
     await page.mouse.move(last.x + 40, last.y + last.height - 1);
@@ -450,11 +461,11 @@ test("App shell AS-05/64 with a mouse or keyboard, a row's menu moves it: Move t
     await page.waitForTimeout(250);
     await page.mouse.up();
     await until(async () => (await tabs()).join() === "Main chat,Feed,Library,Ideas,Goals", "Library dragged into Tabs with the mouse");
-    expect(await more()).toEqual(["Computer", "Trip planner", "Finance tracker", "Running plan", "Create a space"]);
+    expect(await more()).toEqual(["Computer", "Trip planner", "Connectors", "Finance tracker", "Running plan", "Create a space"]);
     expect(await page.evaluate(() => location.hash)).not.toContain("library");
     // Back as it was for the menu's cases.
     expect((await api("/api/settings/app-navigation", "PUT", { tabs: ["feed", "ideas", "goals", "computer"],
-      others: [space("Trip planner"), "library", space("Finance tracker"), space("Running plan")] })).status).toBe(200);
+      others: [space("Trip planner"), "connectors", "library", space("Finance tracker"), space("Running plan")] })).status).toBe(200);
     await until(async () => (await tabs()).join() === "Main chat,Feed,Ideas,Goals,Computer", "the arrangement back");
 
     // N8, N3: into full Tabs at the end; the last tab moves to the top of the rest, and the Host keeps it all.
@@ -462,10 +473,10 @@ test("App shell AS-05/64 with a mouse or keyboard, a row's menu moves it: Move t
     expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Move to Tabs", "Move up", "Move down", "Hide"]);
     await page.getByTestId("app-move-tabs").click();
     await until(async () => (await tabs()).join() === "Main chat,Feed,Ideas,Goals,Finance tracker", "Finance tracker in Tabs");
-    expect(await more()).toEqual(["Computer", "Trip planner", "Library", "Running plan", "Create a space"]);
+    expect(await more()).toEqual(["Computer", "Trip planner", "Connectors", "Library", "Running plan", "Create a space"]);
     await until(async () => await placement("Finance tracker") === "main" && await placement("Trip planner") === "sidebar", "the Spaces' own placement");
     expect(((await (await api("/api/settings")).json()) as { appNavigation: unknown }).appNavigation)
-      .toEqual({ tabs: ["feed", "ideas", "goals", space("Finance tracker")], others: ["computer", space("Trip planner"), "library", space("Running plan")] });
+      .toEqual({ tabs: ["feed", "ideas", "goals", space("Finance tracker")], others: ["computer", space("Trip planner"), "connectors", "library", space("Running plan")] });
     await page.getByTestId("app-menu-button").click();
     await page.getByTestId("app-tabbar").waitFor();
     expect(await page.getByTestId("app-tabbar").locator(".app-tab").evaluateAll(list => list.map(tab => tab.getAttribute("aria-label"))))
@@ -476,12 +487,12 @@ test("App shell AS-05/64 with a mouse or keyboard, a row's menu moves it: Move t
     expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Remove from Tabs", "Move down"]);
     await page.getByTestId("app-move-spaces").click();
     await until(async () => (await tabs()).join() === "Main chat,Ideas,Goals,Finance tracker", "Feed to leave Tabs");
-    expect(await more()).toEqual(["Feed", "Computer", "Trip planner", "Library", "Running plan", "Create a space"]);
+    expect(await more()).toEqual(["Feed", "Computer", "Trip planner", "Connectors", "Library", "Running plan", "Create a space"]);
 
     await options(running);
     expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Move to Tabs", "Move up", "Hide"]);
     await page.getByTestId("app-move-up").click();
-    await until(async () => (await more()).join() === "Feed,Computer,Trip planner,Running plan,Library,Create a space", "Running plan to move up");
+    await until(async () => (await more()).join() === "Feed,Computer,Trip planner,Connectors,Running plan,Library,Create a space", "Running plan to move up");
     // N8 by keyboard: Tab reaches the row's ⋯; Enter opens the same menu.
     await page.getByTestId(`app-row-${running}`).focus();
     await page.keyboard.press("Tab");
@@ -495,7 +506,7 @@ test("App shell AS-05/64 with a mouse or keyboard, a row's menu moves it: Move t
 
     await page.reload();
     await page.getByTestId("app-section-spaces").waitFor();
-    await until(async () => (await more()).join() === "Feed,Computer,Trip planner,Library,Create a space", "the arrangement after a reload");
+    await until(async () => (await more()).join() === "Feed,Computer,Trip planner,Connectors,Library,Create a space", "the arrangement after a reload");
     expect(await tabs()).toEqual(["Main chat", "Ideas", "Goals", "Finance tracker"]);
     await page.context().close();
   });
@@ -637,7 +648,7 @@ test("App shell AS-11 with reduced motion the sidebar, tabs and pages change wit
   });
 }, 120_000);
 
-test("App shell AS-12 in Chinese and dark the labels follow the language; connected connectors list in the sidebar and open their page; Help & support has Report an issue", async () => {
+test("App shell AS-12 in Chinese and dark the labels follow the language; Connectors opens its page, where connected connectors are listed; Help & support has Report an issue", async () => {
   await fixture(true, async ({ ids, open }) => {
     const page = await open(390, { language: "zh", dark: true, connectors: true });
     await page.getByTestId("app-tabbar").waitFor();
@@ -645,16 +656,16 @@ test("App shell AS-12 in Chinese and dark the labels follow the language; connec
       .toEqual(["主对话", "动态", "灵感", "目标", "电脑"]);
     await page.getByTestId("app-menu-button").click();
     await until(async () => await drawer(page) === "open", "the sidebar");
-    await page.getByTestId("app-connector-gmail.com").waitFor();
-    expect(await texts(page, ".app-section-label")).toEqual(["标签页", "连接器", "分支对话"]);
+    expect(await texts(page, ".app-section-label")).toEqual(["标签页", "分支对话"]);
     expect(await page.getByTestId("app-section-spaces").getAttribute("aria-label")).toBe("页面和空间");
-    expect(await texts(page, '[data-testid="app-section-connectors"] .app-row-label')).toEqual(["Gmail", "添加连接器"]);
+    expect(await page.getByTestId("app-row-connectors").innerText()).toBe("连接器");
     expect(await page.getByTestId("app-sidebar-bar").locator("button").evaluateAll(list => list.map(button => button.getAttribute("aria-label")))).toEqual(["设置", "搜索", "新对话"]);
     await shot(page, "as12-zh-dark-sidebar");
-    const detail = page.waitForRequest(request => new URL(request.url()).pathname === "/api/connectors/gmail.com");
-    await page.getByTestId("app-connector-gmail.com").click();
-    await detail;
-    expect(await page.evaluate(() => location.hash)).toBe("#/settings/services");
+    await page.getByTestId("app-row-connectors").click();
+    await page.waitForFunction(() => location.hash === "#/connectors");
+    await page.getByTestId("connector-tab-connected").click();
+    await until(async () => (await page.getByTestId("connector-row").evaluateAll(rows => rows.map(row => row.getAttribute("data-domain")))).join() === "gmail.com", "Gmail under Connected");
+    expect(await page.getByTestId("connectors-title").innerText()).toBe("连接器");
     await page.evaluate(() => { location.hash = "#/settings/help"; });
     await page.getByTestId("muse-report").waitFor();
     await page.getByTestId("muse-report").click();
@@ -664,7 +675,7 @@ test("App shell AS-12 in Chinese and dark the labels follow the language; connec
       const view = await open(width, { language, dark, connectors: true });
       await view.getByTestId("app-header").waitFor();
       const label = `as12-${width}-${language}-${dark ? "dark" : "light"}`;
-      for (const [hash, name] of [["#/main", "main"], ["#/feed", "feed"], ["#/goals", "goals"], ["#/computer", "computer"], [`#/spaces/${ids.spaces["Trip planner"]}`, "space"]] as const) {
+      for (const [hash, name] of [["#/main", "main"], ["#/feed", "feed"], ["#/goals", "goals"], ["#/computer", "computer"], ["#/connectors", "connectors"], [`#/spaces/${ids.spaces["Trip planner"]}`, "space"]] as const) {
         await view.evaluate(next => { location.hash = next; }, hash);
         await settle(view);
         await shot(view, `${label}-${name}`);
@@ -1651,6 +1662,8 @@ test("App shell AS-38/39/40/50 on a phone every sheet is the kit's: on the botto
     await page.evaluate(next => { location.hash = next; }, `#/c/${ids.sides[0]}`);
     await page.getByTestId("app-menu-button").tap();
     await until(async () => await drawer(page) === "open", "the sidebar");
+    // The bar floats over the end of the list (since 0063 Side chats start lower); the row is scrolled clear of it first.
+    await page.getByTestId(`conversation-${ids.sides[1]}`).evaluate(element => element.scrollIntoView({ block: "center" }));
     await settle(page);
     const chatRow = (await page.getByTestId(`conversation-${ids.sides[1]}`).boundingBox())!;
     await touchAt(page, chatRow.x + 60, chatRow.y + chatRow.height / 2, 700);
@@ -2635,7 +2648,7 @@ test("App shell AS-61/62/63 a long press lifts a page or Space row to drag it: t
     await page.getByTestId("app-tabbar").waitFor();
     await openSidebar(page);
     expect(await sectionRows(page, "tabs")).toEqual(["Feed", "Ideas", "Goals", "Computer"]);
-    expect(await sectionRows(page, "spaces")).toEqual(["Trip planner", "Library", "Finance tracker", "Running plan"]);
+    expect(await sectionRows(page, "spaces")).toEqual(["Trip planner", "Connectors", "Library", "Finance tracker", "Running plan"]);
     const top = async (testID: string) => (await page.getByTestId(testID).boundingBox())!.y;
     const rule = async () => page.locator(".app-more-rule").evaluate(element => element.getBoundingClientRect().top);
     const computerAt = await top("app-row-computer"), ideas = await center(page, "app-row-ideas");
@@ -2650,9 +2663,9 @@ test("App shell AS-61/62/63 a long press lifts a page or Space row to drag it: t
     await shot(page, "as61-drag-pushes-390");
     await drag.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await until(async () => (await sectionRows(page, "tabs")).join() === "Feed,Library,Ideas,Goals", "Library in Tabs");
-    expect(await sectionRows(page, "spaces")).toEqual(["Computer", "Trip planner", "Finance tracker", "Running plan"]);
+    expect(await sectionRows(page, "spaces")).toEqual(["Computer", "Trip planner", "Connectors", "Finance tracker", "Running plan"]);
     expect((await calls(page)).haptics.at(-1)).toBe("selection");
-    expect(await saved(api)).toEqual({ tabs: ["feed", "library", "ideas", "goals"], others: ["computer", `space:${ids.spaces["Trip planner"]}`,
+    expect(await saved(api)).toEqual({ tabs: ["feed", "library", "ideas", "goals"], others: ["computer", `space:${ids.spaces["Trip planner"]}`, "connectors",
       `space:${ids.spaces["Finance tracker"]}`, `space:${ids.spaces["Running plan"]}`] });
     expect(await tabLabels(page)).toEqual(["Main chat", "Feed", "Library", "Ideas", "Goals"]);
 
@@ -2660,7 +2673,7 @@ test("App shell AS-61/62/63 a long press lifts a page or Space row to drag it: t
     await fingerDrag(page, await center(page, "app-row-ideas"), [(await center(page, "app-row-computer")).y]);
     await until(async () => (await sectionRows(page, "tabs")).join() === "Feed,Library,Goals", "Ideas out of Tabs");
     // Where the finger let go: Computer slid up into the space Ideas left above the divider.
-    expect(await sectionRows(page, "spaces")).toEqual(["Computer", "Ideas", "Trip planner", "Finance tracker", "Running plan"]);
+    expect(await sectionRows(page, "spaces")).toEqual(["Computer", "Ideas", "Trip planner", "Connectors", "Finance tracker", "Running plan"]);
     const finance = `space-${ids.spaces["Finance tracker"]}`, goals = await center(page, "app-row-goals");
     await fingerDrag(page, await center(page, `app-row-${finance}`), [goals.y + 40]);
     await until(async () => (await sectionRows(page, "tabs")).join() === "Feed,Library,Goals,Finance tracker", "Finance tracker in Tabs");
@@ -2758,6 +2771,7 @@ test("App shell AS-65 with the gate off nothing changes (the header's model and 
     expect((await api(`/api/conversations/${ids.sides[0]}`, "PATCH", { favorite: true })).status).toBe(400);
     expect((await api(`/api/conversations/${ids.sides[0]}`, "PATCH", { archived: true })).status).toBe(400);
     expect((await api("/api/settings/app-navigation", "PUT", { tabs: [], others: [] })).status).toBe(404);
+    expect((await api("/api/settings/app-navigation", "PUT", { tabs: ["connectors"], others: [] })).status).toBe(404);
     expect(Object.keys((await (await api("/api/settings")).json()) as object)).not.toContain("appNavigation");
     const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
     await page.getByTestId("composer-input").waitFor();
@@ -2765,6 +2779,10 @@ test("App shell AS-65 with the gate off nothing changes (the header's model and 
     expect(await page.getByTestId(`conversation-${ids.sides[0]}`).evaluate(link => [link.getAttribute("draggable"), link.getAttribute("data-chat")])).toEqual([null, null]);
     expect(await page.getByTestId("conversation-menu").count()).toBe(1);
     expect(await page.getByTestId("model-picker").count()).toBe(1);
+    // Decision 0063: no Connectors page with the gate off.
+    await page.evaluate(() => { location.hash = "#/connectors"; });
+    await page.waitForTimeout(500);
+    expect(await page.getByTestId("connectors-page").count()).toBe(0);
     await page.context().close();
   });
   await fixture(true, async ({ api, host, ids, open }) => {
@@ -2776,7 +2794,8 @@ test("App shell AS-65 with the gate off nothing changes (the header's model and 
     expect(await saved(api)).toBeNull();
     await page.evaluate(() => localStorage.setItem("ox.appNav", JSON.stringify({ tabs: ["ideas", "feed"], spaces: ["goals", "computer", "library"] })));
     await page.reload();
-    await until(async () => JSON.stringify(await saved(api)) === JSON.stringify({ tabs: ["ideas", "feed"], others: ["goals", "computer", "library"] }), "the carried-over arrangement");
+    // Decision 0063 (N21): Connectors, new to that device's arrangement, joins the top of the rest.
+    await until(async () => JSON.stringify(await saved(api)) === JSON.stringify({ tabs: ["ideas", "feed"], others: ["connectors", "goals", "computer", "library"] }), "the carried-over arrangement");
     await until(async () => (await tabLabels(page)).join() === "Main chat,Ideas,Feed,Trip planner", "the tab bar");
     // Two arrangements at once (quick moves, two devices): both are taken, one after the other, each Space placed on its current revision.
     const [trip, finance, running] = ["Trip planner", "Finance tracker", "Running plan"].map(name => `space:${ids.spaces[name]}`) as [string, string, string];
@@ -2792,3 +2811,203 @@ test("App shell AS-65 with the gate off nothing changes (the header's model and 
     await page.context().close();
   });
 }, 150_000);
+
+const gridPath = "M4 3h5v6H3V4a1 1 0 011-1zM15 3h5a1 1 0 011 1v5h-6zM3 15h6v6H4a1 1 0 01-1-1zM15 15h6v5a1 1 0 01-1 1h-5z";
+const glyph = (page: Page, testID: string) => page.getByTestId(testID).locator("svg path").first().getAttribute("d");
+
+test("App shell AS-67 Connectors is a page row above Library with the grid icon (no Connectors section); its page is the connectors directory with its title and ‹, as Settings › Connectors shows", async () => {
+  await fixture(true, async ({ api, open }) => {
+    const page = await open(390, { native: true });
+    await page.getByTestId("app-tabbar").waitFor();
+    await openSidebar(page);
+    // N19: Trip planner (a tab that didn't fit) comes first, then Connectors above Library; no Connectors section or Add a connector.
+    expect(await sectionRows(page, "spaces")).toEqual(["Trip planner", "Connectors", "Library", "Finance tracker", "Running plan"]);
+    expect(await texts(page, ".app-section-label")).toEqual(["Tabs", "Side chats"]);
+    expect(await page.locator('[data-testid="app-add-connector"], [data-testid="app-section-connectors"]').count()).toBe(0);
+    expect(await glyph(page, "app-row-connectors")).toBe(gridPath);
+    await shot(page, "as67-sidebar-390");
+    await page.getByTestId("app-row-connectors").tap();
+    await page.waitForFunction(() => location.hash === "#/connectors");
+    await until(async () => await drawer(page) === "closed", "the sidebar to close");
+    // N20: the directory, titled Connectors, with no ‹ at its top level.
+    await page.getByTestId("connector-tabs").waitFor();
+    expect(await page.getByTestId("connectors-title").innerText()).toBe("Connectors");
+    expect(await page.getByTestId("connectors-back").isVisible()).toBe(false);
+    // It fits the phone's width once it has slid in; the featured connectors scroll sideways on their own.
+    await settle(page);
+    expect(await page.evaluate(() => {
+      const view = document.querySelector<HTMLElement>(".muse-connectors-page")!, tabs = document.querySelector('[data-testid="connector-tabs"]')!.getBoundingClientRect();
+      return [view.scrollWidth <= view.clientWidth, tabs.right <= innerWidth];
+    })).toEqual([true, true]);
+    await shot(page, "as67-page-390");
+    // A category opened from low on the page starts at the top with its name and ‹; ‹ from low in the category goes back to the directory, at the top too.
+    // (Clicked where they are, without scrolling to them first; both lists run longer than the screen.)
+    const scrolled = () => page.locator(".muse-connectors-page").evaluate(view => view.scrollTop);
+    const toBottom = () => page.locator(".muse-connectors-page").evaluate(view => { view.scrollTop = view.scrollHeight; return view.scrollTop; });
+    expect(await toBottom()).toBeGreaterThan(200);
+    await page.getByTestId("connector-see-all-productivity").evaluate(button => (button as HTMLElement).click());
+    await until(async () => await page.getByTestId("connectors-title").innerText() === "Productivity", "the category's title");
+    expect(await page.getByTestId("connectors-back").isVisible()).toBe(true);
+    expect(await scrolled()).toBe(0);
+    expect(await toBottom()).toBeGreaterThan(200);
+    await page.getByTestId("connectors-back").evaluate(button => (button as HTMLElement).click());
+    await until(async () => await page.getByTestId("connectors-title").innerText() === "Connectors", "back to the directory");
+    expect(await page.getByTestId("connectors-back").isVisible()).toBe(false);
+    expect(await scrolled()).toBe(0);
+    // A connector's own page, then back.
+    await page.locator('[data-testid=connector-row][data-domain="github.com"] [data-testid=connector-open]').first().tap();
+    await page.getByTestId("connector-detail").waitFor();
+    expect(await page.getByTestId("connectors-title").innerText()).toBe("GitHub");
+    expect(await page.getByTestId("connectors-back").isVisible()).toBe(true);
+    await shot(page, "as67-connector-390");
+    // Coming back to the app (or a reconnect) reads the page again without rebuilding it: the connector's page stays open.
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForTimeout(1_500);
+    expect([await page.getByTestId("connector-detail").count(), await page.getByTestId("connectors-title").innerText()]).toEqual([1, "GitHub"]);
+    await page.getByTestId("connectors-back").tap();
+    await page.getByTestId("connector-tabs").waitFor();
+    expect(await page.getByTestId("connectors-title").innerText()).toBe("Connectors");
+    // Search and Connected, as in Settings.
+    await page.getByTestId("connector-search").fill("git");
+    await until(async () => (await page.getByTestId("connector-row").evaluateAll(rows => rows.map(row => row.getAttribute("data-domain")))).includes("github.com"), "the search");
+    await page.getByTestId("connector-tab-connected").tap();
+    expect(await page.getByTestId("connector-tab-connected").getAttribute("aria-selected")).toBe("true");
+    // A change on the Host (here: remembered approvals cleared, which Settings › Connectors follows too) reads the directory again.
+    let reads = 0;
+    page.on("request", request => { if (new URL(request.url()).pathname === "/api/connectors") reads++; });
+    expect((await api("/api/approvals", "DELETE")).status).toBe(200);
+    await until(async () => reads > 0, "the directory read again");
+    // The sidebar marks Connectors as the open page.
+    await openSidebar(page);
+    expect(await page.getByTestId("app-row-connectors").getAttribute("aria-current")).toBe("page");
+    await page.keyboard.press("Escape");
+    // Settings › Connectors still shows the same directory.
+    await page.evaluate(() => { location.hash = "#/settings/services"; });
+    await page.getByTestId("settings").getByTestId("connector-tabs").waitFor();
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-67b a connection being set up on the Connectors page belongs to it: Settings › Connectors opened over it and a refresh leave it alone; leaving the page cancels it, as before", async () => {
+  await fixture(true, async ({ api, open, origin }) => {
+    const settings = await (await api("/api/settings")).json() as { host: { id: string }; profile: { id: string } };
+    const request = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", key = `ox.connectors.request.${settings.host.id}.${settings.profile.id}`;
+    const page = await open(390, { native: true });
+    await page.getByTestId("app-tabbar").waitFor();
+    const deletes: string[] = [], reads: string[] = [];
+    await page.route(`${origin}/api/connectors/requests/${request}`, route => {
+      if (route.request().method() === "DELETE") { deletes.push(route.request().url()); return route.fulfill({ json: { requestId: request, state: "cancelled" } }); }
+      reads.push(route.request().method());
+      return route.fulfill({ json: { requestId: request, state: "authorizing" } });
+    });
+    // A connection the page was setting up (kept for recovery, as a sign-in in Safari leaves it).
+    await page.evaluate(([name, id]) => sessionStorage.setItem(name!, JSON.stringify({ requestId: id, domain: "github.com" })), [key, request]);
+    await page.evaluate(() => { location.hash = "#/connectors"; });
+    await until(async () => reads.length > 0, "the page to pick the connection up");
+    // Settings › Connectors over the page, then closed: it neither picks the connection up nor cancels it.
+    await page.evaluate(() => { location.hash = "#/settings/services"; });
+    await page.getByTestId("settings").getByTestId("connector-tabs").waitFor();
+    await page.evaluate(() => { location.hash = "#/connectors"; });
+    await page.getByTestId("settings").waitFor({ state: "detached" });
+    // Coming back to the app reads the page again without rebuilding it.
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForTimeout(1_500);
+    expect(deletes).toEqual([]);
+    expect(await page.getByTestId("connectors-page").count()).toBe(1);
+    // Leaving the page cancels the connection it was setting up, as Settings › Connectors does.
+    await page.evaluate(() => { location.hash = "#/main"; });
+    await until(async () => deletes.length === 1, "the page's own cancel");
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-68 Connectors moves like any page: dragged into full Tabs the last tab moves out, the tab bar shows its grid icon and selects it on its page, the Host keeps it, and Remove from Tabs puts it at the top of the rest", async () => {
+  await fixture(true, async ({ api, ids, open }) => {
+    const [trip, finance, running] = ["Trip planner", "Finance tracker", "Running plan"].map(name => `space:${ids.spaces[name]}`) as [string, string, string];
+    const page = await open(390, { native: true });
+    await page.getByTestId("app-tabbar").waitFor();
+    await openSidebar(page);
+    await fingerDrag(page, await center(page, "app-row-connectors"), [(await center(page, "app-row-ideas")).y]);
+    await until(async () => (await sectionRows(page, "tabs")).join() === "Feed,Connectors,Ideas,Goals", "Connectors in Tabs");
+    expect(await sectionRows(page, "spaces")).toEqual(["Computer", "Trip planner", "Library", "Finance tracker", "Running plan"]);
+    expect(await saved(api)).toEqual({ tabs: ["feed", "connectors", "ideas", "goals"], others: ["computer", trip, "library", finance, running] });
+    expect(await tabLabels(page)).toEqual(["Main chat", "Feed", "Connectors", "Ideas", "Goals"]);
+    expect(await glyph(page, "app-tab-connectors")).toBe(gridPath);
+    await page.keyboard.press("Escape");
+    await until(async () => await drawer(page) === "closed", "the sidebar to close");
+    await page.getByTestId("app-tab-connectors").tap();
+    await page.waitForFunction(() => location.hash === "#/connectors");
+    await page.getByTestId("connector-tabs").waitFor();
+    await until(async () => await page.getByTestId("app-tab-connectors").getAttribute("aria-current") === "page", "its tab selected");
+    await shot(page, "as68-tab-390");
+    await page.reload();
+    await page.getByTestId("connector-tabs").waitFor();
+    expect(await tabLabels(page)).toEqual(["Main chat", "Feed", "Connectors", "Ideas", "Goals"]);
+    expect(await page.getByTestId("app-tab-connectors").getAttribute("aria-current")).toBe("page");
+    await page.context().close();
+    // At 1280 its Move menu takes it out of Tabs, to the top of the rest.
+    const wide = await open(1280);
+    await wide.getByTestId("app-row-connectors").click({ button: "right" });
+    await wide.getByTestId("app-move-spaces").click();
+    await until(async () => JSON.stringify(await saved(api)) === JSON.stringify({ tabs: ["feed", "ideas", "goals"], others: ["connectors", "computer", trip, "library", finance, running] }),
+      "Connectors out of Tabs");
+    await wide.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-69 a Host arranged before Connectors puts it at the top of the rest; a Host without connectors shows no row or tab, and #/connectors opens Main chat", async () => {
+  await fixture(true, async ({ api, ids, open, origin }) => {
+    const [trip, finance, running] = ["Trip planner", "Finance tracker", "Running plan"].map(name => `space:${ids.spaces[name]}`) as [string, string, string];
+    expect((await api("/api/settings/app-navigation", "PUT", { tabs: ["feed", "ideas", "goals", trip], others: ["computer", "library", finance, running] })).status).toBe(200);
+    const page = await open(390);
+    await page.getByTestId("app-tabbar").waitFor();
+    await openSidebar(page);
+    // N21: a page new to the arrangement joins the top of the rest.
+    expect(await sectionRows(page, "spaces")).toEqual(["Connectors", "Computer", "Library", "Finance tracker", "Running plan"]);
+    await page.context().close();
+    // A Host that doesn't offer connectors.
+    const bare = await open(390);
+    await bare.route(`${origin}/api/settings`, async route => {
+      const response = await route.fetch(), json = await response.json() as { features?: Record<string, unknown> };
+      if (json.features) json.features.connectors = false;
+      await route.fulfill({ response, json });
+    });
+    await bare.reload();
+    await bare.getByTestId("app-tabbar").waitFor();
+    await openSidebar(bare);
+    expect(await sectionRows(bare, "spaces")).toEqual(["Computer", "Library", "Finance tracker", "Running plan"]);
+    expect(await bare.getByTestId("app-row-connectors").count()).toBe(0);
+    await bare.keyboard.press("Escape");
+    await bare.evaluate(() => { location.hash = "#/connectors"; });
+    await bare.waitForFunction(() => location.hash === "#/main");
+    expect(await bare.getByTestId("connectors-page").count()).toBe(0);
+    await bare.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-71 each load asks the Mac app not to zoom the app itself; with the gate off it's never asked, and the iPhone app's bridge (no such call) is left alone", async () => {
+  const zoom = (page: Page) => page.evaluate(() => (window as unknown as { __native: { zoom: boolean[] } }).__native.zoom);
+  await fixture(true, async ({ open }) => {
+    const page = await open(1280, { mac: true });
+    await page.getByTestId("app-header").waitFor();
+    await until(async () => (await zoom(page)).join() === "false", "the request");
+    await page.reload();
+    await page.getByTestId("app-header").waitFor();
+    await until(async () => (await zoom(page)).join() === "false", "the request after a reload");
+    await page.context().close();
+    const errors: string[] = [], phone = await open(390, { native: true });
+    phone.on("pageerror", error => errors.push(error.message));
+    await phone.getByTestId("app-tabbar").waitFor();
+    await phone.reload();
+    await phone.getByTestId("app-tabbar").waitFor();
+    expect(errors).toEqual([]);
+    await phone.context().close();
+  });
+  await fixture(false, async ({ open }) => {
+    const page = await open(1280, { mac: true });
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(800);
+    expect(await zoom(page)).toEqual([]);
+    await page.context().close();
+  });
+}, 120_000);
