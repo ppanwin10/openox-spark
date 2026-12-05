@@ -103,10 +103,21 @@ export function placeToasts() {
   if (!muse && region.childElementCount) region.showPopover();
   // Decision 0061 (T1): in the app shell, toasts on the page float just above the message box and tab bar (whichever is higher).
   if (host === document.body && document.documentElement.hasAttribute("data-app-shell")) {
-    const tops = [...document.querySelectorAll<HTMLElement>(".app-tabbar, .composer-wrap > .composer")].map(element => element.getBoundingClientRect())
-      .filter(rect => rect.height > 0 && rect.top < innerHeight).map(rect => rect.top);
-    if (tops.length) region.style.setProperty("--kit-toast-bottom", `${Math.max(8, Math.round(innerHeight - Math.min(...tops) + 8))}px`);
-    else region.style.removeProperty("--kit-toast-bottom");
+    // Decision 0062: with a phone's sidebar open they sit on its bottom bar instead, short and centred in the sidebar, as Muse's "Side chat archived" does.
+    const bar = document.querySelector<HTMLElement>('.shell.app-shell[data-drawer="open"] > .app-sidebar .app-sidebar-bar')?.getBoundingClientRect();
+    const side = document.querySelector<HTMLElement>('.shell.app-shell[data-drawer="open"] > .app-sidebar')?.getBoundingClientRect();
+    const over = !!bar?.height && !!side?.width && !matchMedia("(min-width: 900px)").matches;
+    region.toggleAttribute("data-over-sidebar", over);
+    if (over) {
+      region.style.setProperty("--kit-toast-left", `${Math.round(side!.left)}px`);
+      region.style.setProperty("--kit-toast-width", `${Math.round(side!.width)}px`);
+      region.style.setProperty("--kit-toast-bottom", `${Math.round(innerHeight - bar!.top - bar!.height / 2)}px`);
+    } else {
+      const tops = [...document.querySelectorAll<HTMLElement>(".app-tabbar, .composer-wrap > .composer")].map(element => element.getBoundingClientRect())
+        .filter(rect => rect.height > 0 && rect.top < innerHeight).map(rect => rect.top);
+      if (tops.length) region.style.setProperty("--kit-toast-bottom", `${Math.max(8, Math.round(innerHeight - Math.min(...tops) + 8))}px`);
+      else region.style.removeProperty("--kit-toast-bottom");
+    }
   }
   feedbackObserver.disconnect();
   if (muse) {
@@ -261,11 +272,13 @@ export function ask(options: { title: string; message?: string; input?: { value:
 
 export function sheet(options: { testID: string; className?: string; label?: string; onClose?(): void; canClose?(): boolean | Promise<boolean>;
   /** Decision 0061: a short sheet that doesn't scroll, dragged down from anywhere on it. */
-  whole?: boolean }) {
+  whole?: boolean;
+  /** Decision 0062: the field to give the focus back to, when the sheet opens from another one that already lowered the keyboard (Model under "+"). */
+  field?: HTMLElement | null }) {
   const dialog = h("dialog", { className: `dialog sheet${options.className ? ` ${options.className}` : ""}`, "data-testid": options.testID,
     ...(options.label ? { "aria-label": options.label } : {}), ...(options.whole ? { "data-kit-whole": "" } : {}) });
   // Decision 0061 (K7): the field being typed in, if any, gets the focus back when the sheet closes, so the keyboard comes back.
-  const opener = (phoneKit() ? typingField() : null) ?? document.activeElement;
+  const opener = (options.field !== undefined ? options.field : phoneKit() ? typingField() : null) ?? document.activeElement;
   let closed = false;
   // Decision 0061: on a phone in the app shell it slides away (S4), and closing gives the opener its focus back, the message box's keyboard included (K7).
   const retire = () => { if (closed) return; closed = true; retireSheet(dialog, () => dialog.remove(), placeToasts); };
@@ -296,9 +309,9 @@ export function sheet(options: { testID: string; className?: string; label?: str
 
 /** Decision 0061 (S7, M4): a sheet of choices, on a phone a bottom sheet: an optional note, then groups of rows; the current choice is ticked and rows that can't be
  * chosen now are greyed out. A choice closes it and runs; one that goes on with typing gives the message box its focus back (K8). */
-export function actionSheet(options: { testID: string; title: string; note?: string; groups: SheetGroup[] }) {
-  const typing = typingField();
-  const view = sheet({ testID: options.testID, className: "kit-action-sheet", label: options.title });
+export function actionSheet(options: { testID: string; title: string; note?: string; groups: SheetGroup[]; field?: HTMLElement | null }) {
+  const typing = options.field !== undefined ? options.field : typingField();
+  const view = sheet({ testID: options.testID, className: "kit-action-sheet", label: options.title, ...options.field !== undefined ? { field: options.field } : {} });
   const choose = (row: SheetRow) => {
     if (row.disabled) return;
     haptic("selection");

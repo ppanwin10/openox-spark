@@ -724,6 +724,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       },
     } : {}),
     conversationReplaced: async (source, replacement) => { await store.rebind(source, replacement); },
+    conversationArchived: async (id, main) => { await store.moveRecurring(id, main); },
     quietRun: (id: number) => follows.check(id),
     permissionSchedules: async () => { ready(); return store.list().map(schedule => ({ id: schedule.id, name: schedule.name })); },
     conversationWatches: async id => {

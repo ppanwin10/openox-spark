@@ -55,6 +55,8 @@ export interface HostFunctions {
   conversationRemoved?(conversationId: number): Promise<void>;
   conversationForked?(sourceId: number, forkId: number): Promise<void>;
   conversationReplaced?(sourceId: number, replacementId: number): Promise<void>;
+  /** Decision 0062: a chat is being archived; its recurring work moves to Main chat (`mainChat` finds or starts it, asked only when there's work to move). */
+  conversationArchived?(conversationId: number, mainChat: () => Promise<number | null>): Promise<void>;
   spaceTask?(call: FunctionCall): SpaceScheduleBinding | undefined;
   goalTask?(conversationId: number): GoalTaskBinding | undefined;
   beforeFunction?(call: FunctionCall): Promise<void>;

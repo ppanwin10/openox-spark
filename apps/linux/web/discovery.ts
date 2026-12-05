@@ -4,6 +4,7 @@ import { api, APIError, ask, clearInfoToasts, closeMenu, deferRefreshWhileDialog
 import type { PageHost } from "./capabilities";
 import { h, icon, itemIcon } from "./dom";
 import { fileURL } from "./file-viewer";
+import { zoomable } from "./mermaid";
 import { hostText, locale, t, type StringKey } from "./i18n";
 import { markdown } from "./markdown";
 
@@ -19,6 +20,18 @@ const categoryKeys: Record<string, StringKey> = { "Shopping": "ideaCatShopping",
 const categoryLabel = (name: string) => categoryKeys[name] ? t(categoryKeys[name]) : name;
 const ideaOrder = ["Shopping", "Productivity", "Financial Management", "Health & Fitness", "Relationships", "Travel", "Home", "Learning", "Entertainment"];
 function viewImage(url: string, label: string) {
+  // Decision 0062 (Z2): in the app shell the page doesn't zoom, so a photo opens full screen and zooms like a file (two fingers, or a double tap).
+  if (document.documentElement.hasAttribute("data-app-shell")) {
+    const image = h("img", { src: url, alt: label, referrerpolicy: "no-referrer", draggable: "false" });
+    const stage = h("div", { className: "diagram-stage feed-image-stage", tabindex: "0", role: "group", "aria-label": label, "data-testid": "feed-image-stage" }, image);
+    const viewer = h("dialog", { className: "dialog feed-image-viewer feed-image-full", "aria-label": label, "data-testid": "feed-image-viewer" }, stage,
+      h("button", { type: "button", className: "icon-button feed-image-close", "aria-label": t("close"), title: t("close"), "data-testid": "feed-image-close",
+        onclick: () => viewer.close() }, icon("close")));
+    viewer.addEventListener("close", () => viewer.remove());
+    image.addEventListener("load", () => zoomable(stage, image, image.naturalWidth || 1200, image.naturalHeight || 900), { once: true });
+    document.body.append(viewer); viewer.showModal();
+    return;
+  }
   const dialog = h("dialog", { className: "dialog feed-image-viewer", "aria-label": label, "data-testid": "feed-image-viewer", onclick: () => dialog.close() },
     h("img", { src: url, alt: label, referrerpolicy: "no-referrer" }));
   dialog.addEventListener("close", () => dialog.remove());

@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
+import { ScheduleStore } from "../../../../../apps/linux/src/vm/schedules-store";
+import type { Recurrence } from "../../../../../apps/linux/src/vm/schedules-recurrence";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
 // Decision 0056, the Muse app shell (AS-01…): an in-process Host with the owner's gates, the scripted model, a synthetic two-display bridge,
@@ -231,7 +233,7 @@ test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "video" || !shots)("App she
     await page.getByTestId(`app-row-space-${ids.spaces["Finance tracker"]}`).tap(); await page.waitForTimeout(1_600);
     await page.getByTestId("app-menu-button").tap(); await page.waitForTimeout(1_200);
     await page.mouse.click(372, 420); await page.waitForTimeout(1_000);
-    await page.getByTestId(`app-tab-space-${ids.spaces["Trip planner"]}`).tap(); await page.waitForTimeout(1_400);
+    await page.getByTestId("app-tab-goals").tap(); await page.waitForTimeout(1_400);
     await page.getByTestId("app-tab-chat").tap(); await page.waitForTimeout(1_200);
     await context.close();
   });
@@ -329,7 +331,7 @@ test("App shell AS-02/03/04/09/10 on a phone: the tab bar holds Main chat, Feed,
     expect(await page.locator("html").getAttribute("data-app-shell")).toBe("");
     expect((await calls(page)).edge).toEqual([true]);
     expect(await page.getByTestId("app-tabbar").locator(".app-tab").evaluateAll(list => list.map(tab => tab.getAttribute("aria-label"))))
-      .toEqual(["Main chat", "Feed", "Ideas", "Goals", "Computer", "Trip planner"]);
+      .toEqual(["Main chat", "Feed", "Ideas", "Goals", "Computer"]);
     expect(await page.getByTestId("app-tab-chat").getAttribute("aria-current")).toBe("page");
     expect(await page.locator('[data-testid="muse-search-open"], [data-testid="tab-menu"], [data-testid="muse-rail"], [data-testid="muse-main-space-tabs"]').count()).toBe(0);
 
@@ -347,11 +349,12 @@ test("App shell AS-02/03/04/09/10 on a phone: the tab bar holds Main chat, Feed,
     await until(async () => await drawer(page) === "open", "the sidebar");
     expect((await calls(page)).haptics.at(-1)).toBe("light");
     expect(await page.getByTestId("app-sidebar-title").textContent()).toBe("OpenOx");
-    expect(await texts(page, '[data-testid="app-section-tabs"] .app-row-label')).toEqual(["Main chat", "Feed", "Ideas", "Goals", "Computer", "Trip planner"]);
-    expect(await texts(page, '[data-testid="app-section-spaces"] .app-row-label')).toEqual(["Library", "Finance tracker", "Running plan", "Create a space"]);
+    expect(await texts(page, '[data-testid="app-section-tabs"] .app-row-label')).toEqual(["Main chat", "Feed", "Ideas", "Goals", "Computer"]);
+    // Decision 0062: Tabs hold five; Trip planner, placed in Tabs, waits at the top of the rest.
+    expect(await texts(page, '[data-testid="app-section-spaces"] .app-row-label')).toEqual(["Trip planner", "Library", "Finance tracker", "Running plan", "Create a space"]);
     expect(await texts(page, '[data-testid="app-section-connectors"] .app-row-label')).toEqual(["Add a connector"]);
     expect(await texts(page, '[data-testid="app-section-side"] .row-title')).toEqual(["Big Sur weekend", "Running shoes", "Birthday gift for Mia"]);
-    expect(await texts(page, ".app-section-label")).toEqual(["Tabs", "Spaces", "Connectors", "Side chats"]);
+    expect(await texts(page, ".app-section-label")).toEqual(["Tabs", "Connectors", "Side chats"]);
     expect(await page.getByTestId("app-row-feed").getAttribute("aria-current")).toBe("page");
     expect(await page.locator(".shell > main.main").getAttribute("inert")).toBe("");
     expect(await page.getByTestId("app-sidebar-bar").locator("button").evaluateAll(list => list.map(button => button.getAttribute("aria-label")))).toEqual(["Settings", "Search", "New chat"]);
@@ -415,7 +418,7 @@ test("App shell AS-02/03/04/09/10 on a phone: the tab bar holds Main chat, Feed,
   });
 }, 180_000);
 
-test("App shell AS-05 Tabs and Spaces rows move: ⋯ or a long press offers Move to Tabs or Spaces, up and down, and Hide; Spaces change their Host placement and pages stay on this device", async () => {
+test("App shell AS-05/64 with a mouse or keyboard, a row's menu moves it: Move to Tabs (into full Tabs, the last tab moves out), Remove from Tabs, up and down, and Hide; the arrangement and the Spaces' placement are kept on the Host", async () => {
   await fixture(true, async ({ api, ids, open }) => {
     const placement = async (name: string) => {
       const nav = await (await api("/api/spaces/navigation")).json() as { sidebar: { name: string }[]; main: { name: string }[] };
@@ -428,68 +431,81 @@ test("App shell AS-05 Tabs and Spaces rows move: ⋯ or a long press offers Move
       await page.getByTestId(`app-row-more-${id}`).click();
       await page.getByTestId("menu").waitFor();
     };
-    const tabs = () => texts(page, '[data-testid="app-section-tabs"] .app-row-label'), spaces = () => texts(page, '[data-testid="app-section-spaces"] .app-row-label');
-    const finance = `space-${ids.spaces["Finance tracker"]}`, running = `space-${ids.spaces["Running plan"]}`;
+    const tabs = () => texts(page, '[data-testid="app-section-tabs"] .app-row-label'), more = () => texts(page, '[data-testid="app-section-spaces"] .app-row-label');
+    const space = (name: string) => `space:${ids.spaces[name]}`, finance = `space-${ids.spaces["Finance tracker"]}`, running = `space-${ids.spaces["Running plan"]}`;
+    expect(await tabs()).toEqual(["Main chat", "Feed", "Ideas", "Goals", "Computer"]);
+    expect(await more()).toEqual(["Trip planner", "Library", "Finance tracker", "Running plan", "Create a space"]);
+    // A mouse press let go just off its row (moved less than a drag) ends there; the sidebar keeps redrawing.
+    const last = (await page.getByTestId(`app-row-${running}`).boundingBox())!;
+    await page.mouse.move(last.x + 40, last.y + last.height - 1);
+    await page.mouse.down();
+    await page.mouse.move(last.x + 40, last.y + last.height + 2);
+    await page.mouse.up();
+    expect(await page.getByTestId("muse-sidebar").getAttribute("data-pressing")).toBeNull();
+    // N7: with a mouse a row drags after a small move, no hold: Library to Ideas' place; Computer moves out; a click after it doesn't open Library.
+    const library = (await page.getByTestId("app-row-library").boundingBox())!, ideasRow = (await page.getByTestId("app-row-ideas").boundingBox())!;
+    await page.mouse.move(library.x + 60, library.y + library.height / 2);
+    await page.mouse.down();
+    for (let step = 1; step <= 10; step++) await page.mouse.move(library.x + 60, library.y + library.height / 2 + (ideasRow.y - library.y) * step / 10);
+    await page.waitForTimeout(250);
+    await page.mouse.up();
+    await until(async () => (await tabs()).join() === "Main chat,Feed,Library,Ideas,Goals", "Library dragged into Tabs with the mouse");
+    expect(await more()).toEqual(["Computer", "Trip planner", "Finance tracker", "Running plan", "Create a space"]);
+    expect(await page.evaluate(() => location.hash)).not.toContain("library");
+    // Back as it was for the menu's cases.
+    expect((await api("/api/settings/app-navigation", "PUT", { tabs: ["feed", "ideas", "goals", "computer"],
+      others: [space("Trip planner"), "library", space("Finance tracker"), space("Running plan")] })).status).toBe(200);
+    await until(async () => (await tabs()).join() === "Main chat,Feed,Ideas,Goals,Computer", "the arrangement back");
 
+    // N8, N3: into full Tabs at the end; the last tab moves to the top of the rest, and the Host keeps it all.
     await options(finance);
-    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Move to Tabs", "Move down", "Hide"]);
+    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Move to Tabs", "Move up", "Move down", "Hide"]);
     await page.getByTestId("app-move-tabs").click();
-    await page.getByText("Tabs are full. Move one to Spaces first.").waitFor();
-    expect(await placement("Finance tracker")).toBe("sidebar");
-
-    await options("feed");
-    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Move to Spaces", "Move down"]);
-    await page.getByTestId("app-move-spaces").click();
-    await until(async () => !(await tabs()).includes("Feed"), "Feed to leave Tabs");
-    expect(await spaces()).toEqual(["Feed", "Library", "Finance tracker", "Running plan", "Create a space"]);
-
-    await options(finance);
-    await page.getByTestId("app-move-tabs").click();
-    await until(async () => await placement("Finance tracker") === "main", "Finance tracker's Host placement");
-    await until(async () => (await tabs()).at(-1) === "Finance tracker", "Finance tracker in Tabs");
+    await until(async () => (await tabs()).join() === "Main chat,Feed,Ideas,Goals,Finance tracker", "Finance tracker in Tabs");
+    expect(await more()).toEqual(["Computer", "Trip planner", "Library", "Running plan", "Create a space"]);
+    await until(async () => await placement("Finance tracker") === "main" && await placement("Trip planner") === "sidebar", "the Spaces' own placement");
+    expect(((await (await api("/api/settings")).json()) as { appNavigation: unknown }).appNavigation)
+      .toEqual({ tabs: ["feed", "ideas", "goals", space("Finance tracker")], others: ["computer", space("Trip planner"), "library", space("Running plan")] });
     await page.getByTestId("app-menu-button").click();
     await page.getByTestId("app-tabbar").waitFor();
     expect(await page.getByTestId("app-tabbar").locator(".app-tab").evaluateAll(list => list.map(tab => tab.getAttribute("aria-label"))))
-      .toEqual(["Main chat", "Ideas", "Goals", "Computer", "Trip planner", "Finance tracker"]);
+      .toEqual(["Main chat", "Feed", "Ideas", "Goals", "Finance tracker"]);
     await page.getByTestId("app-menu-button").click();
-    await options(finance);
+
+    await options("feed");
+    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Remove from Tabs", "Move down"]);
     await page.getByTestId("app-move-spaces").click();
-    await until(async () => await placement("Finance tracker") === "sidebar", "Finance tracker back in Spaces");
+    await until(async () => (await tabs()).join() === "Main chat,Ideas,Goals,Finance tracker", "Feed to leave Tabs");
+    expect(await more()).toEqual(["Feed", "Computer", "Trip planner", "Library", "Running plan", "Create a space"]);
 
-    await until(async () => (await spaces()).join() === "Feed,Library,Finance tracker,Running plan,Create a space", "the Spaces list");
     await options(running);
+    expect(await texts(page, '[data-testid="menu"] .menu-item')).toEqual(["Move to Tabs", "Move up", "Hide"]);
     await page.getByTestId("app-move-up").click();
-    await until(async () => (await spaces()).join() === "Feed,Library,Running plan,Finance tracker,Create a space", "Running plan to move up");
-
-    await options(running);
+    await until(async () => (await more()).join() === "Feed,Computer,Trip planner,Running plan,Library,Create a space", "Running plan to move up");
+    // N8 by keyboard: Tab reaches the row's ⋯; Enter opens the same menu.
+    await page.getByTestId(`app-row-${running}`).focus();
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe(`app-row-more-${running}`);
+    await page.keyboard.press("Enter");
+    await page.getByTestId("menu").waitFor();
     await page.getByTestId("app-hide").click();
     await page.getByText("Hidden. You can still open it from Library.").waitFor();
     await until(async () => await placement("Running plan") === "hidden", "Running plan hidden");
-    await until(async () => !(await spaces()).includes("Running plan"), "Running plan to leave the sidebar");
+    await until(async () => !(await more()).includes("Running plan"), "Running plan to leave the sidebar");
 
     await page.reload();
     await page.getByTestId("app-section-spaces").waitFor();
-    await until(async () => (await spaces()).join() === "Feed,Library,Finance tracker,Create a space", "the order after reload");
+    await until(async () => (await more()).join() === "Feed,Computer,Trip planner,Library,Create a space", "the arrangement after a reload");
+    expect(await tabs()).toEqual(["Main chat", "Ideas", "Goals", "Finance tracker"]);
     await page.context().close();
-
-    const phone = await open(390);
-    await phone.getByTestId("app-menu-button").click();
-    await settle(phone);
-    const row = (await phone.getByTestId("app-row-ideas").boundingBox())!;
-    const cdp = await phone.context().newCDPSession(phone);
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: row.x + 60, y: row.y + row.height / 2 }] });
-    await phone.waitForTimeout(700);
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await phone.getByTestId("menu").waitFor();
-    expect(await texts(phone, '[data-testid="menu"] .menu-item')).toContain("Move to Spaces");
-    expect(await phone.evaluate(() => location.hash)).toBe("#/main");
-    await phone.context().close();
   });
 }, 180_000);
 
 test("App shell AS-06 a Space opens full-bleed under the glass header and tab bar, as the selected tab when it's placed there, with Edit in chat and the moves in its ⋯", async () => {
-  await fixture(true, async ({ ids, open }) => {
+  await fixture(true, async ({ ids, open, api }) => {
     const id = ids.spaces["Trip planner"]!;
+    expect((await api("/api/settings/app-navigation", "PUT", { tabs: [`space:${id}`, "feed", "ideas", "goals"],
+      others: ["computer", "library", `space:${ids.spaces["Finance tracker"]}`, `space:${ids.spaces["Running plan"]}`] })).status).toBe(200);
     const page = await open(390, { hash: `#/spaces/${id}` });
     const tab = page.getByTestId(`app-tab-space-${id}`);
     await tab.waitFor();
@@ -500,7 +516,8 @@ test("App shell AS-06 a Space opens full-bleed under the glass header and tab ba
     expect((await page.getByTestId("app-menu-button").boundingBox())!.y).toBeLessThan(40);
     await page.getByTestId("space-menu").click();
     const items = await texts(page, '[data-testid="menu"] .menu-item');
-    expect(items.slice(0, 3)).toEqual(["Edit in chat", "Move to Spaces", "Hide"]);
+    expect(items.slice(0, 3)).toEqual(["Edit in chat", "Remove from Tabs", "Move down"]);
+    expect(items).toContain("Hide");
     expect(items).toContain("Manage space");
     await page.getByTestId("space-edit-chat").click();
     await page.getByTestId("space-context-chat").waitFor();
@@ -625,11 +642,12 @@ test("App shell AS-12 in Chinese and dark the labels follow the language; connec
     const page = await open(390, { language: "zh", dark: true, connectors: true });
     await page.getByTestId("app-tabbar").waitFor();
     expect(await page.getByTestId("app-tabbar").locator(".app-tab").evaluateAll(list => list.map(tab => tab.getAttribute("aria-label"))))
-      .toEqual(["主对话", "动态", "灵感", "目标", "电脑", "Trip planner"]);
+      .toEqual(["主对话", "动态", "灵感", "目标", "电脑"]);
     await page.getByTestId("app-menu-button").click();
     await until(async () => await drawer(page) === "open", "the sidebar");
     await page.getByTestId("app-connector-gmail.com").waitFor();
-    expect(await texts(page, ".app-section-label")).toEqual(["标签页", "空间", "连接器", "分支对话"]);
+    expect(await texts(page, ".app-section-label")).toEqual(["标签页", "连接器", "分支对话"]);
+    expect(await page.getByTestId("app-section-spaces").getAttribute("aria-label")).toBe("页面和空间");
     expect(await texts(page, '[data-testid="app-section-connectors"] .app-row-label')).toEqual(["Gmail", "添加连接器"]);
     expect(await page.getByTestId("app-sidebar-bar").locator("button").evaluateAll(list => list.map(button => button.getAttribute("aria-label")))).toEqual(["设置", "搜索", "新对话"]);
     await shot(page, "as12-zh-dark-sidebar");
@@ -705,7 +723,12 @@ test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "review" || !shots)("App sh
         for (const tab of ["approvals", "desktop", "identity"]) if (await page.getByTestId(`muse-agent-${tab}`).count()) { await tap(`muse-agent-${tab}`); await snap(`agent-${tab}`); }
         await escape(); await snap("agent-closed");
       });
-      await step("chat-menu", async () => { await go("#/main"); await tap("conversation-menu"); await page.getByTestId("menu").waitFor(); await snap("chat-menu"); await escape(); });
+      await step("chat-menu", async () => {
+        await sidebar();
+        const row = page.getByTestId(`conversation-${ids.sides[0]}`);
+        if (phone) { const box = (await row.boundingBox())!; await touchAt(page, box.x + 60, box.y + box.height / 2, 650); } else await row.click({ button: "right" });
+        await page.getByTestId("row-menu").waitFor(); await snap("chat-menu"); await escape(); if (phone) await escape();
+      });
       await step("side-chat", async () => { await go(`#/c/${ids.sides[0]}`); await snap("side-chat"); });
       await step("new-chat", async () => { await sidebar(); await tap("app-new-chat"); await snap("new-chat"); });
       await step("feed", async () => {
@@ -737,11 +760,13 @@ test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "review" || !shots)("App sh
       await step("row-menu", async () => {
         await sidebar();
         if (phone) {
+          // Decision 0062: a long press lifts the row to drag it.
           const row = (await page.getByTestId("app-row-ideas").boundingBox())!, cdp = await page.context().newCDPSession(page);
           await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: row.x + 60, y: row.y + row.height / 2 }] });
-          await page.waitForTimeout(650); await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-        } else { await page.getByTestId("app-row-ideas").hover(); await tap("app-row-more-ideas"); }
-        await page.getByTestId("menu").waitFor(); await snap("row-menu"); await escape(); if (phone) await escape();
+          await page.waitForTimeout(650); await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: row.x + 60, y: row.y + row.height / 2 + 30 }] });
+          await page.waitForTimeout(300); await snap("row-lift");
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] }); await escape();
+        } else { await page.getByTestId("app-row-ideas").hover(); await tap("app-row-more-ideas"); await page.getByTestId("menu").waitFor(); await snap("row-menu"); await escape(); }
       });
       for (const [hash, name] of [["#/todos", "tasks"], ["#/activity", "activity"], ["#/memory", "memory"], ["#/files", "files"]] as const) await step(name, async () => { await go(hash); await snap(name); });
       await page.context().close();
@@ -989,7 +1014,7 @@ test("App shell AS-23 menus divide their groups with a hairline", async () => {
 }, 120_000);
 
 test("App shell AS-24 after a tap, what script focuses (a dialog's button, a menu's first item) shows no focus ring; after Tab, rings show", async () => {
-  await fixture(true, async ({ open }) => {
+  await fixture(true, async ({ open, ids }) => {
     const page = await open(390, { hash: "#/goals" });
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("DOM.enable");
@@ -1011,8 +1036,8 @@ test("App shell AS-24 after a tap, what script focuses (a dialog's button, a men
     expect((await ring(button)).outline).not.toBe(clear);
     await page.getByTestId("dialog-cancel").tap();
 
-    await page.evaluate(() => { location.hash = "#/main"; });
-    await page.getByTestId("conversation-menu").first().tap();
+    await page.evaluate(next => { location.hash = next; }, `#/spaces/${ids.spaces["Finance tracker"]}`);
+    await page.getByTestId("space-menu").tap();
     await page.getByTestId("menu").waitFor();
     const item = '[data-testid="menu"] > .menu-item';
     expect((await ring(item)).background).toBe(clear);
@@ -1272,7 +1297,9 @@ test("App shell AS-31/32 on a phone \"+\" opens the kit's bottom sheet (Library 
     expect(geometry).toEqual({ left: 0, right: 0, bottom: 0, radius: "24px", bottomRadius: "0px", grip: "36px", rowsClearHome: true });
     expect(await sheet.locator(".plus-label").innerText()).toBe("Library");
     expect(await sheet.locator(".plus-tile").evaluateAll(list => list.map(element => element.getAttribute("data-testid")))).toEqual(["plus-camera", "plus-photos"]);
-    expect(await sheet.locator(".plus-row").allInnerTexts()).toEqual(["Add files", "Add videos", "Services"]);
+    expect(await sheet.locator(".plus-row > span:first-of-type").allInnerTexts()).toEqual(["Add files", "Add videos", "Services", "Model"]);
+    // Decision 0062 (P1): the model, named.
+    expect(await sheet.locator('[data-testid="plus-model"] .plus-row-detail').innerText()).toBe("gemini-3.8-pro-preview-0925");
     await shot(page, "as31-plus-sheet-390");
     // A tap outside closes it and the message box has its focus back (the keyboard returns).
     await page.touchscreen.tap(195, 160);
@@ -1556,23 +1583,28 @@ test("App shell AS-38/39/40/50 on a phone every sheet is the kit's: on the botto
   await fixture(true, async ({ ids, open, host, modelBase, api }) => {
     await twoModels(host, modelBase);
     const page = await open(390, { hash: `#/c/${ids.sides[0]}`, native: true });
-    const box = page.getByTestId("composer-input"), chip = page.getByTestId("model-picker"), sheet = page.getByTestId("model-picker-sheet");
+    const box = page.getByTestId("composer-input"), sheet = page.getByTestId("plus-model-sheet");
     await box.waitFor();
     await iphoneInsets(page);
-    const openSheet = async () => { await box.focus(); await chip.tap(); await sheet.waitFor(); await settle(page); };
+    // Decision 0062 (P1): the model sheet opens from "+" › Model, which names the current model.
+    const openSheet = async () => {
+      await box.focus(); await page.getByTestId("attach").tap(); await page.getByTestId("plus-sheet").waitFor();
+      await page.getByTestId("plus-model").tap(); await sheet.waitFor(); await settle(page);
+    };
+    expect(await page.locator('[data-testid="model-picker"], [data-testid="conversation-menu"]').count()).toBe(0);
 
     // S1–S3 and K6: the model sheet, with the keyboard down while it's open.
     await openSheet();
-    expect(await kitShape(page, "model-picker-sheet")).toEqual(sheetShape);
+    expect(await kitShape(page, "plus-model-sheet")).toEqual(sheetShape);
     expect(await activeTestID(page)).not.toBe("composer-input");
     expect(await sheet.locator(".kit-row").allInnerTexts()).toEqual(["gemini-3.8-pro-preview-0925", "fixture-small"]);
     expect(await sheet.locator(".kit-row[aria-pressed=true]").innerText()).toBe("gemini-3.8-pro-preview-0925");
     await shot(page, "as38-model-sheet-390");
-    // S5, K7: a tap on the dim over the header's ⋯ closes the sheet, opens nothing, and the message box has its focus back.
-    const more = (await page.getByTestId("conversation-menu").boundingBox())!;
-    await page.touchscreen.tap(more.x + more.width / 2, more.y + more.height / 2);
+    // S5, K7: a tap on the dim over the header's ≡ closes the sheet, opens nothing, and the message box has its focus back.
+    const menuButton = (await page.getByTestId("app-menu-button").boundingBox())!;
+    await page.touchscreen.tap(menuButton.x + menuButton.width / 2, menuButton.y + menuButton.height / 2);
     await sheet.waitFor({ state: "detached" });
-    expect(await page.getByTestId("menu").count()).toBe(0);
+    expect(await drawer(page)).not.toBe("open");
     expect(await activeTestID(page)).toBe("composer-input");
     // S4: a drag down from the grip's strip, and Escape, close it too.
     await openSheet();
@@ -1584,43 +1616,52 @@ test("App shell AS-38/39/40/50 on a phone every sheet is the kit's: on the botto
     await page.keyboard.press("Escape");
     await sheet.waitFor({ state: "detached" });
     expect(await activeTestID(page)).toBe("composer-input");
-    // K8: choosing a model goes on with typing: the sheet closes, the chip names it, the Host has it, and the message box has its focus back.
+    // K8: choosing a model goes on with typing: the sheet closes, "+" names it, the Host has it, and the message box has its focus back.
     await openSheet();
     await sheet.locator('[data-testid$="-fixture-small"]').tap();
     await sheet.waitFor({ state: "detached" });
     expect(await activeTestID(page)).toBe("composer-input");
-    await chip.filter({ hasText: "fixture-small" }).waitFor();
     expect(((await (await api(`/api/conversations/${ids.sides[0]}`)).json()) as { summary: { model: { modelId: string } } }).summary.model.modelId).toBe("fixture-small");
-    // Haptics: light as each sheet opens and for the drag that closed one, a selection for the choice.
-    expect((await calls(page)).haptics.filter(kind => kind === "light" || kind === "selection")).toEqual(["light", "light", "light", "light", "light", "selection"]);
+    await page.getByTestId("attach").tap();
+    await page.getByTestId("plus-model").locator(".plus-row-detail").filter({ hasText: "fixture-small" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("plus-sheet").waitFor({ state: "detached" });
+    // Haptics: light as each sheet opens and for the drag that closed one, a selection for each choice ("+" › Model, then the model).
+    const opening = ["light", "selection", "light"];
+    expect((await calls(page)).haptics.filter(kind => kind === "light" || kind === "selection"))
+      .toEqual([...opening, ...opening, "light", ...opening, ...opening, "selection", "light"]);
 
-    // M2, M3, K6–K8 for a menu: ⋯ lowers the keyboard; a tap outside closes it, passes nothing on and brings the keyboard back; Rename opens a dialog (D) and doesn't.
-    await box.focus();
-    await page.getByTestId("conversation-menu").tap();
+    // M1–M3 for a menu (Feed's ⋯): a tap outside closes it and passes nothing on; a drag outside closes it and the next tap still works; Escape closes it.
+    await page.evaluate(() => { location.hash = "#/feed"; });
+    await page.getByTestId("discovery-menu").tap();
     await page.getByTestId("menu").waitFor();
     expect(await page.getByTestId("menu").getAttribute("data-kit")).toBe("menu");
-    expect(await activeTestID(page)).not.toBe("composer-input");
-    await page.touchscreen.tap(195, 400);
+    await page.touchscreen.tap(195, 600);
     await page.getByTestId("menu").waitFor({ state: "detached" });
-    expect(await activeTestID(page)).toBe("composer-input");
-    // A drag outside closes it too, and the next tap still works (only a tap's own click is held back).
-    await page.getByTestId("conversation-menu").tap();
+    expect(await page.evaluate(() => location.hash)).toBe("#/feed");
+    await page.getByTestId("discovery-menu").tap();
     await page.getByTestId("menu").waitFor();
     await dragBy(page, 195, 500, 300);
     await page.getByTestId("menu").waitFor({ state: "detached" });
-    await page.getByTestId("conversation-menu").tap();
+    await page.getByTestId("discovery-menu").tap();
     await page.getByTestId("menu").waitFor();
     await page.keyboard.press("Escape");
     await page.getByTestId("menu").waitFor({ state: "detached" });
-    await page.getByTestId("conversation-menu").tap();
-    await page.getByTestId("menu-rename").tap();
+    // D: the side chat menu's Rename is the kit's dialog, with its field focused.
+    await page.evaluate(next => { location.hash = next; }, `#/c/${ids.sides[0]}`);
+    await page.getByTestId("app-menu-button").tap();
+    await until(async () => await drawer(page) === "open", "the sidebar");
+    await settle(page);
+    const chatRow = (await page.getByTestId(`conversation-${ids.sides[1]}`).boundingBox())!;
+    await touchAt(page, chatRow.x + 60, chatRow.y + chatRow.height / 2, 700);
+    await page.getByTestId("chat-rename").tap();
     const rename = page.getByTestId("dialog");
     await rename.waitFor();
     expect(await rename.getAttribute("data-kit")).toBe("dialog");
     expect(await activeTestID(page)).toBe("dialog-input");
     await page.getByTestId("dialog-cancel").tap();
     await rename.waitFor({ state: "detached" });
-    expect(await activeTestID(page)).not.toBe("composer-input");
+    await page.keyboard.press("Escape");
 
     // AS-50: the "+" sheet, Settings, the agent sheet and a page's dialog are the kit's too.
     await box.focus();
@@ -1657,31 +1698,40 @@ test("App shell AS-38/39/40/50 on a phone every sheet is the kit's: on the botto
     // Chinese, dark: the same shape, the dim a shade deeper.
     const dark = await open(390, { hash: `#/c/${ids.sides[0]}`, language: "zh", dark: true });
     await iphoneInsets(dark);
-    await dark.getByTestId("model-picker").tap();
-    await dark.getByTestId("model-picker-sheet").waitFor();
+    await dark.getByTestId("attach").tap();
+    await dark.getByTestId("plus-model").tap();
+    await dark.getByTestId("plus-model-sheet").waitFor();
     await settle(dark);
-    expect(await kitShape(dark, "model-picker-sheet")).toEqual({ ...sheetShape, dim: "rgba(0, 0, 0, 0.5)" });
-    expect(await dark.getByTestId("model-picker-sheet").locator(".kit-sheet-title").innerText()).toBe("模型");
+    expect(await kitShape(dark, "plus-model-sheet")).toEqual({ ...sheetShape, dim: "rgba(0, 0, 0, 0.5)" });
+    expect(await dark.getByTestId("plus-model-sheet").locator(".kit-sheet-title").innerText()).toBe("模型");
     await shot(dark, "as38-model-sheet-390-zh-dark");
     await dark.context().close();
   });
 }, 240_000);
 
-test("App shell AS-41/42 on a phone the model chip opens a sheet; while a reply runs it still opens, says why, and its rows can't be chosen; wide screens keep the select", async () => {
-  await fixture(true, async ({ ids, open, host, modelBase }) => {
+test("App shell AS-41/42/54/55 the model is chosen from \"+\": on a phone \"+\" › Model opens the sheet, which while a reply runs still opens, says why, and can't be chosen; with a mouse it's a menu of the models; the header has no chip or ⋯", async () => {
+  await fixture(true, async ({ api, ids, open, host, modelBase }) => {
     await twoModels(host, modelBase);
     const page = await open(390, { hash: `#/c/${ids.sides[1]}` });
-    const box = page.getByTestId("composer-input"), sheet = page.getByTestId("model-picker-sheet");
+    const box = page.getByTestId("composer-input"), sheet = page.getByTestId("plus-model-sheet");
     await box.waitFor();
+    expect(await page.locator('[data-testid="model-picker"], [data-testid="conversation-menu"]').count()).toBe(0);
+    const openModel = async () => { await page.getByTestId("attach").tap(); await page.getByTestId("plus-sheet").waitFor(); await page.getByTestId("plus-model").tap(); await sheet.waitFor(); };
+    // P1: "+" names the current model.
+    await page.getByTestId("attach").tap();
+    expect([await page.getByTestId("plus-model").locator("span").first().innerText(), await page.getByTestId("plus-model").locator(".plus-row-detail").innerText()])
+      .toEqual(["Model", "gemini-3.8-pro-preview-0925"]);
+    await shot(page, "as54-plus-model-390");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("plus-sheet").waitFor({ state: "detached" });
     await box.fill("Slow task 6");
     await page.getByTestId("send").tap();
     await page.locator('[data-testid="send"][data-state="stop"]').waitFor();
     const patches: string[] = [];
     page.on("request", request => { if (request.method() === "PATCH") patches.push(request.url()); });
-    await page.getByTestId("model-picker").tap();
-    await sheet.waitFor();
+    await openModel();
     await settle(page);
-    expect(await page.getByTestId("model-picker-sheet-note").innerText()).toBe("You can change the model when this reply finishes.");
+    expect(await page.getByTestId("plus-model-sheet-note").innerText()).toBe("You can change the model when this reply finishes.");
     expect(await sheet.locator(".kit-row:disabled").count()).toBe(2);
     await shot(page, "as42-model-sheet-busy-390");
     await sheet.locator('[data-testid$="-fixture-small"]').click({ force: true });
@@ -1691,14 +1741,26 @@ test("App shell AS-41/42 on a phone the model chip opens a sheet; while a reply 
     await sheet.waitFor({ state: "detached" });
     // Once the reply is in, the same sheet has no note and its rows work.
     await page.locator('[data-testid="send"][data-state="send"]').waitFor({ state: "attached", timeout: 15_000 });
-    await page.getByTestId("model-picker").tap();
-    await sheet.waitFor();
-    expect(await page.getByTestId("model-picker-sheet-note").count()).toBe(0);
+    await openModel();
+    expect(await page.getByTestId("plus-model-sheet-note").count()).toBe(0);
     expect(await sheet.locator(".kit-row:disabled").count()).toBe(0);
     await page.keyboard.press("Escape");
     await page.context().close();
+
+    // AS-55: with a mouse, "+" › Model is a menu of the models with the current one ticked.
     const wide = await open(1280, { hash: `#/c/${ids.sides[1]}` });
-    await wide.locator('select[data-testid="model-picker"]').waitFor({ state: "attached" });
+    await wide.getByTestId("composer-input").waitFor();
+    expect(await wide.locator('[data-testid="model-picker"], [data-testid="conversation-menu"]').count()).toBe(0);
+    await wide.getByTestId("attach").click();
+    expect(await wide.getByTestId("attach-model").innerText()).toBe("Model · gemini-3.8-pro-preview-0925");
+    await wide.getByTestId("attach-model").click();
+    const models = wide.getByTestId("menu");
+    await models.waitFor();
+    expect(await models.locator(".menu-item").allInnerTexts()).toEqual(["gemini-3.8-pro-preview-0925", "fixture-small"]);
+    expect(await models.locator('.menu-item[aria-checked="true"]').innerText()).toBe("gemini-3.8-pro-preview-0925");
+    await models.locator('[data-testid$="-fixture-small"]').click();
+    await until(async () => ((await (await api(`/api/conversations/${ids.sides[1]}`)).json()) as { summary: { model: { modelId: string } } }).summary.model.modelId === "fixture-small",
+      "the chat's model on the Host");
     await wide.context().close();
   });
 }, 120_000);
@@ -1711,9 +1773,13 @@ test("App shell AS-43/48 the reconnecting pill's text is centred, and a toast fl
       await box.waitFor();
       const places = () => page.evaluate(() => [".composer-wrap > .composer", ".app-tabbar"].map(selector => Math.round(document.querySelector(selector)!.getBoundingClientRect().top)));
       const before = await places();
-      // T1: a toast (copying the chat) floats above both.
-      await page.getByTestId("conversation-menu").tap();
-      await page.getByTestId("menu-copy").tap();
+      // T1: a toast (copying a reply from its long-press menu) floats above both.
+      const reply = page.locator(".message-part > .message-text").first();
+      await reply.waitFor();
+      await page.waitForTimeout(400);
+      const replyBox = (await reply.boundingBox())!;
+      await touchAt(page, replyBox.x + Math.min(60, replyBox.width / 2), replyBox.y + Math.min(20, replyBox.height / 2), 700);
+      await page.getByTestId("press-copy").tap();
       const toast = page.locator("body > .toasts > *").first();
       await toast.waitFor();
       await settle(page);
@@ -1728,7 +1794,7 @@ test("App shell AS-43/48 the reconnecting pill's text is centred, and a toast fl
       const layout = await pill.evaluate(element => {
         const rect = element.getBoundingClientRect(), range = document.createRange();
         range.selectNodeContents(element);
-        const text = range.getBoundingClientRect(), chip = document.querySelector('[data-testid="model-picker"]')!.getBoundingClientRect();
+        const text = range.getBoundingClientRect(), chip = document.querySelector('[data-testid="app-menu-button"]')!.getBoundingClientRect();
         return { align: getComputedStyle(element).textAlign, centred: Math.abs(rect.left - (innerWidth - rect.right)) <= 1, textCentred: Math.abs((text.left - rect.left) - (rect.right - text.right)) <= 2,
           oneLine: rect.height <= 44, belowHeader: rect.top >= chip.bottom };
       });
@@ -2237,3 +2303,492 @@ test("App shell AS-52 on a phone the message box is a pill while it's empty or o
     await page.context().close();
   });
 }, 180_000);
+
+// Decision 0062: Muse's sidebar (tabs arranged by dragging, a side chat's long-press menu), the model under "+", and no page zoom.
+const viewportBase = "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content";
+const sideTitles = (page: Page) => texts(page, '[data-testid="app-section-side"] .row-title');
+const tabLabels = (page: Page) => page.getByTestId("app-tabbar").locator(".app-tab").evaluateAll(list => list.map(tab => tab.getAttribute("aria-label")));
+const sectionRows = (page: Page, section: "tabs" | "spaces") => texts(page, `[data-testid="app-section-${section}"] .app-row-wrap[data-move] .app-row-label`);
+const saved = async (api: Fixture["api"]) => ((await (await api("/api/settings")).json()) as { appNavigation?: unknown }).appNavigation;
+const center = async (page: Page, testID: string) => { const box = (await page.getByTestId(testID).boundingBox())!; return { x: box.x + Math.min(80, box.width / 2), y: box.y + box.height / 2 }; };
+/** A finger held on `from`, then moved through each y in small steps; let go (or the system cancels it) at the end unless `release` is "none". */
+async function fingerDrag(page: Page, from: { x: number; y: number }, ys: number[], options: { hold?: number; release?: "end" | "cancel" | "none" } = {}) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from.x, y: from.y }] });
+  await page.waitForTimeout(options.hold ?? 480);
+  let y = from.y;
+  for (const target of ys) {
+    for (let step = 1; step <= 8; step++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: y + (target - y) * step / 8 }] }); await page.waitForTimeout(16); }
+    y = target;
+    await page.waitForTimeout(260);
+  }
+  if ((options.release ?? "end") === "end") await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  else if (options.release === "cancel") await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+  return cdp;
+}
+const openSidebar = async (page: Page) => {
+  await page.getByTestId("app-menu-button").tap();
+  await until(async () => await drawer(page) === "open", "the sidebar");
+  await settle(page);
+};
+
+test("App shell AS-56 the app doesn't zoom: the page's zoom is limited and a pinch is refused on a phone; a Feed photo opens full screen and zooms like a file", async () => {
+  await fixture(true, async ({ open }) => {
+    const page = await open(390, { hash: "#/main" });
+    await page.getByTestId("app-tabbar").waitFor();
+    expect(await page.locator('meta[name="viewport"]').getAttribute("content")).toBe(`${viewportBase}, maximum-scale=1, user-scalable=no`);
+    expect(await page.evaluate(() => { const event = new Event("gesturestart", { cancelable: true, bubbles: true }); document.body.dispatchEvent(event); return event.defaultPrevented; })).toBe(true);
+    // Z2: a Feed photo (one post with a picture added to the Host's Feed) opens full screen, zooms with a double tap, and closes with ✕.
+    const photo = await (async () => {
+      const painter = await page.context().newPage();
+      await painter.setViewportSize({ width: 600, height: 400 });
+      await painter.setContent(`<body style="margin:0;background:linear-gradient(135deg,#0f766e,#f59e0b);height:100vh"></body>`);
+      const bytes = await painter.screenshot({ type: "png" });
+      await painter.close();
+      return bytes;
+    })();
+    await page.route(/\/api\/product-image\?/, route => route.fulfill({ body: photo, contentType: "image/png" }));
+    await page.route(/\/api\/feed\?/, async route => {
+      const response = await route.fetch(), listing = await response.json() as { items: unknown[] }, now = new Date().toISOString();
+      listing.items = [{ id: "5b6f2c1e-8a4d-4c3b-9e2f-1a2b3c4d5e6f", kind: "feed", name: "Big Sur at noon", body: "The fog lifts by noon, so the coast drive is best after lunch.", icon: "🗂️",
+        sources: [{ name: "Example", url: "https://example.com/big-sur" }], action: null, imagePath: null, imageMissing: false, provenance: "modelProvided", revision: 1,
+        loved: false, hidden: false, createdAt: now, updatedAt: now, modified: Date.now(), images: ["https://example.com/big-sur.png"], actionKind: "discuss" }, ...listing.items];
+      await route.fulfill({ response, json: listing });
+    });
+    await page.evaluate(() => { location.hash = "#/feed"; });
+    await page.locator(".feed-post-image").first().tap();
+    const viewer = page.getByTestId("feed-image-viewer"), stage = page.getByTestId("feed-image-stage");
+    await stage.locator("img").waitFor();
+    await until(async () => await stage.getAttribute("data-zoomed") === "false", "the photo's zoom stage");
+    expect(await viewer.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+    await shot(page, "as56-feed-photo-390");
+    await touchAt(page, 195, 422, 40);
+    await page.waitForTimeout(90);
+    await touchAt(page, 195, 422, 40);
+    await until(async () => await stage.getAttribute("data-zoomed") === "true", "a double tap to zoom the photo");
+    await page.getByTestId("feed-image-close").tap();
+    await viewer.waitFor({ state: "detached" });
+    await page.context().close();
+    // Z2 on the iPhone: watching, one finger may pan the page (touch-action pan-y), but two fingers on the screen are its pinch, so their moves aren't the page's.
+    const phone = await open(390, { hash: "#/computer", phone: true });
+    await phone.getByTestId("desktop-stage").waitFor();
+    expect(await phone.getByTestId("desktop-stage").evaluate(stage => [1, 2].map(count => {
+      const box = stage.getBoundingClientRect(), touches = Array.from({ length: count }, (_, index) =>
+        new Touch({ identifier: index, target: stage, clientX: box.left + 60 + index * 80, clientY: box.top + 40 }));
+      const event = new TouchEvent("touchmove", { touches, targetTouches: touches, changedTouches: touches, cancelable: true, bubbles: true });
+      stage.dispatchEvent(event);
+      return event.defaultPrevented;
+    }))).toEqual([false, true]);
+    await phone.context().close();
+  });
+}, 120_000);
+
+test("App shell AS-57/58 a side chat's long press lifts it over the dim with Muse's menu (Rename, Pin, Archive, Delete); outside and Escape close it; Main chat has none; a right-click or the hover ⋯ opens it with a mouse; Rename and Pin work", async () => {
+  await fixture(true, async ({ api, ids, open }) => {
+    const [gift, shoes, bigSur] = ids.sides as [number, number, number];
+    const page = await open(390, { native: true });
+    await page.getByTestId("app-tabbar").waitFor();
+    await openSidebar(page);
+    const row = (id: number) => page.getByTestId(`conversation-${id}`);
+    // The sidebar's bottom bar floats over the end of the list: the row goes to the middle first.
+    const hold = async (id: number) => {
+      await row(id).evaluate(element => element.scrollIntoView({ block: "center" }));
+      await settle(page);
+      const box = (await row(id).boundingBox())!;
+      await touchAt(page, box.x + 60, box.y + box.height / 2, 700);
+      await page.getByTestId("row-menu").waitFor();
+      return box;
+    };
+    expect(await sideTitles(page)).toEqual(["Big Sur weekend", "Running shoes", "Birthday gift for Mia"]);
+    // N11: the row lifts in place, the rest dims, and the menu sits above it (there's room).
+    const before = await hold(shoes);
+    const layout = await page.evaluate(() => {
+      const rect = (selector: string) => { const value = document.querySelector(selector)!.getBoundingClientRect(); return { top: value.top, bottom: value.bottom, left: value.left, width: value.width, height: value.height }; };
+      return { lift: rect(".row-lift"), menu: rect(".row-menu"), side: (document.querySelector(".row-menu") as HTMLElement).dataset.side, kit: document.querySelector(".press-layer")?.getAttribute("data-kit"),
+        dim: getComputedStyle(document.querySelector(".press-dim")!).backgroundColor, title: document.querySelector(".row-lift")!.textContent };
+    });
+    expect(layout.kit).toBe("press");
+    expect(layout.title).toBe("Running shoes");
+    expect(Math.abs(layout.lift.top - before.y)).toBeLessThan(2);
+    expect(Math.abs(layout.lift.height - before.height)).toBeLessThan(2);
+    expect(layout.side).toBe("top");
+    expect(layout.menu.bottom).toBeLessThanOrEqual(layout.lift.top - 4);
+    expect(await page.getByTestId("row-menu").evaluate(element => (element as HTMLElement).offsetWidth)).toBe(250);
+    expect(layout.dim).toBe("rgba(0, 0, 0, 0.32)");
+    expect(await row(shoes).evaluate(element => getComputedStyle(element).visibility)).toBe("hidden");
+    expect(await texts(page, '[data-testid="row-menu"] .press-item')).toEqual(["Rename", "Pin", "Archive", "Delete"]);
+    expect(await page.getByTestId("chat-delete").evaluate(element => element.classList.contains("danger"))).toBe(true);
+    expect((await calls(page)).haptics.at(-1)).toBe("medium");
+    await shot(page, "as57-chat-menu-390");
+    // A tap on the dim closes it and nothing else: the sidebar stays and no chat opens.
+    await page.touchscreen.tap(330, 120);
+    await page.getByTestId("press-layer").waitFor({ state: "detached" });
+    expect([await drawer(page), await page.evaluate(() => location.hash)]).toEqual(["open", "#/main"]);
+    expect(await row(shoes).evaluate(element => getComputedStyle(element).visibility)).toBe("visible");
+    await hold(shoes);
+    await page.keyboard.press("Escape");
+    await page.getByTestId("press-layer").waitFor({ state: "detached" });
+    // N16 (Main chat): no menu.
+    const main = await center(page, "app-row-chat");
+    await touchAt(page, main.x, main.y, 700);
+    await page.waitForTimeout(300);
+    expect(await page.locator('[data-testid="row-menu"], [data-testid="menu"]').count()).toBe(0);
+    if (await drawer(page) !== "open") await openSidebar(page);
+
+    // N12: Rename.
+    await hold(bigSur);
+    await page.getByTestId("chat-rename").tap();
+    const rename = page.getByTestId("dialog");
+    await rename.waitFor();
+    expect(await rename.locator("h2").first().innerText()).toBe("Rename chat");
+    expect(await page.getByTestId("dialog-input").inputValue()).toBe("Big Sur weekend");
+    await page.getByTestId("dialog-input").fill("Big Sur in May");
+    await page.getByTestId("dialog-confirm").tap();
+    await until(async () => (await sideTitles(page)).includes("Big Sur in May"), "the new title in Side chats");
+    expect(((await (await api(`/api/conversations/${bigSur}`)).json()) as { summary: { title: string } }).summary.title).toBe("Big Sur in May");
+    // N13: Pin puts it first with a pin mark (the Host lists it first too); Unpin puts it back.
+    await hold(gift);
+    await page.getByTestId("chat-pin").tap();
+    await until(async () => (await sideTitles(page)).join() === "Birthday gift for Mia,Big Sur in May,Running shoes", "the pinned chat first");
+    await page.getByTestId(`chat-pinned-${gift}`).waitFor();
+    const listed = ((await (await api("/api/conversations")).json()) as { items: { id: number; favorite: boolean }[] }).items.filter(item => item.id !== ids.main);
+    expect(listed.slice(0, 1)).toEqual([expect.objectContaining({ id: gift, favorite: true })]);
+    await shot(page, "as58-pinned-390");
+    await hold(gift);
+    expect(await texts(page, '[data-testid="row-menu"] .press-item')).toEqual(["Rename", "Unpin", "Archive", "Delete"]);
+    await page.getByTestId("chat-pin").tap();
+    await until(async () => (await sideTitles(page)).join() === "Big Sur in May,Running shoes,Birthday gift for Mia", "the chat back in its place");
+    expect(await page.getByTestId(`chat-pinned-${gift}`).count()).toBe(0);
+    await page.context().close();
+
+    // With a mouse: a right-click lifts the row with the same menu; the row's ⋯ (on hover) opens it anchored.
+    const wide = await open(1280);
+    await wide.getByTestId(`conversation-${shoes}`).waitFor();
+    await wide.getByTestId(`conversation-${shoes}`).click({ button: "right" });
+    await wide.getByTestId("row-menu").waitFor();
+    expect(await texts(wide, '[data-testid="row-menu"] .press-item')).toEqual(["Rename", "Pin", "Archive", "Delete"]);
+    await wide.keyboard.press("Tab");
+    await wide.keyboard.press("Enter");
+    await wide.getByTestId("dialog").waitFor();
+    await wide.getByTestId("dialog-cancel").click();
+    await wide.getByTestId(`conversation-${shoes}`).click({ button: "right" });
+    await wide.getByTestId("row-menu").waitFor();
+    await wide.keyboard.press("Escape");
+    await wide.getByTestId("press-layer").waitFor({ state: "detached" });
+    await wide.getByTestId(`conversation-${shoes}`).hover();
+    await wide.getByTestId(`chat-more-${shoes}`).click();
+    await wide.getByTestId("menu").waitFor();
+    expect(await texts(wide, '[data-testid="menu"] .menu-item')).toEqual(["Rename", "Pin", "Archive", "Delete"]);
+    await wide.keyboard.press("Escape");
+    expect(await wide.locator('[data-testid="model-picker"], [data-testid="conversation-menu"]').count()).toBe(0);
+    await wide.context().close();
+  });
+}, 150_000);
+
+test("App shell AS-59b archiving a chat moves only its recurring tasks to Main chat", async () => {
+  const state = await mkdtemp(join(tmpdir(), "ox-archive-schedules-"));
+  try {
+    const store = new ScheduleStore(state, () => {});
+    await store.load();
+    const now = Date.now(), zone = "America/Los_Angeles";
+    const rows: [string, number, Recurrence, boolean][] = [["Daily ATP check", 7, { type: "daily", hour: 9, minute: 0, timeZone: zone }, true],
+      ["Weekly fares", 7, { type: "weekly", weekday: 2, hour: 8, minute: 30, timeZone: zone }, true], ["Hourly price", 7, { type: "interval", seconds: 3_600 }, false],
+      ["Reminder at 5", 7, { type: "once", fireAt: now + 3_600_000 }, true], ["Another chat's check", 8, { type: "daily", hour: 7, minute: 0, timeZone: zone }, true]];
+    for (const [name, chat, recurrence, enabled] of rows) {
+      await store.create({ name, prompt: `Do ${name}`, services: [], condition: null, deadline: null, conversationId: chat, recurrence }, now,
+        { key: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), enabled });
+    }
+    // Main chat is asked for only when there's something to move; with none to move to, nothing moves.
+    let asked = 0;
+    const main = (id: number | null) => async () => { asked++; return id; };
+    expect(await store.moveRecurring(9, main(1))).toBe(0);
+    expect(asked).toBe(0);
+    await expect(store.moveRecurring(7, main(null))).rejects.toThrow("Add a model in Settings first");
+    expect(await store.moveRecurring(7, main(1))).toBe(3);
+    expect(Object.fromEntries(store.list().map(schedule => [schedule.name, schedule.conversationId]))).toEqual({ "Daily ATP check": 1, "Weekly fares": 1, "Hourly price": 1,
+      "Reminder at 5": 7, "Another chat's check": 8 });
+    expect(await store.moveRecurring(7, main(1))).toBe(0);
+  } finally { await rm(state, { recursive: true, force: true }); }
+});
+
+test("App shell AS-59/60 Archive asks Muse's question, moves the chat's recurring tasks to Main chat and lists it under Data controls › Archived chats (open, unarchive, delete); Delete asks and removes it; an open chat goes to Main chat", async () => {
+  await fixture(true, async ({ api, host, ids, open }) => {
+    const [gift, shoes, bigSur] = ids.sides as [number, number, number];
+    type Archived = (id: number, main: () => Promise<number | null>) => Promise<void>;
+    const functions = (host as unknown as { vm: { functions: { conversationArchived?: Archived } } }).vm.functions;
+    // Each archive is recorded with the Main chat its recurring tasks would move to.
+    const moved: [number, number | null][] = [], original = functions.conversationArchived!.bind(functions);
+    functions.conversationArchived = async (id, main) => { moved.push([id, await main()]); await original(id, main); };
+    const page = await open(390, { hash: `#/c/${gift}`, native: true });
+    await page.getByTestId("composer-input").waitFor();
+    await openSidebar(page);
+    const hold = async (id: number) => {
+      const row = page.getByTestId(`conversation-${id}`);
+      await row.evaluate(element => element.scrollIntoView({ block: "center" })); await settle(page);
+      const box = (await row.boundingBox())!;
+      await touchAt(page, box.x + 60, box.y + box.height / 2, 700);
+      await page.getByTestId("row-menu").waitFor();
+    };
+    const dialog = page.getByTestId("dialog");
+    // N14: the question; Cancel changes nothing.
+    await hold(gift);
+    await page.getByTestId("chat-archive").tap();
+    await dialog.waitFor();
+    expect([await dialog.locator("h2").first().innerText(), await dialog.locator("p").first().innerText()]).toEqual(["Archive this chat?", "Any recurring tasks will move to Main chat."]);
+    expect(await texts(page, '[data-testid="dialog"] button')).toEqual(["Cancel", "Archive"]);
+    await shot(page, "as59-archive-question-390");
+    await page.getByTestId("dialog-cancel").tap();
+    await dialog.waitFor({ state: "detached" });
+    expect(await sideTitles(page)).toContain("Birthday gift for Mia");
+    await hold(gift);
+    await page.getByTestId("chat-archive").tap();
+    await page.getByTestId("dialog-confirm").tap();
+    await page.getByText("Side chat archived").waitFor();
+    // As in Muse, the sidebar stays open (Main chat opens behind it), and the toast sits on its bottom bar, short and centred in the sidebar.
+    await page.waitForFunction(() => location.hash === "#/main");
+    expect(await page.locator(".shell").getAttribute("data-drawer")).toBe("open");
+    await until(async () => await page.evaluate(() => {
+      const [toast, bar, side] = [".toast.info", ".app-sidebar-bar", ".shell.app-shell > .app-sidebar"].map(selector => document.querySelector(selector)?.getBoundingClientRect());
+      return !!toast && !!bar && !!side && Math.abs(toast.top + toast.height / 2 - (bar.top + bar.height / 2)) < 1.5
+        && Math.abs(toast.left + toast.width / 2 - (side.left + side.width / 2)) < 1.5 && toast.left >= side.left + 8 && toast.right <= side.right - 8;
+    }), "the toast on the sidebar's bottom bar");
+    await shot(page, "as59-archived-toast-390");
+    // Closing the sidebar takes the toast back above the message box.
+    await page.keyboard.press("Escape");
+    await until(async () => await page.evaluate(() => !document.querySelector("body > .toasts")!.hasAttribute("data-over-sidebar")
+      && document.querySelector(".toast.info")!.getBoundingClientRect().bottom <= document.querySelector(".composer-wrap > .composer")!.getBoundingClientRect().top), "the toast back above the box");
+    await until(async () => !(await sideTitles(page)).includes("Birthday gift for Mia"), "the chat to leave Side chats");
+    await page.waitForFunction(() => location.hash === "#/main");
+    expect(moved).toEqual([[gift, ids.main]]);
+    expect(((await (await api(`/api/conversations/${gift}`)).json()) as { summary: { archived?: boolean } }).summary.archived).toBe(true);
+    // The Host still lists it (marked archived); loaded afresh, Side chats leave it out.
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    await openSidebar(page);
+    await page.getByTestId(`conversation-${shoes}`).waitFor();
+    expect(await sideTitles(page)).not.toContain("Birthday gift for Mia");
+    // Main chat can't be archived.
+    expect((await api(`/api/conversations/${ids.main}`, "PATCH", { archived: true })).status).toBe(400);
+    // N16: Data controls › Archived chats: open it, unarchive it.
+    await page.evaluate(() => { location.hash = "#/settings/data"; });
+    await page.getByTestId("muse-data-archived").tap();
+    await page.getByTestId(`archived-${gift}`).waitFor();
+    expect(await page.getByTestId("archived-list").locator(".setting-title").allInnerTexts()).toEqual(["Birthday gift for Mia"]);
+    await shot(page, "as59-archived-list-390");
+    await page.getByTestId(`archived-open-${gift}`).tap();
+    await page.waitForFunction(id => location.hash === `#/c/${id}`, gift);
+    await page.locator(".message-part > .message-text").first().waitFor();
+    await page.evaluate(() => { location.hash = "#/settings/data"; });
+    await page.getByTestId("muse-data-archived").tap();
+    await page.getByTestId(`archived-unarchive-${gift}`).tap();
+    await page.getByText("Chat unarchived").waitFor();
+    await page.getByTestId("archived-empty").waitFor();
+    expect(await page.getByTestId("archived-empty").innerText()).toBe("No archived chats");
+    expect(((await (await api(`/api/conversations/${gift}`)).json()) as { summary: { archived?: boolean } }).summary.archived).toBeUndefined();
+    // Delete from the list asks first.
+    expect((await api(`/api/conversations/${shoes}`, "PATCH", { archived: true })).status).toBe(200);
+    await page.evaluate(() => { location.hash = "#/main"; });
+    await page.evaluate(() => { location.hash = "#/settings/data"; });
+    await page.getByTestId("muse-data-archived").tap();
+    await page.getByTestId(`archived-delete-${shoes}`).tap();
+    await dialog.waitFor();
+    expect(await dialog.locator("h2").first().innerText()).toBe("Delete this side chat?");
+    await page.getByTestId("dialog-confirm").tap();
+    await page.getByTestId("archived-empty").waitFor();
+    expect((await api(`/api/conversations/${shoes}`)).status).toBe(404);
+    // N15: Delete from the menu, the chat open.
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, bigSur);
+    await page.getByTestId("composer-input").waitFor();
+    await openSidebar(page);
+    await until(async () => (await sideTitles(page)).join() === "Big Sur weekend,Birthday gift for Mia", "Side chats after the unarchive and delete");
+    // The earlier delete's toast goes first, so the next delete shows its own.
+    await page.getByText("Side chat deleted").waitFor({ state: "detached", timeout: 15_000 });
+    await hold(bigSur);
+    await page.getByTestId("chat-delete").tap();
+    await dialog.waitFor();
+    expect([await dialog.locator("h2").first().innerText(), await dialog.locator("p").first().innerText()])
+      .toEqual(["Delete this side chat?", "This permanently deletes the chat, its messages and its files. This can't be undone."]);
+    expect(await page.getByTestId("dialog-confirm").evaluate(element => element.classList.contains("danger"))).toBe(true);
+    await shot(page, "as60-delete-question-390");
+    await page.getByTestId("dialog-confirm").tap();
+    await page.getByText("Side chat deleted").waitFor();
+    await page.waitForFunction(() => location.hash === "#/main");
+    expect((await api(`/api/conversations/${bigSur}`)).status).toBe(404);
+    await page.context().close();
+    // With no Main chat yet, Main chat is started for the chat's recurring tasks (here the recorder asks for it, as moving tasks would).
+    expect((await api(`/api/conversations/${ids.main}`, "DELETE")).status).toBe(200);
+    expect((await api(`/api/conversations/${gift}`, "PATCH", { archived: true })).status).toBe(200);
+    const started = ((await (await api("/api/conversations/main")).json()) as { id: number | null }).id;
+    expect([started !== null && started !== ids.main, moved.at(-1)]).toEqual([true, [gift, started]]);
+    // With nothing to move, archiving doesn't start Main chat.
+    expect((await api(`/api/conversations/${started}`, "DELETE")).status).toBe(200);
+    functions.conversationArchived = original;
+    expect((await api(`/api/conversations/${gift}`, "PATCH", { archived: false })).status).toBe(200);
+    expect((await api(`/api/conversations/${gift}`, "PATCH", { archived: true })).status).toBe(200);
+    expect(((await (await api("/api/conversations/main")).json()) as { id: number | null }).id).toBeNull();
+  });
+}, 180_000);
+
+test("App shell AS-61/62/63 a long press lifts a page or Space row to drag it: the others slide aside; into full Tabs the last tab moves out, and back if the row leaves; it stops after Main chat and before Create a space; Escape or a cancel undoes it; the tab bar follows, across devices, and goes with only Main chat", async () => {
+  await fixture(true, async ({ api, ids, open }) => {
+    const page = await open(390, { native: true });
+    await page.getByTestId("app-tabbar").waitFor();
+    await openSidebar(page);
+    expect(await sectionRows(page, "tabs")).toEqual(["Feed", "Ideas", "Goals", "Computer"]);
+    expect(await sectionRows(page, "spaces")).toEqual(["Trip planner", "Library", "Finance tracker", "Running plan"]);
+    const top = async (testID: string) => (await page.getByTestId(testID).boundingBox())!.y;
+    const rule = async () => page.locator(".app-more-rule").evaluate(element => element.getBoundingClientRect().top);
+    const computerAt = await top("app-row-computer"), ideas = await center(page, "app-row-ideas");
+
+    // N1–N3: Library into full Tabs, at Ideas: Computer slides below the divider as it enters; let go, Library is a tab and Computer leads the rest.
+    const library = await center(page, "app-row-library");
+    const drag = await fingerDrag(page, library, [ideas.y], { release: "none" });
+    expect(await page.locator('.app-row-wrap[data-move="library"]').getAttribute("data-lifted")).toBe("");
+    expect((await calls(page)).haptics.at(-1)).toBe("medium");
+    await settle(page);
+    expect(await top("app-row-computer")).toBeGreaterThan(await rule());
+    await shot(page, "as61-drag-pushes-390");
+    await drag.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await until(async () => (await sectionRows(page, "tabs")).join() === "Feed,Library,Ideas,Goals", "Library in Tabs");
+    expect(await sectionRows(page, "spaces")).toEqual(["Computer", "Trip planner", "Finance tracker", "Running plan"]);
+    expect((await calls(page)).haptics.at(-1)).toBe("selection");
+    expect(await saved(api)).toEqual({ tabs: ["feed", "library", "ideas", "goals"], others: ["computer", `space:${ids.spaces["Trip planner"]}`,
+      `space:${ids.spaces["Finance tracker"]}`, `space:${ids.spaces["Running plan"]}`] });
+    expect(await tabLabels(page)).toEqual(["Main chat", "Feed", "Library", "Ideas", "Goals"]);
+
+    // Ideas below the divider; Finance tracker into Tabs after Goals (room now, nothing moves out).
+    await fingerDrag(page, await center(page, "app-row-ideas"), [(await center(page, "app-row-computer")).y]);
+    await until(async () => (await sectionRows(page, "tabs")).join() === "Feed,Library,Goals", "Ideas out of Tabs");
+    // Where the finger let go: Computer slid up into the space Ideas left above the divider.
+    expect(await sectionRows(page, "spaces")).toEqual(["Computer", "Ideas", "Trip planner", "Finance tracker", "Running plan"]);
+    const finance = `space-${ids.spaces["Finance tracker"]}`, goals = await center(page, "app-row-goals");
+    await fingerDrag(page, await center(page, `app-row-${finance}`), [goals.y + 40]);
+    await until(async () => (await sectionRows(page, "tabs")).join() === "Feed,Library,Goals,Finance tracker", "Finance tracker in Tabs");
+    expect(await tabLabels(page)).toEqual(["Main chat", "Feed", "Library", "Goals", "Finance tracker"]);
+    await page.getByTestId(`app-tab-${finance}`).locator(".space-icon, svg, img").first().waitFor({ state: "attached" });
+    const nav = await (await api("/api/spaces/navigation")).json() as { main: { name: string }[]; sidebar: { name: string }[] };
+    expect([nav.main.map(space => space.name), nav.sidebar.map(space => space.name)]).toEqual([["Finance tracker"], ["Trip planner", "Running plan"]]);
+
+    // A second drag pressed before the first one has settled waits: the first drop stands (Finance tracker out, Feed still a tab).
+    const quick = await center(page, `app-row-${finance}`), feedAt = await center(page, "app-row-feed"), computerY = (await center(page, "app-row-computer")).y;
+    await fingerDrag(page, quick, [quick.y + 200]);
+    await fingerDrag(page, feedAt, [computerY]);
+    await settle(page);
+    await until(async () => !((await saved(api)) as { tabs: string[] }).tabs.includes(`space:${ids.spaces["Finance tracker"]}`), "the first drop saved");
+    await page.waitForTimeout(600);
+    expect(((await saved(api)) as { tabs: string[] }).tabs).toEqual(["feed", "library", "goals"]);
+    // Put Finance tracker back in Tabs for what follows.
+    if (!(await sectionRows(page, "tabs")).includes("Finance tracker")) {
+      await fingerDrag(page, await center(page, `app-row-${finance}`), [(await center(page, "app-row-goals")).y + 40]);
+      await until(async () => (await sectionRows(page, "tabs")).join() === "Feed,Library,Goals,Finance tracker", "Finance tracker back in Tabs");
+    }
+    // Nothing in the sidebar starts the browser's own drag of a link or a picture.
+    expect(await page.evaluate(() => {
+      const row = document.querySelector('[data-testid="app-row-feed"]')!, event = new DragEvent("dragstart", { cancelable: true, bubbles: true });
+      row.querySelector("svg")!.dispatchEvent(event);
+      return [event.defaultPrevented, getComputedStyle(row).getPropertyValue("-webkit-user-drag")];
+    })).toEqual([true, "none"]);
+
+    // N3, the other way: into full Tabs and out again in one drag puts the moved-out tab back.
+    const financeTop = await top(`app-row-${finance}`), running = await center(page, `app-row-space-${ids.spaces["Running plan"]}`);
+    const start = await center(page, "app-row-ideas"), goalsY = (await center(page, "app-row-goals")).y;
+    const back = await fingerDrag(page, start, [goalsY], { release: "none" });
+    await settle(page);
+    expect(await top(`app-row-${finance}`)).toBeGreaterThan(await rule());
+    for (let step = 1; step <= 8; step++) {
+      await back.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: start.x, y: goalsY + (running.y - goalsY) * step / 8 }] });
+      await page.waitForTimeout(16);
+    }
+    await settle(page);
+    expect(Math.abs(await top(`app-row-${finance}`) - financeTop)).toBeLessThan(1);
+    await back.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await settle(page);
+    expect(await sectionRows(page, "tabs")).toEqual(["Feed", "Library", "Goals", "Finance tracker"]);
+
+    // N5: it stops after Main chat and before "Create a space".
+    const trip = `space-${ids.spaces["Trip planner"]}`;
+    await fingerDrag(page, await center(page, `app-row-${trip}`), [(await center(page, "app-create-space")).y + 160]);
+    await until(async () => (await sectionRows(page, "spaces")).at(-1) === "Trip planner", "Trip planner at the end of the rest");
+    await fingerDrag(page, await center(page, "app-row-goals"), [(await center(page, "app-row-chat")).y - 30]);
+    await until(async () => (await sectionRows(page, "tabs"))[0] === "Goals", "Goals right after Main chat");
+    expect((await texts(page, '[data-testid="app-section-tabs"] .app-row-label'))[0]).toBe("Main chat");
+
+    // N6: Escape during a drag, then a cancelled touch: nothing changes.
+    const was = await saved(api);
+    const escape = await fingerDrag(page, await center(page, "app-row-feed"), [(await center(page, "app-row-computer")).y], { release: "none" });
+    await page.keyboard.press("Escape");
+    await escape.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await settle(page);
+    await fingerDrag(page, await center(page, "app-row-feed"), [(await center(page, "app-row-computer")).y], { release: "cancel" });
+    await settle(page);
+    expect(await saved(api)).toEqual(was);
+    expect(await page.locator(".app-row-wrap[data-move]").evaluateAll(list => list.filter(item => (item as HTMLElement).style.transform || item.hasAttribute("data-lifted")).length)).toBe(0);
+
+    // N10: a reload and another device show the same tabs.
+    const tabsNow = await tabLabels(page);
+    await page.reload();
+    await page.getByTestId("app-tabbar").waitFor();
+    expect(await tabLabels(page)).toEqual(tabsNow);
+    const other = await open(390, { phone: true });
+    await other.getByTestId("app-tabbar").waitFor();
+    expect(await tabLabels(other)).toEqual(tabsNow);
+
+    // N9: with only Main chat in Tabs there's no tab bar and the message box drops to the bottom; one page dragged back brings it back (on the other device too).
+    const boxBottom = async () => (await page.getByTestId("composer").boundingBox())!.y + (await page.getByTestId("composer").boundingBox())!.height;
+    const withBar = await boxBottom();
+    const everything = await saved(api) as { tabs: string[]; others: string[] };
+    expect((await api("/api/settings/app-navigation", "PUT", { tabs: [], others: [...everything.tabs, ...everything.others] })).status).toBe(200);
+    await until(async () => await page.locator("html[data-no-tabbar]").count() === 1, "no tab bar");
+    expect(await page.getByTestId("app-tabbar").isVisible()).toBe(false);
+    await settle(page);
+    expect(await boxBottom() - withBar).toBe(68);
+    await shot(page, "as63-no-tabbar-390");
+    await until(async () => await other.locator("html[data-no-tabbar]").count() === 1, "no tab bar on the other device");
+    await openSidebar(page);
+    await fingerDrag(page, await center(page, "app-row-goals"), [(await center(page, "app-row-chat")).y + 30]);
+    await until(async () => await page.locator("html[data-no-tabbar]").count() === 0, "the tab bar back");
+    expect(await tabLabels(page)).toEqual(["Main chat", "Goals"]);
+    await other.context().close();
+    await page.context().close();
+  });
+}, 240_000);
+
+test("App shell AS-65 with the gate off nothing changes (the header's model and ⋯, zoom, no Pin, Archive or arrangement); with it on, a device's own earlier arrangement is carried over to the Host once", async () => {
+  await fixture(false, async ({ api, ids, open }) => {
+    expect((await api(`/api/conversations/${ids.sides[0]}`, "PATCH", { favorite: true })).status).toBe(400);
+    expect((await api(`/api/conversations/${ids.sides[0]}`, "PATCH", { archived: true })).status).toBe(400);
+    expect((await api("/api/settings/app-navigation", "PUT", { tabs: [], others: [] })).status).toBe(404);
+    expect(Object.keys((await (await api("/api/settings")).json()) as object)).not.toContain("appNavigation");
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
+    await page.getByTestId("composer-input").waitFor();
+    expect(await page.locator('meta[name="viewport"]').getAttribute("content")).toBe(viewportBase);
+    expect(await page.getByTestId(`conversation-${ids.sides[0]}`).evaluate(link => [link.getAttribute("draggable"), link.getAttribute("data-chat")])).toEqual([null, null]);
+    expect(await page.getByTestId("conversation-menu").count()).toBe(1);
+    expect(await page.getByTestId("model-picker").count()).toBe(1);
+    await page.context().close();
+  });
+  await fixture(true, async ({ api, host, ids, open }) => {
+    expect((await api("/api/settings/app-navigation", "PUT", null)).status).toBe(400);
+    expect((await api("/api/settings/app-navigation", "PUT", { tabs: ["feed", "ideas", "goals", "computer", "library"], others: [] })).status).toBe(400);
+    expect((await api("/api/settings/app-navigation", "PUT", { tabs: ["feed", "feed"], others: [] })).status).toBe(400);
+    const page = await open(390);
+    await page.getByTestId("app-tabbar").waitFor();
+    expect(await saved(api)).toBeNull();
+    await page.evaluate(() => localStorage.setItem("ox.appNav", JSON.stringify({ tabs: ["ideas", "feed"], spaces: ["goals", "computer", "library"] })));
+    await page.reload();
+    await until(async () => JSON.stringify(await saved(api)) === JSON.stringify({ tabs: ["ideas", "feed"], others: ["goals", "computer", "library"] }), "the carried-over arrangement");
+    await until(async () => (await tabLabels(page)).join() === "Main chat,Ideas,Feed,Trip planner", "the tab bar");
+    // Two arrangements at once (quick moves, two devices): both are taken, one after the other, each Space placed on its current revision.
+    const [trip, finance, running] = ["Trip planner", "Finance tracker", "Running plan"].map(name => `space:${ids.spaces[name]}`) as [string, string, string];
+    const one = { tabs: ["feed", trip, finance], others: ["ideas", "goals", "computer", "library", running] };
+    const two = { tabs: ["feed", running], others: ["ideas", "goals", "computer", "library", trip, finance] };
+    expect((await Promise.all([api("/api/settings/app-navigation", "PUT", one), api("/api/settings/app-navigation", "PUT", two)])).map(response => response.status)).toEqual([200, 200]);
+    const nav = await (await api("/api/spaces/navigation")).json() as { main: { name: string }[]; sidebar: { name: string }[] };
+    expect([await saved(api), nav.main.map(space => space.name), nav.sidebar.map(space => space.name)]).toEqual([two, ["Running plan"], ["Trip planner", "Finance tracker"]]);
+    // Arrangements that overlap on the Host are taken in the order they came, each after the last: the later one is saved and its Spaces placed.
+    await Promise.all([host.arrangeNavigation(one), host.arrangeNavigation(two)]);
+    const after = await (await api("/api/spaces/navigation")).json() as { main: { name: string }[]; sidebar: { name: string }[] };
+    expect([await saved(api), after.main.map(space => space.name), after.sidebar.map(space => space.name)]).toEqual([two, ["Running plan"], ["Trip planner", "Finance tracker"]]);
+    await page.context().close();
+  });
+}, 150_000);

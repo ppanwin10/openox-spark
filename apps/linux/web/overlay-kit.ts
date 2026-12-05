@@ -1,5 +1,7 @@
 /** Decision 0061: one overlay kit. Every sheet, dialog and menu on a phone in the app shell gets the same shape, motion, dismissal and focus rules from here
- * (plans/personal-agent/app-shell-interaction-rules.md, S1–S8, D1–D4, M1–M3, K6–K8). It imports nothing from the pages, so `client.ts` and `app-shell.ts` can both use it. */
+ * (plans/personal-agent/app-shell-interaction-rules.md, S1–S8, D1–D4, M1–M3, K6–K8). It imports nothing from the pages (only `dom.ts`), so `client.ts` and `app-shell.ts` can both use it. */
+
+import { h } from "./dom";
 
 /** Decision 0056: the Muse app shell is on (the root says so). */
 export const appShellOn = () => document.documentElement.hasAttribute("data-app-shell");
@@ -124,3 +126,84 @@ export type SheetRow = { label: string; testID: string; icon?: Node; checked?: b
   /** K8: the choice goes on with typing (the keyboard comes back if it was up); otherwise it opens something else. */
   keepsTyping?: boolean; run(): void };
 export type SheetGroup = { label?: string; rows: SheetRow[] };
+
+/** Fifth round and decision 0062: the long-press layer. A copy of what was pressed (`lift`) shows over the dimmed page while the original is hidden, with the
+ * caller's `parts` (reactions, a menu) placed around it by the caller. A tap on the dim, Escape or a new window size closes it, and nothing under it can be reached
+ * meanwhile. The release of the finger that opened it isn't a tap on what's now under it. `close(then)` runs `then` as it goes; without one, focus goes back. */
+let openPress: { close(): void } | undefined;
+export const closePressLayer = () => openPress?.close();
+export function pressLayer(options: { pressed: HTMLElement; lift: HTMLElement; parts: HTMLElement[]; label: string; host?: HTMLElement }) {
+  openPress?.close();
+  const { pressed } = options, before = document.activeElement as HTMLElement | null;
+  const host = options.host ?? pressed.closest<HTMLElement>(".shell") ?? document.body;
+  let closed = false, swallowing = true;
+  // Only that release's click: the next press (a new finger, a click) ends it.
+  const swallow = (event: Event) => {
+    // A click from the keyboard or assistive technology (no pointer: detail 0) is a choice.
+    if (!swallowing || (event as MouseEvent).detail === 0) return;
+    swallowing = false; event.preventDefault(); event.stopPropagation();
+  };
+  const pressedAgain = () => { swallowing = false; };
+  const settled = setTimeout(pressedAgain, 1_000);
+  document.addEventListener("click", swallow, true);
+  document.addEventListener("pointerdown", pressedAgain, true);
+  const dim = h("div", { className: "press-dim", "data-testid": "press-dim", onclick: () => close() });
+  const layer = h("div", { className: "press-layer", role: "dialog", "aria-modal": "true", "aria-label": options.label, tabIndex: -1, "data-testid": "press-layer", "data-kit": "press" },
+    dim, options.lift, ...options.parts);
+  host.append(layer);
+  // Everything else waits while it's open (and keeps any inert it had).
+  const quieted = [...host.children].filter((child): child is HTMLElement => child !== layer && child instanceof HTMLElement && !child.inert);
+  for (const other of quieted) other.inert = true;
+  pressed.style.visibility = "hidden";
+  const dismiss = () => close();
+  const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); } };
+  addEventListener("resize", dismiss);
+  document.addEventListener("keydown", escape, true);
+  function close(then?: () => void) {
+    if (closed) return;
+    closed = true;
+    if (openPress === handle) openPress = undefined;
+    removeEventListener("resize", dismiss);
+    document.removeEventListener("keydown", escape, true);
+    clearTimeout(settled);
+    document.removeEventListener("click", swallow, true);
+    document.removeEventListener("pointerdown", pressedAgain, true);
+    for (const other of quieted) other.inert = false;
+    // The original is back in its place at once; its lifted copy fades over it.
+    pressed.style.visibility = "";
+    then?.();
+    const done = () => layer.remove();
+    if (reducedMotion()) done();
+    else { layer.dataset.closing = ""; setTimeout(done, 170); }
+    if (!then && before?.isConnected) before.focus({ preventScroll: true });
+  }
+  const handle = { layer, close };
+  openPress = handle;
+  // The layer itself takes focus (no ring on a tap or a click); Tab goes on to its parts.
+  layer.focus({ preventScroll: true });
+  return handle;
+}
+
+export type LiftChoice = { label: string; icon: Node; testID: string; destructive?: boolean; run(): void };
+/** Decision 0062 (N11): Muse's menu for a row in a list. The row lifts in place as a pill over the dimmed screen, with the menu above it, or below it where it
+ * doesn't fit above, inside the visible area. A choice closes it, then runs. */
+export function liftMenu(row: HTMLElement, title: string, choices: LiftChoice[], label: string) {
+  const rect = row.getBoundingClientRect();
+  const lift = h("div", { className: "press-lift row-lift", "aria-hidden": "true" }, h("span", { className: "row-lift-title" }, title));
+  const menu = h("div", { className: "press-menu row-menu", role: "menu", "data-testid": "row-menu" }, ...choices.map(choice => h("button", { type: "button", role: "menuitem",
+    className: `press-item${choice.destructive ? " danger" : ""}`, "data-testid": choice.testID, onclick: () => press.close(() => { haptic("selection"); choice.run(); }) },
+  choice.icon, h("span", {}, choice.label))));
+  const press = pressLayer({ pressed: row, lift, parts: [menu], label });
+  const styles = getComputedStyle(document.documentElement), inset = (name: string) => parseFloat(styles.getPropertyValue(name)) || 0;
+  const viewport = window.visualViewport, height = viewport ? viewport.offsetTop + viewport.height : innerHeight, width = document.documentElement.clientWidth;
+  const margin = 12, gap = 8, top = inset("--safe-top") + margin, bottom = height - inset("--safe-bottom") - margin;
+  Object.assign(lift.style, { top: `${rect.top}px`, left: `${rect.left}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+  const tall = menu.offsetHeight, span = menu.offsetWidth, above = rect.top - gap - tall >= top;
+  menu.style.top = `${Math.max(top, above ? rect.top - gap - tall : Math.min(rect.bottom + gap, bottom - tall))}px`;
+  menu.style.left = `${Math.max(margin, Math.min(width - margin - span, rect.left))}px`;
+  menu.style.transformOrigin = above ? "left bottom" : "left top";
+  menu.dataset.side = above ? "top" : "bottom";
+  if (!reducedMotion()) lift.animate([{ transform: "none" }, { transform: "scale(1.04)", offset: 0.6 }, { transform: "scale(1.025)" }],
+    { duration: 320, easing: "cubic-bezier(0.32, 0.72, 0, 1)", fill: "forwards" });
+  return press;
+}

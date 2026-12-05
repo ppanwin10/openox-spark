@@ -1,4 +1,4 @@
-import { api, APIError, download } from "./client";
+import { api, APIError, download, relativeTime } from "./client";
 import { richDescribe } from "./explain";
 import { h, icon, loader } from "./dom";
 import { hostText, t, type StringKey } from "./i18n";
@@ -19,9 +19,13 @@ const labels: Record<string, StringKey> = { conversations: "dcChats", tasks: "dc
   schedules: "dcSchedules", credentials: "dcCredentials", profileIdentity: "dcWorkspaceIdentity", HostSettings: "dcSettings", devices: "devices", reviewSettings: "dcReviewSettings" };
 
 const plainLabels: Record<string, StringKey> = { conversations: "dcChatsPlain", tasks: "dcTasksPlain" };
-export function mountDataControls(target: HTMLElement, settings: Settings, live: () => boolean, nav?: { title(text: string | null): void }) {
+/** Decision 0062 (N16): with the app shell, Data controls lists the archived chats, to open, unarchive or delete. */
+export type ArchivedChat = { id: number; title: string; createdAt: number; lastActivity: number | null };
+export interface ArchivedChats { list(): Promise<ArchivedChat[]>; open(id: number): void; unarchive(id: number): Promise<void>; remove(id: number): Promise<boolean> }
+
+export function mountDataControls(target: HTMLElement, settings: Settings, live: () => boolean, nav?: { title(text: string | null): void }, chats?: ArchivedChats) {
   const recoveryKey = `ox.data-controls.request.${settings.host.id}.${settings.profile.id}`;
-  let intent: Intent | undefined, mode: "root" | "use" | "import" | "export" | "reset" | "proof" = "root", disposed = false, busy = false, view = 0;
+  let intent: Intent | undefined, mode: "root" | "use" | "import" | "export" | "reset" | "proof" | "archived" = "root", disposed = false, busy = false, view = 0;
   let stageId: string | undefined;
   const controllers = new Set<AbortController>();
   const active = () => !disposed && live() && target.isConnected;
@@ -129,6 +133,7 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
         h("section", { className: "data-training" }, h("div", { className: "settings-card setting-row", "data-testid": "data-training-card" },
           h("span", { className: "setting-title" }, t("dcTraining")), training), h("p", { className: "data-root-note" }, k("dcTrainingBody", "dcTrainingPlain"))),
         h("div", { className: "settings-card data-actions", "data-testid": "data-actions-card" },
+          chats ? action(t("appArchivedChats"), "muse-data-archived", () => void archived()) : null,
           action(t("dcImport"), "muse-data-import", importView), action(t("dcExport"), "muse-data-export", exportView)),
         h("section", { className: "data-danger" }, h("button", { type: "button", className: "settings-card setting-row data-reset", "data-testid": "muse-data-reset",
           disabled: state.resetPending, onclick: () => void resetView() }, t("dcReset")), h("p", { className: "data-root-note" }, k("dcResetBody", "dcResetBodyPlain"))));
@@ -138,6 +143,37 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
       const message = error(); showError(message, failure);
       frame("root", message, button(t("museRetry"), "data-retry", () => void root()));
     } finally { controllers.delete(abort); }
+  }
+
+  async function archived() {
+    if (!chats) return;
+    frame("archived", subhead(t("appArchivedChats")), h("div", { className: "data-loading", role: "status" }, loader(20), t("personalLoading")));
+    const version = view, message = error();
+    let shown = -1;
+    // A change redraws the list, unless the page has moved on since it was drawn.
+    const done = (work: Promise<unknown>) => void work.then(() => { if (active() && view === shown) void archived(); }, failure => { if (active()) showError(message, failure); });
+    try {
+      const items = await chats.list();
+      if (!active() || view !== version) return;
+      frame("archived", subhead(t("appArchivedChats")), message, items.length ? h("div", { className: "settings-card archived-list", "data-testid": "archived-list" },
+        ...items.map(item => {
+          const title = item.title || t("untitled");
+          return h("div", { className: "setting-row archived-row", "data-testid": `archived-${item.id}` },
+            h("button", { type: "button", className: "archived-open", "data-testid": `archived-open-${item.id}`, onclick: () => chats.open(item.id),
+              "aria-label": `${title}. ${t("appArchivedOn", { date: relativeTime(item.lastActivity ?? item.createdAt) })}` },
+            h("span", { className: "setting-text" }, h("span", { className: "setting-title" }, title),
+              h("span", { className: "setting-description" }, relativeTime(item.lastActivity ?? item.createdAt)))),
+            h("button", { type: "button", className: "icon-button", title: t("appUnarchive"), "aria-label": `${t("appUnarchive")}: ${title}`, "data-testid": `archived-unarchive-${item.id}`,
+              onclick: () => done(chats.unarchive(item.id)) }, icon("unarchive", 20)),
+            h("button", { type: "button", className: "icon-button danger", title: t("delete"), "aria-label": `${t("delete")}: ${title}`, "data-testid": `archived-delete-${item.id}`,
+              onclick: () => done(chats.remove(item.id)) }, icon("trash", 20)));
+        })) : h("p", { className: "data-note archived-empty", "data-testid": "archived-empty" }, t("appNoArchived")));
+      shown = view;
+    } catch (failure) {
+      if (!active() || view !== version) return;
+      showError(message, failure);
+      frame("archived", subhead(t("appArchivedChats")), message, button(t("museRetry"), "data-retry", () => void archived()));
+    }
   }
 
   function use() {

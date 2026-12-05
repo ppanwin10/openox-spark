@@ -22,6 +22,8 @@ export interface HostSettings {
   computerUseApps?: AppPolicy;
   /** Decision 0058: the user chose to unlock the Mac themselves when the agent finds it locked (a saved password is the Mac app's, in its Keychain). */
   macUnlock?: "manual";
+  /** Decision 0062: the app shell's Tabs and the rest of the sidebar's pages and Spaces, in order, shared by every device. */
+  appNavigation?: AppNavigation;
 }
 export type AppRule = "allow" | "ask" | "block";
 export interface AppPolicy { mode: "all" | "allowlist"; rules: Record<string, AppRule> }
@@ -140,10 +142,23 @@ export async function createJSON(path: string, value: unknown) {
   } finally { await rm(temporary, { force: true }); }
 }
 
+/** Decision 0062: page keys and `space:<id>` in Tabs after Main chat (at most four), then the others under them, each once. */
+export type AppNavigation = { tabs: string[]; others: string[] };
+const navigationPages = new Set(["feed", "ideas", "goals", "computer", "library"]);
+export function appNavigationOf(value: unknown): AppNavigation | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { tabs, others, ...rest } = value as Record<string, unknown>;
+  const known = (item: unknown) => typeof item === "string" && (navigationPages.has(item) || /^space:[A-Za-z0-9-]{1,64}$/.test(item));
+  if (Object.keys(rest).length || !Array.isArray(tabs) || !Array.isArray(others) || tabs.length > 4 || others.length > 500) return null;
+  const all = [...tabs, ...others];
+  return all.every(known) && new Set(all).size === all.length ? { tabs: [...tabs] as string[], others: [...others] as string[] } : null;
+}
+
 export async function loadSettings(paths: HostPaths): Promise<HostSettings> {
   const stored = await readJSON<Partial<HostSettings>>(paths.settings, {});
   if (stored.quietDiscovery !== undefined && typeof stored.quietDiscovery !== "boolean") throw new Error("Invalid quiet discovery preference.");
   if (stored.macUnlock !== undefined && stored.macUnlock !== "manual") delete stored.macUnlock;
+  if (stored.appNavigation !== undefined && !appNavigationOf(stored.appNavigation)) delete stored.appNavigation;
   if (stored.defaultReminderTime !== undefined && stored.defaultReminderTime !== null
     && (typeof stored.defaultReminderTime !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(stored.defaultReminderTime))) {
     throw new Error("The saved default reminder time is invalid. Repair it before starting this Host.");

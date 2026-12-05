@@ -1,6 +1,6 @@
 import type { Space } from "@openox/agent/linux";
 import { menu, nativeShell, sheet, toast, type MenuItem } from "./client";
-import { appShellOn, haptic } from "./overlay-kit";
+import { appShellOn, haptic, liftMenu, type LiftChoice } from "./overlay-kit";
 import { h, icon, type IconName } from "./dom";
 import { t } from "./i18n";
 import { spaceIcon } from "./space-icon";
@@ -10,7 +10,7 @@ import { spaceIcon } from "./space-icon";
 export { appShellOn, dragToClose, haptic, slideAway, type Haptic } from "./overlay-kit";
 
 let tracking = false;
-export type SheetChoice = { label: string; icon: IconName; testID: string; run(): void };
+export type SheetChoice = { label: string; icon: IconName; testID: string; detail?: string; run(): void };
 /** Round 5: Muse's "+" sheet on phones: Library tiles, then rows. Decision 0061: it's the kit's bottom sheet, attached to the bottom edge. Opening it lowers the
  * keyboard; closing it without a choice (a tap outside, a drag down, Escape) gives the message box its focus back if it had it, so the keyboard comes back. A choice
  * closes it and runs at once (a file chooser has to open in the same tap). */
@@ -27,7 +27,7 @@ export function plusSheet(options: { tiles: SheetChoice[]; rows: SheetChoice[]; 
   };
   const button = (choice: SheetChoice, className: string, labelled: boolean) => h("button", { type: "button", className, "data-testid": choice.testID,
     ...labelled ? {} : { "aria-label": choice.label, title: choice.label }, onclick: () => choose(choice) }, icon(choice.icon, labelled ? 22 : 26),
-    labelled ? h("span", {}, choice.label) : null);
+    labelled ? h("span", {}, choice.label) : null, labelled && choice.detail ? h("span", { className: "plus-row-detail" }, choice.detail) : null);
   view.dialog.append(h("p", { className: "plus-label" }, t("plusLibrary")),
     h("div", { className: "plus-tiles" }, ...options.tiles.map(choice => button(choice, "plus-tile", false))),
     h("div", { className: "plus-rows" }, ...options.rows.map(choice => button(choice, "plus-row", true))));
@@ -76,16 +76,25 @@ export interface ShellHost {
   placeSpace(space: Space, patch: { placement?: "main" | "sidebar" | "hidden"; order?: number }): Promise<void>;
   refreshSpaces(): Promise<void>;
   changed(): void;
+  /** Decision 0062: the arrangement saved on the Host (null before the first one), and saving a new one (it applies at once). */
+  arrangement(): Arrangement | null;
+  saveArrangement(next: Arrangement): Promise<void>;
+  /** Decision 0062 (N11): a side chat's menu: from a long press or a right-click the row lifts; from the row's ⋯ (`anchor`) it's an anchored menu. */
+  chatMenu(id: number, row: HTMLElement, anchor?: HTMLElement): void;
 }
 
-const maxTabs = 6;
+/** Decision 0062: page keys and `space:<id>` in Tabs after Main chat, then the rest of the pages and Spaces under them. */
+export type Arrangement = { tabs: string[]; others: string[] };
+/** Decision 0062: Tabs hold Main chat and four more (five in all). */
+const tabLimit = 4;
 const pageGlyphs: Record<PageKey, IconName> = { feed: "feedPages", ideas: "bulb", goals: "goal", computer: "monitor", library: "library" };
 const pageLabels: Record<PageKey, () => string> = {
   feed: () => t("museFeed"), ideas: () => t("museIdeas"), goals: () => t("museGoals"), computer: () => t("museComputer"), library: () => t("museLibrary"),
 };
 
-// Where the pages sit (Tabs or Spaces) is remembered on this device; Spaces' own placement lives on the Host.
+// Decision 0056 kept where the pages sit on each device. Decision 0062 keeps the whole arrangement on the Host; a device's own one is carried over once.
 const placementKey = "ox.appNav";
+export const localPlacement = () => { try { return localStorage.getItem(placementKey); } catch { return null; } };
 type Placement = { tabs: PageKey[]; spaces: PageKey[] };
 export function pagePlacement(available: PageKey[]): Placement {
   let saved: Partial<Placement> = {};
@@ -97,9 +106,9 @@ export function pagePlacement(available: PageKey[]): Placement {
   for (const key of available) if (!tabs.includes(key) && !spaces.includes(key)) (preferred.includes(key) ? tabs : spaces).push(key);
   return { tabs, spaces };
 }
-function savePlacement(value: Placement) { try { localStorage.setItem(placementKey, JSON.stringify(value)); } catch { /* applies until reload */ } }
 
 type Entry = { id: string; href: string; label: string; glyph(size: number): Node; selected: boolean; page?: PageKey; space?: Space };
+const moveID = (entry: Entry) => entry.page ?? `space:${entry.space!.id}`;
 const chatEntry = (where: Where): Entry => ({ id: "chat", href: "#/main", label: t("museMainChat"), glyph: size => icon("chat", size), selected: where.chat });
 function pageEntry(host: ShellHost, key: PageKey, where: Where): Entry {
   const page = host.pages().find(item => item.key === key)!;
@@ -107,70 +116,79 @@ function pageEntry(host: ShellHost, key: PageKey, where: Where): Entry {
 }
 const spaceEntry = (space: Space, where: Where): Entry => ({ id: `space-${space.id}`, href: `#/spaces/${encodeURIComponent(space.id)}`, label: space.name,
   glyph: size => spaceIcon(space, size, size - 2), selected: where.space === space.id, space });
+/** Decision 0062: what the sidebar and tab bar show. The saved arrangement gives the order; a Space's own placement on the Host says which section it's in (a
+ * Space moved elsewhere, by its page's menu, the classic pages or the assistant, joins the end of its section), and pages new to the Host join the rest. Before
+ * any arrangement is saved, pages sit where this device kept them and Spaces follow. Tabs past the limit wait at the top of the rest. */
+export function arrange(host: ShellHost): Arrangement {
+  const pages = host.pages().map(page => page.key), main = host.mainSpaces().map(space => `space:${space.id}`), side = host.sidebarSpaces().map(space => `space:${space.id}`);
+  const saved = host.arrangement();
+  let tabs: string[], others: string[];
+  if (saved) {
+    tabs = saved.tabs.filter(id => pages.includes(id as PageKey) || main.includes(id));
+    others = saved.others.filter(id => pages.includes(id as PageKey) || side.includes(id));
+    tabs.push(...main.filter(id => !tabs.includes(id)));
+    others.push(...side.filter(id => !others.includes(id)), ...pages.filter(key => !tabs.includes(key) && !others.includes(key)));
+  } else {
+    const placement = pagePlacement(pages);
+    tabs = [...placement.tabs, ...main];
+    others = [...placement.spaces, ...side];
+  }
+  return tabs.length > tabLimit ? { tabs: tabs.slice(0, tabLimit), others: [...tabs.slice(tabLimit), ...others] } : { tabs, others };
+}
 function model(host: ShellHost, where: Where) {
-  const placement = pagePlacement(host.pages().map(page => page.key));
-  return {
-    placement,
-    tabs: [chatEntry(where), ...placement.tabs.map(key => pageEntry(host, key, where)), ...host.mainSpaces().map(space => spaceEntry(space, where))],
-    spaces: [...placement.spaces.map(key => pageEntry(host, key, where)), ...host.sidebarSpaces().map(space => spaceEntry(space, where))],
-  };
+  const ids = arrange(host), spaces = new Map([...host.mainSpaces(), ...host.sidebarSpaces()].map(space => [`space:${space.id}`, space]));
+  const entry = (id: string) => spaces.has(id) ? spaceEntry(spaces.get(id)!, where) : pageEntry(host, id as PageKey, where);
+  return { ids, tabs: [chatEntry(where), ...ids.tabs.map(entry)], spaces: ids.others.map(entry) };
 }
 
-/** The row menu: Move to Tabs or Spaces, Move up and down within its kind, and Hide for a Space. */
+/** Decision 0062 (N8): with a mouse or keyboard, the row menu: Move to Tabs (into full Tabs the last tab moves out, as a drag does) or Remove from Tabs, Move up
+ * and down, and Hide for a Space. A Space opened from Library (hidden) can go to Tabs or the rest. */
 function moves(host: ShellHost, where: Where, entry: Entry): MenuItem[] {
-  const { placement, tabs } = model(host, where);
-  const full = tabs.length >= maxTabs;
+  const ids = arrange(host), id = moveID(entry), inTabs = ids.tabs.includes(id), list = inTabs ? ids.tabs : ids.others, index = list.indexOf(id);
+  const failed = (error: unknown) => { toast(error instanceof Error ? error.message : String(error), "error"); void host.refreshSpaces().then(() => host.changed()); };
+  const save = (next: Arrangement) => { haptic("selection"); void host.saveArrangement(next).catch(failed); };
+  const intoTabs = (others: string[]): Arrangement => ids.tabs.length < tabLimit ? { tabs: [...ids.tabs, id], others }
+    : { tabs: [...ids.tabs.slice(0, tabLimit - 1), id], others: [ids.tabs[tabLimit - 1]!, ...others] };
   const items: MenuItem[] = [];
-  const done = (work: Promise<void>) => void work.then(() => host.changed(), error => { toast(error instanceof Error ? error.message : String(error), "error"); void host.refreshSpaces().then(() => host.changed()); });
-  if (entry.page) {
-    const key = entry.page, inTabs = placement.tabs.includes(key), list = inTabs ? placement.tabs : placement.spaces, index = list.indexOf(key);
-    const move = (next: Placement) => { savePlacement(next); haptic("selection"); host.changed(); };
-    items.push(inTabs
-      ? { label: t("appMoveToSpaces"), icon: "space", testID: "app-move-spaces", run: () => move({ tabs: placement.tabs.filter(item => item !== key), spaces: [key, ...placement.spaces] }) }
-      : { label: t("appMoveToTabs"), icon: "plus", testID: "app-move-tabs", run: () => full ? toast(t("appTabsFull")) : move({ tabs: [...placement.tabs, key], spaces: placement.spaces.filter(item => item !== key) }) });
-    const shift = (by: number) => () => {
-      const next = [...list]; [next[index], next[index + by]] = [next[index + by]!, next[index]!];
-      move(inTabs ? { tabs: next, spaces: placement.spaces } : { tabs: placement.tabs, spaces: next });
+  const space = entry.space;
+  if (index < 0) {
+    if (!space) return items;
+    // Placed first (the Host leaves hidden Spaces out of an arrangement), then put in its place.
+    const place = (placement: "main" | "sidebar", next: () => Arrangement) => () => {
+      haptic("selection");
+      void host.placeSpace(space, { placement }).then(() => host.refreshSpaces()).then(() => host.saveArrangement(next())).catch(failed);
     };
-    if (index > 0) items.push({ label: t("museMoveUp"), icon: "sort", testID: "app-move-up", run: shift(-1) });
-    if (index < list.length - 1) items.push({ label: t("museMoveDown"), icon: "down", testID: "app-move-down", run: shift(1) });
+    items.push({ label: t("appMoveToTabs"), icon: "plus", testID: "app-move-tabs", run: place("main", () => intoTabs(ids.others.filter(item => item !== id))) },
+      { label: t("appMoveToMore"), icon: "space", testID: "app-move-spaces", run: place("sidebar", () => ({ tabs: ids.tabs.filter(item => item !== id), others: [...ids.others.filter(item => item !== id), id] })) });
     return items;
   }
-  const space = entry.space!, main = host.mainSpaces().some(item => item.id === space.id), side = host.sidebarSpaces().some(item => item.id === space.id);
-  const list = main ? host.mainSpaces() : host.sidebarSpaces(), index = main || side ? list.findIndex(item => item.id === space.id) : -1;
-  const place = (placement: "main" | "sidebar" | "hidden") => done(host.placeSpace(space, { placement }).then(() => host.refreshSpaces()));
-  const toTabs: MenuItem = { label: t("appMoveToTabs"), icon: "plus", testID: "app-move-tabs", run: () => { if (full) { toast(t("appTabsFull")); return; } haptic("selection"); place("main"); } };
-  const toSpaces: MenuItem = { label: t("appMoveToSpaces"), icon: "space", testID: "app-move-spaces", run: () => { haptic("selection"); place("sidebar"); } };
-  // A hidden Space (opened from Library) can go to either; one already placed moves to the other.
-  items.push(...main ? [toSpaces] : side ? [toTabs] : [toTabs, toSpaces]);
-  if (index < 0) return items;
-  const reorder = (by: number) => () => {
+  items.push(inTabs
+    ? { label: t("appMoveOutOfTabs"), icon: "space", testID: "app-move-spaces", run: () => save({ tabs: ids.tabs.filter(item => item !== id), others: [id, ...ids.others] }) }
+    : { label: t("appMoveToTabs"), icon: "plus", testID: "app-move-tabs", run: () => save(intoTabs(ids.others.filter(item => item !== id))) });
+  const shift = (by: number) => () => {
     const next = [...list]; [next[index], next[index + by]] = [next[index + by]!, next[index]!];
-    done((async () => { for (const [order, item] of next.entries()) if ((item.order ?? 499) !== order) await host.placeSpace(item, { order }); await host.refreshSpaces(); })());
+    save(inTabs ? { tabs: next, others: ids.others } : { tabs: ids.tabs, others: next });
   };
-  if (index > 0) items.push({ label: t("museMoveUp"), icon: "sort", testID: "app-move-up", run: reorder(-1) });
-  if (index < list.length - 1) items.push({ label: t("museMoveDown"), icon: "down", testID: "app-move-down", run: reorder(1) });
-  items.push({ label: t("appHide"), icon: "eyeOff", testID: "app-hide", separatorBefore: true, run: () => {
-    done(host.placeSpace(space, { placement: "hidden" }).then(() => host.refreshSpaces()).then(() => toast(t("appHidden"))));
+  if (index > 0) items.push({ label: t("museMoveUp"), icon: "sort", testID: "app-move-up", run: shift(-1) });
+  if (index < list.length - 1) items.push({ label: t("museMoveDown"), icon: "down", testID: "app-move-down", run: shift(1) });
+  if (space) items.push({ label: t("appHide"), icon: "eyeOff", testID: "app-hide", separatorBefore: true, run: () => {
+    void host.placeSpace(space, { placement: "hidden" }).then(() => host.refreshSpaces()).then(() => { host.changed(); toast(t("appHidden")); }).catch(failed);
   } });
   return items;
 }
 export const spaceMoves = (host: ShellHost, where: Where, space: Space) => moves(host, where, spaceEntry(space, where));
 
-/** Touch: a long press opens the row's menu; the tap that ends it doesn't also open the row. */
-function longPress(target: HTMLElement, open: () => void) {
-  let timer: ReturnType<typeof setTimeout> | undefined, start: { x: number; y: number } | undefined;
-  const cancel = () => { clearTimeout(timer); timer = undefined; start = undefined; };
-  target.addEventListener("pointerdown", event => {
-    if (event.pointerType === "mouse") return;
-    start = { x: event.clientX, y: event.clientY };
-    timer = setTimeout(() => { timer = undefined; target.dataset.pressed = String(Date.now()); haptic("medium"); open(); }, 480);
-  });
-  target.addEventListener("pointermove", event => { if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) cancel(); });
-  for (const name of ["pointerup", "pointercancel", "pointerleave"] as const) target.addEventListener(name, cancel);
-  target.addEventListener("contextmenu", event => { event.preventDefault(); if (Date.now() - Number(target.dataset.pressed ?? 0) > 800) open(); });
-}
 const pressedRecently = (target: HTMLElement) => Date.now() - Number(target.dataset.pressed ?? 0) < 800;
+const offset = (y: number) => Math.abs(y) < 0.5 ? "" : `translateY(${y}px)`;
+/** Decision 0062: while a finger is pressing a row (or dragging one) the sidebar isn't redrawn under it; a redraw that waited happens once it's let go. */
+function pressing(list: HTMLElement, on: boolean, host: ShellHost) {
+  const element = list.closest<HTMLElement>(".app-sidebar");
+  if (!element) return;
+  if (on) { element.setAttribute("data-pressing", ""); return; }
+  if (!element.hasAttribute("data-pressing")) return;
+  element.removeAttribute("data-pressing");
+  if (!element.hasAttribute("data-arranging") && element.hasAttribute("data-stale")) { element.removeAttribute("data-stale"); host.changed(); }
+}
 
 function row(host: ShellHost, where: Where, entry: Entry, movable: boolean) {
   const link: HTMLAnchorElement = h("a", { href: entry.href, className: "app-row", "aria-current": entry.selected ? "page" : null, "data-testid": `app-row-${entry.id}`,
@@ -180,17 +198,223 @@ function row(host: ShellHost, where: Where, entry: Entry, movable: boolean) {
     } }, entry.glyph(22), h("span", { className: "app-row-label" }, entry.label));
   const wrap = h("div", { className: `app-row-wrap${entry.selected ? " selected" : ""}`, "data-row": entry.id }, link);
   if (!movable) return wrap;
+  // Decision 0062: a drag moves it (arrangeRows); the menu is for a mouse (right-click, or ⋯ on hover) and the keyboard (the menu key).
+  wrap.dataset.move = moveID(entry);
+  link.draggable = false;
+  for (const image of link.querySelectorAll("img")) image.draggable = false;
+  let touchedAt = 0;
+  link.addEventListener("pointerdown", event => { if (event.pointerType !== "mouse") touchedAt = Date.now(); });
+  link.addEventListener("contextmenu", event => {
+    event.preventDefault();
+    // A finger's long press lifts the row instead.
+    if (Date.now() - touchedAt < 1_500 || pressedRecently(link)) return;
+    menu(link, moves(host, where, entry));
+  });
   const more: HTMLButtonElement = h("button", { type: "button", className: "app-row-more", "aria-label": t("appRowOptions", { name: entry.label }), title: t("moreOptions"),
     "aria-haspopup": "menu", "data-testid": `app-row-more-${entry.id}`, onclick: () => menu(more, moves(host, where, entry)) }, icon("more", 18));
-  longPress(link, () => menu(link, moves(host, where, entry)));
   wrap.append(more);
   return wrap;
 }
 const section = (id: string, label: string, ...children: (Node | null)[]) =>
   h("section", { className: "app-section", "data-testid": `app-section-${id}`, "aria-label": label }, h("h3", { className: "app-section-label" }, label), ...children);
 
+/** Decision 0062 (N1–N7): Muse's way to arrange the sidebar. A long press (with a mouse, a small move) lifts a page or Space row; it follows the pointer while the
+ * other rows slide out of its way, and letting go drops it there. Main chat stays first and nothing goes below "Create a space". A row dragged into full Tabs pushes
+ * the last tab down to the top of the rest, and it comes back if the row leaves again. Escape, or the system taking the touch, puts everything back. */
+function arrangeRows(body: HTMLElement, host: ShellHost) {
+  const tabsNav = body.querySelector<HTMLElement>('[data-testid="app-section-tabs"] .app-rows'), moreNav = body.querySelector<HTMLElement>('[data-testid="app-section-spaces"] .app-rows');
+  const rule = body.querySelector<HTMLElement>(".app-more-rule"), chat = tabsNav?.querySelector<HTMLElement>('.app-row-wrap[data-row="chat"]');
+  if (!tabsNav || !moreNav || !chat) return;
+  const movable = (nav: HTMLElement) => [...nav.querySelectorAll<HTMLElement>(":scope > .app-row-wrap[data-move]")];
+  const sidebar = () => body.closest<HTMLElement>(".app-sidebar");
+  const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const order = (tabs: HTMLElement[], more: HTMLElement[]) => JSON.stringify([tabs.map(item => item.dataset.move), more.map(item => item.dataset.move)]);
+  type Press = { wrap: HTMLElement; link: HTMLElement; pointer: number; touch: boolean; x: number; y: number; timer?: ReturnType<typeof setTimeout> };
+  type Drag = { wrap: HTMLElement; link: HTMLElement; pointer: number; startY: number; lastY: number; scroll: number; origin: Map<HTMLElement, number>; tabs: HTMLElement[];
+    more: HTMLElement[]; tabsTop: number; moreTop: number; step: number; tabsBefore: number; was: string; final: { tabs: HTMLElement[]; more: HTMLElement[] }; frame: number };
+  let pending: Press | undefined, drag: Drag | undefined, settling = false;
+  // A press is let go anywhere (a mouse can leave its row before it lifts).
+  const released = (event: PointerEvent) => { if (pending?.pointer === event.pointerId) cancel(); };
+  const watch = (on: boolean) => {
+    for (const name of ["pointerup", "pointercancel"] as const) {
+      if (on) document.addEventListener(name, released, true); else document.removeEventListener(name, released, true);
+    }
+  };
+
+  // Where each row goes for the row being dragged at the nearest place it can go, with the rest sliding there.
+  const place = () => {
+    if (!drag) return;
+    const { wrap, origin, tabs, more, tabsTop, moreTop, step, tabsBefore } = drag;
+    const dy = drag.lastY - drag.startY + body.scrollTop - drag.scroll, center = origin.get(wrap)! + dy + step / 2;
+    wrap.style.transform = `translateY(${dy}px) scale(1.03)`;
+    let best = { tabs: true, index: 0, distance: Infinity };
+    for (let index = 0; index <= tabs.length; index++) {
+      const distance = Math.abs(tabsTop + index * step + step / 2 - center);
+      if (distance < best.distance) best = { tabs: true, index, distance };
+    }
+    const without = (tabs.length - tabsBefore) * step;
+    for (let index = 0; index <= more.length; index++) {
+      const distance = Math.abs(moreTop + without + index * step + step / 2 - center);
+      if (distance < best.distance) best = { tabs: false, index, distance };
+    }
+    const finalTabs = [...tabs], finalMore = [...more];
+    if (best.tabs) {
+      finalTabs.splice(best.index, 0, wrap);
+      if (finalTabs.length > tabLimit) finalMore.unshift(finalTabs.splice(finalTabs.findLastIndex(item => item !== wrap), 1)[0]!);
+    } else finalMore.splice(best.index, 0, wrap);
+    const shift = (finalTabs.length - tabsBefore) * step;
+    finalTabs.forEach((item, index) => { if (item !== wrap) item.style.transform = offset(tabsTop + index * step - origin.get(item)!); });
+    finalMore.forEach((item, index) => { if (item !== wrap) item.style.transform = offset(moreTop + shift + index * step - origin.get(item)!); });
+    if (rule) rule.style.transform = offset(shift);
+    drag.final = { tabs: finalTabs, more: finalMore };
+  };
+  // Near the sidebar's top or bottom edge, the list scrolls under the row.
+  const edges = () => {
+    if (!drag) return;
+    if (!drag.wrap.isConnected) { cancel(); return; }
+    const box = body.getBoundingClientRect(), by = drag.lastY < box.top + 44 ? -6 : drag.lastY > box.bottom - 44 ? 6 : 0;
+    if (by) { const before = body.scrollTop; body.scrollTop += by; if (body.scrollTop !== before) place(); }
+    drag.frame = requestAnimationFrame(edges);
+  };
+  const escape = (event: KeyboardEvent) => { if (drag && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancel(); } };
+  // Until a drop or cancel has settled (and the sidebar is redrawn), a new press waits.
+  const settle = (then: () => void) => { settling = true; setTimeout(() => {
+    settling = false;
+    document.removeEventListener("keydown", escape, true);
+    const element = sidebar();
+    element?.removeAttribute("data-arranging");
+    then();
+    // A redraw that waited for the drag happens now.
+    if (element?.hasAttribute("data-stale")) { element.removeAttribute("data-stale"); host.changed(); }
+  }, reduced() ? 0 : 210); };
+  const lift = () => {
+    const press = pending;
+    pending = undefined;
+    watch(false);
+    if (!press || !press.wrap.isConnected) { pressing(body, false, host); return; }
+    clearTimeout(press.timer);
+    const tabs = movable(tabsNav), more = movable(moreNav);
+    const origin = new Map([...tabs, ...more].map(item => [item, item.getBoundingClientRect().top]));
+    const step = chat.getBoundingClientRect().height + (parseFloat(getComputedStyle(tabsNav).rowGap) || 0);
+    drag = { wrap: press.wrap, link: press.link, pointer: press.pointer, startY: press.y, lastY: press.y, scroll: body.scrollTop, origin,
+      tabs: tabs.filter(item => item !== press.wrap), more: more.filter(item => item !== press.wrap), tabsTop: chat.getBoundingClientRect().top + step,
+      moreTop: more[0] ? origin.get(more[0])! : moreNav.getBoundingClientRect().top, step, tabsBefore: tabs.length, was: order(tabs, more), final: { tabs, more }, frame: 0 };
+    try { press.link.setPointerCapture(press.pointer); } catch { /* the pointer has gone: its release or cancel ends the drag */ }
+    press.link.dataset.pressed = String(Date.now());
+    haptic("medium");
+    sidebar()?.setAttribute("data-arranging", "");
+    sidebar()?.removeAttribute("data-pressing");
+    press.wrap.setAttribute("data-lifted", "");
+    document.addEventListener("keydown", escape, true);
+    place();
+    drag.frame = requestAnimationFrame(edges);
+  };
+  const cancel = () => {
+    if (pending) { clearTimeout(pending.timer); pending = undefined; watch(false); pressing(body, false, host); }
+    const current = drag;
+    if (!current) return;
+    drag = undefined;
+    cancelAnimationFrame(current.frame);
+    current.link.dataset.pressed = String(Date.now());
+    current.wrap.style.transition = reduced() ? "none" : "transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)";
+    for (const item of [current.wrap, ...current.tabs, ...current.more]) item.style.transform = "";
+    if (rule) rule.style.transform = "";
+    settle(() => { current.wrap.removeAttribute("data-lifted"); current.wrap.style.transition = ""; });
+  };
+  const drop = () => {
+    const current = drag;
+    if (!current) return;
+    drag = undefined;
+    cancelAnimationFrame(current.frame);
+    const { wrap, link, final, origin, tabsTop, moreTop, step, tabsBefore } = current;
+    const inTabs = final.tabs.includes(wrap), index = (inTabs ? final.tabs : final.more).indexOf(wrap);
+    const top = inTabs ? tabsTop + index * step : moreTop + (final.tabs.length - tabsBefore) * step + index * step;
+    link.dataset.pressed = String(Date.now());
+    wrap.style.transition = reduced() ? "none" : "transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)";
+    wrap.style.transform = offset(top - origin.get(wrap)!) || "none";
+    const moved = order(final.tabs, final.more) !== current.was;
+    if (moved) haptic("selection");
+    settle(() => {
+      wrap.removeAttribute("data-lifted");
+      if (!moved) { for (const item of [wrap, ...current.tabs, ...current.more]) { item.style.transform = ""; item.style.transition = ""; } if (rule) rule.style.transform = ""; return; }
+      void host.saveArrangement({ tabs: final.tabs.map(item => item.dataset.move!), others: final.more.map(item => item.dataset.move!) })
+        .catch(error => { toast(error instanceof Error ? error.message : String(error), "error"); host.changed(); });
+    });
+  };
+  // A lifted row's finger moves it instead of scrolling the sidebar; nothing in the sidebar starts the browser's own drag (a link or a picture).
+  body.addEventListener("touchmove", event => { if (drag) event.preventDefault(); }, { passive: false });
+  body.addEventListener("dragstart", event => event.preventDefault());
+  for (const wrap of [...movable(tabsNav), ...movable(moreNav)]) {
+    const link = wrap.querySelector<HTMLElement>(":scope > .app-row")!;
+    link.addEventListener("pointerdown", event => {
+      if (drag || settling || !event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+      cancel();
+      pending = { wrap, link, pointer: event.pointerId, touch: event.pointerType !== "mouse", x: event.clientX, y: event.clientY };
+      watch(true);
+      pressing(body, true, host);
+      if (pending.touch) pending.timer = setTimeout(lift, 420);
+    });
+    link.addEventListener("pointermove", event => {
+      if (drag) { if (event.pointerId === drag.pointer) { drag.lastY = event.clientY; place(); } return; }
+      if (!pending || event.pointerId !== pending.pointer) return;
+      const moved = Math.hypot(event.clientX - pending.x, event.clientY - pending.y);
+      if (pending.touch ? moved > 8 : moved > 4) { if (pending.touch) cancel(); else lift(); }
+    });
+    link.addEventListener("pointerup", event => {
+      if (drag?.pointer === event.pointerId) { drag.lastY = event.clientY; place(); drop(); }
+      else if (pending?.pointer === event.pointerId) cancel();
+    });
+    link.addEventListener("pointercancel", cancel);
+    link.addEventListener("lostpointercapture", () => { if (drag?.link === link) cancel(); });
+  }
+}
+
+/** Decision 0062 (N11): a long press on a side chat (a finger), a right-click or the menu key opens its menu. Rows come and go, so it listens on the list; the
+ * release that ends a long press doesn't also open the chat. */
+function pressChats(list: HTMLElement, host: ShellHost) {
+  let timer: ReturnType<typeof setTimeout> | undefined, start: { x: number; y: number } | undefined, touchedAt = 0;
+  const rowAt = (target: EventTarget | null) => (target as Element | null)?.closest?.<HTMLElement>("a.conversation-row[data-chat]") ?? null;
+  const cancel = () => { if (timer) pressing(list, false, host); clearTimeout(timer); timer = undefined; start = undefined; };
+  list.addEventListener("pointerdown", event => {
+    cancel();
+    const row = rowAt(event.target);
+    if (!row || event.pointerType === "mouse" || !event.isPrimary) return;
+    touchedAt = Date.now();
+    start = { x: event.clientX, y: event.clientY };
+    pressing(list, true, host);
+    timer = setTimeout(() => {
+      timer = undefined; start = undefined; row.dataset.pressed = String(Date.now()); haptic("medium");
+      if (row.isConnected) host.chatMenu(Number(row.dataset.chat), row);
+      pressing(list, false, host);
+    }, 480);
+  });
+  list.addEventListener("pointermove", event => { if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) cancel(); });
+  for (const name of ["pointerup", "pointercancel"] as const) list.addEventListener(name, cancel);
+  list.addEventListener("contextmenu", event => {
+    const row = rowAt(event.target);
+    if (!row) return;
+    event.preventDefault();
+    if (Date.now() - touchedAt < 1_500 || pressedRecently(row)) return;
+    host.chatMenu(Number(row.dataset.chat), row);
+  });
+  list.addEventListener("click", event => {
+    const row = rowAt(event.target);
+    if (row && pressedRecently(row)) { event.preventDefault(); event.stopPropagation(); }
+  }, true);
+}
+
+/** Decision 0062 (N11): the items of a side chat's menu, for the lifted row or the anchored menu. */
+export const chatMenuItems = (choices: (LiftChoice & { glyph: IconName })[]): MenuItem[] =>
+  choices.map(choice => ({ label: choice.label, icon: choice.glyph, testID: choice.testID, destructive: choice.destructive, run: choice.run }));
+export const openChatMenu = (row: HTMLElement, title: string, choices: (LiftChoice & { glyph: IconName })[], anchor?: HTMLElement) => {
+  if (anchor) menu(anchor, chatMenuItems(choices));
+  else liftMenu(row, title, choices, t("appChatMenu"));
+};
+
 /** Fills the sidebar; the caller fills the side chats list (`.conversation-list`). */
 export function renderSidebar(element: HTMLElement, host: ShellHost, where: Where) {
+  // Decision 0062: a row being pressed or dragged isn't redrawn under the finger; the redraw happens when it's let go.
+  if (element.hasAttribute("data-arranging") || element.hasAttribute("data-pressing")) { element.setAttribute("data-stale", ""); return; }
   const scroller = element.querySelector<HTMLElement>(".app-sidebar-scroll"), scroll = scroller?.scrollTop ?? 0;
   const { tabs, spaces } = model(host, where);
   element.classList.add("app-sidebar");
@@ -203,8 +427,11 @@ export function renderSidebar(element: HTMLElement, host: ShellHost, where: Wher
   const body = h("div", { className: "app-sidebar-scroll" },
     h("h2", { className: "app-sidebar-title", "data-testid": "app-sidebar-title", "data-muse-agent-name": "" }, host.agentName()),
     section("tabs", t("museMoreTabs"), h("nav", { className: "app-rows", "aria-label": t("museMoreTabs") }, ...tabs.map(entry => row(host, where, entry, entry.id !== "chat")))),
-    section("spaces", t("librarySpaces"), h("nav", { className: "app-rows", "aria-label": t("librarySpaces") }, ...spaces.map(entry => row(host, where, entry, true)),
-      host.spacesAvailable() ? action(t("museSpace"), "plus", "app-create-space", host.createSpace) : null)),
+    // Decision 0062: as in Muse, the rest of the pages and the Spaces sit under a divider, with no heading (they're not all Spaces).
+    h("section", { className: "app-section app-section-more", "data-testid": "app-section-spaces", "aria-label": t("appMoreSection") },
+      h("div", { className: "app-more-rule", "aria-hidden": "true" }),
+      h("nav", { className: "app-rows", "aria-label": t("appMoreSection") }, ...spaces.map(entry => row(host, where, entry, true)),
+        host.spacesAvailable() ? action(t("museSpace"), "plus", "app-create-space", host.createSpace) : null)),
     connectors ? section("connectors", t("museConnectors"), h("nav", { className: "app-rows", "aria-label": t("museConnectors") },
       ...connectors.map(item => {
         const glyph = h("span", { className: "app-connector-icon", "aria-hidden": "true" }, icon("plug", 18));
@@ -217,6 +444,8 @@ export function renderSidebar(element: HTMLElement, host: ShellHost, where: Wher
       }),
       action(t("appAddConnector"), "plus", "app-add-connector", () => { location.hash = host.connectorsHref; }))) : null,
     section("side", t("museSideChats"), h("nav", { className: "conversation-list", "data-testid": "conversation-list", "aria-label": t("museSideChats") })));
+  pressChats(body.querySelector<HTMLElement>(".conversation-list")!, host);
+  arrangeRows(body, host);
   const searchButton = h("button", { type: "button", className: "app-search", "data-testid": "app-search", "aria-label": t("museSearch"),
     onclick: () => { haptic("selection"); host.closeSidebar(); host.search(); } }, icon("search", 18), h("span", {}, t("museSearch")));
   const bar = h("div", { className: "app-sidebar-bar", "data-testid": "app-sidebar-bar" },
@@ -233,7 +462,9 @@ export function renderSidebar(element: HTMLElement, host: ShellHost, where: Wher
 export function updateTabbar(current: HTMLElement | null, host: ShellHost, where: Where) {
   const bar = current ?? h("nav", { className: "app-tabbar", "data-testid": "app-tabbar" }, h("span", { className: "app-tab-indicator", "aria-hidden": "true" }));
   bar.setAttribute("aria-label", t("museMoreTabs"));
-  const items = model(host, where).tabs.slice(0, maxTabs);
+  const items = model(host, where).tabs;
+  // Decision 0062 (N9): with only Main chat in Tabs there's no tab bar.
+  document.documentElement.toggleAttribute("data-no-tabbar", items.length < 2);
   const signature = items.map(item => [item.id, item.label, item.href].join("\u0000")).join("\n");
   if (bar.dataset.signature !== signature) {
     bar.dataset.signature = signature;

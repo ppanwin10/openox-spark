@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunOutcome, type StreamUpdate } from "@openox/agent/linux";
-import { localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, followThroughEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { type AppNavigation, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, followThroughEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, localMachines, machinePrefix, withSendTimes, withoutMachine } from "./providers";
 import { MediaClient } from "./media";
@@ -125,6 +125,8 @@ export class Host {
   private timer?: ReturnType<typeof setTimeout>;
   private watcher?: ReturnType<typeof setInterval>;
   private settingsWrites: Promise<void> = Promise.resolve();
+  /** Decision 0062: arrangements of the app shell's Tabs, one at a time. */
+  private arranging: Promise<void> = Promise.resolve();
   readonly dataControls: DataControls;
   readonly globalSearch = new GlobalSearch(this);
   private contentPhase: "open" | "holding" | "resuming" | "failed" = "open";
@@ -309,6 +311,43 @@ export class Host {
 
   route(group: string) { return Object.hasOwn(this.vm?.routes ?? {}, group) ? this.vm!.routes[group] : undefined; }
   async attachedServices(conversationId: number) { return await this.vm?.functions.attachedServices?.(conversationId) ?? []; }
+  /** Decision 0062: saves the app shell's arrangement, and gives each Space in it the matching placement (main in Tabs, sidebar below) and order, so the classic
+   * pages agree. Hidden Spaces stay hidden; Spaces no longer there are skipped. */
+  async arrangeNavigation(arrangement: AppNavigation) {
+    // One at a time (quick moves, two devices), each Space placed on its current revision.
+    const run = this.arranging.then(async () => {
+      const library = this.profile.library, known = new Set((await library.listSpaces()).map(space => space.id));
+      let moved = false;
+      try {
+        for (const [list, placement] of [[arrangement.tabs, "main"], [arrangement.others, "sidebar"]] as const) {
+          for (const [order, id] of list.entries()) {
+            if (!id.startsWith("space:") || !known.has(id.slice(6))) continue;
+            const space = await library.getSpace(id.slice(6)), current = space.placement ?? (space.pinned ? "sidebar" : "hidden");
+            if (current === "hidden" || (current === placement && space.order === order)) continue;
+            await library.updateSpace(space.id, { expectedRevision: space.revision, placement, order });
+            moved = true;
+          }
+        }
+        await this.updateSettings({ appNavigation: arrangement });
+      } finally { if (moved) this.emit({ type: "library" }); }
+    });
+    this.arranging = run.catch(() => {});
+    return run;
+  }
+
+  /** Decision 0062: archive or unarchive a chat. Archiving first moves its recurring tasks to Main chat; unarchiving leaves them there. */
+  async archiveConversation(id: number, archived: boolean) {
+    if (archived) {
+      const summary = await this.profile.summary(id);
+      // Its recurring tasks move to Main chat, which is started for them if there's none yet (only when there are any).
+      if (!summary.mainChat) await this.vm?.functions.conversationArchived?.(id, async () => {
+        const choice = this.defaultModel();
+        return (await this.profile.mainConversation(choice ? { createWith: choice } : {})).id;
+      });
+    }
+    await this.profile.setArchived(id, archived);
+    this.logs.info("conversation", `${archived ? "archive" : "unarchive"} conversation=${id}`);
+  }
   async invokeSkill(name: string, conversationId: number) { return await this.vm?.invokeSkill(name, conversationId); }
 
   subscribe(listener: (event: HostEvent) => void) {

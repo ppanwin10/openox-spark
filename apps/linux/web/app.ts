@@ -5,7 +5,7 @@ import { firstRun } from "./onboarding";
 import { clearForegroundNotices, closeReadNotifications, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
 import { hostText, locale, t } from "./i18n";
-import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
+import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
@@ -65,7 +65,7 @@ import { closeDesktopView, renderDesktop, saveMacPassword, unlockFromHere, type 
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
-import { appHeader, haptic, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Connector, type ShellHost, type Where } from "./app-shell";
+import { appHeader, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type Connector, type ShellHost, type Where } from "./app-shell";
 import { closePressMenu, pressMessages } from "./message-press";
 import type { InboxNotice, ProactiveConversation, Space } from "@openox/agent/linux";
 import { noticeConversationID } from "../../../packages/agent/src/adapters/linux/notice-target";
@@ -74,7 +74,9 @@ import type { SearchTarget } from "../src/search-contract";
 import { clearMessageActions, closeMessageMenus, messageControls, messageMoreButton, updateMessageControls, type MessageActionHost } from "./message-actions";
 import type { MessageActionsView, MessageRef, MessageSource, MessageTarget, SubmissionProof } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 
-type Summary = { id: number; title: string; model: ModelChoice | null; createdAt: number; lastActivity: number | null; unread: boolean; favorite: boolean; busy: boolean; temporary?: boolean; background?: boolean; recallOff?: boolean };
+type Summary = { id: number; title: string; model: ModelChoice | null; createdAt: number; lastActivity: number | null; unread: boolean; favorite: boolean; busy: boolean; temporary?: boolean; background?: boolean; recallOff?: boolean;
+  /** Decision 0062. */
+  archived?: boolean };
 type Kind = { type: string; [key: string]: unknown };
 type Block = { id: string; createdAt: number; kind: Kind };
 type Prompt = { id: string; prompt: string; options: string[] };
@@ -509,18 +511,10 @@ function modelSelect(current: ModelChoice | null, disabled: boolean | "busy" | "
   if (!configured.length) return h("a", { href: "#/settings/models", className: "model-chip", "data-testid": testID }, h("span", { className: "model-name" }, t("addModel")));
   // Decision 0061 (M4, T3): on a phone, choosing a model is a sheet. While a reply runs (the Host can't change it then) it still opens, says why, and greys the rows out.
   if (phoneKit()) {
-    const listed = (provider: string, model: string) => configured.some(item => item.id === provider && item.models.some(entry => entry.id === model));
-    const chosen = (provider: string, model: string) => current?.provider === provider && current.modelId === model;
-    const open = () => actionSheet({ testID: `${testID}-sheet`, title: t("model"),
-      ...disabled ? { note: t(disabled === "unavailable" ? "modelUnavailableNote" : "modelBusyNote") } : {},
-      groups: [
-        ...current && !listed(current.provider, current.modelId) ? [{ rows: [{ label: current.modelId, testID: "model-option-current", checked: true, disabled: true, run() {} }] }] : [],
-        ...configured.map(provider => ({ ...configured.length > 1 ? { label: provider.name } : {}, rows: provider.models.map(model => ({
-          label: model.name, testID: `model-option-${provider.id}-${model.id}`, checked: chosen(provider.id, model.id), disabled: !!disabled, keepsTyping: true,
-          run: () => { if (!chosen(provider.id, model.id)) onchange({ provider: provider.id, modelId: model.id }); } })) }))] });
     return h("button", { type: "button", className: "model-chip", "aria-haspopup": "dialog", "aria-label": `${t("model")}: ${modelName(current)}`, "data-testid": testID,
       // Keeps the message box's focus, so the keyboard can come back after a choice (K8).
-      onmousedown: (event: Event) => event.preventDefault(), onclick: open }, h("span", { className: "model-name" }, modelName(current)), icon("expand", 16));
+      onmousedown: (event: Event) => event.preventDefault(), onclick: () => modelSheet(current, disabled, onchange, testID) },
+    h("span", { className: "model-name" }, modelName(current)), icon("expand", 16));
   }
   const select = h("select", { className: "model-select", "aria-label": t("model"), disabled: !!disabled || !configured.length, "data-testid": testID },
     !configured.length ? h("option", { value: "" }, t("noModels")) : null,
@@ -537,12 +531,59 @@ function modelSelect(current: ModelChoice | null, disabled: boolean | "busy" | "
   return h("label", { className: "model-chip" }, h("span", { className: "model-name" }, modelName(current)), icon("expand", 16), select);
 }
 
+/** Decision 0061 (M4, T3): the model sheet. `field`, when given, is the message box to hand the keyboard back to (decision 0062: opened from "+", which already
+ * lowered it). */
+function modelSheet(current: ModelChoice | null, disabled: boolean | "busy" | "unavailable", onchange: (choice: ModelChoice) => void, testID: string, field?: HTMLElement | null) {
+  const configured = state.settings?.providers.filter(provider => provider.configured && provider.models.length) ?? [];
+  const listed = (provider: string, model: string) => configured.some(item => item.id === provider && item.models.some(entry => entry.id === model));
+  const chosen = (provider: string, model: string) => current?.provider === provider && current.modelId === model;
+  return actionSheet({ testID: `${testID}-sheet`, title: t("model"), ...field !== undefined ? { field } : {},
+    ...disabled ? { note: t(disabled === "unavailable" ? "modelUnavailableNote" : "modelBusyNote") } : {},
+    groups: [
+      ...current && !listed(current.provider, current.modelId) ? [{ rows: [{ label: current.modelId, testID: "model-option-current", checked: true, disabled: true, run() {} }] }] : [],
+      ...configured.map(provider => ({ ...configured.length > 1 ? { label: provider.name } : {}, rows: provider.models.map(model => ({
+        label: model.name, testID: `model-option-${provider.id}-${model.id}`, checked: chosen(provider.id, model.id), disabled: !!disabled, keepsTyping: true,
+        run: () => { if (!chosen(provider.id, model.id)) onchange({ provider: provider.id, modelId: model.id }); } })) }))] });
+}
+/** The open chat's model, whether it can change now, and changing it (a new chat's model is kept until it's sent). */
+function chatModel() {
+  const id = state.route.name === "chat" ? state.route.id : null;
+  const view = state.view && state.view.summary.id === (id ?? PENDING) ? state.view : null;
+  const unavailable = museMode() && id !== null && state.unavailableChats.has(id);
+  const current = view?.summary.model ?? state.draftModel ?? state.settings?.defaultModel ?? null;
+  const disabled: boolean | "busy" | "unavailable" = view?.busy ? "busy" : unavailable ? "unavailable" : false;
+  const change = (choice: ModelChoice) => {
+    if (id === null) { state.draftModel = choice; renderConversationHeader(); return; }
+    void api(`/api/conversations/${id}`, { method: "PATCH", json: { model: choice } }).then(() => loadView(), error => { failed(error); renderConversationHeader(); });
+  };
+  return { current, disabled, change, unavailable };
+}
+/** Decision 0062 (P1): "+" › Model, naming the current model (or Add a model when there's none). */
+function modelChoice(run: () => void) {
+  const configured = state.settings?.providers.some(provider => provider.configured && provider.models.length) ?? false;
+  return configured ? { label: t("model"), icon: "model" as const, testID: "plus-model", detail: modelName(chatModel().current), run }
+    : { label: t("addModel"), icon: "model" as const, testID: "plus-model", run: () => go("#/settings/models") };
+}
+/** Decision 0062 (P1): with a mouse, "+" › Model lists the models with the current one ticked; while a reply runs it says why instead. */
+function modelMenu(anchor: HTMLElement) {
+  const { current, disabled, change } = chatModel();
+  const configured = state.settings?.providers.filter(provider => provider.configured && provider.models.length) ?? [];
+  if (!configured.length) { go("#/settings/models"); return; }
+  if (disabled) { toast(t(disabled === "unavailable" ? "modelUnavailableNote" : "modelBusyNote")); return; }
+  const chosen = (provider: string, model: string) => current?.provider === provider && current.modelId === model;
+  menu(anchor, configured.flatMap((provider, group) => provider.models.map((model, index) => ({ label: model.name, checked: chosen(provider.id, model.id),
+    separatorBefore: group > 0 && index === 0, testID: `model-option-${provider.id}-${model.id}`,
+    run: () => { if (!chosen(provider.id, model.id)) change({ provider: provider.id, modelId: model.id }); } }))), { className: "attach-menu model-menu" });
+}
+
 const offered = (settings: Settings, choice: ModelChoice | null) => !!choice && settings.providers.some(provider => provider.id === choice.provider && provider.configured
   && provider.models.some(model => model.id === choice.modelId));
 
 async function loadSettings() {
   const previousEpoch = state.settings?.contentEpoch;
   state.settings = await api<Settings>("/api/settings");
+  // Decision 0062: an arrangement on its way to the Host stays shown until the Host has it.
+  if (arranging) state.settings.appNavigation = arranging;
   if (previousEpoch !== undefined && state.settings.contentEpoch !== undefined && previousEpoch !== state.settings.contentEpoch) {
     reloadContent(); return;
   }
@@ -557,7 +598,9 @@ async function loadSettings() {
     // The iPhone app (build 7+) lets the page reach under the status bar; the page keeps its controls clear of it.
     nativeShell()?.edgeToEdge?.(appShell());
     if (appShell()) trackInput();
+    lockZoom(appShell());
   }
+  if (appShell()) carryOverArrangement();
   if (!proactiveMode()) { foregroundRequest++; clearForegroundNotices(); }
   applyMuseAccent(museMode());
   storeReplyProofs(true);
@@ -565,6 +608,44 @@ async function loadSettings() {
   takeCarried();
   if (!offered(state.settings, state.draftModel)) state.draftModel = state.settings.defaultModel;
   main?.querySelector(".workspace-context-bar")?.replaceWith(workspaceContext());
+}
+/** Decision 0062 (Z1): in the app shell the page itself doesn't zoom: the iPhone app honours the page's limit, and phone browsers have the gesture refused. Screen
+ * sharing, files, photos and diagrams zoom on their own. */
+let viewportBase: string | undefined, gesturesRefused = false;
+const refuseGesture = (event: Event) => { if (appShell() && fingerOnly.matches) event.preventDefault(); };
+function lockZoom(on: boolean) {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+  if (meta) { viewportBase ??= meta.content; meta.content = on ? `${viewportBase}, maximum-scale=1, user-scalable=no` : viewportBase; }
+  if (on && !gesturesRefused) { gesturesRefused = true; for (const name of ["gesturestart", "gesturechange"]) document.addEventListener(name, refuseGesture, { passive: false }); }
+}
+/** Decision 0062: the arrangement being saved (shown meanwhile), and saving it. The Host keeps it for every device and puts its Spaces in the same places. */
+let arranging: Arrangement | null = null;
+async function saveArrangement(next: Arrangement) {
+  arranging = next;
+  if (state.settings) state.settings.appNavigation = next;
+  // The Spaces take their new places here at once too (the Host does the same), so nothing jumps while it answers.
+  const spaces = new Map([...state.mainSpaceTabs, ...state.pinnedSpaces].map(space => [`space:${space.id}`, space])), placed = new Set([...next.tabs, ...next.others]);
+  const unplaced = (list: typeof state.pinnedSpaces) => list.filter(space => !placed.has(`space:${space.id}`));
+  [state.mainSpaceTabs, state.pinnedSpaces] = [[...next.tabs.flatMap(id => spaces.get(id) ?? []), ...unplaced(state.mainSpaceTabs)],
+    [...next.others.flatMap(id => spaces.get(id) ?? []), ...unplaced(state.pinnedSpaces)]];
+  refreshAppShell(true);
+  try { await api("/api/settings/app-navigation", { method: "PUT", json: next }); }
+  catch (error) {
+    if (arranging === next) arranging = null;
+    // The Host's own arrangement and Spaces come back.
+    await Promise.all([loadSettings().catch(() => {}), loadPinnedSpaces().catch(() => {})]);
+    refreshAppShell(true);
+    throw error;
+  }
+  if (arranging === next) arranging = null;
+}
+/** Decision 0062: where this device kept its pages (decision 0056) is carried over once, when the Host has no arrangement yet. */
+let carried = false;
+function carryOverArrangement() {
+  if (carried || !state.settings || state.settings.appNavigation !== null || !localPlacement()) return;
+  carried = true;
+  const placement = pagePlacement(shellHost.pages().map(page => page.key));
+  void saveArrangement({ tabs: placement.tabs.slice(0, 4), others: [...placement.tabs.slice(4), ...placement.spaces] }).catch(() => { carried = false; });
 }
 function proactiveMode() { return museMode() && state.settings?.features?.proactiveAgent === true; }
 function reloadContent() {
@@ -1059,7 +1140,7 @@ function connectEvents() {
     const { epoch } = JSON.parse((event as MessageEvent).data) as { epoch: number };
     if (Number.isSafeInteger(epoch) && epoch >= 0 && epoch !== state.settings?.contentEpoch) reloadContent();
   });
-  events.addEventListener("settings", () => { macUnlock = undefined; void loadSettings().then(() => { refreshSettings(); renderConversationHeader(); refreshComputerPage("status", "agent"); }).catch(() => {}); });
+  events.addEventListener("settings", () => { macUnlock = undefined; void loadSettings().then(() => { refreshSettings(); renderConversationHeader(); refreshComputerPage("status", "agent"); refreshAppShell(); }).catch(() => {}); });
   events.addEventListener("devices", () => { void checkSession(); refreshSettings("security"); refreshComputerPage("devices"); });
   events.addEventListener("skills", () => { refreshSettings("profile"); refreshSkills(); if (state.review?.available) refreshReview(); });
   events.addEventListener("pages", () => {
@@ -1240,6 +1321,8 @@ function syncDrawer() {
     // Phones: the open sidebar is modal; the page card behind it only closes it.
     for (const element of [main, workbench?.element, shellHeader?.element, shellTabbar]) element?.toggleAttribute("inert", !wide.matches && state.drawer);
     shellHeader?.update();
+    // Decision 0062: a toast showing moves onto the open sidebar's bottom bar, or back above the page's box as it closes.
+    if (document.querySelector("body > .toasts")?.childElementCount) placeToasts();
   }
 }
 
@@ -1397,19 +1480,32 @@ function renderSidebarList() {
     const shownBadge = mainChat?.querySelector(".muse-chat-notice-count, .dot");
     const badge = state.mainChatID === null ? null : indicator(state.mainChatID, state.conversations.some(item => item.id === state.mainChatID && item.unread));
     if (shownBadge?.outerHTML !== badge?.outerHTML) { shownBadge?.remove(); if (badge) mainChat?.append(badge); }
-    const sides = shown.filter(item => item.id !== state.mainChatID && (!proactiveMode() || !item.background));
+    // Decision 0062: archived chats leave the app shell's Side chats (Data controls lists them); pinned ones come first from the Host.
+    const shell = appShell();
+    const sides = shown.filter(item => item.id !== state.mainChatID && (!proactiveMode() || !item.background) && !(shell && item.archived));
     const existing = new Map<string, HTMLElement>();
+    const rowOf = (entry: HTMLElement) => entry.matches("a") ? entry : entry.querySelector<HTMLElement>(":scope > a")!;
     for (const child of [...list.children]) {
-      if (child instanceof HTMLElement && child.matches("a.conversation-row") && child.dataset.testid) existing.set(child.dataset.testid, child);
+      const row = child instanceof HTMLElement ? shell ? child.matches(".chat-row-wrap") ? rowOf(child) : null : child.matches("a.conversation-row") ? child : null : null;
+      if (row?.dataset.testid) existing.set(row.dataset.testid, child as HTMLElement);
       else child.remove();
     }
     let at: Element | null = list.firstElementChild;
     for (const item of sides) {
       const key = `conversation-${item.id}`, badge = counts.has(item.id) ? `n${counts.get(item.id)}` : item.unread ? "u" : "";
-      const signature = [item.title || t("untitled"), item.id === current, item.busy, badge].join("\u0000");
-      let row = existing.get(key);
+      const signature = [item.title || t("untitled"), item.id === current, item.busy, badge, shell && item.favorite].join("\u0000");
+      let entry = existing.get(key);
       existing.delete(key);
-      if (!row) row = h("a", { href: `#/c/${item.id}`, "data-testid": key, onclick: () => closeDrawer() }, h("span", { className: "row-title" }));
+      if (!entry) {
+        const link = h("a", { href: `#/c/${item.id}`, className: "conversation-row", "data-testid": key, ...shell ? { "data-chat": String(item.id), draggable: "false" } : {},
+          onclick: () => closeDrawer() }, h("span", { className: "row-title" }));
+        // Decision 0062 (N11): with a mouse, the row's ⋯ shows on hover.
+        const more: HTMLButtonElement | null = shell ? h("button", { type: "button", className: "app-row-more", "aria-haspopup": "menu", title: t("moreOptions"),
+          "aria-label": t("appRowOptions", { name: item.title || t("untitled") }), "data-testid": `chat-more-${item.id}`,
+          onclick: () => shellHost.chatMenu(item.id, link, more!) }, icon("more", 18)) : null;
+        entry = more ? h("div", { className: "app-row-wrap chat-row-wrap", "data-chat": String(item.id) }, link, more) : link;
+      }
+      const row = rowOf(entry);
       if (row.dataset.signature !== signature) {
         row.dataset.signature = signature;
         row.className = `conversation-row${item.id === current ? " active" : ""}`;
@@ -1418,11 +1514,13 @@ function renderSidebarList() {
         if (title.textContent !== (item.title || t("untitled"))) title.textContent = item.title || t("untitled");
         const spinner = row.querySelector(":scope > .ox-loader");
         if (item.busy && !spinner) title.after(loader(12)); else if (!item.busy) spinner?.remove();
-        row.querySelector(":scope > .muse-chat-notice-count, :scope > .dot")?.remove();
+        for (const old of row.querySelectorAll(":scope > .muse-chat-notice-count, :scope > .dot, :scope > .chat-pin")) old.remove();
+        if (shell && item.favorite) row.append(h("span", { className: "chat-pin", role: "img", "aria-label": t("appPinned"), "data-testid": `chat-pinned-${item.id}` }, icon("pin", 14)));
         const mark = indicator(item.id, item.unread);
         if (mark) row.append(mark);
+        entry.querySelector<HTMLElement>(":scope > .app-row-more")?.setAttribute("aria-label", t("appRowOptions", { name: item.title || t("untitled") }));
       }
-      if (row !== at) list.insertBefore(row, at); else at = at.nextElementSibling;
+      if (entry !== at) list.insertBefore(entry, at); else at = at.nextElementSibling;
     }
     for (const stale of existing.values()) stale.remove();
     // Rich pages: an unsent new side chat is shown selected at the top until it's saved as a real chat.
@@ -1800,7 +1898,7 @@ function refreshAppShell(force = false) {
   if (state.route.name !== "chat") updatePresence(null);
   if (!sidebar) return;
   const signature = JSON.stringify([where, museAgentName(museHost), state.pinnedSpaces.map(space => [space.id, space.name, space.revision]),
-    state.mainSpaceTabs.map(space => [space.id, space.name, space.revision]), shellConnectors, localStorage.getItem("ox.appNav"), locale]);
+    state.mainSpaceTabs.map(space => [space.id, space.name, space.revision]), shellConnectors, state.settings?.appNavigation ?? null, localPlacement(), locale]);
   if (!force && signature === shellSignature && sidebar.querySelector(".app-sidebar-scroll")) return;
   // As the rail did on each page, re-read the agent's name and avatar.
   if (force) initMuseNav(museHost);
@@ -1839,10 +1937,67 @@ const shellHost: ShellHost = {
   settings: () => go("#/settings"),
   newChat: () => go("#/side"),
   createSpace: startSpaceCreation,
-  placeSpace: async (space, patch) => { await api(`/api/spaces/${encodeURIComponent(space.id)}`, { method: "PATCH", json: { expectedRevision: space.revision, ...patch } }); },
+  // A placement isn't content: if the Space changed meanwhile (an arrangement just reordered it), it's placed again on its current revision.
+  placeSpace: async (space, patch) => {
+    const place = (revision: number) => api(`/api/spaces/${encodeURIComponent(space.id)}`, { method: "PATCH", json: { expectedRevision: revision, ...patch } });
+    try { await place(space.revision); }
+    catch (error) {
+      if (!(error instanceof APIError) || error.status !== 409) throw error;
+      await place((await api<Space>(`/api/spaces/${encodeURIComponent(space.id)}`)).revision);
+    }
+  },
   refreshSpaces: () => loadPinnedSpaces(),
   changed: () => refreshAppShell(true),
+  arrangement: () => state.settings?.appNavigation ?? null,
+  saveArrangement,
+  chatMenu: (id, row, anchor) => {
+    const chat = state.conversations.find(item => item.id === id);
+    if (!chat || id === state.mainChatID) return;
+    openChatMenu(row, chat.title || t("untitled"), [
+      { label: t("rename"), glyph: "pencil", icon: icon("pencil", 20), testID: "chat-rename", run: () => void renameChat(id) },
+      { label: t(chat.favorite ? "appUnpin" : "appPin"), glyph: "pin", icon: icon("pin", 20), testID: "chat-pin", run: () => void pinChat(id, !chat.favorite) },
+      { label: t("appArchive"), glyph: "archive", icon: icon("archive", 20), testID: "chat-archive", run: () => void archiveChat(id) },
+      { label: t("delete"), glyph: "trash", icon: icon("trash", 20), testID: "chat-delete", destructive: true, run: () => void deleteSideChat(id) },
+    ], anchor);
+  },
 };
+
+/** Decision 0062 (N12–N15): the side chat menu's actions. */
+async function renameChat(id: number) {
+  const current = state.conversations.find(item => item.id === id)?.title ?? "";
+  const title = await ask({ title: t("appRenameChat"), input: { value: current, label: t("appChatTitle") }, confirm: t("save") });
+  if (!title?.trim() || title.trim() === current) return;
+  await api(`/api/conversations/${id}`, { method: "PATCH", json: { title } }).then(() => { if (shownId() === id) void loadView(); scheduleList(); }, failed);
+}
+async function pinChat(id: number, favorite: boolean) {
+  await api(`/api/conversations/${id}`, { method: "PATCH", json: { favorite } }).then(() => scheduleList(), failed);
+}
+/** After archiving or deleting the chat that's open, Main chat opens; in the app shell an open sidebar stays open over it, as in Muse. */
+let keepDrawer = false;
+function leftChat(id: number) {
+  conversationsRequest++;
+  state.conversations = state.conversations.filter(item => item.id !== id);
+  renderSidebarList();
+  scheduleList();
+  if (shownId() !== id) return;
+  state.view = null;
+  keepDrawer = appShell() && state.drawer;
+  try { go("#/main", true); } finally { keepDrawer = false; }
+  if (appShell() && state.drawer) syncDrawer();
+}
+async function archiveChat(id: number) {
+  if (!await formDialog({ title: t("appArchiveTitle"), message: t("appArchiveBody"), confirm: t("appArchive"), testID: "dialog",
+    submit: async () => { await api(`/api/conversations/${id}`, { method: "PATCH", json: { archived: true } }); } })) return;
+  leftChat(id);
+  toast(t("appArchived"));
+}
+async function deleteSideChat(id: number) {
+  if (!await formDialog({ title: t("appDeleteSideTitle"), message: t("appDeleteSideBody"), confirm: t("delete"), destructive: true, testID: "dialog",
+    submit: async () => { await api(`/api/conversations/${id}`, { method: "DELETE" }); } })) return;
+  viewCache.delete(id);
+  leftChat(id);
+  toast(t("appDeleted"));
+}
 
 function promptContext(pending: boolean): PromptContext {
   const host = state.settings?.host.id ?? "";
@@ -1945,15 +2100,13 @@ function renderConversationHeader() {
   if (!header) return;
   const id = state.route.name === "chat" ? state.route.id : null;
   const view = state.view && state.view.summary.id === (id ?? PENDING) ? state.view : null;
-  const unavailable = museMode() && id !== null && state.unavailableChats.has(id);
-  const model = view?.summary.model ?? state.draftModel ?? state.settings?.defaultModel ?? null;
-  const picker = modelSelect(model, view?.busy ? "busy" : unavailable ? "unavailable" : false, choice => {
-    if (id === null) { state.draftModel = choice; renderConversationHeader(); return; }
-    void api(`/api/conversations/${id}`, { method: "PATCH", json: { model: choice } }).then(() => loadView(), error => { failed(error); renderConversationHeader(); });
-  }, "model-picker");
+  const { current: model, disabled, change, unavailable } = chatModel();
+  // Decision 0062: in the app shell the model is chosen from "+" and a chat's actions are in the sidebar, so the header has neither.
+  const shell = appShell();
+  const picker = shell ? null : modelSelect(model, disabled, change, "model-picker");
   if (museMode()) {
     const focused = header.contains(document.activeElement) ? (document.activeElement as HTMLElement)?.dataset.testid : undefined;
-    const more = id === null || unavailable ? null : h("button", { type: "button", className: "icon-button", "aria-label": t("moreOptions"), title: t("moreOptions"),
+    const more = id === null || unavailable || shell ? null : h("button", { type: "button", className: "icon-button", "aria-label": t("moreOptions"), title: t("moreOptions"),
       "data-testid": "conversation-menu", onclick: (event: Event) => conversationMenu(id, event.currentTarget as HTMLElement) }, icon("more"));
     header.replaceChildren(h("header", { className: "topbar chat-bar muse-chat-header" },
       h("div", { className: "topbar-start" }, ...sidebarButtons()),
@@ -2146,18 +2299,23 @@ function renderComposer(id: number | null) {
   const row = h("div", { className: "composer-row" });
   const attachButton: HTMLButtonElement = h("button", { type: "button", className: "icon-button composer-attach", "aria-label": t("attach"), title: t("attach"), "aria-haspopup": "menu", "data-testid": "attach",
     onmousedown: (event: Event) => event.preventDefault(),
-    onclick: () => appShell() && !wide.matches ? plusSheet({ field: textarea, opener: attachButton, picked: typing => { refocus = typing; },
+    onclick: () => appShell() && !wide.matches ? plusSheet({ field: textarea, opener: attachButton, picked: typing => { refocus = typing; wasTyping = typing; },
       tiles: [...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "plus-camera", run: () => choose("camera", camera) }] : []),
         { label: t("photos"), icon: "image", testID: "plus-photos", run: () => choose("photos", images) }],
       rows: [{ label: t("plusAddFiles"), icon: "clip", testID: "plus-files", run: () => choose("files", picker) },
         { label: t("plusAddVideos"), icon: "playCircle", testID: "plus-videos", run: () => choose("videos", videos) },
-        { label: t("services"), icon: "plug", testID: "plus-services", run: () => { refocus = false; startMention(); } }] })
+        { label: t("services"), icon: "plug", testID: "plus-services", run: () => { refocus = false; startMention(); } },
+        // Decision 0062 (P1): the model, with the current one named; its sheet hands the keyboard back as "+" would have.
+        modelChoice(() => { refocus = false; const { current, disabled, change } = chatModel(); modelSheet(current, disabled, change, "plus-model", wasTyping ? textarea : null); })] })
       : menu(attachButton, [
         ...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "attach-camera", run: () => camera.click() }] : []),
         { label: t("photos"), icon: "image", testID: "attach-photos", run: () => photos.click() },
         { label: t("files"), icon: "clip", testID: "attach-files", run: () => picker.click() },
         { label: t("services"), icon: "plug", testID: "attach-services", run: () => startMention() },
+        ...appShell() ? [(({ detail, ...choice }) => ({ ...choice, label: detail ? `${choice.label} · ${detail}` : choice.label, testID: "attach-model", separatorBefore: true }))(
+          modelChoice(() => modelMenu(attachButton)))] : [],
       ], { className: "attach-menu", focus: document.activeElement !== textarea }) }, icon("plus", 22));
+  let wasTyping = false;
   let box: HTMLElement | null = null;
   const insert = (text: string, key: string) => {
     const join = (value: string) => {
@@ -3924,6 +4082,21 @@ const settingsHost: SettingsHost = {
   openPage: id => leaveSettings(() => openViewer(id)),
   presentPage: id => openViewer(id, undefined, document.querySelector<HTMLElement>('[data-testid="settings"]') ?? document.body),
   importConversation: file => void importPackage(file),
+  // Decision 0062 (N16): archived chats, newest activity first.
+  archivedChats: () => appShell() ? {
+    list: async () => (await api<{ items: Summary[] }>("/api/conversations")).items.filter(item => item.archived)
+      .sort((a, b) => (b.lastActivity ?? b.createdAt) - (a.lastActivity ?? a.createdAt)),
+    open: id => leaveSettings(() => go(`#/c/${id}`)),
+    unarchive: async id => { await api(`/api/conversations/${id}`, { method: "PATCH", json: { archived: false } }); toast(t("appUnarchived")); scheduleList(); },
+    remove: async id => {
+      if (!await formDialog({ title: t("appDeleteSideTitle"), message: t("appDeleteSideBody"), confirm: t("delete"), destructive: true, testID: "dialog",
+        submit: async () => { await api(`/api/conversations/${id}`, { method: "DELETE" }); } })) return false;
+      viewCache.delete(id);
+      leftChat(id);
+      toast(t("appDeleted"));
+      return true;
+    },
+  } : null,
   startConversation: domain => leaveSettings(() => {
     if (!state.pendingServices.includes(domain)) state.pendingServices = [...state.pendingServices, domain];
     if (state.route.name === "chat" && state.route.id === null && main?.querySelector(".composer")) { renderServiceChips(); updateComposer(); }
@@ -4008,7 +4181,7 @@ function route() {
     openDrawer();
     return;
   }
-  closeDrawer();
+  if (!keepDrawer) closeDrawer();
   const here = (id: number | null) => state.route.name === "chat" && state.route.id === id;
   if (temporaryID !== null && !here(temporaryID)) discardTemporary();
   if (!here(null) || state.route.name === "chat" && state.route.main) state.temporaryDraft = false;

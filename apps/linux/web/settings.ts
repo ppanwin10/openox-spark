@@ -12,7 +12,7 @@ import { openTailscaleGuide, pairQR, phoneGuide, phoneRoute, type PhoneSetup } f
 import { removeMacPassword, saveMacPassword, setComputerUse, setRemoteControl, type ComputerUseStatus, type DesktopStatus } from "./desktop";
 import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
-import { mountDataControls } from "./data-controls";
+import { mountDataControls, type ArchivedChats } from "./data-controls";
 import { mountConnectors } from "./connectors";
 import { mountPermissions } from "./permissions";
 
@@ -23,6 +23,8 @@ export type Provider = { id: string; name: string; configured: boolean; custom: 
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
+  /** Decision 0062: the app shell's Tabs and the rest, kept on the Host (null before the first one). */
+  appNavigation?: { tabs: string[]; others: string[] } | null;
   features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; appShell?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
@@ -57,6 +59,8 @@ export interface SettingsHost {
   startConversation(domain: string): void;
   /** Decision 0056: with the app shell, Help & support lists the keyboard shortcuts the rail's menu used to. */
   shortcuts?(): void;
+  /** Decision 0062: with the app shell, Data controls lists archived chats. */
+  archivedChats?(): ArchivedChats | null;
 }
 
 const primaryTabs: SettingsTab[] = ["general", "connections", "models", "profile", "security", "about"];
@@ -619,7 +623,10 @@ function museExternal(target: HTMLElement) {
 }
 
 function museData(target: HTMLElement, settings: Settings, live: () => boolean) {
-  if (settings.features?.dataControls === true) { dataPage = mountDataControls(target, settings, live, richSettings() ? { title: text => heading(text ?? tabLabel("data"), !!text) } : undefined); return; }
+  if (settings.features?.dataControls === true) {
+    dataPage = mountDataControls(target, settings, live, richSettings() ? { title: text => heading(text ?? tabLabel("data"), !!text) } : undefined, host.archivedChats?.() ?? undefined);
+    return;
+  }
   swap(target, group(null, row({ title: t("museDataOwner"), description: t("museDataOwnerBody") })),
     group(null, row({ title: t("museDataIncomplete"), description: t("museDataIncompleteBody") }),
       drill(t("settingsProfile"), "", () => host.show("profile"), "muse-data-profile")),

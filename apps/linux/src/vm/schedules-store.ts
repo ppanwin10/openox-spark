@@ -234,6 +234,22 @@ export class ScheduleStore {
     });
   }
 
+  /** Decision 0062: archiving a chat moves its recurring tasks to Main chat. One-time ones, follow-throughs, Goal checks and Space updates stay as they are.
+   * `to` is asked only when there's something to move (it may start Main chat); without one, nothing moves and the archive is refused. */
+  moveRecurring(from: number, to: () => Promise<number | null>) {
+    return this.mutate(async schedules => {
+      const moving = schedules.filter(schedule => schedule.conversationId === from && schedule.recurrence.type !== "once" && schedule.followThrough === undefined
+        && schedule.goal === undefined && schedule.space === undefined && !["completed", "expired"].includes(schedule.state));
+      if (!moving.length) return 0;
+      const target = await to();
+      if (target === null) throw new OxError("unavailable", "Add a model in Settings first: this chat's recurring tasks need Main chat to move to.");
+      if (target === from) return 0;
+      for (const schedule of moving) schedule.conversationId = target;
+      await this.save(schedules);
+      return moving.length;
+    });
+  }
+
   delete(id: string) {
     return this.mutate(async schedules => {
       ScheduleStore.find(schedules, id);

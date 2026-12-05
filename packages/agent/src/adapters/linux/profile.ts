@@ -124,6 +124,8 @@ export interface ConversationSummary {
   mainChat?: true;
   /** The user asked that this chat not be used as context in their other chats. */
   recallOff?: true;
+  /** Decision 0062: archived; the app shell lists it under Data controls › Archived chats instead of Side chats. */
+  archived?: true;
 }
 export interface PendingPrompt { id: string; prompt: string; options: string[]; allowsCustomAnswer: boolean; requiresApp: boolean; secure?: boolean }
 export interface RunOutcome { outcome: "completed" | "failed" | "cancelled"; text?: string; error?: string }
@@ -1418,6 +1420,7 @@ export class LinuxProfile {
       unread: item.unread, favorite: item.favorite, busy: this.busy(id), temporary: item.metadata.temporary === true,
       ...(typeof item.metadata.backgroundGoal === "string" || item.metadata.discoveryRun === true ? { background: true as const } : {}),
       ...(item.metadata.recallOff === true ? { recallOff: true as const } : {}),
+      ...(item.metadata.archived === true ? { archived: true as const } : {}),
       ...(item.metadata.mainChat === true ? { mainChat: true as const } : {}) };
   }
 
@@ -1779,6 +1782,23 @@ export class LinuxProfile {
     await this.runtime.harness.commit(async tx => {
       const fields = (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields;
       if (use) delete fields.recallOff; else fields.recallOff = true;
+    }, context);
+    this.changed(id);
+  }
+
+  /** Decision 0062: Pin is the chat's favorite flag, which the conversation list already sorts first. */
+  async setFavorite(id: number, favorite: boolean) {
+    await this.summary(id);
+    await this.runtime.conversations.present(this.reference(id), { favorite });
+    this.changed(id);
+  }
+
+  /** Decision 0062: an archived chat stays on the Host; the app shell shows it under Data controls › Archived chats instead of Side chats. */
+  async setArchived(id: number, archived: boolean) {
+    if (archived && (await this.summary(id)).mainChat) throw new OxError("invalid_argument", "Main chat can't be archived.");
+    await this.runtime.harness.commit(async tx => {
+      const fields = (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields;
+      if (archived) fields.archived = true; else delete fields.archived;
     }, context);
     this.changed(id);
   }

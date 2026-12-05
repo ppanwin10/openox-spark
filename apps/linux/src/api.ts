@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
-import { appShellEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
+import { appNavigationOf, appShellEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { machineURL } from "./host";
@@ -189,6 +189,7 @@ async function settings(host: Host) {
     ...(quietDiscoveryAvailable() ? { quietDiscovery: quietDiscoveryEnabled(host.settings) } : {}),
     ...(museParityEnabled() ? { features: { museParity: true, ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, secureStore: true, dataControls: true, connectors: true, permissions: true,
       ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}) } } : {}),
+    ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     defaultModel: host.defaultModel() ?? null, providers: host.providers.catalog(), custom: host.settings.custom ?? null,
     customKey: host.providers.hasKey(customProviderID),
     machines: localMachines(host.settings).map(machine => ({ id: machine.id, name: machine.name ?? null, baseUrl: machine.baseUrl, models: machine.models, images: !!machine.images,
@@ -263,13 +264,22 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   if (!action) {
     if (method === "GET") return json(await conversationView(host, id));
     if (method === "PATCH") {
-      const body = await payload<{ title?: unknown; model?: unknown; recall?: unknown }>(request);
+      const body = await payload<{ title?: unknown; model?: unknown; recall?: unknown; favorite?: unknown; archived?: unknown }>(request);
+      // Decision 0062: Pin and Archive, from the app shell's side chat menu.
+      if (body.favorite !== undefined || body.archived !== undefined) {
+        if (!appShellEnabled()) throw new HTTPError(400, "Pinning and archiving chats aren't available on this Host.");
+        if ((body.favorite !== undefined && typeof body.favorite !== "boolean") || (body.archived !== undefined && typeof body.archived !== "boolean")) {
+          throw new HTTPError(400, "Send favorite and archived as true or false.");
+        }
+      }
       if (body.recall !== undefined) {
         if (typeof body.recall !== "boolean" || !richAnswersEnabled()) throw new HTTPError(400, "Recent chats aren't used on this Host.");
         await host.profile.setRecall(id, body.recall);
       }
       if (typeof body.title === "string") await host.profile.rename(id, body.title);
       if (body.model) await host.profile.setModel(id, host.providers.validChoice(body.model));
+      if (typeof body.favorite === "boolean") await host.profile.setFavorite(id, body.favorite);
+      if (typeof body.archived === "boolean") await host.archiveConversation(id, body.archived);
       return json(await host.profile.summary(id));
     }
     if (method === "DELETE") { await host.profile.remove(id); return json({ deleted: true }); }
@@ -479,6 +489,12 @@ async function settingsRoute(host: Host, request: Request, parts: string[]) {
     return json({ host: { id: host.settings.profile.id, name: host.hostID }, current: connectionOrigin(request),
       profile: host.settings.profile, local: host.localConnection, outside: host.settings.connections?.outside ?? null,
       ...(nativeAppsEnabled() ? { phone: { address: host.publicOrigin, port: host.localPort, platform: process.platform } } : {}) });
+  }
+  if (parts[0] === "app-navigation" && parts.length === 1 && method === "PUT" && appShellEnabled()) {
+    const arrangement = appNavigationOf(await payload(request));
+    if (!arrangement) throw new HTTPError(400, "Send the tabs after Main chat (at most four) and the other pages and Spaces, each once.");
+    await host.arrangeNavigation(arrangement);
+    return json({ appNavigation: host.settings.appNavigation });
   }
   if (parts[0] === "models" && parts.length === 1 && method === "GET") return json(await host.servedModels());
   if (parts[0] === "default-model" && method === "PUT") {

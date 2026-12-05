@@ -3288,6 +3288,10 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] body > .toasts { position: fixed; z-index: 70; left: 12px; right: 12px; bottom: var(--kit-toast-bottom, calc(var(--app-bottom, 0px) + 8px));
   max-width: 560px; margin: 0 auto; padding: 0; pointer-events: none; }
 :root[data-app-shell] body > .toasts > * { pointer-events: auto; }
+/* Decision 0062: with a phone's sidebar open, toasts sit on its bottom bar as short pills centred in the sidebar (Muse's "Side chat archived") */
+:root[data-app-shell] body > .toasts[data-over-sidebar] { left: var(--kit-toast-left); right: auto; width: var(--kit-toast-width); max-width: none; margin: 0; padding: 0 16px;
+  justify-items: center; transform: translateY(50%); }
+:root[data-app-shell] body > .toasts[data-over-sidebar] > .toast { max-width: 100%; box-shadow: 0 6px 20px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.45)); }
 /* T2: the reconnecting pill: centred, with centred text, just below the header so it covers none of its controls (centred with margins, so it can use the full width) */
 :root[data-app-shell] .offline { left: 0; right: 0; top: calc(var(--app-top) + 6px); width: fit-content; max-width: calc(100vw - 32px); margin-inline: auto; transform: none;
   text-align: center; }
@@ -3324,3 +3328,49 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .select-text { max-height: 50dvh; overflow-y: auto; padding: 2px; font-size: 16px; line-height: 24px; white-space: pre-wrap; overflow-wrap: anywhere;
   -webkit-user-select: text; user-select: text; }
 :root[data-app-shell] .press-layer:focus { outline: none; }
+
+/* Decision 0062: Muse's sidebar. The rest of the pages and the Spaces sit under a divider of their own (it slides while a row is dragged across it); a lifted row
+   follows the finger while the others slide aside; a side chat's long press lifts it with its menu; with only Main chat there's no tab bar. */
+:root[data-app-shell] .app-section.app-section-more { border-top: 0; padding-top: 0; }
+/* Scrolled, the list fades under the status bar and the bottom bar instead of running into the clock or showing through the glass (the title and the last row,
+   scrolled to the end, stay clear of both fades). */
+:root[data-app-shell] .app-sidebar-scroll {
+  -webkit-mask-image: linear-gradient(to bottom, transparent var(--app-safe-top), #000 calc(var(--app-safe-top) + 18px), #000 calc(100% - var(--app-safe-bottom) - 84px), transparent calc(100% - var(--app-safe-bottom) - 58px));
+  mask-image: linear-gradient(to bottom, transparent var(--app-safe-top), #000 calc(var(--app-safe-top) + 18px), #000 calc(100% - var(--app-safe-bottom) - 84px), transparent calc(100% - var(--app-safe-bottom) - 58px)); }
+:root[data-app-shell] .app-more-rule { height: 1px; margin: 0 0 10px; background: var(--outline); }
+:root[data-app-shell] .app-row-wrap[data-move] > .app-row { touch-action: pan-y; }
+:root[data-app-shell] .app-sidebar[data-arranging] :is(.app-row-wrap[data-move]:not([data-lifted]), .app-more-rule) { transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
+:root[data-app-shell] .app-row-wrap[data-lifted] { z-index: 5; }
+:root[data-app-shell] .app-row-wrap[data-lifted] > .app-row { border-radius: 999px; background: light-dark(#FFFFFF, #3A3A3E); box-shadow: 0 10px 28px light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.5)); }
+:root[data-app-shell] .app-sidebar[data-arranging] .app-row-more { opacity: 0 !important; }
+:root[data-app-shell] .app-sidebar .conversation-row { -webkit-user-select: none; user-select: none; }
+:root[data-app-shell] :is(.app-row, .app-sidebar .conversation-row), :root[data-app-shell] :is(.app-row, .app-sidebar .conversation-row) * { -webkit-user-drag: none; }
+:root[data-app-shell] .chat-pin { display: inline-flex; flex: none; color: var(--text-tertiary, var(--text-secondary)); }
+@media (hover: hover) and (pointer: fine) { :root[data-app-shell] .chat-row-wrap:hover > .conversation-row { padding-right: 44px; } }
+:root[data-app-shell] .press-lift.row-lift { display: flex; align-items: center; padding: 0 14px; box-sizing: border-box; border-radius: 999px; background: light-dark(#FFFFFF, #3A3A3E);
+  box-shadow: 0 10px 30px light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.5)); color: var(--text); font: 500 16px/22px var(--font); transform-origin: left center; }
+:root[data-app-shell] .row-lift-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell] .press-menu.row-menu { box-sizing: border-box; width: min(250px, calc(100vw - 24px)); min-width: 0; }
+:root[data-app-shell] .press-item.danger, :root[data-app-shell] .press-item.danger svg { color: light-dark(#D63A2B, #FF6961); }
+:root[data-app-shell][data-no-tabbar] { --app-bottom: calc(var(--app-safe-bottom) + var(--app-tabbar-gap)); }
+:root[data-app-shell][data-no-tabbar] .shell.app-shell > .app-tabbar { display: none !important; }
+@media (min-width: 900px) {
+  :root[data-app-shell][data-no-tabbar] .shell.app-shell[data-collapsed="true"] { --app-page-bottom: 0px; }
+  :root[data-app-shell][data-no-tabbar] .shell.app-shell[data-collapsed="true"]:not([data-context]) .composer-wrap { padding-bottom: 18px; }
+}
+:root[data-app-shell] .plus-sheet .plus-row-detail { flex: none; max-width: 50%; margin-left: auto; overflow: hidden; color: var(--text-secondary); font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell] .archived-list { padding: 4px 0; }
+:root[data-app-shell] .archived-row { display: flex; align-items: center; gap: 4px; padding-right: 8px; }
+:root[data-app-shell] .archived-open { flex: 1; min-width: 0; padding: 10px 0 10px 16px; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+:root[data-app-shell] .archived-open .setting-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell] .archived-row .icon-button.danger { color: var(--danger); }
+:root[data-app-shell] .feed-image-viewer.feed-image-full { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
+  border-radius: 0; background: #000; }
+:root[data-app-shell] .feed-image-viewer.feed-image-full::backdrop { background: #000; }
+:root[data-app-shell] .feed-image-full .feed-image-stage { position: absolute; inset: 0; }
+:root[data-app-shell] .feed-image-full img { display: block; max-width: none; max-height: none; margin: auto; border-radius: 0; }
+:root[data-app-shell] .feed-image-close { position: absolute; z-index: 2; top: calc(var(--safe-top, 0px) + 10px); right: 12px; width: 40px; height: 40px; border-radius: 50%;
+  background: rgb(255 255 255 / 0.16); color: #FFFFFF; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-app-shell] .app-sidebar[data-arranging] :is(.app-row-wrap[data-move], .app-more-rule) { transition: none; }
+}

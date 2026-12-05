@@ -4104,6 +4104,59 @@ The rules (L1–L12, K1–K9, S1–S8, D1–D4, M1–M4, T1–T3) are in the bus
 - **Review:** dictating in a card squeezed the recording strip beside the controls, because the card's layout outranked the rule that hides them while recording. The card layout now applies only when the box isn't recording; AS-52 checks it.
 - **On the iPhone** (AS-53, the journey's recording at 60 frames a second): the card grew from the bottom edge and the text glided, but almost all of it in the first frame. The timing is now Muse's measured curve: 0.18 s, an ease-out cubic.
 
+**The app shell, seventh round: tabs, the side chat menu, the model and zoom (2026-12-04, AS-54–AS-66, decision 0062):** the owner asked, with Muse recordings from 17:36, 17:39 and 17:42 PT:
+- move the model choice out of the top right, with a suggestion where;
+- "why the whole app can be zoomed in/out with the two fingers? shouldn't the zoomed in/out only applied to the screen sharing?";
+- no ⋯ at the top right, only the functions Muse has for chats in the sidebar (its long press);
+- Tabs the person arranges: pages and Spaces move in and out (not side chats), Main chat stays, at most five, the tab bar follows them, and with only Main chat there's no tab bar.
+
+The rules (N1–N18, Z1, Z2, P1, P2, and T1 for toasts over the sidebar) are in the business repo's `plans/personal-agent/app-shell-interaction-rules.md`.
+
+**Behind `OPENOX_MUSE_APP_SHELL`:**
+- **The model** is a row in "+" with the model's name, opening the model sheet (phones), or Model in the "+" menu (wide screens). The header has no model chip and no ⋯.
+- **Zoom on phones:** the viewport has `maximum-scale=1, user-scalable=no`, and gesture events are refused on finger-only screens. Screen sharing, files, photos and diagrams keep their own zoom; a Feed photo opens full screen with the file viewer's zoom.
+- **Side chats** (`pressLayer()` and `liftMenu()` in `web/overlay-kit.ts`; a message's long press now uses the same layer):
+  - a long press (a right-click, or the row's ⋯ on hover or by Tab) lifts the row over the dim with Rename, Pin or Unpin, Archive and Delete;
+  - Pin is the chat's favorite flag, sorted first, with a pin mark;
+  - Archive asks Muse's question, moves the chat's recurring schedules to Main chat (starting Main chat only when there are some), and hides the chat from Side chats; Settings › Data controls › Archived chats opens, unarchives or deletes it;
+  - Delete asks and removes the chat;
+  - "Side chat archived" and "Side chat deleted" sit on the sidebar's bottom bar, and the sidebar stays open; an open chat is replaced by Main chat behind it.
+- **Tabs** (`arrangeRows()` in `web/app-shell.ts`):
+  - a long press lifts a page or Space row (a mouse drags at once), and the others slide aside;
+  - dragging into full Tabs pushes the last tab to the top of the rest, live, and back if the row leaves again in the same drag;
+  - rows stop after Main chat and above "Create a space"; Escape cancels;
+  - the Move menu (right-click or ⋯) does the same with a mouse or keyboard;
+  - with only Main chat there's no tab bar, and the message box sits at the bottom.
+- **Host:** a chat's PATCH takes `favorite` and `archived`. `PUT /api/settings/app-navigation` keeps the arrangement (at most four tabs after Main chat), runs one at a time, and sets each Space's placement and order so the classic pages agree. A device's earlier local arrangement is carried over once.
+- **Gate off:** unchanged (the header's model and ⋯, zoom, no new PATCH fields, the new route 404).
+
+**Execution:**
+- **Chromium** (`app-shell.test.ts`): new AS-56, AS-57/58, AS-59/60, AS-59b, AS-61/62/63 and AS-65; AS-05/64 rewritten for the arrangement kept on the Host and a mouse drag; the earlier cases now expect the model in "+". Screenshots reviewed.
+- **Testing found and fixed:**
+  - a side chat's row drawn without its class at first, which stopped the sidebar starting;
+  - the pin mark hidden by the unread mark;
+  - Data controls' Archived chats not redrawn;
+  - a Space's placement refused after its revision changed (now tried once more);
+  - Spaces jumping back until the Host answered (now moved at once);
+  - redraws under a pressing finger (now held until it's let go).
+- **Code review** found these, each fixed with a case that fails without its fix:
+  - a press during a drop's settle;
+  - the browser's own drag of a row's image;
+  - a press released off its row;
+  - two arrangements at once (now one at a time, each Space read again);
+  - a failed save leaving the Spaces moved;
+  - archiving with no Main chat;
+  - a keyboard click swallowed by the press layer;
+  - new attributes on rows with the gate off.
+  - A second look found one more: archiving started Main chat even with nothing to move.
+- **Mutations:** 28 caught. Two survived at first, and their cases were strengthened: archived chats listed again after a fresh load (AS-59/60 now reloads), and arrangements not taken one at a time (AS-65 now overlaps two in the Host). A two-finger guard on the shared screen, added during the iPhone run, turned out to exist already (since 0049) and was removed.
+- **iPhone journey AS-66** (the real app on the Simulator, recorded, session evidence `journey-as7`), English light and Chinese dark: 37/37. Drags use raw touches (this idb companion has no drag-and-drop or multi-touch), so pinches are checked in Chromium only. Reviewed against the Muse recordings, frame by frame:
+  - the lift, the menu, the dialogs, the slide aside, the live push-out, the tab bar following and no tab bar matched;
+  - scrolled, the sidebar's list ran under the status bar's clock and showed through the bottom bar's glass; it now fades under both (N18);
+  - the toasts spanned the screen across the sidebar's edge, and archiving the open chat closed the sidebar; as in Muse, they now sit on the sidebar's bottom bar and the sidebar stays open (T1, N14, N15).
+- **Regression:** type check clean; `app-shell.test.ts` 42 pass, 3 skipped; the other eleven web and Host UI suites 121 pass; the workspace suite 366/368 before the toast change (which only touches the app shell), and the two order-dependent tests pass alone.
+- **Not run:** a physical iPhone (the drag's feel, haptics, a real pinch on screen sharing). The Mac app still magnifies with a trackpad pinch (`allowsMagnification`), an open question in 0062.
+
 **Uploads, fifth round (2026-12-04, AS-35, decision 0056):** the owner asked: "Increase the OpenOx file upload size limit (to at least 1 GB) so video recordings and large files aren't blocked." An iPhone screen recording had failed with "File exceeds size limit": the Host let audio and video in up to 200 MB, but its file store refused anything over 32 MiB.
 - **Limit:** with `OPENOX_MUSE_APP_SHELL`, a chat attachment of any type, and a Files upload into the Profile, can be up to 1 GiB. Folders shared from the computer keep 32 MiB. Over 1 GiB is refused with "Files are limited to 1 GiB", from the declared size or as soon as the bytes pass it. A refused or abandoned upload leaves nothing behind.
 - **Host:** the body streams to a staging file, then is published like any other write. A file of 200 KiB or less takes the old path, so text is still decoded. The server accepts bodies up to 1.25 GiB so the Host's own message is shown; every other route keeps its own limit.
