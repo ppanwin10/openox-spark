@@ -119,6 +119,21 @@ extension AppModel {
             }
         case "render-notice":
             ComputerBridge.shared.debugRenderNotice(to: URL(fileURLWithPath: value))
+        case "cover":
+            // Decision 0071 (FC-07): one of this app's own windows left over another app's control, shown without taking focus; "off" removes it.
+            // The value is "<x>,<y>,<width>,<height>" in display points from the top left.
+            DebugCover.window?.orderOut(nil)
+            DebugCover.window = nil
+            let numbers = value.split(separator: ",").compactMap { Double($0) }
+            if numbers.count == 4, let screen = NSScreen.screens.first {
+                let window = NSWindow(contentRect: NSRect(x: numbers[0], y: screen.frame.maxY - numbers[1] - numbers[3], width: numbers[2], height: numbers[3]),
+                                      styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.backgroundColor = .systemOrange
+                window.orderFrontRegardless()
+                DebugCover.window = window
+            }
+            record("cover: \(value)")
         default:
             return false
         }
@@ -171,6 +186,10 @@ extension AppModel {
         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file)
     }
 }
+@MainActor private enum DebugCover {
+    static var window: NSWindow?
+}
+
 extension WKWebView {
     /// Automation runs while the Mac is locked, when macOS reports every window hidden and WebKit stops rendering pages.
     func keepRenderingForAutomation() {

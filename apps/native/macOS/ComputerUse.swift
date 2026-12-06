@@ -95,11 +95,16 @@ final class DesktopAgent {
             }
             if action == "type", element.secure { return Self.failure("secure_field") }
             target = element
-            point = CGPoint(x: (frame.midX - display.minX) / display.width, y: (frame.midY - display.minY) / display.height)
+            // Decision 0071: a key, or text into the control that already has focus, needs no point (nothing is clicked); otherwise a point inside the
+            // element that its own app shows, so another window over part of it doesn't refuse the step.
+            let focused = DesktopOutline.attribute(element.element, kAXFocusedAttribute) as? Bool == true
+            point = action == "press" || action == "type" && focused ? nil : Self.visiblePoint(in: frame, display: display, checked: checked)
         } else if let x = (message["x"] as? NSNumber)?.doubleValue, let y = (message["y"] as? NSNumber)?.doubleValue {
             point = CGPoint(x: x, y: y)
         }
         if let checked, let aim = action == "scroll" ? point ?? CGPoint(x: 0.5, y: 0.5) : point, let refused = Self.owner(at: aim, checked: checked) { return refused }
+        // What typing or a key does to the focused control's value is reported with the result (decision 0071).
+        var before: String?? = nil
         switch action {
         case "click", "double_click", "right_click":
             guard let point else { return Self.failure("failed", "Say where to click.") }
@@ -112,10 +117,12 @@ final class DesktopAgent {
             }
             if stopped() { return Self.failure("stopped") }
             if DesktopOutline.focusIsSecure() { return Self.failure("secure_field") }
+            before = .some(DesktopOutline.focusedValue())
             input.handle(["type": "text", "text": text])
         case "press":
             guard let key = message["key"] as? String, !key.isEmpty else { return Self.failure("failed", "Say which key to press.") }
             if Self.typesText(key), DesktopOutline.focusIsSecure() { return Self.failure("secure_field") }
+            before = .some(DesktopOutline.focusedValue())
             input.handle(["type": "key", "key": key])
         case "scroll":
             let at = point ?? CGPoint(x: 0.5, y: 0.5)
@@ -147,8 +154,34 @@ final class DesktopAgent {
             AXUIElementSetMessagingTimeout(root, 1)
             return DesktopOutline.element(root, kAXFocusedWindowAttribute).flatMap { DesktopOutline.string($0, kAXTitleAttribute) }
         }
-        let data: [String: Any] = ["app": front.map(DesktopOutline.describe) as Any? ?? NSNull(), "window": window.map { ["title": $0] } as Any? ?? NSNull()]
+        var data: [String: Any] = ["app": front.map(DesktopOutline.describe) as Any? ?? NSNull(), "window": window.map { ["title": $0] } as Any? ?? NSNull()]
+        data["focused"] = DesktopOutline.focusedSummary() as Any? ?? NSNull()
+        if case .some(let value) = before {
+            let now = DesktopOutline.focusedValue()
+            if value != nil || now != nil { data["changed"] = value != now }
+        }
         return ["ok": true, "data": data]
+    }
+
+    /// Decision 0071: the first point inside an element (the centre, then around it) that its own app shows; the centre when none is, which the step's
+    /// check then refuses, naming what covers it.
+    private static func visiblePoint(in frame: CGRect, display: CGRect, checked: pid_t?) -> CGPoint {
+        let spots: [(CGFloat, CGFloat)] = [(0.5, 0.5), (0.5, 0.3), (0.5, 0.7), (0.3, 0.5), (0.7, 0.5), (0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]
+        let points = spots.map { CGPoint(x: (frame.minX + frame.width * $0.0 - display.minX) / display.width, y: (frame.minY + frame.height * $0.1 - display.minY) / display.height) }
+        guard let checked else { return points[0] }
+        return points.first { owner(at: $0, checked: checked) == nil } ?? points[0]
+    }
+
+    /// Decision 0071: which of OpenOx's windows covers a point: its floating notice ("notice", above normal windows) or one of its windows ("window").
+    private static func ownCovering(at point: CGPoint) -> String {
+        let display = CGDisplayBounds(CGMainDisplayID())
+        let at = CGPoint(x: display.minX + display.width * point.x, y: display.minY + display.height * point.y)
+        let own = Int(ProcessInfo.processInfo.processIdentifier)
+        for window in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [] where window[kCGWindowOwnerPID as String] as? Int == own {
+            guard let bounds = window[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: bounds), rect.contains(at) else { continue }
+            return (window[kCGWindowLayer as String] as? Int ?? 0) > 0 ? "notice" : "window"
+        }
+        return "window"
     }
 
     private func click(at point: CGPoint, button: String, times: Int) {
@@ -195,7 +228,7 @@ final class DesktopAgent {
     private static func owner(at point: CGPoint, checked: pid_t, drop: Bool = false) -> [String: Any]? {
         var pid: pid_t = 0
         guard let element = element(at: point), AXUIElementGetPid(element, &pid) == .success, pid != checked else { return nil }
-        if pid == ProcessInfo.processInfo.processIdentifier { return failure("own_app") }
+        if pid == ProcessInfo.processInfo.processIdentifier { return failure("own_app", ownCovering(at: point)) }
         guard let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular else { return nil }
         return failure(drop ? "drop_other_app" : "other_app", app.localizedName)
     }

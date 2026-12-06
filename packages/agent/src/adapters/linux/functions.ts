@@ -12,7 +12,7 @@ import { discoveryContracts } from "./discovery-contracts";
 import { identityContracts } from "./identity-contracts";
 import { networkContracts } from "./network-contracts";
 import { browserJobContracts } from "./browser-job-contracts";
-import { computerUseContracts } from "./computer-use-contracts";
+import { computerUseContracts, fastComputerUseContracts } from "./computer-use-contracts";
 import { fileContracts } from "./file-contracts";
 import { searchContracts } from "./search-contracts";
 
@@ -134,7 +134,10 @@ const namedBrowser = new Map<string, Contract>();
 const productSchema = { type: "object", description: "The product and price this page publishes for search engines (shopping Hosts).", properties: { name: { type: "string" }, brand: { type: "string" }, url: { type: "string" }, image: { type: "string" },
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
-function contractFor(name: string, supported: ReadonlySet<string>) {
+/** Contract variants a Host's gates choose. */
+export type ContractOptions = { fastComputerUse?: boolean };
+function contractFor(name: string, supported: ReadonlySet<string>, options: ContractOptions = {}) {
+  if (options.fastComputerUse && Object.hasOwn(fastComputerUseContracts, name)) return fastComputerUseContracts[name as keyof typeof fastComputerUseContracts] as unknown as Contract;
   const contract = catalog[name]!;
   if (name === "ox.web.fetch" && supported.has("ox.shop.search")) {
     const output = contract.outputSchema as unknown as { properties: Record<string, unknown> };
@@ -201,18 +204,18 @@ export function functionCatalog(names: readonly string[]) {
   ].join("\n");
 }
 
-export function scriptContracts(names: readonly string[]): Record<string, Contract | null> {
+export function scriptContracts(names: readonly string[], options: ContractOptions = {}): Record<string, Contract | null> {
   const supported = new Set(names);
   return Object.fromEntries(Object.keys(catalog).filter(name => (!name.startsWith("ox.todo.") && !Object.hasOwn(reviewContracts, name) && !Object.hasOwn(watchContracts, name)
     && !Object.hasOwn(goalContracts, name) && !Object.hasOwn(libraryContracts, name) && !Object.hasOwn(discoveryContracts, name) && !Object.hasOwn(identityContracts, name)
     && !Object.hasOwn(networkContracts, name) && !Object.hasOwn(browserJobContracts, name) && !Object.hasOwn(computerUseContracts, name) && !Object.hasOwn(fileContracts, name) && !Object.hasOwn(searchContracts, name)) || supported.has(name))
-    .sort().map(name => [name, supported.has(name) ? contractFor(name, supported) : null]));
+    .sort().map(name => [name, supported.has(name) ? contractFor(name, supported, options) : null]));
 }
 
-export function checkedCall(name: string, args: unknown, supported: ReadonlySet<string>) {
+export function checkedCall(name: string, args: unknown, supported: ReadonlySet<string>, options: ContractOptions = {}) {
   if (!catalog[name]) throw new OxError("invalid_argument", `Unknown function: ${name}`, "Use only functions listed by ox.help().");
   if (!supported.has(name)) throw new OxError("not_supported", `${name} is not available on this Linux Host`, "Tell the user this capability is unavailable on this Host, or continue with the functions listed by ox.help().");
-  const schema = contractFor(name, supported).inputSchema;
+  const schema = contractFor(name, supported, options).inputSchema;
   if (!Value.Check(schema, args)) {
     const errors = [...Value.Errors(schema, args)].slice(0, 5).map(error => `${error.instancePath || "/"} ${error.message}`).join("; ");
     throw new OxError("invalid_argument", `${name}: ${errors}`, `Retry with arguments that match this input schema: ${JSON.stringify(schema)}`);

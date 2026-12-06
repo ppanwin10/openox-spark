@@ -6,6 +6,7 @@ import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import { encryptedTransport } from "../../../../../apps/linux/src/auth";
+import { FollowThroughRuns } from "../../../../../apps/linux/src/vm/follow-through";
 
 // Decision 0049, computer use C1–C3 (CU-01–14): an in-process Host, the scripted model and a synthetic bridge with a fixture desktop.
 const screen = "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAQKADAAQAAAABAAAAKAAAAAD/wAARCAAoAEADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwAJCQkJCQkQCQkQFhAQEBYeFhYWFh4mHh4eHh4mLiYmJiYmJi4uLi4uLi4uNzc3Nzc3QEBAQEBISEhISEhISEhI/9sAQwELDAwSERIfEREfSzMqM0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tL/90ABAAE/9oADAMBAAIRAxEAPwD3Csq41e3hbYgLkenSrV+StnIRwdtcTXiZpmE8O1CnuzuwuHjUvKR0P9u/9Mv1/wDrUf27/wBMv1/+tUT6KyRGTzAcLnGKw68yvjsdRsqrtf0OqnQoT+H9Tof7d/6Zfr/9aj+3f+mX6/8A1q56txNFZ4hJ5gGVzjFFDHY6tdUne3oFShQh8X6mhb6vbzNscFCfXpWrXn1dtYEtZxk8nbXp5XmE8Q3CpujlxWHjTtKJ/9D2TUP+PKT6VxVdvfKWtJFUZO2uIr5TPV+9j6HrYD4WSebKRtLNj0ya6WZLX7MxFsQdp52jjiuWrUfV7p4zGQuCMHj/AOvXFgsTTgpqq99tLm9enKTjymrClr9mUm2JO0c7RzxXNebKBtDNj0ya0E1e6SMRgLgDA4/+vWXRjcTTmoKk9t9LBQpyi5cwV2un/wDHlH9K4qu3sVK2kasMHbXbkS/ey9DDH/Cj/9H3Gsu40m1nbeuUJ9On5VqUVjWoU6q5akblwnKDvFmD/YSf89D+X/16P7CT/nofy/8Ar1vUVyf2Xhf5Pxf+Zt9aq/zGD/YSf89D+X/16P7CT/nofy/+vW9RR/ZeF/k/F/5h9aq/zGXb6TawNvbLkevT8q1KKK66NCnSXLTjYxnOU3eTP//Z";
@@ -57,15 +58,32 @@ const apps: Record<string, { app: ReturnType<typeof app>; window: string; elemen
 };
 const opens: Record<string, string> = { "Setup.pkg": "Installer" };
 
-type Desktop = ((command: Command) => Reply) & { show(name: string): void; hold(on: boolean): void };
+type Desktop = ((command: Command) => Reply) & { show(name: string): void; hold(on: boolean): void;
+  /** Decision 0071: typing has no effect (a field that ignores it); the next step is refused as covered by OpenOx's notice or window, or as OpenOx itself;
+   * a secure field's value is sent as if the Mac app leaked it; the focused control is another process's (a panel); a look right after a step fails with
+   * the error given. */
+  stuck(on: boolean): void; cover(kind: "notice" | "window" | "self" | undefined): void; leaky(on: boolean): void; foreign(on: boolean): void;
+  blind(error: string | false): void };
 
 /** The fixture desktop: QA Notes in front; QA Vault opens with its secure field focused, like an unlock window; a click on the Dock (the bottom edge) brings QA Mail forward,
  * the Dock's Trash is its bottom-right corner, and a window of QA Vault shows at the left edge. Like the Mac app, it refuses a step checked against another app
  * (front_changed) unless it may bring that app back, a drag onto the Trash that wasn't approved, a drag that would end in another app's window, and a key that
  * types into a secure field. `show` brings another app forward; `hold` keeps it there. */
 function desktop(): Desktop {
-  let front = "QA Notes", focus: string | undefined, held = false;
+  let front = "QA Notes", focus: string | undefined, held = false, stuck = false, covered: "notice" | "window" | "self" | undefined, leaky = false, foreign = false,
+    blind: string | false = false, last = "";
+  // Like the Mac app (decision 0071): each field's value, the focused control after a step, and whether typing or a key changed it.
+  const values = new Map(Object.values(apps).flatMap(entry => entry.elements.filter(item => typeof item.value === "string").map(item => [String(item.id), String(item.value)])));
+  const focusedOf = () => {
+    const item = apps[front]!.elements.find(element => element.id === focus);
+    if (!item) return null;
+    return { role: item.role, label: item.label, ...item.secure ? { secure: true } : {},
+      ...(!item.secure || leaky) && values.has(String(item.id)) ? { value: values.get(String(item.id)) } : {}, pid: foreign ? 999 : apps[front]!.app.pid };
+  };
   const handle = (command: Command): Reply => {
+    const previous = last;
+    last = String(command.op);
+    if (command.op === "observe" && blind && previous === "act") return { ok: false, error: blind, message: "The outline couldn't be read." };
     if (command.op === "observe") {
       const current = apps[front]!;
       return { ok: true, data: { app: current.app, window: { title: current.window }, display: { width: 1440, height: 900 },
@@ -86,17 +104,23 @@ function desktop(): Desktop {
         if (apps[front]!.app.pid !== command.pid) return { ok: false, error: "front_changed", message: apps[front]!.app.name };
       }
       const current = apps[front]!;
+      if (covered) return { ok: false, error: "own_app", ...covered === "self" ? {} : { message: covered } };
       if (command.action === "drag" && Number(command.toX) >= 0.95 && Number(command.toY) >= 0.97 && command.trash !== true) return { ok: false, error: "trash" };
       if (command.action === "drag" && Number(command.toX) <= 0.05 && front !== "QA Vault") return { ok: false, error: "drop_other_app", message: "QA Vault" };
       if (typeof command.element === "string") focus = command.element;
       const typing = command.action === "type" || command.action === "press" && /^(?:(?:Shift\+)?[^+]|Space|ControlOrMeta\+v)$/.test(String(command.key));
       if (typing && command.element === undefined && current.elements.some(item => item.id === focus && item.secure)) return { ok: false, error: "secure_field" };
-      if (command.action === "click" && typeof command.y === "number" && command.y >= 0.97) front = "QA Mail";
-      return { ok: true, data: { app: apps[front]!.app, window: { title: apps[front]!.window } } };
+      if (command.action === "click" && typeof command.y === "number" && command.y >= 0.97) { front = "QA Mail"; focus = "m2"; }
+      const before = focus === undefined ? undefined : values.get(focus);
+      if (command.action === "type" && focus !== undefined && values.has(focus) && !stuck) values.set(focus, `${values.get(focus)}${String(command.text)}`);
+      const changed = ["type", "press"].includes(String(command.action)) && focus !== undefined && values.has(focus) ? { changed: values.get(focus) !== before } : {};
+      return { ok: true, data: { app: apps[front]!.app, window: { title: apps[front]!.window }, focused: focusedOf(), ...changed } };
     }
     return { ok: false, error: "failed", message: `Unknown op ${command.op}` };
   };
-  return Object.assign(handle, { show: (name: string) => { front = name; focus = undefined; }, hold: (on: boolean) => { held = on; } });
+  return Object.assign(handle, { show: (name: string) => { front = name; focus = undefined; }, hold: (on: boolean) => { held = on; },
+    stuck: (on: boolean) => { stuck = on; }, cover: (kind: "notice" | "window" | "self" | undefined) => { covered = kind; },
+    leaky: (on: boolean) => { leaky = on; }, foreign: (on: boolean) => { foreign = on; }, blind: (error: string | false) => { blind = error; } });
 }
 
 async function until(check: () => boolean, what: string, timeout = 5_000) {
@@ -114,12 +138,14 @@ async function stored(directory: string, needle: string): Promise<string[]> {
   return found;
 }
 
-async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean }, work: (fixture: Fixture) => Promise<void>) {
+async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean;
+  fast?: boolean }, work: (fixture: Fixture) => Promise<void>) {
   const rich = options.rich ? "1" : "0";
   const env: Record<string, string> = { OPENOX_COMPUTER_USE: options.gate === false ? "0" : "1", OPENOX_REMOTE_CONTROL: options.remote ? "1" : "0", OPENOX_LOCAL_HOST_ENTRY: "1",
     OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_ASSISTANT_VOICE: rich, OPENOX_RICH_ANSWERS: rich,
     OPENOX_EVIDENCE_ONLY: "0", OPENOX_BROWSER_JOBS: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
-    OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0", OPENOX_MAC_UNLOCK: options.unlock ? "1" : "0" };
+    OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0", OPENOX_MAC_UNLOCK: options.unlock ? "1" : "0",
+    OPENOX_FAST_COMPUTER_USE: options.fast ? "1" : "0" };
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
   const native = globalThis.fetch;
@@ -1984,6 +2010,139 @@ test("Mac unlock LS-15 (decision 0070) with the app shell the Mac app is asked t
       .toEqual([["unlock", true], ["unlock_with", true]]);
   });
 }, 60_000);
+
+test("Fast computer use FC-01/02/03/05/09/10 (decision 0071) an action says what it did and can look in the same call; the playbook is in the prompt; own_app says what covers the point; letters in either case", async () => {
+  await fixture({ rich: true, planning: true, fast: true }, async ({ bridge, chat, requests, host, api, local, data }) => {
+    const desk = desktop();
+    const mac = await bridge(ready, command => desk(command));
+    // FC-01: typing that lands, typing that doesn't, and a secure field in focus (no value).
+    let run = await chat([call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "n1" }, text: " and milk" })]);
+    expect(parsed(run.results[1]!)).toEqual({ app: notes, window: { title: "Groceries" }, focused: { role: "AXTextArea", label: "Note", value: "Eggs and milk" }, changed: true });
+    desk.stuck(true);
+    run = await chat([call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "n1" }, text: "!" })]);
+    expect(parsed(run.results[1]!)).toMatchObject({ focused: { value: "Eggs and milk" }, changed: false });
+    desk.stuck(false);
+    run = await chat([call("open_app", { app: "QA Vault" }), call("act", { action: "press", key: "Tab" })]);
+    expect(parsed(run.results[1]!).focused).toEqual({ role: "AXSecureTextField", label: "Master key", secure: true });
+    // The Host keeps a secret out even if the Mac app sends it: a secure field's value, and a field named like a code or password.
+    desk.leaky(true);
+    run = await chat([call("open_app", { app: "QA Vault" }), call("act", { action: "press", key: "Tab" }), call("observe", { screenshot: false }),
+      call("act", { action: "click", target: { element: "v2" } })]);
+    desk.leaky(false);
+    expect(parsed(run.results[1]!).focused).toEqual({ role: "AXSecureTextField", label: "Master key", secure: true });
+    expect(parsed(run.results[3]!).focused).toEqual({ role: "AXTextField", label: "Verification code", secure: true });
+    // A long value is shortened.
+    run = await chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "n1" }, text: "x".repeat(300) })]);
+    expect(parsed(run.results[2]!).focused.value).toBe(`Eggs and milk${"x".repeat(187)}`);
+    // Only a control of the app in front, and only when the assistant may use that app: a step that brings a blocked app forward says nothing of it.
+    expect((await local("/api/computer/agent/apps", "PUT", { mode: "all", rules: { "com.openox.qa.mail": "block" } })).status).toBe(200);
+    run = await chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false }), call("act", { action: "click", target: { x: 0.5, y: 0.98 } })]);
+    expect(parsed(run.results[2]!)).toEqual({ app: mail, window: { title: "Re: Lunch" }, focused: null });
+    expect((await local("/api/computer/agent/apps", "PUT", { mode: "all", rules: {} })).status).toBe(200);
+    desk.foreign(true);
+    run = await chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "n1" }, text: "y" })]);
+    desk.foreign(false);
+    expect(parsed(run.results[2]!)).toEqual({ app: notes, window: { title: "Groceries" }, focused: null });
+    // FC-05: the playbook is a section of the system prompt, and each computer tool points to it; act takes observe.
+    const last = requests.at(-1)!;
+    const system = plain(last.messages.find((message: { role: string }) => message.role === "system")?.content);
+    expect(system).toContain("Every tool call costs a model turn");
+    // A prompt section, not a skill (the bundled skills are every Host's).
+    expect(system).not.toContain("<name>computer-use</name>");
+    const tools = new Map((last.tools as { function: { name: string; description: string; parameters: { properties: Record<string, unknown> } } }[]).map(tool => [tool.function.name, tool.function]));
+    for (const name of ["ox_computer_observe", "ox_computer_act", "ox_computer_open_app"]) expect(tools.get(name)!.description).toContain("The computer_use section of the system prompt");
+    expect(Object.keys(tools.get("ox_computer_act")!.parameters.properties)).toEqual(expect.arrayContaining(["observe", "screenshot"]));
+    // FC-02: act and look in one call; the look becomes the latest, so the next step uses its element IDs.
+    const before = mac.commands.length;
+    run = await chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false }), call("act", { action: "click", target: { element: "n1" }, observe: true, screenshot: false }),
+      call("act", { action: "type", target: { element: "n1" }, text: "?" })]);
+    const looked = parsed(run.results[2]!);
+    expect(looked).toMatchObject({ app: notes, window: { title: "Groceries" }, focused: { role: "AXTextArea", label: "Note" }, truncated: false, screenshot: "not requested",
+      elements: expect.arrayContaining([expect.objectContaining({ id: "n1", label: "Note" })]) });
+    expect(looked.observation).toMatch(/^observation-/);
+    expect(parsed(run.results[3]!)).toMatchObject({ changed: true });
+    expect(mac.commands.slice(before).map(command => command.op)).toEqual(["open_app", "observe", "act", "observe", "act"]);
+    // A look that fails after a done step doesn't make the step look undone.
+    desk.blind("failed");
+    run = await chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "n1" }, text: "!", observe: true, screenshot: false })]);
+    expect(parsed(run.results[2]!)).toMatchObject({ app: notes, changed: true,
+      lookFailed: "The step was done, but the look after it failed: The computer couldn't see the screen: The outline couldn't be read." });
+    expect(parsed(run.results[2]!).elements).toBeUndefined();
+    // Nor, when the Mac locks just after a follow-through's final step, does it hold the follow-through back (it would run the step again).
+    desk.blind("locked");
+    const final = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+    const follows = FollowThroughRuns.for(join(data, "profiles", host.settings.profile.id, "vm", "state"));
+    const followRun = follows.begin(final, { schedule: "fc-final", chat: final, phase: "final" });
+    run = await chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "n1" }, text: ".", observe: true })],
+      { conversation: final });
+    desk.blind(false);
+    expect(parsed(run.results[2]!).lookFailed).toBe(`The step was done, but the look after it failed: The Mac is locked, so the assistant can't use ${hostName} right now.`);
+    expect(follows.get(final)?.blocked).toBeUndefined();
+    follows.end(final, followRun);
+    // FC-03: a step that needs approval asks as before, and only a done step brings a look; a handed-over step doesn't.
+    let mark = mac.commands.length;
+    run = await chat([call("open_app", { app: "QA Mail" }), call("observe", { screenshot: false }),
+      call("act", { action: "click", target: { element: "m1" }, commits: "Send the reply to Ada", observe: true, screenshot: false })], { answer: () => "Approve once" });
+    expect(run.prompts.length).toBe(1);
+    expect(parsed(run.results[2]!)).toMatchObject({ app: mail, elements: expect.any(Array) });
+    expect(mac.commands.slice(mark).map(command => command.op)).toEqual(["open_app", "observe", "act", "observe"]);
+    mark = mac.commands.length;
+    run = await chat([call("open_app", { app: "QA Mail" }), call("observe", { screenshot: false }),
+      call("act", { action: "click", target: { element: "m1" }, commits: "Send the reply to Ada", observe: true })], { answer: () => "Deny" });
+    expect(run.results[2]).toContain("declined");
+    expect(mac.commands.slice(mark).map(command => command.op)).toEqual(["open_app", "observe"]);
+    run = await chat([call("open_app", { app: "QA Vault" }), call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "v1" }, text: "x", observe: true })],
+      { answer: () => "Done" });
+    expect(parsed(run.results[2]!)).toMatchObject({ handedOff: true });
+    expect(parsed(run.results[2]!).elements).toBeUndefined();
+    // FC-09: a refusal says what of OpenOx's covers the point, and the way on fits it.
+    desk.cover("notice");
+    run = await chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false }), call("act", { action: "click", target: { element: "n1" } })]);
+    expect(run.results[2]).toContain("OpenOx's notice covers that point");
+    expect(run.results[2]).toContain("choose a point the app shows");
+    expect(run.results[2]).not.toContain("open_app");
+    desk.cover("window");
+    run = await chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false }), call("act", { action: "click", target: { element: "n1" } })]);
+    expect(run.results[2]).toContain("OpenOx's own window is over that point");
+    expect(run.results[2]).toContain("ox.computer.open_app");
+    // Nothing said: OpenOx itself is in front, as before.
+    desk.cover("self");
+    run = await chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false }), call("act", { action: "click", target: { element: "n1" } })]);
+    expect(run.results[2]).toContain("can't use OpenOx itself");
+    expect(run.results[2]).toContain("ox.computer.open_app to bring back the app you were using");
+    desk.cover(undefined);
+    await host.logs.flush();
+    const refusals = host.logs.snapshot().filter(row => row.category === "computer").map(row => row.message).filter(line => line.includes("error=own_app"));
+    expect(refusals.map(line => / covering=\w+/.exec(line)?.[0] ?? "")).toEqual([" covering=notice", " covering=window", ""]);
+    // FC-10: a letter key in either case.
+    mark = mac.commands.length;
+    run = await chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false }), call("act", { action: "press", key: "L" }), call("act", { action: "press", key: "Shift+L" }),
+      call("act", { action: "press", key: "ControlOrMeta+L" })]);
+    expect(run.results.slice(2).every(result => !/isn't a key/.test(result))).toBe(true);
+    expect(mac.commands.slice(mark).filter(command => command.op === "act").map(command => command.key)).toEqual(["l", "Shift+l", "ControlOrMeta+l"]);
+  });
+}, 120_000);
+
+test("Fast computer use FC-04 (decision 0071) with the gate off an action says only the app and window, observe isn't part of act, and the playbook isn't in the prompt; with the gate on but computer use off, nor is it", async () => {
+  await fixture({ rich: true, planning: true }, async ({ bridge, chat, requests }) => {
+    const desk = desktop();
+    await bridge(ready, command => desk(command));
+    let run = await chat([call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "n1" }, text: " and milk" })]);
+    expect(parsed(run.results[1]!)).toEqual({ app: notes, window: { title: "Groceries" } });
+    run = await chat([call("observe", { screenshot: false }), call("act", { action: "click", target: { element: "n1" }, observe: true })]);
+    expect(run.results[1]).toContain("observe");
+    expect(parsed(run.results[1]!).elements).toBeUndefined();
+    const system = plain(requests.at(-1)!.messages.find((message: { role: string }) => message.role === "system")?.content);
+    expect(system).not.toContain("Every tool call costs a model turn");
+    expect(system).not.toContain("<name>computer-use</name>");
+  });
+  await fixture({ rich: true, planning: true, fast: true, on: false }, async ({ bridge, chat, requests }) => {
+    await bridge(ready, desktop());
+    await chat([]);
+    const system = plain(requests.at(-1)!.messages.find((message: { role: string }) => message.role === "system")?.content);
+    expect(system).not.toContain("Every tool call costs a model turn");
+  });
+}, 90_000);
 
 test("Mac unlock UI MU-09/15/30 the unlock card and its dialogs in the chat, the locked line's buttons, the Settings row and the Passwords row, in English and Chinese, on a desktop and a phone; a page that isn't HTTPS or on this computer never asks for the password", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");

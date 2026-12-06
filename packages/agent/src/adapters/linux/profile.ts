@@ -26,6 +26,7 @@ import { renderSections, type TurnState } from "../../core/prompts";
 import type { HostContext } from "../../core/host-context";
 import { executeGuidance } from "../../core/tool-prompts";
 import { bundledSkills } from "../../core/bundled-skills";
+import computerUsePlaybook from "./computer-use-playbook.md" with { type: "text" };
 import { isSkillResourcePath, parseSkill } from "@openox/protocol/skills";
 import { sqliteDatabase } from "./database";
 import { digest, diskPath, diskProfileFiles } from "./files";
@@ -109,6 +110,8 @@ export interface LinuxProfileOptions {
   quickAnswers?: boolean;
   /** Decision 0057: do what was asked, and hand wait-then-act to a follow-through instead of promising it. */
   followThrough?: boolean;
+  /** Decision 0071: computer use in few turns: act says what it did and can look in the same call; the computer-use playbook is a prompt section. */
+  fastComputerUse?: boolean;
   renderPage?(url: string, code: string | undefined, signal: AbortSignal): Promise<{ url: string; title: string; text: string; result: unknown }>;
   onResearchPage?(page: { spaceId: string; title: string }): void;
   planning?: { defaultReminderTime(): string | null; quietDiscovery?(): boolean };
@@ -260,7 +263,7 @@ export class LinuxProfile {
     this.state = join(options.directory, "state");
     this.names = supportedFunctions(Object.keys(options.functions?.handlers ?? {}));
     this.supported = new Set(this.names);
-    this.contracts = scriptContracts(this.names);
+    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true });
     this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions]
       .filter(name => this.supported.has(name) && (!["ox.web.search", "ox.shop.search"].includes(name) || this.supported.has("ox.web.fetch"))
         && (name !== "ox.memory.propose" || this.supported.has("ox.memory.remember"))) : [];
@@ -785,6 +788,7 @@ export class LinuxProfile {
       ...(this.options.assistantVoice && this.options.identityEnabled ? [section("reply_voice", () => this.options.richAnswers ? replyVoice + richReplyVoice : replyVoice)] : []),
       section("rules", () => base.rules),
       ...(this.directNames.length ? [section("direct_tools", ({ conversationId }) => directToolGuidance(this.offeredDirectNames(conversationId)))] : []),
+      ...(this.options.fastComputerUse && this.supported.has("ox.computer.act") ? [section("computer_use", ({ conversationId }) => this.computerUsePrompt(conversationId))] : []),
       ...(this.limitations ? [section("host_limits", () => this.limitations)] : []),
       // File tools gate (the Host registers ox.fs.convert): requested files are saved as files, made once, without clutter.
       ...(this.names.includes("ox.fs.convert") ? [section("file_work", () => fileWorkGuidance)] : []),
@@ -1121,7 +1125,7 @@ export class LinuxProfile {
   }
 
   private async invoke(id: number, name: string, args: unknown, signal: AbortSignal, clock: ExecutionClock, step: Step, publish: () => Promise<void>, execution: ExecutionBudget, dispatch: ScriptCall, requestID: string) {
-    const fn = checkedCall(name, args, this.supported);
+    const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true });
     if (this.options.browserJobs && this.live(id).evidenceMode === "act") {
       if (fn === "ox.web.browser.executeScript") throw new OxError("permission_denied", "Browser jobs do not run raw page scripts. Use ox.web.browser.interact to click, type, select or press, and ox.web.browser.readText or getPageState to read the page.");
       if (fn === "ox.web.browser.showPage") throw new OxError("permission_denied", "In a browser job, hand the page to the user with ox.web.browser.waitForUserInteraction (or signIn/humanCheck) so they can take over and hand back; do not just show the page.");
@@ -2177,6 +2181,7 @@ export class LinuxProfile {
     const { preamble, rules, ...rest } = composeOxPrompt(input).sections;
     return renderSections({ preamble, rules, ...(this.limitations ? { host_limits: this.limitations } : {}), ...rest,
       ...(this.directNames.length ? { direct_tools: directToolGuidance(this.offeredDirectNames(id)) } : {}),
+      ...(this.options.fastComputerUse && this.computerUsePrompt(id) ? { computer_use: this.computerUsePrompt(id) } : {}),
       ...(this.options.functions?.goalTask?.(id) ? { memory: "" } : this.options.identityEnabled ? { agent_identity: await this.identityPrompt() } : {}),
       ...(this.options.planning ? { personal_planning: this.options.functions?.goalTask?.(id) ? this.goalPlanningPrompt() : this.planningPrompt(state) } : {}),
       ...(this.options.followThrough && !this.options.functions?.goalTask?.(id) ? { follow_through: this.followThroughPrompt() } : {}),
@@ -2206,6 +2211,14 @@ export class LinuxProfile {
       "Saving a Goal starts no work and never completes the outcome. Only explicit continuing or periodic research delegation can request authorized daily follow-through; do not activate old Goals or create work from opening a page. Model, scope, cost/step bounds and permission checks still apply. A queued notification is not a displayed or read reminder.",
       "For an explicit continuing public-research delegation, create the Goal then call ox_schedule_create with its goalId and explicit user timeZone. " + (this.options.assistantVoice ? "Use frequency:daily with the user's stated hour/minute; if they gave no time, ask first as described above. To change an existing watch's time, pause the old schedule with ox_schedule_enable (enabled false) before creating the replacement, so it never runs twice." : "Use frequency:daily with a stated hour/minute, or frequency:interval and intervalSeconds:86400 for one check per day without an invented clock time.") + " If the user gives an end date or duration (for example \"through November 26\"), pass deadline as the end of that day in the user's time zone (ISO 8601 with offset); never describe an end date the saved schedule does not have. When the delegation watches for new items or changes, also check the public source once now in this conversation with public search and page reads (not the interactive browser) before finishing, and tell the user the current baseline (the latest relevant item and its date, or that you could not read it), so later checks are understood as reporting only what is new. The tool itself presents the required exact standing-confirmation UI before enabling any work; invoke it to obtain that consent rather than asking a preliminary conversational confirmation or ending with a prose proposal. Honor the tool's approval/denial and actual receipt. The current conversation's selected model is pinned. Do not silently use the global default or create an unbound schedule instead.",
     ].join("\n\n");
+  }
+
+  /** Decision 0071: the computer-use playbook, while this chat can use the computer (not hidden, not a goal's task). It's a prompt section, not a skill:
+   * models seldom read skills, and the bundled skills' names are fixed for every Host. */
+  private computerUsePrompt(id: number) {
+    if (!this.supported.has("ox.computer.act") || this.options.functions?.goalTask?.(id)) return "";
+    if ((this.options.functions?.hiddenFunctions?.() ?? []).includes("ox.computer.act")) return "";
+    return computerUsePlaybook.trim();
   }
 
   private followThroughPrompt() {

@@ -1,5 +1,5 @@
 import { OxError, type FunctionCall, type PromptAnswer, type PromptRequest } from "@openox/agent/linux";
-import { computerPageEnabled, computerUseEnabled, macUnlockEnabled } from "../config";
+import { computerPageEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
@@ -27,6 +27,20 @@ const appOf = (value: unknown): App | null => isObject(value) && typeof value.na
 const windowOf = (value: unknown) => isObject(value) && typeof value.title === "string" ? { title: text(value.title, 300) } : null;
 const displayOf = (value: unknown) => isObject(value) && typeof value.width === "number" && typeof value.height === "number" && value.width > 0 && value.height > 0
   && Number.isFinite(value.width) && Number.isFinite(value.height) ? { width: Math.round(value.width), height: Math.round(value.height) } : null;
+/** Decision 0071: the control that has focus after a step, its value only when it isn't secure. */
+const focusedOf = (value: unknown) => {
+  if (!isObject(value)) return null;
+  const secure = value.secure === true || secretField.test(text(value.label, limits.label));
+  return { role: text(value.role, limits.label), label: text(value.label, limits.label),
+    ...!secure && typeof value.value === "string" ? { value: text(value.value, 200) } : {}, ...secure ? { secure: true as const } : {} };
+};
+/** Decision 0071: why the look after a done step failed. The step itself was done, so this never says that nothing was. */
+const lookFailure = (error: unknown) => {
+  const reason = (error instanceof Error ? error.message : "").replace(/\s*Nothing was (?:done|sent|captured)\./g, "").trim();
+  return `The step was done, but the look after it failed${reason ? `: ${reason}` : "."}`.slice(0, 300);
+};
+/** A letter key is the same key in either case ("L" is the L key; Shift is said with Shift+). */
+const keyOf = (key: string) => key.replace(/(^|\+)([A-Z])$/, (_, plus: string, letter: string) => plus + letter.toLowerCase());
 const jpeg = (value: unknown): value is string => typeof value === "string" && value.length <= limits.screenshot && /^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(value);
 const secret = (element: Element) => element.secure === true || secretField.test(element.label);
 const character = (key: string) => /^(?:Shift\+)?(?:[^+]|Space)$/.test(key);
@@ -432,36 +446,46 @@ export const computerUseModule: VMFactory = context => {
   const at = (point: Point, conversation: number) => latest?.conversation !== conversation ? undefined : [...latest.elements.values()]
     .filter(item => point.x >= item.x && point.x <= item.x + item.width && point.y >= item.y && point.y <= item.y + item.height)
     .sort((a, b) => a.width * a.height - b.width * b.height)[0];
+  /** Looks at the screen for a chat's task: the outline, and a screenshot when wanted and the model takes images; it becomes the chat's latest look.
+   * `after` a done step, what stops the look doesn't hold a follow-through back (its step mustn't run again). */
+  const look = async (call: FunctionCall, computer: Computer, task: AgentTask, wanted: boolean, after = false) => {
+    // A look after a step goes without the picture when Screen Recording is off (a plain observe has checked it already).
+    const images = wanted && (!after || computer.desktop.screen) && await acceptsImages(call, context);
+    const result = await send(call, computer, task, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: limits.elements });
+    if (result === "stopped") return "stopped" as const;
+    if (!result.ok) {
+      log(call, "observe", front.app, ` error=${result.error}`);
+      throw after ? problem(result.error, "observe", result.message) : failure(call, result.error, "observe", result.message);
+    }
+    const data = isObject(result.data) ? result.data : {};
+    const observation: Observation = { id: `observation-${crypto.randomUUID()}`, conversation: call.conversationId, app: appOf(data.app), window: windowOf(data.window), elements: new Map() };
+    if (!sameApp(observation.app, front.app)) focused = undefined;
+    front = { app: observation.app, window: observation.window };
+    if (!["allow", "ask"].includes(verdict(computer, observation.app))) {
+      latest = undefined;
+      await enforce(call, computer, [observation.app]);
+    }
+    let truncated = data.truncated === true, size = 0;
+    for (const element of (Array.isArray(data.elements) ? data.elements : []).map(elementOf)) {
+      if (!element || observation.elements.has(element.id)) continue;
+      size += Buffer.byteLength(JSON.stringify(element)) + 80;
+      if (observation.elements.size >= limits.elements || size > limits.outline) { truncated = true; break; }
+      observation.elements.set(element.id, element);
+    }
+    const screenshot = images && jpeg(data.screenshot) ? data.screenshot : undefined;
+    latest = { ...observation, ...(screenshot ? { screenshot } : {}) };
+    log(call, "observe", observation.app, ` elements=${observation.elements.size}${truncated ? " truncated" : ""}${screenshot ? " screenshot" : ""}`);
+    computer.recordAgent(call.conversationId, observation.app, "observe");
+    return { observation: observation.id, app: observation.app, window: observation.window, display: displayOf(data.display), elements: [...observation.elements.values()], truncated,
+      screenshot: screenshot ? "attached" : !wanted ? "not requested" : images ? "not available from the Mac"
+        : !computer.desktop.screen ? "not available: Screen Recording is off for OpenOx" : "not available: this chat's model doesn't accept images" };
+  };
   const handlers: Record<string, (call: FunctionCall) => Promise<unknown>> = {
     "ox.computer.observe": async call => {
       const begun = await begin(call, "screen", "observe");
       if (begun.result) return begun.result;
-      const { computer, task } = begun;
-      const images = call.args.screenshot !== false && await acceptsImages(call, context);
-      const result = await send(call, computer, task, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: limits.elements });
-      if (result === "stopped") return halted(call, task);
-      if (!result.ok) { log(call, "observe", front.app, ` error=${result.error}`); throw failure(call, result.error, "observe", result.message); }
-      const data = isObject(result.data) ? result.data : {};
-      const observation: Observation = { id: `observation-${crypto.randomUUID()}`, conversation: call.conversationId, app: appOf(data.app), window: windowOf(data.window), elements: new Map() };
-      if (!sameApp(observation.app, front.app)) focused = undefined;
-      front = { app: observation.app, window: observation.window };
-      if (!["allow", "ask"].includes(verdict(computer, observation.app))) {
-        latest = undefined;
-        await enforce(call, computer, [observation.app]);
-      }
-      let truncated = data.truncated === true, size = 0;
-      for (const element of (Array.isArray(data.elements) ? data.elements : []).map(elementOf)) {
-        if (!element || observation.elements.has(element.id)) continue;
-        size += Buffer.byteLength(JSON.stringify(element)) + 80;
-        if (observation.elements.size >= limits.elements || size > limits.outline) { truncated = true; break; }
-        observation.elements.set(element.id, element);
-      }
-      const screenshot = images && jpeg(data.screenshot) ? data.screenshot : undefined;
-      latest = { ...observation, ...(screenshot ? { screenshot } : {}) };
-      log(call, "observe", observation.app, ` elements=${observation.elements.size}${truncated ? " truncated" : ""}${screenshot ? " screenshot" : ""}`);
-      computer.recordAgent(call.conversationId, observation.app, "observe");
-      return { observation: observation.id, app: observation.app, window: observation.window, display: displayOf(data.display), elements: [...observation.elements.values()], truncated,
-        screenshot: screenshot ? "attached" : call.args.screenshot === false ? "not requested" : images ? "not available from the Mac" : "not available: this chat's model doesn't accept images" };
+      const seen = await look(call, begun.computer, begun.task, call.args.screenshot !== false);
+      return seen === "stopped" ? halted(call, begun.task) : seen;
     },
     "ox.computer.open_app": async call => {
       const begun = await begin(call, "accessibility", "open_app");
@@ -505,7 +529,7 @@ export const computerUseModule: VMFactory = context => {
       if (begun.result) return begun.result;
       const { computer, task } = begun;
       const action = String(call.args.action), target = isObject(call.args.target) ? call.args.target : undefined;
-      const key = typeof call.args.key === "string" ? call.args.key : "", commits = typeof call.args.commits === "string" ? call.args.commits.trim() : "";
+      const key = typeof call.args.key === "string" ? keyOf(call.args.key) : "", commits = typeof call.args.commits === "string" ? call.args.commits.trim() : "";
       const typed = typeof call.args.text === "string" ? call.args.text : "";
       const invalid = (message: string) => new OxError("invalid_argument", message, "Check ox.computer.act's input and try again.");
       let element: Element | undefined, point: Point | undefined;
@@ -557,7 +581,9 @@ export const computerUseModule: VMFactory = context => {
       }
       if (result === "stopped") return halted(call, task);
       if (!result.ok) {
-        log(call, "act", checked, ` action=${action} error=${result.error}`);
+        // Decision 0071: an own_app refusal says what of OpenOx's covers the point; with nothing said, OpenOx itself is the app in front.
+        const covering = result.error === "own_app" && (result.message === "notice" || result.message === "window") ? result.message : undefined;
+        log(call, "act", checked, ` action=${action} error=${result.error}${covering ? ` covering=${covering}` : ""}`);
         if (result.error === "secure_field") return handOver(call, computer, task, checked, "secure", subject?.label);
         if (result.error === "front_changed") {
           forget(call.conversationId);
@@ -570,6 +596,11 @@ export const computerUseModule: VMFactory = context => {
           "End the drag inside the app in front, or bring that app forward with ox.computer.open_app first (its rules apply).");
         if (result.error === "own_app") {
           forget(call.conversationId);
+          // open_app can't move OpenOx's notice, but brings the app back over OpenOx's window.
+          if (covering === "notice") throw new OxError("permission_denied", `OpenOx's notice covers that point on ${host}, so nothing was sent.`,
+            "Observe, then choose a point the app shows (not under the notice), or type into the focused control with no target. Don't repeat the same target.");
+          if (covering === "window") throw new OxError("permission_denied", `OpenOx's own window is over that point on ${host}, so nothing was sent.`,
+            `Bring ${checked.name} forward with ox.computer.open_app, observe, then act again.`);
           throw new OxError("permission_denied", `The assistant can't use OpenOx itself on ${host}, so nothing was sent.`, "Use ox.computer.open_app to bring back the app you were using.");
         }
         throw failure(call, result.error, "act", result.message);
@@ -583,7 +614,18 @@ export const computerUseModule: VMFactory = context => {
       log(call, "act", checked, ` action=${action}${action === "type" ? ` chars=${typed.length}` : ""}${action === "press" ? ` key=${character(key) ? "character" : key}` : ""}${committing ? " committed" : ""}`);
       follows.acted(call.conversationId);
       computer.recordAgent(call.conversationId, checked, action);
-      return front;
+      if (!fastComputerUseEnabled()) return front;
+      // Decision 0071: what the step did (the focused control; for typing and keys, whether its value changed), and a look in the same call when asked.
+      // Only a control of the app in front, and only when the assistant may use that app.
+      const shown = isObject(data.focused) && data.focused.pid === next?.pid && ["allow", "ask"].includes(verdict(computer, next));
+      const after = { ...front, ...data.focused !== undefined ? { focused: shown ? focusedOf(data.focused) : null } : {},
+        ...shown && ["type", "press"].includes(action) && typeof data.changed === "boolean" ? { changed: data.changed } : {} };
+      if (call.args.observe !== true) return after;
+      // The step is done: a look that fails doesn't make it look undone (the agent mustn't repeat it).
+      const seen = await look(call, computer, task, call.args.screenshot !== false, true)
+        .catch((error: unknown) => ({ lookFailed: lookFailure(error) }));
+      if (seen === "stopped") return halted(call, task);
+      return { ...after, ...seen };
     },
   };
 

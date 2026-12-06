@@ -1014,11 +1014,16 @@ export class PublicEvidence {
   }
   async topics(id: number) {
     const topics: { id: string; text: string }[] = [];
+    const coverage = "bounded recent public requests, not a preference profile";
+    // Past the read budget, the topics found so far are the list (the newest chats come first): a large chat no longer stops Feed and Ideas.
+    const partial = { topics, coverage: `${coverage}; the newest chats only (read budget reached)` };
+    // Feed and Ideas generation runs aren't the person's requests.
+    const generations = await this.discovery.generationConversations();
     let cursor: Cursor | undefined, bytes = 0, count = 0;
     do {
       const catalog = await this.runtime.harness.commit(tx => tx.scanConversations({ order: "descending" }, 64, cursor), context);
       count += catalog.items.length;
-      if (count > 10_000) throw new OxError("limit_exceeded", "Shared-topic conversation inventory exceeds its 10,000-record read budget. No topic list was produced.");
+      if (count > 10_000) return partial;
       for (const conversation of catalog.items) {
         if (conversation.id === id) continue;
         const [presentation, metadata] = await Promise.all([
@@ -1026,9 +1031,10 @@ export class PublicEvidence {
           this.runtime.harness.snapshot(ConversationApplicationMetadata, conversation.id, context),
         ]);
         if (!presentation?.visible || metadata?.fields.temporary === true) continue;
+        if (generations.has(conversation.id)) continue;
+        if (bytes >= 4_194_304) return partial;
         const entries = await this.recent(conversation.id);
         bytes += Buffer.byteLength(JSON.stringify(entries));
-        if (bytes > 4_194_304) throw new OxError("limit_exceeded", "Shared-topic history exceeds its 4 MiB read budget. Narrow the shared public context before generating.");
         const users = new Set(entries.flatMap(entry => entry.model ?? []).flatMap(message => {
           const route = evidenceRoute(message);
           return route?.kind === "public" && !route.goal ? [route.userAt] : [];
@@ -1040,13 +1046,13 @@ export class PublicEvidence {
           for (const passage of passages(text)) {
             if (passage.text.length < 8 || passage.text.length > 600 || topics.some(topic => topic.text === passage.text)) continue;
             topics.push({ id: `${conversation.id}:${entry.id}:${passage.id}`, text: passage.text });
-            if (topics.length === 12) return { topics, coverage: "bounded recent public requests, not a preference profile" };
+            if (topics.length === 12) return { topics, coverage };
           }
         }
       }
       cursor = catalog.next;
     } while (cursor);
-    return { topics, coverage: "bounded recent public requests, not a preference profile" };
+    return { topics, coverage };
   }
   /** Rich pages: refuse posts that repeat one already on the page with nothing changed (same page and numbers, or nearly the same words). */
   private async repeats(kind: "feed" | "ideas", items: { name: string; body: string; sources?: { url: string }[] }[]) {

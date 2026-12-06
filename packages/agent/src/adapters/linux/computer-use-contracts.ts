@@ -69,3 +69,33 @@ export const computerUseContracts = {
     outputSchema: Type.Object({ unlocked: Type.Literal(true) }, strict),
   },
 };
+
+/** Decision 0071 (OPENOX_FAST_COMPUTER_USE): an action says what it did (the focused control, whether its value changed) and can look in the same call;
+ * each tool points to the computer-use section of the system prompt. */
+const playbook = " The computer_use section of the system prompt says how to finish in few steps.";
+const focusedControl = Type.Object({ role: Type.String(), label: Type.String(), value: Type.Optional(Type.String()), secure: Type.Optional(Type.Literal(true)) }, strict);
+const look = {
+  observation: Type.String(), display: Type.Union([Type.Object({ width: Type.Integer(), height: Type.Integer() }, strict), Type.Null()]), elements: Type.Array(element),
+  truncated: Type.Boolean(), screenshot: Type.String({ description: "attached, or why there is no image." }),
+};
+const act = computerUseContracts["ox.computer.act"];
+const after = {
+  focused: Type.Optional(Type.Union([focusedControl, Type.Null()], { description: "The control that has focus afterwards (its value unless it's secure)." })),
+  changed: Type.Optional(Type.Boolean({ description: "For type and press: whether the focused control's value changed. False means the text or key didn't land." })),
+  lookFailed: Type.Optional(Type.String({ description: "With observe: why there's no look after the step. The step itself was done." })),
+};
+export const fastComputerUseContracts = {
+  "ox.computer.observe": { ...computerUseContracts["ox.computer.observe"], description: computerUseContracts["ox.computer.observe"].description + playbook },
+  "ox.computer.act": {
+    description: act.description + " With observe: true, the result also has a fresh look at the screen (as ox.computer.observe returns) after a completed step." + playbook,
+    inputSchema: Type.Object({
+      ...act.inputSchema.properties,
+      observe: Type.Optional(Type.Boolean({ description: "Also look at the screen after the step, in the same call (default false)." })),
+      screenshot: Type.Optional(Type.Boolean({ description: "With observe: include an image of the screen (default true)." })),
+    }, strict),
+    outputSchema: Type.Union([Type.Object({ ...front, ...after, ...Object.fromEntries(Object.entries(look).map(([key, value]) => [key, Type.Optional(value)])) }, strict),
+      Type.Object({ handedOff: Type.Literal(true), ...front }, strict), ...interrupted]),
+  },
+  "ox.computer.open_app": { ...computerUseContracts["ox.computer.open_app"], description: computerUseContracts["ox.computer.open_app"].description + playbook },
+  "ox.computer.unlock": computerUseContracts["ox.computer.unlock"],
+};

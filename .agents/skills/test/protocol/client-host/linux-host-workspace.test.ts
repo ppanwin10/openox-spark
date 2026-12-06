@@ -380,6 +380,8 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         return respond(latestTurn.some(m => m.role === "tool") ? reply("No new inspection.")
           : callFunction("ox_evidence_answer", { purpose: "Check the previous source reference", unverifiedSource: Number(priorSource[1]) }));
       }
+      // A Feed run whose chat holds about 0.2 MB and publishes nothing (ID-02).
+      if (generation?.[1] === "feed" && marker.includes("EB-feedbig")) return respond(reply(`EB_UNSUPPORTED ${"Long feed notes. ".repeat(12_000)}`));
       if (generation?.[1] === "feed" && marker.includes("EB-feedrich")) {
         const rich = JSON.stringify(body.tools ?? []).includes("\"posts\"");
         if (!outputs.length) return respond(callFunction("ox_evidence_fetch", { purpose: "Read the deals", url: `http://127.0.0.1:${model.port}/deal-list` }));
@@ -4420,6 +4422,46 @@ test("Muse pages MP-06 rich Ideas generation publishes first-person ideas with a
   expect(evidenceRequests.slice(before).every(request => request.names.every(name => ["ox_evidence_route", "ox_evidence_topics", "ox_evidence_publish"].includes(name)))).toBe(true);
   expect(evidenceRequests.slice(before).some(request => request.system.includes("in the language the user mostly writes in"))).toBe(true);
 }, true)), 120_000);
+
+test("Muse pages ID-01/03 (12-06 fix) a large chat history no longer stops Ideas: topics come from the newest chats until the read budget, then the run goes on and its ideas publish", async () => withRich(() => dataControlsFixture(async () => {
+  await learnProvider();
+  // Six older chats with about 1 MiB of history each: more than the topic read's 4 MiB budget, which used to fail every Ideas run.
+  const big = "Notes from a long trip, day by day. ".repeat(6_000);
+  for (let index = 0; index < 6; index++) {
+    const text = dcText(Array.from({ length: 5 }, (_, turn) => JSON.stringify({ id: crypto.randomUUID(), type: "user",
+      user: { intent: `${big} (${index}-${turn})`, attachments: [], at: 800_000_000 + turn } })).join("\n") + "\n");
+    const archive = dcZIP([{ path: "conversation.json", data: dcText(JSON.stringify({ packageVersion: 1, transcriptSchemaVersion: 1, title: `Long trip ${index}`,
+      createdAt: 800_000_000, exportedAt: 800_000_010, turnCount: 5, artifactCount: 0, hasContext: false, hasCompactedContext: false, serviceDomains: [],
+      files: [{ path: "turns.jsonl", bytes: text.length, sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex") }] })) }, { path: "turns.jsonl", data: text }]);
+    const staged = await dcRead(await api("/api/conversations/import", { method: "POST", body: new Uint8Array(archive) }));
+    await dcRead(await api(`/api/conversations/import/${staged.token}`, { method: "POST", json: {} }), 201);
+  }
+  // The newest chat has the public request the topic comes from.
+  await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
+  const before = evidenceRequests.length;
+  const finished = await evidenceFinish((await evidenceGenerate("ideas")).conversationId);
+  expect(finished.view.error).toBeFalsy();
+  const results = JSON.stringify(evidenceRequests.slice(before).map(request => request.messages));
+  expect(results).toContain("read budget reached");
+  expect(results).not.toContain("exceeds its 4 MiB read budget");
+  expect((await read<{ items: unknown[] }>("/api/ideas")).items).toHaveLength(6);
+}, true)), 180_000);
+
+test("Muse pages ID-02 (12-06 fix) Feed and Ideas run chats don't use up the topic read: newer large Feed runs leave the budget for the person's older request, so its topic still reaches Ideas", async () => withRich(() => dataControlsFixture(async () => {
+  await learnProvider();
+  await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
+  // Twenty-six newer Feed runs of about 0.2 MB each: past the 4 MiB budget if the topic read counted them.
+  await api("/api/settings/providers/custom", { method: "PUT", json: { name: "Owned evidence Feed fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } });
+  for (let index = 0; index < 26; index++) await evidenceFinish((await evidenceGenerate("feed", `EB-feedbig run ${index}`)).conversationId);
+  await learnProvider();
+  const before = evidenceRequests.length;
+  expect((await evidenceFinish((await evidenceGenerate("ideas")).conversationId)).view.error).toBeFalsy();
+  const topics = evidenceRequests.slice(before).flatMap(request => request.messages).filter(message => message.role === "tool")
+    .map(message => textOf(message.content)).find(text => text.includes("\"coverage\""));
+  expect(topics).toBeDefined();
+  expect(topics).not.toContain("read budget reached");
+  expect((JSON.parse(topics!) as { topics: { text: string }[] }).topics.map(topic => topic.text).join(" ")).toContain("any deals this weekend");
+}, true)), 240_000);
 
 test("Muse pages MP-03b/06b/09 Feed posts and Ideas render like Muse at 1280 and 390, light and dark: icon, title, linked body, images, Love and the right action, Why I created this; ideas grouped with the row menu", async () => withRich(() => dataControlsFixture(async () => {
   await learnProvider();

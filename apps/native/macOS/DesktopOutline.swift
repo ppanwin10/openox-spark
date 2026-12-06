@@ -106,6 +106,29 @@ nonisolated struct DesktopOutline {
         return CGRect(origin: point, size: extent)
     }
 
+    /// Decision 0071: the control that has focus (role, label and, unless it's secure, the start of its value), for what a step did, with the process
+    /// it belongs to (the Host shows it only for the app in front, when the assistant may use that app).
+    static func focusedSummary() -> [String: Any]? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 1)
+        guard let focused = element(system, kAXFocusedUIElementAttribute), let role = string(focused, kAXRoleAttribute) else { return nil }
+        let named = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute].lazy.compactMap { string(focused, $0) }.first { !$0.isEmpty }
+        var summary: [String: Any] = ["role": role, "label": String((named ?? "").prefix(200))]
+        var pid: pid_t = 0
+        if AXUIElementGetPid(focused, &pid) == .success { summary["pid"] = Int(pid) }
+        if string(focused, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { summary["secure"] = true }
+        else if let value = attribute(focused, kAXValueAttribute) as? String { summary["value"] = String(value.prefix(200)) }
+        return summary
+    }
+
+    /// The focused control's whole value, to tell whether typing or a key changed it (nil for a secure field, or none).
+    static func focusedValue() -> String? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 1)
+        guard let focused = element(system, kAXFocusedUIElementAttribute), string(focused, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { return nil }
+        return attribute(focused, kAXValueAttribute) as? String
+    }
+
     /// Whether keyboard focus is in a password field, wherever it is.
     static func focusIsSecure() -> Bool {
         let system = AXUIElementCreateSystemWide()

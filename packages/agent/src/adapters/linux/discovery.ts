@@ -189,6 +189,10 @@ export class DiscoveryStore {
   }
   async getGeneration(id: string) { return generation(await this.state(), id); }
   async forConversation(id: number) { return Object.values((await this.state()).generations).filter(item => item.conversationId === id); }
+  /** The chats Feed and Ideas generations ran in, read once (decision 0071's topic read skips them). */
+  async generationConversations() {
+    return new Set(Object.values((await this.state()).generations).flatMap(item => item.conversationId === null ? [] : [item.conversationId]));
+  }
   async transcriptRequests(id: number, entries: readonly EntryRecord[]) {
     // The prefix only avoids loading discovery state for ordinary chats. The original receipt identifies the entry.
     const candidates = new Set(entries.filter(entry => entry.conversationId === id && entry.model?.some(message => {
