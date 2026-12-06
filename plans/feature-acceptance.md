@@ -4202,6 +4202,57 @@ The rules (N19–N21, Z3) are in the business repo's `plans/personal-agent/app-s
 - **Regression:** type check clean; `app-shell.test.ts` 47 pass, 3 skipped; the other eleven web and Host UI suites 121 pass; the workspace suite 366/368, and the two order-dependent tests pass alone.
 - **Not run:** a physical iPhone and a real trackpad pinch. The pinch is read from the web view's settings, not performed, because the Mac is locked during these runs.
 
+**The app shell, screen sharing round: Trackpad or Touch, a pointer you can see, and one bar with words (2026-12-05, SS-01–SS-15, decision 0069):** the owner asked at 19:02 PT: "i as a user want to move the pad or using the mouse actions when it is zoomed, and there are so many icons buttons in the bottom of the screensharing, should we reorganize them? … rethink of screen sharing features and how they should be showing in the uiux", and at 19:17 PT: "ok go with your plan".
+
+**The review** (screens at 390, 844 × 390 and 1280; watching, controlling, zoomed, with the keys panel and More):
+- zoomed, one finger tapped, panned, dragged or right-clicked by timing alone;
+- no hover and no double-click by touch (a double tap sent two first clicks), and the finger covered its target;
+- unzoomed, a one-finger swipe dragged;
+- seven unlabelled icons on a phone, three of them for Spaces and Mission Control, and a separate zoom pill;
+- the keys panel covered a phone in landscape.
+
+The rules (S1–S16) and the research on other remote-desktop apps are in the business repo (`plans/personal-agent/app-shell-interaction-rules.md`, section 12; `notes/2026-12-05-remote-desktop-touch-patterns.md`).
+
+**Behind `OPENOX_MUSE_APP_SHELL`, in full-screen control:**
+- **Two ways a finger works** (`web/screen-gestures.ts`), named in the bar and kept on each device:
+  - **Trackpad** (the default): one finger moves a drawn pointer from wherever it lands, further when quick, within the Mac's screens and across its displays. Tap clicks at the pointer, double tap double-clicks, a two-finger tap right-clicks, and tap-then-slide drags. Two fingers scroll at the pointer; zoomed, the view follows the pointer near its edges.
+  - **Touch:** a tap clicks where it lands and a double tap double-clicks there. A held finger shows a ring (and a haptic), then right-clicks on lift or drags when it moves. One finger scrolls, or moves a zoomed view, and never drags; two fingers scroll; a two-finger tap right-clicks between them.
+  - **Either way:** a pinch only zooms. The page reads touches into mouse and scroll events itself, so the Host and the Mac app are unchanged.
+- **One bar with words:** Done (set apart), Trackpad or Touch (not with a mouse), Keyboard, Zoom (2× around the pointer or the middle, the percent when zoomed, instead of the floating pill), and Mac. Words sit under the icons on a phone and beside them when wide. The first control on a touch device shows its way's tip with Got it; a switch shows the other's for 4 s.
+- **Keyboard:** the device's keyboard with one keys row above it (esc, tab, ⌘ ⌥ ⌃ ⇧, the arrows, fn for F1–F12 and forward delete), sharing a phone's width. A computer gets only the row. A modifier tapped once goes with the next key, click or text, then lets go; double-tapped, it stays (with a dot) until tapped again.
+- **Mac:** a sheet on phones, a menu when wide, with Mission Control, Previous and Next desktop, Switch app (⌘ kept for Tab), Spotlight, Show Desktop and Leave full screen, each with its shortcut. It adds Screens with two or more displays where one can be shown alone, and Gestures (both ways, the current one first) on touch screens.
+- **Nothing stays pressed:** when control ends or the view closes, a drag under way is let go, and releases already queued (a tap's release, a modifier let go) still go in order behind what's on its way. A mouse click lets go of a one-click modifier too.
+- **Gate off:** 0055's toolbar and keys panel, and touches sent to the Host as before.
+
+**Execution:**
+- **Test plan first:** every case with its steps and expected result is in the business repo's `plans/personal-agent/muse-app-shell-plan.md` (Screen sharing round, Test plan, A–H).
+- **Chromium** (`app-shell.test.ts`, Chromium's touch input through CDP):
+  - SS-01/02/14 (the bar, tips, the way kept, the gate off);
+  - SS-03–07 (Trackpad);
+  - SS-05b and SS-05c (releases when control ends, also on a slow link);
+  - SS-06b (WebKit's own gesture events);
+  - SS-08–10 (Touch and Zoom);
+  - SS-11/12 (Keyboard and modifiers, a mouse ⌘-click included);
+  - SS-13 and SS-13c (the Mac sheet, Gestures, two displays).
+  - Z4-05 now checks the bar's Zoom in control. CS-10's check of a request's arrival waits for it rather than assuming it (it failed once under load).
+  - A capture case (`OPENOX_APP_SHELL_CAPTURE=screen`) shows the screens before and after.
+  - Result: 79 pass, 4 skipped (the capture runs).
+- **iPhone journey SS-15** (the real app on the Simulator, build 11, recorded, session evidence `journey-ss`), English light and Chinese dark: 28/28. It covers the bar and its words, the first tip, a swipe moving the Mac's pointer and a tap clicking where it is, Touch clicking where it's tapped, the keyboard with the keys row, the Mac sheet and Gestures, 200 %, and Done. The frames were reviewed. Text recognition can miss the bar's white words when nothing else is on screen, so the journey finds the bar's items by their accessibility labels.
+- **Found by the screenshot review:**
+  - the keys row hid keys past a phone's edge;
+  - the Gestures sheet had no inner margins;
+  - Gestures was offered with a mouse;
+  - Leave full screen had a chevron;
+  - in the iPhone app the drawn pointer's CSS shadow left trails, so it's now drawn in the SVG.
+- **Code review** found four problems, each with a case that fails without its fix:
+  - ending control could drop a queued release (a Mac button or ⌘ left pressed; SS-05c);
+  - WebKit's gesture events zoomed a touch pinch twice and could leave a scroll zoomed (SS-06b);
+  - a display picked on a phone held taps and the pointer after the layout showed both (SS-13c);
+  - a mouse click didn't let go of a one-click modifier (SS-11/12).
+- **Mutations:** 52, all caught. Two survived at first: an allowance in `send()` for releases after control ends, which no path reached because every release is queued while control is still on (removed; the queue going on sending them is what matters, and its mutation is caught), and the floating pill's check, which only matters after a zoom while watching (now also run against Z4-05).
+- **Regression:** type check clean; the other eleven web and Host UI suites 121 pass (MU-29 now opens the keys row with Keyboard, and LP-01/02/04 needed the new file staged, since the Mac bundle takes only tracked files); the workspace suite 366/368, and the two order-dependent tests (Provider functions, Folder searches) pass alone.
+- **Not run:** a physical iPhone (feel of the pointer's speed, haptics), a real two-finger pinch in the iPhone app (the Simulator can't do two fingers), and a real Mac.
+
 **The app shell, ninth round: one connection status, the app usable while the Host is away, and trackpad zoom for screen sharing (2026-12-05, CS-00–CS-21, Z4-01–Z4-05, decision 0064):** the owner sent a recording from 11:52 PT, made while the MacBook slept with its lid closed (11:23–12:28 PT). The phone showed a raw "Fetch is aborted" read-receipt card, "Reconnecting to the Host…", two "That didn't work" toasts that followed into the "+" sheet, and "Thinking" with only Stop. The owner asked:
 - "in the mac app, it needs trackpad zoom for screen sharing";
 - "there are too many error bars, and displaying multiple places but not clear to user whats going on, it should clearly discribe the issue and tell user how to fix, the details of the solution or the error can be showing in the "Computer" tab, and user can nav to the tab by hiting the error";

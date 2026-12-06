@@ -1735,6 +1735,73 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .control-keys-row.fn .control-key { min-width: 0; }
 }
 .control-hint[hidden] { display: none; }
+/* Decision 0069 (app shell): one bar: Done set apart on the left, then Trackpad or Touch, Keyboard, Zoom and Mac, each with its word under the icon
+   (beside it when wide). Nothing in the bar reaches the Mac. */
+.control-bar { flex: none; display: flex; align-items: stretch; gap: 2px; padding: 6px 8px 4px; background: #1c1c1e; border-top: 1px solid rgb(255 255 255 / 0.06); }
+.control-bar-gap { flex: 1 1 auto; min-width: 8px; max-width: 28px; }
+.control-item { flex: 1 1 0; min-width: 0; max-width: 92px; min-height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  padding: 4px 2px; border: 0; border-radius: 12px; background: transparent; color: #fff; font: 600 11px/13px var(--font-rounded); cursor: pointer;
+  -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.control-item[hidden] { display: none; }
+.control-item.done { flex: 0 0 auto; min-width: 56px; color: rgb(255 255 255 / 0.92); }
+.control-item-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.control-item:hover { background: rgb(255 255 255 / 0.08); }
+.control-item:active { background: rgb(255 255 255 / 0.14); }
+.control-item[aria-pressed="true"], .control-item[aria-expanded="true"], .control-item[data-zoomed] { background: rgb(255 255 255 / 0.18); }
+.control-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+:root[data-input="touch"] .control-item:focus-visible { outline: none; }
+@media (min-width: 760px) {
+  .control-bar { justify-content: center; }
+  .control-bar-gap { flex: 0 0 24px; }
+  .control-item { flex: 0 0 auto; max-width: none; min-height: 44px; flex-direction: row; gap: 7px; padding: 0 12px; font-size: 14px; line-height: 18px; }
+}
+/* The keys row: one line of the keys a phone keyboard lacks, above the bar (and the device keyboard); it scrolls sideways when narrow. */
+.control-row { flex: none; display: grid; gap: 6px; padding: 7px 8px; background: #121214; border-top: 1px solid rgb(255 255 255 / 0.08); }
+.control-row[hidden], .control-row-keys[hidden] { display: none; }
+.control-row-keys { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+.control-row-keys::-webkit-scrollbar { display: none; }
+.control-row .control-key { min-width: 38px; height: 38px; padding: 0 8px; font-size: 15px; }
+.control-row .control-key.modifier { font-size: 18px; }
+.control-row .control-key.fn-key { font-size: 14px; }
+.control-row .control-key[data-locked] { box-shadow: inset 0 -3px 0 var(--accent); }
+.control-row .control-key[data-locked]::after { content: ""; display: block; width: 4px; height: 4px; margin: 2px auto 0; border-radius: 50%; background: currentColor; }
+@media (min-width: 760px) { .control-row-keys { justify-content: center; } }
+/* Phones: the keys share the width, so none hides past the edge; F1–F12 take two rows. */
+@media (max-width: 599px) {
+  .control-row-keys { gap: 4px; }
+  .control-row .control-key { flex: 1 1 0; min-width: 0; padding: 0; }
+  .control-row-keys.fn { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .control-row-keys.fn[hidden] { display: none; }
+}
+/* A way's tip, above the bar: on the first control with Got it, and for a few seconds after a switch. */
+.control-tip { position: absolute; left: 12px; right: 12px; bottom: calc(var(--control-bar-height, 64px) + 10px + env(safe-area-inset-bottom)); z-index: 6;
+  display: flex; align-items: center; gap: 12px; max-width: 520px; margin: 0 auto; padding: 12px 14px; border-radius: 16px;
+  background: rgb(44 44 46 / 0.94); color: #fff; box-shadow: 0 8px 28px rgb(0 0 0 / 0.45); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+.control-tip[hidden] { display: none; }
+.control-tip-text { flex: 1 1 auto; margin: 0; font-size: 14px; line-height: 19px; }
+.control-tip-ok { flex: none; min-height: 36px; padding: 0 14px; border: 0; border-radius: 999px; background: #fff; color: #000; font: 600 14px/1 var(--font-rounded); cursor: pointer; }
+.control-tip-ok[hidden] { display: none; }
+.control-view:has(.control-row:not([hidden])) .control-tip { bottom: calc(var(--control-bar-height, 64px) + 62px + env(safe-area-inset-bottom)); }
+/* Trackpad: the Mac's arrow, drawn where its pointer is going; it fades once it has rested. Touch: a ring fills under a held finger. */
+.control-pointer { position: absolute; left: 0; top: 0; z-index: 5; margin: -2px 0 0 -2px; overflow: visible; pointer-events: none; opacity: 1; transition: opacity 0.35s ease;
+  will-change: transform, opacity; }
+.control-pointer .shape { fill: #fff; stroke: #000; stroke-width: 1.4; stroke-linejoin: round; }
+.control-pointer .shade { fill: rgb(0 0 0 / 0.38); stroke: rgb(0 0 0 / 0.38); stroke-width: 1.4; stroke-linejoin: round; }
+.control-pointer.resting { opacity: 0; }
+.control-ring { position: absolute; left: 0; top: 0; z-index: 5; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; pointer-events: none;
+  border: 3px solid rgb(255 255 255 / 0.9); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35), inset 0 0 0 1px rgb(0 0 0 / 0.35); animation: control-ring 0.18s ease-out; }
+.control-ring[hidden] { display: none; }
+@keyframes control-ring { from { transform: scale(0.6); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .control-pointer { transition: none; } .control-ring { animation: none; } }
+/* Gestures: both ways, the current one first, each in a card like the kit's groups. */
+:root[data-app-shell] .control-gestures-sheet .control-gestures-way { padding: 12px 18px 14px; }
+.control-gestures-sheet h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 16px; }
+:root[data-app-shell] .control-gestures-sheet .control-gestures-ok { justify-content: center; color: var(--focus); font-weight: 600; }
+:root[data-app-shell] .control-gestures-sheet .control-gestures-ok .kit-row-label { flex: none; }
+.control-gestures-now { padding: 2px 8px; border-radius: 999px; background: var(--surface-secondary); color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.control-gestures-sheet dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 8px 14px; margin: 0; font-size: 14px; line-height: 19px; }
+.control-gestures-sheet dt { color: var(--text-secondary); }
+.control-gestures-sheet dd { margin: 0; }
 /* The device keyboard types into this field; it stays out of sight, and 16px keeps iOS from zooming. */
 .control-typing { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; font-size: 16px; caret-color: transparent; }
 .muse-desktop-thumb { display: grid; place-items: center; color: var(--text-secondary); background: var(--surface-secondary); }

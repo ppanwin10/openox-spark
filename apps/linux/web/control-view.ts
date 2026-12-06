@@ -1,6 +1,8 @@
-import { menu, nativeShell } from "./client";
+import { actionSheet, menu, nativeShell, sheet } from "./client";
 import { h, icon, type IconName } from "./dom";
-import { t } from "./i18n";
+import { t, type StringKey } from "./i18n";
+import { appShellOn, haptic, phoneKit } from "./overlay-kit";
+import type { PointerWay } from "./screen-gestures";
 
 /** Decision 0055: control opens full screen, with a toolbar for moving around the Mac, a keys panel whose modifiers stay held, typing that reaches the
  * Mac as it's typed, and a hardware keyboard that works as if attached to the Mac. The page keeps its state underneath. */
@@ -16,6 +18,13 @@ type Options = {
   /** Sends the release of every held key even after control ends. */
   release(): void;
   end(): void;
+  /** Decision 0069 (app shell): the view's magnification, and the bar's Zoom (2× around the pointer or the middle, or back to the whole screen). */
+  zoomLevel?(): number;
+  zoomToggle?(): void;
+  /** The way a finger works changed (the pointer shows or goes). */
+  wayChanged?(way: PointerWay): void;
+  /** Whether one of several displays can be shown alone here (a phone); the Mac sheet offers Screens only then. */
+  pickScreens?(): boolean;
 };
 
 const specialKeys = new Set(["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Delete", "Home", "End", "PageUp", "PageDown"]);
@@ -30,6 +39,17 @@ const editingKeys: [string, string, string][] = [["esc", "Escape", "Escape"], ["
 const arrowKeys: [string, string, string][] = [["←", "ArrowLeft", "Left Arrow"], ["↑", "ArrowUp", "Up Arrow"], ["↓", "ArrowDown", "Down Arrow"], ["→", "ArrowRight", "Right Arrow"]];
 // Held so the input field never runs empty: Delete then always reaches the page as an input event.
 const sentinel = "\u200b";
+// Decision 0069: the way a finger works is kept on each device; the first control on a touch screen shows its tip once.
+const wayKey = "ox.screen.way", tipKey = "ox.screen.tip";
+const touchScreen = () => matchMedia("(any-pointer: coarse)").matches;
+const readWay = (): PointerWay => { try { return localStorage.getItem(wayKey) === "touch" ? "touch" : "trackpad"; } catch { return "trackpad"; } };
+// Each way's gestures, for the Gestures sheet: what you do, and what the Mac gets.
+const gestures: Record<PointerWay, [StringKey, StringKey][]> = {
+  trackpad: [["gestureSlideOne", "gestureMovePointer"], ["gestureTap", "gestureClick"], ["gestureDoubleTap", "gestureDoubleClick"], ["gestureTwoTap", "gestureRightClick"],
+    ["gestureTapSlide", "gestureDrag"], ["gestureSlideTwo", "gestureScroll"], ["gesturePinch", "gestureZoomFollow"]],
+  touch: [["gestureTap", "gestureClickThere"], ["gestureDoubleTap", "gestureDoubleClickThere"], ["gestureHoldLift", "gestureRightClickThere"], ["gestureHoldSlide", "gestureDragThere"],
+    ["gestureTwoTap", "gestureRightClick"], ["gestureSlideOne", "gestureScrollOrMove"], ["gestureSlideTwo", "gestureScroll"], ["gesturePinch", "gestureZoom"]],
+};
 
 /** The key a viewer pressed with Command, Control or Option, as the Host's desktop key name; undefined for plain typing. */
 export function desktopKey(event: KeyboardEvent) {
@@ -80,6 +100,20 @@ export class ControlView {
   private typingTimer?: ReturnType<typeof setTimeout>;
   private switching = false;
   private opened = false;
+  // Decision 0069 (app shell): one bar (Done, Trackpad or Touch, Keyboard, Zoom, Mac), one keys row, and tips. A modifier tapped once is held for the next key
+  // or click (`panelHeld` without `locked`); tapped twice quickly, it stays held (`locked`).
+  private readonly shell: boolean;
+  private wayNow: PointerWay = readWay();
+  private wayButton?: HTMLButtonElement;
+  private zoomButton?: HTMLButtonElement;
+  private row?: HTMLElement;
+  private rowMain?: HTMLElement;
+  private rowFn?: HTMLElement;
+  private fnButton?: HTMLButtonElement;
+  private tip?: HTMLElement;
+  private tipTimer?: ReturnType<typeof setTimeout>;
+  private readonly locked = new Set<Modifier>();
+  private readonly tapped = new Map<Modifier, number>();
   private readonly onBlur = () => this.letGo();
   private readonly onFullscreen = () => this.element.toggleAttribute("data-fullscreen", document.fullscreenElement === document.documentElement);
   // The view follows the visible part of the page, so the device keyboard (and the iPhone's bar above it) never covers the toolbar.
@@ -92,6 +126,7 @@ export class ControlView {
 
   constructor(options: Options) {
     this.options = options;
+    this.shell = appShellOn();
     const tool = (symbol: IconName | string, label: string, testID: string, run: (button: HTMLButtonElement) => void, pressed?: boolean) => {
       const button: HTMLButtonElement = h("button", { type: "button", className: "control-tool", "data-testid": testID, "aria-label": label, title: label,
         "aria-pressed": pressed === undefined ? null : String(pressed), onclick: () => run(button) },
@@ -101,7 +136,24 @@ export class ControlView {
     this.keysButton = tool("⌘", t("controlKeys"), "control-keys", () => this.togglePanel(), false);
     this.keyboardButton = tool("keyboard", t("controlKeyboard"), "control-keyboard", () => this.toggleTyping(), false);
     this.screensButton = tool("monitor", t("controlScreens"), "control-screens", button => this.screensMenu(button));
-    const toolbar = h("div", { className: "control-toolbar", role: "toolbar", "aria-label": t("controlToolbar") },
+    let toolbar: HTMLElement;
+    if (this.shell) {
+      // Decision 0069: an icon with its word under it (beside it when wide); Done is set apart on the left.
+      const item = (name: IconName, label: string, testID: string, run: (button: HTMLButtonElement) => void, extra = "") => {
+        const button: HTMLButtonElement = h("button", { type: "button", className: `control-item${extra}`, "data-testid": testID, "aria-label": label, title: label,
+          onclick: () => run(button) }, icon(name, 22), h("span", { className: "control-item-label" }, label));
+        return button;
+      };
+      this.keyboardButton = item("keyboard", t("controlKeyboard"), "control-keyboard", () => this.toggleKeyboard());
+      this.keyboardButton.setAttribute("aria-pressed", "false");
+      this.wayButton = item("trackpad", t("screenTrackpad"), "control-way", () => this.switchWay());
+      this.wayButton.hidden = !touchScreen();
+      this.zoomButton = item("zoomIn", t("screenZoom"), "control-zoom", () => this.options.zoomToggle?.());
+      toolbar = h("div", { className: "control-bar", role: "toolbar", "aria-label": t("controlToolbar"), "data-testid": "control-bar" },
+        item("close", t("screenDone"), "control-done", () => this.options.end(), " done"), h("span", { className: "control-bar-gap", "aria-hidden": "true" }),
+        this.wayButton, this.keyboardButton, this.zoomButton, item("laptop", t("screenMac"), "control-mac", button => this.macMenu(button)));
+      this.renderWay();
+    } else toolbar = h("div", { className: "control-toolbar", role: "toolbar", "aria-label": t("controlToolbar") },
       tool("close", t("controlEnd"), "control-end", () => this.options.end()),
       tool("back", t("controlSpaceLeft"), "control-space-left", () => this.key("Control+ArrowLeft")),
       tool("grid", t("controlMission"), "control-mission", () => this.key("Control+ArrowUp")),
@@ -127,13 +179,41 @@ export class ControlView {
     this.typing.addEventListener("compositionend", event => this.composed(event));
     this.typing.addEventListener("input", event => this.input(event as InputEvent));
     this.typing.addEventListener("focus", () => this.keyboardButton.setAttribute("aria-pressed", "true"));
-    this.typing.addEventListener("blur", () => this.keyboardButton.setAttribute("aria-pressed", "false"));
+    this.typing.addEventListener("blur", () => {
+      // Decision 0069 (S12): the device keyboard going away takes the keys row with it, unless a switch between apps is under way.
+      if (this.shell) { if (this.opened && !this.switching && this.row && !this.row.hidden && touchScreen()) this.showRow(false); return; }
+      this.keyboardButton.setAttribute("aria-pressed", "false");
+    });
     this.area = h("div", { className: "control-screens" });
+    let keys: HTMLElement = this.panel;
+    if (this.shell) {
+      // Decision 0069: one row of the keys a phone keyboard lacks; fn swaps it for F1–F12 and forward delete.
+      const rowKey = (cap: string, name: string, label: string) => h("button", { type: "button", className: "control-key", "data-testid": `control-key-${name}`,
+        "aria-label": label, title: label, onclick: () => this.key(name) }, cap);
+      const fn = (back: boolean) => {
+        const button: HTMLButtonElement = h("button", { type: "button", className: "control-key fn-key", "data-testid": back ? "control-key-fn-back" : "control-key-fn",
+          "aria-label": t("screenFnKeys"), title: t("screenFnKeys"), "aria-pressed": String(back), onclick: () => this.showFn(!back) }, "fn");
+        return button;
+      };
+      this.fnButton = fn(false);
+      this.rowMain = h("div", { className: "control-row-keys", "data-testid": "control-row-main" }, rowKey("esc", "Escape", "Escape"), rowKey("tab", "Tab", "Tab"),
+        ...this.modifierButtons.values(), ...arrowKeys.map(([cap, name, label]) => rowKey(cap, name, label)), this.fnButton);
+      this.rowFn = h("div", { className: "control-row-keys fn", "data-testid": "control-row-fn", hidden: true },
+        ...Array.from({ length: 12 }, (_, index) => rowKey(`F${index + 1}`, `F${index + 1}`, `F${index + 1}`)), rowKey("⌦", "Delete", "Forward Delete"), fn(true));
+      this.row = h("div", { className: "control-row", role: "group", "aria-label": t("controlKeys"), "data-testid": "control-row", hidden: true },
+        this.hint, this.rowMain, this.rowFn);
+      keys = this.row;
+      this.tip = h("div", { className: "control-tip", role: "status", "data-testid": "control-tip", hidden: true },
+        h("p", { className: "control-tip-text", "data-testid": "control-tip-text" }),
+        h("button", { type: "button", className: "control-tip-ok", "data-testid": "control-tip-ok", onclick: () => this.hideTip(true) }, t("screenGotIt")));
+      // A touch on the screens puts a passing tip away.
+      this.area.addEventListener("pointerdown", () => { if (this.tip && !this.tip.hidden && this.tip.dataset.lasting === undefined) this.hideTip(); });
+    }
     this.element = h("div", { className: "control-view", role: "dialog", "aria-modal": "true", "data-testid": "control-view", tabindex: -1 },
-      this.area, this.panel, toolbar, this.typing);
+      this.area, this.tip ?? null, keys, toolbar, this.typing);
     // Buttons never take focus from the typing field: the device keyboard stays up for ⌘ then a letter, and iOS doesn't swallow the tap
     // that would otherwise only close the keyboard.
-    this.element.addEventListener("pointerdown", event => { if ((event.target as HTMLElement).closest(".control-tool, .control-key")) event.preventDefault(); });
+    this.element.addEventListener("pointerdown", event => { if ((event.target as HTMLElement).closest(".control-tool, .control-key, .control-item, .control-tip-ok")) event.preventDefault(); });
     this.element.addEventListener("keydown", event => this.keyDown(event));
     this.element.addEventListener("keyup", event => this.keyUp(event));
     this.element.addEventListener("paste", event => {
@@ -164,6 +244,11 @@ export class ControlView {
     this.fit();
     nativeShell()?.fullControl?.(true);
     this.element.focus({ preventScroll: true });
+    if (this.shell && touchScreen()) {
+      let seen = false;
+      try { seen = localStorage.getItem(tipKey) === "seen"; } catch {}
+      if (!seen) this.showTip(true);
+    }
   }
 
   /** Lets go of every held key, leaves full screen and puts the screens back on the page. */
@@ -176,6 +261,8 @@ export class ControlView {
     this.typing.blur();
     this.panel.hidden = true;
     this.keysButton.setAttribute("aria-pressed", "false");
+    this.locked.clear();
+    if (this.shell) { this.showRow(false); this.showFn(false); this.hideTip(); }
     this.renderModifiers();
     document.removeEventListener("fullscreenchange", this.onFullscreen);
     window.removeEventListener("blur", this.onBlur);
@@ -209,7 +296,21 @@ export class ControlView {
     this.flush();
     this.options.send({ type: "key", key: name });
     if (this.switching && name !== "Tab" && name !== "Shift+Tab") this.switching = false;
+    this.releaseOneShots();
   }
+
+  /** Decision 0069 (S13): modifiers tapped once let go after the next key or click; double-tapped ones stay. */
+  private releaseOneShots() {
+    if (!this.shell) return;
+    const once = [...this.panelHeld].filter(modifier => !this.locked.has(modifier));
+    if (!once.length) return;
+    for (const modifier of once) this.panelHeld.delete(modifier);
+    this.renderModifiers();
+    this.syncHeld();
+  }
+
+  /** After a click, a right-click or the end of a drag on the screen. */
+  clicked() { this.releaseOneShots(); }
 
   private type(text: string) {
     this.typed += text;
@@ -229,6 +330,18 @@ export class ControlView {
   private holdsShortcut() { return ["Meta", "Control", "Alt"].some(modifier => this.panelHeld.has(modifier as Modifier) || this.hardwareHeld.has(modifier as Modifier)); }
 
   private toggleModifier(modifier: Modifier) {
+    if (this.shell) {
+      const now = performance.now(), quick = now - (this.tapped.get(modifier) ?? -1e9) < 400;
+      this.tapped.set(modifier, now);
+      if (this.locked.has(modifier)) { this.locked.delete(modifier); this.panelHeld.delete(modifier); }
+      else if (this.panelHeld.has(modifier)) { if (quick) this.locked.add(modifier); else this.panelHeld.delete(modifier); }
+      else this.panelHeld.add(modifier);
+      if (modifier === "Meta" && !this.panelHeld.has("Meta")) this.switching = false;
+      haptic("selection");
+      this.renderModifiers();
+      this.syncHeld();
+      return;
+    }
     if (this.panelHeld.has(modifier)) this.panelHeld.delete(modifier); else this.panelHeld.add(modifier);
     if (modifier === "Meta" && !this.panelHeld.has("Meta")) this.switching = false;
     this.renderModifiers();
@@ -236,7 +349,10 @@ export class ControlView {
   }
 
   private renderModifiers() {
-    for (const [modifier, button] of this.modifierButtons) button.setAttribute("aria-pressed", String(this.panelHeld.has(modifier)));
+    for (const [modifier, button] of this.modifierButtons) {
+      button.setAttribute("aria-pressed", String(this.panelHeld.has(modifier)));
+      button.toggleAttribute("data-locked", this.locked.has(modifier));
+    }
     const held = modifiers.filter(modifier => this.panelHeld.has(modifier));
     this.hint.hidden = !held.length;
     this.hint.textContent = this.switching && this.panelHeld.has("Meta") ? t("controlSwitchHint") : held.length ? t("controlHeld", { keys: held.map(modifier => symbols[modifier]).join(" ") }) : "";
@@ -246,12 +362,13 @@ export class ControlView {
   /** Lets go of every held modifier (the window lost focus, or the Mac locked). */
   letGo() {
     if (!this.panelHeld.size && !this.hardwareHeld.size) return;
-    this.panelHeld.clear(); this.hardwareHeld.clear(); this.switching = false;
+    this.panelHeld.clear(); this.hardwareHeld.clear(); this.locked.clear(); this.switching = false;
     this.renderModifiers();
     this.syncHeld();
   }
 
   private togglePanel(open = this.panel.hidden) {
+    if (this.shell) { this.showRow(open === true); return; }
     this.panel.hidden = !open;
     this.keysButton.setAttribute("aria-pressed", String(open));
   }
@@ -282,10 +399,126 @@ export class ControlView {
   /** ⌘ stays held and Tab opens the app switcher; more taps on Tab move along, and tapping ⌘ again switches, as on a keyboard. */
   private switchApp() {
     this.switching = true;
+    if (this.shell) this.locked.add("Meta");
     if (!this.panelHeld.has("Meta")) { this.panelHeld.add("Meta"); this.syncHeld(); }
     this.togglePanel(true);
     this.renderModifiers();
     this.options.send({ type: "key", key: "Tab" });
+  }
+
+  /** Decision 0069: the way a finger works on the screen (Trackpad or Touch), kept on this device. */
+  get way(): PointerWay { return this.wayNow; }
+
+  private switchWay() {
+    this.wayNow = this.wayNow === "trackpad" ? "touch" : "trackpad";
+    try { localStorage.setItem(wayKey, this.wayNow); } catch {}
+    haptic("selection");
+    this.renderWay();
+    this.options.wayChanged?.(this.wayNow);
+    this.showTip(false);
+  }
+
+  private renderWay() {
+    const button = this.wayButton;
+    if (!button) return;
+    const label = t(this.wayNow === "trackpad" ? "screenTrackpad" : "screenTouch");
+    button.dataset.way = this.wayNow;
+    button.setAttribute("aria-label", label);
+    button.title = t(this.wayNow === "trackpad" ? "screenWayToTouch" : "screenWayToTrackpad");
+    button.replaceChildren(icon(this.wayNow === "trackpad" ? "trackpad" : "hand", 22), h("span", { className: "control-item-label" }, label));
+  }
+
+  /** The current way's tip: on the first control of a touch device it stays, with Got it; after a switch it shows for 4 s. */
+  private showTip(lasting: boolean) {
+    const tip = this.tip;
+    if (!tip) return;
+    clearTimeout(this.tipTimer);
+    tip.querySelector("p")!.textContent = t(this.wayNow === "trackpad" ? "screenTipTrackpad" : "screenTipTouch");
+    tip.querySelector("button")!.hidden = !lasting;
+    tip.toggleAttribute("data-lasting", lasting);
+    tip.hidden = false;
+    if (!lasting) this.tipTimer = setTimeout(() => this.hideTip(), 4_000);
+  }
+
+  private hideTip(seen = false) {
+    clearTimeout(this.tipTimer);
+    if (this.tip) { if (seen || this.tip.dataset.lasting !== undefined) try { localStorage.setItem(tipKey, "seen"); } catch {} this.tip.hidden = true; }
+  }
+
+  /** Keyboard: on a touch screen, the device's keyboard and the keys row together; on a computer, the row (its own keyboard already reaches the Mac). */
+  private toggleKeyboard() {
+    const open = !!this.row?.hidden;
+    if (!open) { this.showRow(false); return; }
+    this.showRow(true);
+    if (touchScreen()) {
+      this.typing.value = sentinel;
+      this.typing.focus({ preventScroll: true });
+      this.typing.setSelectionRange(sentinel.length, sentinel.length);
+    }
+  }
+
+  private showRow(open: boolean) {
+    if (!this.row) return;
+    this.row.hidden = !open;
+    this.keyboardButton.setAttribute("aria-pressed", String(open));
+    if (!open) { this.showFn(false); if (document.activeElement === this.typing) this.typing.blur(); }
+  }
+
+  private showFn(on: boolean) {
+    if (!this.rowMain || !this.rowFn) return;
+    this.rowMain.hidden = on;
+    this.rowFn.hidden = !on;
+  }
+
+  /** Decision 0069 (S11): the bar's Zoom says Zoom at the whole screen and the percent when zoomed. */
+  zoomed(scale: number) {
+    const button = this.zoomButton;
+    if (!button) return;
+    const zoomed = scale > 1.01, label = zoomed ? `${Math.round(scale * 100)}%` : t("screenZoom");
+    button.toggleAttribute("data-zoomed", zoomed);
+    button.setAttribute("aria-label", zoomed ? t("screenZoomBack", { percent: label }) : label);
+    button.title = button.getAttribute("aria-label")!;
+    button.querySelector(".control-item-label")!.textContent = label;
+  }
+
+  /** Decision 0069 (S14): the Mac's own moves, each with its shortcut; the displays with two or more; Gestures. A sheet on a phone, a menu when wide. */
+  private macMenu(anchor: HTMLElement) {
+    const moves: { label: string; shortcut: string; testID: string; icon: IconName; run(): void }[] = [
+      { label: t("controlMission"), shortcut: "⌃↑", testID: "control-mac-mission", icon: "grid", run: () => this.key("Control+ArrowUp") },
+      { label: t("screenPreviousDesktop"), shortcut: "⌃←", testID: "control-mac-previous", icon: "back", run: () => this.key("Control+ArrowLeft") },
+      { label: t("screenNextDesktop"), shortcut: "⌃→", testID: "control-mac-next", icon: "forward", run: () => this.key("Control+ArrowRight") },
+      { label: t("controlSwitchApp"), shortcut: "⌘Tab", testID: "control-mac-switch-app", icon: "transfer", run: () => this.switchApp() },
+      { label: t("controlSpotlight"), shortcut: "⌘Space", testID: "control-mac-spotlight", icon: "search", run: () => this.key("ControlOrMeta+Space") },
+      { label: t("controlShowDesktop"), shortcut: "F11", testID: "control-mac-show-desktop", icon: "monitor", run: () => this.key("F11") },
+      { label: t("controlLeaveFullScreen"), shortcut: "⌃⌘F", testID: "control-mac-leave-full-screen", icon: "shrink", run: () => this.key("Control+ControlOrMeta+f") },
+    ];
+    const zoomed = this.options.zoomed(), displays = this.options.displays();
+    const screens = displays.length < 2 || this.options.pickScreens?.() === false ? [] : [{ label: t("desktopAllDisplays"), testID: "control-mac-screen-all", checked: zoomed === undefined, run: () => this.options.zoom(undefined) },
+      ...displays.map(({ id, name }, index) => ({ label: name ? t("desktopDisplayNamed", { number: index + 1, name }) : t("desktopDisplay", { number: index + 1 }),
+        testID: `control-mac-screen-${index + 1}`, checked: zoomed === id, run: () => this.options.zoom(id) }))];
+    // Gestures are a touch screen's; a mouse or trackpad works directly.
+    const help = touchScreen() ? [{ label: t("screenGestures"), testID: "control-mac-gestures", run: () => this.gesturesSheet() }] : [];
+    if (phoneKit()) {
+      actionSheet({ testID: "control-mac-sheet", title: t("screenMac"), field: null, groups: [
+        { rows: moves.map(({ label, shortcut, testID, icon: name, run }) => ({ label, detail: shortcut, testID, icon: icon(name, 20), run })) },
+        ...screens.length ? [{ label: t("controlScreens"), rows: screens.map(row => ({ ...row, icon: icon("monitor", 20) })) }] : [],
+        ...help.length ? [{ rows: help.map(row => ({ ...row, icon: icon("help", 20) })) }] : []] });
+      return;
+    }
+    menu(anchor, [...moves.map(({ label, shortcut, testID, run }) => ({ label, shortcut, testID, run })),
+      ...screens.map((row, index) => ({ ...row, separatorBefore: index === 0 })), ...help.map(row => ({ ...row, separatorBefore: true }))]);
+  }
+
+  /** Decision 0069 (S15): both ways' gestures, the current way first. */
+  private gesturesSheet() {
+    const view = sheet({ testID: "control-gestures", className: "kit-action-sheet control-gestures-sheet", label: t("screenGestures"), field: null });
+    const ways: PointerWay[] = this.wayNow === "trackpad" ? ["trackpad", "touch"] : ["touch", "trackpad"];
+    view.dialog.append(h("h2", { className: "kit-sheet-title", "data-kit-drag": "" }, t("screenGestures")),
+      ...ways.map(way => h("section", { className: "kit-group control-gestures-way", "data-testid": `control-gestures-${way}` },
+        h("h3", {}, t(way === "trackpad" ? "screenTrackpad" : "screenTouch"), way === this.wayNow ? h("span", { className: "control-gestures-now" }, t("screenWayNow")) : null),
+        h("dl", {}, ...gestures[way].flatMap(([gesture, does]) => [h("dt", {}, t(gesture)), h("dd", {}, t(does))])))),
+      h("div", { className: "kit-group" }, h("button", { type: "button", className: "kit-row control-gestures-ok", "data-testid": "control-gestures-done", onclick: () => view.close() },
+        h("span", { className: "kit-row-label" }, t("screenGotIt")))));
   }
 
   private beforeInput(event: InputEvent) {
@@ -298,6 +531,7 @@ export class ControlView {
         if (this.holdsShortcut()) {
           for (const character of text) { const key = shortcutKey(character); if (key) this.key(key); else this.type(character); }
         } else this.type(text);
+        this.releaseOneShots();
         return;
       }
       case "insertLineBreak": case "insertParagraph": event.preventDefault(); this.key("Enter"); return;
@@ -344,7 +578,7 @@ export class ControlView {
     if (event.key.length !== 1 || event.metaKey || event.ctrlKey) return;
     event.preventDefault();
     const shortcut = this.holdsShortcut() ? shortcutKey(event.key) : null;
-    if (shortcut) this.key(shortcut); else this.type(event.key);
+    if (shortcut) this.key(shortcut); else { this.type(event.key); this.releaseOneShots(); }
   }
 
   /** After the screen stream reconnects, the Host has let go of this viewer's keys; held ones go again. */

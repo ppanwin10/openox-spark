@@ -3512,7 +3512,8 @@ test("App shell CS-10 as the queue goes: a message on its way says Sending… wi
     });
     await startHost();
     await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="queued-status"]')].some(line => line.textContent === "Sending…"), null, { timeout: 20_000 });
-    expect(alphaArrived).toBe(true);
+    // The line can say Sending… a moment before the request reaches the route (under load), so wait for it rather than assume it.
+    await until(async () => alphaArrived, "Alpha reached the Host");
     expect(await page.locator('[data-testid="queued-message"]', { hasText: "Alpha while away" }).getByTestId("queued-cancel").count()).toBe(0);
     await visit(y);
     await page.locator('[data-testid="queued-message"]', { hasText: "Gamma while away" }).getByTestId("queued-cancel").tap();
@@ -4001,9 +4002,11 @@ test("App shell Z4-05 watching, ⌘+ and ⌘− zoom; controlling a zoomed scree
       && (message.event as { kind?: string }).kind === "down").length;
     await page.waitForTimeout(400);
     const pressed = downs();
-    await page.getByTestId("desktop-zoom-in").click();
+    // Decision 0069: in control the bar's Zoom stands for the floating pill; it goes back to the whole screen.
+    expect(await page.getByTestId("desktop-zoom").isVisible()).toBe(false);
+    await page.getByTestId("control-zoom").click();
     await page.waitForTimeout(600);
-    expect(await level()).toBeGreaterThan(before);
+    expect(await stage.evaluate(element => element.hasAttribute("data-zoomed"))).toBe(false);
     expect(downs()).toBe(pressed);
     await shot(page, "z4-05-control");
     await page.context().close();
@@ -4023,3 +4026,727 @@ test("App shell Z4-04 with the gate off, Ctrl with the wheel on the shared scree
     await page.context().close();
   });
 }, 60_000);
+
+// Decision 0069 (SS-01…): screen sharing on a touch screen: Trackpad or Touch, a pointer you can see, and one bar with words.
+type Sent = { type: string; kind?: string; x?: number; y?: number; button?: string; clicks?: number; display?: number; deltaX?: number; deltaY?: number; key?: string; text?: string; held?: string[] };
+const inputs = (messages: Record<string, unknown>[], from = 0) => messages.slice(from).filter(message => message.type === "input").map(message => message.event as Sent);
+/** Opens the Computer tab as a paired device and takes control; the first control's tip is put away unless `tip`. */
+async function takeControl(page: Page, tip = false) {
+  await page.getByTestId("desktop-stage").waitFor();
+  await page.evaluate(() => document.querySelector('[data-testid="desktop-stage"]')!.scrollIntoView({ block: "center" }));
+  await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+  if (!tip) await page.evaluate(() => localStorage.setItem("ox.screen.tip", "seen"));
+  await page.getByTestId("desktop-control").click();
+  await page.getByTestId("control-view").waitFor();
+  await page.waitForTimeout(400);
+}
+/** Fingers on the page, through Chromium's touch input. */
+async function fingers(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  type At = { x: number; y: number };
+  const send = (type: string, points: At[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map((point, id) => ({ x: point.x, y: point.y, id })) });
+  const along = (from: At, to: At, part: number) => ({ x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part });
+  return {
+    async tap(at: At, hold = 40) { await send("touchStart", [at]); await page.waitForTimeout(hold); await send("touchEnd", []); },
+    async slide(from: At, to: At, options: { steps?: number; gap?: number; hold?: number } = {}) {
+      const steps = options.steps ?? 10;
+      await send("touchStart", [from]);
+      if (options.hold) await page.waitForTimeout(options.hold);
+      for (let step = 1; step <= steps; step++) { await send("touchMove", [along(from, to, step / steps)]); await page.waitForTimeout(options.gap ?? 16); }
+      await send("touchEnd", []);
+    },
+    /** Two fingers: they land, move together by `by` (or spread by `spread` points each), and lift. */
+    async two(a: At, b: At, options: { by?: At; spread?: number; steps?: number; hold?: number } = {}) {
+      const steps = options.steps ?? 0, by = options.by ?? { x: 0, y: 0 }, spread = options.spread ?? 0;
+      await send("touchStart", [a, b]);
+      for (let step = 1; step <= steps; step++) {
+        const part = step / steps;
+        await send("touchMove", [{ x: a.x + by.x * part - spread * part, y: a.y + by.y * part }, { x: b.x + by.x * part + spread * part, y: b.y + by.y * part }]);
+        await page.waitForTimeout(16);
+      }
+      if (options.hold) await page.waitForTimeout(options.hold);
+      await send("touchEnd", []);
+    },
+    down: (at: At) => send("touchStart", [at]),
+    downTwo: (a: At, b: At) => send("touchStart", [a, b]),
+    moveTwo: (a: At, b: At) => send("touchMove", [a, b]),
+    move: (at: At) => send("touchMove", [at]),
+    up: () => send("touchEnd", []),
+  };
+}
+const pointerAt = (page: Page) => page.getByTestId("control-pointer").evaluate(element => { const box = element.getBoundingClientRect(); return { x: box.left + 2, y: box.top + 2 }; });
+/** Where a place on the Mac's screen (0–1) shows on the page. */
+const placeOf = (page: Page, x: number, y: number, index = 0) => page.evaluate(([x, y, index]) => {
+  const image = document.querySelectorAll<HTMLImageElement>('[data-testid="desktop-stage"] img.desktop-frame')[index]!;
+  const box = image.getBoundingClientRect(), scale = Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight);
+  const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+  return { x: box.left + (box.width - width) / 2 + x * width, y: box.top + (box.height - height) / 2 + y * height };
+}, [x, y, index] as const);
+const stageBox = async (page: Page) => (await page.getByTestId("desktop-stage").boundingBox())!;
+
+test("App shell SS-01/02/14 full-screen control has one bar with words (Done set apart, Trackpad or Touch, Keyboard, Zoom, Mac) on a phone, in landscape and in Chinese, no Trackpad or Touch with a mouse; the first control shows its tip once; switching says how and is kept; the bar never reaches the Mac; with the gate off, 0055's toolbar", async () => {
+  await fixture(true, async ({ open, bridgeMessages }) => {
+    const order = ["control-done", "control-way", "control-keyboard", "control-zoom", "control-mac"];
+    const check = async (page: Page, words: string[]) => {
+      const items = await page.getByTestId("control-bar").evaluate(bar => [...bar.querySelectorAll<HTMLElement>("button")].filter(button => !button.hidden).map(button => {
+        const box = button.getBoundingClientRect(), label = button.querySelector<HTMLElement>(".control-item-label")!;
+        return { id: button.dataset.testid, word: label.innerText, fits: label.scrollWidth <= label.clientWidth + 1, height: box.height, inside: box.left >= 0 && box.right <= innerWidth + 0.5 && box.bottom <= innerHeight + 0.5, left: box.left, right: box.right };
+      }));
+      expect(items.map(item => item.id)).toEqual(order.filter(id => words.length === 5 || id !== "control-way"));
+      expect(items.map(item => item.word)).toEqual(words);
+      for (const item of items) expect({ id: item.id, fits: item.fits, tall: item.height >= 44, inside: item.inside }).toEqual({ id: item.id, fits: true, tall: true, inside: true });
+      // Done is set apart from the rest.
+      expect(items[1]!.left - items[0]!.right).toBeGreaterThan(12);
+      for (const old of ["control-end", "control-space-left", "control-mission", "control-space-right", "control-keys", "control-more"]) expect(await page.getByTestId(old).count()).toBe(0);
+    };
+    // A phone: the first control shows the Trackpad tip with Got it, once.
+    const phone = await open(390, { hash: "#/computer", phone: true, native: true });
+    await takeControl(phone, true);
+    await check(phone, ["Done", "Trackpad", "Keyboard", "Zoom", "Mac"]);
+    expect(await phone.getByTestId("control-tip-text").innerText()).toMatch(/^Trackpad: slide one finger to move the pointer/);
+    await phone.getByTestId("control-tip-ok").click();
+    expect(await phone.getByTestId("control-tip").isVisible()).toBe(false);
+    await phone.getByTestId("control-done").click();
+    await phone.getByTestId("control-view").waitFor({ state: "detached" });
+    await phone.getByTestId("desktop-control").click();
+    await phone.getByTestId("control-view").waitFor();
+    await phone.waitForTimeout(300);
+    expect(await phone.getByTestId("control-tip").isVisible()).toBe(false);
+    // Switching says how the other way works, for a few seconds, and is kept on this device. Nothing in the bar reaches the Mac.
+    const before = bridgeMessages.length;
+    await phone.getByTestId("control-way").click();
+    expect(await phone.getByTestId("control-way").innerText()).toBe("Touch");
+    expect(await phone.getByTestId("control-tip-text").innerText()).toMatch(/^Touch: tap where you want to click/);
+    expect(await phone.getByTestId("control-tip-ok").isVisible()).toBe(false);
+    await phone.getByTestId("control-zoom").click();
+    await phone.getByTestId("control-zoom").click();
+    await phone.getByTestId("control-keyboard").click();
+    await phone.getByTestId("control-keyboard").click();
+    await phone.waitForTimeout(4_300);
+    expect(await phone.getByTestId("control-tip").isVisible()).toBe(false);
+    expect(inputs(bridgeMessages, before).filter(event => ["mouse", "scroll", "key", "text"].includes(event.type))).toEqual([]);
+    await phone.reload();
+    await takeControl(phone);
+    expect(await phone.getByTestId("control-way").innerText()).toBe("Touch");
+    await phone.getByTestId("control-way").click();
+    expect(await phone.getByTestId("control-way").innerText()).toBe("Trackpad");
+    await shot(phone, "ss-01-phone");
+    await phone.context().close();
+    // Landscape: one row, every word whole.
+    const landscape = await open(844, { hash: "#/computer", phone: true, native: true, height: 390 });
+    await takeControl(landscape);
+    await check(landscape, ["Done", "Trackpad", "Keyboard", "Zoom", "Mac"]);
+    expect(new Set(await landscape.getByTestId("control-bar").evaluate(bar => [...bar.querySelectorAll("button")].map(button => Math.round(button.getBoundingClientRect().top)))).size).toBe(1);
+    await landscape.context().close();
+    // 320 points in Chinese.
+    const narrow = await open(320, { hash: "#/computer", phone: true, native: true, language: "zh" });
+    await takeControl(narrow);
+    await check(narrow, ["完成", "触控板", "键盘", "缩放", "Mac"]);
+    await shot(narrow, "ss-01-zh-320");
+    await narrow.context().close();
+    // A mouse: no Trackpad or Touch.
+    const desk = await open(1280, { hash: "#/computer", phone: true, height: 800 });
+    await takeControl(desk);
+    await check(desk, ["Done", "Keyboard", "Zoom", "Mac"]);
+    expect(await desk.getByTestId("control-tip").isVisible()).toBe(false);
+    await desk.context().close();
+  });
+  // The gate off: 0055's toolbar, and touches go to the Host as they are (a one-finger slide drags there).
+  await fixture(false, async ({ open, bridgeMessages }) => {
+    const page = await open(390, { hash: "#/computer", phone: true });
+    await takeControl(page);
+    expect(await page.getByTestId("control-space-left").isVisible()).toBe(true);
+    expect(await page.getByTestId("control-bar").count()).toBe(0);
+    expect(await page.getByTestId("control-way").count()).toBe(0);
+    const touch = await fingers(page), box = await stageBox(page), centre = await placeOf(page, 0.5, 0.5);
+    const mark = bridgeMessages.length;
+    await touch.slide(centre, { x: centre.x + 60, y: centre.y }, { steps: 10, gap: 16 });
+    await page.waitForTimeout(400);
+    expect(box.height).toBeGreaterThan(0);
+    expect(inputs(bridgeMessages, mark).some(event => event.type === "mouse" && event.kind === "down" && event.button === "left")).toBe(true);
+    expect(await page.getByTestId("control-pointer").count()).toBe(0);
+    await page.context().close();
+  });
+}, 180_000);
+
+test("App shell SS-03/04/05/06/07 Trackpad: one finger moves a drawn pointer from wherever it lands (further when quick, never past the screen, fading at rest); a tap clicks at the pointer, a double tap double-clicks, a two-finger tap right-clicks, a resting finger does nothing; tap-then-slide drags; two fingers scroll and a pinch only zooms; zoomed, the view follows the pointer", async () => {
+  await fixture(true, async ({ open, bridgeMessages }) => {
+    const page = await open(390, { hash: "#/computer", phone: true, native: true });
+    await takeControl(page);
+    const touch = await fingers(page), box = await stageBox(page);
+    const centre = await placeOf(page, 0.5, 0.5);
+    let at = await pointerAt(page);
+    expect(Math.abs(at.x - centre.x) < 3 && Math.abs(at.y - centre.y) < 3).toBe(true);
+    // A slow slide of 60 points from the lower left moves the pointer about 60 points, from where it was.
+    let mark = bridgeMessages.length;
+    await touch.slide({ x: 40, y: box.y + box.height - 60 }, { x: 100, y: box.y + box.height - 60 }, { steps: 15, gap: 40 });
+    let next = await pointerAt(page);
+    expect(next.x - at.x).toBeGreaterThan(50);
+    expect(next.x - at.x).toBeLessThan(75);
+    expect(Math.abs(next.y - at.y)).toBeLessThan(3);
+    const moves = inputs(bridgeMessages, mark).filter(event => event.type === "mouse");
+    expect(moves.length).toBeGreaterThan(0);
+    expect(moves.every(event => event.kind === "move" && event.button === "none")).toBe(true);
+    // The same 60 points, quickly, goes further.
+    at = next;
+    await touch.slide({ x: 40, y: box.y + box.height - 60 }, { x: 100, y: box.y + box.height - 60 }, { steps: 2, gap: 8 });
+    next = await pointerAt(page);
+    expect(next.x - at.x).toBeGreaterThan(80);
+    // Never past the screen's edge.
+    mark = bridgeMessages.length;
+    for (let round = 0; round < 3; round++) await touch.slide({ x: 20, y: box.y + box.height - 60 }, { x: 370, y: box.y + box.height - 60 }, { steps: 3, gap: 8 });
+    const edge = inputs(bridgeMessages, mark).filter(event => event.type === "mouse");
+    expect(Math.max(...edge.map(event => event.x!))).toBe(1);
+    // At rest, the drawn pointer fades; it shows again on the next move.
+    await page.waitForTimeout(1_800);
+    expect(await page.getByTestId("control-pointer").evaluate(element => element.classList.contains("resting"))).toBe(true);
+    await touch.slide({ x: 300, y: box.y + box.height - 60 }, { x: 200, y: box.y + box.height - 60 }, { steps: 10, gap: 16 });
+    expect(await page.getByTestId("control-pointer").evaluate(element => element.classList.contains("resting"))).toBe(false);
+    const pointer = inputs(bridgeMessages).filter(event => event.type === "mouse").at(-1)!;
+    // A tap clicks at the pointer, not under the finger.
+    await page.waitForTimeout(500);
+    mark = bridgeMessages.length;
+    await touch.tap({ x: 30, y: box.y + 30 });
+    await page.waitForTimeout(300);
+    let got = inputs(bridgeMessages, mark).filter(event => event.type === "mouse");
+    expect(got.map(event => [event.kind, event.button, event.clicks])).toEqual([["move", "none", 0], ["down", "left", 1], ["up", "left", 1]]);
+    expect(got.every(event => event.x === pointer.x && event.y === pointer.y)).toBe(true);
+    // A double tap double-clicks; two taps 0.6 s apart are two clicks.
+    await page.waitForTimeout(500);
+    mark = bridgeMessages.length;
+    await touch.tap({ x: 200, y: box.y + 200 });
+    await page.waitForTimeout(120);
+    await touch.tap({ x: 205, y: box.y + 205 });
+    await page.waitForTimeout(300);
+    expect(inputs(bridgeMessages, mark).filter(event => event.kind === "down").map(event => event.clicks)).toEqual([1, 2]);
+    await page.waitForTimeout(500);
+    mark = bridgeMessages.length;
+    await touch.tap({ x: 200, y: box.y + 200 });
+    await page.waitForTimeout(600);
+    await touch.tap({ x: 200, y: box.y + 200 });
+    await page.waitForTimeout(300);
+    expect(inputs(bridgeMessages, mark).filter(event => event.kind === "down").map(event => event.clicks)).toEqual([1, 1]);
+    // A two-finger tap right-clicks at the pointer.
+    await page.waitForTimeout(500);
+    mark = bridgeMessages.length;
+    await touch.two({ x: 150, y: box.y + 150 }, { x: 220, y: box.y + 150 }, { hold: 60 });
+    await page.waitForTimeout(300);
+    got = inputs(bridgeMessages, mark).filter(event => event.type === "mouse" && event.kind !== "move");
+    expect(got.map(event => [event.kind, event.button])).toEqual([["down", "right"], ["up", "right"]]);
+    // A finger that rests and lifts does nothing.
+    mark = bridgeMessages.length;
+    await touch.tap({ x: 200, y: box.y + 220 }, 1_000);
+    await page.waitForTimeout(300);
+    expect(inputs(bridgeMessages, mark).filter(event => event.type === "mouse")).toEqual([]);
+    // Tap, then touch again and slide: a drag from the pointer, let go on lift, with a light haptic.
+    await page.waitForTimeout(500);
+    const haptics = await page.evaluate(() => (window as unknown as { __native: { haptics: string[] } }).__native.haptics.length);
+    mark = bridgeMessages.length;
+    await touch.tap({ x: 200, y: box.y + 200 });
+    await page.waitForTimeout(120);
+    await touch.slide({ x: 200, y: box.y + 200 }, { x: 280, y: box.y + 200 }, { steps: 10, gap: 20 });
+    await page.waitForTimeout(300);
+    got = inputs(bridgeMessages, mark).filter(event => event.type === "mouse");
+    const press = got.findIndex(event => event.kind === "down" && event.clicks === 1 && got.indexOf(event) > 2);
+    expect(press).toBeGreaterThan(0);
+    const dragged = got.slice(press + 1);
+    expect(dragged.filter(event => event.kind === "move").every(event => event.button === "left")).toBe(true);
+    expect(dragged.at(-1)).toMatchObject({ kind: "up", button: "left" });
+    expect(dragged.at(-1)!.x!).toBeGreaterThan(got[press]!.x!);
+    expect(await page.evaluate(() => (window as unknown as { __native: { haptics: string[] } }).__native.haptics.slice(-3))).toContain("light");
+    expect(await page.evaluate(() => (window as unknown as { __native: { haptics: string[] } }).__native.haptics.length)).toBeGreaterThan(haptics);
+    // Two fingers moving up together scroll at the pointer (the content follows the fingers); no press.
+    await page.waitForTimeout(500);
+    mark = bridgeMessages.length;
+    await touch.two({ x: 150, y: box.y + 300 }, { x: 220, y: box.y + 300 }, { by: { x: 0, y: -120 }, steps: 8 });
+    await page.waitForTimeout(400);
+    got = inputs(bridgeMessages, mark);
+    expect(got.some(event => event.type === "scroll" && event.deltaY! > 0)).toBe(true);
+    expect(got.some(event => event.type === "mouse" && event.kind === "down")).toBe(false);
+    // A pinch zooms the view and sends nothing.
+    mark = bridgeMessages.length;
+    await touch.two({ x: 170, y: box.y + box.height / 2 }, { x: 220, y: box.y + box.height / 2 }, { spread: 70, steps: 8 });
+    await page.waitForTimeout(400);
+    expect(await page.getByTestId("desktop-stage").evaluate(element => element.hasAttribute("data-zoomed"))).toBe(true);
+    expect(inputs(bridgeMessages, mark).filter(event => event.type === "mouse" || event.type === "scroll")).toEqual([]);
+    // Zoomed: moving the pointer toward the right edge brings the view along, and the pointer stays inside it.
+    const left = () => page.locator(".desktop-stage .desktop-frame").first().evaluate(image => parseFloat((image as HTMLElement).style.left));
+    const start = await left();
+    for (let round = 0; round < 4; round++) await touch.slide({ x: 60, y: box.y + box.height - 80 }, { x: 330, y: box.y + box.height - 80 }, { steps: 12, gap: 20 });
+    expect(await left()).toBeLessThan(start);
+    at = await pointerAt(page);
+    expect(at.x).toBeLessThanOrEqual(box.x + box.width);
+    expect(at.x).toBeGreaterThan(box.x + box.width * 0.5);
+    await shot(page, "ss-03-zoomed");
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell SS-05b a drag under way when control ends is let go on the Mac (its button isn't left pressed)", async () => {
+  await fixture(true, async ({ open, bridgeMessages }) => {
+    const page = await open(390, { hash: "#/computer", phone: true, native: true });
+    await takeControl(page);
+    const touch = await fingers(page), box = await stageBox(page);
+    await touch.tap({ x: 200, y: box.y + 200 });
+    await page.waitForTimeout(120);
+    const mark = bridgeMessages.length;
+    await touch.down({ x: 200, y: box.y + 200 });
+    for (let step = 1; step <= 6; step++) { await touch.move({ x: 200 + step * 12, y: box.y + 200 }); await page.waitForTimeout(20); }
+    await page.waitForTimeout(300);
+    expect(inputs(bridgeMessages, mark).some(event => event.type === "mouse" && event.kind === "down")).toBe(true);
+    await page.getByTestId("control-done").click();
+    await page.getByTestId("control-view").waitFor({ state: "detached" });
+    await page.waitForTimeout(500);
+    expect(inputs(bridgeMessages, mark).filter(event => event.type === "mouse").at(-1)).toMatchObject({ kind: "up", button: "left" });
+    await touch.up();
+    await page.context().close();
+  });
+}, 60_000);
+
+test("App shell SS-05c on a slow link, Done right after a tap or a ⌘-click still lets the Mac's button and ⌘ go: what's queued to release is sent, in order, after control ends", async () => {
+  await fixture(true, async ({ open, origin, bridgeMessages }) => {
+    const page = await open(390, { hash: "#/computer", phone: true, native: true });
+    await takeControl(page);
+    // Each input takes 300 ms to reach the Host.
+    await page.route(`${origin}/api/computer/screen/input`, async route => { await Bun.sleep(300); await route.continue(); });
+    const touch = await fingers(page), box = await stageBox(page);
+    // The press is on its way (its move has gone) when Done comes: its release still follows.
+    let mark = bridgeMessages.length;
+    await touch.tap({ x: 200, y: box.y + 200 });
+    await page.waitForTimeout(420);
+    await page.getByTestId("control-done").click();
+    await page.getByTestId("control-view").waitFor({ state: "detached" });
+    await until(async () => inputs(bridgeMessages, mark).some(event => event.type === "mouse" && event.kind === "up"), "the tap's release");
+    await page.waitForTimeout(700);
+    expect(inputs(bridgeMessages, mark).filter(event => event.type === "mouse" && event.kind !== "move").map(event => event.kind)).toEqual(["down", "up"]);
+    // ⌘ for one click, then Done at once: ⌘ is let go after the click.
+    await page.getByTestId("desktop-control").click();
+    await page.getByTestId("control-view").waitFor();
+    await page.waitForTimeout(300);
+    await page.getByTestId("control-keyboard").click();
+    await page.waitForTimeout(1_500);
+    mark = bridgeMessages.length;
+    await page.getByTestId("control-key-Meta").click();
+    await touch.tap({ x: 200, y: box.y + 200 });
+    await page.getByTestId("control-done").click();
+    await until(async () => inputs(bridgeMessages, mark).some(event => event.type === "modifiers" && !event.held!.length), "⌘ let go");
+    await page.waitForTimeout(1_000);
+    // Whatever reached the Mac, nothing is left pressed: ⌘ is let go last, and every press has its release.
+    const after = inputs(bridgeMessages, mark);
+    expect(after.filter(event => event.type === "modifiers").at(-1)!.held).toEqual([]);
+    const presses = after.filter(event => event.type === "mouse" && event.kind === "down").length, lets = after.filter(event => event.type === "mouse" && event.kind === "up").length;
+    expect(lets).toBeGreaterThanOrEqual(presses);
+    await page.context().close();
+  });
+}, 60_000);
+
+test("App shell SS-06b on an iPhone, WebKit's own gesture events during a two-finger touch neither zoom the view a second time nor leave it zoomed after a scroll", async () => {
+  await fixture(true, async ({ open }) => {
+    const page = await open(390, { hash: "#/computer", phone: true, native: true });
+    await takeControl(page);
+    const touch = await fingers(page), box = await stageBox(page);
+    const gesture = (type: string, scale: number) => page.getByTestId("desktop-stage").evaluate((element, [type, scale]) => {
+      const rect = element.getBoundingClientRect();
+      element.dispatchEvent(Object.assign(new Event(type as string, { bubbles: true, cancelable: true }), { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, scale }));
+    }, [type, scale] as const);
+    // Two fingers scroll (they don't spread), while WebKit reports a slight scale: the view stays whole.
+    const a = { x: 150, y: box.y + 300 }, b = { x: 230, y: box.y + 300 };
+    await touch.downTwo(a, b);
+    await gesture("gesturestart", 1);
+    for (let step = 1; step <= 6; step++) { await touch.moveTwo({ x: a.x, y: a.y - step * 15 }, { x: b.x, y: b.y - step * 15 }); await gesture("gesturechange", 1 + step * 0.015); await page.waitForTimeout(16); }
+    await gesture("gestureend", 1.09);
+    await touch.up();
+    await page.waitForTimeout(300);
+    expect(await page.getByTestId("desktop-stage").evaluate(element => element.hasAttribute("data-zoomed"))).toBe(false);
+    // A pinch to 3× with WebKit's gesture saying 3× too: zoomed once.
+    await touch.downTwo({ x: 170, y: box.y + box.height / 2 }, { x: 220, y: box.y + box.height / 2 });
+    await gesture("gesturestart", 1);
+    for (let step = 1; step <= 8; step++) {
+      await touch.moveTwo({ x: 170 - step * 6.25, y: box.y + box.height / 2 }, { x: 220 + step * 6.25, y: box.y + box.height / 2 });
+      await gesture("gesturechange", (50 + step * 12.5) / 50);
+      await page.waitForTimeout(16);
+    }
+    await gesture("gestureend", 3);
+    await touch.up();
+    await page.waitForTimeout(300);
+    // The fingers spread to three times their distance: about 300%, not the 600% cap both would reach.
+    const percent = Number((await page.getByTestId("control-zoom").innerText()).replace("%", ""));
+    expect(percent).toBeGreaterThan(250);
+    expect(percent).toBeLessThan(350);
+    await page.context().close();
+  });
+}, 60_000);
+
+test("App shell SS-13c with two displays, a display picked on a phone in portrait doesn't hold the pointer or the taps once the layout shows both (landscape), picking one brings the Trackpad pointer onto it, and a wide view offers no Screens", async () => {
+  await fixture(true, async ({ open, bridgeMessages, bridgeSend }) => {
+    const page = await open(390, { hash: "#/computer", phone: true, native: true });
+    await takeControl(page);
+    bridgeSend({ type: "status", version: 1, display: { width: 1280, height: 800 }, screen: true, accessibility: true, locked: false,
+      displays: [{ id: 1, name: "Built-in Retina Display", x: 0, y: 0, width: 1280, height: 800, main: true }, { id: 2, name: "Studio Display", x: 1280, y: 0, width: 1280, height: 800, main: false }] });
+    await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>('[data-testid="desktop-stage"] img.desktop-frame')].filter(image => image.naturalWidth > 0).length === 2, null, { timeout: 10_000 });
+    await page.waitForTimeout(400);
+    // Picking display 2 brings the pointer onto it: a tap clicks there.
+    await page.getByTestId("control-mac").click();
+    await page.getByTestId("control-mac-screen-2").click();
+    await page.getByTestId("control-mac-sheet").waitFor({ state: "detached" });
+    await page.waitForTimeout(300);
+    const touch = await fingers(page);
+    let box = await stageBox(page), mark = bridgeMessages.length;
+    await touch.tap({ x: 200, y: box.y + 200 });
+    await page.waitForTimeout(300);
+    expect(inputs(bridgeMessages, mark).filter(event => event.type === "mouse" && event.kind === "down").map(event => event.display)).toEqual([2]);
+    // Turned to landscape both displays show; on Touch a tap on display 1 clicks display 1.
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.waitForTimeout(600);
+    await page.getByTestId("control-way").click();
+    await page.waitForTimeout(300);
+    const first = await placeOf(page, 0.5, 0.5, 0);
+    mark = bridgeMessages.length;
+    await touch.tap(first);
+    await page.waitForTimeout(300);
+    expect(inputs(bridgeMessages, mark).filter(event => event.type === "mouse" && event.kind === "down").map(event => event.display)).toEqual([1]);
+    // In landscape the Mac sheet has no Screens (the layout shows them all).
+    await page.getByTestId("control-mac").click();
+    await page.getByTestId("control-mac-sheet").waitFor();
+    expect(await page.getByTestId("control-mac-mission").isVisible()).toBe(true);
+    expect(await page.getByTestId("control-mac-screen-all").count()).toBe(0);
+    await page.keyboard.press("Escape");
+    box = await stageBox(page);
+    expect(box.width).toBeGreaterThan(600);
+    await page.context().close();
+  });
+}, 60_000);
+
+test("App shell SS-08/09/10 Touch: a tap clicks where it lands, a double tap double-clicks, a two-finger tap right-clicks between the fingers, a held finger shows a ring and right-clicks on lift or drags when it moves; one finger scrolls (or moves a zoomed view) and never drags; Zoom goes to 200% around the pointer or the middle and back, and control has no floating pill", async () => {
+  await fixture(true, async ({ open, bridgeMessages }) => {
+    const page = await open(390, { hash: "#/computer", phone: true, native: true });
+    await takeControl(page);
+    const touch = await fingers(page), box = await stageBox(page);
+    // Zoom first, on Trackpad: 200% around the pointer, which stays where it was on the screen; again, the whole screen.
+    await touch.slide({ x: 100, y: box.y + box.height - 60 }, { x: 160, y: box.y + box.height - 90 }, { steps: 10, gap: 30 });
+    await page.waitForTimeout(300);
+    const pointer = await pointerAt(page);
+    await page.getByTestId("control-zoom").click();
+    expect(await page.getByTestId("control-zoom").innerText()).toBe("200%");
+    expect(await page.getByTestId("desktop-stage").evaluate(element => element.hasAttribute("data-zoomed"))).toBe(true);
+    // Across, the pointer stays where it was; down, a screen still shorter than the view is centred, with the pointer inside it.
+    const after = await pointerAt(page);
+    expect(Math.abs(after.x - pointer.x)).toBeLessThan(3);
+    expect(after.y > box.y && after.y < box.y + box.height).toBe(true);
+    expect(await page.getByTestId("desktop-zoom").isVisible()).toBe(false);
+    await page.getByTestId("control-zoom").click();
+    expect(await page.getByTestId("control-zoom").innerText()).toBe("Zoom");
+    expect(await page.getByTestId("desktop-stage").evaluate(element => element.hasAttribute("data-zoomed"))).toBe(false);
+    // Touch: no drawn pointer.
+    await page.getByTestId("control-way").click();
+    await page.waitForTimeout(200);
+    expect(await page.getByTestId("control-pointer").count()).toBe(0);
+    const frameOf = async (x: number, y: number) => page.evaluate(([x, y]) => {
+      const image = document.querySelector<HTMLImageElement>('[data-testid="desktop-stage"] img.desktop-frame')!;
+      const rect = image.getBoundingClientRect(), scale = Math.min(rect.width / image.naturalWidth, rect.height / image.naturalHeight);
+      const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+      return { x: (x - rect.left - (rect.width - width) / 2) / width, y: (y - rect.top - (rect.height - height) / 2) / height };
+    }, [x, y] as const);
+    const spot = await placeOf(page, 0.3, 0.4), expected = await frameOf(spot.x, spot.y);
+    // A tap clicks where it lands.
+    let mark = bridgeMessages.length;
+    await touch.tap(spot);
+    await page.waitForTimeout(300);
+    let got = inputs(bridgeMessages, mark).filter(event => event.type === "mouse");
+    expect(got.map(event => [event.kind, event.button, event.clicks])).toEqual([["move", "none", 0], ["down", "left", 1], ["up", "left", 1]]);
+    expect(Math.abs(got[1]!.x! - expected.x) < 0.01 && Math.abs(got[1]!.y! - expected.y) < 0.01).toBe(true);
+    // A double tap double-clicks there.
+    await page.waitForTimeout(500);
+    mark = bridgeMessages.length;
+    await touch.tap(spot);
+    await page.waitForTimeout(100);
+    await touch.tap({ x: spot.x + 3, y: spot.y + 2 });
+    await page.waitForTimeout(300);
+    expect(inputs(bridgeMessages, mark).filter(event => event.kind === "down").map(event => event.clicks)).toEqual([1, 2]);
+    // A two-finger tap right-clicks between the fingers.
+    await page.waitForTimeout(500);
+    mark = bridgeMessages.length;
+    const a = await placeOf(page, 0.4, 0.5), b = await placeOf(page, 0.6, 0.5), middle = await frameOf((a.x + b.x) / 2, (a.y + b.y) / 2);
+    await touch.two(a, b, { hold: 60 });
+    await page.waitForTimeout(300);
+    got = inputs(bridgeMessages, mark).filter(event => event.type === "mouse" && event.kind !== "move");
+    expect(got.map(event => [event.kind, event.button])).toEqual([["down", "right"], ["up", "right"]]);
+    expect(Math.abs(got[0]!.x! - middle.x)).toBeLessThan(0.01);
+    // Held still for 0.5 s: a ring and a haptic; lifting right-clicks there, with no left press.
+    await page.waitForTimeout(500);
+    mark = bridgeMessages.length;
+    await touch.down(spot);
+    await page.waitForTimeout(650);
+    expect(await page.getByTestId("control-ring").isVisible()).toBe(true);
+    expect(await page.evaluate(() => (window as unknown as { __native: { haptics: string[] } }).__native.haptics.at(-1))).toBe("medium");
+    await touch.up();
+    await page.waitForTimeout(300);
+    expect(await page.getByTestId("control-ring").isVisible()).toBe(false);
+    got = inputs(bridgeMessages, mark).filter(event => event.type === "mouse" && event.kind !== "move");
+    expect(got.map(event => [event.kind, event.button])).toEqual([["down", "right"], ["up", "right"]]);
+    // Held, then moved: a drag from where it was held.
+    await page.waitForTimeout(500);
+    mark = bridgeMessages.length;
+    await touch.slide(spot, { x: spot.x + 80, y: spot.y }, { hold: 650, steps: 10, gap: 20 });
+    await page.waitForTimeout(300);
+    got = inputs(bridgeMessages, mark).filter(event => event.type === "mouse");
+    const down = got.find(event => event.kind === "down")!;
+    expect(down).toMatchObject({ button: "left", clicks: 1 });
+    expect(Math.abs(down.x! - expected.x)).toBeLessThan(0.01);
+    expect(got.at(-1)).toMatchObject({ kind: "up", button: "left" });
+    expect(got.at(-1)!.x!).toBeGreaterThan(down.x! + 0.1);
+    // One finger at the whole screen scrolls where it started, and never presses.
+    await page.waitForTimeout(500);
+    mark = bridgeMessages.length;
+    await touch.slide({ x: spot.x, y: spot.y + 40 }, { x: spot.x, y: spot.y - 80 }, { steps: 10, gap: 16 });
+    await page.waitForTimeout(300);
+    got = inputs(bridgeMessages, mark);
+    expect(got.some(event => event.type === "scroll" && event.deltaY! > 0)).toBe(true);
+    expect(got.some(event => event.type === "mouse")).toBe(false);
+    // Zoom on Touch goes around the middle; one finger then moves the view and sends nothing.
+    const centre = await frameOf(box.x + box.width / 2, box.y + box.height / 2);
+    await page.getByTestId("control-zoom").click();
+    const zoomedCentre = await frameOf(box.x + box.width / 2, box.y + box.height / 2);
+    expect(Math.abs(zoomedCentre.x - centre.x) < 0.01 && Math.abs(zoomedCentre.y - centre.y) < 0.01).toBe(true);
+    const left = () => page.locator(".desktop-stage .desktop-frame").first().evaluate(image => parseFloat((image as HTMLElement).style.left));
+    const start = await left();
+    mark = bridgeMessages.length;
+    await touch.slide({ x: 300, y: box.y + box.height / 2 }, { x: 150, y: box.y + box.height / 2 }, { steps: 10, gap: 16 });
+    await page.waitForTimeout(300);
+    expect(await left()).toBeLessThan(start);
+    expect(inputs(bridgeMessages, mark).filter(event => event.type === "mouse" || event.type === "scroll")).toEqual([]);
+    // Two fingers still scroll the Mac, under the fingers.
+    mark = bridgeMessages.length;
+    await touch.two({ x: 150, y: box.y + 300 }, { x: 220, y: box.y + 300 }, { by: { x: 0, y: -100 }, steps: 8 });
+    await page.waitForTimeout(300);
+    expect(inputs(bridgeMessages, mark).some(event => event.type === "scroll")).toBe(true);
+    // A pinch shows its percent in the bar.
+    await touch.two({ x: 170, y: box.y + box.height / 2 }, { x: 220, y: box.y + box.height / 2 }, { spread: 40, steps: 6 });
+    await page.waitForTimeout(300);
+    expect(Number((await page.getByTestId("control-zoom").innerText()).replace("%", ""))).toBeGreaterThan(200);
+    expect(await page.getByTestId("desktop-zoom").isVisible()).toBe(false);
+    await shot(page, "ss-08-touch-zoomed");
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell SS-11/12 Keyboard brings up the device's keyboard with one keys row (esc, tab, ⌘ ⌥ ⌃ ⇧, arrows, fn), all on a phone's width, and puts both away; a computer gets only the row; a modifier tapped once goes with the next key or click, double-tapped it stays until tapped again; fn swaps in F1–F12", async () => {
+  await fixture(true, async ({ open, bridgeMessages }) => {
+    const page = await open(390, { hash: "#/computer", phone: true, native: true });
+    await takeControl(page);
+    await page.getByTestId("control-keyboard").click();
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("control-typing");
+    expect(await page.getByTestId("control-row").isVisible()).toBe(true);
+    expect(await page.getByTestId("control-keyboard").getAttribute("aria-pressed")).toBe("true");
+    const keys = await page.getByTestId("control-row-main").evaluate(row => {
+      const outer = row.getBoundingClientRect();
+      return [...row.querySelectorAll<HTMLElement>("button")].map(key => { const box = key.getBoundingClientRect(); return { cap: key.textContent, inside: box.left >= outer.left - 0.5 && box.right <= outer.right + 0.5 }; });
+    });
+    expect(keys.map(key => key.cap)).toEqual(["esc", "tab", "⌘", "⌥", "⌃", "⇧", "←", "↑", "↓", "→", "fn"]);
+    expect(keys.every(key => key.inside)).toBe(true);
+    await shot(page, "ss-11-row");
+    const typed = (from: number) => inputs(bridgeMessages, from).filter(event => ["key", "text", "modifiers"].includes(event.type))
+      .map(event => event.type === "modifiers" ? `held:${event.held!.join("+")}` : event.type === "key" ? `key:${event.key}` : `text:${event.text}`);
+    // ⌘ once, then "c": ⌘C, and ⌘ lets go; "d" is then plain text.
+    let mark = bridgeMessages.length;
+    await page.getByTestId("control-key-Meta").click();
+    await page.keyboard.insertText("c");
+    await page.waitForTimeout(200);
+    await page.keyboard.insertText("d");
+    await page.waitForTimeout(300);
+    expect(typed(mark)).toEqual(["held:Meta", "key:c", "held:", "text:d"]);
+    expect(await page.getByTestId("control-key-Meta").getAttribute("aria-pressed")).toBe("false");
+    // ⇧ once, then plain text: it goes with the text, then lets go.
+    mark = bridgeMessages.length;
+    await page.getByTestId("control-key-Shift").click();
+    await page.keyboard.insertText("a");
+    await page.waitForTimeout(300);
+    expect(typed(mark)).toEqual(["held:Shift", "text:a", "held:"]);
+    // ⌘ once, then a tap on the screen: a ⌘-click, and ⌘ lets go.
+    mark = bridgeMessages.length;
+    await page.getByTestId("control-key-Meta").click();
+    const touch = await fingers(page), box = await stageBox(page);
+    await touch.tap({ x: box.x + 100, y: box.y + 100 });
+    await page.waitForTimeout(400);
+    const clickEvents = inputs(bridgeMessages, mark).map(event => event.type === "modifiers" ? `held:${event.held!.join("+")}` : event.type === "mouse" ? event.kind : event.type);
+    expect(clickEvents).toEqual(["held:Meta", "move", "down", "up", "held:"]);
+    // Double-tapped, ⌘ stays (with a dot) across two arrows, until tapped again.
+    mark = bridgeMessages.length;
+    await page.getByTestId("control-key-Meta").dblclick();
+    expect(await page.getByTestId("control-key-Meta").evaluate(element => element.hasAttribute("data-locked"))).toBe(true);
+    await page.getByTestId("control-key-ArrowLeft").click();
+    await page.getByTestId("control-key-ArrowLeft").click();
+    await page.getByTestId("control-key-Meta").click();
+    await page.waitForTimeout(300);
+    expect(typed(mark)).toEqual(["held:Meta", "key:ArrowLeft", "key:ArrowLeft", "held:"]);
+    expect(await page.getByTestId("control-key-Meta").evaluate(element => element.hasAttribute("data-locked"))).toBe(false);
+    // fn: F1–F12 and forward delete, then back.
+    await page.getByTestId("control-key-fn").click();
+    expect(await page.getByTestId("control-row-fn").isVisible()).toBe(true);
+    expect(await page.getByTestId("control-row-main").isVisible()).toBe(false);
+    mark = bridgeMessages.length;
+    await page.getByTestId("control-key-F5").click();
+    await page.waitForTimeout(200);
+    expect(typed(mark)).toEqual(["key:F5"]);
+    await shot(page, "ss-12-fn");
+    await page.getByTestId("control-key-fn-back").click();
+    expect(await page.getByTestId("control-row-main").isVisible()).toBe(true);
+    // Keyboard again puts both away.
+    await page.getByTestId("control-keyboard").click();
+    expect(await page.getByTestId("control-row").isVisible()).toBe(false);
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).not.toBe("control-typing");
+    expect(await page.getByTestId("control-keyboard").getAttribute("aria-pressed")).toBe("false");
+    await page.context().close();
+    // A computer: only the row; ⌘ tapped once goes with a mouse click too, then lets go.
+    const desk = await open(1280, { hash: "#/computer", phone: true, height: 800 });
+    await takeControl(desk);
+    await desk.getByTestId("control-keyboard").click();
+    expect(await desk.getByTestId("control-row").isVisible()).toBe(true);
+    expect(await desk.evaluate(() => document.activeElement?.getAttribute("data-testid"))).not.toBe("control-typing");
+    mark = bridgeMessages.length;
+    await desk.getByTestId("control-key-Meta").click();
+    const deskBox = await stageBox(desk);
+    await desk.mouse.click(deskBox.x + deskBox.width / 2, deskBox.y + deskBox.height / 2);
+    await desk.waitForTimeout(400);
+    const deskEvents = inputs(bridgeMessages, mark).filter(event => event.type === "modifiers" || event.type === "mouse" && event.kind !== "move")
+      .map(event => event.type === "modifiers" ? `held:${event.held!.join("+")}` : event.kind);
+    expect(deskEvents).toEqual(["held:Meta", "down", "up", "held:"]);
+    await desk.context().close();
+  });
+}, 120_000);
+
+test("App shell SS-13/03b the Mac sheet lists the Mac's moves with their shortcuts and sends them, Switch app holds ⌘ with the keys row, Gestures shows both ways (the current first), two displays add Screens and the pointer crosses between them; with a mouse it's a menu without Gestures", async () => {
+  await fixture(true, async ({ open, bridgeMessages, bridgeSend }) => {
+    const page = await open(390, { hash: "#/computer", phone: true, native: true });
+    await takeControl(page);
+    await page.getByTestId("control-mac").click();
+    const sheet = page.getByTestId("control-mac-sheet");
+    await sheet.waitFor();
+    const rows = await sheet.locator("button.kit-row").evaluateAll(buttons => buttons.map(button => [button.getAttribute("data-testid"),
+      button.querySelector(".kit-row-label")?.textContent, button.querySelector(".kit-row-detail")?.textContent ?? ""]));
+    expect(rows).toEqual([["control-mac-mission", "Mission Control", "⌃↑"], ["control-mac-previous", "Previous desktop", "⌃←"], ["control-mac-next", "Next desktop", "⌃→"],
+      ["control-mac-switch-app", "Switch app", "⌘Tab"], ["control-mac-spotlight", "Spotlight", "⌘Space"], ["control-mac-show-desktop", "Show Desktop", "F11"],
+      ["control-mac-leave-full-screen", "Leave full screen", "⌃⌘F"], ["control-mac-gestures", "Gestures", ""]]);
+    await shot(page, "ss-13-mac");
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
+    const keys = (from: number) => inputs(bridgeMessages, from).filter(event => event.type === "key" || event.type === "modifiers")
+      .map(event => event.type === "key" ? event.key : `held:${event.held!.join("+")}`);
+    for (const [id, key] of [["mission", "Control+ArrowUp"], ["previous", "Control+ArrowLeft"], ["next", "Control+ArrowRight"], ["spotlight", "ControlOrMeta+Space"],
+      ["show-desktop", "F11"], ["leave-full-screen", "Control+ControlOrMeta+f"]] as const) {
+      const mark = bridgeMessages.length;
+      await page.getByTestId("control-mac").click();
+      await page.getByTestId(`control-mac-${id}`).click();
+      await sheet.waitFor({ state: "detached" });
+      await page.waitForTimeout(250);
+      expect(keys(mark)).toEqual([key]);
+    }
+    // Switch app: ⌘ held (kept) with Tab, and the keys row open so Tab moves along and ⌘ switches.
+    let mark = bridgeMessages.length;
+    await page.getByTestId("control-mac").click();
+    await page.getByTestId("control-mac-switch-app").click();
+    await page.waitForTimeout(300);
+    expect(keys(mark)).toEqual(["held:Meta", "Tab"]);
+    expect(await page.getByTestId("control-row").isVisible()).toBe(true);
+    expect(await page.getByTestId("control-key-Meta").evaluate(element => element.hasAttribute("data-locked"))).toBe(true);
+    await page.getByTestId("control-key-Tab").click();
+    await page.getByTestId("control-key-Meta").click();
+    await page.waitForTimeout(300);
+    expect(keys(mark)).toEqual(["held:Meta", "Tab", "Tab", "held:"]);
+    // Gestures: both ways, the current one (Trackpad) first; Got it closes it.
+    await page.getByTestId("control-mac").click();
+    await page.getByTestId("control-mac-gestures").click();
+    const gestures = page.getByTestId("control-gestures");
+    await gestures.waitFor();
+    expect(await gestures.locator("section").evaluateAll(sections => sections.map(section => section.getAttribute("data-testid")))).toEqual(["control-gestures-trackpad", "control-gestures-touch"]);
+    expect(await gestures.getByTestId("control-gestures-trackpad").innerText()).toContain("Tap with two fingers");
+    await shot(page, "ss-13-gestures");
+    await page.getByTestId("control-gestures-done").click();
+    await gestures.waitFor({ state: "detached" });
+    // Two displays side by side: Screens in the sheet, and the pointer crosses onto the second.
+    bridgeSend({ type: "status", version: 1, display: { width: 1280, height: 800 }, screen: true, accessibility: true, locked: false,
+      displays: [{ id: 1, name: "Built-in Retina Display", x: 0, y: 0, width: 1280, height: 800, main: true }, { id: 2, name: "Studio Display", x: 1280, y: 0, width: 1280, height: 800, main: false }] });
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="desktop-stage"] img.desktop-frame').length === 2, null, { timeout: 10_000 });
+    await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>('[data-testid="desktop-stage"] img.desktop-frame')].every(image => image.naturalWidth > 0), null, { timeout: 10_000 });
+    await page.waitForTimeout(400);
+    const touch = await fingers(page), box = await stageBox(page);
+    mark = bridgeMessages.length;
+    for (let round = 0; round < 3; round++) await touch.slide({ x: 40, y: box.y + box.height - 60 }, { x: 300, y: box.y + box.height - 60 }, { steps: 10, gap: 20 });
+    await page.waitForTimeout(300);
+    const moves = inputs(bridgeMessages, mark).filter(event => event.type === "mouse");
+    expect(moves.at(-1)!.display).toBe(2);
+    await page.getByTestId("control-mac").click();
+    expect(await page.getByTestId("control-mac-screen-all").getAttribute("aria-pressed")).toBe("true");
+    await page.getByTestId("control-mac-screen-2").click();
+    await sheet.waitFor({ state: "detached" });
+    await page.waitForTimeout(300);
+    // Display 2 fills the view; display 1 is off to its left.
+    const places = await page.locator('[data-testid="desktop-stage"] img.desktop-frame').evaluateAll(images => images.map(image => { const rect = image.getBoundingClientRect(); return { left: rect.left, right: rect.right }; }));
+    expect(Math.abs(places[1]!.left - box.x)).toBeLessThan(2);
+    expect(places[0]!.right).toBeLessThanOrEqual(box.x + 1);
+    await page.getByTestId("control-mac").click();
+    expect(await page.getByTestId("control-mac-screen-2").getAttribute("aria-pressed")).toBe("true");
+    await page.keyboard.press("Escape");
+    await page.context().close();
+    // A mouse: a menu with the moves and no Gestures.
+    const desk = await open(1280, { hash: "#/computer", phone: true, height: 800 });
+    await takeControl(desk);
+    await desk.getByTestId("control-mac").click();
+    const menu = desk.getByTestId("menu");
+    await menu.waitFor();
+    expect(await menu.getByTestId("control-mac-mission").isVisible()).toBe(true);
+    expect(await menu.getByTestId("control-mac-gestures").count()).toBe(0);
+    await desk.context().close();
+  });
+}, 150_000);
+
+// The screen sharing review (12-05, 19:02 PT): the screens as they are, for the redesign's before-and-after.
+test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "screen" || !shots)("App shell capture: screen sharing on a phone, in landscape and on a desktop", async () => {
+  await fixture(true, async ({ open }) => {
+    const live = (page: Page) => page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+    const pinch = (page: Page, deltaY: number) => page.getByTestId("desktop-stage").evaluate((element, deltaY) => {
+      const box = element.getBoundingClientRect();
+      element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: box.left + box.width * 0.3, clientY: box.top + box.height * 0.3, deltaY, ctrlKey: true }));
+    }, deltaY);
+    for (const [name, width, height] of [["phone", 390, 844], ["landscape", 844, 390], ["desktop", 1280, 800]] as const) {
+      const page = await open(width, { hash: "#/computer", height, phone: true, native: name !== "desktop" });
+      await page.getByTestId("desktop-stage").waitFor();
+      await page.evaluate(() => document.querySelector('[data-testid="desktop-stage"]')!.scrollIntoView({ block: "center" }));
+      await live(page);
+      await page.waitForTimeout(600);
+      await shot(page, `ss-${name}-watch`);
+      await page.getByTestId("desktop-control").click();
+      await page.getByTestId("control-view").waitFor();
+      await page.waitForTimeout(800);
+      await shot(page, `ss-${name}-control`);
+      if (await page.getByTestId("control-tip-ok").isVisible()) await page.getByTestId("control-tip-ok").click();
+      await page.getByTestId("control-keyboard").click();
+      await page.waitForTimeout(300);
+      await shot(page, `ss-${name}-keys`);
+      await page.getByTestId("control-key-fn").click();
+      await page.waitForTimeout(200);
+      await shot(page, `ss-${name}-fn`);
+      await page.getByTestId("control-keyboard").click();
+      await page.getByTestId("control-mac").click();
+      await page.waitForTimeout(500);
+      await shot(page, `ss-${name}-mac`);
+      if (await page.getByTestId("control-mac-gestures").isVisible()) {
+        await page.getByTestId("control-mac-gestures").click();
+        await page.waitForTimeout(600);
+        await shot(page, `ss-${name}-gestures`);
+        await page.getByTestId("control-gestures-done").click();
+      }
+      await page.waitForTimeout(400);
+      if (name !== "desktop") {
+        await page.getByTestId("control-way").click();
+        await page.waitForTimeout(300);
+        await shot(page, `ss-${name}-touch`);
+        await page.getByTestId("control-way").click();
+      }
+      await page.getByTestId("control-zoom").click();
+      await page.waitForTimeout(500);
+      await shot(page, `ss-${name}-zoomed`);
+      await page.context().close();
+    }
+  });
+}, 180_000);

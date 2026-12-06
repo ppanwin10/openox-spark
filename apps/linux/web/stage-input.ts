@@ -1,3 +1,5 @@
+import type { TouchReader } from "./screen-gestures";
+
 /** Pointer, touch and wheel input on a live screen image (a browser page or the Host computer's desktop), in 0–1 coordinates of the shown frame.
  * On a desktop with several displays, `display` names the one under the pointer. */
 export type Contact = { id: number; x: number; y: number };
@@ -32,7 +34,9 @@ export function framePoint(image: HTMLElement, frame: { width: number; height: n
 export function bindPointer(stage: HTMLElement, options: { point(clientX: number, clientY: number, clamp?: boolean, display?: number): Point | undefined; frameHeight(): number;
   send(input: PointerInput): void; beforeInput(): void; zoom?: Zoom;
   /** Decision 0064 (Z4): whether the computer takes this input (controlling) or it's only watched; given with `zoom`, a trackpad or mouse zooms too. */
-  controlling?(): boolean }) {
+  controlling?(): boolean;
+  /** Decision 0069: while controlling in the app shell, touches are read as Trackpad or Touch (a reader), not sent as they are. */
+  reader?(): TouchReader | undefined }) {
   let mouse: { id: number; button: MouseInput["button"]; clicks: number; x: number; y: number; display?: number } | undefined;
   let click = { at: -1000, x: 0, y: 0, button: -1, count: 0 };
   let touched: number | undefined;
@@ -68,10 +72,21 @@ export function bindPointer(stage: HTMLElement, options: { point(clientX: number
     sent = false;
   };
   const slot = () => { const used = new Set([...fingers.values()].map(point => point.id)); let id = 0; while (used.has(id)) id += 1; return id; };
+  // Touches a reader took stay with it until they lift, even if control ends meanwhile.
+  let reading: TouchReader | undefined;
+  const read = new Set<number>();
   const modifiers = (event: MouseEvent) => (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
   stage.addEventListener("pointerdown", event => {
     options.beforeInput();
     if (touchLike(event)) {
+      const reader = read.size ? reading : fingers.size ? undefined : options.reader?.();
+      if (reader) {
+        event.preventDefault();
+        reading = reader;
+        read.add(event.pointerId);
+        reader.down(event);
+        return;
+      }
       const point = options.point(event.clientX, event.clientY, false, fingers.size ? touched : undefined);
       if (!point || fingers.size >= 10) return;
       event.preventDefault();
@@ -104,6 +119,7 @@ export function bindPointer(stage: HTMLElement, options: { point(clientX: number
     options.send({ type: "mouse", kind: "down", x: point.x, y: point.y, button: mouse.button, buttons: event.buttons, clicks: count, modifiers: modifiers(event), ...on(point.display) });
   });
   stage.addEventListener("pointermove", event => {
+    if (read.has(event.pointerId)) { reading?.move(event); return; }
     const finger = fingers.get(event.pointerId);
     if (finger) {
       const place = places.get(event.pointerId)!, dx = event.clientX - place.x, dy = event.clientY - place.y;
@@ -151,6 +167,7 @@ export function bindPointer(stage: HTMLElement, options: { point(clientX: number
     options.send({ type: "mouse", kind: "move", x: point.x, y: point.y, button: mouse?.button ?? "none", buttons: event.buttons, clicks: 0, modifiers: modifiers(event), ...on(point.display) });
   });
   const end = (event: PointerEvent) => {
+    if (read.delete(event.pointerId)) { reading?.up(event, event.type !== "pointerup"); if (!read.size) reading = undefined; return; }
     if (fingers.delete(event.pointerId)) {
       places.delete(event.pointerId);
       if (mode === "local") {
@@ -192,19 +209,19 @@ export function bindPointer(stage: HTMLElement, options: { point(clientX: number
     return Number.isFinite(clientX) && Number.isFinite(clientY) && (clientX || clientY) ? { x: clientX!, y: clientY! } : centre();
   };
   stage.addEventListener("gesturestart", event => {
-    if (!trackpad() || fingers.size) return;
+    if (!trackpad() || fingers.size || read.size) return;
     event.preventDefault();
     gestureScale = 1;
   });
   stage.addEventListener("gesturechange", event => {
-    if (!trackpad() || fingers.size) return;
+    if (!trackpad() || fingers.size || read.size) return;
     event.preventDefault();
     const scale = (event as Event & { scale?: number }).scale ?? 1, point = at(event);
     if (scale > 0 && gestureScale > 0) zoom!.zoomBy(scale / gestureScale, point.x, point.y);
     gestureScale = scale;
   });
   stage.addEventListener("gestureend", event => {
-    if (!trackpad() || fingers.size) return;
+    if (!trackpad() || fingers.size || read.size) return;
     event.preventDefault();
     zoom!.settle();
   });

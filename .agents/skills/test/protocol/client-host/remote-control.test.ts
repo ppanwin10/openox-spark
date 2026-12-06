@@ -1020,7 +1020,8 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
       await shot(page, "control-unlocked-390-en-light");
       // Held keys are let go as the Mac locks: the Mac app releases them, and the keys panel no longer shows them held.
       const modifiers = () => link.messages.filter(message => message.type === "input" && message.event?.type === "modifiers").map(message => message.event.held);
-      await view.getByTestId("control-keys").tap();
+      // Decision 0069: with the app shell, the keys row comes with Keyboard.
+      await view.getByTestId("control-keyboard").tap();
       await view.getByTestId("control-key-Meta").tap();
       for (let tries = 0; tries < 60 && JSON.stringify(modifiers().at(-1)) !== JSON.stringify(["Meta"]); tries++) await Bun.sleep(50);
       expect(modifiers().at(-1)).toEqual(["Meta"]);

@@ -24,6 +24,8 @@ export class DesktopDisplays {
   // Decision 0049, "Phone: zoom": a pinch magnifies the fitted layout; `x` and `y` place it in stage pixels.
   private view = { scale: 1, x: 0, y: 0 };
   private readonly resized = new ResizeObserver(() => this.layout());
+  /** Decision 0069: told after every layout (a zoom, a move of the view, a new size), so what's drawn over the screens can follow. */
+  onLayout?: () => void;
 
   constructor(element: HTMLElement) {
     this.element = element;
@@ -37,6 +39,9 @@ export class DesktopDisplays {
   get live() { return this.shown.some(item => item.frame.width > 0); }
   get frameHeight() { return Math.max(0, ...this.shown.map(item => item.frame.height)); }
   get magnification() { return this.view.scale; }
+  /** Decision 0069: whether one display can be shown alone (a phone with several), and the one that is, if any; the same test as the layout's. */
+  get pickable() { return this.shown.length > 1 && narrow.matches; }
+  get alone() { return this.pickable ? this.zoomed : undefined; }
 
   /** Zooms by `factor` around a client point, which stays under the fingers: from the whole screen (1) to six times. */
   zoomBy(factor: number, clientX: number, clientY: number) {
@@ -121,7 +126,22 @@ export class DesktopDisplays {
     return point && { ...point, display: nearest.id };
   }
 
+  /** Where a point of a display (0–1 across and down) shows on the page: the inverse of `point`. Undefined while that display has no picture. */
+  clientPoint(display: number | undefined, x: number, y: number) {
+    const item = this.shown.find(entry => entry.id === display);
+    if (!item || !item.frame.width) return undefined;
+    const rect = item.image.getBoundingClientRect();
+    const scale = Math.min(rect.width / item.frame.width, rect.height / item.frame.height);
+    const width = item.frame.width * scale, height = item.frame.height * scale;
+    return { x: rect.left + (rect.width - width) / 2 + x * width, y: rect.top + (rect.height - height) / 2 + y * height };
+  }
+
   private layout() {
+    this.place();
+    this.onLayout?.();
+  }
+
+  private place() {
     const width = this.element.clientWidth, height = this.element.clientHeight;
     let placed: { image: HTMLImageElement; box: Box }[];
     if (this.shown.length < 2) {

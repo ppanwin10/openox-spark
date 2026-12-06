@@ -7,7 +7,9 @@ import { h, icon } from "./dom";
 import { hostText, t } from "./i18n";
 import { explain, sentence } from "./explain";
 import { appShellOn } from "./overlay-kit";
-import { bindPointer, type PointerInput } from "./stage-input";
+import { haptic } from "./overlay-kit";
+import { TouchReader, type PointerWay } from "./screen-gestures";
+import { bindPointer, type PointerInput, type Zoom } from "./stage-input";
 
 /** Decisions 0049 and 0052: the L1 Desktop page. A paired device sees and controls every display of the Host computer; on the Host computer itself
  * the page turns it on or off and previews its screens. */
@@ -149,6 +151,8 @@ class DesktopView {
   private events?: EventSource;
   private current?: DesktopStatus;
   private control = false;
+  // Decision 0069: in the app shell, touches while controlling are read as Trackpad or Touch.
+  private readonly reader?: TouchReader;
   private told = false;
   private wantControl: boolean;
   private closed = false;
@@ -197,7 +201,8 @@ class DesktopView {
     this.controlButton = h("button", { type: "button", className: "button primary", "data-testid": "desktop-control", onclick: () => this.setControl(!this.control) }, t("desktopControl"));
     // Decision 0055: Control opens the full-screen view, which has the keys, the keyboard and the ways around the Mac.
     this.controlView = new ControlView({ name: () => this.current?.name ?? "", stage: this.stage, displays: () => this.screens.displays,
-      zoomed: () => this.screens.zoom, zoom: id => this.zoom(id), send: input => this.send(input), release: () => this.release(), end: () => this.setControl(false) });
+      zoomed: () => this.screens.zoom, zoom: id => this.zoom(id), send: input => this.send(input), release: () => this.release(), end: () => this.setControl(false),
+      zoomLevel: () => this.screens.magnification, zoomToggle: () => this.zoomToggle(), wayChanged: way => this.wayChanged(way), pickScreens: () => this.screens.pickable });
     this.bar = h("div", { className: "desktop-bar", hidden: true, "data-testid": "desktop-bar" }, this.controlButton);
     this.page = h("div", { className: "muse-desktop-page", "data-testid": "desktop-page", "data-mode": "watch" },
       section ? null : h("header", { className: "muse-desktop-head" }, h("h1", {}, t("museDesktop")), this.host),
@@ -205,11 +210,19 @@ class DesktopView {
       this.status, section ? null : this.agent, section ? null : this.actions, this.preview, this.strip, this.stage, this.bar);
     if (section) section.replaceChildren(cardHead("computer-screen", "monitor", t("computerScreenSharing"), this.chip, this.actions), this.page);
     else context.main.replaceChildren(this.page);
+    // Zooming asks for sharper frames once it settles (a reconnect without a gap).
+    const zoom: Zoom = { scale: () => this.screens.magnification, zoomBy: (factor, x, y) => { this.screens.zoomBy(factor, x, y); this.markZoom(); },
+      panBy: (dx, dy) => this.screens.panBy(dx, dy), settle: () => { this.screens.settle(); this.markZoom(); this.onResize(); }, reset: () => this.zoomReset() };
+    if (appShellOn()) {
+      this.reader = new TouchReader({ stage: this.stage, layer: () => this.controlView.open ? this.controlView.element : null, way: () => this.controlView.way,
+        point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), client: spot => this.screens.clientPoint(spot.display, spot.x, spot.y),
+        only: () => this.screens.alone, send: input => this.send(input), zoom, clicked: () => this.controlView.clicked(), haptic });
+      // The drawn pointer stays on its place of the Mac's screen through zooms, moves of the view and new sizes.
+      this.screens.onLayout = () => this.reader?.redraw();
+    }
     bindPointer(this.stage, { point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), frameHeight: () => this.screens.frameHeight,
-      send: input => this.send(input), beforeInput: () => this.controlView.flush(), controlling: () => this.control,
-      // Zooming asks for sharper frames once it settles (a reconnect without a gap).
-      zoom: { scale: () => this.screens.magnification, zoomBy: (factor, x, y) => { this.screens.zoomBy(factor, x, y); this.markZoom(); }, panBy: (dx, dy) => this.screens.panBy(dx, dy),
-        settle: () => { this.screens.settle(); this.markZoom(); this.onResize(); }, reset: () => this.zoomReset() } });
+      send: input => this.send(input), beforeInput: () => this.controlView.flush(), controlling: () => this.control, zoom,
+      reader: () => this.reader && this.control && this.controlView.open ? this.reader : undefined });
     // The bar is the viewer's own: nothing on it reaches the stage, so it never becomes the Mac's input.
     for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "touchstart", "touchmove", "wheel", "contextmenu", "click", "dblclick", "keydown", "keyup",
       "gesturestart", "gesturechange", "gestureend"])
@@ -241,6 +254,8 @@ class DesktopView {
   }
 
   close() {
+    const release = this.reader?.reset();
+    if (release) this.send(release);
     this.controlView.hide();
     this.closed = true;
     this.disconnect();
@@ -397,9 +412,26 @@ class DesktopView {
     this.stage.toggleAttribute("data-zoomed", zoomed);
     if (!document.documentElement.hasAttribute("data-app-shell")) return;
     this.zoomLevel.textContent = `${Math.round(scale * 100)}%`;
-    this.zoomBar.hidden = !zoomed;
+    // Decision 0069: in full-screen control the bar's Zoom shows the percent instead of the floating pill.
+    const inControl = this.controlView.open && !!this.reader;
+    this.controlView.zoomed(scale);
+    this.zoomBar.hidden = !zoomed || inControl;
     // The displays redraw the stage's contents, so the bar is put back each time.
-    if (zoomed && this.zoomBar.parentElement !== this.stage) this.stage.append(this.zoomBar);
+    if (zoomed && !inControl && this.zoomBar.parentElement !== this.stage) this.stage.append(this.zoomBar);
+  }
+  /** Decision 0069 (S11): the bar's Zoom: 2× around the pointer (Trackpad) or the middle (Touch), or back to the whole screen. */
+  private zoomToggle() {
+    if (this.screens.magnification > 1.01) this.screens.unzoom();
+    else {
+      const rect = this.stage.getBoundingClientRect(), at = this.reader?.zoomCentre() ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      this.screens.zoomBy(2, at.x, at.y);
+    }
+    this.markZoom();
+    this.onResize();
+  }
+  private wayChanged(way: PointerWay) {
+    if (way === "trackpad" && !this.reader?.pointer) this.reader?.centre();
+    else this.reader?.redraw(way === "trackpad");
   }
   private zoomStep(factor: number) {
     const rect = this.stage.getBoundingClientRect();
@@ -417,6 +449,8 @@ class DesktopView {
 
   private zoom(id: number | undefined) {
     this.screens.zoomTo(id);
+    // Decision 0069: the Trackpad pointer comes to the display now shown.
+    if (this.reader && this.controlView.open && this.controlView.way === "trackpad") this.reader.centre();
     this.markZoom();
     for (const button of this.strip.querySelectorAll<HTMLElement>("button")) button.setAttribute("aria-pressed", String(button.dataset.display === String(id ?? "all")));
   }
@@ -562,6 +596,9 @@ class DesktopView {
 
   private setControl(control: boolean) {
     const changed = control !== this.control || control !== this.controlView.open;
+    // Decision 0069: a drag under way when control ends is let go, behind whatever is already on its way.
+    const release = control ? undefined : this.reader?.reset();
+    if (release) this.send(release);
     if (!control) this.controlView.hide();
     this.control = control;
     this.tellControl();
@@ -570,14 +607,17 @@ class DesktopView {
     this.controlButton.classList.toggle("primary", !control);
     this.controlButton.classList.toggle("secondary", control);
     if (this.current && !this.current.local && this.screens.live) this.status.textContent = t(control ? "desktopInControl" : "desktopWatching", { name: this.current.name });
-    if (control) this.controlView.show();
-    else this.outbox = [];
+    if (control) { this.controlView.show(); if (this.reader && this.controlView.way === "trackpad") this.reader.centre(); }
+    // With the gate on, releases already queued still go (a tap's up, a modifier let go); everything else is dropped.
+    else this.outbox = this.reader ? this.outbox.filter(releases) : [];
+    if (changed && this.reader) this.markZoom();
     // The screens change size with the view, so the stream asks for frames at the new size.
     if (changed) this.onResize();
   }
 
   /** Decision 0055: lets go of held keys at the Host even after control has ended. */
   private release() {
+    if (this.reader) { this.send({ type: "modifiers", held: [] }); return; }
     void api("/api/computer/screen/input", { method: "POST", json: { type: "modifiers", held: [] } }).catch(() => {});
   }
 
@@ -597,6 +637,8 @@ class DesktopView {
     else if (tail?.type === "mouse" && input.type === "mouse" && tail.kind === "move" && input.kind === "move" && tail.buttons === input.buttons && tail.modifiers === input.modifiers)
       Object.assign(tail, input);
     else this.outbox.push(input);
+    // Decision 0069 (S13): any click (a mouse's too) lets go of a modifier held for one click, after the click.
+    if (this.reader && input.type === "mouse" && input.kind === "up") this.controlView.clicked();
     void this.pump();
   }
 
@@ -604,7 +646,7 @@ class DesktopView {
     if (this.pumping) return;
     this.pumping = true;
     try {
-      while (this.outbox.length && this.control && !this.closed) {
+      while (this.outbox.length && (this.control && !this.closed || !!this.reader && releases(this.outbox[0]!))) {
         const input = this.outbox.shift()!;
         await api("/api/computer/screen/input", { method: "POST", json: input.type === "touch" ? { ...input, sentAt: performance.now() } : input }).catch(error => {
           if (error instanceof APIError && error.status === 409) { this.outbox = []; void this.start(); } else failed(error);

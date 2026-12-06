@@ -75,6 +75,10 @@ const paths: Record<string, string> = {
   forward: "M9 5l7 7-7 7",
   reload: "M20 12a8 8 0 11-2.3-5.7M20 4v5h-5",
   keyboard: "M3 7a2 2 0 012-2h14a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2zM7 9h.01M11 9h.01M15 9h.01M7 13h.01M17 13h.01M8 16h8",
+  // Decision 0069: the screen-sharing bar's Trackpad (a trackpad with its click edge) and Zoom (a magnifier with a plus).
+  trackpad: "M5 4h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2zM3 15h18M12 15v5",
+  zoomIn: "M10.5 3.5a7 7 0 110 14 7 7 0 010-14zM20.5 20.5l-5-5M10.5 7.5v6M7.5 10.5h6",
+  shrink: "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
   shield: "M12 3l8 3v6c0 4.4-3.4 8.3-8 9-4.6-.7-8-4.6-8-9V6z",
   key: "M15 8a4 4 0 11-5.7 3.6L3 18v3h3v-2h2v-2h2l2.4-2.4A4 4 0 0115 8zM16 7h.01",
   plug: "M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4",
