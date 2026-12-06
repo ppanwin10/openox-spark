@@ -3386,3 +3386,82 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-app-shell] .muse-connectors-page { padding: 16px 12px 32px; }
   :root[data-app-shell] .connectors-title { font-size: 28px; line-height: 34px; }
 }
+
+/* Decision 0064 (C1–C3): one connection pill, just below the header and centred (T2), never red: grey while reconnecting, amber with the cause, then "Connected" */
+:root[data-app-shell] .connection-pill { position: fixed; z-index: 66; left: 0; right: 0; top: calc(var(--app-top) + 6px); display: flex; align-items: center; gap: 8px;
+  width: fit-content; max-width: calc(100vw - 32px); margin-inline: auto; padding: 8px 14px; border: 1px solid var(--outline); border-radius: 999px; background: var(--toast-bg);
+  -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); color: var(--toast-text); box-shadow: var(--shadow-pop); font: 600 15px/20px var(--font-rounded);
+  text-align: center; cursor: pointer; animation: connection-pill-in 0.22s cubic-bezier(0.32, 0.72, 0, 1); }
+:root[data-app-shell] .connection-pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell] .connection-pill > svg { flex: none; }
+:root[data-app-shell] .connection-pill > * { pointer-events: none; }
+:root[data-app-shell] .connection-pill[data-tone="reconnecting"] > svg:first-child { color: var(--text-secondary); animation: connection-spin 1.2s linear infinite; }
+:root[data-app-shell] .connection-pill[data-tone="away"] { border-color: light-dark(#F3D9A6, #5A4419); background: light-dark(rgb(255 244 224 / 0.92), rgb(51 41 26 / 0.92)); }
+:root[data-app-shell] .connection-pill[data-tone="away"] > svg:first-child { color: light-dark(#B26A00, #FFB340); }
+:root[data-app-shell] .connection-pill[data-tone="away"] > svg:last-child { color: var(--text-secondary); }
+/* Pages (not the chat, whose list scrolls under the header) make room for the pill */
+:root[data-app-shell][data-conn-pill] .shell.app-shell > :is(.main, .muse-workbench) > :is(.page, .computer-page, .muse-connectors-page, .muse-goals-page, .muse-library-page, .muse-discovery-page, .muse-desktop-page) {
+  padding-top: calc(var(--app-top) + 54px); }
+:root[data-app-shell] .connection-pill[data-tone="back"] { cursor: default; }
+:root[data-app-shell] .connection-pill[data-tone="back"] > svg { color: light-dark(#17692F, #7BE39A); }
+:root[data-app-shell] .connection-pill:active:not([data-tone="back"]) { transform: scale(0.97); }
+@keyframes connection-pill-in { from { opacity: 0; transform: translateY(-6px); } }
+@keyframes connection-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { :root[data-app-shell] .connection-pill, :root[data-app-shell] .connection-pill > svg { animation: none !important; } }
+/* C3: the Connection card, first on the Computer tab (or in its own sheet) */
+.computer-connection[hidden] { display: none; }
+.connection-card .connection-steps h3 { margin: 0 0 6px; font-size: 15px; line-height: 20px; font-weight: 600; color: var(--text); }
+.connection-card .connection-steps ol { display: grid; gap: 6px; margin: 0; padding-left: 22px; font-size: 15px; line-height: 22px; color: var(--text); }
+.connection-card .connection-next { margin: 0; padding: 12px 14px; border-radius: 14px; background: var(--surface-secondary); font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+.connection-card .connection-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.connection-card .connection-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 16px; margin: 0; padding-top: 12px; border-top: 1px solid var(--outline);
+  font-size: 14px; line-height: 20px; }
+.connection-card .connection-details[hidden] { display: none; }
+.connection-card .connection-details dt { color: var(--text-secondary); }
+.connection-card .connection-details dd { margin: 0; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.connection-sheet .connection-card { padding: 4px 4px 12px; background: none; }
+/* C12, C13: the last interruption and Keep awake, in the overview card */
+.computer-power { display: grid; gap: 10px; }
+.computer-power:empty { display: none; }
+.computer-power .computer-keep-awake { gap: 12px; padding: 14px 0 0; border-top: 1px solid var(--outline); }
+.computer-power .computer-last-away { font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+/* C6: "Offline" in the header, grey and still */
+.agent-presence-status[data-away] { color: var(--text-secondary); }
+.agent-presence-status[data-away] > svg { display: none; }
+.agent-presence-status[data-away]::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: 0.7; }
+/* C6: what was going on stays still until the Host answers with its real state */
+:root[data-host-away] .activity.running .shimmer { animation: none; color: var(--text-secondary); background: none; }
+:root[data-host-away] .activity.running .activity-summary > :first-child { animation-play-state: paused; opacity: 0.5; }
+/* C7: messages waiting to be sent */
+:root[data-app-shell] .turn.user.queued .bubble { opacity: 0.62; }
+:root[data-app-shell] .queued-status { display: flex; justify-content: flex-end; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; font-size: 13px; line-height: 18px;
+  color: var(--text-secondary); }
+:root[data-app-shell] .turn.user.queued[data-queued="failed"] .queued-status > span { color: var(--danger); }
+:root[data-app-shell] .queued-status .link-button { font-size: 13px; line-height: 18px; }
+/* C8: the "+" sheet, voice and actions that need the Host, greyed with one line saying why */
+:root[data-app-shell] .plus-sheet .plus-note { margin: 0 6px 12px; padding: 10px 12px; border-radius: 12px; background: var(--surface-secondary); font-size: 14px; line-height: 20px;
+  color: var(--text-secondary); text-align: center; }
+:root[data-app-shell] .plus-sheet :is(.plus-tile, .plus-row):disabled { opacity: 0.4; }
+:root[data-host-away] .composer-mic { opacity: 0.4; }
+/* C9: cards keep their place; their buttons wait, with the reason under them */
+:root[data-host-away] [data-testid^="pending-"] :is(button:not(.request-info), input[type="submit"]) { opacity: 0.45; }
+:root[data-host-away] [data-testid^="pending-"]::after { content: var(--conn-answer-later); display: block; margin-top: 10px; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+:root[data-host-away] :is([data-testid="retry-reply"], [data-testid="message-react"], [data-testid="message-reply"]) { opacity: 0.4; }
+:root[data-app-shell] .press-item:disabled, :root[data-app-shell] .press-emoji:disabled { opacity: 0.38; }
+:root[data-app-shell] .press-away-note { margin: 4px 16px 6px; padding-top: 8px; border-top: 0.5px solid light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.12)); font-size: 13px;
+  line-height: 18px; color: var(--text-secondary); }
+/* C10: while the Host can't be reached, a page that couldn't load says so calmly: it's not an error the person made or can fix there */
+:root[data-host-away] :is(.form-error, .discovery-read-error)[role="alert"] { color: var(--text-secondary); }
+/* C11: the shared screen, paused while the Host can't be reached */
+.desktop-paused { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px;
+  text-align: center; color: #fff; background: radial-gradient(120% 90% at 50% 40%, rgba(60, 64, 76, 0.6), rgba(0, 0, 0, 0.86)); }
+.desktop-paused[hidden] { display: none; }
+.desktop-stage[data-paused] { cursor: default; }
+/* Z4: while the shared screen is zoomed, − / percent / + over its corner (the percent shows the whole screen again) */
+.desktop-zoom { position: absolute; right: 10px; bottom: 10px; z-index: 4; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px;
+  background: rgba(28, 28, 30, 0.72); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); color: #fff; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3); }
+.desktop-zoom[hidden] { display: none; }
+.desktop-zoom button { display: grid; place-items: center; min-width: 32px; height: 32px; padding: 0 8px; border: 0; border-radius: 999px; background: none; color: inherit;
+  font: 600 13px/16px var(--font-rounded); font-variant-numeric: tabular-nums; cursor: pointer; }
+.desktop-zoom button:hover { background: rgba(255, 255, 255, 0.14); }
+.desktop-zoom button:active { background: rgba(255, 255, 255, 0.22); }

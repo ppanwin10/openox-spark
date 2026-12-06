@@ -5,6 +5,8 @@ import { callout, cardChip, cardHead, setChip } from "./computer-card";
 import { DesktopDisplays } from "./desktop-displays";
 import { h, icon } from "./dom";
 import { hostText, t } from "./i18n";
+import { explain, sentence } from "./explain";
+import { appShellOn } from "./overlay-kit";
 import { bindPointer, type PointerInput } from "./stage-input";
 
 /** Decisions 0049 and 0052: the L1 Desktop page. A paired device sees and controls every display of the Host computer; on the Host computer itself
@@ -28,12 +30,17 @@ const releases = (input: Input) => input.type === "modifiers" ? !input.held.leng
 
 let view: DesktopView | undefined;
 export function closeDesktopView() { view?.close(); view = undefined; }
+/** Decision 0064 (C11): while the Host can't be reached the screen says it's paused and why, and full-screen control closes; null when it's back. */
+let awayNote: string | null = null;
+export function desktopAway(note: string | null) { awayNote = note; view?.away(note); }
 /** control: open straight into control, as from the Browsers tab's Desktop card. section: the Computer page's screen sharing (decision 0054),
  * which shows the title and what OpenOx is doing on the Mac itself. */
 export function renderDesktop(context: PageHost, control = false, section?: HTMLElement) {
   closeDesktopView();
-  view = new DesktopView(context, control, section);
-  void view.start();
+  view = new DesktopView(context, control && !awayNote, section);
+  // Opened while the Host can't be reached, it starts paused (and loads once it's back).
+  if (awayNote) view.away(awayNote);
+  else void view.start();
 }
 
 /** Turns remote control on or off from the Host computer itself, after a confirmation; on, it asks the Mac app for the macOS permissions it lacks. */
@@ -127,6 +134,18 @@ class DesktopView {
   private readonly lockInsecure: HTMLElement;
   private unlocking = false;
   private rendered = false;
+  private readonly paused = h("div", { className: "desktop-paused", role: "status", hidden: true, "data-testid": "desktop-paused" },
+    h("span", { className: "desktop-lock-icon", "aria-hidden": "true" }, icon("pause", 22)), h("p", { className: "desktop-lock-title", "data-testid": "desktop-paused-note" }));
+  private pausedNote: string | null = null;
+  // Decision 0064 (Z4): while the screen is zoomed, − / percent / + over its corner; the percent goes back to the whole screen.
+  private readonly zoomLevel = h("button", { type: "button", className: "desktop-zoom-level", "data-testid": "desktop-zoom-level", "aria-label": t("desktopZoomFit"),
+    title: t("desktopZoomFit"), onclick: () => this.zoomReset() });
+  private readonly zoomBar = h("div", { className: "desktop-zoom", role: "toolbar", "aria-label": t("desktopZoom"), hidden: true, "data-testid": "desktop-zoom" },
+    h("button", { type: "button", className: "desktop-zoom-tool", "data-testid": "desktop-zoom-out", "aria-label": t("desktopZoomOut"), title: t("desktopZoomOut"),
+      onclick: () => this.zoomStep(0.8) }, icon("minus", 16)),
+    this.zoomLevel,
+    h("button", { type: "button", className: "desktop-zoom-tool", "data-testid": "desktop-zoom-in", "aria-label": t("desktopZoomIn"), title: t("desktopZoomIn"),
+      onclick: () => this.zoomStep(1.25) }, icon("plus", 16)));
   private events?: EventSource;
   private current?: DesktopStatus;
   private control = false;
@@ -187,12 +206,38 @@ class DesktopView {
     if (section) section.replaceChildren(cardHead("computer-screen", "monitor", t("computerScreenSharing"), this.chip, this.actions), this.page);
     else context.main.replaceChildren(this.page);
     bindPointer(this.stage, { point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), frameHeight: () => this.screens.frameHeight,
-      send: input => this.send(input), beforeInput: () => this.controlView.flush(),
+      send: input => this.send(input), beforeInput: () => this.controlView.flush(), controlling: () => this.control,
       // Zooming asks for sharper frames once it settles (a reconnect without a gap).
       zoom: { scale: () => this.screens.magnification, zoomBy: (factor, x, y) => { this.screens.zoomBy(factor, x, y); this.markZoom(); }, panBy: (dx, dy) => this.screens.panBy(dx, dy),
-        settle: () => { this.screens.settle(); this.markZoom(); this.onResize(); } } });
+        settle: () => { this.screens.settle(); this.markZoom(); this.onResize(); }, reset: () => this.zoomReset() } });
+    // The bar is the viewer's own: nothing on it reaches the stage, so it never becomes the Mac's input.
+    for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "touchstart", "touchmove", "wheel", "contextmenu", "click", "dblclick", "keydown", "keyup",
+      "gesturestart", "gesturechange", "gestureend"])
+      this.zoomBar.addEventListener(type, event => event.stopPropagation());
     document.addEventListener("visibilitychange", this.onVisibility);
     window.addEventListener("resize", this.onResize);
+  }
+
+  away(note: string | null) {
+    if (this.closed) return;
+    const was = this.pausedNote;
+    this.pausedNote = note;
+    this.stage.toggleAttribute("data-paused", !!note);
+    if (!note) {
+      this.paused.hidden = true;
+      if (was) void this.start();
+      return;
+    }
+    if (!was) { clearTimeout(this.retry); this.setControl(false); this.disconnect(); }
+    // Nothing here can be done until the Host is back: no Try again or Control, and the chip doesn't say it's on.
+    this.actions.replaceChildren();
+    this.bar.hidden = true;
+    if (this.cards) setChip(this.chip, t("connPresenceOffline"), "off");
+    this.paused.querySelector("p")!.textContent = note;
+    if (this.paused.parentElement !== this.stage) this.stage.append(this.paused);
+    this.paused.hidden = false;
+    this.status.textContent = note;
+    this.status.hidden = false;
   }
 
   close() {
@@ -208,15 +253,17 @@ class DesktopView {
   async start() {
     if (this.closed || document.visibilityState === "hidden") return;
     clearTimeout(this.retry);
+    if (this.pausedNote) return;
     try {
       this.current = await api<DesktopStatus>("/api/computer");
     } catch (error) {
-      if (this.closed) return;
-      this.status.textContent = hostText(error instanceof Error ? error.message : String(error));
+      if (this.closed || this.pausedNote) return;
+      // Decision 0064: in the app shell no raw error text; elsewhere the Host's own words, as before.
+      this.status.textContent = appShellOn() ? sentence(explain(error)) : hostText(error instanceof Error ? error.message : String(error));
       this.actions.replaceChildren(this.retryButton());
       return;
     }
-    if (this.closed) return;
+    if (this.closed || this.pausedNote) return;
     this.render(this.current);
     if (!this.current.local && this.watchable(this.current) && !this.events) this.connect();
   }
@@ -231,7 +278,7 @@ class DesktopView {
     const name = status.name;
     if (status.display) this.page.style.setProperty("--desktop-aspect", `${status.display.width} / ${status.display.height}`);
     if (status.local) this.previewScreens.update(status);
-    else if (this.screens.update(status)) { this.renderStrip(); this.controlView.refresh(); }
+    else if (this.screens.update(status)) { this.renderStrip(); this.controlView.refresh(); this.markZoom(); }
     const agent = status.agent?.state === "stopped" ? null : status.agent;
     this.agent.hidden = !agent;
     if (agent) this.agent.textContent = t(agent.state === "paused" ? "desktopAgentPaused" : "desktopAgentWorking", { chat: agent.mainChat ? t("museMainChat") : agent.chat || t("untitled") });
@@ -345,7 +392,28 @@ class DesktopView {
   }
 
   /** Decision 0056: while watching an unzoomed screen, a vertical swipe on it scrolls the page (the app shell's CSS reads this mark). */
-  private markZoom() { this.stage.toggleAttribute("data-zoomed", this.screens.magnification > 1.01); }
+  private markZoom() {
+    const scale = this.screens.magnification, zoomed = scale > 1.01;
+    this.stage.toggleAttribute("data-zoomed", zoomed);
+    if (!document.documentElement.hasAttribute("data-app-shell")) return;
+    this.zoomLevel.textContent = `${Math.round(scale * 100)}%`;
+    this.zoomBar.hidden = !zoomed;
+    // The displays redraw the stage's contents, so the bar is put back each time.
+    if (zoomed && this.zoomBar.parentElement !== this.stage) this.stage.append(this.zoomBar);
+  }
+  private zoomStep(factor: number) {
+    const rect = this.stage.getBoundingClientRect();
+    this.screens.zoomBy(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    this.screens.settle();
+    this.markZoom();
+    this.onResize();
+  }
+  private zoomReset() {
+    this.screens.unzoom();
+    this.markZoom();
+    this.onResize();
+    this.stage.focus({ preventScroll: true });
+  }
 
   private zoom(id: number | undefined) {
     this.screens.zoomTo(id);
@@ -474,7 +542,7 @@ class DesktopView {
     events.onerror = () => {
       if (this.events !== events) return;
       this.disconnect();
-      this.retry = setTimeout(() => void this.start(), 2_000);
+      if (!this.pausedNote) this.retry = setTimeout(() => void this.start(), 2_000);
     };
   }
 

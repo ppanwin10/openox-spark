@@ -1,4 +1,6 @@
-import { explain, runFix } from "./explain";
+import { explain, reachOf, runFix } from "./explain";
+import { ConnectionMonitor, HostAwayError, isNetworkError, type Power, type ProbeKind } from "./connection";
+import { connectionCard, interruptionLine, renderPill, say, type ConnectionEnv } from "./connection-ui";
 import { h, icon, loader, type IconName } from "./dom";
 import { closeOpen, copyText, patchMarkdown, type Resolve } from "./markdown";
 import { firstRun } from "./onboarding";
@@ -6,6 +8,7 @@ import { clearForegroundNotices, closeReadNotifications, showForegroundNotices, 
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
 import { hostText, locale, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
+import { failedMethod, sheet, watchConnection } from "./client";
 import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
@@ -61,7 +64,7 @@ import { closeAutomationsView, loadWatchSummary, renderAutomations, type WatchSu
 import { closeHomeView, renderHome } from "./personal-home";
 import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, shortcuts, type AgentTab, type MuseHost } from "./muse";
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
-import { closeDesktopView, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
+import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
@@ -357,6 +360,8 @@ async function checkReplySend(key: string, pending: ReplySend) {
 }
 async function sendMessageReply(text: string, ref: MessageRef) {
   if (!composerRefs) return;
+  // Decision 0064 (C7): a reply quotes the Host's own record of a message, so it waits for the Host rather than the queue.
+  if (hostAway()) { cantNow(); return; }
   const origin = state.route, key = draftKey(), epoch = state.settings?.contentEpoch, attachments = [...state.attachments];
   if (quotePreview?.status === "loading") { toast(t("mrQuoteLoading")); return; }
   if (quotePreview?.status !== "ready" || !sameMessageRef(quotePreview.ref, ref)) { toast(t("mrQuoteStale"), "error"); return; }
@@ -658,6 +663,8 @@ function reloadContent() {
   retireQuotePreview(); clearMessageActions(); replySends.clear(); state.replyDrafts.clear(); state.editBackup = null;
   storeReplyProofs();
   state.drafts.clear(); state.attachmentDrafts.clear(); state.attachments = [];
+  // Decision 0064: messages waiting for the old workspace go with it.
+  writeQueue([]);
   setContentEpoch(undefined);
   history.replaceState(null, "", "#/settings/data");
   location.reload();
@@ -871,6 +878,8 @@ function visibleProactiveNotice(view: View, id: string, root: HTMLElement) {
 }
 function noticeProblem(id: number, failure: unknown, ids: string[] = [], uncertain = false) {
   if (!state.paired) return;
+  // Decision 0064 (C5): in the app shell, read receipts that couldn't reach the Host go again when it's back (the notices stay unread), with nothing in the chat.
+  if (appShell() && isNetworkError(failure)) return;
   noticeProblems.set(id, { ids, uncertain, message: failure instanceof TypeError && failure.message === "Failed to fetch"
     ? t("museReadFailed") : hostText(failure instanceof Error ? failure.message : String(failure)) });
   if (state.route.name === "chat" && state.route.id === id) renderConversationHeader();
@@ -1125,13 +1134,290 @@ const reportPresence = () => {
     body: JSON.stringify({ tab: presenceTab, visible: document.visibilityState === "visible" }) }).catch(() => {});
 };
 
+// Decision 0064 (rules C1–C13): one connection status in the app shell. The event stream and its pings, failed requests, the Mac's own sleep notice and the
+// apps' probe all feed one model; the pill, the Computer tab's Connection card, the chat and the pages read it. Gate off, nothing here acts.
+const monitor = new ConnectionMonitor({ now: () => Date.now(), later: (run, ms) => setTimeout(run, ms), cancel: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  online: () => navigator.onLine });
+const hostAway = () => appShell() && state.paired && monitor.away;
+let connectionPill: HTMLButtonElement | null = null, streamOpened = 0;
+const connectionDetails = { details: false };
+function thisDevice(): ConnectionEnv["device"] {
+  const agent = navigator.userAgent, platform = nativeShell()?.platform;
+  if (platform === "macos") return "mac";
+  if (/iPad/.test(agent) || /Macintosh/.test(agent) && navigator.maxTouchPoints > 1) return "ipad";
+  if (/iPhone/.test(agent) || platform === "ios") return "iphone";
+  return /Macintosh/.test(agent) ? "mac" : "device";
+}
+function connectionEnv(): ConnectionEnv {
+  const native = nativeShell();
+  return { machine: state.settings?.host.platform === "darwin" ? "mac" : "computer", device: thisDevice(), address: location.host, route: reachOf(location.hostname, true),
+    retry: () => { void checkHost().then(check => heardBack(check)); },
+    ...native?.showHosts ? { switchHost: () => native.showHosts() } : {},
+    open: openConnection };
+}
+/** C3: the pill opens the Computer tab, whose first card is the Connection card; without a Computer tab, a sheet with the same card. */
+function openConnection() {
+  haptic("selection");
+  if (computerPageAvailable()) {
+    if (state.route.name === "computer") main?.querySelector<HTMLElement>(".computer-page")?.scrollTo({ top: 0, behavior: reducedMotion.matches ? "auto" : "smooth" });
+    else go("#/computer");
+    return;
+  }
+  const view = sheet({ testID: "connection-sheet", className: "connection-sheet", label: say("connDetails", connectionEnv()) });
+  const draw = () => {
+    if (!view.open()) { stop(); return; }
+    if (!monitor.away) { stop(); view.close(); return; }
+    view.dialog.replaceChildren(connectionCard(monitor.snapshot(), connectionEnv(), connectionDetails));
+  };
+  const stop = monitor.subscribe(draw);
+  draw();
+}
+type Check = { kind: ProbeKind; started: number };
+let healthCheck: Promise<Check> | undefined, lastFound = 0;
+/** Asks the Host itself, then the apps' own probe when it doesn't answer (build 11). A 502–504 is a proxy in front of a Host that isn't running. */
+function checkHost() {
+  return healthCheck ??= (async (): Promise<Check> => {
+    const started = Date.now();
+    let kind: ProbeKind;
+    try {
+      const response = await fetch("/api/health", { cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(4_000) });
+      kind = [502, 503, 504].includes(response.status) ? "refused" : "ok";
+    } catch { kind = !navigator.onLine ? "offline" : Date.now() - started >= 3_500 ? "timeout" : "quick"; }
+    const probe = nativeShell()?.probe;
+    if (kind !== "ok" && probe) { try { const found = await probe(); if (found?.kind) kind = found.kind; } catch {} }
+    return { kind, started };
+  })().finally(() => { healthCheck = undefined; });
+}
+/** A check's finding goes to the model; when the Host answers, a new stream says it's back for sure (the pill says "Connected" once that opens). */
+function heardBack(check: Check, error?: string) {
+  if (check.kind === "ok") {
+    if (monitor.troubled && (events?.readyState !== EventSource.CONNECTING || Date.now() - streamOpened > 4_000)) connectEvents();
+    return true;
+  }
+  // A check that began before the Host last answered says nothing about now.
+  if (check.started < lastFound) return false;
+  if (!monitor.troubled) monitor.lost(error);
+  monitor.probed(check.kind);
+  return false;
+}
+/** C4: errors that are the connection's own stay quiet; the pill speaks for them. A failure while all looked well is checked first: if the Host answers, it was a
+ * blip, and only a change someone asked for says it didn't go through. C10: a change asked for while the Host is away says once why it can't happen. */
+function quietConnectionError(error: unknown, unverified?: string) {
+  if (!appShell()) return false;
+  if (error instanceof HostAwayError) { cantNow(); return true; }
+  if (!isNetworkError(error)) return false;
+  if (monitor.troubled) return true;
+  const write = failedMethod(error) !== "GET";
+  void checkHost().then(check => { if (heardBack(check, error instanceof Error ? error.message : String(error)) && write) toast(unverified ?? t("connBlip"), "error"); });
+  return true;
+}
+function cantNow(key: "connCantNow" | "connAnswerLater" | "connNewChatLater" = "connCantNow") {
+  const env = connectionEnv(), asleep = monitor.snapshot().cause === "asleep";
+  toast(say(key === "connCantNow" && asleep ? "connCantNowAsleep" : key, env), "info", undefined,
+    { action: { label: say("connDetails", env), run: () => env.open() }, linger: 4_000 });
+}
+/** C8, C9: while the Host is away, what needs it is greyed and says why when tapped, instead of failing: a card's buttons, voice, reactions, Reply, Try again. */
+const needsHost = ['[data-testid^="pending-"] button:not(.request-info)', '[data-testid="retry-reply"]', '[data-testid="dictate"]', '[data-testid="message-react"]',
+  '[data-testid="message-reply"]'].join(", ");
+for (const type of ["pointerdown", "click"] as const) document.addEventListener(type, event => {
+  if (!document.documentElement.hasAttribute("data-host-away")) return;
+  const target = (event.target as Element | null)?.closest?.(needsHost);
+  if (!target) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (type === "click") cantNow(target.closest('[data-testid^="pending-"]') ? "connAnswerLater" : "connCantNow");
+}, { capture: true });
+/** C11: the screen's paused line. */
+const screenNote = () => say(monitor.snapshot().cause === "asleep" ? "connScreenPausedAsleep" : "connScreenPaused", connectionEnv());
+monitor.subscribe(snapshot => {
+  const root = document.documentElement;
+  if (!appShell() || !state.paired) {
+    connectionPill?.remove(); connectionPill = null;
+    root.removeAttribute("data-conn-pill");
+    if (root.hasAttribute("data-host-away")) { delete root.dataset.hostAway; awayChanged(false); }
+    return;
+  }
+  const env = connectionEnv(), away = snapshot.phase === "reconnecting" || snapshot.phase === "unreachable", was = root.hasAttribute("data-host-away");
+  connectionPill = renderPill(connectionPill, snapshot, env);
+  // Pages make room for the pill under the header, so it covers none of their titles (the chat's list scrolls under it, as under the header).
+  root.toggleAttribute("data-conn-pill", !!connectionPill);
+  if (away) root.dataset.hostAway = env.machine; else delete root.dataset.hostAway;
+  root.style.setProperty("--conn-answer-later", JSON.stringify(say("connAnswerLater", env)));
+  if (was !== away) awayChanged(away);
+  else if (away) desktopAway(screenNote());
+  refreshComputerPage("connection");
+});
+watchConnection(hostAway, quietConnectionError);
+function awayChanged(away: boolean) {
+  // Away, the page is offline: coming back reads everything again (pages refresh in place, C12), settings first, before the queue goes (C7).
+  if (away && state.online) { state.online = false; renderOffline(); }
+  updateComposer();
+  updatePresence(state.view);
+  if (state.route.name === "chat" && state.view) renderConversation();
+  desktopAway(away ? screenNote() : null);
+}
+// The stream is watched while the page shows: a stream gone quiet is replaced, one stuck opening (a sleeping Mac can leave it half-open) is too, and while the
+// Host is away it's asked every few seconds.
+setInterval(() => {
+  if (!appShell() || !state.paired || document.visibilityState === "hidden") return;
+  const troubled = monitor.troubled;
+  monitor.watch();
+  if (!troubled && monitor.troubled) connectEvents();
+  else if (events?.readyState === EventSource.CONNECTING && Date.now() - streamOpened > 12_000) { monitor.lost(t("connProbeTimeout")); connectEvents(); }
+  else if (events?.readyState === EventSource.CLOSED && !monitor.troubled) monitor.lost();
+  if (monitor.troubled) void checkHost().then(check => heardBack(check));
+}, 5_000);
+
+/** Decision 0064 (C7): messages written while the Host is away wait on this device (kept across a reload) and go once each, in order, when it's back: each
+ * carries its own request id, so a send the Host already took isn't taken twice. */
+type Queued = { id: string; chat: number; text: string; files: string[]; at: number; state: "waiting" | "busy" | "failed";
+  /** The workspace's content epoch when it was written: after a reset (Data controls) its chat is gone, so it's dropped, never sent into the new workspace. */
+  epoch: number | null };
+const queueKey = () => state.settings ? `ox.queue.${state.settings.host.id}.${state.settings.profile.id}` : null;
+let queueMemo: { key: string; items: Queued[] } | undefined;
+addEventListener("storage", () => { queueMemo = undefined; });
+function readQueue(): Queued[] {
+  const key = queueKey();
+  if (!key) return [];
+  if (queueMemo?.key === key) return queueMemo.items;
+  queueMemo = { key, items: parseQueue(key) };
+  return queueMemo.items;
+}
+function parseQueue(key: string): Queued[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) ?? "[]") as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is Queued => !!item && typeof item === "object" && typeof item.id === "string"
+      && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(item.id) && Number.isSafeInteger(item.chat) && item.chat >= 0
+      && typeof item.text === "string" && item.text.length <= 100_000 && Array.isArray(item.files) && item.files.length <= 10 && item.files.every((path: unknown) => typeof path === "string")
+      && typeof item.at === "number" && ["waiting", "busy", "failed"].includes(item.state) && (item.epoch === null || Number.isSafeInteger(item.epoch))) : [];
+  } catch { return []; }
+}
+function writeQueue(items: Queued[]) {
+  const key = queueKey();
+  if (!key) return;
+  queueMemo = { key, items };
+  try { if (items.length) localStorage.setItem(key, JSON.stringify(items)); else localStorage.removeItem(key); } catch {}
+}
+const updateQueued = (id: string, change: Partial<Queued> | null) =>
+  writeQueue(readQueue().flatMap(item => item.id !== id ? [item] : change ? [{ ...item, ...change }] : []));
+/** The queue of this workspace as it is now; anything written before a reset is dropped. */
+function liveQueue() {
+  const epoch = state.settings?.contentEpoch ?? null, items = readQueue(), live = items.filter(item => item.epoch === epoch);
+  if (live.length !== items.length) writeQueue(live);
+  return live;
+}
+/** Sent ones keep their bubble until the chat has been read again after sending, so nothing blinks out in between. */
+const sentQueued = new Map<string, { item: Queued; after: number }>();
+/** Whether each chat was working when last drawn. */
+const chatsBusy = new Map<number, boolean>();
+const queuedElements = new Map<string, { signature: string; element: HTMLElement }>();
+function queuedBubble(item: Queued, resolve: Resolve) {
+  const sending = sendingQueued === item.id;
+  const signature = `${item.state}:${sentQueued.has(item.id)}:${hostAway()}:${sending}`, cached = queuedElements.get(item.id);
+  if (cached?.signature === signature) return cached.element;
+  const element = cached?.element ?? userBubble(item.text, item.files, resolve, true);
+  element.dataset.testid = "queued-message";
+  element.dataset.queued = item.state;
+  element.classList.add("queued");
+  element.querySelector(".queued-status")?.remove();
+  if (sending) element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" }, h("span", {}, t("connQueueSending"))));
+  else if (!sentQueued.has(item.id)) {
+    const busy = item.state === "busy" && !hostAway();
+    element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" },
+      h("span", {}, t(item.state === "failed" ? "connQueuedFailed" : busy ? "connQueueBusy" : "connQueued")),
+      item.state === "failed" ? h("button", { type: "button", className: "link-button", "data-testid": "queued-retry",
+        onclick: () => { updateQueued(item.id, { state: "waiting" }); renderConversation(); void flushQueue(); } }, t("connQueuedRetry")) : null,
+      h("button", { type: "button", className: "link-button", "data-testid": "queued-cancel", onclick: () => {
+        updateQueued(item.id, null); queuedElements.delete(item.id); haptic("selection");
+        // The words come back to the message box, unless something else is being written there.
+        if (composerRefs && shownId() === item.chat && !composerRefs.textarea.value.trim()) { composerRefs.textarea.value = item.text; state.drafts.set(draftKey(), item.text); resizeComposer(); updateComposer(); }
+        renderConversation();
+      } }, t("connQueuedCancel"))));
+  }
+  queuedElements.set(item.id, { signature, element });
+  return element;
+}
+function queuedFor(view: View) {
+  const read = viewRequested.get(view) ?? 0;
+  for (const [id, sent] of sentQueued) if (sent.item.chat === view.summary.id && read > sent.after) { sentQueued.delete(id); queuedElements.delete(id); }
+  return [...[...sentQueued.values()].filter(sent => sent.item.chat === view.summary.id).map(sent => sent.item),
+    ...liveQueue().filter(item => item.chat === view.summary.id && !sentQueued.has(item.id))];
+}
+let flushing = false, flushTimer: ReturnType<typeof setTimeout> | undefined, flushBackoff = 5_000, sendingQueued: string | null = null;
+/** One timer for every retry: a busy chat is asked again in 15 s, a failure that wasn't the message's own after a growing wait. */
+function scheduleFlush(ms: number) { clearTimeout(flushTimer); flushTimer = setTimeout(() => void flushQueue(), ms); }
+const redrawQueue = () => { if (state.route.name === "chat" && state.view) renderConversation(); };
+async function flushQueue() {
+  if (flushing || !appShell() || !state.paired || monitor.troubled) return;
+  const waiting = liveQueue().filter(item => item.state !== "failed");
+  if (!waiting.length) return;
+  flushing = true;
+  clearTimeout(flushTimer);
+  // A chat still working holds its own later messages back, so they stay in order.
+  const held = new Set<number>();
+  let retry = false;
+  try {
+    for (const item of waiting) {
+      if (monitor.troubled) break;
+      // Cancelled meanwhile: it stays unsent.
+      if (held.has(item.chat) || !readQueue().some(entry => entry.id === item.id)) continue;
+      sendingQueued = item.id;
+      redrawQueue();
+      try {
+        await api(`/api/conversations/${item.chat}/messages`, { method: "POST", json: { text: item.text, attachments: item.files, requestId: item.id } });
+        sentQueued.set(item.id, { item, after: viewRequests });
+        updateQueued(item.id, null);
+        if (shownId() === item.chat) scheduleView(120);
+        scheduleList();
+      } catch (error) {
+        if (error instanceof APIError && error.status === 409) { held.add(item.chat); updateQueued(item.id, { state: "busy" }); continue; }
+        if (error instanceof APIError && error.status >= 400 && error.status < 500 && error.status !== 408) { updateQueued(item.id, { state: "failed" }); continue; }
+        // Not the message's own failure (the connection, or the Host busy for a moment): its request id makes trying again safe.
+        retry = true;
+        if (isNetworkError(error) && !(error instanceof APIError)) void checkHost().then(check => heardBack(check));
+        break;
+      } finally { sendingQueued = null; }
+    }
+  } finally { flushing = false; }
+  redrawQueue();
+  if (retry) { scheduleFlush(flushBackoff); flushBackoff = Math.min(flushBackoff * 2, 60_000); return; }
+  flushBackoff = 5_000;
+  // Written while this pass was going: it goes next, after the ones before it.
+  if (liveQueue().some(item => item.state === "waiting" && !held.has(item.chat) && !waiting.some(earlier => earlier.id === item.id))) scheduleFlush(0);
+  else if (held.size) scheduleFlush(15_000);
+}
+/** C7: a message sent while the Host is away joins the queue; a new chat, a skill or a reply needs the Host itself. */
+function queueMessage(text: string, attachments: { path: string; name: string }[], retryKey: string, needsHost: boolean) {
+  const chat = state.route.name === "chat" ? state.route.id : null;
+  if (!composerRefs) return;
+  if (chat === null || needsHost || !queueKey()) { cantNow(chat === null ? "connNewChatLater" : "connCantNow"); return; }
+  const motion = composerMotion();
+  writeQueue([...liveQueue(), { id: crypto.randomUUID(), chat, text, files: attachments.map(file => file.path), at: Date.now(), state: "waiting",
+    epoch: state.settings?.contentEpoch ?? null }]);
+  haptic("light");
+  state.unconfirmedSends.delete(retryKey);
+  state.attachments = [];
+  state.attachmentDrafts.delete(retryKey);
+  state.drafts.delete(retryKey);
+  composerRefs.textarea.value = "";
+  resizeComposer();
+  renderConversation();
+  updateComposer();
+  motion?.();
+  scrollToEnd(true);
+}
+
 function connectEvents() {
   events?.close();
+  streamOpened = Date.now();
   events = new EventSource(`/api/events?tab=${presenceTab}&visible=${document.visibilityState === "visible" ? 1 : 0}`);
   events.addEventListener("ready", () => {
+    lastFound = Date.now();
+    monitor.found();
     reportPresence();
-    if (!state.online) { state.online = true; renderOffline(); void refresh(); }
-    else if (chatAttention()) scheduleView();
+    // Decision 0064 (C7): the queue goes once the settings say it's still the same workspace (a reset in between reloads the page and drops it).
+    if (!state.online) { state.online = true; renderOffline(); void refresh().then(() => { if (appShell()) void flushQueue(); }); }
+    else { if (chatAttention()) scheduleView(); if (appShell()) void flushQueue(); }
   });
   events.addEventListener("conversation", event => {
     if (museMode()) window.dispatchEvent(new Event("ox-search-changed"));
@@ -1195,8 +1481,15 @@ function connectEvents() {
   events.addEventListener("watches", () => { if (museMode()) refreshMuseAgent(); });
   events.addEventListener("review", () => { if (museMode()) refreshMuseAgent(); });
   events.addEventListener("settings", refreshHome);
+  events.addEventListener("ping", () => monitor.heard());
+  events.addEventListener("host", event => {
+    const value = JSON.parse((event as MessageEvent).data) as { power?: Power | null; closing?: boolean };
+    monitor.heard();
+    monitor.hostEvent({ ...value.power !== undefined ? { power: value.power } : {}, ...value.closing ? { closing: true } : {} });
+  });
   events.onerror = () => {
     attentionEpoch++;
+    monitor.lost();
     if (state.online) { state.online = false; renderOffline(); }
     void checkSession();
   };
@@ -1225,7 +1518,8 @@ async function refresh() {
 
 function renderOffline() {
   document.querySelector(".offline")?.remove();
-  if (!state.online && state.paired) document.body.append(h("div", { className: "offline", role: "status" }, t("offline")));
+  // Decision 0064 (C1): in the app shell the one connection pill speaks for the connection.
+  if (!state.online && state.paired && !appShell()) document.body.append(h("div", { className: "offline", role: "status" }, t("offline")));
   if (museMode()) refreshMuseAgent();
 }
 
@@ -1256,6 +1550,8 @@ function localEntryCard() {
     h("p", { className: "pair-local-or" }, t("pairLocalOr")));
 }
 function renderPairing() {
+  // Decision 0064: signed out, nothing is "away": pairing again reaches the Host at once.
+  monitor.reset();
   foregroundRequest++; requestedNotice = undefined; clearForegroundNotices();
   if (museMode()) closeViewerIn(document.body);
   state.unavailableChats.clear();
@@ -1592,7 +1888,11 @@ function shortStatus(step: { name: string; args?: unknown }) {
 function updatePresence(view: View | null) {
   if (!stageStatus?.isConnected) return;
   let label = "";
-  if (view?.busy) {
+  // Decision 0064 (C6): while the Host is away the header says so, never "Thinking".
+  const away = hostAway();
+  stageStatus.toggleAttribute("data-away", away);
+  if (away) label = t("connPresenceOffline");
+  else if (view?.busy) {
     const running = view.blocks.flatMap(block => block.kind.type === "thinking" ? (block.kind.trace as Trace).entries.flatMap(entry => entry.invocation && "running" in entry.invocation.outcome ? [entry.invocation] : []) : []).at(-1);
     label = running ? (richPagesOn() ? shortStatus(running) : running.purpose || running.name) : t(richPagesOn() ? "statusThinking" : "museAgentWorking");
   }
@@ -1641,9 +1941,17 @@ function showComputerPage(pair: boolean) {
   if (!computerPageAvailable() || !state.settings?.features) { go("#/main", true); return; }
   state.route = { name: "computer" };
   if (location.hash !== "#/computer") history.replaceState(null, "", "#/computer");
+  const env = connectionEnv();
   renderComputerPage(pageHost, { features: state.settings.features, control: desktopControlRequested, pair,
     openActivity: () => museHost.openAgent("activity", true),
-    signedOut: () => { closeComputerPage(); state.paired = false; events?.close(); renderPairing(); } });
+    signedOut: () => { closeComputerPage(); state.paired = false; events?.close(); renderPairing(); },
+    // Decision 0064: the Connection card first while the Host can't be reached (C3); the last interruption and Keep awake once it's back (C12, C13).
+    ...appShell() ? { connection: {
+      card: () => hostAway() ? connectionCard(monitor.snapshot(), connectionEnv(), connectionDetails) : null,
+      away: hostAway,
+      lastLine: power => interruptionLine(monitor.snapshot().interruption, power, connectionEnv()),
+      keepAwake: env.machine === "mac" ? { label: say("connKeepAwake", env), note: say("connKeepAwakeNote", env) } : null,
+      later: () => say("connNeedsHost", connectionEnv()) } } : {} });
   desktopControlRequested = false;
 }
 
@@ -2297,7 +2605,7 @@ function renderComposer(id: number | null) {
     // WebKit can end composition before the candidate-confirmation keydown.
     if (event.isComposing || event.keyCode === 229) return;
     if (pickerKey(event)) return;
-    if (event.key === "Enter" && !event.shiftKey && wide.matches) { event.preventDefault(); if (!isBusy()) void send(); }
+    if (event.key === "Enter" && !event.shiftKey && wide.matches) { event.preventDefault(); if (!isBusy() || hostAway()) void send(); }
   });
   // Round 5: after a choice in the "+" sheet, the message box gets its focus back once the picker is done, if it had it.
   let refocus = false;
@@ -2317,11 +2625,13 @@ function renderComposer(id: number | null) {
   const choose = (kind: "camera" | "photos" | "videos" | "files", fallback: HTMLInputElement) => {
     if (nativeShell()?.pick) void attachNative(kind, afterPick); else fallback.click();
   };
-  const sendButton = h("button", { type: "button", className: "send-button", "data-testid": "send", onclick: () => void (isBusy() ? stop() : send()) }, icon("send"));
+  const sendButton = h("button", { type: "button", className: "send-button", "data-testid": "send", onclick: () => void (isBusy() && !hostAway() ? stop() : send()) }, icon("send"));
   const row = h("div", { className: "composer-row" });
   const attachButton: HTMLButtonElement = h("button", { type: "button", className: "icon-button composer-attach", "aria-label": t("attach"), title: t("attach"), "aria-haspopup": "menu", "data-testid": "attach",
     onmousedown: (event: Event) => event.preventDefault(),
     onclick: () => appShell() && !wide.matches ? plusSheet({ field: textarea, opener: attachButton, picked: typing => { refocus = typing; wasTyping = typing; },
+      // Decision 0064 (C8): while the Host is away everything here needs it: shown greyed, with one line saying when it's back.
+      ...hostAway() ? { note: say("connNeedsHost", connectionEnv()), disabled: true } : {},
       tiles: [...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "plus-camera", run: () => choose("camera", camera) }] : []),
         { label: t("photos"), icon: "image", testID: "plus-photos", run: () => choose("photos", images) }],
       rows: [{ label: t("plusAddFiles"), icon: "clip", testID: "plus-files", run: () => choose("files", picker) },
@@ -2329,7 +2639,7 @@ function renderComposer(id: number | null) {
         { label: t("services"), icon: "plug", testID: "plus-services", run: () => { refocus = false; startMention(); } },
         // Decision 0062 (P1): the model, with the current one named; its sheet hands the keyboard back as "+" would have.
         modelChoice(() => { refocus = false; const { current, disabled, change } = chatModel(); modelSheet(current, disabled, change, "plus-model", wasTyping ? textarea : null); })] })
-      : menu(attachButton, [
+      : hostAway() ? cantNow() : menu(attachButton, [
         ...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "attach-camera", run: () => camera.click() }] : []),
         { label: t("photos"), icon: "image", testID: "attach-photos", run: () => photos.click() },
         { label: t("files"), icon: "clip", testID: "attach-files", run: () => picker.click() },
@@ -2485,7 +2795,8 @@ function filesChip() {
 
 function updateComposer() {
   if (!composerRefs) return;
-  const busy = isBusy();
+  // C7: Stop needs the Host; while it's away the button is Send, and a message waits to be sent.
+  const busy = isBusy() && !hostAway();
   const editing = editingHere();
   const ready = !!composerRefs.textarea.value.trim() || (!editing && state.attachments.length > 0);
   const replying = museMode() && state.replyDrafts.has(draftKey());
@@ -2974,6 +3285,10 @@ async function send(direct?: { skill: string; title: string }) {
     if (state.route !== origin) { toast(t("sendAgainChanged"), "info"); return; }
   }
   const editing = direct ? null : editingHere();
+  // C7: once the Host is back, a new message still goes after the ones waiting for this chat (they may not have gone yet).
+  const queueBehind = !editing && !direct && !slashInvocation(text) && appShell() && state.route.name === "chat" && state.route.id !== null
+    && liveQueue().some(item => item.chat === (state.route as { id: number }).id && item.state !== "failed");
+  if (!editing && (hostAway() || queueBehind)) { queueMessage(text, attachments, retryKey, !!direct || !!slashInvocation(text)); return; }
   if (editing) {
     if (!text) return;
     state.sending = true;
@@ -3537,9 +3852,10 @@ function renderConversation(initial = false) {
       : userBubble(state.optimistic.text, state.optimistic.files, resolve, true);
     elements.push(state.optimistic.element);
   }
+  if (appShell()) for (const item of queuedFor(view)) elements.push(queuedBubble(item, resolve));
   const lastKind = view.blocks.at(-1)?.kind.type;
   if (museMode() && view.messageActions?.limited) elements.push(h("p", { className: "muted small", "data-testid": "message-actions-limited", role: "status" }, t("mrActionsLimited")));
-  if (view.busy && !pending && (state.optimistic || !lastKind || lastKind === "userText") && workingDot) elements.push(workingDot);
+  if (view.busy && !pending && (state.optimistic || !lastKind || lastKind === "userText") && workingDot && !hostAway()) elements.push(workingDot);
   const failedTurn = museMode() && view.blocks.slice(Math.max(0, turnStart)).some(block => block.kind.type === "agentContent" && block.kind.failure);
   if (view.error && !view.busy && !failedTurn) elements.push(museMode() ? h("div", { className: "turn agent failure" }, runFailure(view.error))
     : h("div", { className: "turn agent failure", "data-testid": "run-error" }, h("p", {}, hostText(view.error))));
@@ -3555,6 +3871,10 @@ function renderConversation(initial = false) {
   else if (follow) keepEnd();
   // L5: the reply is in (its last part was followed above), so the next height change follows the end again.
   if (!view.busy && replyFollow === view.summary.id && (viewRequested.get(view) ?? 0) > replyAccepted) replyFollow = null;
+  // C7: messages held back while this chat was working go once it's free (on the change, so a redraw doesn't ask again and again).
+  const wasBusy = chatsBusy.get(view.summary.id);
+  chatsBusy.set(view.summary.id, view.busy);
+  if (appShell() && wasBusy && !view.busy && !hostAway() && liveQueue().some(item => item.chat === view.summary.id && item.state === "busy")) void flushQueue();
   updateJump();
   if (live.size) reveal();
   applySearchAnchor();
@@ -4316,7 +4636,8 @@ async function start() {
 
 window.addEventListener("hashchange", () => { closePressMenu(); route(); });
 // Round 5 (decision 0056): a long press on a message (a right-click on a desktop) lifts it, with the reactions above it and its actions below.
-pressMessages(document, { ...messageActionHost, on: () => appShell(), copy: text => void copyMuseMessage(text), select: selectMessageText });
+pressMessages(document, { ...messageActionHost, on: () => appShell(), copy: text => void copyMuseMessage(text), select: selectMessageText,
+  away: () => hostAway() ? say("connNeedsHost", connectionEnv()) : null });
 /** "Select" in a message's long-press menu: its text, selectable, with Copy for the selection (or all of it). */
 function selectMessageText(text: string) {
   const content = h("div", { className: "select-text", tabIndex: 0, "data-testid": "select-text" }, text);
@@ -4503,9 +4824,21 @@ window.addEventListener("blur", () => { attentionEpoch++; });
 window.addEventListener("focus", () => { attentionEpoch++; if (state.paired && chatAttention()) scheduleView(); });
 window.addEventListener("offline", () => {
   attentionEpoch++;
+  if (state.paired && appShell()) monitor.network(false);
   if (state.paired && chatAttention()) { state.online = false; renderOffline(); }
 });
-window.addEventListener("online", () => { attentionEpoch++; if (state.paired && chatAttention()) connectEvents(); });
+window.addEventListener("online", () => {
+  attentionEpoch++;
+  if (state.paired && appShell()) { monitor.network(true); void checkHost().then(check => heardBack(check)); }
+  if (state.paired && chatAttention()) connectEvents();
+});
+// Decision 0064: back in view, a stream that may have died in the background (no ping for a while) is replaced, and a Host that was away is asked at once.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || !state.paired || !appShell()) return;
+  const contact = monitor.snapshot().lastContact;
+  if (monitor.troubled) void checkHost().then(check => heardBack(check));
+  else if (events?.readyState !== EventSource.OPEN || contact !== null && Date.now() - contact > 25_000) connectEvents();
+});
 function startFailed(error: unknown) {
   const local = error instanceof LocalWorkspaceError;
   const message = h("p", { className: "muted", role: "alert", ...(local ? { "data-testid": "local-workspace-error" } : {}),

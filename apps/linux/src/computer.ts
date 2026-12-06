@@ -3,8 +3,8 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { encryptedTransport, localDeviceID, requestToken, type DeviceInfo } from "./auth";
-import { computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
-import type { Host } from "./host";
+import { appShellEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
+import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
 
 /** Decisions 0049 and 0052: remote control of every display of the Host computer, and the agent's computer use, through the OpenOx Mac app's computer bridge. */
@@ -133,6 +133,8 @@ export class Computer {
   private readonly secret: Buffer;
   private bridge: ServerWebSocket<BridgeSocket> | null = null;
   private state = { display: null as Size | null, displays: [] as Display[], screen: false, accessibility: false, locked: false, unlockSaved: false };
+  /** Decision 0064: the Mac's own word on sleeping and waking (from the Mac app), passed on to devices; it outlives the bridge, which goes with the sleep. */
+  private power: HostPower | null = null;
   /** Decision 0058: OpenOx unlocked the Mac, so it locks it again once nothing of the agent's needs it. */
   private unlockedByOx = false;
   private relockTimer?: ReturnType<typeof setTimeout>;
@@ -148,7 +150,7 @@ export class Computer {
   private readonly frameSizes = new Map<number | undefined, Size>();
   /** Each display's newest frame, for a viewer that joins while nothing on the screen changes (the bridge sends frames only on change). */
   private readonly latest = new Map<number | undefined, Frame>();
-  private sent = { capture: "", sessions: "", enabled: "", agent: "", held: "", awake: "" };
+  private sent = { capture: "", sessions: "", enabled: "", agent: "", held: "", awake: "", keepAwake: "" };
   /** Decision 0057: a follow-through that uses this Mac is waiting, so the Mac app keeps the display awake. */
   private awake = false;
   private readonly desktopListeners = new Set<() => void>();
@@ -482,7 +484,7 @@ export class Computer {
   opened(socket: ServerWebSocket<BridgeSocket>) {
     if (this.bridge) { socket.close(4409, "Another bridge is connected"); return; }
     this.bridge = socket;
-    this.sent = { capture: "", sessions: "", enabled: "", agent: "", held: "", awake: "" };
+    this.sent = { capture: "", sessions: "", enabled: "", agent: "", held: "", awake: "", keepAwake: "" };
     this.host.logs.info("computer", "bridge connected");
     this.sync();
   }
@@ -525,6 +527,8 @@ export class Computer {
         || before.unlockSaved !== this.state.unlockSaved) this.desktopChanged();
       // Decision 0059: clients show "Save my Mac password" only while none is saved.
       if (before.unlockSaved !== this.state.unlockSaved) this.agentChanged();
+    } else if (value.type === "power" && appShellEnabled()) {
+      this.powerNotice(value);
     } else if (value.type === "stop") {
       this.host.logs.info("computer", "remote sessions stopped at the Host computer");
       this.endAll("stopped");
@@ -538,6 +542,27 @@ export class Computer {
     }
   }
 
+  /** Decision 0064: the Mac app says the Mac is going to sleep (with the reason and whether it's on power) or is awake again. Devices hear it at once, so they
+   * can say "Your Mac is asleep" instead of guessing; the last sleep stays for the Computer tab. */
+  private powerNotice(value: Record<string, unknown>) {
+    const reasons = ["lid", "idle", "user", "battery"] as const, now = new Date().toISOString();
+    const reason = reasons.find(item => item === value.reason), onPower = typeof value.onPower === "boolean" ? value.onPower : undefined;
+    if (value.state === "sleeping") {
+      this.power = { sleeping: true, since: now, ...reason ? { reason } : {}, ...onPower === undefined ? {} : { onPower },
+        ...this.power?.lastSleep ? { lastSleep: this.power.lastSleep } : {} };
+      this.host.logs.info("computer", `host sleeping reason=${reason ?? "unknown"} power=${onPower === undefined ? "unknown" : onPower ? "ac" : "battery"}`);
+    } else if (value.state === "awake") {
+      const slept = this.power?.sleeping ? this.power : null;
+      this.power = { sleeping: false, since: now, ...onPower === undefined ? {} : { onPower },
+        ...slept ? { lastSleep: { from: slept.since, to: now, ...slept.reason ? { reason: slept.reason } : {} } } : this.power?.lastSleep ? { lastSleep: this.power.lastSleep } : {} };
+      this.host.logs.info("computer", `host awake${slept ? ` after=${Math.round((Date.parse(now) - Date.parse(slept.since)) / 1000)}s` : ""}`);
+    } else return;
+    this.host.emit({ type: "host", power: this.power });
+  }
+
+  /** Decision 0064: keep the Mac from idle sleep while it's on power (the Mac app holds the assertion). */
+  get keepAwakeOnPower() { return appShellEnabled() && this.host.settings.keepAwakeOnPower === true; }
+
   status(device: DeviceInfo) {
     return { name: this.host.hostID, enabled: this.enabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
       display: this.state.display, displays: this.state.displays, local: device.id === localDeviceID,
@@ -545,7 +570,9 @@ export class Computer {
         .map(viewer => ({ device: viewer.device.name, since: new Date(viewer.since).toISOString(), you: viewer.device.id === device.id })),
       ...computerUseEnabled() ? { agent: this.task && { ...labelOf(this.task), state: this.task.state.kind } } : {},
       // Decision 0059: a locked Mac can be unlocked from the screen's lock panel.
-      ...macUnlockEnabled() ? { unlock: true } : {} };
+      ...macUnlockEnabled() ? { unlock: true } : {},
+      // Decision 0064: the last sleep and the keep-awake switch, for the Computer tab.
+      ...appShellEnabled() ? { power: this.power, keepAwake: this.keepAwakeOnPower } : {} };
   }
 
   async route(request: Request, url: URL, parts: string[], device: DeviceInfo) {
@@ -564,6 +591,17 @@ export class Computer {
       if (!body.enabled) this.endAll("off");
       this.broadcast();
       this.sync();
+      return json(this.status(device));
+    }
+    // Decision 0064: any paired device may keep the Mac awake while it's on power (it changes nothing about who sees or controls it).
+    if (action === "keep-awake" && !sub && request.method === "PUT" && appShellEnabled()) {
+      const body = await payload<{ on?: unknown }>(request);
+      if (typeof body.on !== "boolean") throw new HTTPError(400, "Send whether to keep the Mac awake while it's plugged in.");
+      await this.host.updateSettings({ keepAwakeOnPower: body.on });
+      this.host.logs.info("computer", `keep awake on power turned ${body.on ? "on" : "off"}`);
+      this.sync();
+      this.broadcast();
+      this.host.emit({ type: "computer" });
       return json(this.status(device));
     }
     if (action === "permissions" && !sub && request.method === "POST") {
@@ -883,7 +921,8 @@ export class Computer {
     const agent = computerUseEnabled() ? JSON.stringify(this.task ? { type: "agent", on: true, ...labelOf(this.task) } : { type: "agent", on: false }) : "";
     // Decision 0058: with a saved password the display may sleep while a follow-through waits, so the person's own auto-lock applies; OpenOx unlocks it when needed.
     const awake = followThroughEnabled() ? JSON.stringify({ type: "awake", on: this.awake, ...macUnlockEnabled() && this.state.unlockSaved ? { displaySleep: true } : {} }) : "";
-    for (const [key, value] of [["enabled", enabled], ["capture", capture], ["sessions", sessions], ["agent", agent], ["awake", awake]] as const) {
+    const keepAwake = appShellEnabled() ? JSON.stringify({ type: "keep-awake", on: this.keepAwakeOnPower }) : "";
+    for (const [key, value] of [["enabled", enabled], ["capture", capture], ["sessions", sessions], ["agent", agent], ["awake", awake], ["keepAwake", keepAwake]] as const) {
       if (value && this.sent[key] !== value) { this.sent[key] = value; this.bridge.send(value); }
     }
   }

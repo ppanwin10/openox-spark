@@ -1,7 +1,8 @@
 import { h, icon, loader, type IconName } from "./dom";
 import { hostText, locale, t } from "./i18n";
 import { explain, fixLabel, runFix } from "./explain";
-import { haptic, kitSheet, phoneKit, refocus, retireSheet, typingField, type SheetGroup, type SheetRow } from "./overlay-kit";
+import { appShellOn, haptic, kitSheet, phoneKit, refocus, retireSheet, typingField, type SheetGroup, type SheetRow } from "./overlay-kit";
+import { HostAwayError, isNetworkError, type ProbeKind } from "./connection";
 
 let unauthorized = () => {};
 export function onUnauthorized(handler: () => void) { unauthorized = handler; }
@@ -15,18 +16,49 @@ export class APIError extends Error {
   constructor(status: number, message: string, code?: string) { super(message); this.status = status; this.code = code; }
 }
 
+/** Decision 0064: the app shell's connection model. While the Host is away a change fails at once (C10), and an error that is the connection's own stays quiet:
+ * the one status at the top stands for it (C4). `quiet` says whether it took the error over. */
+let hostAway = () => false;
+let quietError: (error: unknown, unverified?: string) => boolean = () => false;
+export function watchConnection(away: () => boolean, quiet: (error: unknown, unverified?: string) => boolean) { hostAway = away; quietError = quiet; }
+
+/** The method of a request `api` couldn't complete, for an error it threw: a read that failed stays quiet, a change says so (decision 0064). */
+const failedMethods = new WeakMap<object, string>();
+export const failedMethod = (error: unknown) => typeof error === "object" && error ? failedMethods.get(error) : undefined;
+
+/** Decision 0064 (C10): in the app shell, what a page last read stays readable while the Host can't be reached. The pages' own data only (not sign-in,
+ * notices or receipts, which must be read fresh), in memory, for this page's life; a read that fails for the connection's sake gets the last answer. */
+const pageReads = /^\/api\/(?:goals|feed|ideas|library|spaces|files|todos|schedules|watches|review|identity|skills|services|repositories|connectors)(?:[/?]|$)/;
+const lastReads = new Map<string, unknown>();
+function remember(path: string, body: unknown) {
+  lastReads.delete(path);
+  lastReads.set(path, body);
+  if (lastReads.size > 80) lastReads.delete(lastReads.keys().next().value!);
+}
+const recalled = <T>(path: string) => structuredClone(lastReads.get(path)) as T;
+
 export async function api<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
-  const { json, ...rest } = init;
+  const { json, ...rest } = init, method = (init.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && hostAway()) throw new HostAwayError();
+  const keep = method === "GET" && appShellOn() && pageReads.test(path);
   const response = await fetch(path, { ...rest, credentials: "same-origin",
     headers: { ...(contentEpoch === undefined ? {} : { "x-openox-content-epoch": String(contentEpoch) }),
       ...(document.documentElement.hasAttribute("data-proactive") && init.method === "POST" && /^\/api\/conversations\/\d+\/(?:messages|rerun)$/.test(path)
         ? { "x-openox-time-zone": Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
       ...(json === undefined ? {} : { "content-type": "application/json" }), ...rest.headers },
-    body: json === undefined ? rest.body : JSON.stringify(json) });
+    body: json === undefined ? rest.body : JSON.stringify(json) }).catch((error: unknown) => {
+    if (keep && lastReads.has(path) && isNetworkError(error)) return null;
+    if (typeof error === "object" && error) failedMethods.set(error, method);
+    throw error;
+  });
+  if (!response) return recalled<T>(path);
   noteBuild(response.headers.get("x-openox-web"));
   const body = await response.json().catch(() => ({})) as { error?: string; code?: string };
-  if (response.status === 401) unauthorized();
+  if (response.status === 401) { lastReads.clear(); unauthorized(); }
+  // A proxy in front of a Host that isn't running (Tailscale Serve) answers 502–504.
+  if (!response.ok && keep && lastReads.has(path) && [502, 503, 504].includes(response.status)) return recalled<T>(path);
   if (!response.ok) throw new APIError(response.status, body.error ?? `${t("error")} (${response.status})`, typeof body.code === "string" ? body.code : undefined);
+  if (keep) remember(path, body);
   return body as T;
 }
 
@@ -127,14 +159,16 @@ export function placeToasts() {
   return region;
 }
 
-export function toast(message: string, kind: "info" | "error" = "info", detail?: string, extra?: { body?: string; action?: { label: string; run(): void } }) {
+export function toast(message: string, kind: "info" | "error" = "info", detail?: string, extra?: { body?: string; action?: { label: string; run(): void };
+  /** How long an info toast stays, when it has an action to reach (decision 0064). */
+  linger?: number }) {
   const region = placeToasts();
   const muse = document.documentElement.hasAttribute("data-muse");
   if (!muse && !region.matches(":popover-open")) region.showPopover();
   const visible = [...region.querySelectorAll<HTMLElement>(`.toast.${kind}:not(.leaving)`)];
   const identity = detail ? `${message}\n${detail}` : message;
   const repeated = visible.find(element => element.dataset.message === identity);
-  if (repeated) { if (kind === "error") region.append(repeated); else linger(repeated); return; }
+  if (repeated) { if (kind === "error") region.append(repeated); else linger(repeated, extra?.linger); return; }
   if (muse && kind === "error") closeOpenMenu();
   if (kind === "error") visible.slice(0, Math.max(0, visible.length - 2)).forEach(dismissToast);
   const content = detail || extra?.body || extra?.action ? h("div", { className: "toast-copy" }, h(extra?.body ? "strong" : "span", {}, message),
@@ -147,7 +181,7 @@ export function toast(message: string, kind: "info" | "error" = "info", detail?:
   if (kind === "error") element.append(h("button", { type: "button", className: "toast-close", "aria-label": t("dismiss"), title: t("dismiss"), "data-testid": "toast-dismiss",
     onclick: () => dismissToast(element) }, icon("close", 14)));
   region.append(element);
-  if (kind === "info") linger(element);
+  if (kind === "info") linger(element, extra?.linger);
 }
 
 const lingering = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
@@ -156,11 +190,15 @@ export function clearInfoToasts() {
     clearTimeout(lingering.get(element)); element.remove();
   }
 }
-function linger(element: HTMLElement) {
+function linger(element: HTMLElement, ms = 1_800) {
   clearTimeout(lingering.get(element));
-  lingering.set(element, setTimeout(() => dismissToast(element), 1_800));
+  lingering.set(element, setTimeout(() => dismissToast(element), ms));
 }
 export const failed = (error: unknown, unverified?: string) => {
+  if (quietError(error, unverified)) return;
+  report(error, unverified);
+};
+function report(error: unknown, unverified?: string) {
   const message = error instanceof Error ? error.message : String(error);
   if (unverified && document.documentElement.hasAttribute("data-muse") && (!(error instanceof APIError) || error.status === 408 || error.status >= 500)) toast(unverified, "error", hostText(message));
   else if (document.documentElement.hasAttribute("data-rich-pages")) {
@@ -172,7 +210,7 @@ export const failed = (error: unknown, unverified?: string) => {
   else if (document.documentElement.hasAttribute("data-muse") && message === "Failed to fetch") toast(t("requestResultUnavailable"), "error");
   else if (document.documentElement.hasAttribute("data-muse") && message === "Files are limited to 32 MiB") toast(t("attachmentLimit"), "error");
   else toast(hostText(message), "error");
-};
+}
 
 export async function download(path: string, fallback: string, init: RequestInit & { json?: unknown } = {}) {
   const { json, ...rest } = init;
@@ -554,6 +592,8 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   /** Round 5 (build 9): the system's pickers (null: not on this device), then an upload from disk to the Host, or the file let go. */
   pick?(kind: "camera" | "photos" | "videos" | "files"): Promise<NativeFile[] | null>;
   upload?(id: string, path: string, headers: Record<string, string>): Promise<{ status: number; body?: string; error?: string }>;
-  discard?(id: string): Promise<unknown> };
+  discard?(id: string): Promise<unknown>;
+  /** Decision 0064 (build 11): why the app can't reach the Host it shows, as its own check finds it. */
+  probe?(): Promise<{ kind: ProbeKind } | null> };
 /** Decision 0046: the native OpenOx app's bridge; null in a browser. */
 export const nativeShell = () => (window as Window & { openoxNative?: NativeShell }).openoxNative ?? null;

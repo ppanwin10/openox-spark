@@ -35,6 +35,7 @@ const paths: Record<string, string> = {
   moon: "M20 15.5A9 9 0 018.5 4 9 9 0 1020 15.5z",
   monitor: "M3 3h18v13H3zM12 16v5M7 21h10",
   plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
   user: "M12 12a4 4 0 100-8 4 4 0 000 8zM4.5 20a7.5 7.5 0 0115 0",
   info: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 11v5M12 7.5v.5",
   mic: "M12 15a3 3 0 003-3V6a3 3 0 00-6 0v6a3 3 0 003 3zM18.5 11a6.5 6.5 0 01-13 0M12 17.5V21",

@@ -15,21 +15,24 @@ export type SheetChoice = { label: string; icon: IconName; testID: string; detai
 /** Round 5: Muse's "+" sheet on phones: Library tiles, then rows. Decision 0061: it's the kit's bottom sheet, attached to the bottom edge. Opening it lowers the
  * keyboard; closing it without a choice (a tap outside, a drag down, Escape) gives the message box its focus back if it had it, so the keyboard comes back. A choice
  * closes it and runs at once (a file chooser has to open in the same tap). */
-export function plusSheet(options: { tiles: SheetChoice[]; rows: SheetChoice[]; field: HTMLElement; opener: HTMLElement; picked(typing: boolean): void }) {
+export function plusSheet(options: { tiles: SheetChoice[]; rows: SheetChoice[]; field: HTMLElement; opener: HTMLElement; picked(typing: boolean): void;
+  /** Decision 0064 (C8): every choice greyed, with one line saying why (the Host can't be reached). */
+  disabled?: boolean; note?: string }) {
   const typing = document.activeElement === options.field;
   const view = sheet({ testID: "plus-sheet", className: "plus-sheet", label: t("attach"), whole: true });
   const choose = (choice: SheetChoice) => {
-    if (!view.open()) return;
+    if (!view.open() || options.disabled) return;
     haptic("selection");
     // The page is usable again at once; the sheet stays drawn while it slides away.
     view.retire();
     options.picked(typing);
     choice.run();
   };
-  const button = (choice: SheetChoice, className: string, labelled: boolean) => h("button", { type: "button", className, "data-testid": choice.testID,
+  const button = (choice: SheetChoice, className: string, labelled: boolean) => h("button", { type: "button", className, "data-testid": choice.testID, disabled: !!options.disabled,
     ...labelled ? {} : { "aria-label": choice.label, title: choice.label }, onclick: () => choose(choice) }, icon(choice.icon, labelled ? 22 : 26),
     labelled ? h("span", {}, choice.label) : null, labelled && choice.detail ? h("span", { className: "plus-row-detail" }, choice.detail) : null);
-  view.dialog.append(h("p", { className: "plus-label" }, t("plusLibrary")),
+  view.dialog.append(...options.note ? [h("p", { className: "plus-note", role: "status", "data-testid": "plus-note" }, options.note)] : [],
+    h("p", { className: "plus-label" }, t("plusLibrary")),
     h("div", { className: "plus-tiles" }, ...options.tiles.map(choice => button(choice, "plus-tile", false))),
     h("div", { className: "plus-rows" }, ...options.rows.map(choice => button(choice, "plus-row", true))));
   return view.dialog;

@@ -27,6 +27,8 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     /// Round 5: the "+" sheet's system pickers and uploads from disk.
     private var files: NativeFiles?
     #endif
+    /// Decision 0064: why the Host can't be reached, as this device finds it.
+    private var probe: NativeProbe?
     private var model: AppModel { .shared }
 
     init(host: HostRecord, start: NavigationRequest?, isPopup: Bool = false, failed: @escaping (any Error) -> Void) {
@@ -66,6 +68,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         if !isPopup {
             view.configuration.userContentController.removeScriptMessageHandler(forName: Self.bridgeName)
             view.configuration.userContentController.add(WeakScriptHandler(self), name: Self.bridgeName)
+            let probe = NativeProbe(host: host)
+            self.probe = probe
+            view.configuration.userContentController.removeScriptMessageHandler(forName: NativeProbe.handlerName, contentWorld: .page)
+            view.configuration.userContentController.addScriptMessageHandler(probe, contentWorld: .page, name: NativeProbe.handlerName)
             #if os(iOS)
             let files = NativeFiles(host: host, webView: view)
             self.files = files
@@ -101,6 +107,8 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     func dismantle(_ view: WKWebView) {
         view.stopLoading()
         view.configuration.userContentController.removeScriptMessageHandler(forName: Self.bridgeName)
+        view.configuration.userContentController.removeScriptMessageHandler(forName: NativeProbe.handlerName, contentWorld: .page)
+        probe = nil
         #if os(iOS)
         view.configuration.userContentController.removeScriptMessageHandler(forName: NativeFiles.handlerName, contentWorld: .page)
         files = nil
@@ -340,6 +348,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             fullControl(on) { handler.postMessage({ action: "full-control", on: on === true }); },
             haptic(kind) { handler.postMessage({ action: "haptic", kind: String(kind) }); },
             edgeToEdge(on) { handler.postMessage({ action: "edge-to-edge", on: on === true }); },\(appZoomScript)
+            ...(window.webkit.messageHandlers.openoxNativeProbe ? { probe() { return window.webkit.messageHandlers.openoxNativeProbe.postMessage({}); } } : {}),
             ...(window.webkit.messageHandlers.openoxNativeFiles ? {
               pick(kind) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "pick", kind: String(kind) }); },
               upload(id, path, headers) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "upload", id: String(id), path: String(path), headers: headers || {} }); },

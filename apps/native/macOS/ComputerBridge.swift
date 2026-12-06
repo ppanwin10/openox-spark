@@ -49,6 +49,8 @@ final class ComputerBridge {
     private var displaySleep = false
     private var awakeAssertion: IOPMAssertionID = 0
     private var awakeKind = ""
+    /// Decision 0064: the Mac's sleep and wake for the Host's devices, and Keep awake while plugged in.
+    private let power = PowerWatch()
     private lazy var statusItem = RemoteControlStatusItem(stop: { [weak self] in self?.stopSessions() }, stopAgent: { [weak self] in self?.stopAgent() },
                                                           allowSleep: { [weak self] in self?.allowSleep() })
 
@@ -73,6 +75,8 @@ final class ComputerBridge {
         localInput.onInput = { [weak self] in
             Task { @MainActor [weak self] in self?.sendLocalInput() }
         }
+        power.notify = { [weak self] state, reason, onPower in self?.sendPower(state: state, reason: reason, onPower: onPower) }
+        power.start()
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, let host = self.localHost else { return }
@@ -135,6 +139,14 @@ final class ComputerBridge {
         showIndicators()
     }
 
+    /// Decision 0064: the Mac is going to sleep (and why) or is awake again; the Host passes it to every device.
+    func sendPower(state: String, reason: String?, onPower: Bool) {
+        var message: [String: Any] = ["type": "power", "state": state, "onPower": onPower]
+        if let reason { message["reason"] = reason }
+        guard let socket, let body = try? JSONSerialization.data(withJSONObject: message), let text = String(data: body, encoding: .utf8) else { return }
+        socket.send(.string(text)) { _ in }
+    }
+
     /// The person's own mouse or keys: they pause the agent's work, and after OpenOx unlocked the Mac, the Mac is theirs (decision 0058: no relock).
     private func sendLocalInput() {
         MacUnlock.sawLocalInput()
@@ -190,6 +202,8 @@ final class ComputerBridge {
         awakeWanted = false
         sleepAllowed = false
         applyAwake()
+        // Keep awake is the Host's to ask for; without it, the Mac sleeps as usual.
+        power.setKeepAwake(false)
         showIndicators()
     }
 
@@ -233,6 +247,8 @@ final class ComputerBridge {
             if !awakeWanted { sleepAllowed = false }
             applyAwake()
             showIndicators()
+        case "keep-awake":
+            power.setKeepAwake(message["on"] as? Bool == true)
         case "permissions":
             requestPermissions()
         case "cancel":

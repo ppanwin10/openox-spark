@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunOutcome, type StreamUpdate } from "@openox/agent/linux";
-import { type AppNavigation, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, followThroughEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { type AppNavigation, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, followThroughEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, localMachines, machinePrefix, withSendTimes, withoutMachine } from "./providers";
 import { MediaClient } from "./media";
@@ -24,8 +24,11 @@ import { requestedPublicLookup } from "./vm/public-lookup";
 import { discoveryLinks, requestsChatOnly } from "./vm/discovery";
 import { canonicalJSON, sha256 } from "./vm/services/support";
 
+/** Decision 0064: what the Host's computer says about itself, for devices' connection status: going to sleep or awake again (from the Mac app), or OpenOx closing. */
+export type HostPower = { sleeping: boolean; since: string; reason?: "lid" | "idle" | "user" | "battery"; onPower?: boolean;
+  lastSleep?: { from: string; to: string; reason?: "lid" | "idle" | "user" | "battery" } };
 export type HostEvent = { type: "conversation"; id: number } | ({ type: "stream"; id: number } & StreamUpdate) | { type: "settings" } | { type: "devices" }
-  | { type: "content"; epoch: number } | VMEvent;
+  | { type: "content"; epoch: number } | { type: "host"; power?: HostPower; closing?: true } | VMEvent;
 export interface HostOptions { data: string; hostID: string; version: string; quiet?: boolean; browserCookieName?: string }
 export type HostContentSnapshot = { profile: Awaited<ReturnType<LinuxProfile["contentSnapshot"]>>; vm: Awaited<ReturnType<Awaited<ReturnType<typeof createVM>>["contentSnapshot"]>> };
 
@@ -154,7 +157,8 @@ export class Host {
     const devices = await Devices.open(paths);
     if (localHostEntryEnabled()) await devices.ensureLocal(process.platform === "darwin" ? "This Mac (Host)" : "This computer (Host)");
     const host = new Host(options, paths, logs, settings, providers, devices);
-    if (remoteControlEnabled() || computerUseEnabled()) host.computer = await Computer.open(host, paths.data);
+    // Decision 0064: with the app shell, the Mac app's bridge also brings the Mac's sleep notice and its Keep awake switch.
+    if (remoteControlEnabled() || computerUseEnabled() || appShellEnabled() && process.platform === "darwin") host.computer = await Computer.open(host, paths.data);
     else await Computer.close(paths.data);
     host.notifications = await Notifications.open(join(paths.data, "push.json"), logs, (process.env.OX_HOST_TEST_PUSH ?? "").split(",").map(origin => origin.trim()).filter(Boolean));
     if (personalAgentEnabled()) host.inbox = new Inbox(() => host.profile.inbox, host.notifications, logs, () => host.emit({ type: "notifications" }));

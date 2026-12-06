@@ -8,7 +8,9 @@ type Point = { x: number; y: number; scale: number; display?: number };
 
 const on = (display: number | undefined) => display === undefined ? {} : { display };
 /** Decision 0049, "Phone: zoom": a viewer's own magnification of the screen; none of it reaches the computer. */
-export type Zoom = { scale(): number; zoomBy(factor: number, clientX: number, clientY: number): void; panBy(dx: number, dy: number): void; settle(): void };
+export type Zoom = { scale(): number; zoomBy(factor: number, clientX: number, clientY: number): void; panBy(dx: number, dy: number): void; settle(): void;
+  /** Decision 0064 (Z4): back to the whole screen. */
+  reset?(): void };
 // How far a finger moves before it counts as moving, how long a finger held on a zoomed screen waits before it drags the computer's pointer,
 // and how much two fingers must spread or close to pinch rather than scroll.
 const slop = 8, holdToDrag = 350, pinchRatio = 0.15;
@@ -28,7 +30,9 @@ export function framePoint(image: HTMLElement, frame: { width: number; height: n
 /** With `zoom`, touch gestures are sorted before anything is sent: two fingers spreading or closing zoom the view, and on a zoomed view one finger moves
  * it. A tap still clicks, a finger held still first drags, and two fingers moving together still scroll the computer, as without zoom. */
 export function bindPointer(stage: HTMLElement, options: { point(clientX: number, clientY: number, clamp?: boolean, display?: number): Point | undefined; frameHeight(): number;
-  send(input: PointerInput): void; beforeInput(): void; zoom?: Zoom }) {
+  send(input: PointerInput): void; beforeInput(): void; zoom?: Zoom;
+  /** Decision 0064 (Z4): whether the computer takes this input (controlling) or it's only watched; given with `zoom`, a trackpad or mouse zooms too. */
+  controlling?(): boolean }) {
   let mouse: { id: number; button: MouseInput["button"]; clicks: number; x: number; y: number; display?: number } | undefined;
   let click = { at: -1000, x: 0, y: 0, button: -1, count: 0 };
   let touched: number | undefined;
@@ -176,7 +180,66 @@ export function bindPointer(stage: HTMLElement, options: { point(clientX: number
   stage.addEventListener("contextmenu", event => event.preventDefault());
   // Two fingers on the screen are a pinch or the computer's scroll, never the page's.
   stage.addEventListener("touchmove", event => { if (event.touches.length > 1 && event.cancelable) event.preventDefault(); }, { passive: false });
+  // Decision 0064 (Z4), in the app shell: a trackpad pinch (WebKit's gesture events in Safari and the Mac app, Ctrl with the wheel elsewhere) zooms the shared
+  // screen around the pointer and never reaches the computer. Watching, a scroll moves around a zoomed screen and leaves the page to scroll at the whole screen;
+  // controlling, a scroll goes to the computer, ⌥ with a scroll moves around instead, and the view follows the pointer near its edges.
+  const zoom = options.zoom, trackpad = () => !!zoom && !!options.controlling && document.documentElement.hasAttribute("data-app-shell");
+  let settling: ReturnType<typeof setTimeout> | undefined, gestureScale = 1;
+  const settleSoon = () => { clearTimeout(settling); settling = setTimeout(() => zoom?.settle(), 250); };
+  const centre = () => { const rect = stage.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; };
+  const at = (event: Event) => {
+    const { clientX, clientY } = event as Event & { clientX?: number; clientY?: number };
+    return Number.isFinite(clientX) && Number.isFinite(clientY) && (clientX || clientY) ? { x: clientX!, y: clientY! } : centre();
+  };
+  stage.addEventListener("gesturestart", event => {
+    if (!trackpad() || fingers.size) return;
+    event.preventDefault();
+    gestureScale = 1;
+  });
+  stage.addEventListener("gesturechange", event => {
+    if (!trackpad() || fingers.size) return;
+    event.preventDefault();
+    const scale = (event as Event & { scale?: number }).scale ?? 1, point = at(event);
+    if (scale > 0 && gestureScale > 0) zoom!.zoomBy(scale / gestureScale, point.x, point.y);
+    gestureScale = scale;
+  });
+  stage.addEventListener("gestureend", event => {
+    if (!trackpad() || fingers.size) return;
+    event.preventDefault();
+    zoom!.settle();
+  });
+  stage.addEventListener("keydown", event => {
+    if (!trackpad() || options.controlling!() || !(event.metaKey || event.ctrlKey) || event.altKey) return;
+    const point = centre();
+    if (event.key === "=" || event.key === "+") { zoom!.zoomBy(1.25, point.x, point.y); settleSoon(); }
+    else if (event.key === "-" || event.key === "_") { zoom!.zoomBy(0.8, point.x, point.y); settleSoon(); }
+    else if (event.key === "0") zoom!.reset?.();
+    else return;
+    event.preventDefault();
+  });
+  stage.addEventListener("pointermove", event => {
+    if (!trackpad() || touchLike(event) || !options.controlling!() || zoom!.scale() <= 1.01) return;
+    const rect = stage.getBoundingClientRect(), edge = 48, push = (distance: number) => distance < edge ? (edge - Math.max(distance, 0)) * 0.35 : 0;
+    const dx = push(event.clientX - rect.left) - push(rect.right - event.clientX), dy = push(event.clientY - rect.top) - push(rect.bottom - event.clientY);
+    if (dx || dy) zoom!.panBy(dx, dy);
+  });
   stage.addEventListener("wheel", event => {
+    if (trackpad()) {
+      const pixels = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? stage.clientHeight : 1;
+      if (event.ctrlKey) {
+        event.preventDefault();
+        zoom!.zoomBy(Math.exp(-event.deltaY * pixels * 0.01), event.clientX, event.clientY);
+        settleSoon();
+        return;
+      }
+      if (!options.controlling!() || event.altKey) {
+        // The whole screen: the page scrolls as usual.
+        if (zoom!.scale() <= 1.01) return;
+        event.preventDefault();
+        zoom!.panBy(-event.deltaX * pixels, -event.deltaY * pixels);
+        return;
+      }
+    }
     event.preventDefault();
     const point = options.point(event.clientX, event.clientY);
     if (!point) return;

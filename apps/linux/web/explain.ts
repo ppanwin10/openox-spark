@@ -1,4 +1,5 @@
-import { hostText, locale, t, type StringKey } from "./i18n";
+import { HostAwayError, isNetworkError } from "./connection";
+import { hostText, locale, spacedLatin, t, type StringKey } from "./i18n";
 
 /** Clear errors (owner request 2026-12-01): every failure reads as what happened in plain words, plus one way forward.
  * The original text is kept for "Technical details", never shown as the main message. */
@@ -63,6 +64,8 @@ const codeOf = (error: unknown) => typeof error === "object" && error && "code" 
 export function causeOf(error: unknown): Cause {
   const message = error instanceof Error ? error.message : String(error ?? ""), status = statusOf(error), code = codeOf(error);
   if ((error instanceof TypeError && status === undefined) || network.test(message.trim())) return "offline";
+  // Decision 0064 (C4): in the app shell, WebKit's "Fetch is aborted", timeouts and a change refused while the Host is away are lost connections too.
+  if (error instanceof HostAwayError || document.documentElement.hasAttribute("data-app-shell") && status === undefined && isNetworkError(error)) return "offline";
   if (code && codes[code]) return codes[code];
   for (const [pattern, cause] of patterns) if (pattern.test(message)) return cause;
   if (status === 502 || status === 503 || status === 504) return "restarting";
@@ -75,6 +78,12 @@ export function causeOf(error: unknown): Cause {
 /** A plain explanation of `error`. A specific, readable Host message (for example a form validation) is kept as the body. */
 export function explain(error: unknown): Explained {
   const raw = error instanceof Error ? error.message : String(error ?? ""), cause = causeOf(error);
+  // Decision 0064 (C4, C10): while the Host is away, the status at the top has the cause and the fix; this only says what it means here, with no raw text.
+  const away = document.documentElement.dataset.hostAway;
+  if (away && (cause === "offline" || cause === "restarting")) {
+    const machine = t(away === "mac" ? "connMachineMac" : "connMachineComputer");
+    return { cause: "offline", title: t("errHostAwayTitle"), body: spacedLatin(t("errHostAwayBody", { machine })), detail: "" };
+  }
   const [title, body, fix] = copy[cause], detail = hostText(raw);
   // Keep a Host sentence that already reads well in the user's language: it says more than a generic line.
   const readable = !!raw && raw.length <= 160 && !internal.test(raw) && (locale.startsWith("en") || detail !== raw);

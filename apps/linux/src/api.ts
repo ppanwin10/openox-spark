@@ -158,7 +158,8 @@ function events(host: Host, request: Request, device: DeviceInfo, url: URL) {
     start(controller) {
       let open = true;
       const send = (chunk: string) => { if (open) { try { controller.enqueue(encoder.encode(chunk)); } catch { close(); } } };
-      const ping = setInterval(() => send(": keep-alive\n\n"), 20_000);
+      // Decision 0064: in the app shell the keep-alive is an event pages can hear, so a stream that went quiet (a Mac asleep, a half-open connection) is noticed.
+      const ping = setInterval(() => send(appShellEnabled() ? "event: ping\ndata: {}\n\n" : ": keep-alive\n\n"), 20_000);
       const unsubscribe = host.subscribe(event => {
         if (event.type === "devices") {
           // Decision 0054: the Computer page keeps its list of devices current.
@@ -185,7 +186,7 @@ function events(host: Host, request: Request, device: DeviceInfo, url: URL) {
 }
 
 async function settings(host: Host) {
-  return { host: { id: host.hostID, version: host.version }, profile: host.settings.profile, storage: join(host.paths.profiles, host.settings.profile.id, "files"), contentEpoch: host.contentEpoch,
+  return { host: { id: host.hostID, version: host.version, ...appShellEnabled() ? { platform: process.platform } : {} }, profile: host.settings.profile, storage: join(host.paths.profiles, host.settings.profile.id, "files"), contentEpoch: host.contentEpoch,
     ...(quietDiscoveryAvailable() ? { quietDiscovery: quietDiscoveryEnabled(host.settings) } : {}),
     ...(museParityEnabled() ? { features: { museParity: true, ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, secureStore: true, dataControls: true, connectors: true, permissions: true,
       ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}) } } : {}),
@@ -730,7 +731,9 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     if (group === "settings" && request.method === "GET" && !rest.length) return json(await settings(host));
     // Decision 0059: unlocking from a device works with computer use alone, for the chat's unlock card.
     if (group === "computer" && host.computer && (remoteControlEnabled() || computerUseEnabled() && ["agent", "permissions"].includes(rest[0] ?? "")
-      || macUnlockEnabled() && rest[0] === "unlock")) return await host.computer.route(request, url, rest, device);
+      || macUnlockEnabled() && rest[0] === "unlock"
+      // Decision 0064: the Computer tab reads the Mac's last sleep and its Keep awake switch with the app shell alone.
+      || appShellEnabled() && (rest[0] === "keep-awake" || !rest.length && request.method === "GET"))) return await host.computer.route(request, url, rest, device);
     return await host.withContentRequest(request, request.method !== "GET" && (["conversations", "files", "canvas", "pages", "todos", "notifications", "schedules",
       "review", "watches", "goals", "library", "spaces", "feed", "ideas", "identity", "connectors", "permissions", "approvals"].includes(group ?? "")
       || group === "settings" && rest[0] === "quiet-discovery"), async () => {

@@ -11,9 +11,13 @@ export interface PressHost extends MessageActionHost {
   on(): boolean;
   copy(text: string): void;
   select(text: string): void;
+  /** Decision 0064 (C9): why actions that need the Host can't be used now, or null while it's reachable. */
+  away?(): string | null;
 }
 type Pressed = { element: HTMLElement; source: string; role: "user" | "assistant" };
-type Choice = { label: string; icon: IconName; testID: string; run(): void };
+type Choice = { label: string; icon: IconName; testID: string; run(): void;
+  /** Works on this device alone, so also while the Host can't be reached (decision 0064). */
+  local?: true };
 
 const pressDelay = 480;
 // Items the menu already offers itself, so the message's own list doesn't repeat them.
@@ -82,12 +86,14 @@ function open(pressed: Pressed, host: PressHost) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const more = host.more(current.target), find = (id: string) => more.find(item => item.testID === id);
   const copy = find("copy-message") ?? find("copy-reply"), share = find("share-reply");
+  // Decision 0064 (C9): while the Host can't be reached, Copy and Select still work; the rest is greyed, with the reason under the list.
+  const away = host.away?.() ?? null;
   const choices: Choice[] = [
     { label: t("mrReply"), icon: "reply", testID: "press-reply", run: () => host.reply(current.target.ref) },
-    { label: t("pressCopy"), icon: "copy", testID: "press-copy", run: () => copy ? copy.run() : host.copy(text) },
-    { label: t("pressSelect"), icon: "crop", testID: "press-select", run: () => host.select(text) },
+    { label: t("pressCopy"), icon: "copy", testID: "press-copy", local: true, run: () => copy && !away ? copy.run() : host.copy(text) },
+    { label: t("pressSelect"), icon: "crop", testID: "press-select", local: true, run: () => host.select(text) },
     ...share ? [{ label: t("shareReply"), icon: "share" as const, testID: "press-share", run: () => share.run() }]
-      : typeof navigator.share === "function" ? [{ label: t("shareReply"), icon: "share" as const, testID: "press-share", run: () => { void navigator.share({ text }).catch(() => {}); } }] : [],
+      : typeof navigator.share === "function" ? [{ label: t("shareReply"), icon: "share" as const, testID: "press-share", local: true as const, run: () => { void navigator.share({ text }).catch(() => {}); } }] : [],
     ...more.filter((item): item is MenuItem & { icon: IconName; testID: string } => !!item.icon && !!item.testID && !covered.has(item.testID))
       .map(item => ({ label: item.label, icon: item.icon, testID: `press-${item.testID}`, run: item.run })),
   ];
@@ -95,11 +101,13 @@ function open(pressed: Pressed, host: PressHost) {
   for (const node of [copyOf, ...copyOf.querySelectorAll<HTMLElement>("[data-testid], [id]")]) { node.removeAttribute("data-testid"); node.removeAttribute("id"); }
   const lift = h("div", { className: `press-lift ${role}`, "aria-hidden": "true" }, h("div", { className: `turn ${role === "user" ? "user" : "agent"}` }, copyOf));
   const reactions = h("div", { className: "press-reactions", role: "toolbar", "aria-label": t("mrReact"), "data-testid": "press-reactions" },
-    ...reactionEmojis.map((emoji, index) => h("button", { type: "button", className: `press-emoji${current.target.emoji === emoji ? " selected" : ""}`,
+    ...reactionEmojis.map((emoji, index) => h("button", { type: "button", className: `press-emoji${current.target.emoji === emoji ? " selected" : ""}`, disabled: !!away,
       "aria-pressed": String(current.target.emoji === emoji), "aria-label": emoji, "data-testid": `press-reaction-${index}`,
       onclick: () => layer.close(() => { haptic("selection"); void react(source, emoji, host); }) }, emoji)));
   const menu = h("div", { className: "press-menu", role: "menu", "data-testid": "press-menu" }, ...choices.map(choice => h("button", { type: "button", role: "menuitem",
-    className: "press-item", "data-testid": choice.testID, onclick: () => layer.close(() => { haptic("selection"); choice.run(); }) }, icon(choice.icon, 20), h("span", {}, choice.label))));
+    className: "press-item", "data-testid": choice.testID, disabled: !!away && !choice.local, onclick: () => layer.close(() => { haptic("selection"); choice.run(); }) },
+    icon(choice.icon, 20), h("span", {}, choice.label))),
+    away ? h("p", { className: "press-away-note", role: "note", "data-testid": "press-away-note" }, away) : null);
   // Decision 0062: the kit's long-press layer (the dim, closing, focus), shared with the sidebar's row menu.
   const layer = pressLayer({ pressed: element, lift, parts: [reactions, menu], label: t("pressMenuLabel"), host: shell });
 

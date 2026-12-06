@@ -8,7 +8,7 @@ import { renderANSI } from "uqr";
 import { Host } from "./host";
 import { startServer } from "./server";
 import { Devices } from "./auth";
-import { defaultDataDirectory, hostPaths, nativeAppsEnabled, prepareDirectories } from "./config";
+import { appShellEnabled, defaultDataDirectory, hostPaths, nativeAppsEnabled, prepareDirectories } from "./config";
 import { checkLocalAddress, invitation, localHint, localIdentity, publishLocal, tailscaleServeAddress } from "./connections";
 import packageMetadata from "../package.json";
 
@@ -134,6 +134,8 @@ if (command === "serve") {
     stopping = true;
     host.logs.info("host", `stopping after ${signal}`);
     setTimeout(() => process.exit(1), 30_000).unref();
+    // Decision 0064: devices hear that OpenOx is closing, so they can say so instead of guessing.
+    if (appShellEnabled()) { host.emit({ type: "host", closing: true }); await Bun.sleep(150); }
     let failed = false;
     for (const close of cleanup) {
       try { await close(); }

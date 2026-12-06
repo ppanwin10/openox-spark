@@ -55,6 +55,11 @@ extension AppModel {
             record("info: webView=\(webView.map { "\(ObjectIdentifier($0))" } ?? "nil") url=\(webView?.url?.absoluteString ?? "nil") host=\(store.selected?.name ?? "nil") state=\(localHost.state) sheet=\(sheet.map { "\($0)" } ?? "nil") popup=\(popup != nil) console=\(consoleURL?.absoluteString.prefix(60) ?? "nil") windows=\(NSApp.windows.map { "\($0.title)[\($0.isVisible)][\($0.identifier?.rawValue ?? "-")]" }) key=\(NSApp.keyWindow?.title ?? "none")")
         case "snapshot":
             snapshot(to: URL(fileURLWithPath: value))
+        case "power":
+            // Decision 0064 (CS-08): the bridge's sleep notice without sleeping: "sleeping:lid:battery", "sleeping:idle:ac" or "awake:ac".
+            let parts = value.split(separator: ":").map(String.init)
+            ComputerBridge.shared.sendPower(state: parts.first ?? "sleeping", reason: parts.count > 2 ? parts[1] : nil, onPower: parts.last != "battery")
+            record("power: \(value)")
         case "zoom":
             // Decision 0063: the app's own zoom as the model, the web view and the View menu have it; "set" zooms the window first, as a person might have.
             if value == "set", let webView { webView.pageZoom = 1.3; webView.magnification = 1.5 }

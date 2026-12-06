@@ -31,7 +31,11 @@ type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; heig
   /** The iPhone app's pickers (build 9): `window.__picks` holds what each pick returns; uploads go to the Host from the page, with progress events. */
   nativeFiles?: boolean };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> }; modelBase: string;
-  api(path: string, method?: string, body?: unknown): Promise<Response>; open(width: number, options?: OpenOptions): Promise<Page>; say(id: number, text: string): Promise<void> };
+  api(path: string, method?: string, body?: unknown): Promise<Response>; open(width: number, options?: OpenOptions): Promise<Page>; say(id: number, text: string): Promise<void>;
+  /** Decision 0064: what the Host sent the Mac app's bridge, and a message from the bridge to the Host. */
+  bridgeMessages: Record<string, unknown>[]; bridgeSend(message: object): void;
+  /** Decision 0064: the Host stops answering (its server closes, as when OpenOx quits or the Mac sleeps), and comes back on the same address. */
+  stopHost(): void; startHost(): Promise<void> };
 
 const plain = (content: unknown): string => typeof content === "string" ? content
   : Array.isArray(content) ? content.map(part => typeof part === "string" ? part : (part as { text?: string }).text ?? "").join("") : JSON.stringify(content ?? "");
@@ -110,14 +114,25 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
     // A long model name, like the owner's, so the chat's capsule has to share the header with the avatar.
     await host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["gemini-3.8-pro-preview-0925"], images: true });
 
-    const { secret } = JSON.parse(await readFile(join(data, "computer-bridge.json"), "utf8")) as { secret: string };
-    const bridge = new WebSocket(`ws://127.0.0.1:${port}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
-    socket = bridge;
     let capturing: { on?: boolean; displays?: { id: number }[] } = {};
-    bridge.addEventListener("message", event => { const message = JSON.parse(String(event.data)) as { type: string }; if (message.type === "capture") capturing = message; });
-    await new Promise<void>((resolve, reject) => { bridge.addEventListener("open", () => resolve()); bridge.addEventListener("error", () => reject(new Error("bridge refused"))); });
-    bridge.send(JSON.stringify(hello));
-    streaming = setInterval(() => { if (capturing.on) for (const { id } of capturing.displays ?? []) bridge.send(framed(id, picture)); }, 150);
+    const bridgeMessages: Record<string, unknown>[] = [];
+    // The Mac app's bridge (synthetic). Like the app's, it connects again whenever the Host starts again (the secret is new each start).
+    let bridge!: WebSocket;
+    const connectBridge = async () => {
+      const { secret } = JSON.parse(await readFile(join(data, "computer-bridge.json"), "utf8")) as { secret: string };
+      const next = new WebSocket(`ws://127.0.0.1:${port}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
+      capturing = {};
+      next.addEventListener("message", event => {
+        const message = JSON.parse(String(event.data)) as { type: string };
+        bridgeMessages.push(message);
+        if (message.type === "capture") capturing = message;
+      });
+      await new Promise<void>((resolve, reject) => { next.addEventListener("open", () => resolve()); next.addEventListener("error", () => reject(new Error("bridge refused"))); });
+      next.send(JSON.stringify(hello));
+      bridge = socket = next;
+    };
+    await connectBridge();
+    streaming = setInterval(() => { if (capturing.on && bridge.readyState === WebSocket.OPEN) for (const { id } of capturing.displays ?? []) bridge.send(framed(id, picture)); }, 150);
 
     const say = async (id: number, text: string) => {
       expect((await api(`/api/conversations/${id}/messages`, "POST", { text, requestId: crypto.randomUUID() })).status).toBe(202);
@@ -177,8 +192,10 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
           },
           discard(id: string) { calls.discards.push(id); return Promise.resolve(true); },
         } : {};
-        Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() {}, fullControl() {},
-          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, ...picker }), writable: false, configurable: false });
+        // Decision 0064 (build 11): the app's own check of why the Host can't be reached; `window.__probe` holds what it finds.
+        const probe = () => Promise.resolve((window as unknown as { __probe?: string }).__probe ? { kind: (window as unknown as { __probe: string }).__probe } : null);
+        Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() { (calls as { hosts?: number }).hosts = ((calls as { hosts?: number }).hosts ?? 0) + 1; }, fullControl() {},
+          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, probe, ...picker }), writable: false, configurable: false });
       }, options.nativeFiles === true);
       // Decision 0063: the Mac app's bridge, which also takes the app shell's request not to zoom the app.
       if (options.mac) await context.addInitScript(() => {
@@ -207,7 +224,11 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       await page.goto(`${origin}/${options.hash ?? "#/main"}`);
       return page;
     };
-    await work({ host, origin, browser, mac, ids: { main, sides, spaces }, modelBase: `http://127.0.0.1:${model.port}/v1`, api, open, say });
+    const running = host;
+    await work({ host, origin, browser, mac, ids: { main, sides, spaces }, modelBase: `http://127.0.0.1:${model.port}/v1`, api, open, say,
+      bridgeMessages, bridgeSend: message => bridge.send(JSON.stringify(message)),
+      stopHost: () => { server?.stop(true); server = undefined; },
+      startHost: async () => { server = await startServer(running, { hostname: "127.0.0.1", port }); await connectBridge(); } });
   } finally {
     clearInterval(streaming);
     socket?.close();
@@ -857,8 +878,13 @@ test("App shell AS-17 the Computer page's Screen sharing card has no page paddin
         await cdp.send("Input.synthesizeScrollGesture", { x: stage.x + stage.width / 2, y: Math.min(stage.y + stage.height - 10, 700), yDistance: -260, gestureSourceType: "touch", speed: 600 });
         await page.waitForTimeout(500);
         expect(await page.getByTestId("computer-page").evaluate(element => element.scrollTop)).toBeGreaterThan(40);
-        // Two fingers on the screen still zoom it, even when only one moves (down the page): the page doesn't scroll.
-        await page.getByTestId("computer-page").evaluate(element => { element.scrollTop = 0; });
+        // Two fingers on the screen still zoom it, even when only one moves (down the page): the page doesn't scroll. The screen is brought to the middle first,
+        // clear of the floating tab bar (cards above it can make it start low on the page).
+        const at = await page.getByTestId("computer-page").evaluate(element => {
+          element.scrollTop = 0;
+          document.querySelector('[data-testid="desktop-stage"]')!.scrollIntoView({ block: "center" });
+          return element.scrollTop;
+        });
         await page.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
         await page.waitForTimeout(300);
         const image = (await page.locator('[data-testid="desktop-stage"] img.desktop-frame').first().boundingBox())!;
@@ -869,7 +895,7 @@ test("App shell AS-17 the Computer page's Screen sharing card has no page paddin
         await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
         await page.waitForTimeout(500);
         expect({ zoomed: await page.getByTestId("desktop-stage").evaluate(element => element.hasAttribute("data-zoomed")),
-          scrolled: await page.getByTestId("computer-page").evaluate(element => element.scrollTop) }).toEqual({ zoomed: true, scrolled: 0 });
+          scrolled: await page.getByTestId("computer-page").evaluate(element => element.scrollTop) }).toEqual({ zoomed: true, scrolled: at });
       }
       await page.context().close();
     }
@@ -1799,10 +1825,10 @@ test("App shell AS-43/48 the reconnecting pill's text is centred, and a toast fl
       expect(await places()).toEqual(before);
       expect((await toast.boundingBox())!.y + (await toast.boundingBox())!.height).toBeLessThanOrEqual(Math.min(...before) - 4);
       await shot(page, `as48-toast-${language}`);
-      // T2: the pill.
+      // T2: the pill (decision 0064: the one connection pill took the banner's place).
       await page.context().setOffline(true);
       await page.evaluate(() => dispatchEvent(new Event("offline")));
-      const pill = page.locator(".offline");
+      const pill = page.getByTestId("connection-pill");
       await pill.waitFor();
       const layout = await pill.evaluate(element => {
         const rect = element.getBoundingClientRect(), range = document.createRange();
@@ -2930,7 +2956,9 @@ test("App shell AS-68 Connectors moves like any page: dragged into full Tabs the
     await fingerDrag(page, await center(page, "app-row-connectors"), [(await center(page, "app-row-ideas")).y]);
     await until(async () => (await sectionRows(page, "tabs")).join() === "Feed,Connectors,Ideas,Goals", "Connectors in Tabs");
     expect(await sectionRows(page, "spaces")).toEqual(["Computer", "Trip planner", "Library", "Finance tracker", "Running plan"]);
-    expect(await saved(api)).toEqual({ tabs: ["feed", "connectors", "ideas", "goals"], others: ["computer", trip, "library", finance, running] });
+    // The drop shows at once; the Host has it once its save lands.
+    await until(async () => JSON.stringify(await saved(api)) === JSON.stringify({ tabs: ["feed", "connectors", "ideas", "goals"], others: ["computer", trip, "library", finance, running] }),
+      "the Host keeps Connectors in Tabs");
     expect(await tabLabels(page)).toEqual(["Main chat", "Feed", "Connectors", "Ideas", "Goals"]);
     expect(await glyph(page, "app-tab-connectors")).toBe(gridPath);
     await page.keyboard.press("Escape");
@@ -3011,3 +3039,987 @@ test("App shell AS-71 each load asks the Mac app not to zoom the app itself; wit
     await page.context().close();
   });
 }, 120_000);
+
+// Decision 0064, round 9: one connection status, offline use and trackpad zoom (CS-01…, Z4-01).
+const hostAwayOn = (page: Page, timeout = 8_000) => page.waitForFunction(() => document.documentElement.hasAttribute("data-host-away"), null, { timeout });
+const pillText = (page: Page) => page.evaluate(() => document.querySelector('[data-testid="connection-pill"]')?.textContent ?? null);
+const userTexts = async (api: Fixture["api"], id: number) =>
+  ((await (await api(`/api/conversations/${id}`)).json()) as View).messages.filter(message => message.role === "user").map(message => plain(message.content));
+
+test("App shell CS-00 the connection model: quiet for 4 s, reconnecting, then a cause at 10 s; a certain cause at once; Connected for 2 s; a quiet stream counts as gone; which errors are the connection's", async () => {
+  const { ConnectionMonitor, HostAwayError, isNetworkError } = await import("../../../../../apps/linux/web/connection");
+  let now = 1_000_000, online = true, next = 0;
+  const timers: { at: number; run: () => void; id: number }[] = [];
+  const monitor = new ConnectionMonitor({ now: () => now, online: () => online,
+    later: (run, ms) => { const id = ++next; timers.push({ at: now + ms, run, id }); return id; },
+    cancel: id => { const index = timers.findIndex(timer => timer.id === id); if (index >= 0) timers.splice(index, 1); } });
+  const advance = (ms: number) => {
+    const until = now + ms;
+    for (;;) {
+      timers.sort((a, b) => a.at - b.at);
+      const due = timers[0];
+      if (!due || due.at > until) break;
+      timers.shift(); now = due.at; due.run();
+    }
+    now = until;
+  };
+  const phases: string[] = [];
+  monitor.subscribe(snapshot => phases.push(snapshot.phase));
+  const phase = () => monitor.snapshot().phase;
+  monitor.found();
+  // C1: nothing under 4 s, reconnecting until 10 s, then a cause.
+  monitor.lost();
+  expect([phase(), monitor.away, monitor.troubled]).toEqual(["waiting", false, true]);
+  advance(3_999); expect(phase()).toBe("waiting");
+  advance(1); expect([phase(), monitor.away]).toEqual(["reconnecting", true]);
+  advance(6_000); expect(monitor.snapshot()).toMatchObject({ phase: "unreachable", cause: "unknown" });
+  monitor.probed("refused"); expect(monitor.snapshot().cause).toBe("refused");
+  const lostAt = monitor.snapshot().since!;
+  advance(5_000); monitor.found();
+  expect(monitor.snapshot()).toMatchObject({ phase: "back", interruption: { from: lostAt, to: now, cause: "refused" } });
+  advance(2_000); expect(phase()).toBe("connected");
+  // A short drop says nothing at all.
+  phases.length = 0;
+  monitor.lost(); advance(1_500); monitor.found();
+  expect(phases).toEqual(["waiting", "connected"]);
+  // C13: the Mac's own notice makes the cause certain at once; it's forgotten once the Host is back.
+  monitor.hostEvent({ power: { sleeping: true, since: "2026-12-05T19:23:00.000Z", reason: "lid", onPower: false } });
+  expect(phase()).toBe("connected");
+  monitor.lost();
+  expect(monitor.snapshot()).toMatchObject({ phase: "unreachable", cause: "asleep" });
+  monitor.found();
+  expect(monitor.snapshot()).toMatchObject({ phase: "back", interruption: { cause: "asleep", reason: "lid" }, power: { sleeping: false } });
+  advance(2_000);
+  // This device offline beats everything, at once; back online, the cause is open again until the Host answers.
+  online = false; monitor.network(false);
+  expect(monitor.snapshot()).toMatchObject({ phase: "unreachable", cause: "offline" });
+  online = true; monitor.network(true);
+  expect(monitor.snapshot()).toMatchObject({ phase: "unreachable", cause: "unknown" });
+  monitor.found(); advance(2_000);
+  // Closing, Tailscale and a refusal are certain too.
+  for (const [cause, act] of [["closed", () => monitor.hostEvent({ closing: true })], ["tailnet", () => monitor.probed("tailnet")]] as const) {
+    monitor.lost(); act();
+    expect(monitor.snapshot()).toMatchObject({ phase: "unreachable", cause });
+    monitor.found(); advance(2_000);
+  }
+  // A stream quiet for 50 s is gone; a sleep notice followed by 15 s of pings was a sleep that didn't happen.
+  advance(50_001); monitor.watch(); expect(phase()).toBe("waiting");
+  monitor.found();
+  monitor.hostEvent({ power: { sleeping: true, since: "2026-12-05T19:23:00.000Z", reason: "idle" } });
+  advance(16_000); monitor.heard();
+  expect(monitor.snapshot().power?.sleeping).toBe(false);
+  // Signed out: a fresh start, nothing remembered.
+  monitor.hostEvent({ power: { sleeping: true, since: "2026-12-05T19:23:00.000Z", reason: "lid" } });
+  monitor.lost(); expect(monitor.away).toBe(true);
+  monitor.reset();
+  expect(monitor.snapshot()).toMatchObject({ phase: "connected", cause: null, since: null, power: null, interruption: null, probe: null, lastError: null });
+  advance(20_000); expect(phase()).toBe("connected");
+  // C4: what counts as the connection's own failure.
+  for (const error of [new TypeError("Load failed"), new Error("Fetch is aborted"), new DOMException("x", "AbortError"), new DOMException("x", "TimeoutError"),
+    Object.assign(new Error("Bad gateway"), { status: 502 }), new HostAwayError(), "The network connection was lost."]) expect(isNetworkError(error)).toBe(true);
+  for (const error of [Object.assign(new Error("Not found"), { status: 404 }), new Error("Your API key was rejected"), Object.assign(new TypeError("x"), { status: 400 })])
+    expect(isNetworkError(error)).toBe(false);
+});
+
+test("App shell CS-01 a Mac that goes to sleep: one amber pill names it at once, with no toasts, raw errors or read-receipt card; the chat says Offline; the pill opens the Computer tab's Connection card (reason, steps, details); the screen is paused; back, it says Connected and the tab keeps a line about it", async () => {
+  await fixture(true, async ({ open, ids, bridgeSend, stopHost, startHost }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(1_000);
+    bridgeSend({ type: "power", state: "sleeping", reason: "lid", onPower: false });
+    await page.waitForTimeout(500);
+    // A notice alone, while the Host still answers, says nothing.
+    expect(await page.getByTestId("connection-pill").count()).toBe(0);
+    stopHost();
+    const pill = page.getByTestId("connection-pill");
+    await pill.waitFor({ timeout: 4_000 });
+    expect([await pill.getAttribute("data-tone"), await pill.getAttribute("data-cause")]).toEqual(["away", "asleep"]);
+    expect(await pill.innerText()).toMatch(/^Your (Mac|computer) is asleep$/);
+    // C4, C5: what fails meanwhile (a refresh coming back into view, read receipts) stays quiet.
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForTimeout(1_500);
+    expect(await page.locator('[data-testid^="toast-"], .offline, [data-testid="chat-notice-feedback"]').count()).toBe(0);
+    expect(await page.getByTestId("connection-pill").count()).toBe(1);
+    // C6, C7: the header says Offline; the button stays Send.
+    expect(await page.getByTestId("agent-presence-status").innerText()).toBe("Offline");
+    await page.getByTestId("composer-input").fill("Hello");
+    expect(await page.getByTestId("send").getAttribute("data-state")).toBe("send");
+    await page.getByTestId("composer-input").fill("");
+    await shot(page, "cs01-asleep-chat");
+    // C3: the pill opens the Computer tab with the Connection card first.
+    await pill.tap();
+    await page.waitForFunction(() => location.hash === "#/computer");
+    await page.getByTestId("connection-card").waitFor();
+    expect(await page.getByTestId("connection-title").innerText()).toMatch(/is asleep$/);
+    expect(await page.getByTestId("connection-since").innerText()).toMatch(/^Since .+ · lid closed · on battery$/);
+    expect(await page.getByTestId("connection-steps").locator("li").count()).toBeGreaterThanOrEqual(2);
+    await page.getByTestId("connection-next-time").waitFor();
+    expect(await page.getByTestId("connection-details").isVisible()).toBe(false);
+    await page.getByTestId("connection-details-toggle").tap();
+    expect(await page.getByTestId("connection-details").innerText()).toContain("127.0.0.1");
+    // C10, C11: the rest of the page keeps what it showed; the screen says it's paused.
+    expect(await page.getByTestId("computer-error").count()).toBe(0);
+    await page.waitForFunction(() => /^Paused: your (Mac|computer) is asleep$/.test(document.querySelector('[data-testid="desktop-status"]')?.textContent ?? ""), null, { timeout: 4_000 });
+    await shot(page, "cs01-asleep-card");
+    // C12: back, "Connected" for a moment, the card goes and the tab keeps a line about it.
+    await startHost();
+    await page.waitForFunction(() => document.querySelector('[data-testid="connection-pill"]')?.textContent === "Connected", null, { timeout: 15_000 });
+    await page.waitForFunction(() => !document.querySelector('[data-testid="connection-pill"]'), null, { timeout: 5_000 });
+    expect(await page.getByTestId("connection-card").count()).toBe(0);
+    await page.getByTestId("computer-last-away").waitFor({ timeout: 10_000 });
+    expect(await page.getByTestId("computer-last-away").innerText()).toMatch(/^Your (Mac|computer) was asleep .+–.+ \(lid closed\)\.$/);
+    expect(await page.locator('[data-testid^="toast-"]').count()).toBe(0);
+    await shot(page, "cs01-back");
+    expect(errors).toEqual([]);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CS-02 mid-reply, the Host goes away: the header says Offline and the button is Send; messages written meanwhile wait on this device with Cancel (kept in its store), wait for the reply to finish, and go once each, in order, when it's back", async () => {
+  await fixture(true, async ({ open, ids, api, stopHost, startHost }) => {
+    const id = ids.sides[1];
+    const page = await open(390, { hash: `#/c/${id}` });
+    const box = page.getByTestId("composer-input");
+    await box.waitFor();
+    await page.waitForTimeout(1_000);
+    // A reply that takes a while is going on when the Host stops answering.
+    expect((await api(`/api/conversations/${id}/messages`, "POST", { text: "Slow task 8", requestId: crypto.randomUUID() })).status).toBe(202);
+    await page.waitForFunction(() => document.querySelector('[data-testid="send"]')?.getAttribute("data-state") === "stop", null, { timeout: 8_000 });
+    stopHost();
+    await hostAwayOn(page);
+    // C6, C7: Offline, never Thinking; Send, not Stop (Stop needs the Host).
+    expect(await page.getByTestId("agent-presence-status").innerText()).toBe("Offline");
+    await box.fill("First while away");
+    expect(await page.getByTestId("send").getAttribute("data-state")).toBe("send");
+    await box.fill("");
+    for (const text of ["First while away", "Second while away", "Third while away"]) { await box.fill(text); await page.getByTestId("send").tap(); }
+    await until(async () => await page.getByTestId("queued-message").count() === 3, "three waiting messages");
+    for (const line of await page.getByTestId("queued-status").allInnerTexts()) expect(line).toMatch(/^Waiting to send\s*Cancel$/);
+    expect(await page.getByTestId("queued-message").locator(".bubble").allInnerTexts()).toEqual(["First while away", "Second while away", "Third while away"]);
+    // Cancel gives the words back to the box.
+    await page.getByTestId("queued-message").nth(2).getByTestId("queued-cancel").tap();
+    await until(async () => await page.getByTestId("queued-message").count() === 2, "two waiting messages");
+    expect(await box.inputValue()).toBe("Third while away");
+    await box.fill("");
+    const stored = () => page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith("ox.queue.")).flatMap(([, value]) => (JSON.parse(value) as { text: string }[]).map(item => item.text)));
+    expect(await stored()).toEqual(["First while away", "Second while away"]);
+    expect(await page.locator('[data-testid^="toast-"]').count()).toBe(0);
+    await shot(page, "cs02-waiting");
+    await startHost();
+    for (const deadline = Date.now() + 40_000; Date.now() < deadline; await Bun.sleep(200)) {
+      const texts = await userTexts(api, id);
+      if (texts.includes("First while away") && texts.includes("Second while away")) break;
+    }
+    const texts = await userTexts(api, id);
+    expect(texts.filter(text => text === "First while away").length).toBe(1);
+    expect(texts.filter(text => text === "Second while away").length).toBe(1);
+    expect(texts.indexOf("Slow task 8")).toBeLessThan(texts.indexOf("First while away"));
+    expect(texts.indexOf("First while away")).toBeLessThan(texts.indexOf("Second while away"));
+    expect(texts).not.toContain("Third while away");
+    await until(async () => (await stored()).length === 0, "an empty store");
+    await until(async () => await page.getByTestId("queued-status").count() === 0, "no waiting lines");
+    await page.context().close();
+  });
+}, 150_000);
+
+test("App shell CS-03 while the Host is away: \"+\" shows its choices greyed with one line, a long press keeps Copy and Select only, a change elsewhere says once why it can't happen, and pages stay readable", async () => {
+  await fixture(true, async ({ open, ids, stopHost }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}`, native: true });
+    const reply = page.locator(".message-part > .message-text").first();
+    await reply.waitFor();
+    await page.waitForTimeout(1_000);
+    stopHost();
+    await hostAwayOn(page);
+    // C8
+    await page.getByTestId("attach").tap();
+    const sheet = page.getByTestId("plus-sheet");
+    await sheet.waitFor();
+    expect(await page.getByTestId("plus-note").innerText()).toMatch(/^Available when your (Mac|computer) is back$/);
+    expect(await sheet.locator(".plus-tile, .plus-row").evaluateAll(buttons => buttons.every(button => (button as HTMLButtonElement).disabled))).toBe(true);
+    await shot(page, "cs03-plus");
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
+    // C9
+    const box = (await reply.boundingBox())!;
+    await touchAt(page, box.x + Math.min(60, box.width / 2), box.y + Math.min(20, box.height / 2), 700);
+    await page.getByTestId("press-layer").waitFor();
+    const enabled = await page.getByTestId("press-menu").locator(".press-item").evaluateAll(items => items.map(item => [item.textContent, !(item as HTMLButtonElement).disabled]));
+    expect(enabled.filter(([, on]) => on).map(([label]) => label)).toEqual(["Copy", "Select"]);
+    expect(await page.getByTestId("press-reactions").locator("button").evaluateAll(buttons => buttons.every(button => (button as HTMLButtonElement).disabled))).toBe(true);
+    expect(await page.getByTestId("press-away-note").innerText()).toMatch(/back$/);
+    await shot(page, "cs03-press");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("press-layer").waitFor({ state: "detached" });
+    // C10: a change asked for says so once, with a way to the Computer tab; pages already seen stay readable.
+    await page.getByTestId("app-tab-goals").tap();
+    await page.waitForTimeout(800);
+    await page.getByTestId("app-tab-chat").tap();
+    await page.waitForTimeout(500);
+    expect(await page.locator('[data-testid="toast-error"]').count()).toBe(0);
+    await openSidebar(page);
+    const row = page.getByTestId(`conversation-${ids.sides[1]}`);
+    await row.evaluate(element => element.scrollIntoView({ block: "center" }));
+    await settle(page);
+    const rect = (await row.boundingBox())!;
+    await touchAt(page, rect.x + 60, rect.y + rect.height / 2, 700);
+    await page.getByTestId("row-menu").waitFor();
+    await page.locator('[data-testid="row-menu"] .press-item', { hasText: /^Pin$/ }).tap();
+    const toast = page.getByTestId("toast-info");
+    await toast.waitFor();
+    expect(await toast.innerText()).toMatch(/Can't do that right now: your (Mac|computer) can't be reached\.|Can't do that while your (Mac|computer) is asleep\./);
+    expect(await page.locator('[data-testid="toast-error"]').count()).toBe(0);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CS-04 each cause gets its own pill: this device offline, Tailscale off (the iPhone app's check), OpenOx closing, and otherwise reconnecting then can't reach; Try again and Switch Host are on the card", async () => {
+  await fixture(true, async ({ open, ids, host, stopHost, startHost }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}`, native: true });
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(1_000);
+    const back = async () => {
+      await page.waitForFunction(() => !document.documentElement.hasAttribute("data-host-away"), null, { timeout: 20_000 });
+      await page.waitForFunction(() => !document.querySelector('[data-testid="connection-pill"]'), null, { timeout: 8_000 });
+    };
+    // This device offline: at once.
+    await page.context().setOffline(true);
+    await page.waitForFunction(() => document.querySelector('[data-testid="connection-pill"]')?.getAttribute("data-cause") === "offline", null, { timeout: 4_000 });
+    expect(await pillText(page)).toBe("You're offline");
+    await page.context().setOffline(false);
+    await back();
+    // Tailscale off: the iPhone app's own check names it.
+    await page.evaluate(() => { (window as unknown as { __probe: string }).__probe = "tailnet"; });
+    stopHost();
+    await page.waitForFunction(() => document.querySelector('[data-testid="connection-pill"]')?.getAttribute("data-cause") === "tailnet", null, { timeout: 8_000 });
+    expect(await pillText(page)).toBe("Tailscale is off on this iPhone");
+    await page.getByTestId("connection-pill").tap();
+    await page.getByTestId("connection-card").waitFor();
+    expect(await page.getByTestId("connection-steps").innerText()).toContain("Tailscale");
+    await page.getByTestId("connection-switch-host").tap();
+    expect(await page.evaluate(() => (window as unknown as { __native: { hosts?: number } }).__native.hosts)).toBe(1);
+    await page.getByTestId("connection-retry").tap();
+    await page.waitForTimeout(600);
+    expect(await page.getByTestId("connection-card").count()).toBe(1);
+    await shot(page, "cs04-tailnet-card");
+    await page.evaluate(() => { delete (window as unknown as { __probe?: string }).__probe; });
+    await startHost();
+    await back();
+    // OpenOx closing says so at once.
+    host.emit({ type: "host", closing: true });
+    await page.waitForTimeout(300);
+    stopHost();
+    await page.waitForFunction(() => document.querySelector('[data-testid="connection-pill"]')?.getAttribute("data-cause") === "closed", null, { timeout: 4_000 });
+    expect(await pillText(page)).toMatch(/^OpenOx isn't running on your (Mac|computer)$/);
+    await startHost();
+    await back();
+    // No cause known: nothing for 4 s, then grey "Reconnecting…", then "Can't reach" from 10 s.
+    stopHost();
+    const started = Date.now();
+    await page.waitForFunction(() => document.querySelector('[data-testid="connection-pill"]')?.getAttribute("data-tone") === "reconnecting", null, { timeout: 8_000 });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(3_500);
+    expect(await pillText(page)).toBe("Reconnecting…");
+    await page.waitForFunction(() => document.querySelector('[data-testid="connection-pill"]')?.getAttribute("data-tone") === "away", null, { timeout: 10_000 });
+    expect(await pillText(page)).toMatch(/^Can't reach your (Mac|computer)$/);
+    expect(await page.locator('[data-testid^="toast-"]').count()).toBe(0);
+    await startHost();
+    await back();
+    await page.context().close();
+  });
+}, 180_000);
+
+test("App shell CS-05 with the gate off a lost Host shows the old banner and no pill", async () => {
+  await fixture(false, async ({ open, ids, stopHost, startHost }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(800);
+    stopHost();
+    await page.locator(".offline").waitFor({ timeout: 8_000 });
+    await page.waitForTimeout(4_500);
+    expect(await page.getByTestId("connection-pill").count()).toBe(0);
+    expect(await page.evaluate(() => document.documentElement.hasAttribute("data-host-away"))).toBe(false);
+    await startHost();
+    await page.locator(".offline").waitFor({ state: "detached", timeout: 15_000 });
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell CS-06 the Mac app's sleep and wake reach every device as host events, the Host logs them and keeps the last sleep; Keep awake is saved and passed to the Mac app; the gate off has neither", async () => {
+  await fixture(true, async ({ api, bridgeSend, bridgeMessages, host }) => {
+    const stream = await api("/api/events");
+    const reader = stream.body!.getReader(), decoder = new TextDecoder();
+    let text = "";
+    const heard = async (pattern: RegExp) => {
+      for (const deadline = Date.now() + 5_000; Date.now() < deadline;) {
+        if (pattern.test(text)) return;
+        const chunk = await Promise.race([reader.read(), Bun.sleep(500).then(() => null)]);
+        if (chunk?.value) text += decoder.decode(chunk.value);
+      }
+      throw new Error(`No ${pattern} in ${text}`);
+    };
+    bridgeSend({ type: "power", state: "sleeping", reason: "lid", onPower: false });
+    await heard(/event: host\ndata: \{"type":"host","power":\{"sleeping":true,"since":"[^"]+","reason":"lid","onPower":false\}\}/);
+    bridgeSend({ type: "power", state: "awake", onPower: true });
+    await heard(/"sleeping":false.*"lastSleep":\{"from":"[^"]+","to":"[^"]+","reason":"lid"\}/);
+    await reader.cancel();
+    const logged = host.logs.page({ category: "computer" }).logs.map(row => row.message);
+    expect(logged).toContain("host sleeping reason=lid power=battery");
+    expect(logged.some(message => /^host awake after=\d+s$/.test(message))).toBe(true);
+    const status = await (await api("/api/computer")).json() as { power: { sleeping: boolean; lastSleep?: { reason?: string } }; keepAwake: boolean };
+    expect(status.power).toMatchObject({ sleeping: false, lastSleep: { reason: "lid" } });
+    expect(status.keepAwake).toBe(false);
+    expect((await api("/api/computer/keep-awake", "PUT", { on: "yes" })).status).toBe(400);
+    const turned = await api("/api/computer/keep-awake", "PUT", { on: true });
+    expect(turned.status).toBe(200);
+    expect(((await turned.json()) as { keepAwake: boolean }).keepAwake).toBe(true);
+    expect(host.settings.keepAwakeOnPower).toBe(true);
+    await until(async () => bridgeMessages.some(message => message.type === "keep-awake" && message.on === true), "keep-awake on at the bridge");
+    expect((await api("/api/computer/keep-awake", "PUT", { on: false })).status).toBe(200);
+    await until(async () => bridgeMessages.filter(message => message.type === "keep-awake").at(-1)?.on === false, "keep-awake off at the bridge");
+  });
+  await fixture(false, async ({ api, bridgeMessages }) => {
+    expect((await api("/api/computer/keep-awake", "PUT", { on: true })).status).toBe(404);
+    const status = await (await api("/api/computer")).json() as Record<string, unknown>;
+    expect("power" in status || "keepAwake" in status).toBe(false);
+    await Bun.sleep(300);
+    expect(bridgeMessages.some(message => message.type === "keep-awake")).toBe(false);
+  });
+}, 90_000);
+
+test("App shell Z4-01 a trackpad or mouse zooms the shared screen: a pinch (Ctrl with the wheel, or WebKit's gestures) zooms around the pointer and never reaches the Mac; watching, a scroll moves a zoomed screen and scrolls the page at the whole screen; controlling, a scroll goes to the Mac and ⌥ moves around; the bar and ⌘0 go back; a lost Host closes control and pauses the screen (C11)", async () => {
+  await fixture(true, async ({ open, bridgeMessages, stopHost }) => {
+    const page = await open(1280, { hash: "#/computer", phone: true, height: 760 });
+    const stage = page.getByTestId("desktop-stage");
+    await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+    const centre = async () => { const box = (await stage.boundingBox())!; return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; };
+    const wheel = (options: { deltaX?: number; deltaY?: number; ctrlKey?: boolean; altKey?: boolean }) => stage.evaluate((element, init) => {
+      const box = element.getBoundingClientRect();
+      return element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, ...init }));
+    }, options);
+    const level = () => page.getByTestId("desktop-zoom-level").innerText();
+    const zoomed = () => stage.evaluate(element => element.hasAttribute("data-zoomed"));
+    const scrollTop = () => page.evaluate(() => document.querySelector<HTMLElement>(".computer-page")!.scrollTop);
+    const scrolls = () => bridgeMessages.filter(message => message.type === "input" && (message.event as { type: string }).type === "scroll").length;
+    // Watching at the whole screen, a scroll is the page's (the screen is brought into view first, with room left to scroll).
+    await page.evaluate(() => { document.querySelector<HTMLElement>(".computer-page")!.scrollTop = 400; });
+    const { x, y } = await centre();
+    expect(y).toBeLessThan(700);
+    await page.mouse.move(x, y);
+    const before = await scrollTop();
+    await page.mouse.wheel(0, 240);
+    await until(async () => await scrollTop() > before, "the page scrolled");
+    // A pinch (Ctrl with the wheel) zooms; the bar shows the percent.
+    expect(await wheel({ deltaY: -60, ctrlKey: true })).toBe(false);
+    expect(await zoomed()).toBe(true);
+    expect(Number((await level()).replace("%", ""))).toBeGreaterThan(150);
+    // Zoomed, a scroll moves around the screen, not the page.
+    const pageAt = await scrollTop(), left = () => page.locator(".desktop-stage .desktop-frame").first().evaluate(image => (image as HTMLElement).style.left);
+    const start = await left();
+    expect(await wheel({ deltaX: 80, deltaY: 0 })).toBe(false);
+    expect(await left()).not.toBe(start);
+    expect(await scrollTop()).toBe(pageAt);
+    await shot(page, "z4-zoomed");
+    // ⌘0 (or Ctrl+0) goes back to the whole screen; WebKit's gestures zoom too.
+    await stage.focus();
+    await page.keyboard.press("ControlOrMeta+0");
+    await until(async () => !(await zoomed()), "the whole screen again");
+    await stage.evaluate(element => {
+      const box = element.getBoundingClientRect(), at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 };
+      element.dispatchEvent(Object.assign(new Event("gesturestart", { bubbles: true, cancelable: true }), at, { scale: 1 }));
+      element.dispatchEvent(Object.assign(new Event("gesturechange", { bubbles: true, cancelable: true }), at, { scale: 2 }));
+      element.dispatchEvent(Object.assign(new Event("gestureend", { bubbles: true, cancelable: true }), at, { scale: 2 }));
+    });
+    expect(await level()).toBe("200%");
+    await page.getByTestId("desktop-zoom-in").click();
+    expect(await level()).toBe("250%");
+    await page.getByTestId("desktop-zoom-level").click();
+    expect(await zoomed()).toBe(false);
+    expect(await page.getByTestId("desktop-zoom").isVisible()).toBe(false);
+    // Controlling: a scroll goes to the Mac; a pinch and ⌥ with a scroll don't.
+    await page.getByTestId("desktop-control").click();
+    await page.getByTestId("control-view").waitFor();
+    await page.waitForTimeout(400);
+    const sent = scrolls();
+    await wheel({ deltaY: 120 });
+    await until(async () => scrolls() > sent, "a scroll at the Mac");
+    const after = scrolls();
+    await wheel({ deltaY: -80, ctrlKey: true });
+    expect(await zoomed()).toBe(true);
+    await wheel({ deltaX: 60, deltaY: 60, altKey: true });
+    await page.waitForTimeout(600);
+    expect(scrolls()).toBe(after);
+    await shot(page, "z4-control-zoomed");
+    // C11: the Host going away closes full-screen control, and the screen says it's paused.
+    stopHost();
+    await page.getByTestId("control-view").waitFor({ state: "detached", timeout: 8_000 });
+    await page.getByTestId("desktop-paused").waitFor();
+    expect(await page.getByTestId("desktop-paused-note").innerText()).toMatch(/^Paused: your (Mac|computer) can't be reached$/);
+    await shot(page, "cs-screen-paused");
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CS-09 a device signed out while it watched gets the pairing page with nothing \"away\": after the 10 s a lost Host would take, pairing again goes straight through", async () => {
+  await fixture(true, async ({ api, open }) => {
+    const page = await open(390, { phone: true });
+    await page.getByTestId("app-tabbar").waitFor();
+    await page.waitForTimeout(800);
+    const { devices } = await (await api("/api/devices")).json() as { devices: { id: string; name: string }[] };
+    const phone = devices.find(device => device.name === "QA phone")!;
+    expect((await api(`/api/devices/${encodeURIComponent(phone.id)}`, "DELETE")).status).toBe(200);
+    await page.getByTestId("pair-code").waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(11_000);
+    expect(await page.evaluate(() => document.documentElement.hasAttribute("data-host-away"))).toBe(false);
+    expect(await page.getByTestId("connection-pill").count()).toBe(0);
+    const { code } = await (await api("/api/devices/pairing", "POST")).json() as { code: string };
+    await page.getByTestId("pair-code").fill(code);
+    await page.getByTestId("pair-submit").tap();
+    await page.getByTestId("app-tabbar").waitFor({ timeout: 10_000 });
+    expect(await page.getByTestId("pair-error").count()).toBe(0);
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell CS-10 as the queue goes: a message on its way says Sending… with no Cancel, one cancelled meanwhile (in another, idle chat) stays unsent, and one the Host couldn't take for a moment (503) is tried again and sent once", async () => {
+  await fixture(true, async ({ open, ids, api, origin, stopHost, startHost }) => {
+    const [x, y] = [ids.sides[2]!, ids.sides[1]!];
+    const page = await open(390, { hash: `#/c/${y}` });
+    const box = page.getByTestId("composer-input");
+    const visit = async (id: number) => {
+      await page.evaluate(id => { location.hash = `#/c/${id}`; }, id);
+      await page.waitForFunction(id => location.hash === `#/c/${id}` && !!document.querySelector('[data-testid="composer-input"]'), id);
+      await page.waitForTimeout(600);
+    };
+    await box.waitFor();
+    await page.waitForTimeout(800);
+    await visit(x);
+    stopHost();
+    await hostAwayOn(page);
+    const queue = async (text: string) => { await box.fill(text); await page.getByTestId("send").tap(); await page.locator('[data-testid="queued-message"]', { hasText: text }).waitFor(); };
+    // In order: Alpha (this chat, slow to arrive), Gamma (the other chat, cancelled while Alpha is on its way), Beta (this chat, refused once).
+    await queue("Alpha while away");
+    await visit(y);
+    await queue("Gamma while away");
+    await visit(x);
+    await queue("Beta while away");
+    let refused = false, alphaArrived = false;
+    await page.route(`${origin}/api/conversations/*/messages`, async route => {
+      const text = (JSON.parse(route.request().postData() ?? "{}") as { text?: string }).text;
+      if (text === "Alpha while away") { alphaArrived = true; await Bun.sleep(4_000); await route.continue(); return; }
+      if (text === "Beta while away" && !refused) { refused = true; await route.fulfill({ status: 503, json: { error: "Original submission admission is unconfirmed." } }); return; }
+      await route.continue();
+    });
+    await startHost();
+    await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="queued-status"]')].some(line => line.textContent === "Sending…"), null, { timeout: 20_000 });
+    expect(alphaArrived).toBe(true);
+    expect(await page.locator('[data-testid="queued-message"]', { hasText: "Alpha while away" }).getByTestId("queued-cancel").count()).toBe(0);
+    await visit(y);
+    await page.locator('[data-testid="queued-message"]', { hasText: "Gamma while away" }).getByTestId("queued-cancel").tap();
+    for (const deadline = Date.now() + 40_000; Date.now() < deadline; await Bun.sleep(300)) {
+      const texts = await userTexts(api, x);
+      if (texts.includes("Alpha while away") && texts.includes("Beta while away")) break;
+    }
+    await page.waitForTimeout(1_500);
+    const texts = await userTexts(api, x);
+    expect(texts.filter(text => text === "Alpha while away").length).toBe(1);
+    expect(texts.filter(text => text === "Beta while away").length).toBe(1);
+    expect(await userTexts(api, y)).not.toContain("Gamma while away");
+    expect(refused).toBe(true);
+    await page.context().close();
+  });
+}, 150_000);
+
+test("App shell CS-11 messages waiting from before the workspace was reset are dropped, never sent into the new one", async () => {
+  await fixture(true, async ({ open, ids, api }) => {
+    const id = ids.sides[0];
+    const settings = await (await api("/api/settings")).json() as { host: { id: string }; profile: { id: string }; contentEpoch: number };
+    const page = await open(390, { hash: `#/c/${id}` });
+    await page.getByTestId("composer-input").waitFor();
+    const key = `ox.queue.${settings.host.id}.${settings.profile.id}`;
+    await page.evaluate(([key, id, epoch]) => localStorage.setItem(key as string, JSON.stringify([{ id: crypto.randomUUID(), chat: id, text: "From the old workspace", files: [],
+      at: Date.now(), state: "waiting", epoch: (epoch as number) + 1 }])), [key, id, settings.contentEpoch] as const);
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(2_500);
+    expect(await userTexts(api, id)).not.toContain("From the old workspace");
+    expect(await page.evaluate(key => localStorage.getItem(key), key)).toBeNull();
+    expect(await page.getByTestId("queued-message").count()).toBe(0);
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell CS-12 a message sent just after the Host is back, while older ones still wait, waits behind them and goes after them", async () => {
+  await fixture(true, async ({ open, ids, api, origin, stopHost, startHost }) => {
+    const id = ids.sides[0];
+    const page = await open(390, { hash: `#/c/${id}` });
+    const box = page.getByTestId("composer-input");
+    await box.waitFor();
+    await page.waitForTimeout(1_000);
+    stopHost();
+    await hostAwayOn(page);
+    for (const text of ["One while away", "Two while away"]) { await box.fill(text); await page.getByTestId("send").tap(); }
+    await until(async () => await page.getByTestId("queued-message").count() === 2, "two waiting messages");
+    // The first takes a while to arrive, so the queue is still going when the next message is written.
+    await page.route(`${origin}/api/conversations/${id}/messages`, async route => {
+      if ((JSON.parse(route.request().postData() ?? "{}") as { text?: string }).text === "One while away") await Bun.sleep(2_500);
+      await route.continue();
+    });
+    await startHost();
+    await page.waitForFunction(() => !document.documentElement.hasAttribute("data-host-away"), null, { timeout: 20_000 });
+    await box.fill("Three right after");
+    await page.getByTestId("send").tap();
+    await page.locator('[data-testid="queued-message"]', { hasText: "Three right after" }).waitFor();
+    for (const deadline = Date.now() + 60_000; Date.now() < deadline; await Bun.sleep(300)) {
+      if ((await userTexts(api, id)).includes("Three right after")) break;
+    }
+    const texts = await userTexts(api, id);
+    const order = ["One while away", "Two while away", "Three right after"].map(text => texts.indexOf(text));
+    expect(order.every(index => index >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(texts.filter(text => text === "Three right after").length).toBe(1);
+    await page.context().close();
+  });
+}, 150_000);
+
+const noRawErrors = async (page: Page) => !/Failed to fetch|Load failed|Fetch is aborted|NetworkError|The operation was aborted/.test(await page.evaluate(() => document.body.innerText));
+
+test("App shell CS-13 the pill covers no page title on the Computer tab, Feed or Goals while the Host is away, and with reduced motion it doesn't animate", async () => {
+  await fixture(true, async ({ open, stopHost }) => {
+    const page = await open(390, { hash: "#/computer", reducedMotion: true });
+    await page.getByTestId("computer-page").waitFor();
+    await page.waitForTimeout(1_200);
+    stopHost();
+    await hostAwayOn(page);
+    await page.getByTestId("connection-pill").waitFor();
+    expect(await page.getByTestId("connection-pill").evaluate(element => getComputedStyle(element).animationName)).toBe("none");
+    for (const [tab, title] of [["computer", ".computer-page h1"], ["feed", ".muse-discovery-page h1, .page h1, main h1"], ["goals", ".muse-goals-page h1, .page h1, main h1"]] as const) {
+      await page.getByTestId(`app-tab-${tab}`).tap();
+      await page.waitForTimeout(900);
+      const clear = await page.evaluate(selector => {
+        const pill = document.querySelector('[data-testid="connection-pill"]')!.getBoundingClientRect();
+        const heading = [...document.querySelectorAll<HTMLElement>(selector)].find(element => element.getBoundingClientRect().height > 0);
+        return heading ? { clear: heading.getBoundingClientRect().top >= pill.bottom - 1, title: heading.textContent } : { clear: true, title: null };
+      }, title);
+      expect({ tab, ...clear }).toMatchObject({ tab, clear: true });
+      await shot(page, `cs13-${tab}`);
+    }
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell CS-14 without a Computer page the pill opens a sheet with the same card, which closes by itself when the Host is back", async () => {
+  await fixture(true, async ({ open, origin, stopHost, startHost }) => {
+    const page = await open(390);
+    await page.route(`${origin}/api/settings`, async route => {
+      const response = await route.fetch(), json = await response.json() as { features?: Record<string, unknown> };
+      // No Computer page, and no Desktop page in its place (that comes with remote control).
+      if (json.features) { json.features.computerPage = false; json.features.remoteControl = false; }
+      await route.fulfill({ response, json });
+    });
+    await page.reload();
+    await page.getByTestId("app-tabbar").waitFor();
+    expect(await page.getByTestId("app-tab-computer").count()).toBe(0);
+    await page.waitForTimeout(1_000);
+    stopHost();
+    await hostAwayOn(page);
+    await page.getByTestId("connection-pill").tap();
+    const sheet = page.getByTestId("connection-sheet");
+    await sheet.waitFor();
+    expect(await sheet.getByTestId("connection-card").count()).toBe(1);
+    expect(await page.evaluate(() => location.hash)).not.toBe("#/computer");
+    await shot(page, "cs14-sheet");
+    await startHost();
+    await sheet.waitFor({ state: "detached", timeout: 20_000 });
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell CS-15 connected, a change that fails on the way says it didn't go through and a failed read says nothing; away, a change says once why, with Details to the Computer tab, and no page shows raw error text", async () => {
+  await fixture(true, async ({ open, ids, origin, stopHost }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(1_000);
+    const pin = async () => {
+      await openSidebar(page);
+      const row = page.getByTestId(`conversation-${ids.sides[1]}`);
+      await row.evaluate(element => element.scrollIntoView({ block: "center" }));
+      await settle(page);
+      const rect = (await row.boundingBox())!;
+      await touchAt(page, rect.x + 60, rect.y + rect.height / 2, 700);
+      await page.getByTestId("row-menu").waitFor();
+      await page.locator('[data-testid="row-menu"] .press-item', { hasText: /^(Pin|Unpin)$/ }).tap();
+    };
+    // A change lost on the way while the Host answers: one plain line.
+    let dropped = 0;
+    await page.route(`${origin}/api/conversations/${ids.sides[1]}`, async route => {
+      if (route.request().method() === "PATCH" && !dropped++) { await route.abort("failed"); return; }
+      await route.continue();
+    });
+    await pin();
+    const blip = page.getByTestId("toast-error");
+    await blip.waitFor({ timeout: 8_000 });
+    expect(await blip.innerText()).toContain("That didn't go through. Try again.");
+    expect(await noRawErrors(page)).toBe(true);
+    await page.getByTestId("toast-dismiss").tap();
+    await page.keyboard.press("Escape");
+    // A read lost the same way: nothing.
+    let settingsDropped = 0;
+    await page.route(`${origin}/api/settings`, async route => { if (!settingsDropped++) { await route.abort("failed"); return; } await route.continue(); });
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForTimeout(2_500);
+    expect(settingsDropped).toBeGreaterThan(0);
+    expect(await page.locator('[data-testid^="toast-"]').count()).toBe(0);
+    // Away: once why, with Details.
+    stopHost();
+    await hostAwayOn(page);
+    await pin();
+    const info = page.getByTestId("toast-info");
+    await info.waitFor();
+    expect(await info.innerText()).toMatch(/Can't do that right now: your (Mac|computer) can't be reached\./);
+    await info.getByTestId("toast-action").tap();
+    await page.waitForFunction(() => location.hash === "#/computer");
+    await page.getByTestId("connection-card").waitFor();
+    // A page opened now shows no raw error text.
+    // Pages never opened before say, calmly, that they'll be there when the Mac is back (C10).
+    for (const tab of ["ideas", "feed", "goals"]) {
+      await page.getByTestId(`app-tab-${tab}`).tap();
+      await page.waitForTimeout(1_200);
+      const text = await page.evaluate(() => document.body.innerText);
+      expect({ tab, clean: await noRawErrors(page), later: /It'll be here when your (Mac|computer) is back/.test(text) }).toEqual({ tab, clean: true, later: true });
+    }
+    expect(await page.locator('[data-testid="toast-error"]').count()).toBe(0);
+    await shot(page, "cs15-ideas-away");
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CS-16 a read receipt that can't reach the Host leaves no card in the chat (it goes again later)", async () => {
+  await fixture(true, async ({ open, ids, origin }) => {
+    const id = ids.sides[0], notice = crypto.randomUUID();
+    const page = await open(390, { hash: `#/c/${id}` });
+    await page.getByTestId("composer-input").waitFor();
+    let tried = 0;
+    await page.route(`${origin}/api/notifications?conversationId=${id}`, route => route.fulfill({ json: { available: true, conversationId: id, ids: [notice], unreadCount: 1, limit: 100 } }));
+    await page.route(`${origin}/api/notifications/read`, async route => { tried++; await route.abort("failed"); });
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    for (const deadline = Date.now() + 10_000; Date.now() < deadline && !tried; await Bun.sleep(200)) await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    expect(tried).toBeGreaterThan(0);
+    await page.waitForTimeout(1_500);
+    expect(await page.getByTestId("chat-notice-feedback").count()).toBe(0);
+    expect(await page.locator('[data-testid^="toast-"]').count()).toBe(0);
+    await page.context().close();
+  });
+}, 60_000);
+
+test("App shell CS-17 away, what can't wait in the queue says why once and keeps what was written: a skill, a new chat, an edit and a reply", async () => {
+  await fixture(true, async ({ open, ids, host, api, stopHost }) => {
+    // The person's own skill (built-in ones aren't started with a slash).
+    await host.profile.writeFile("skills/away-notes/SKILL.md", "---\nname: away-notes\ndescription: Tidy the notes.\n---\nTidy the notes.");
+    const skills = await (await api("/api/skills")).json() as { skills: { name: string; enabled: boolean; builtIn: boolean }[] };
+    expect(skills.skills.find(skill => skill.name === "away-notes")).toMatchObject({ enabled: true, builtIn: false });
+    const page = await open(1280, { hash: `#/c/${ids.sides[0]}` });
+    const box = page.getByTestId("composer-input");
+    await box.waitFor();
+    await page.waitForTimeout(1_200);
+    // A reply started while the Host answers.
+    const reply = page.locator(".message-part").first();
+    await reply.hover();
+    await reply.getByTestId("message-reply").click();
+    await page.getByTestId("reply-draft").waitFor();
+    stopHost();
+    await hostAwayOn(page);
+    const toastSays = async (pattern: RegExp) => {
+      const toast = page.getByTestId("toast-info").last();
+      await toast.waitFor();
+      expect(await toast.innerText()).toMatch(pattern);
+      await page.evaluate(() => document.querySelectorAll(".toast").forEach(element => element.remove()));
+    };
+    const cantNow = /Can't do that right now: your (Mac|computer) can't be reached\.|Can't do that while your (Mac|computer) is asleep\./;
+    await box.fill("A reply while away");
+    await page.getByTestId("send").click();
+    await toastSays(cantNow);
+    expect(await box.inputValue()).toBe("A reply while away");
+    expect(await page.getByTestId("reply-draft").isVisible()).toBe(true);
+    await page.getByTestId("reply-cancel").click();
+    await page.getByTestId("reply-draft").waitFor({ state: "hidden" });
+    // A skill, chosen from the list and typed with what it's for.
+    await box.fill("/away");
+    await page.getByTestId("skill-option").filter({ hasText: "/away-notes" }).click();
+    await toastSays(cantNow);
+    expect(await box.inputValue()).toBe("/away-notes");
+    expect(await page.getByTestId("queued-message").count()).toBe(0);
+    await box.fill("/away-notes tidy up");
+    await page.getByTestId("send").click();
+    await toastSays(cantNow);
+    expect(await box.inputValue()).toBe("/away-notes tidy up");
+    expect(await page.getByTestId("queued-message").count()).toBe(0);
+    await box.fill("");
+    // An edit.
+    const mine = page.locator(".turn.user").last();
+    await mine.hover();
+    await mine.getByTestId("message-more").click();
+    await page.getByTestId("edit-message").click();
+    await box.fill("An edit while away");
+    await page.getByTestId("send").click();
+    await toastSays(cantNow);
+    expect(await box.inputValue()).toBe("An edit while away");
+    expect(await page.getByTestId("queued-message").count()).toBe(0);
+    await page.keyboard.press("Escape");
+    // A new chat.
+    await page.evaluate(() => { location.hash = "#/side"; });
+    await page.waitForFunction(() => location.hash === "#/side");
+    await box.waitFor();
+    await box.fill("A new chat while away");
+    await page.getByTestId("send").click();
+    await toastSays(/^Start new chats when your (Mac|computer) is back/);
+    expect(await box.inputValue()).toBe("A new chat while away");
+    expect(await page.getByTestId("queued-message").count()).toBe(0);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CS-18 a message the Host refuses (400) says Not sent with Retry, and Retry sends it once; a waiting message in the store goes on the next start; a file attached before goes with its message", async () => {
+  await fixture(true, async ({ open, ids, api, origin, stopHost, startHost }) => {
+    const id = ids.sides[1];
+    const settings = await (await api("/api/settings")).json() as { host: { id: string }; profile: { id: string }; contentEpoch: number };
+    const page = await open(390, { hash: `#/c/${id}` });
+    const box = page.getByTestId("composer-input");
+    await box.waitFor();
+    await page.waitForTimeout(1_000);
+    // A file attached while the Host answers.
+    await page.getByTestId("attach-input").setInputFiles({ name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("A small note") });
+    await page.getByTestId("attachment-chip").waitFor({ timeout: 10_000 });
+    stopHost();
+    await hostAwayOn(page);
+    await box.fill("With the note");
+    await page.getByTestId("send").tap();
+    await box.fill("Refused once");
+    await page.getByTestId("send").tap();
+    await until(async () => await page.getByTestId("queued-message").count() === 2, "two waiting messages");
+    expect(await page.locator('[data-testid="queued-message"]', { hasText: "With the note" }).locator(".file-chip, .chip, a").count()).toBeGreaterThan(0);
+    const bodies: { text?: string; attachments?: string[] }[] = [];
+    let refused = false;
+    await page.route(`${origin}/api/conversations/${id}/messages`, async route => {
+      const body = JSON.parse(route.request().postData() ?? "{}") as { text?: string; attachments?: string[] };
+      bodies.push(body);
+      if (body.text === "Refused once" && !refused) { refused = true; await route.fulfill({ status: 400, json: { error: "Write a message or attach a file" } }); return; }
+      await route.continue();
+    });
+    await startHost();
+    const failed = page.locator('[data-testid="queued-message"][data-queued="failed"]', { hasText: "Refused once" });
+    await failed.waitFor({ timeout: 30_000 });
+    expect(await failed.getByTestId("queued-status").innerText()).toMatch(/^Not sent\s*Retry\s*Cancel$/);
+    await shot(page, "cs18-not-sent");
+    await failed.getByTestId("queued-retry").tap();
+    for (const deadline = Date.now() + 40_000; Date.now() < deadline; await Bun.sleep(300)) if ((await userTexts(api, id)).includes("Refused once")) break;
+    const texts = await userTexts(api, id);
+    expect(texts.filter(text => text === "Refused once").length).toBe(1);
+    expect(texts.filter(text => text.startsWith("With the note")).length).toBe(1);
+    expect(bodies.find(body => body.text === "With the note")?.attachments?.length).toBe(1);
+    // A waiting message already in the store goes when the page starts.
+    const key = `ox.queue.${settings.host.id}.${settings.profile.id}`;
+    await page.evaluate(([key, id, epoch]) => localStorage.setItem(key as string, JSON.stringify([{ id: crypto.randomUUID(), chat: id, text: "Kept from before", files: [],
+      at: Date.now(), state: "waiting", epoch }])), [key, id, settings.contentEpoch] as const);
+    await page.unroute(`${origin}/api/conversations/${id}/messages`);
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; await Bun.sleep(300)) if ((await userTexts(api, id)).includes("Kept from before")) break;
+    expect((await userTexts(api, id)).filter(text => text === "Kept from before").length).toBe(1);
+    await until(async () => (await page.evaluate(key => localStorage.getItem(key), key)) === null, "an empty store");
+    await page.context().close();
+  });
+}, 150_000);
+
+test("App shell CS-19 away, \"+\", reactions, Reply and the microphone say why instead of acting (1280), and a card's buttons and Try again wait, with the card saying so; its info button still opens", async () => {
+  await fixture(true, async ({ open, ids, stopHost }) => {
+    const page = await open(1280, { hash: `#/c/${ids.sides[0]}` });
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(1_200);
+    // A card and a Try again with the chat's own test IDs, outside the list (the chat redraws its list as the Host goes away).
+    await page.evaluate(() => {
+      const transcript = Object.assign(document.createElement("div"), { className: "cs19-cards" });
+      transcript.style.cssText = "position:fixed;z-index:60;left:420px;top:140px;width:320px;padding:12px;background:var(--surface);border-radius:16px";
+      document.body.append(transcript);
+      const card = Object.assign(document.createElement("div"), { className: "request-card" });
+      card.dataset.testid = "pending-approval";
+      card.innerHTML = '<p class="request-prompt">Send the email?</p><button type="button" data-testid="card-approve">Approve</button><button type="button" class="request-info" data-testid="card-info">i</button>';
+      const retry = Object.assign(document.createElement("button"), { type: "button", textContent: "Try again" });
+      retry.dataset.testid = "retry-reply";
+      const pressed = (window as unknown as { __pressed: string[] }).__pressed = [];
+      for (const button of [...card.querySelectorAll("button"), retry]) button.addEventListener("click", () => pressed.push((button as HTMLElement).dataset.testid!));
+      transcript.append(card, retry);
+    });
+    stopHost();
+    await hostAwayOn(page);
+    const pressed = () => page.evaluate(() => (window as unknown as { __pressed: string[] }).__pressed);
+    const toast = async (pattern: RegExp) => {
+      const element = page.getByTestId("toast-info").last();
+      await element.waitFor();
+      expect(await element.innerText()).toMatch(pattern);
+      await page.evaluate(() => document.querySelectorAll(".toast").forEach(item => item.remove()));
+    };
+    const cantNow = /Can't do that right now: your (Mac|computer) can't be reached\.|Can't do that while your (Mac|computer) is asleep\./;
+    await page.getByTestId("card-approve").click();
+    await toast(/^Answer when your (Mac|computer) is back/);
+    expect(await page.getByTestId("pending-approval").evaluate(element => getComputedStyle(element, "::after").content)).toMatch(/Answer when your (Mac|computer) is back/);
+    await page.getByTestId("retry-reply").click();
+    await toast(cantNow);
+    await page.getByTestId("card-info").click();
+    expect(await pressed()).toEqual(["card-info"]);
+    await shot(page, "cs19-card-away");
+    // "+": once why, and no menu.
+    await page.getByTestId("attach").click();
+    await toast(cantNow);
+    expect(await page.locator(".attach-menu").count()).toBe(0);
+    // Reactions and Reply on hover.
+    const reply = page.locator(".message-part").first();
+    await reply.hover();
+    await reply.getByTestId("message-react").click();
+    await toast(cantNow);
+    expect(await page.locator(".menu, [data-testid=\"reaction-picker\"]").count()).toBe(0);
+    await reply.hover();
+    await reply.getByTestId("message-reply").click();
+    await toast(cantNow);
+    expect(await page.getByTestId("reply-draft").isVisible()).toBe(false);
+    // The microphone, where this browser offers it.
+    if (await page.getByTestId("dictate").count()) {
+      await page.getByTestId("dictate").click();
+      await toast(cantNow);
+      expect(await page.locator('[data-testid="dictation-cancel"], [data-testid="dictation-stop"]').count()).toBe(0);
+    }
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell CS-20 the Computer tab while the Host is away: Offline, Keep awake greyed, the screen paused; back, Connected and all usable; opened for the first time while away, it says when it'll be there; Goals keeps what it showed", async () => {
+  await fixture(true, async ({ open, stopHost, startHost }) => {
+    const page = await open(390, { hash: "#/computer", phone: true });
+    const chip = page.getByTestId("computer-overview-chip");
+    await chip.waitFor();
+    await page.getByTestId("computer-keep-awake").waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+    expect(await chip.innerText()).toBe("Connected");
+    stopHost();
+    await hostAwayOn(page);
+    await page.getByTestId("connection-card").waitFor();
+    expect(await chip.innerText()).toBe("Offline");
+    expect(await page.getByTestId("computer-keep-awake").isDisabled()).toBe(true);
+    await page.getByTestId("desktop-paused").waitFor();
+    await shot(page, "cs20-away");
+    await startHost();
+    await page.waitForFunction(() => document.querySelector('[data-testid="computer-overview-chip"]')?.textContent === "Connected", null, { timeout: 20_000 });
+    await page.waitForFunction(() => !(document.querySelector('[data-testid="computer-keep-awake"]') as HTMLInputElement | null)?.disabled, null, { timeout: 10_000 });
+    await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 20_000 });
+    await shot(page, "cs20-back");
+    await page.context().close();
+    // Opened for the first time while away; Goals seen before keeps what it showed.
+    const fresh = await open(390);
+    await fresh.getByTestId("app-tabbar").waitFor();
+    await fresh.getByTestId("app-tab-goals").tap();
+    await fresh.waitForTimeout(1_200);
+    const goals = (await fresh.locator("main").innerText()).trim();
+    await fresh.getByTestId("app-tab-chat").tap();
+    await fresh.waitForTimeout(800);
+    stopHost();
+    await hostAwayOn(fresh);
+    await fresh.getByTestId("app-tab-computer").tap();
+    await fresh.getByTestId("computer-later").waitFor();
+    expect(await fresh.getByTestId("computer-later").innerText()).toMatch(/^Available when your (Mac|computer) is back$/);
+    expect(await fresh.getByTestId("computer-overview").innerText()).not.toContain("Loading");
+    await shot(fresh, "cs20-first-open-away");
+    await fresh.getByTestId("app-tab-goals").tap();
+    await fresh.waitForTimeout(1_200);
+    expect((await fresh.locator("main").innerText()).trim()).toBe(goals);
+    expect(await noRawErrors(fresh)).toBe(true);
+    await fresh.context().close();
+  });
+}, 150_000);
+
+test("App shell CS-21 a health check still waiting when the Host comes back doesn't bring the pill back, and the tab keeps \"was asleep (lid closed)\"", async () => {
+  await fixture(true, async ({ open, ids, origin, bridgeSend, stopHost, startHost }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(1_000);
+    let waiting = 0;
+    // Health checks hang until the page gives up on them (4 s).
+    await page.route(`${origin}/api/health`, async route => { waiting = Date.now(); await Bun.sleep(6_000); await route.abort("failed").catch(() => {}); });
+    bridgeSend({ type: "power", state: "sleeping", reason: "lid", onPower: false });
+    await page.waitForTimeout(500);
+    stopHost();
+    await page.waitForFunction(() => document.querySelector('[data-testid="connection-pill"]')?.getAttribute("data-cause") === "asleep", null, { timeout: 6_000 });
+    await until(async () => waiting > 0 && Date.now() - waiting < 1_500, "a health check on its way");
+    await startHost();
+    await page.evaluate(() => dispatchEvent(new Event("online")));
+    await page.waitForFunction(() => document.querySelector('[data-testid="connection-pill"]')?.textContent === "Connected", null, { timeout: 15_000 });
+    await page.waitForFunction(() => !document.querySelector('[data-testid="connection-pill"]'), null, { timeout: 6_000 });
+    await page.waitForTimeout(7_000);
+    expect(await page.getByTestId("connection-pill").count()).toBe(0);
+    expect(await page.evaluate(() => document.documentElement.hasAttribute("data-host-away"))).toBe(false);
+    await page.getByTestId("app-tab-computer").tap();
+    await page.getByTestId("computer-last-away").waitFor({ timeout: 10_000 });
+    expect(await page.getByTestId("computer-last-away").innerText()).toMatch(/was asleep .+\(lid closed\)\.$/);
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell Z4-05 watching, ⌘+ and ⌘− zoom; controlling a zoomed screen, the view follows the pointer at the edges, ⌘+ stays the Mac's, and the bar's clicks never reach the Mac", async () => {
+  await fixture(true, async ({ open, bridgeMessages }) => {
+    const page = await open(1280, { hash: "#/computer", phone: true, height: 760 });
+    const stage = page.getByTestId("desktop-stage");
+    await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+    await page.evaluate(() => { document.querySelector<HTMLElement>(".computer-page")!.scrollTop = 400; });
+    const level = async () => Number((await page.getByTestId("desktop-zoom-level").innerText()).replace("%", ""));
+    await stage.focus();
+    await page.keyboard.press("ControlOrMeta+Equal");
+    const zoomedIn = await level();
+    expect(zoomedIn).toBeGreaterThan(100);
+    await page.keyboard.press("ControlOrMeta+Minus");
+    expect(await stage.evaluate(element => element.hasAttribute("data-zoomed")) ? await level() : 100).toBeLessThan(zoomedIn);
+    await page.keyboard.press("ControlOrMeta+0");
+    // Controlling, zoomed.
+    await page.getByTestId("desktop-control").click();
+    await page.getByTestId("control-view").waitFor();
+    await page.waitForTimeout(400);
+    await stage.evaluate(element => { const box = element.getBoundingClientRect(); element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -120,
+      clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 })); });
+    const before = await level();
+    expect(before).toBeGreaterThan(100);
+    const left = () => page.locator(".desktop-stage .desktop-frame").first().evaluate(image => parseFloat((image as HTMLElement).style.left));
+    const box = (await stage.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const start = await left();
+    for (let step = 0; step < 8; step++) await page.mouse.move(box.x + 4, box.y + box.height / 2, { steps: 2 });
+    expect(await left()).toBeGreaterThan(start);
+    // ⌘+ while controlling is the Mac's.
+    await stage.focus();
+    await page.keyboard.press("ControlOrMeta+Equal");
+    expect(await level()).toBe(before);
+    // The bar's own clicks don't reach the Mac.
+    const downs = () => bridgeMessages.filter(message => message.type === "input" && (message.event as { type: string; kind?: string }).type === "mouse"
+      && (message.event as { kind?: string }).kind === "down").length;
+    await page.waitForTimeout(400);
+    const pressed = downs();
+    await page.getByTestId("desktop-zoom-in").click();
+    await page.waitForTimeout(600);
+    expect(await level()).toBeGreaterThan(before);
+    expect(downs()).toBe(pressed);
+    await shot(page, "z4-05-control");
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell Z4-04 with the gate off, Ctrl with the wheel on the shared screen doesn't zoom it and there's no zoom bar", async () => {
+  await fixture(false, async ({ open }) => {
+    const page = await open(1280, { hash: "#/computer", phone: true, height: 760 });
+    const stage = page.getByTestId("desktop-stage");
+    await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+    await stage.evaluate(element => { const box = element.getBoundingClientRect(); element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -120,
+      clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 })); });
+    await page.waitForTimeout(300);
+    expect(await stage.evaluate(element => element.hasAttribute("data-zoomed"))).toBe(false);
+    expect(await page.getByTestId("desktop-zoom").count()).toBe(0);
+    await page.context().close();
+  });
+}, 60_000);

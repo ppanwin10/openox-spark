@@ -7,6 +7,7 @@ import { fileURL } from "./file-viewer";
 import { zoomable } from "./mermaid";
 import { hostText, locale, t, type StringKey } from "./i18n";
 import { markdown } from "./markdown";
+import { appShellOn } from "./overlay-kit";
 
 type Prompt = { text: string; revision: number };
 type Listing = { available: boolean; items: DiscoveryItem[]; prompt: Prompt | { revision: number }; total: number; nextCursor: string | null; generation: GenerationView | null };
@@ -358,7 +359,8 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       if (here() && current === request) {
         if (failure instanceof APIError && [401, 403, 404].includes(failure.status)) state = undefined;
         stale = !!state;
-        error(failure instanceof Error && (failure.message === "Failed to fetch" || failure.message === "Load failed") ? new Error(t("museReadFailed")) : failure);
+        // Decision 0064: in the app shell a lost connection stays one, so the page says it'll be there when the Host is back.
+        error(!appShellOn() && failure instanceof Error && (failure.message === "Failed to fetch" || failure.message === "Load failed") ? new Error(t("museReadFailed")) : failure);
       }
     }
     finally {
