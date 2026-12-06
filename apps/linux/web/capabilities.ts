@@ -145,7 +145,11 @@ export function keepFocus(root: ParentNode) {
 }
 
 export type SkillRow = { name: string; description: string; source: string; path: string; services: string[]; enabled: boolean; lastUsedAt: number | null; deletable: boolean; builtIn?: boolean;
-  learned?: { site: string; at: string } };
+  learned?: { site: string; at: string } | { from: "chats"; at: string; uses: number; title?: string } };
+/** How a learned skill came to be: reading a site, or (decision 0072) the person's requests, with how often it's been used. */
+const learnedMeta = (learned: NonNullable<SkillRow["learned"]>) => "from" in learned
+  ? t(learned.uses === 1 ? "skillUsedOneMeta" : learned.uses ? "skillUsedMeta" : "skillNotUsedMeta", { count: learned.uses, time: learnedWhen(learned.at) })
+  : t("skillLearnedMeta", { site: learned.site, time: learnedWhen(learned.at) });
 
 function newSkill(refresh: () => void, protectDraft = false) {
   return formDialog({ title: t("newSkill"), testID: "skill-dialog", confirm: t("save"), protectDraft, fields: [
@@ -233,14 +237,16 @@ export async function skillsSettings(options: { live(): boolean; refresh(): void
   }
   const repositories = [...groups.keys()].filter(key => !["learned", "profile", "system"].includes(key)).sort();
   const title = (key: string) => key === "learned" ? t("learnedSkills") : key === "profile" ? t("yourSkills") : key === "system" ? t("builtInSkills") : key === "local" ? t("localRepository") : key;
-  const note = (key: string) => key === "learned" ? t("learnedSkillsBody") : key === "system" ? t("builtInSkillsBody") : null;
+  const fromChats = skills.some(skill => skill.learned && "from" in skill.learned);
+  const note = (key: string) => key === "learned" ? t(fromChats ? "learnedSkillsChatsBody" : "learnedSkillsBody") : key === "system" ? t("builtInSkillsBody") : null;
   const row = (skill: SkillRow) => {
     const toggle = h("input", { type: "checkbox", className: "switch", role: "switch", checked: skill.enabled, "aria-label": t("skillToggle", { name: skill.name }), "data-testid": "skill-toggle" });
-    const meta = skill.learned ? t("skillLearnedMeta", { site: skill.learned.site, time: learnedWhen(skill.learned.at) })
+    const meta = skill.learned ? learnedMeta(skill.learned)
       : skill.lastUsedAt ? t("lastUsed", { time: relativeTime(skill.lastUsedAt) }) : t("notUsed");
     const element = h("div", { className: `permission-row skill-row${skill.enabled ? "" : " off"}`, "data-testid": "skill-row", "data-skill": skill.name },
       h("button", { type: "button", className: "skill-open permission-row-text", "data-testid": "skill-open", onclick: () => openSkillDetails(skill.name, options.refresh) },
-        h("span", { className: "permission-row-title" }, skill.name), skill.description ? h("small", { className: "clamp" }, skill.description) : null,
+        h("span", { className: "permission-row-title" }, skill.learned && "from" in skill.learned && skill.learned.title || skill.name),
+        skill.description ? h("small", { className: "clamp" }, skill.description) : null,
         h("small", { className: "skill-meta", "data-testid": "skill-used" }, meta)),
       toggle, skill.deletable ? more(skill.name, "skill-menu", () => [deleteSkill(skill, options.refresh)]) : h("span", { className: "icon-spacer", "aria-hidden": "true" }));
     bindSkillToggle(toggle, element, skill);
@@ -469,7 +475,8 @@ export function openSkillDetails(name: string, onClose?: () => void, protectDraf
       : detail === null ? sheetGroup(null, sheetRow(t("skillUnavailable"), { testID: "skill-unavailable", muted: true }))
       : h("div", { className: "skill-detail" },
         detail.description ? h("p", { className: "skill-description", "data-testid": "skill-description" }, detail.description) : null,
-        detail.learned ? h("p", { className: "skill-learned", "data-testid": "skill-learned" }, t("skillLearnedFrom", { site: detail.learned.site, time: learnedWhen(detail.learned.at) })) : null,
+        detail.learned ? h("p", { className: "skill-learned", "data-testid": "skill-learned" }, "from" in detail.learned
+          ? t("skillLearnedFromChats", { time: learnedWhen(detail.learned.at) }) : t("skillLearnedFrom", { site: detail.learned.site, time: learnedWhen(detail.learned.at) })) : null,
         h("div", { className: "markdown", "data-testid": "skill-instructions" }, markdown(detail.instructions, () => undefined, t("copyReply"))));
     view.dialog.replaceChildren(
       h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title", "data-testid": "skill-title" }, `/${name}`),

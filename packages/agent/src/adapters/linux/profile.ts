@@ -34,7 +34,8 @@ import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { browserJobFunctions, checkedCall, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, displayed, followNoticeKind, isPublicReadOrDownload, stepsOf, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type Step } from "./transcript";
+import { assistantError, assistantSeed, displayed, followNoticeKind, isPublicReadOrDownload, skillNoteKind, skillNoteOf, stepsOf, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type SkillNote, type Step } from "./transcript";
+import { attachedPrompt, HistorySkills, type AttachedSkill } from "./history-skills";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { InboxStore } from "./inbox";
 import { TodoStore } from "./todos";
@@ -112,6 +113,10 @@ export interface LinuxProfileOptions {
   followThrough?: boolean;
   /** Decision 0071: computer use in few turns: act says what it did and can look in the same call; the computer-use playbook is a prompt section. */
   fastComputerUse?: boolean;
+  /** Decision 0072: procedures learned from the person's requests become their skills, attached to later requests that fit, with a note and Undo in the chat. */
+  skillsFromHistory?: boolean;
+  /** A line for the Host's log (category, text). */
+  onLog?(category: string, line: string): void;
   renderPage?(url: string, code: string | undefined, signal: AbortSignal): Promise<{ url: string; title: string; text: string; result: unknown }>;
   onResearchPage?(page: { spaceId: string; title: string }): void;
   planning?: { defaultReminderTime(): string | null; quietDiscovery?(): boolean };
@@ -133,7 +138,9 @@ export interface ConversationSummary {
 export interface PendingPrompt { id: string; prompt: string; options: string[]; allowsCustomAnswer: boolean; requiresApp: boolean; secure?: boolean }
 export interface RunOutcome { outcome: "completed" | "failed" | "cancelled"; text?: string; error?: string }
 export interface StoredFile { path: string; name: string; kind: "file" | "directory"; size: number; modified: number }
-type PlanningTurnState = TurnState & { planning?: { timeZone: string | null; sentAt: number }; memoryReview?: "paused" | "enabled" | "temporary" | "unavailable" };
+type PlanningTurnState = TurnState & { planning?: { timeZone: string | null; sentAt: number }; memoryReview?: "paused" | "enabled" | "temporary" | "unavailable";
+  /** Decision 0072: the person's learned skills that fit this request. */
+  learnedSkills?: AttachedSkill[] };
 type PresentedConversation = NonNullable<Awaited<ReturnType<ApplicationPresentation["find"]>>["item"]>;
 interface Live {
   running: boolean;
@@ -239,6 +246,7 @@ export class LinuxProfile {
   private lives = new Map<number, Live>();
   private projections = new Map<number, ReturnType<typeof conversationEvents>>();
   private sending = new Map<number, Promise<RunOutcome>>();
+  private historySkills?: HistorySkills;
   private continuations = new Map<number, string>();
   private followingUp = new Set<number>();
   private turnReads = new Map<number, number>();
@@ -807,6 +815,8 @@ export class LinuxProfile {
         return this.options.functions?.goalTask?.(conversationId) ? this.goalPlanningPrompt() : this.planningPrompt(state as unknown as PlanningTurnState | undefined);
       })] : []),
       ...(this.options.followThrough ? [section("follow_through", ({ conversationId }) => this.options.functions?.goalTask?.(conversationId) ? "" : this.followThroughPrompt())] : []),
+      ...(this.options.skillsFromHistory ? [section("learned_skills", async ({ conversationId, read }, sectionContext) =>
+        attachedPrompt(((await read.snapshot(ConversationApplicationMetadata, conversationId, sectionContext))?.fields.turnState as unknown as PlanningTurnState | undefined)?.learnedSkills ?? []))] : []),
       ...turnKeys.map(key => section(key, async ({ conversationId, read }, sectionContext) => {
         const state = (await read.snapshot(ConversationApplicationMetadata, conversationId, sectionContext))?.fields.turnState;
         return this.turnSections(state as unknown as PlanningTurnState | undefined)[key];
@@ -1349,11 +1359,14 @@ export class LinuxProfile {
   private defaultTurnState(filePaths: string[] = [], skills: TurnState["skills"] = this.bundled(), attachedServices: TurnState["attachedServices"] = []): TurnState {
     return { skills, skillConflicts: [], attachedServices, fileMounts: [], hostContext: this.hostContext, filePaths, storageMode: "persisted", responseLanguage: null };
   }
-  private async turnState(id: number, filePaths: string[], planning?: PlanningTurnState["planning"]): Promise<PlanningTurnState> {
+  private async turnState(id: number, filePaths: string[], planning?: PlanningTurnState["planning"], learned?: { request: string } | { kept?: AttachedSkill[] }): Promise<PlanningTurnState> {
     const goal = this.options.functions?.goalTask?.(id);
     const memoryReview = !goal && this.options.directTools && this.supported.has("ox.memory.propose") ? await this.memoryReviewMode(id) : undefined;
+    const history = this.history();
+    const learnedSkills = !history || goal || !learned ? [] : "request" in learned
+      ? await history.attach(id, learned.request, name => !this.disabledSkills().has(name)).catch(error => { this.options.onReport?.(error); return []; }) : learned.kept ?? [];
     return { ...this.defaultTurnState(goal ? [] : filePaths, goal ? [] : await this.skills(), goal ? [] : await this.options.functions?.attachedServices?.(id) ?? []),
-      ...(this.options.planning && planning ? { planning } : {}), ...(memoryReview ? { memoryReview } : {}) };
+      ...(this.options.planning && planning ? { planning } : {}), ...(memoryReview ? { memoryReview } : {}), ...(learnedSkills.length ? { learnedSkills } : {}) };
   }
   private async memoryReviewMode(id: number): Promise<PlanningTurnState["memoryReview"]> {
     const metadata = await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context);
@@ -1378,7 +1391,7 @@ export class LinuxProfile {
   async refreshTurnState(id: number) {
     const metadata = await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context);
     const previous = metadata?.fields.turnState as unknown as PlanningTurnState | undefined;
-    const turnState = await this.turnState(id, previous?.filePaths ?? [], previous?.planning);
+    const turnState = await this.turnState(id, previous?.filePaths ?? [], previous?.planning, { kept: previous?.learnedSkills });
     const conversation = await this.handle(id);
     await conversation.commit(async tx => {
       (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields.turnState = turnState as unknown as JsonObject;
@@ -1526,7 +1539,7 @@ export class LinuxProfile {
       try {
         const view = await this.view(item.id);
         const blocks = view.blocks as unknown as { kind: { type: string; text?: string; items?: { text?: string }[] } }[];
-        const answer = [...blocks].reverse().find(block => block?.kind?.type === "agentContent");
+        const answer = [...blocks].reverse().find(block => block?.kind?.type === "agentContent" && (block.kind.items ?? []).some(part => part.text?.trim()));
         const asked = ([...blocks].reverse().find(block => block?.kind?.type === "userText")?.kind.text ?? "").replace(/\s+/g, " ").trim();
         const text = (answer?.kind.items ?? []).map(part => part.text ?? "").join(" ")
           .replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
@@ -1780,6 +1793,62 @@ export class LinuxProfile {
     this.changed(id);
   }
 
+  /** Decision 0072: the learning of skills from the person's requests, when its gate is on. */
+  private history() {
+    if (!this.options.skillsFromHistory) return undefined;
+    return this.historySkills ??= new HistorySkills({
+      profileID: this.options.profileID,
+      entries: id => this.entries(this.reference(id), 400),
+      model: async id => {
+        const agent = await this.runtime.harness.snapshot(AgentDoc, id as ConversationId, context);
+        return agent?.model ? this.options.models.getModel(agent.model.provider, agent.model.modelId) : undefined;
+      },
+      stream: (model, input, options) => this.options.models.streamSimple(model, input, options),
+      personal: async id => {
+        const fields = (await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context))?.fields;
+        // Not a temporary chat, a Feed or Ideas run (with or without rich answers), or a goal's check.
+        return !!fields && fields.temporary !== true && fields.discoveryRun !== true && !fields.backgroundGoal && !this.options.functions?.goalTask?.(id)
+          && !(await this.discovery.generationConversations()).has(id) && await this.runtime.conversations.visible(this.reference(id));
+      },
+      busy: id => this.busy(id),
+      read: async path => { const text = await this.runtime.files.read(path).catch(() => undefined); return typeof text === "string" ? text : undefined; },
+      write: async (path, text) => { await this.writeFile(path, text); },
+      remove: path => this.removeFile(path),
+      skillNames: async () => (await this.runtime.files.list("skills").catch(() => [])).filter(entry => entry.kind === "directory").map(entry => entry.name),
+      catalog: async () => [...bundledSkills.map(skill => skill.name),
+        ...(await this.runtime.files.list("skills").catch(() => [])).filter(entry => entry.kind === "directory").map(entry => entry.name),
+        ...(await this.options.functions?.skills?.() ?? []).map(skill => skill.name)],
+      bundled: name => bundledSkills.some(skill => skill.name === name),
+      // Appended in a commit, not a submission, so the chat isn't busy while the note is written.
+      note: async (id, note) => {
+        const conversation = await this.handle(id);
+        await conversation.commit(async tx => { await tx.appendEntry(id as ConversationId, { kind: skillNoteKind, data: { skill: note } }); }, context);
+        this.changed(id);
+      },
+      log: line => this.options.onLog?.("skills", line),
+      report: error => this.options.onReport?.(error),
+    });
+  }
+
+  /** Decision 0072: Undo on a chat's "Learned" or "Updated" note. False when the note is gone, already undone, or the skill has changed since. */
+  async undoSkillNote(id: number, entry: number) {
+    const history = this.history();
+    if (!history) throw new OxError("not_supported", "Skills learned from chats aren't on for this Host.");
+    const entries = await this.entries(this.reference(id), 2_000);
+    const record = entries.find(item => item.id === entry), note = record && skillNoteOf(record);
+    if (!note || note.change === "undone") throw new OxError("not_found", "That note isn't in this chat.");
+    return history.undo(id, note as SkillNote, entry);
+  }
+
+  /** Decision 0072: the proactive run's look at the person's requests of the last day. */
+  async reviewLearnedSkills(since = Date.now() - 24 * 3_600_000) {
+    const history = this.history();
+    if (!history) return;
+    // Chats the person left out of their other chats (recall off) aren't read either.
+    const chats = (await this.list(100)).items.filter(chat => !chat.temporary && !chat.background && !chat.recallOff && (chat.lastActivity ?? 0) >= since).map(chat => chat.id);
+    await history.review(chats);
+  }
+
   /** Rich answers: include or leave out this chat from recent-chats context in the user's other chats. */
   async setRecall(id: number, use: boolean) {
     if (!(this.options.assistantVoice && this.options.richAnswers)) throw new OxError("invalid_argument", "Recent chats aren't used on this Host.");
@@ -1944,6 +2013,9 @@ export class LinuxProfile {
     run.then(outcome => {
       settle();
       try { this.options.onSettled?.(id, outcome, requestID, text); } catch (error) { this.options.onReport?.(error); }
+      // Decision 0072: after the person's own request (not a scheduled run or a continuation), in the background.
+      const history = this.history();
+      if (history && !(origin && ("schedule" in origin || "continuation" in origin))) void history.after(id, outcome.outcome).catch(error => this.options.onReport?.(error));
     }, settle);
     this.changed(id);
     return run;
@@ -2002,7 +2074,8 @@ export class LinuxProfile {
       const lookup = this.options.publicLookup?.(id);
       if (!lookup) await this.loadMemory();
       const files = attachments.map(path => canonical(path));
-      const turnState = lookup ? this.defaultTurnState([], []) : await this.turnState(id, files, { timeZone: planning?.timeZone ?? null, sentAt: Date.now() });
+      const turnState = lookup ? this.defaultTurnState([], []) : await this.turnState(id, files, { timeZone: planning?.timeZone ?? null, sentAt: Date.now() },
+        origin && ("schedule" in origin || "continuation" in origin) ? undefined : { request: text });
       const local = lookup && await resolveLookupFollowup(this.runtime, id, lookup, text);
       let result: Awaited<ReturnType<ProfileRuntime["run"]>>;
       if (submission) {
@@ -2185,6 +2258,7 @@ export class LinuxProfile {
       ...(this.options.functions?.goalTask?.(id) ? { memory: "" } : this.options.identityEnabled ? { agent_identity: await this.identityPrompt() } : {}),
       ...(this.options.planning ? { personal_planning: this.options.functions?.goalTask?.(id) ? this.goalPlanningPrompt() : this.planningPrompt(state) } : {}),
       ...(this.options.followThrough && !this.options.functions?.goalTask?.(id) ? { follow_through: this.followThroughPrompt() } : {}),
+      ...(this.options.skillsFromHistory && state?.learnedSkills?.length ? { learned_skills: attachedPrompt(state.learnedSkills) } : {}),
       ...this.turnSections(state), cwd: this.cwd(id) });
   }
 

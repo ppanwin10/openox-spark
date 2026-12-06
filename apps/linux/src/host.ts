@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunOutcome, type StreamUpdate } from "@openox/agent/linux";
-import { type AppNavigation, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, followThroughEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { type AppNavigation, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, localMachines, machinePrefix, withSendTimes, withoutMachine } from "./providers";
 import { MediaClient } from "./media";
@@ -127,6 +127,8 @@ export class Host {
   private changes = new Set<number>();
   private timer?: ReturnType<typeof setTimeout>;
   private watcher?: ReturnType<typeof setInterval>;
+  /** Decision 0072: the proactive look at the last day's requests for skills to learn. */
+  private skillReview?: ReturnType<typeof setTimeout>;
   private settingsWrites: Promise<void> = Promise.resolve();
   /** Decision 0062: arrangements of the app shell's Tabs, one at a time. */
   private arranging: Promise<void> = Promise.resolve();
@@ -227,7 +229,7 @@ export class Host {
       directTools: museParityEnabled(),
       evidenceOnly: evidenceOnlyEnabled(), researchPages: researchPagesEnabled(), priceSummary: priceSummaryEnabled(), sourceLabels: sourceLabelsEnabled(), readableQuotes: readableQuotesEnabled(), evidenceGoalChecks: evidenceGoalChecksEnabled(), renderedReads: renderedReadsEnabled(),
       agentInterpretation: agentInterpretationEnabled(), continuation: continuationEnabled(), browserJobs: browserJobsEnabled(), assistantVoice: assistantVoiceEnabled(), richAnswers: richAnswersEnabled(), quickAnswers: quickAnswersEnabled(), checkedSpaces: checkedSpacesEnabled(),
-      followThrough: followThroughEnabled(), fastComputerUse: fastComputerUseEnabled(),
+      followThrough: followThroughEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
       ...(learnedSkillsEnabled() ? { learnedSkills: true, renderPage: (url: string, code: string | undefined, signal: AbortSignal) => host.renderPage(url, code, signal) } : {}),
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => quietDiscoveryEnabled(host.settings) } } : {}),
@@ -241,6 +243,14 @@ export class Host {
     await host.inbox?.start();
     await host.vm.start();
     logs.info("host", `Profile ${settings.profile.id} opened`);
+    if (skillsFromHistoryEnabled() && proactiveAgentEnabled()) {
+      const review = (delay: number) => {
+        host.skillReview = setTimeout(() => void host.profile.reviewLearnedSkills().catch(error => logs.warning("skills", `review failed: ${describe(error)}`))
+          .finally(() => review(3 * 3_600_000)), delay);
+        host.skillReview.unref?.();
+      };
+      review(20 * 60_000);
+    }
     host.watcher = setInterval(() => {
       void devices.changed().then(changed => { if (changed) host.emit({ type: "devices" }); }, error => logs.warning("devices", describe(error)));
     }, 5_000);
@@ -571,6 +581,7 @@ export class Host {
   async close() {
     if (this.timer) clearTimeout(this.timer);
     if (this.watcher) clearInterval(this.watcher);
+    if (this.skillReview) clearTimeout(this.skillReview);
     await this.vm?.close();
     await this.inbox?.close();
     await this.settingsWrites;

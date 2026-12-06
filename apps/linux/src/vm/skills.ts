@@ -13,16 +13,20 @@ const scriptPart = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const content = ({ name, description, instructions, services, resources }: SkillContent): SkillContent => ({ name, description, instructions, services, resources });
 const result = (skill: SkillContent, source?: string) => ({ name: skill.name, description: skill.description, services: skill.services,
   path: `skills/${skill.name}/SKILL.md`, ...(source !== undefined ? { source } : {}) });
-// A learned skill (written by the agent while reading a site) keeps references/learned.json with the site it reads.
-const learnedOf = (skill: ResolvedSkill) => {
+// A learned skill keeps references/learned.json: the site it reads (written while reading a site), or, decision 0072, that it was learned from
+// the person's requests and how often it's been used.
+const learnedOf = (skill: ResolvedSkill, profile: string) => {
   const text = skill.owner.kind === "profile" ? skill.resources["references/learned.json"] : undefined;
   if (!text) return {};
   try {
-    const meta = JSON.parse(text) as { site?: unknown; updatedAt?: unknown };
+    const meta = JSON.parse(text) as { site?: unknown; updatedAt?: unknown; from?: unknown; name?: unknown; profile?: unknown; savedAt?: unknown; uses?: unknown; title?: unknown };
+    // Learned here, under this name (a copy or an import isn't).
+    if (meta.from === "chats" && meta.name === skill.name && meta.profile === profile && typeof meta.savedAt === "string" && Number.isSafeInteger(meta.uses))
+      return { learned: { from: "chats" as const, at: meta.savedAt, uses: meta.uses as number, ...typeof meta.title === "string" && meta.title ? { title: meta.title.slice(0, 80) } : {} } };
     return typeof meta.site === "string" && typeof meta.updatedAt === "string" ? { learned: { site: meta.site, at: meta.updatedAt } } : {};
   } catch { return {}; }
 };
-const row = (skill: ResolvedSkill, preferences: SkillPreferences) => ({ ...learnedOf(skill), name: skill.name, description: skill.description, source: skill.owner.kind === "repository" ? skill.owner.id : skill.owner.kind,
+const row = (skill: ResolvedSkill, preferences: SkillPreferences, profile: string) => ({ ...learnedOf(skill, profile), name: skill.name, description: skill.description, source: skill.owner.kind === "repository" ? skill.owner.id : skill.owner.kind,
   path: skill.owner.kind === "repository" ? `repositories/${skill.owner.id}/skills/${skill.name}/SKILL.md` : `skills/${skill.name}/SKILL.md`, services: skill.services,
   enabled: preferences.enabled(skill.name), lastUsedAt: preferences.lastUsed(skill.name), deletable: skill.owner.kind === "profile", builtIn: skill.owner.kind === "system" });
 const revisionOf = (skill: SkillContent) => new Bun.CryptoHasher("sha256").update(serializeSkill(skill)).digest("hex").slice(0, 16);
@@ -81,7 +85,7 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
     await preferences.forget(skill.name);
     context.logs.info("skills", `create name=${skill.name} by=web`);
     await changed();
-    return json(row({ ...skill, owner: { kind: "profile" } }, preferences), { status: 201 });
+    return json(row({ ...skill, owner: { kind: "profile" } }, preferences, context.settings().profile.id), { status: 201 });
   };
   const changed = async (call?: FunctionCall) => {
     context.emit({ type: "skills" });
@@ -160,7 +164,7 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
       description: `${skill.description} Files: repositories/${skill.owner.kind === "repository" ? skill.owner.id : "local"}/skills/${skill.name}/` })),
     routes: {
       skills: async (request, _url, parts) => {
-        if (!parts.length && request.method === "GET") return json({ skills: (await skillCatalog(context)).map(skill => row(skill, preferences)) });
+        if (!parts.length && request.method === "GET") return json({ skills: (await skillCatalog(context)).map(skill => row(skill, preferences, context.settings().profile.id)) });
         if (!parts.length && request.method === "POST") {
           const body = await payload<{ name?: unknown; description?: unknown; instructions?: unknown }>(request);
           if (typeof body.name !== "string" || typeof body.description !== "string" || typeof body.instructions !== "string") throw new HTTPError(400, "Name, description and instructions are required");
@@ -186,7 +190,7 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
           const name = parts[0]!;
           const skill = await resolveSkill(context, name).catch(() => { throw new HTTPError(404, "Skill not found"); });
           const editable = skill.owner.kind === "profile" || (skill.owner.kind === "repository" && skill.owner.id === "local");
-          const detail = (value: ResolvedSkill) => json({ ...row(value, preferences), instructions: value.instructions, editable, revision: revisionOf(value) });
+          const detail = (value: ResolvedSkill) => json({ ...row(value, preferences, context.settings().profile.id), instructions: value.instructions, editable, revision: revisionOf(value) });
           if (request.method === "GET") return detail(skill);
           if (!editable) throw new HTTPError(403, "This skill can't be edited on this Host");
           const body = await payload<{ description?: unknown; instructions?: unknown; revision?: unknown }>(request);

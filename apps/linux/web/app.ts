@@ -92,7 +92,9 @@ type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRo
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
 type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string };
-type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote };
+type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem };
+/** Decision 0072: a skill learned or updated from this chat. */
+type SkillNoteItem = { change: "learned" | "updated"; name: string; title: string; entry: number; undone: boolean };
 type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string } }[]; completedAt?: number };
 type StreamEvent = { id: number; ref: string; kind: string; offset: number; delta: string; final?: boolean };
 type LiveText = { text: string; shown: number; kind: string; final?: boolean };
@@ -3928,6 +3930,7 @@ function itemKey(item: Item) {
   if (item.progress !== undefined) return `progress:${item.progress}`;
   if (item.downloadedText) return `download:${item.downloadedText}`;
   if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}:${unlockOffered(item.followThrough) ? "choose" : ""}`;
+  if (item.skillNote) return `skill:${item.skillNote.entry}:${item.skillNote.undone}`;
   return `page:${JSON.stringify(item.page)}:${item.page ? isPageOpen(item.page.id) : false}`;
 }
 
@@ -4063,6 +4066,20 @@ function followNote(note: FollowNote) {
         onclick: () => void saveMacPassword(host).then(settle({ saved: true, choice: "saved" })) }, t("unlockChoiceSave"))) : null);
 }
 
+/** Decision 0072: a quiet line where a skill was learned or updated from this chat, with Undo. */
+function skillNoteLine(note: SkillNoteItem) {
+  const id = shownId();
+  const undo = note.undone ? null : h("button", { type: "button", className: "skill-note-undo", "data-testid": "skill-note-undo", onclick: (event: Event) => {
+    const button = event.currentTarget as HTMLButtonElement;
+    button.disabled = true;
+    void api(`/api/conversations/${id}/skill-undo`, { method: "POST", json: { entry: note.entry } })
+      .then(() => { if (shownId() === id) void loadView(); }, error => { button.disabled = false; failed(error); });
+  } }, t("skillNoteUndo"));
+  return h("p", { className: `skill-note${note.undone ? " undone" : ""}`, "data-testid": "skill-note", "data-change": note.change, "data-skill": note.name, role: "status" },
+    icon("spark", 14), h("span", { className: "skill-note-text" }, t(note.undone ? "skillNoteUndone" : note.change === "updated" ? "skillNoteUpdated" : "skillNoteLearned", { title: note.title })),
+    undo);
+}
+
 function downloadedTextCard(path: string) {
   const parts = path.split("/");
   if (parts.length !== 5 || parts[0] !== "conversations" || parts[1] !== String(shownId()) || parts[2] !== "downloads"
@@ -4116,6 +4133,7 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
       : item.progress !== undefined ? h("div", { className: "progress-line", "data-testid": "progress" }, icon("spark", 14), h("span", {}, item.progress))
       : item.downloadedText && museMode() ? downloadedTextCard(item.downloadedText)
       : item.followThrough ? followNote(item.followThrough)
+      : item.skillNote ? skillNoteLine(item.skillNote)
       : item.page ? pageItem(item.page, promptContext(pending)) : h("div");
     element.dataset.key = key;
     // Rich pages, like Muse: on phones a tap on the message shows its actions (desktop shows them on hover).

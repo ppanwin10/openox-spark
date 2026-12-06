@@ -18,11 +18,14 @@ type Command = { type: "command"; id: string; op: string; [key: string]: unknown
 type Reply = { ok: boolean; data?: unknown; error?: string; message?: string } | "close" | undefined;
 type Bridge = { commands: Command[]; messages: any[]; send(value: unknown): void; reply(command: Command, value: Exclude<Reply, "close" | undefined>): void; close(): Promise<void> };
 type Chat = { id: number; script: string; results: string[]; prompts: Prompt[] };
-type Fixture = { host: Host; data: string; origin: string; requests: any[]; localCookie: string; flags: Set<string>; notices: any[];
+type Learning = { system: string; text: string; at: number };
+type Fixture = { host: Host; data: string; origin: string; requests: any[]; localCookie: string; flags: Set<string>; notices: any[]; learning: Learning[];
   api(path: string, method?: string, body?: unknown): Promise<Response>; local(path: string, method?: string, body?: unknown): Promise<Response>;
   bridge(hello?: Record<string, unknown>, answer?: (command: Command) => Reply): Promise<Bridge>;
   chat(calls: Call[], options?: ChatOptions): Promise<Chat> };
-type ChatOptions = { conversation?: number; answer?: (prompt: Prompt) => Answer | Promise<Answer>; waits?: Record<number, number> };
+type ChatOptions = { conversation?: number; answer?: (prompt: Prompt) => Answer | Promise<Answer>; waits?: Record<number, number>; say?: string;
+  /** Sent as a plain message (no request ID), as a temporary chat's are. */
+  plain?: boolean };
 
 const ready = { type: "hello", version: 1, display: { width: 1440, height: 900 }, screen: true, accessibility: true, locked: false };
 const plain = (content: unknown): string => typeof content === "string" ? content
@@ -139,13 +142,14 @@ async function stored(directory: string, needle: string): Promise<string[]> {
 }
 
 async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean;
-  fast?: boolean }, work: (fixture: Fixture) => Promise<void>) {
+  fast?: boolean; history?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
+  work: (fixture: Fixture) => Promise<void>) {
   const rich = options.rich ? "1" : "0";
   const env: Record<string, string> = { OPENOX_COMPUTER_USE: options.gate === false ? "0" : "1", OPENOX_REMOTE_CONTROL: options.remote ? "1" : "0", OPENOX_LOCAL_HOST_ENTRY: "1",
     OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_ASSISTANT_VOICE: rich, OPENOX_RICH_ANSWERS: rich,
     OPENOX_EVIDENCE_ONLY: "0", OPENOX_BROWSER_JOBS: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
     OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0", OPENOX_MAC_UNLOCK: options.unlock ? "1" : "0",
-    OPENOX_FAST_COMPUTER_USE: options.fast ? "1" : "0" };
+    OPENOX_FAST_COMPUTER_USE: options.fast ? "1" : "0", OPENOX_LEARNED_SKILLS: options.history ? "1" : "0", OPENOX_SKILLS_FROM_HISTORY: options.history ? "1" : "0" };
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
   const native = globalThis.fetch;
@@ -156,10 +160,20 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     throw new Error(`Unplanned test request: ${url.href}`);
   }, { preconnect: native.preconnect });
   const data = await mkdtemp(join(tmpdir(), "ox-computer-use-"));
-  const requests: any[] = [], bridges: Bridge[] = [], flags = new Set<string>(), notices: any[] = [];
+  const requests: any[] = [], bridges: Bridge[] = [], flags = new Set<string>(), notices: any[] = [], learning: Learning[] = [];
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
-    const body = await request.json() as { messages: { role: string; content: unknown }[] };
+    const body = await request.json() as { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
+    const chunk = (value: object, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
+      choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
+    // Decision 0072: the learning pass, answered by the test's hook (nothing to learn when it has none).
+    if (body.tools?.some(tool => tool.function.name === "ox_learn_skill")) {
+      const asked: Learning = { system: plain(body.messages.find(message => message.role === "system" || message.role === "developer")?.content),
+        text: plain(body.messages.findLast(message => message.role === "user")?.content), at: Date.now() };
+      learning.push(asked);
+      const call = { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: "ox_learn_skill", arguments: JSON.stringify(await options.learn?.(asked) ?? { action: "none" }) } }] };
+      return new Response(chunk({ role: "assistant", ...call }, null) + chunk({}, "tool_calls") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    }
     requests.push(body);
     const index = body.messages.findLastIndex(message => message.role === "user" && plain(message.content).includes("SCRIPT:"));
     const script = JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}") as
@@ -170,8 +184,6 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     const next = (script.when && flags.has(script.when) ? script.then : script.calls)?.[results.length];
     const delta = next ? { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: next.name, arguments: JSON.stringify(next.arguments) } }] }
       : { content: `RESULT ${script.nonce} ${JSON.stringify(results)}` };
-    const chunk = (value: object, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
-      choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
     return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, next ? "tool_calls" : "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined;
@@ -220,7 +232,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     const chat = async (calls: Call[], chatOptions: ChatOptions = {}): Promise<Chat> => {
       const id = chatOptions.conversation ?? ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
       const nonce = crypto.randomUUID().slice(0, 8), script = Buffer.from(JSON.stringify({ nonce, calls, ...chatOptions.waits ? { waits: chatOptions.waits } : {} })).toString("base64");
-      expect((await api(`/api/conversations/${id}/messages`, "POST", { text: `SCRIPT:${script}`, requestId: crypto.randomUUID() })).status).toBe(202);
+      expect((await api(`/api/conversations/${id}/messages`, "POST", { text: `${chatOptions.say ? `${chatOptions.say}\n` : ""}SCRIPT:${script}`, ...chatOptions.plain ? {} : { requestId: crypto.randomUUID() } })).status).toBe(202);
       const prompts: Prompt[] = [];
       for (const deadline = Date.now() + 30_000; Date.now() < deadline; await Bun.sleep(40)) {
         const view = await (await api(`/api/conversations/${id}`)).json() as { busy: boolean; error?: string | null; pendingPrompt?: Prompt; messages: { role: string; content: unknown }[] };
@@ -238,7 +250,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
       }
       throw new Error("The chat turn did not finish");
     };
-    await work({ host, data, origin, requests, localCookie, flags, notices, api, local, bridge, chat });
+    await work({ host, data, origin, requests, localCookie, flags, notices, learning, api, local, bridge, chat });
   } finally {
     for (const item of bridges) await item.close().catch(() => {});
     server?.stop(true);
@@ -2310,6 +2322,308 @@ test("Mac unlock UI MU-09/15/30 the unlock card and its dialogs in the chat, the
       expect(await insecure.locator("input").count()).toBe(0);
       if (shots) await lanPage.screenshot({ path: join(shots, "unlock-settings-insecure-390.png"), animations: "disabled" });
       await remote.close();
+    });
+  } finally { await browser.close(); }
+}, 180_000);
+
+// Decision 0072, skills learned from the person's requests (SK-01–SK-10): the scripted model answers the learning pass through the fixture's hook.
+const addLine = { action: "save", name: "notes-add-line", title: "Add a line to a note", description: "Use when the person asks to add a line or item to a note in QA Notes.",
+  steps: "1. ox_computer_open_app QA Notes, then ox_computer_observe once.\n2. Type {text to add} into the note (the Note element) in one act.\n3. Check that changed is true; save with ControlOrMeta+s." };
+const fourSteps = (text: string) => [call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "n1" }, text }),
+  call("act", { action: "press", key: "Enter" })];
+async function eventually(check: () => Promise<boolean> | boolean, what: string, timeout = 5_000) {
+  for (const end = Date.now() + timeout; !await check(); await Bun.sleep(40)) if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
+}
+type NoteItem = { change: string; name: string; title: string; entry: number; undone: boolean };
+const skillNotes = async (api: Fixture["api"], id: number) => ((await (await api(`/api/conversations/${id}`)).json()) as { blocks: { kind: { type: string; items?: { skillNote?: NoteItem }[] } }[] })
+  .blocks.flatMap(block => block.kind.items ?? []).flatMap(item => item.skillNote ? [item.skillNote] : []);
+const profileText = async (host: Host, path: string) => { try { return await (await host.profile.openFile(path)).file.text(); } catch { return undefined; } };
+
+test("Skills from history SK-01/02/03/04 (decision 0072) a request with four real steps is learned after its reply, with a note; fewer steps, a temporary chat, a recent pass, the daily limit, personal details, taken names and a deleted chat learn nothing", async () => {
+  let answer: Record<string, unknown> | undefined = addLine, deleteNewest = false, call_: Fixture["api"] | undefined, release = () => {};
+  const replied = new Promise<void>(resolve => { release = resolve; });
+  const learn = async () => {
+    // The person deletes the chat (once its reply is in) while its pass runs.
+    if (deleteNewest && call_) {
+      await replied;
+      const newest = Math.max(...((await (await call_("/api/conversations")).json()) as { items: { id: number }[] }).items.map(item => item.id));
+      await call_(`/api/conversations/${newest}`, "DELETE");
+    }
+    return answer;
+  };
+  await fixture({ history: true, learn }, async ({ host, api, bridge, chat, learning, requests }) => {
+    call_ = api;
+    await bridge(ready, desktop());
+    // SK-02: three real steps (and a bookkeeping one) aren't enough.
+    let run = await chat([call("open_app", { app: "QA Notes" }), call("observe", { screenshot: false }), call("act", { action: "type", target: { element: "n1" }, text: " and milk" }),
+      { name: "ox_todo_list", arguments: { purpose: "Check the list" } }]);
+    await Bun.sleep(400);
+    expect(learning).toHaveLength(0);
+    // SK-01: four real steps; the pass runs after the reply and sees what was typed only as what it was.
+    run = await chat(fourSteps(" and eggs"));
+    const replies = requests.length;
+    await eventually(async () => (await skillNotes(api, run.id)).length === 1, "the Learned note");
+    expect(learning).toHaveLength(1);
+    expect(requests.length).toBe(replies);
+    expect(learning[0]!.text).toContain("ox_computer_act");
+    expect(learning[0]!.text).toContain("<text, 9 characters>");
+    expect(learning[0]!.text).not.toContain("and eggs");
+    expect(learning[0]!.system).toContain("Usually save nothing");
+    expect(await skillNotes(api, run.id)).toEqual([{ change: "learned", name: "notes-add-line", title: "Add a line to a note", entry: expect.any(Number), undone: false }]);
+    const skill = await profileText(host, "skills/notes-add-line/SKILL.md");
+    expect(skill).toContain("description: \"Use when the person asks to add a line or item to a note in QA Notes.\"");
+    expect(skill).toContain("# Add a line to a note");
+    expect(JSON.parse((await profileText(host, "skills/notes-add-line/references/learned.json"))!)).toMatchObject({ version: 1, from: "chats", chat: run.id, revision: 1, uses: 0 });
+    // SK-03: the same chat within 10 minutes: no second pass.
+    await chat(fourSteps(" and jam"), { conversation: run.id });
+    await Bun.sleep(400);
+    expect(learning).toHaveLength(1);
+    // SK-02: a temporary chat learns nothing.
+    const temporary = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" }, temporary: true })).json()) as { id: number }).id;
+    await chat(fourSteps(" and tea"), { conversation: temporary, plain: true });
+    await Bun.sleep(400);
+    expect(learning).toHaveLength(1);
+    // SK-04: secrets, personal details and typed text are refused: no skill, no note.
+    const leaks = [["an email address", "Send it to ada@example.com."], ["a card number", "Pay with 4111 1111 1111 1111."], ["a phone number", "Call +1 (415) 555-0134 first."],
+      ["a password or key", "Sign in with password: hunter22."], ["text the person typed", "Type and butter at the end."], ["a code or long number", "Enter 654321 when asked."]] as const;
+    for (const [index, [what, leak]] of leaks.entries()) {
+      answer = { ...addLine, name: `leak-${index}`, steps: `${addLine.steps}\n4. ${leak}` };
+      const leaked = await chat(fourSteps(" and butter"));
+      await eventually(() => learning.length === 2 + index, `the pass refusing ${what}`);
+      await Bun.sleep(150);
+      expect(await skillNotes(api, leaked.id)).toEqual([]);
+      expect(await profileText(host, `skills/leak-${index}/SKILL.md`)).toBeUndefined();
+    }
+    // A learned skill never takes a built-in or existing name, and only a skill learned from chats can be updated.
+    for (const [name, action, why] of [["checkout", "save", "taken"], ["notes-add-line", "save", "exists"], ["visualize", "update", "not_learned"]] as const) {
+      answer = { ...addLine, name, action };
+      const tried = await chat(fourSteps(" and salt"));
+      await eventually(async () => { await host.logs.flush(); return host.logs.snapshot().some(row => row.category === "skills" && row.message.startsWith(`refused chat=${tried.id} `)); },
+        `the pass refusing ${name}`);
+      await host.logs.flush();
+      expect(host.logs.snapshot().find(row => row.category === "skills" && row.message.startsWith(`refused chat=${tried.id} `))?.message).toContain(`why=${why}`);
+      expect(await skillNotes(api, tried.id)).toEqual([]);
+    }
+    expect(await profileText(host, "skills/notes-add-line/SKILL.md")).toContain("# Add a line to a note");
+    await host.logs.flush();
+    const refused = host.logs.snapshot().filter(row => row.category === "skills").map(row => row.message).filter(line => line.startsWith("refused") && line.includes("why=personal"));
+    expect(refused).toHaveLength(leaks.length);
+    for (const [index, [what]] of leaks.entries()) expect(refused[index]).toContain(what.replace(/ /g, "_"));
+    // A chat deleted while its pass runs gets no skill (nothing left to note it in).
+    deleteNewest = true;
+    answer = { ...addLine, name: "gone-chat" };
+    const removedChat = await chat(fourSteps(" and flour"));
+    release();
+    await eventually(async () => { await host.logs.flush(); return host.logs.snapshot().some(row => row.category === "skills" && row.message.startsWith(`refused chat=${removedChat.id} `)); },
+      "the pass refusing a deleted chat");
+    await host.logs.flush();
+    expect(host.logs.snapshot().find(row => row.category === "skills" && row.message.startsWith(`refused chat=${removedChat.id} `))?.message).toContain("why=gone");
+    expect(await profileText(host, "skills/gone-chat/SKILL.md")).toBeUndefined();
+    deleteNewest = false;
+    // SK-03: the daily limit.
+    const { historyLimits } = await import("../../../../../packages/agent/src/adapters/linux/history-skills");
+    const daily = historyLimits.daily;
+    historyLimits.daily = learning.length;
+    try {
+      answer = { ...addLine, name: "over-the-limit" };
+      const late = await chat(fourSteps(" and rice"));
+      await Bun.sleep(400);
+      expect(learning).toHaveLength(1 + leaks.length + 3 + 1);
+      expect(await skillNotes(api, late.id)).toEqual([]);
+      await host.logs.flush();
+      expect(host.logs.snapshot().some(row => row.category === "skills" && row.message === `skipped chat=${late.id} reason=daily`)).toBe(true);
+    } finally { historyLimits.daily = daily; }
+  });
+}, 120_000);
+
+test("Skills from history SK-05/06/07/09 (decision 0072) a fitting request gets the skill's steps and counts a use; Settings lists it; off or deleted it isn't attached; a failed step improves it; Undo puts back the earlier version or removes the skill", async () => {
+  let answer: Record<string, unknown> | undefined = addLine;
+  await fixture({ history: true, learn: () => answer }, async ({ host, api, local, bridge, chat, learning, requests }) => {
+    await bridge(ready, desktop());
+    const first = await chat(fourSteps(" and eggs"));
+    await eventually(async () => (await skillNotes(api, first.id)).length === 1, "the Learned note");
+    answer = { action: "none" };
+    const system = (request: { messages: { role: string; content: unknown }[] }) => plain(request.messages.find(message => message.role === "system")?.content);
+    const fit = "Add a line to my groceries note in QA Notes";
+    // SK-06: a request that fits carries the skill's steps; one that doesn't carries none; both keep the catalog.
+    let mark = requests.length;
+    await chat([call("open_app", { app: "QA Notes" })], { say: fit });
+    expect(requests.slice(mark).every(request => system(request).includes("<learned_skill name=\"notes-add-line\" title=\"Add a line to a note\">"))).toBe(true);
+    expect(system(requests.at(-1)!)).toContain("Type {text to add} into the note");
+    mark = requests.length;
+    await chat([call("open_app", { app: "QA Notes" })], { say: "What's the weather like in Paris tomorrow?" });
+    expect(requests.slice(mark).some(request => system(request).includes("<learned_skill name="))).toBe(false);
+    expect(system(requests.at(-1)!)).toContain("<name>notes-add-line</name>");
+    // SK-07: the fitting request counted one use; Settings lists the skill as learned from chats.
+    await eventually(async () => JSON.parse((await profileText(host, "skills/notes-add-line/references/learned.json"))!).uses === 1, "the use count");
+    const row = async () => ((await (await api("/api/skills")).json()) as { skills: { name: string }[] }).skills.find(item => item.name === "notes-add-line");
+    expect(await row()).toMatchObject({ learned: { from: "chats", uses: 1, at: expect.any(String) }, deletable: true, enabled: true });
+    // Turned off, it isn't attached.
+    expect((await local("/api/skills/notes-add-line/enabled", "PUT", { enabled: false })).status).toBe(200);
+    mark = requests.length;
+    await chat([call("open_app", { app: "QA Notes" })], { say: fit });
+    expect(requests.slice(mark).some(request => system(request).includes("<learned_skill name="))).toBe(false);
+    expect((await local("/api/skills/notes-add-line/enabled", "PUT", { enabled: true })).status).toBe(200);
+    // SK-09: a fitting request with a failed step runs a pass though it took few steps, and improves the skill: "Updated".
+    answer = { ...addLine, action: "update", steps: `${addLine.steps}\n4. If typing doesn't change the note, click inside its text first.` };
+    const repaired = await chat([call("open_app", { app: "QA Notes" }), call("act", { action: "click", target: { element: "gone" } })], { say: fit });
+    await eventually(async () => (await skillNotes(api, repaired.id)).length === 1, "the Updated note");
+    expect(learning.at(-1)!.text).toContain("This request used these learned skills, and a step failed");
+    expect(await profileText(host, "skills/notes-add-line/SKILL.md")).toContain("click inside its text first");
+    const updated = (await skillNotes(api, repaired.id))[0]!;
+    expect(updated).toMatchObject({ change: "updated", name: "notes-add-line", undone: false });
+    // SK-05: Undo on "Updated" puts back the earlier version; a second Undo has nothing to undo.
+    expect((await api(`/api/conversations/${repaired.id}/skill-undo`, "POST", { entry: updated.entry })).status).toBe(200);
+    expect(await profileText(host, "skills/notes-add-line/SKILL.md")).not.toContain("click inside its text first");
+    expect(await profileText(host, "skills/notes-add-line/SKILL.md")).toContain("# Add a line to a note");
+    expect(await skillNotes(api, repaired.id)).toEqual([{ ...updated, undone: true }]);
+    expect((await api(`/api/conversations/${repaired.id}/skill-undo`, "POST", { entry: updated.entry })).status).toBe(409);
+    // Undo on the first chat's "Learned" note now: the skill has changed since, so it stays.
+    const firstNote = (await skillNotes(api, first.id))[0]!;
+    expect((await api(`/api/conversations/${first.id}/skill-undo`, "POST", { entry: firstNote.entry })).status).toBe(409);
+    expect(await profileText(host, "skills/notes-add-line/SKILL.md")).toContain("# Add a line to a note");
+    expect((await skillNotes(api, first.id))[0]!.undone).toBe(false);
+    // SK-05: Undo on "Learned" removes the skill it made.
+    answer = { ...addLine, name: "notes-new-note", title: "Start a new note", description: "Use when the person asks to start a new note in QA Notes." };
+    const second = await chat(fourSteps(" and tea"));
+    await eventually(async () => (await skillNotes(api, second.id)).length === 1, "the second Learned note");
+    const learned = (await skillNotes(api, second.id))[0]!;
+    expect((await api(`/api/conversations/${second.id}/skill-undo`, "POST", { entry: learned.entry })).status).toBe(200);
+    expect(await profileText(host, "skills/notes-new-note/SKILL.md")).toBeUndefined();
+    expect(await skillNotes(api, second.id)).toEqual([{ ...learned, undone: true }]);
+    // The person edits the skill in Settings: Undo leaves it, and a pass doesn't overwrite it.
+    answer = { ...addLine, name: "notes-new-note", title: "Start a new note", description: "Use when the person asks to start a new note in QA Notes." };
+    const third = await chat(fourSteps(" and rice"));
+    await eventually(async () => (await skillNotes(api, third.id)).length === 1, "the third Learned note");
+    expect((await local("/api/skills/notes-new-note", "PUT", { description: "Use when the person asks to start a new note in QA Notes.",
+      instructions: "# Start a new note\n\n1. Press ControlOrMeta+n in QA Notes, then type the title." })).status).toBe(200);
+    expect((await api(`/api/conversations/${third.id}/skill-undo`, "POST", { entry: (await skillNotes(api, third.id))[0]!.entry })).status).toBe(409);
+    expect(await profileText(host, "skills/notes-new-note/SKILL.md")).toContain("ControlOrMeta+n");
+    answer = { ...addLine, action: "update", name: "notes-new-note", title: "Start a new note", description: "Use when the person asks to start a new note in QA Notes." };
+    const edited = await chat([call("open_app", { app: "QA Notes" }), call("act", { action: "click", target: { element: "gone" } })], { say: "Start a new note in QA Notes" });
+    await eventually(async () => { await host.logs.flush(); return host.logs.snapshot().some(row => row.category === "skills" && row.message.startsWith(`refused chat=${edited.id} `)); },
+      "the pass refusing an edited skill");
+    await host.logs.flush();
+    expect(host.logs.snapshot().find(row => row.category === "skills" && row.message.startsWith(`refused chat=${edited.id} `))?.message).toContain("why=edited");
+    expect(await profileText(host, "skills/notes-new-note/SKILL.md")).toContain("ControlOrMeta+n");
+    answer = { action: "none" };
+    // A copy under another name (its learned.json along) isn't one learned from chats: not listed so, not attached.
+    const copy = (text: string) => text.replace("name: notes-add-line", "name: my-notes");
+    await host.profile.writeFile("skills/my-notes/SKILL.md", copy((await profileText(host, "skills/notes-add-line/SKILL.md"))!));
+    await host.profile.writeFile("skills/my-notes/references/learned.json", (await profileText(host, "skills/notes-add-line/references/learned.json"))!);
+    const copied = ((await (await api("/api/skills")).json()) as { skills: { name: string; learned?: unknown }[] }).skills.find(item => item.name === "my-notes");
+    expect(copied).toBeDefined();
+    expect(copied!.learned).toBeUndefined();
+    // SK-07: deleted, it's gone and isn't attached.
+    expect((await local("/api/skills/notes-add-line", "DELETE")).status).toBe(200);
+    expect(await row()).toBeUndefined();
+    mark = requests.length;
+    await chat([call("open_app", { app: "QA Notes" })], { say: fit });
+    expect(requests.slice(mark).some(request => system(request).includes("<learned_skill name=\"notes-add-line\""))).toBe(false);
+    expect(requests.slice(mark).some(request => system(request).includes("my-notes\" title"))).toBe(false);
+  });
+}, 120_000);
+
+test("Skills from history SK-08 (decision 0072) the proactive look at the last day's requests writes one skill for a kind that came twice, with its note in the newer chat; one request alone asks nothing", async () => {
+  let answer: Record<string, unknown> | undefined;
+  await fixture({ history: true, rich: true, learn: () => answer }, async ({ host, api, bridge, chat, learning }) => {
+    await bridge(ready, desktop());
+    const two = (text: string) => [call("open_app", { app: "QA Notes" }), call("act", { action: "type", target: { x: 0.3, y: 0.3 }, text })];
+    const older = await chat(two(" and eggs"), { say: "Add eggs to my groceries note" });
+    await host.profile.reviewLearnedSkills();
+    expect(learning).toHaveLength(0);
+    const newer = await chat(two(" and milk"), { say: "Add milk to the groceries note too" });
+    answer = { ...addLine, chat: newer.id };
+    // A chat left out of the person's other chats (recall off) isn't read.
+    expect((await api(`/api/conversations/${older.id}`, "PATCH", { recall: false })).status).toBe(200);
+    await host.profile.reviewLearnedSkills();
+    expect(learning).toHaveLength(0);
+    expect((await api(`/api/conversations/${older.id}`, "PATCH", { recall: true })).status).toBe(200);
+    await host.profile.reviewLearnedSkills();
+    expect(learning).toHaveLength(1);
+    expect(learning[0]!.system).toContain("came twice or more");
+    expect(learning[0]!.text).toContain(`Chat ${older.id}:`);
+    expect(learning[0]!.text).toContain(`Chat ${newer.id}:`);
+    expect(await skillNotes(api, older.id)).toEqual([]);
+    expect(await skillNotes(api, newer.id)).toMatchObject([{ change: "learned", name: "notes-add-line" }]);
+    expect(JSON.parse((await profileText(host, "skills/notes-add-line/references/learned.json"))!)).toMatchObject({ from: "chats", chat: newer.id });
+  });
+}, 60_000);
+
+test("Skills from history SK-10 (decision 0072) with the gate off: no pass, no note, no attached steps, no Undo", async () => {
+  await fixture({ history: false, learn: () => addLine }, async ({ api, bridge, chat, learning, requests }) => {
+    await bridge(ready, desktop());
+    const run = await chat(fourSteps(" and eggs"), { say: "Add a line to my groceries note in QA Notes" });
+    await Bun.sleep(500);
+    expect(learning).toEqual([]);
+    expect(await skillNotes(api, run.id)).toEqual([]);
+    expect(requests.some(request => plain(request.messages.find((message: { role: string }) => message.role === "system")?.content).includes("<learned_skill name="))).toBe(false);
+    expect((await api(`/api/conversations/${run.id}/skill-undo`, "POST", { entry: 1 })).status).toBe(404);
+  });
+}, 60_000);
+
+test("Skills from history SK-11 (decision 0072) the Learned note with Undo and Settings › Skills read right on a phone and a desktop, in English and Chinese, light and dark; Undo works by tap", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const shots = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    await fixture({ rich: true, shell: true, history: true, learn: () => addLine }, async ({ host, origin, api, localCookie, bridge, chat, requests }) => {
+      await bridge(ready, desktop());
+      const [name, ...value] = localCookie.split("=");
+      const open = async (width: number, language: "en" | "zh-Hans", colorScheme: "light" | "dark") => {
+        const context = await browser.newContext({ viewport: { width, height: 860 }, serviceWorkers: "block", colorScheme, ...width < 600 ? { hasTouch: true, isMobile: true } : {} });
+        await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+        const page = await context.newPage();
+        await page.goto(origin); await page.evaluate(lang => localStorage.setItem("ox.language", lang), language); await page.reload();
+        const start = page.getByTestId("onboarding-start");
+        if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+        return { context, page };
+      };
+      const learned = await chat(fourSteps(" and eggs"), { say: "Add eggs to my groceries note in QA Notes" });
+      await eventually(async () => (await skillNotes(api, learned.id)).length === 1, "the Learned note");
+      const cases = [[390, "en", "light"], [390, "zh-Hans", "dark"], [1280, "en", "dark"], [1280, "zh-Hans", "light"]] as const;
+      for (const [width, language, scheme] of cases) {
+        const en = language === "en", { context, page } = await open(width, language, scheme);
+        await page.goto(`${origin}/#/c/${learned.id}`); await page.reload();
+        const note = page.getByTestId("skill-note");
+        await note.waitFor();
+        if (shots) await page.screenshot({ path: join(shots, `skill-note-${width}-${language}-${scheme}.png`), animations: "disabled" });
+        expect(await note.locator(".skill-note-text").innerText()).toBe(en ? "Learned: Add a line to a note" : "学会了：Add a line to a note");
+        expect(await note.getByTestId("skill-note-undo").innerText()).toBe(en ? "Undo" : "撤销");
+        // Under the reply and inside its column (Undo wraps below the words in a narrow one), its Undo a tap target.
+        const box = (await note.boundingBox())!, undo = (await note.getByTestId("skill-note-undo").boundingBox())!;
+        expect(undo.x).toBeGreaterThanOrEqual(box.x);
+        expect(undo.x + undo.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+        expect(undo.height).toBeGreaterThanOrEqual(22);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await page.evaluate(() => { location.hash = "#/settings/skills"; });
+        const section = page.locator('[data-testid="skills-section"][data-section="learned"]');
+        await section.waitFor();
+        expect(await section.locator("h3").innerText()).toBe(en ? "Learned from your chats" : "聊天中学会的");
+        expect(await section.locator(".skills-note").innerText()).toBe(en ? "Saved from your requests and the sites read for you, so similar requests take fewer steps. Turn one off or delete it any time."
+          : "从你的请求和帮你查过的网站中记下的做法，类似的事下次步骤更少。随时可以关掉或删除。");
+        expect(await section.locator('[data-skill="notes-add-line"]').getByTestId("skill-used").innerText()).toBe(en ? "Not used yet · Learned just now" : "还没用过 · 刚刚学会");
+        expect(await section.locator('[data-skill="notes-add-line"] .permission-row-title').innerText()).toBe("Add a line to a note");
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        if (shots) await page.screenshot({ path: join(shots, `skill-settings-${width}-${language}-${scheme}.png`), animations: "disabled" });
+        await context.close();
+      }
+      // The note doesn't take the reply's place in the recent-chats summary other chats get.
+      const later = await chat([call("open_app", { app: "QA Notes" })]);
+      void later;
+      expect(plain(requests.at(-1)!.messages.find((message: { role: string }) => message.role === "system")?.content))
+        .toMatch(new RegExp(`I answered: RESULT [0-9a-f]+`));
+      // Undo by tap on a phone: the line says it was undone, and the skill is gone.
+      const { context, page } = await open(390, "en", "light");
+      await page.goto(`${origin}/#/c/${learned.id}`); await page.reload();
+      await page.getByTestId("skill-note-undo").tap();
+      await page.locator('[data-testid="skill-note"].undone').waitFor();
+      expect(await page.getByTestId("skill-note").locator(".skill-note-text").innerText()).toBe("Undone: Add a line to a note");
+      expect(await page.getByTestId("skill-note-undo").count()).toBe(0);
+      expect(await profileText(host, "skills/notes-add-line/SKILL.md")).toBeUndefined();
+      if (shots) await page.screenshot({ path: join(shots, "skill-note-390-en-light-undone.png"), animations: "disabled" });
+      await context.close();
     });
   } finally { await browser.close(); }
 }, 180_000);

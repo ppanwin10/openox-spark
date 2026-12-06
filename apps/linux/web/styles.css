@@ -409,6 +409,12 @@ textarea.field { resize: vertical; }
 .follow-note.blocked .follow-note-name svg, .follow-note.failed .follow-note-name svg { color: var(--warning, #b25e09); }
 .follow-note-text { margin-top: 2px !important; font-size: 15px; line-height: 22px; }
 .follow-note-actions { margin-top: 10px; flex-wrap: wrap; }
+/* Decision 0072: a skill learned or updated from this chat, quiet, with Undo. */
+.skill-note { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.skill-note svg { flex: none; color: var(--accent); }
+.skill-note-undo { border: 0; background: none; padding: 2px 4px; margin: -2px 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; }
+.skill-note-undo:disabled { opacity: .5; cursor: default; }
+.skill-note.undone svg { color: var(--text-secondary); }
 .reply-actions { display: flex; gap: 2px; margin: -18px 0 0 -6px; }
 .icon-button.action { width: 32px; height: 32px; color: var(--text-secondary); }
 @media (hover: hover) { .icon-button.action:hover { color: var(--text); } }

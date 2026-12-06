@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
-import { appNavigationOf, appShellEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
+import { appNavigationOf, appShellEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { machineURL } from "./host";
@@ -340,6 +340,13 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     if (browserJobsEnabled() && body.cancel !== true) host.renewTask(id);
     host.profile.respond(id, String(body.promptId ?? ""), body.cancel === true ? { cancel: true } : values ? { values } : String(body.answer ?? ""));
     return json({ answered: true });
+  }
+  if (method === "POST" && action === "skill-undo" && skillsFromHistoryEnabled()) {
+    // Decision 0072: Undo on the chat's "Learned" or "Updated" note.
+    const body = await payload<{ entry?: unknown }>(request);
+    if (typeof body.entry !== "number" || !Number.isSafeInteger(body.entry) || body.entry < 0) throw new HTTPError(400, "Choose a note");
+    if (!await host.profile.undoSkillNote(id, body.entry)) throw new HTTPError(409, "This skill has changed since; change it in Settings › Skills.");
+    return json({ undone: true });
   }
   if (method === "POST" && action === "read") { await host.profile.markRead(id); return json({ read: true }); }
   if (method === "POST" && action === "attachments") {

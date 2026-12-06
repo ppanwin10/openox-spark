@@ -45,6 +45,17 @@ const previewLimit = 4_000;
 const hiddenKinds = new Set(["pi.reset", "pi.compaction"]);
 /** Decision 0057: a message from the Host in a chat (a follow-through is blocked or ended); shown, not part of the model's context. */
 export const followNoticeKind = "ox.follow.notice";
+/** Decision 0072: a skill learned or updated from this chat, or its undo, shown in the chat but not part of the model's context. */
+export const skillNoteKind = "ox.skill.note";
+export type SkillNote = { change: "learned" | "updated" | "undone"; name: string; title: string; revision: number; savedAt?: string; hash?: string; of?: number; at: number };
+export function skillNoteOf(entry: EntryRecord): SkillNote | undefined {
+  const data = entry.kind === skillNoteKind && entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) ? (entry.data as Record<string, unknown>).skill : undefined;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+  const note = data as Record<string, unknown>;
+  return ["learned", "updated", "undone"].includes(note.change as string) && typeof note.name === "string" && typeof note.title === "string" && Number.isInteger(note.revision)
+    && (note.of === undefined || Number.isInteger(note.of)) && (note.savedAt === undefined || typeof note.savedAt === "string")
+    && (note.hash === undefined || typeof note.hash === "string") && typeof note.at === "number" ? note as unknown as SkillNote : undefined;
+}
 const attachment = /^\[Attachment: (.+)\]$/;
 
 const date = (milliseconds: number) => milliseconds / 1000 - referenceSeconds;
@@ -246,6 +257,15 @@ class Blocks {
     this.item(`notice:${record.id}`, { followThrough: data });
     this.closeContent();
   }
+  /** Decision 0072: "Learned: …" or "Updated: …" with Undo, or that it was undone. */
+  skillNote(record: EntryRecord, undone: ReadonlySet<number>) {
+    const note = skillNoteOf(record);
+    if (!note || note.change === "undone") return;
+    this.closeTrace(); this.closeContent();
+    this.at(note.at);
+    this.item(`skill:${record.id}`, { skillNote: { change: note.change, name: note.name, title: note.title, entry: record.id as number, undone: undone.has(record.id as number) } });
+    this.closeContent();
+  }
   stopped(seed: string) { this.closeTrace(); this.item(`${seed}:aborted`, { text: "Stopped." }, true); }
   finish() { this.closeTrace(); return this.blocks; }
 }
@@ -258,8 +278,10 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
   const seeds = new Set<string>();
   let publicMode = false;
   const unique = (seed: string) => { let value = seed; for (let copy = 1; seeds.has(value); copy++) value = `${seed}#${copy}`; seeds.add(value); return value; };
+  const undone = new Set(entries.flatMap(entry => { const note = skillNoteOf(entry); return note?.change === "undone" && note.of !== undefined ? [note.of] : []; }));
   for (const entry of entries) {
     if (entry.kind === followNoticeKind) { builder.notice(entry); continue; }
+    if (entry.kind === skillNoteKind) { builder.skillNote(entry, undone); continue; }
     if (!displayed(entry)) continue;
     entry.model!.forEach((message, index) => {
       builder.at(message.timestamp);
