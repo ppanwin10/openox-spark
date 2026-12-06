@@ -295,54 +295,137 @@ enum MacUnlock {
         return (try? record.verifyPassword(password)) != nil
     }
 
-    /// Wakes the display, types the password at the lock screen with the keys of the current layout, presses Return,
-    /// and waits up to eight seconds for the Mac to report it's unlocked. The lock is checked again before every key and before Return:
-    /// if the Mac unlocks some other way first (Touch ID, a Watch, the person), it stops at once, so no key of the password reaches an app.
-    /// Decision 0059: `given` is a password typed on a paired device to unlock the Mac once. It's checked against the account first (a wrong one
-    /// is never typed), it's never kept, and the unlock is the person's, so it isn't marked as OpenOx's own.
-    static func unlock(with given: String? = nil) async -> [String: Any] {
+    /// Decision 0070: a device opened the screen of a locked Mac whose display sleeps; it's woken as a key press would, so its lock screen shows.
+    static func wakeDisplay() {
+        var activity: IOPMAssertionID = 0
+        guard IOPMAssertionDeclareUserActivity("OpenOx is showing this Mac's lock screen" as CFString, kIOPMUserActiveLocal, &activity) == kIOReturnSuccess else { return }
+        IOPMAssertionRelease(activity)
+    }
+
+    #if DEBUG
+    /// Automation (LS-08): a pretend lock screen that opens after Return has been pressed `opensAfter` times, with the password taken as right;
+    /// every step is recorded instead of acting on the Mac.
+    final class Rehearsal {
+        let opensAfter: Int
+        /// Instead, it opens at this step's nth time (a slow unlock: the first Return's, during the second try), whatever the Returns.
+        let opensAt: (step: String, count: Int)?
+        var returns = 0
+        var opened = false
+        var steps: [String] = []
+        init(opensAfter: Int, opensAt: (step: String, count: Int)? = nil) { self.opensAfter = opensAfter; self.opensAt = opensAt }
+        var locked: Bool { opensAt == nil ? returns < opensAfter : !opened }
+    }
+    nonisolated(unsafe) static var rehearsal: Rehearsal?
+    #endif
+    private static var rehearsing: Bool {
+        #if DEBUG
+        return rehearsal != nil
+        #else
+        return false
+        #endif
+    }
+    private static func isLocked() -> Bool {
+        #if DEBUG
+        if let rehearsal { return rehearsal.locked }
+        #endif
+        return ComputerBridge.screenLocked()
+    }
+    private static func displayAsleep() -> Bool { !rehearsing && CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
+    private static func checks(_ password: String) -> Bool { rehearsing || verify(password) }
+    /// One key, pressed and let go (recorded instead in a rehearsal).
+    private static func tap(_ code: CGKeyCode, flags: CGEventFlags = [], step: String) {
+        #if DEBUG
+        if let rehearsal {
+            rehearsal.steps.append(step)
+            if code == CGKeyCode(kVK_Return) { rehearsal.returns += 1 }
+            if let at = rehearsal.opensAt, at.step == step, rehearsal.steps.filter({ $0 == step }).count == at.count { rehearsal.opened = true }
+            return
+        }
+        #endif
+        press(code, flags: flags)
+    }
+
+    /// Wakes the display, gives the lock screen time to come up, types the password with the keys of the current layout and presses Return. The lock is
+    /// checked again before every key and before Return: if the Mac unlocks some other way first (Touch ID, a Watch, the person), it stops at once, so no
+    /// key of the password reaches an app. Decision 0059: `given` is a password typed on a paired device to unlock the Mac once. It's checked against the
+    /// account first (a wrong one is never typed), it's never kept, and the unlock is the person's, so it isn't marked as OpenOx's own.
+    /// Decision 0070, `careful` (the Host's app shell): it waits until the display is awake, clears the password field first, and if the Mac is still locked
+    /// 4 s after Return it types once more (the password was checked, so only lost keys can cause that). An unlock seen before the second Return is the
+    /// first try's, slow.
+    static func unlock(with given: String? = nil, careful: Bool = false) async -> [String: Any] {
         let already: [String: Any] = ["ok": false, "error": "already_unlocked"]
-        guard ComputerBridge.screenLocked() else { return already }
-        guard AXIsProcessTrusted() else { return ["ok": false, "error": "no_accessibility"] }
+        guard isLocked() else { return already }
+        guard rehearsing || AXIsProcessTrusted() else { return ["ok": false, "error": "no_accessibility"] }
         let password: String
         if let given {
-            guard !given.isEmpty, verify(given) else { return ["ok": false, "error": "wrong_password"] }
+            guard !given.isEmpty, checks(given) else { return ["ok": false, "error": "wrong_password"] }
             password = given
         } else {
             guard let saved = Self.password() else { return ["ok": false, "error": "no_password"] }
             password = saved
         }
+        let asleep = displayAsleep()
         var activity: IOPMAssertionID = 0
-        IOPMAssertionDeclareUserActivity("OpenOx is unlocking this Mac" as CFString, kIOPMUserActiveLocal, &activity)
+        if !rehearsing { IOPMAssertionDeclareUserActivity("OpenOx is unlocking this Mac" as CFString, kIOPMUserActiveLocal, &activity) }
         defer { if activity != 0 { IOPMAssertionRelease(activity) } }
-        try? await Task.sleep(for: .milliseconds(1_200))
-        guard ComputerBridge.screenLocked() else { return already }
-        typing = true
-        defer { typing = false }
-        // A Shift tap brings up the password field without typing anything into it.
-        press(CGKeyCode(kVK_Shift), flags: [])
-        try? await Task.sleep(for: .milliseconds(400))
+        // OpenOx is in the background while the Mac is locked: App Nap mustn't stretch the waits while it types.
+        let busy = careful ? ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "OpenOx is unlocking this Mac") : nil
+        defer { if let busy { ProcessInfo.processInfo.endActivity(busy) } }
+        #if DEBUG
+        rehearsal?.steps.append("wake")
+        #endif
+        if careful {
+            // The display first, then time for the lock screen to come up: longer after a display that was asleep.
+            for _ in 0..<30 where displayAsleep() { try? await Task.sleep(for: .milliseconds(100)) }
+            try? await Task.sleep(for: .milliseconds(asleep ? 1_500 : 700))
+        } else {
+            try? await Task.sleep(for: .milliseconds(1_200))
+        }
+        guard isLocked() else { return already }
         let keys = layoutKeys()
-        for character in password {
-            guard ComputerBridge.screenLocked() else { return already }
-            if let (code, shift) = keys[character] { press(code, flags: shift ? .maskShift : []) } else { typeUnicode(String(character)) }
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        guard ComputerBridge.screenLocked() else { return already }
-        press(CGKeyCode(kVK_Return), flags: [])
-        typing = false
-        for _ in 0..<40 {
-            try? await Task.sleep(for: .milliseconds(200))
-            if !ComputerBridge.screenLocked() {
-                if given == nil {
-                    openedAt = Date()
-                    touched = false
+        let tries = careful ? 2 : 1
+        defer { typing = false }
+        for attempt in 1...tries {
+            let opened = { attempt == 1 ? already : unlocked(given, tries: attempt - 1, careful: careful) }
+            guard isLocked() else { return opened() }
+            typing = true
+            // A Shift tap brings up the password field without typing anything into it.
+            tap(CGKeyCode(kVK_Shift), step: "shift")
+            try? await Task.sleep(for: .milliseconds(400))
+            // Text typed at the lock screen before (from a device, or a try cut short) would join the password: the field is cleared first.
+            if careful {
+                for _ in 0..<(password.count + 8) {
+                    guard isLocked() else { return opened() }
+                    tap(CGKeyCode(kVK_Delete), step: "delete")
+                    try? await Task.sleep(for: .milliseconds(6))
                 }
-                return ["ok": true]
             }
+            for character in password {
+                guard isLocked() else { return opened() }
+                if let (code, shift) = keys[character] { tap(code, flags: shift ? .maskShift : [], step: "key") }
+                else if rehearsing { tap(0, step: "key") } else { typeUnicode(String(character)) }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            guard isLocked() else { return opened() }
+            tap(CGKeyCode(kVK_Return), step: "return")
+            typing = false
+            for _ in 0..<(attempt < tries ? 20 : 40) {
+                try? await Task.sleep(for: .milliseconds(200))
+                if !isLocked() { return unlocked(given, tries: attempt, careful: careful) }
+            }
+            // Still locked: a password that's no longer the account's is told apart from a miss this time (the lock screen was slow, say), which keeps it.
+            guard checks(password) else { return ["ok": false, "error": "wrong_password"] }
         }
-        // Still locked: a password that's no longer the account's is told apart from a miss this time (the lock screen was slow, say), which keeps it.
-        return ["ok": false, "error": verify(password) ? "not_unlocked" : "wrong_password"]
+        return ["ok": false, "error": "not_unlocked"]
+    }
+
+    /// OpenOx's own unlock (the saved password) is marked, so it locks the Mac again once nothing needs it (0058); a device's is the person's.
+    private static func unlocked(_ given: String?, tries: Int, careful: Bool) -> [String: Any] {
+        if given == nil {
+            openedAt = Date()
+            touched = false
+        }
+        return careful ? ["ok": true, "tries": tries] : ["ok": true]
     }
 
     /// ⌃⌘Q, the system's Lock Screen shortcut, on the key that types Q with ⌘ held in the current layout (shortcuts use the layout's ⌘ table,
@@ -382,7 +465,7 @@ enum MacUnlock {
 
     /// Which key (and whether Shift) types each character in the current keyboard layout, so the lock screen gets real key presses;
     /// `command`: with ⌘ held, as shortcuts are matched.
-    private static func layoutKeys(command: Bool = false) -> [Character: (CGKeyCode, Bool)] {
+    static func layoutKeys(command: Bool = false) -> [Character: (CGKeyCode, Bool)] {
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
               let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return [:] }
         let data = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue() as Data

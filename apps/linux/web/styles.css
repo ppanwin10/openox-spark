@@ -1681,6 +1681,24 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .desktop-lock-form .button { height: 40px; min-height: 40px; border-radius: 12px; }
 .desktop-lock-status { margin: 0; min-height: 18px; font-size: 13px; line-height: 18px; color: rgba(255, 255, 255, 0.82); }
 .desktop-lock-status[data-error] { color: #FFB4AB; }
+/* Decision 0070: the Mac's own lock screen shows under a slim bar that says it's locked, with Unlock from here. */
+.desktop-lock-bar { position: absolute; top: 10px; left: 50%; z-index: 3; transform: translateX(-50%); display: flex; align-items: center; gap: 8px;
+  width: max-content; max-width: calc(100% - 20px); padding: 6px 6px 6px 12px; border-radius: 999px; background: rgb(28 28 30 / 0.82); color: #fff;
+  font-size: 13px; line-height: 18px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.35); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.desktop-lock-bar[hidden] { display: none; }
+.desktop-lock-bar-icon { display: grid; place-items: center; flex: none; }
+.desktop-lock-bar-text { min-width: 0; }
+.desktop-lock-bar-unlock { flex: none; min-height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: #fff; color: #000; font: 600 13px/1 var(--font-rounded);
+  cursor: pointer; -webkit-tap-highlight-color: transparent; }
+@media (max-width: 599px) { .desktop-lock-bar { top: 8px; font-size: 12px; line-height: 16px; } }
+/* Show and Hide on a password field: inside the field's end, on the lock panel and in the dialogs. */
+.desktop-lock-field, .reveal-field { position: relative; display: flex; flex: 1; min-width: 0; }
+.desktop-lock-field .desktop-lock-input { width: 100%; padding-right: 64px; }
+.reveal-field > .field { width: 100%; padding-right: 64px; }
+.reveal-button { position: absolute; top: 50%; right: 6px; transform: translateY(-50%); min-height: 30px; padding: 0 10px; border: 0; border-radius: 8px;
+  background: transparent; color: inherit; font: 600 13px/1 var(--font-rounded); opacity: 0.8; cursor: pointer; }
+.reveal-button:hover { opacity: 1; background: rgb(127 127 127 / 0.14); }
+.reveal-button[aria-pressed="true"] { opacity: 1; }
 .computer-card .desktop-stage[data-locked] { aspect-ratio: auto; min-height: 280px; }
 /* Decision 0052: several displays keep their arrangement; a hairline separates displays that touch. */
 [data-many] > .desktop-frame { outline: 1px solid rgb(255 255 255 / 0.18); outline-offset: -1px; }
@@ -3240,6 +3258,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-app-shell] .settings-dialog.muse-settings .settings-head { padding-top: 12px; min-height: 72px; }
   :root[data-app-shell] .settings-dialog.muse-settings .settings-body { padding-bottom: calc(var(--app-safe-bottom) + 24px); }
   :root[data-app-shell] dialog.dialog[open]:not(.sheet, .feed-image-viewer) { top: var(--app-safe-top); bottom: var(--app-safe-bottom); max-height: calc(100dvh - var(--app-safe-top) - var(--app-safe-bottom) - 24px); }
+  /* Decision 0070 (found on the iPhone): with the keyboard up, a dialog sits in the space above it, so its buttons aren't hidden behind the keyboard */
+  :root[data-app-shell][data-keyboard] dialog.dialog[open]:not(.sheet, .feed-image-viewer) { bottom: calc(100% - var(--app-height, 100%) + 8px);
+    max-height: calc(var(--app-height, 100dvh) - var(--app-safe-top) - 20px); }
   /* The full-screen viewers keep their own height (their bars already clear the status bar), as does the product panel where it's a side panel */
   :root[data-app-shell] .dialog.sheet:not(.file-viewer, .diagram-viewer, .product-panel) { max-height: calc(100dvh - var(--app-safe-top) - 12px); padding-bottom: var(--app-safe-bottom); }
 }

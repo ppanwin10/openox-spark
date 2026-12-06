@@ -1,4 +1,4 @@
-import { api, APIError, failed, formDialog, privateConnection, toast } from "./client";
+import { api, APIError, failed, formDialog, privateConnection, revealButton, toast } from "./client";
 import { ControlView, type ControlInput } from "./control-view";
 import type { PageHost } from "./capabilities";
 import { callout, cardChip, cardHead, setChip } from "./computer-card";
@@ -64,7 +64,7 @@ export async function saveMacPassword(name: string) {
     return false;
   }
   const saved = await formDialog({ title: t("unlockSaveTitle"), message: t("unlockSaveBody"), testID: "unlock-dialog", confirm: t("unlockSaveConfirm"),
-    fields: [{ name: "password", label: t("unlockPasswordLabel"), kind: "password", testID: "unlock-password" }],
+    fields: [{ name: "password", label: t("unlockPasswordLabel"), kind: "password", testID: "unlock-password", reveal: appShellOn() }],
     submit: async values => {
       try { await api("/api/computer/agent/unlock/password", { method: "POST", json: { password: String(values.password ?? "") } }); }
       catch (error) { throw error instanceof APIError ? new Error(hostText(error.message)) : error; }
@@ -79,7 +79,7 @@ export async function unlockFromHere(name: string) {
     return false;
   }
   const done = await formDialog({ title: t("unlockHereTitle", { host: name }), message: t("unlockHereBody"), testID: "unlock-here-dialog", confirm: t("unlockHereConfirm"),
-    fields: [{ name: "password", label: t("unlockPasswordLabel"), kind: "password", testID: "unlock-here-password" }],
+    fields: [{ name: "password", label: t("unlockPasswordLabel"), kind: "password", testID: "unlock-here-password", reveal: appShellOn() }],
     submit: async values => { await sendUnlock(String(values.password ?? "")); } }).catch(error => { failed(error); return false; });
   if (done) toast(t("unlockHereToast", { host: name }));
   return done;
@@ -136,6 +136,20 @@ class DesktopView {
   private readonly lockInsecure: HTMLElement;
   private unlocking = false;
   private rendered = false;
+  // Decision 0070 (app shell, on a private connection): a locked Mac keeps its picture. "waiting" right after it locks, "picture" while its lock screen
+  // shows (the latest frame isn't black), "panel" after 3 s of black or nothing (0059's panel). The screen sends a frame only when it changes, so a still
+  // lock screen stays lit.
+  private lockView: "none" | "waiting" | "picture" | "panel" = "none";
+  private lockedAt = 0;
+  private lockFrame: "none" | "lit" | "dark" = "none";
+  private darkSince = 0;
+  private lockTimer?: ReturnType<typeof setInterval>;
+  // Frames in the first 800 ms after the lock may still be its desktop: the newest of each screen is held back, then shown (a still lock screen sends one).
+  private readonly held = new Map<number, DesktopFrame>();
+  private holdTimer?: ReturnType<typeof setTimeout>;
+  private readonly lockBar: HTMLElement;
+  private readonly barUnlock: HTMLButtonElement;
+  private readonly lockReveal: HTMLButtonElement & { reset(): void };
   private readonly paused = h("div", { className: "desktop-paused", role: "status", hidden: true, "data-testid": "desktop-paused" },
     h("span", { className: "desktop-lock-icon", "aria-hidden": "true" }, icon("pause", 22)), h("p", { className: "desktop-lock-title", "data-testid": "desktop-paused-note" }));
   private pausedNote: string | null = null;
@@ -178,17 +192,24 @@ class DesktopView {
     this.lockPassword = h("input", { type: "password", className: "desktop-lock-input", name: "password", autocomplete: "current-password", autocapitalize: "off",
       spellcheck: "false", enterkeyhint: "go", "aria-label": t("unlockPasswordLabel"), placeholder: t("unlockPasswordLabel"), "data-testid": "desktop-lock-password" }) as HTMLInputElement;
     this.lockButton = h("button", { type: "submit", className: "button primary small", "data-testid": "desktop-lock-unlock" }, t("unlockHereConfirm")) as HTMLButtonElement;
+    // Decision 0070: Show and Hide, so a slip on a phone's keyboard can be seen before it's sent.
+    this.lockReveal = revealButton(this.lockPassword, "desktop-lock-reveal");
     this.lockForm = h("form", { className: "desktop-lock-form", onsubmit: (event: Event) => { event.preventDefault(); void this.unlock(); } },
-      this.lockPassword, this.lockButton) as HTMLFormElement;
+      appShellOn() ? h("span", { className: "desktop-lock-field" }, this.lockPassword, this.lockReveal) : this.lockPassword, this.lockButton) as HTMLFormElement;
     this.lockStatus = h("p", { className: "desktop-lock-status", role: "status", "data-testid": "desktop-lock-status" });
     this.lockInsecure = h("p", { className: "desktop-lock-body", "data-testid": "desktop-lock-insecure", hidden: true });
     this.lockBody = h("p", { className: "desktop-lock-body", "data-testid": "desktop-lock-body" });
     this.lock = h("div", { className: "desktop-lock", role: "group", hidden: true, "data-testid": "desktop-lock" },
       h("span", { className: "desktop-lock-icon", "aria-hidden": "true" }, icon("lock", 22)), this.lockTitle, this.lockBody, this.lockForm, this.lockInsecure, this.lockStatus);
-    // Nothing in the panel reaches the stage, so a tap or a key there never becomes the Mac's input or takes focus from the field.
+    // Decision 0070: over the Mac's own lock screen, a slim bar says it's locked, with Unlock from here.
+    this.lockBar = h("div", { className: "desktop-lock-bar", role: "status", hidden: true, "data-testid": "desktop-lock-bar" },
+      h("span", { className: "desktop-lock-bar-icon", "aria-hidden": "true" }, icon("lock", 15)), h("span", { className: "desktop-lock-bar-text", "data-testid": "desktop-lock-bar-text" }),
+      h("button", { type: "button", className: "desktop-lock-bar-unlock", "data-testid": "desktop-lock-bar-unlock",
+        onclick: () => void unlockFromHere(this.current?.name ?? "") }, t("lockBarUnlock")));
+    // Nothing in the panel or the bar reaches the stage, so a tap or a key there never becomes the Mac's input or takes focus from the field.
     for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "touchstart", "touchmove", "wheel", "contextmenu", "click", "dblclick",
       "keydown", "keyup", "keypress", "beforeinput", "input", "paste", "compositionstart", "compositionend"])
-      this.lock.addEventListener(type, event => event.stopPropagation());
+      for (const part of [this.lock, this.lockBar]) part.addEventListener(type, event => event.stopPropagation());
     this.strip = h("div", { className: "personal-tabs desktop-displays", role: "group", "aria-label": t("desktopDisplays"), hidden: true, "data-testid": "desktop-displays" });
     this.previewScreens = new DesktopDisplays(h("div", { className: "desktop-preview-screens", "data-testid": "desktop-preview-screens" }));
     this.previewNote = h("p", { className: "desktop-preview-note muted", "data-testid": "desktop-preview-note" }, t("desktopPreviewNoScreen"));
@@ -203,7 +224,10 @@ class DesktopView {
     this.controlView = new ControlView({ name: () => this.current?.name ?? "", stage: this.stage, displays: () => this.screens.displays,
       zoomed: () => this.screens.zoom, zoom: id => this.zoom(id), send: input => this.send(input), release: () => this.release(), end: () => this.setControl(false),
       zoomLevel: () => this.screens.magnification, zoomToggle: () => this.zoomToggle(), wayChanged: way => this.wayChanged(way), pickScreens: () => this.screens.pickable });
-    this.bar = h("div", { className: "desktop-bar", hidden: true, "data-testid": "desktop-bar" }, this.controlButton);
+    // Decision 0070: watching a locked Mac, Unlock from here sits beside Control; in control, it's on the bar over the lock screen.
+    this.barUnlock = h("button", { type: "button", className: "button secondary", hidden: true, "data-testid": "desktop-bar-unlock",
+      onclick: () => void unlockFromHere(this.current?.name ?? "") }, t("lockBarUnlock")) as HTMLButtonElement;
+    this.bar = h("div", { className: "desktop-bar", hidden: true, "data-testid": "desktop-bar" }, this.controlButton, this.barUnlock);
     this.page = h("div", { className: "muse-desktop-page", "data-testid": "desktop-page", "data-mode": "watch" },
       section ? null : h("header", { className: "muse-desktop-head" }, h("h1", {}, t("museDesktop")), this.host),
       section ? this.lead : null, section ? this.notes : null,
@@ -254,6 +278,8 @@ class DesktopView {
   }
 
   close() {
+    clearInterval(this.lockTimer);
+    clearTimeout(this.holdTimer);
     const release = this.reader?.reset();
     if (release) this.send(release);
     this.controlView.hide();
@@ -326,11 +352,26 @@ class DesktopView {
     if (!status.accessibility) this.setControl(false);
     else if (this.wantControl) { this.wantControl = false; this.setControl(true); }
     const asleep = status.displays !== undefined && status.displays.length === 0;
-    this.status.textContent = status.locked ? t("desktopLocked", { name }) : asleep ? t("desktopAsleep", { name }) : !this.screens.live ? t("desktopConnecting", { name })
+    this.status.textContent = status.locked ? this.lockedLine(status) : asleep ? t("desktopAsleep", { name }) : !this.screens.live ? t("desktopConnecting", { name })
       : t(this.control ? "desktopInControl" : "desktopWatching", { name });
     // The lock panel says it all (decision 0059).
     this.status.hidden = !this.lock.hidden;
   }
+
+  /** Decision 0070: with its lock screen showing (or about to), the line says how to type at it; otherwise 0059's line. */
+  private lockedLine(status: DesktopStatus) {
+    if (this.lockView !== "waiting" && this.lockView !== "picture") return t("desktopLocked", { name: status.name });
+    return t(status.accessibility ? "desktopLockedScreen" : "desktopLockTitle", { name: status.name });
+  }
+
+  /** Decision 0070: in control, the bar over the lock screen; watching, Unlock from here beside Control (the line above says how to type at it). */
+  private syncLock() {
+    this.lockBar.hidden = !this.control || this.lockView !== "picture";
+    this.barUnlock.hidden = this.control || (this.lockView !== "waiting" && this.lockView !== "picture") || !this.current?.accessibility;
+  }
+
+  /** Decision 0070: a Mac's own lock screen is shown, and typed at, only in the app shell and on a private connection, as its password is (0059). */
+  private ownLockScreen() { return appShellOn() && privateConnection(); }
 
   /** The card's chip says whether sharing is on and whether something needs the person; the lead says what the section is for. */
   private renderCard(status: DesktopStatus, ended?: Ended) {
@@ -345,14 +386,54 @@ class DesktopView {
     else setChip(this.chip, t("computerOn"), "on");
   }
 
-  /** Decision 0059: macOS doesn't share the lock screen, so a locked Mac shows this panel over its screen, in the page and in full-screen control,
-   * with a field to unlock it from here (only on a secure connection). The displays redraw the stage's contents, so the panel is put back each time. */
+  /** Decision 0059: a locked Mac shows this panel over its screen, in the page and in full-screen control, with a field to unlock it from here (only on a
+   * secure connection). The displays redraw the stage's contents, so the panel is put back each time. Decision 0070 (app shell, a private connection): its
+   * own lock screen shows instead, and the panel only when the picture is black. */
   private renderLock(status: DesktopStatus, locked: boolean, opening = false) {
+    if (this.ownLockScreen()) {
+      if (!locked) {
+        this.lockView = "none";
+        clearInterval(this.lockTimer);
+        this.lockTimer = undefined;
+        clearTimeout(this.holdTimer);
+        this.held.clear();
+        this.syncLock();
+      } else {
+        if (this.lockView === "none") {
+          // It just locked: held keys go, the old screen goes, and its own lock screen is waited for (3 s) before the panel.
+          this.lockView = "waiting";
+          this.lockedAt = Date.now();
+          this.lockFrame = "none";
+          this.controlView.letGo();
+          this.screens.clear();
+          clearInterval(this.lockTimer);
+          this.lockTimer = setInterval(() => this.decideLock(), 1_000);
+          this.held.clear();
+          clearTimeout(this.holdTimer);
+          this.holdTimer = setTimeout(() => this.showHeld(), 800);
+          // Decision 0060's way: a Computer page that opens on a locked Mac brings Control and Unlock from here into view, clear of the tab bar, and with
+          // them the screen above (and the panel, if it comes).
+          if (opening && this.cards) for (const delay of [0, 400]) setTimeout(() => { if (this.lockView === "waiting" || this.lockView === "picture") this.bar.scrollIntoView({ block: "nearest" }); }, delay);
+        }
+        if (this.lockBar.parentElement !== this.stage) this.stage.append(this.lockBar);
+        this.lockBar.querySelector(".desktop-lock-bar-text")!.textContent = t("lockBarText");
+        this.syncLock();
+        // The lock screen takes input like the Mac's own; waiting or behind the panel, nothing goes.
+        this.stage.toggleAttribute("data-locked", this.lockView !== "picture");
+        if (this.lockView !== "panel") {
+          if (!this.lock.hidden) {
+            this.lock.hidden = true; this.lockPassword.value = ""; this.lockReveal.reset(); this.lockStatus.textContent = ""; delete this.lockStatus.dataset.error;
+          }
+          return;
+        }
+      }
+    }
     this.stage.toggleAttribute("data-locked", locked);
     if (!locked) {
       if (!this.lock.hidden) {
         this.lock.hidden = true;
         this.lockPassword.value = "";
+        this.lockReveal.reset();
         this.lockStatus.textContent = "";
         delete this.lockStatus.dataset.error;
       }
@@ -363,13 +444,61 @@ class DesktopView {
     if (this.lock.hidden) { this.controlView.letGo(); this.screens.clear(); }
     this.lock.hidden = false;
     // Decision 0060: a Computer page that opens on a locked Mac brings the panel into view, clear of the tab bar (again once the cards above have drawn).
-    if (opening && this.cards) for (const delay of [0, 400]) setTimeout(() => { if (!this.lock.hidden) this.lockForm.scrollIntoView({ block: "nearest" }); }, delay);
+    // With the app shell, a page that can't send the password (no field) brings the whole panel, so its explanation can be read.
+    if (opening && this.cards) for (const delay of [0, 400])
+      setTimeout(() => { if (!this.lock.hidden) (appShellOn() && this.lockForm.hidden ? this.lock : this.lockForm).scrollIntoView({ block: "nearest" }); }, delay);
     this.lockTitle.textContent = t("desktopLockTitle", { name: status.name });
     const secure = privateConnection();
-    this.lockBody.textContent = t(secure ? "desktopLockBody" : "desktopLockBodyInsecure");
+    this.lockBody.textContent = t(this.ownLockScreen() ? "desktopLockBodyDark" : appShellOn() ? "desktopLockBodyNotPrivate" : secure ? "desktopLockBody" : "desktopLockBodyInsecure");
     this.lockForm.hidden = !secure;
     this.lockInsecure.hidden = secure;
     this.lockInsecure.textContent = secure ? "" : t("desktopLockInsecure");
+  }
+
+  /** Decision 0070: whether the frames just shown are the lock screen or black (a secure screen saver, a display still asleep), from tiny copies. */
+  private checkLock() {
+    // A check still running when the Mac unlocks, or locks again, says nothing about the new lock.
+    const session = this.lockedAt;
+    const images = [...this.stage.querySelectorAll<HTMLImageElement>("img.desktop-frame")].filter(image => image.getAttribute("src"));
+    void Promise.all(images.map(image => image.decode().then(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 16; canvas.height = 10;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      // Where its pixels can't be read, it can't be told from black: it shows, as the Mac sends it.
+      if (!context) return true;
+      context.drawImage(image, 0, 0, 16, 10);
+      let pixels: Uint8ClampedArray;
+      try { pixels = context.getImageData(0, 0, 16, 10).data; } catch { return true; }
+      let light = 0;
+      for (let index = 0; index < pixels.length; index += 4) light += 0.2126 * pixels[index]! + 0.7152 * pixels[index + 1]! + 0.0722 * pixels[index + 2]!;
+      return light / (pixels.length / 4) > 8;
+    }, () => false))).then(lit => {
+      if (this.lockView === "none" || this.lockedAt !== session) return;
+      if (lit.some(Boolean)) this.lockFrame = "lit";
+      else if (this.lockFrame !== "dark") { this.lockFrame = "dark"; this.darkSince = Date.now(); }
+      this.decideLock();
+    });
+  }
+
+  /** Decision 0070: the frames held back as the Mac locked, the newest of each screen, are shown once that moment has passed. */
+  private showHeld() {
+    if (this.closed || this.pausedNote || this.lockView === "none" || !this.held.size) { this.held.clear(); return; }
+    const first = !this.screens.live;
+    for (const frame of this.held.values()) this.screens.show(frame);
+    this.held.clear();
+    this.checkLock();
+    if (first && this.current) this.render(this.current);
+  }
+
+  /** The picture while its lock screen shows; the panel after 3 s with nothing or black (3 s after it went black, if it had shown); waiting until then.
+   * Nothing changes while the Host is away (decision 0064's pause says so). */
+  private decideLock() {
+    if (this.closed || this.pausedNote || !this.current?.locked || this.lockView === "none") return;
+    const since = this.lockFrame === "dark" ? Math.max(this.darkSince, this.lockedAt) : this.lockedAt;
+    const next = this.lockFrame === "lit" ? "picture" : Date.now() - since >= 3_000 ? "panel" : this.lockView === "picture" ? "picture" : "waiting";
+    if (next === this.lockView) return;
+    this.lockView = next;
+    this.render(this.current);
   }
 
   private async unlock() {
@@ -560,10 +689,18 @@ class DesktopView {
       if (previous) void this.settled().then(() => previous.close());
     });
     events.addEventListener("frame", event => {
-      // Decision 0060: a frame still on its way as the Mac locks doesn't repaint the old screen behind the lock panel.
-      if (this.events !== events || this.current?.unlock && this.current.locked) return;
+      // Decision 0060: a frame still on its way as the Mac locks doesn't repaint the old screen behind the lock panel. Decision 0070 (app shell, a private
+      // connection): those of the first 800 ms are held back, the newest of each screen shown after; from then on a locked Mac's frames are its lock screen.
+      const locked = !!this.current?.unlock && !!this.current.locked;
+      if (this.events !== events || locked && (!this.ownLockScreen() || local)) return;
+      const frame = JSON.parse((event as MessageEvent).data) as DesktopFrame;
+      if (locked) {
+        if (Date.now() - this.lockedAt < 800) { this.held.set(frame.display ?? -1, frame); return; }
+        this.held.delete(frame.display ?? -1);
+      }
       const first = !screens.live;
-      screens.show(JSON.parse((event as MessageEvent).data) as DesktopFrame);
+      screens.show(frame);
+      if (locked) this.checkLock();
       if (first && !local && this.current) this.render(this.current);
     });
     events.addEventListener("end", event => {
@@ -601,12 +738,14 @@ class DesktopView {
     if (release) this.send(release);
     if (!control) this.controlView.hide();
     this.control = control;
+    this.syncLock();
     this.tellControl();
     this.page.dataset.mode = control ? "control" : "watch";
     this.controlButton.textContent = t(control ? "desktopEnd" : "desktopControl");
     this.controlButton.classList.toggle("primary", !control);
     this.controlButton.classList.toggle("secondary", control);
-    if (this.current && !this.current.local && this.screens.live) this.status.textContent = t(control ? "desktopInControl" : "desktopWatching", { name: this.current.name });
+    if (this.current && !this.current.local && this.screens.live)
+      this.status.textContent = this.lockView !== "none" ? this.lockedLine(this.current) : t(control ? "desktopInControl" : "desktopWatching", { name: this.current.name });
     if (control) { this.controlView.show(); if (this.reader && this.controlView.way === "trackpad") this.reader.centre(); }
     // With the gate on, releases already queued still go (a tap's up, a modifier let go); everything else is dropped.
     else this.outbox = this.reader ? this.outbox.filter(releases) : [];
@@ -629,7 +768,7 @@ class DesktopView {
 
   private send(input: Input) {
     // Decision 0059: nothing goes to a locked Mac's lock screen from the stage or the keys (its panel unlocks it), except releases, so nothing stays held.
-    if (!this.control || this.closed || this.current?.unlock && this.current.locked && !releases(input)) return;
+    if (!this.control || this.closed || this.current?.unlock && this.current.locked && this.lockView !== "picture" && !releases(input)) return;
     const tail = this.outbox.at(-1);
     if (tail?.type === "touch" && input.type === "touch" && tail.display === input.display && tail.events.length + input.events.length <= gestureLimit) tail.events.push(...input.events);
     else if (tail?.type === "scroll" && input.type === "scroll" && tail.display === input.display)

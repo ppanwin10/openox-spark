@@ -1482,6 +1482,8 @@ test("Mac unlock MU-01/21/22/23/25/26 without the gate a locked Mac is just repo
     expect(await replies[1]!.json()).toEqual({ unlocked: true });
     expect(parsed(run.results[0]!)).toMatchObject({ app: notes });
     expect(unlockOps(mac)).toEqual(["unlock_with", "unlock_with"]);
+    // Decision 0070: without the app shell the Mac app unlocks as before (no `careful`).
+    expect(mac.commands.some(command => "careful" in command)).toBe(false);
     expect(screen.saved).toBe(false);
     const view = await viewOf(api, run.id);
     expect(unlockCards(view)).toMatchObject([{ answer: "Unlocked" }]);
@@ -1542,6 +1544,7 @@ test("Mac unlock MU-04/05/08 a saved password unlocks with no card and locks aga
     expect(parsed(run.results[1]!)).toEqual({ app: notes, window: { title: "Groceries" } });
     await until(() => unlockOps(mac).at(-1) === "lock", "the Mac locked again");
     expect(unlockOps(mac)).toEqual(["unlock_save", "unlock_save", "unlock", "lock"]);
+    expect(mac.commands.some(command => "careful" in command)).toBe(false);
     // Two chats find it locked at once: one unlock serves both, so their keystrokes never mix (one chat uses the Mac at a time, as before).
     await until(() => screen.locked, "locked");
     const both = await Promise.all([chat([call("observe", { screenshot: false })]), chat([call("observe", { screenshot: false })])]);
@@ -1962,6 +1965,23 @@ test("Mac unlock MU-32 the saved password and a device's password are typed at t
     expect(await reply.json()).toEqual({ unlocked: true, already: true });
     expect(most).toBe(1);
     expect(unlockOps(mac).slice(2)).toEqual(["unlock"]);
+  });
+}, 60_000);
+
+test("Mac unlock LS-15 (decision 0070) with the app shell the Mac app is asked to take care (wait for the lock screen, clear its field, try twice), for the saved password and for a device's", async () => {
+  await fixture({ rich: true, planning: true, shell: true, unlock: true }, async ({ host, api, bridge, chat }) => {
+    let mac!: Bridge;
+    const screen = lockScreen(() => mac), desk = desktop();
+    mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));
+    expect((await api("/api/computer/agent/unlock/password", "POST", { password: macPassword })).status).toBe(200);
+    const run = await chat([call("open_app", { app: "QA Notes" })]);
+    expect(run.prompts).toEqual([]);
+    await until(() => unlockOps(mac).at(-1) === "lock", "the Mac locked again");
+    // The Mac app's word that it's locked reaches the Host after its answer to the lock.
+    await until(() => host.computer!.desktop.locked === true, "the Host knows it's locked");
+    expect((await api("/api/computer/unlock", "POST", { password: macPassword })).status).toBe(200);
+    expect(mac.commands.filter(command => command.op === "unlock" || command.op === "unlock_with").map(command => [command.op, command.careful]))
+      .toEqual([["unlock", true], ["unlock_with", true]]);
   });
 }, 60_000);
 

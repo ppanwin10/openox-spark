@@ -34,6 +34,10 @@ type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids:
   api(path: string, method?: string, body?: unknown): Promise<Response>; open(width: number, options?: OpenOptions): Promise<Page>; say(id: number, text: string): Promise<void>;
   /** Decision 0064: what the Host sent the Mac app's bridge, and a message from the bridge to the Host. */
   bridgeMessages: Record<string, unknown>[]; bridgeSend(message: object): void;
+  /** Decision 0070: what the synthetic bridge's screen shows: the desktop, a lock screen, or black (a secure screen saver). */
+  bridgePicture(kind: "desktop" | "lock" | "black"): void;
+  /** Decision 0070: like the Mac app, the bridge sends a screen's picture only when it changes (instead of every 150 ms). */
+  bridgeStill(on: boolean): void;
   /** Decision 0064: the Host stops answering (its server closes, as when OpenOx quits or the Mac sleeps), and comes back on the same address. */
   stopHost(): void; startHost(): Promise<void> };
 
@@ -96,8 +100,17 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
   try {
     const painter = await browser.newPage({ viewport: { width: 640, height: 400 } });
     await painter.setContent(`<body style="margin:0;background:linear-gradient(135deg,#1d4e89,#3f8f6b);color:#fff;font:56px system-ui;display:grid;place-items:center;height:100vh">Desktop</body>`);
-    const picture = await painter.screenshot({ type: "jpeg", quality: 70 });
+    const desktopPicture = await painter.screenshot({ type: "jpeg", quality: 70 });
+    // Decision 0070: a lock screen (a dimmed wallpaper, the account's picture and its password field) and a black screen.
+    await painter.setContent(`<body style="margin:0;background:linear-gradient(135deg,#283a5e,#4b5d4f);color:#fff;font:15px system-ui;display:grid;place-items:center;height:100vh">
+      <div style="display:grid;justify-items:center;gap:10px"><div style="width:72px;height:72px;border-radius:50%;background:#c7c7cc"></div><b>Percy</b>
+      <div style="width:180px;height:26px;border-radius:13px;background:rgba(255,255,255,.25);color:rgba(255,255,255,.7);display:grid;place-items:center">Enter Password</div></div></body>`);
+    const lockPicture = await painter.screenshot({ type: "jpeg", quality: 70 });
+    await painter.setContent(`<body style="margin:0;background:#000;height:100vh"></body>`);
+    const blackPicture = await painter.screenshot({ type: "jpeg", quality: 70 });
     await painter.close();
+    let picture = desktopPicture, still = false;
+    const lastSent = new Map<number, Uint8Array>();
 
     host = await Host.open({ data, hostID: hostName, version: "fixture", quiet: true });
     await host.updateSettings({ remoteControl: true });
@@ -132,7 +145,14 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       bridge = socket = next;
     };
     await connectBridge();
-    streaming = setInterval(() => { if (capturing.on && bridge.readyState === WebSocket.OPEN) for (const { id } of capturing.displays ?? []) bridge.send(framed(id, picture)); }, 150);
+    streaming = setInterval(() => {
+      if (!capturing.on || bridge.readyState !== WebSocket.OPEN) return;
+      for (const { id } of capturing.displays ?? []) {
+        if (still && lastSent.get(id) === picture) continue;
+        lastSent.set(id, picture);
+        bridge.send(framed(id, picture));
+      }
+    }, 150);
 
     const say = async (id: number, text: string) => {
       expect((await api(`/api/conversations/${id}/messages`, "POST", { text, requestId: crypto.randomUUID() })).status).toBe(202);
@@ -227,6 +247,8 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
     const running = host;
     await work({ host, origin, browser, mac, ids: { main, sides, spaces }, modelBase: `http://127.0.0.1:${model.port}/v1`, api, open, say,
       bridgeMessages, bridgeSend: message => bridge.send(JSON.stringify(message)),
+      bridgePicture: kind => { picture = kind === "lock" ? lockPicture : kind === "black" ? blackPicture : desktopPicture; },
+      bridgeStill: on => { still = on; lastSent.clear(); },
       stopHost: () => { server?.stop(true); server = undefined; },
       startHost: async () => { server = await startServer(running, { hostname: "127.0.0.1", port }); await connectBridge(); } });
   } finally {
@@ -4699,6 +4721,312 @@ test("App shell SS-13/03b the Mac sheet lists the Mac's moves with their shortcu
     await desk.context().close();
   });
 }, 150_000);
+
+// Decision 0070 (LS-01…): a locked Mac keeps its picture; the person types at its own lock screen; 0059's panel only when it's black.
+async function withMacUnlock(run: () => Promise<void>) {
+  const before = process.env.OPENOX_MAC_UNLOCK;
+  process.env.OPENOX_MAC_UNLOCK = "1";
+  try { await run(); } finally { if (before === undefined) delete process.env.OPENOX_MAC_UNLOCK; else process.env.OPENOX_MAC_UNLOCK = before; }
+}
+const lockedStatus = (extra: object = {}) => ({ ...hello, type: "status", locked: true, ...extra });
+
+test("App shell LS-01/02/09 with the gate on, a locked Mac keeps its picture for the devices watching it, and one whose displays sleep is woken for them, at most every 20 s; with the gate off its picture stops and the panel shows, as before", async () => {
+  await withMacUnlock(async () => {
+    await fixture(true, async ({ open, bridgeMessages, bridgeSend, bridgePicture }) => {
+      const page = await open(390, { hash: "#/computer", phone: true });
+      await page.getByTestId("desktop-stage").waitFor();
+      await page.evaluate(() => document.querySelector('[data-testid="desktop-stage"]')!.scrollIntoView({ block: "center" }));
+      await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+      let mark = bridgeMessages.length;
+      bridgePicture("lock");
+      bridgeSend(lockedStatus());
+      await page.waitForTimeout(1_000);
+      expect(bridgeMessages.slice(mark).filter(message => message.type === "capture" && message.on === false)).toEqual([]);
+      // Its displays fall asleep: the Mac app is asked to wake them, once within 20 s.
+      mark = bridgeMessages.length;
+      bridgeSend(lockedStatus({ displays: [] }));
+      await until(async () => bridgeMessages.slice(mark).some(message => message.type === "wake"), "a wake for the viewers");
+      bridgeSend(lockedStatus({ displays: [], display: { width: 1279, height: 800 } }));
+      await page.waitForTimeout(700);
+      expect(bridgeMessages.slice(mark).filter(message => message.type === "wake").length).toBe(1);
+      await page.context().close();
+    });
+    // With the gate off: the picture stops as the Mac locks, there's no wake, and the panel shows.
+    await fixture(false, async ({ open, bridgeMessages, bridgeSend }) => {
+      const page = await open(390, { hash: "#/computer", phone: true });
+      await page.getByTestId("desktop-stage").waitFor();
+      await page.evaluate(() => document.querySelector('[data-testid="desktop-stage"]')!.scrollIntoView({ block: "center" }));
+      await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+      const mark = bridgeMessages.length;
+      bridgeSend(lockedStatus({ displays: [] }));
+      await until(async () => bridgeMessages.slice(mark).some(message => message.type === "capture" && message.on === false), "capture stopped");
+      await page.getByTestId("desktop-lock").waitFor({ timeout: 5_000 });
+      expect(await page.getByTestId("desktop-lock-bar").count()).toBe(0);
+      expect(bridgeMessages.slice(mark).some(message => message.type === "wake")).toBe(false);
+      await page.context().close();
+    });
+  });
+  // The app shell without Mac unlock (whose panel, guards and private-connection rule 0070 relies on): as before, no picture while locked, no wake, and
+  // text typed then isn't marked for the lock screen (which ignores it).
+  await fixture(true, async ({ open, bridgeMessages, bridgeSend }) => {
+    const page = await open(390, { hash: "#/computer", phone: true, native: true });
+    await takeControl(page);
+    const mark = bridgeMessages.length;
+    bridgeSend(lockedStatus({ displays: [] }));
+    await until(async () => bridgeMessages.slice(mark).some(message => message.type === "capture" && message.on === false), "capture stopped");
+    await page.getByTestId("control-keyboard").click();
+    await page.keyboard.insertText("abc");
+    await until(async () => inputs(bridgeMessages, mark).some(event => event.type === "text"), "the text at the Host");
+    expect(inputs(bridgeMessages, mark).filter(event => event.type === "text")).toEqual([{ type: "text", text: "abc" }]);
+    expect(bridgeMessages.slice(mark).some(message => message.type === "wake")).toBe(false);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell LS-03/04/06 watching a locked Mac shows its own lock screen (no panel, nothing over it), a line saying how to type at it and Unlock from here beside Control; 3 s of black brings 0059's panel, in its words for a dark screen; the lock screen brings the picture back; unlocking clears both", async () => {
+  await withMacUnlock(async () => {
+    await fixture(true, async ({ open, bridgeSend, bridgePicture }) => {
+      const page = await open(390, { hash: "#/computer", phone: true });
+      await page.getByTestId("desktop-stage").waitFor();
+      await page.evaluate(() => document.querySelector('[data-testid="desktop-stage"]')!.scrollIntoView({ block: "center" }));
+      await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+      // As it locks, its old screen goes, and frames still on their way (its desktop, here) aren't shown.
+      const blank = () => page.evaluate(() => [...document.querySelectorAll('[data-testid="desktop-stage"] img.desktop-frame')].every(image => !image.getAttribute("src")));
+      bridgeSend(lockedStatus());
+      const lockedAt = Date.now();
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="desktop-stage"] img.desktop-frame')].every(image => !image.getAttribute("src")), null, { timeout: 700 });
+      await page.waitForTimeout(450);
+      expect(await blank()).toBe(true);
+      bridgePicture("lock");
+      const unlock = page.getByTestId("desktop-bar-unlock"), status = page.getByTestId("desktop-status");
+      await unlock.waitFor({ timeout: 5_000 });
+      await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]:not([data-locked])'), null, { timeout: 5_000 });
+      expect(await status.innerText()).toBe("App shell fixture is locked. Take control to type its password on its lock screen, or unlock it from here.");
+      expect(await unlock.innerText()).toBe("Unlock from here");
+      expect(await page.getByTestId("desktop-lock").isVisible()).toBe(false);
+      expect(await page.getByTestId("desktop-lock-bar").isVisible()).toBe(false);
+      expect(await page.locator('[data-testid="desktop-stage"] img.desktop-frame').first().getAttribute("src")).toBeTruthy();
+      await shot(page, "ls-03-lock-screen");
+      // Only black for 3 s (counted from when it went black, not from the lock): the panel, saying the screen is dark; its field takes the place of the button.
+      await page.waitForTimeout(Math.max(0, 3_300 - (Date.now() - lockedAt)));
+      bridgePicture("black");
+      await page.waitForTimeout(1_500);
+      expect(await page.getByTestId("desktop-lock").isVisible()).toBe(false);
+      await page.getByTestId("desktop-lock").waitFor({ timeout: 7_000 });
+      expect(await unlock.isVisible()).toBe(false);
+      expect(await status.isVisible()).toBe(false);
+      expect(await page.getByTestId("desktop-lock-body").innerText()).toMatch(/^Its screen is dark right now/);
+      await shot(page, "ls-04-dark-panel");
+      // Its lock screen again: the picture, the line and the button.
+      bridgePicture("lock");
+      await unlock.waitFor({ timeout: 5_000 });
+      expect(await page.getByTestId("desktop-lock").isVisible()).toBe(false);
+      expect(await status.innerText()).toMatch(/Take control to type its password/);
+      // Unlocked: neither.
+      bridgePicture("desktop");
+      bridgeSend({ ...hello, type: "status" });
+      await unlock.waitFor({ state: "hidden", timeout: 5_000 });
+      expect(await page.getByTestId("desktop-lock").isVisible()).toBe(false);
+      expect(await status.innerText()).toBe("Watching App shell fixture");
+      await page.context().close();
+    });
+  });
+}, 60_000);
+
+test("App shell LS-03c like the Mac app, the lock screen is sent once (it doesn't change): arriving in the first 800 ms it's held back, then shown, not the dark panel; a page opened on the locked Mac shows it too", async () => {
+  await withMacUnlock(async () => {
+    await fixture(true, async ({ open, bridgeSend, bridgePicture, bridgeStill }) => {
+      const watch = async (page: Page) => {
+        await page.getByTestId("desktop-stage").waitFor();
+        await page.evaluate(() => document.querySelector('[data-testid="desktop-stage"]')!.scrollIntoView({ block: "center" }));
+      };
+      const page = await open(390, { hash: "#/computer", phone: true });
+      await watch(page);
+      await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+      bridgeStill(true);
+      await page.waitForTimeout(400);
+      bridgePicture("lock");
+      bridgeSend(lockedStatus());
+      await page.getByTestId("desktop-bar-unlock").waitFor({ timeout: 5_000 });
+      await page.waitForTimeout(4_000);
+      expect(await page.getByTestId("desktop-lock").isVisible()).toBe(false);
+      expect(await page.getByTestId("desktop-bar-unlock").isVisible()).toBe(true);
+      // Another device opens its screen now: the Host sends the lock screen it has; nothing more comes, and it stays.
+      const other = await open(390, { hash: "#/computer", phone: true });
+      await watch(other);
+      await other.getByTestId("desktop-bar-unlock").waitFor({ timeout: 5_000 });
+      await other.waitForTimeout(4_000);
+      expect(await other.getByTestId("desktop-lock").isVisible()).toBe(false);
+      expect(await other.locator('[data-testid="desktop-stage"] img.desktop-frame').first().getAttribute("src")).toBeTruthy();
+      await other.context().close();
+      // Unlocked, then locked with no new picture yet: the Host drops the desktop it had, so a device opening the screen now isn't shown what was on it.
+      bridgePicture("desktop");
+      bridgeSend({ ...hello, type: "status" });
+      await page.getByTestId("desktop-bar-unlock").waitFor({ state: "hidden", timeout: 5_000 });
+      await page.waitForTimeout(600);
+      bridgeSend(lockedStatus());
+      await page.waitForTimeout(300);
+      const third = await open(390, { hash: "#/computer", phone: true });
+      await watch(third);
+      await third.waitForTimeout(1_800);
+      expect(await third.locator('[data-testid="desktop-stage"] img.desktop-frame').evaluateAll(images => images.every(image => !image.getAttribute("src")))).toBe(true);
+      await third.context().close();
+      await page.context().close();
+    });
+  });
+}, 90_000);
+
+test("App shell LS-13 a Mac that locks and sleeps at once (its lid closed): the screen says it's paused, and no lock panel, Control or \"locked\" line comes while the Host is away", async () => {
+  await withMacUnlock(async () => {
+    await fixture(true, async ({ open, bridgeSend, bridgePicture, stopHost }) => {
+      const page = await open(390, { hash: "#/computer", phone: true });
+      await page.getByTestId("desktop-stage").waitFor();
+      await page.evaluate(() => document.querySelector('[data-testid="desktop-stage"]')!.scrollIntoView({ block: "center" }));
+      await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+      bridgePicture("black");
+      bridgeSend(lockedStatus());
+      bridgeSend({ type: "power", state: "sleeping", reason: "lid", onPower: false });
+      await page.waitForTimeout(300);
+      stopHost();
+      await page.getByTestId("desktop-paused").waitFor({ timeout: 2_500 });
+      await page.waitForTimeout(4_000);
+      expect(await page.getByTestId("desktop-lock").isVisible()).toBe(false);
+      expect(await page.getByTestId("desktop-bar").isVisible()).toBe(false);
+      expect(await page.getByTestId("desktop-status").innerText()).toBe("Paused: your Mac is asleep");
+      await page.context().close();
+    });
+  });
+}, 60_000);
+
+test("App shell LS-05/07 in control, the lock screen takes the person's keys and taps (Return included); behind the dark panel nothing goes; Unlock from here and the panel's field have Show and Hide", async () => {
+  await withMacUnlock(async () => {
+    await fixture(true, async ({ open, bridgeMessages, bridgeSend, bridgePicture }) => {
+      const page = await open(390, { hash: "#/computer", phone: true, native: true });
+      await takeControl(page);
+      // Unlocked, text goes as before.
+      await page.getByTestId("control-keyboard").click();
+      let mark = bridgeMessages.length;
+      await page.keyboard.insertText("q");
+      await until(async () => inputs(bridgeMessages, mark).some(event => event.type === "text"), "the text at the Host");
+      expect(inputs(bridgeMessages, mark).filter(event => event.type === "text")).toEqual([{ type: "text", text: "q" }]);
+      // ⌘ held in the keys row as the Mac locks is let go, so it doesn't join the password typed next.
+      await page.getByTestId("control-key-Meta").click();
+      await until(async () => JSON.stringify(inputs(bridgeMessages, mark).filter(event => event.type === "modifiers").at(-1)?.held) === JSON.stringify(["Meta"]), "⌘ held at the Host");
+      await page.getByTestId("control-keyboard").click();
+      bridgePicture("lock");
+      bridgeSend(lockedStatus());
+      await page.getByTestId("desktop-lock-bar").waitFor({ timeout: 5_000 });
+      expect(await page.getByTestId("control-key-Meta").getAttribute("aria-pressed")).toBe("false");
+      expect(await page.getByTestId("desktop-lock-bar-text").innerText()).toBe("Locked. Type its password on the lock screen.");
+      await shot(page, "ls-05-control-lock-screen");
+      // Typed on the device's keyboard, the password and Return reach the Mac; the text is marked for its lock screen (typed with its layout's keys).
+      await page.getByTestId("control-keyboard").click();
+      mark = bridgeMessages.length;
+      await page.keyboard.insertText("abc");
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(400);
+      const typed = inputs(bridgeMessages, mark).filter(event => event.type === "text" || event.type === "key").map(event => event.type === "text" ? `text:${event.text}` : `key:${event.key}`);
+      expect(typed).toEqual(["text:abc", "key:Enter"]);
+      expect(inputs(bridgeMessages, mark).find(event => event.type === "text")).toEqual({ type: "text", text: "abc", lockScreen: true });
+      // A tap reaches it as a click.
+      await page.getByTestId("control-keyboard").click();
+      const touch = await fingers(page), box = await stageBox(page);
+      mark = bridgeMessages.length;
+      await touch.tap({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+      await page.waitForTimeout(400);
+      expect(inputs(bridgeMessages, mark).filter(event => event.type === "mouse").map(event => event.kind)).toEqual(["move", "down", "up"]);
+      // Unlock from here, from the bar: Show displays what was typed, Hide hides it.
+      await page.getByTestId("desktop-lock-bar-unlock").click();
+      const field = page.getByTestId("unlock-here-password");
+      await field.waitFor();
+      await field.fill("secret");
+      await page.getByTestId("unlock-here-password-reveal").click();
+      expect(await field.getAttribute("type")).toBe("text");
+      expect(await page.getByTestId("unlock-here-password-reveal").innerText()).toBe("Hide");
+      await shot(page, "ls-07-unlock-show");
+      // LS-07b: with a phone's keyboard up (the visible area shrunk to 400 px above it, as the page measures it), the dialog sits there: its buttons aren't
+      // behind the keyboard (rule D3).
+      await page.evaluate(() => {
+        Object.defineProperty(window.visualViewport!, "height", { configurable: true, get: () => 400 });
+        window.visualViewport!.dispatchEvent(new Event("resize"));
+      });
+      await page.waitForFunction(() => document.documentElement.hasAttribute("data-keyboard"), null, { timeout: 3_000 });
+      await page.waitForTimeout(150);
+      const [dialogBox, confirmBox] = [(await page.getByTestId("unlock-here-dialog").boundingBox())!, (await page.getByTestId("dialog-confirm").boundingBox())!];
+      expect(confirmBox.y + confirmBox.height).toBeLessThanOrEqual(400);
+      expect(dialogBox.y).toBeGreaterThanOrEqual(0);
+      await shot(page, "ls-07-unlock-keyboard");
+      await page.evaluate(() => { delete (window.visualViewport as unknown as { height?: number }).height; window.visualViewport!.dispatchEvent(new Event("resize")); });
+      await page.waitForFunction(() => !document.documentElement.hasAttribute("data-keyboard"), null, { timeout: 3_000 });
+      await page.getByTestId("unlock-here-password-reveal").click();
+      expect(await field.getAttribute("type")).toBe("password");
+      await page.getByTestId("dialog-cancel").click();
+      // Black: the panel, its field with Show, and nothing goes to the Mac.
+      bridgePicture("black");
+      await page.getByTestId("desktop-lock").waitFor({ timeout: 7_000 });
+      await page.getByTestId("desktop-lock-password").fill("secret");
+      await page.getByTestId("desktop-lock-reveal").click();
+      expect(await page.getByTestId("desktop-lock-password").getAttribute("type")).toBe("text");
+      mark = bridgeMessages.length;
+      await page.getByTestId("control-keyboard").click();
+      await page.keyboard.insertText("xyz");
+      await page.waitForTimeout(400);
+      expect(inputs(bridgeMessages, mark).filter(event => event.type === "text" || event.type === "mouse")).toEqual([]);
+      // Its lock screen again, and Done: the page's line still says it's locked (not "Watching"), with Unlock from here beside Control.
+      bridgePicture("lock");
+      await page.getByTestId("desktop-lock-bar").waitFor({ timeout: 5_000 });
+      await page.getByTestId("control-done").click();
+      await page.getByTestId("desktop-bar-unlock").waitFor({ timeout: 5_000 });
+      expect(await page.getByTestId("desktop-status").innerText()).toMatch(/is locked\. Take control to type its password/);
+      expect(await page.getByTestId("desktop-lock-bar").isVisible()).toBe(false);
+      // The panel again (black): what was shown before is hidden again, and the field is empty.
+      bridgePicture("black");
+      await page.getByTestId("desktop-lock").waitFor({ timeout: 7_000 });
+      expect(await page.getByTestId("desktop-lock-password").getAttribute("type")).toBe("password");
+      expect(await page.getByTestId("desktop-lock-password").inputValue()).toBe("");
+      expect(await page.getByTestId("desktop-lock-reveal").innerText()).toBe("Show");
+      await page.context().close();
+    });
+  });
+}, 90_000);
+
+test("App shell LS-09b with the gate off and Mac unlock off, ending control of a locked Mac says \"Watching\", as before", async () => {
+  await fixture(false, async ({ open, bridgeSend }) => {
+    const page = await open(390, { hash: "#/computer", phone: true });
+    await takeControl(page);
+    bridgeSend(lockedStatus());
+    await page.waitForTimeout(1_000);
+    await page.getByTestId("control-end").click();
+    await page.getByTestId("control-view").waitFor({ state: "detached", timeout: 5_000 });
+    expect(await page.getByTestId("desktop-status").innerText()).toBe("Watching App shell fixture");
+    await page.context().close();
+  });
+}, 60_000);
+
+test("App shell LS-12 the lock screen's bar in a landscape phone (Chinese, dark) and a paired laptop (English): one line, clear of the control bar, with Unlock from here", async () => {
+  await withMacUnlock(async () => {
+    await fixture(true, async ({ open, bridgeSend, bridgePicture }) => {
+      const check = async (page: Page, name: string, text: string) => {
+        await takeControl(page);
+        bridgePicture("lock");
+        bridgeSend(lockedStatus());
+        const bar = page.getByTestId("desktop-lock-bar");
+        await bar.waitFor({ timeout: 5_000 });
+        expect(await page.getByTestId("desktop-lock-bar-text").innerText()).toBe(text);
+        const [box, controls] = [(await bar.boundingBox())!, (await page.getByTestId("control-view").locator(".control-bar").first().boundingBox())];
+        expect(box.height).toBeLessThanOrEqual(46);
+        if (controls) expect(box.y + box.height).toBeLessThan(controls.y);
+        await shot(page, name);
+        bridgePicture("desktop");
+        bridgeSend({ ...hello, type: "status" });
+        await bar.waitFor({ state: "hidden", timeout: 5_000 });
+        await page.context().close();
+      };
+      await check(await open(844, { hash: "#/computer", phone: true, native: true, height: 390, language: "zh", dark: true }), "ls-12-landscape-zh-dark", "已锁定。直接在锁屏上输入密码即可。");
+      await check(await open(1280, { hash: "#/computer", phone: true }), "ls-12-laptop-en", "Locked. Type its password on the lock screen.");
+    });
+  });
+}, 90_000);
 
 // The screen sharing review (12-05, 19:02 PT): the screens as they are, for the redesign's before-and-after.
 test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "screen" || !shots)("App shell capture: screen sharing on a phone, in landscape and on a desktop", async () => {

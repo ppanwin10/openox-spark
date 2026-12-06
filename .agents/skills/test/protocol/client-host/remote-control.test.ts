@@ -948,21 +948,29 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
       await painter.setViewportSize({ width: 640, height: 400 });
       await painter.setContent(`<body style="margin:0;background:#2f7d55;color:#fff;font:64px system-ui;display:grid;place-items:center;height:100vh">Desktop</body>`);
       const picture = await painter.screenshot({ type: "jpeg", quality: 70 });
+      // Decision 0070: with the app shell, a locked Mac goes on sending frames. Black here (a secure screen saver), so 0059's panel follows after 3 s;
+      // a lit lock screen for the plain-HTTP page at the end.
+      await painter.setContent(`<body style="margin:0;background:#000;height:100vh"></body>`);
+      const black = await painter.screenshot({ type: "jpeg", quality: 70 });
+      await painter.setContent(`<body style="margin:0;background:linear-gradient(135deg,#283a5e,#4b5d4f);color:#fff;font:20px system-ui;display:grid;place-items:center;height:100vh">Enter Password</body>`);
+      const lockScreen = await painter.screenshot({ type: "jpeg", quality: 70 });
       await painter.close();
+      let lockedPicture = black, lockedNow = true;
       const one = { ...ready, displays: [displays[0]] };
       const link = await bridge();
+      const lock = () => { lockedNow = true; link.send({ ...one, type: "status", locked: true }); };
       link.send({ ...one, locked: true });
       const answered = new Set<string>();
       // The Mac app: frames while capture is on; `unlock_with` checks the password and unlocks.
       timers.push(setInterval(() => {
         const capture = link.messages.filter(message => message.type === "capture").at(-1);
-        if (capture?.on) for (const { id } of capture.displays ?? []) link.send(framed(id, picture));
+        if (capture?.on) for (const { id } of capture.displays ?? []) link.send(framed(id, lockedNow ? lockedPicture : picture));
         for (const message of link.messages) {
           if (message.type !== "command" || answered.has(message.id)) continue;
           answered.add(message.id);
           if (message.op !== "unlock_with") link.send({ type: "result", id: message.id, ok: false, error: "unsupported" });
           else if (message.password !== "correct horse") link.send({ type: "result", id: message.id, ok: false, error: "wrong_password" });
-          else { link.send({ type: "result", id: message.id, ok: true }); link.send({ ...one, type: "status", locked: false }); }
+          else { link.send({ type: "result", id: message.id, ok: true }); lockedNow = false; link.send({ ...one, type: "status", locked: false }); }
         }
       }, 100));
       const inputs = () => link.messages.filter(message => message.type === "input");
@@ -987,7 +995,7 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
       const panel = page.getByTestId("desktop-lock");
       await panel.waitFor({ timeout: 15_000 });
       expect(await page.getByTestId("desktop-lock-title").innerText()).toBe("Remote control fixture is locked");
-      expect(await panel.innerText()).toContain("macOS doesn't share the lock screen.");
+      expect(await panel.innerText()).toContain("Its screen is dark right now.");
       expect(await page.getByTestId("desktop-lock-password").getAttribute("type")).toBe("password");
       const [stage, cover] = [await page.getByTestId("desktop-stage").boundingBox(), await panel.boundingBox()];
       expect(cover).toEqual(stage);
@@ -1017,6 +1025,8 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
       await page.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor({ timeout: 15_000 });
       expect(inputs()).toEqual([]);
       expect(link.messages.filter(message => message.type === "command").map(message => message.op)).toEqual(["unlock_with", "unlock_with"]);
+      // Decision 0070: with the app shell, the Mac app waits for the lock screen, clears its field and tries twice.
+      expect(link.messages.filter(message => message.type === "command").every(message => message.careful === true)).toBe(true);
       await shot(page, "control-unlocked-390-en-light");
       // Held keys are let go as the Mac locks: the Mac app releases them, and the keys panel no longer shows them held.
       const modifiers = () => link.messages.filter(message => message.type === "input" && message.event?.type === "modifiers").map(message => message.event.held);
@@ -1025,18 +1035,26 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
       await view.getByTestId("control-key-Meta").tap();
       for (let tries = 0; tries < 60 && JSON.stringify(modifiers().at(-1)) !== JSON.stringify(["Meta"]); tries++) await Bun.sleep(50);
       expect(modifiers().at(-1)).toEqual(["Meta"]);
-      link.send({ ...one, type: "status", locked: true });
+      lock();
       await view.getByTestId("desktop-lock").waitFor({ timeout: 15_000 });
-      // MU-33 (decision 0060): the last screen image goes as the Mac locks, so nothing shows through the panel.
+      // MU-33 (decision 0060): the last screen image goes as the Mac locks, so nothing shows through the panel; with decision 0070 only the locked Mac's
+      // own black frames are behind it.
       await page.waitForTimeout(600);
-      expect(await view.locator("img.desktop-frame").evaluateAll(images => images.every(image => !image.getAttribute("src")))).toBe(true);
+      expect(await view.locator("img.desktop-frame").evaluateAll(images => images.every(image => {
+        if (!image.getAttribute("src")) return true;
+        const canvas = document.createElement("canvas");
+        canvas.width = 8; canvas.height = 5;
+        const context = canvas.getContext("2d")!;
+        context.drawImage(image, 0, 0, 8, 5);
+        return context.getImageData(0, 0, 8, 5).data.every((value, index) => index % 4 === 3 || value < 24);
+      }))).toBe(true);
       for (let tries = 0; tries < 60 && modifiers().at(-1)?.length; tries++) await Bun.sleep(50);
       expect(modifiers().at(-1)).toEqual([]);
       expect(await view.getByTestId("control-key-Meta").getAttribute("aria-pressed")).toBe("false");
       await small.context.close();
 
       // A short phone screen opening the Computer page on a locked Mac: the panel's field is brought into view, clear of the tab bar (decision 0060).
-      link.send({ ...one, type: "status", locked: true });
+      lock();
       const { context: short, page: shortPage } = await open(390, "en", origin, 680);
       await shortPage.getByTestId("desktop-lock").waitFor({ timeout: 15_000 });
       await shortPage.waitForTimeout(900);
@@ -1048,7 +1066,7 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
       await short.close();
 
       // Locked again: a laptop in Chinese, dark.
-      link.send({ ...one, type: "status", locked: true });
+      lock();
       const wide = await open(1280, "zh-Hans");
       await wide.page.getByTestId("desktop-lock").waitFor({ timeout: 15_000 });
       expect(await wide.page.getByTestId("desktop-lock-title").innerText()).toBe("Remote control fixture 已锁定");
@@ -1056,14 +1074,35 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
       await shot(wide.page, "page-1280-zh-dark");
       await wide.context.close();
 
-      // A plain-HTTP page from another address explains instead of asking.
+      // A plain-HTTP page from another address explains instead of asking. LS-11 (decision 0070): even with its lock screen lit, it shows the panel, not the
+      // lock screen, and nothing typed in control reaches the Mac, so its password is never sent over the connection.
+      lockedPicture = lockScreen;
       const lan = await open(390, "en", origin.replace("127.0.0.1", "openox-lan.test"));
       await lan.page.getByTestId("desktop-lock").waitFor({ timeout: 15_000 });
       expect(await lan.page.getByTestId("desktop-lock-insecure").innerText()).toBe("To unlock it from here, open OpenOx at its https:// address, such as your Tailscale address.");
-      expect(await lan.page.getByTestId("desktop-lock-body").innerText()).not.toContain("Type the Mac's password");
+      expect(await lan.page.getByTestId("desktop-lock-body").innerText()).toBe("OpenOx doesn't send the Mac's password over a connection that isn't secure, so its lock screen isn't shown here. The screen appears once the Mac is unlocked.");
       expect(await lan.page.getByTestId("desktop-lock-password").isVisible()).toBe(false);
       expect(await lan.page.getByTestId("desktop-lock-unlock").isVisible()).toBe(false);
+      // Its explanation is brought into view, clear of the tab bar.
+      await lan.page.waitForTimeout(900);
+      expect(await lan.page.evaluate(() => {
+        const note = document.querySelector('[data-testid="desktop-lock-insecure"]')!.getBoundingClientRect();
+        return !!document.elementFromPoint(note.left + note.width / 2, note.bottom - 4)?.closest('[data-testid="desktop-lock-insecure"]');
+      })).toBe(true);
       await shot(lan.page, "insecure-390-en-light");
+      await lan.page.waitForTimeout(300);
+      expect(await lan.page.getByTestId("desktop-lock").isVisible()).toBe(true);
+      expect(await lan.page.getByTestId("desktop-lock-bar").count() + await lan.page.getByTestId("desktop-bar-unlock").filter({ visible: true }).count()).toBe(0);
+      expect(await lan.page.locator("img.desktop-frame").evaluateAll(images => images.every(image => !image.getAttribute("src")))).toBe(true);
+      const typedBefore = inputs().length;
+      await lan.page.getByTestId("desktop-control").click();
+      const lanView = lan.page.getByTestId("control-view");
+      await lanView.waitFor();
+      await lanView.getByTestId("control-keyboard").tap();
+      await lan.page.keyboard.insertText("secret");
+      await lan.page.keyboard.press("Enter");
+      await lan.page.waitForTimeout(500);
+      expect(inputs().slice(typedBefore).filter(message => message.event?.type !== "modifiers")).toEqual([]);
       await lan.context.close();
     });
   } finally {

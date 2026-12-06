@@ -89,6 +89,34 @@ extension AppModel {
             DesktopInput.sink = nil
             let data = (try? JSONSerialization.data(withJSONObject: events)) ?? Data()
             record("input-check: \(String(data: data, encoding: .utf8) ?? "[]")")
+        case "lock-typing-check", "lock-typing-plain":
+            // Decision 0070 (LS-08): text the Host marks for the lock screen goes to a locked Mac as the layout's key presses; unmarked, as typed text, as
+            // before. Collected rather than posted.
+            var events: [[String: Any]] = []
+            DesktopInput.sink = { event in
+                events.append(["type": event.type.rawValue, "code": event.getIntegerValueField(.keyboardEventKeycode), "shift": event.flags.contains(.maskShift)])
+            }
+            DesktopInput.assumeLocked = true
+            var input = DesktopInput()
+            input.handle(["type": "text", "text": value.isEmpty ? "aB1" : value, "lockScreen": action == "lock-typing-check"])
+            DesktopInput.assumeLocked = false
+            DesktopInput.sink = nil
+            let data = (try? JSONSerialization.data(withJSONObject: events)) ?? Data()
+            record("\(action): \(String(data: data, encoding: .utf8) ?? "[]")")
+        case "unlock-rehearsal", "unlock-rehearsal-plain":
+            // Decision 0070 (LS-08): Unlock from here against a pretend lock screen that opens after N Returns; the steps, not the Mac. "-plain" is the
+            // way without the Host's app shell (no `careful`).
+            // "<n>": it opens after n Returns; "<step><n>" (such as "shift2"): it opens at that step's nth time.
+            let step = value.prefix { $0.isLetter }, count = Int(value.dropFirst(step.count)) ?? 1
+            let rehearsal = MacUnlock.Rehearsal(opensAfter: step.isEmpty ? count : 1, opensAt: step.isEmpty ? nil : (String(step), count))
+            MacUnlock.rehearsal = rehearsal
+            let careful = action == "unlock-rehearsal"
+            Task { @MainActor in
+                let reply = await MacUnlock.unlock(with: "pw", careful: careful)
+                MacUnlock.rehearsal = nil
+                let outcome = reply["ok"] as? Bool == true ? "ok tries=\(reply["tries"] ?? "none")" : "error=\(reply["error"] ?? "")"
+                self.record("\(action): \(outcome) steps=\(rehearsal.steps.joined(separator: ","))")
+            }
         case "render-notice":
             ComputerBridge.shared.debugRenderNotice(to: URL(fileURLWithPath: value))
         default:

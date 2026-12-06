@@ -133,6 +133,8 @@ export class Computer {
   private readonly secret: Buffer;
   private bridge: ServerWebSocket<BridgeSocket> | null = null;
   private state = { display: null as Size | null, displays: [] as Display[], screen: false, accessibility: false, locked: false, unlockSaved: false };
+  /** Decision 0070: when the bridge was last asked to wake a locked Mac's display for its viewers. */
+  private woken = 0;
   /** Decision 0064: the Mac's own word on sleeping and waking (from the Mac app), passed on to devices; it outlives the bridge, which goes with the sleep. */
   private power: HostPower | null = null;
   /** Decision 0058: OpenOx unlocked the Mac, so it locks it again once nothing of the agent's needs it. */
@@ -200,7 +202,8 @@ export class Computer {
   }
   private async unlockOnce(): Promise<UnlockOutcome> {
     if (!this.state.locked) return "already";
-    const result = await this.command("unlock", {}, 20_000);
+    // Decision 0070: with the app shell, the Mac app waits for the lock screen, clears its field and tries twice, which can take longer.
+    const result = await this.command("unlock", appShellEnabled() ? { careful: true } : {}, appShellEnabled() ? 30_000 : 20_000);
     // Someone unlocked it (Touch ID, a Watch or the password) before or while the Mac app typed, and it stopped typing at once: theirs, not OpenOx's.
     const theirs = !result.ok && result.error === "already_unlocked";
     if (!result.ok && !theirs) {
@@ -257,7 +260,7 @@ export class Computer {
   private async typeOnce(password: string): Promise<DeviceUnlock> {
     if (this.passwordWait()) return "limited";
     if (!this.state.locked) return "already";
-    const result = await this.command("unlock_with", { password }, 25_000);
+    const result = await this.command("unlock_with", { password, ...appShellEnabled() ? { careful: true } : {} }, appShellEnabled() ? 30_000 : 25_000);
     const theirs = !result.ok && result.error === "already_unlocked";
     if (!result.ok && !theirs) {
       this.host.logs.info("computer", `unlock from a device error=${result.error}`);
@@ -520,6 +523,8 @@ export class Computer {
         for (const viewer of this.viewers.values()) viewer.held = [];
         this.sendHeld();
       }
+      // Decision 0070: as it locks, its last picture (the desktop) goes, so a device opening its screen gets its lock screen, not what was on it.
+      if (this.state.locked && !before.locked && this.lockScreenShared()) this.latest.clear();
       for (const id of this.latest.keys()) if (id !== undefined && !displays.some(item => item.id === id)) this.latest.delete(id);
       this.broadcast();
       this.sync();
@@ -764,7 +769,10 @@ export class Computer {
     }
     const events = this.translate(viewer, body);
     this.take(viewer, true);
-    for (const event of events) this.bridge.send(JSON.stringify({ type: "input", event }));
+    // Decision 0070: text for a locked Mac's own lock screen is marked so, and the Mac app types it with the keys of its layout (its password field takes
+    // nothing else); only over an encrypted connection, as with its password (0059). Otherwise it goes as before, which the lock screen ignores.
+    const lockScreen = this.state.locked && this.lockScreenShared() && encryptedTransport(request);
+    for (const event of events) this.bridge.send(JSON.stringify({ type: "input", event: lockScreen && event.type === "text" ? { ...event, lockScreen: true } : event }));
     return json({ ok: true });
   }
 
@@ -910,10 +918,19 @@ export class Computer {
     if (!this.bridge) this.endAll("bridge");
   }
 
+  /** Decision 0070: devices see a locked Mac's own lock screen and type its password there (the app shell, with Mac unlock's protections on). */
+  private lockScreenShared() { return appShellEnabled() && macUnlockEnabled(); }
+
   private sync() {
     if (!this.bridge) return;
     const viewers = [...this.viewers.values()], watchers = viewers.filter(item => !item.preview);
-    const capturing = this.enabled && this.state.screen && !this.state.locked && viewers.length > 0;
+    // Decision 0070: a locked Mac keeps its picture, so the person sees its own lock screen and types the password on it.
+    const capturing = this.enabled && this.state.screen && (!this.state.locked || this.lockScreenShared()) && viewers.length > 0;
+    // A locked Mac whose displays sleep is woken for the devices watching it, so its lock screen shows (at most every 20 s).
+    if (this.lockScreenShared() && this.enabled && this.state.locked && watchers.length && !this.state.displays.length && Date.now() - this.woken > 20_000) {
+      this.woken = Date.now();
+      this.bridge.send(JSON.stringify({ type: "wake" }));
+    }
     if (!capturing) this.latest.clear();
     const capture = JSON.stringify(capturing ? this.capture(viewers, watchers.length ? 10 : 1) : { type: "capture", on: false });
     const sessions = JSON.stringify({ type: "sessions", devices: [...new Set(watchers.map(item => item.device.name))] });

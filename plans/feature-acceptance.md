@@ -4202,6 +4202,66 @@ The rules (N19–N21, Z3) are in the business repo's `plans/personal-agent/app-s
 - **Regression:** type check clean; `app-shell.test.ts` 47 pass, 3 skipped; the other eleven web and Host UI suites 121 pass; the workspace suite 366/368, and the two order-dependent tests pass alone.
 - **Not run:** a physical iPhone and a real trackpad pinch. The pinch is read from the web view's settings, not performed, because the Mac is locked during these runs.
 
+**The app shell, lock screen round: type at the Mac's own lock screen, and an Unlock from here that works the first time (2026-12-05, LS-01–LS-15, decision 0070):** the owner asked at 21:32 PT: "why do i need multiple times for unlocking the screen sometimes? why reland is able to use the mac's locking screen and user manually unlock it directly through the mac locking screen. but we are use the agent to unlock?"
+
+**What the Host log showed (12-05):**
+- Two `wrong_password` tries, refused in about 0.15 s by the check before typing (slips on the phone's keyboard).
+- Two `not_unlocked`: the password was right and typed, but the Mac stayed locked, and the try straight after worked in about 3 s. The Mac app waited a fixed 1.2 s after waking the display, so keys were lost while the lock screen was still coming up.
+- The black screen was OpenOx's own: the Host stopped capturing as the Mac locked (0049), on 0059's untested premise that macOS doesn't share the lock screen. A capture in the logged-in session shows it (except a secure screen saver). "Unlock from here" was the Mac app typing the person's password, not the AI.
+
+**Behind `OPENOX_MUSE_APP_SHELL` with Mac unlock (`OPENOX_MAC_UNLOCK`) on, on a private connection:**
+- **The Mac's own lock screen:** the Host goes on capturing a locked Mac for its viewers and wakes a sleeping display for them (at most every 20 s). As it locks, the old screen goes, the Host drops its last desktop picture, and frames of the first 800 ms are held back, each screen's newest shown after (a still lock screen sends one).
+- **Watching:** nothing over the picture. The line above says "{Mac} is locked. Take control to type its password on its lock screen, or unlock it from here.", with Unlock from here beside Control.
+- **In control:** a slim bar, "Locked. Type its password on the lock screen.", with Unlock from here (one line on a landscape phone and a laptop). Keys, taps and Return reach the lock screen. Text typed then is marked for the lock screen by the Host (encrypted connections only), and the Mac app types it with the keys of its layout.
+- **Black for 3 s** (counted from when it went black): 0059's panel, saying the screen is dark, and nothing reaches the Mac. The lock screen coming back brings back the picture. While the Host is away (a lid closing locks and sleeps at once), the screen stays paused.
+- **Unlock from here** (and the agent's saved password): the Host asks the Mac app to take care. It waits for the display (holding off App Nap), gives the lock screen time, clears the field (length + 8 Deletes), types and presses Return, and types once more if the Mac is still locked 4 s later. An unlock seen during that second try is the first try's, and the second stops at once. The Host waits 30 s.
+- **Show and Hide** on the Mac password field, in the dialog and on the panel (hidden again whenever the panel comes back).
+- **Not shown or typed at:** on a connection that isn't private, 0059's panel says why and is brought into view. With the app shell on and Mac unlock off, no picture while locked and unmarked text, as before. With the gate off, everything as before, including the Mac app's unlock (no `careful`).
+- **Dialogs above the keyboard (rule D3):** found in the iPhone journey, where Unlock from here's Cancel and Unlock were under the keyboard. Every app-shell dialog now sits in the space above the keyboard while it's up, and rises with it.
+- **Not done:** the login window after a restart (it needs a capture agent in the login window's session; its own decision).
+
+**Execution:**
+- **Test plan first:** the business repo's `plans/personal-agent/mac-unlock-plan.md`, fourth round (LS-01–LS-15 with steps and expected results), and the rules in `app-shell-interaction-rules.md`, section 13 (L1–L11).
+- **Chromium** (`app-shell.test.ts`; the fixture's bridge can send a desktop, a lock screen or black, and like the Mac app send a picture only when it changes):
+  - LS-01/02/09: capture, the wake, and the app shell without Mac unlock;
+  - LS-03/04/06: watching, black, back, unlocked;
+  - LS-03c: one still frame, a device opening a locked Mac, no desktop replayed;
+  - LS-05/07: control, the marked text, ⌘ let go at the lock, Show and Hide, and LS-07b (the dialog above the keyboard, through the page's own keyboard measure);
+  - LS-09b: gate off;
+  - LS-12: landscape Chinese dark and a laptop;
+  - LS-13: lock and sleep at once.
+- **Remote-control suite:** MU-29 follows the fallback (its bridge sends black while locked), asserts `careful`, and covers LS-11 (plain HTTP from another address with a lit lock screen: the panel, nothing typed reaches the Mac).
+- **Computer-use suite:** LS-15 (`careful` on both unlocks with the app shell), and none with the gate off (MU-01, MU-04).
+- **WebKit** (Playwright): LS-03/04/06, LS-03c, LS-12 and LS-13 pass. WebKit's pixel reading tells the lock screen from black.
+- **iPhone journey LS-14** (the real app on the Simulator, build 11, recorded, session evidence `journey-ls`), English light and Chinese dark: 25/25.
+  - It covers the line and Unlock from here while watching, with no dark panel 4 s later (the synthetic Mac sends its lock screen once, as the Mac app does).
+  - It covers the bar in control and the text reaching the Mac marked for its lock screen.
+  - It covers the dialog above the keyboard, Show and Hide, unlocking (with `careful`), the dark panel and Done.
+  - The frames show the dialog rising with the keyboard in about 0.2 s.
+- **Mac QA** (`com.openox.agent.qa`, DEBUG, no real lock and no keys posted): 11/11.
+  - Marked text as layout keys (US: 0, Shift+11, 18), unmarked as before.
+  - A pretend lock screen opening after one Return (tries=1), two (tries=2), never (not_unlocked after about 4 + 8 s), or during the second try (tries=1, the second stops).
+  - Without `careful`, the old way.
+- **Screens reviewed:** the card with the lock screen, Control and Unlock from here; the dark panel with Show; the control bar at 390, 844 × 390 (Chinese, dark) and 1280; the dialog with Hide; the plain-HTTP panel.
+  - The review moved the bar from over the small card picture to control only (it covered the lock screen's middle).
+  - It replaced the card's old "Unlock it to see the screen" line.
+  - It brings the plain-HTTP panel's explanation into view.
+- **Code review** found six problems, each fixed with a case that fails without it:
+  - the lock screen shown and typed at with the app shell but Mac unlock off, on any connection, and the Mac app's typing not gated (LS-01, LS-08);
+  - a still lock screen's only frame dropped in the first 800 ms, ending in the dark panel (LS-03c);
+  - the lock decision redrawing the screen while the Host was away (LS-13);
+  - a slow first try's unlock taken for someone else's, which skipped 0058's relock (LS-08);
+  - Show left on for the next panel (LS-05);
+  - the gate-off line after control (LS-09b).
+- **Mutations:** 42 web and Host and 4 native (each rebuilt and checked with the Mac QA), all caught.
+  - One survived at first: letting go of held keys at the lock, which MU-29 covered only through the panel's own release (its bridge sends black). LS-05 now holds ⌘ before a lit lock screen.
+  - Not covered by a case (no test can trigger them): a pixel read that throws (it shows the picture), and a check still running across an unlock and relock.
+- **Regression:** type check clean.
+  - App shell and computer use: 126 pass, 4 skipped (the capture runs). The one failure was LS-07b's first form, which set the keyboard's mark by hand; the page's own keyboard code cleared it under load, so the case now drives that code (3/3).
+  - The other UI suites: 121 pass. LS-15 failed once in the full run, because the Host hadn't yet heard the Mac was locked again; it now waits for that (3/3, then passing in the full computer-use run).
+  - Workspace: 366/368, and the two order-dependent tests (Provider functions, Folder searches) pass alone.
+- **Not run:** a real locked Mac (LS-10, the owner): whether its lock screen is captured, whether the wake lights a sleeping display while locked, and typing the password at it from the iPhone.
+
 **The app shell, screen sharing round: Trackpad or Touch, a pointer you can see, and one bar with words (2026-12-05, SS-01–SS-15, decision 0069):** the owner asked at 19:02 PT: "i as a user want to move the pad or using the mouse actions when it is zoomed, and there are so many icons buttons in the bottom of the screensharing, should we reorganize them? … rethink of screen sharing features and how they should be showing in the uiux", and at 19:17 PT: "ok go with your plan".
 
 **The review** (screens at 390, 844 × 390 and 1280; watching, controlling, zoomed, with the keys panel and More):

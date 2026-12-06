@@ -369,7 +369,23 @@ export function actionSheet(options: { testID: string; title: string; note?: str
 }
 
 export interface FormField { name: string; label: string; kind?: "text" | "password" | "url" | "textarea" | "switch"; value?: string; checked?: boolean; maxLength?: number;
-  placeholder?: string; help?: string; rows?: number; testID?: string }
+  placeholder?: string; help?: string; rows?: number; testID?: string;
+  /** Decision 0070: a password field with Show and Hide. */
+  reveal?: boolean }
+
+/** Decision 0070: Show and Hide for a password field, so what was typed can be checked before it's sent; `reset()` hides it again. */
+export function revealButton(input: HTMLInputElement, testID: string) {
+  const show = (shown: boolean) => {
+    input.type = shown ? "text" : "password";
+    button.setAttribute("aria-pressed", String(shown));
+    button.textContent = t(shown ? "passwordHide" : "passwordShow");
+  };
+  const button = h("button", { type: "button", className: "reveal-button", "data-testid": testID, "aria-pressed": "false", onclick: () => show(input.type === "password") },
+    t("passwordShow")) as HTMLButtonElement;
+  // Its taps don't take the focus (and the keyboard) from the field.
+  button.addEventListener("pointerdown", event => event.preventDefault());
+  return Object.assign(button, { reset: () => show(false) });
+}
 
 export function formDialog(options: { title: string; message?: string; content?: Node; fields?: FormField[]; confirm?: string | (() => string); destructive?: boolean;
   cancel?: boolean; testID?: string; protectDraft?: boolean; startAtTop?: boolean; restoreFocus?(): boolean; submit?(values: Record<string, string | boolean>): Promise<void> }) {
@@ -392,7 +408,8 @@ export function formDialog(options: { title: string; message?: string; content?:
         : h("input", { ...common, type: field.kind === "password" ? "password" : field.kind === "url" ? "url" : "text", autocomplete: "off", ...(field.kind === "url" ? { inputmode: "url" } : {}) });
       input.value = field.value ?? "";
       inputs.set(field.name, input);
-      return h("label", { className: "stack" }, h("span", { className: "label" }, field.label), input, field.help ? h("span", { className: "muted small" }, field.help) : null);
+      const control = field.reveal && input instanceof HTMLInputElement ? h("span", { className: "reveal-field" }, input, revealButton(input, `${field.testID ?? `field-${field.name}`}-reveal`)) : input;
+      return h("label", { className: "stack" }, h("span", { className: "label" }, field.label), control, field.help ? h("span", { className: "muted small" }, field.help) : null);
     });
     type DraftControl = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
     const controls: DraftControl[] = [...inputs.values(), ...(guarded && options.content instanceof Element

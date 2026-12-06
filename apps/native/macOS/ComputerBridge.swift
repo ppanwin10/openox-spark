@@ -249,6 +249,9 @@ final class ComputerBridge {
             showIndicators()
         case "keep-awake":
             power.setKeepAwake(message["on"] as? Bool == true)
+        case "wake":
+            // Decision 0070: a device opened the screen of this locked Mac while its display slept.
+            if ComputerBridge.screenLocked() { MacUnlock.wakeDisplay() }
         case "permissions":
             requestPermissions()
         case "cancel":
@@ -260,11 +263,12 @@ final class ComputerBridge {
             Task { [weak self] in
                 var reply: [String: Any]
                 switch op {
-                case "unlock_with": reply = await MacUnlock.unlock(with: message["password"] as? String ?? "")
+                // Decision 0070: `careful` (the Host's app shell) waits for the lock screen, clears its field and tries twice.
+                case "unlock_with": reply = await MacUnlock.unlock(with: message["password"] as? String ?? "", careful: message["careful"] as? Bool == true)
                 case "unlock_save": reply = MacUnlock.save(message["password"] as? String ?? "")
                 case "unlock_forget": reply = MacUnlock.forget()
                 case "lock": reply = await MacUnlock.lock()
-                default: reply = await MacUnlock.unlock()
+                default: reply = await MacUnlock.unlock(careful: message["careful"] as? Bool == true)
                 }
                 guard let self else { return }
                 reply["type"] = "result"
@@ -500,7 +504,7 @@ struct DesktopInput {
         switch event["type"] as? String {
         case "mouse": mouse(event)
         case "scroll": scroll(event)
-        case "text": if let text = event["text"] as? String { Self.type(text) }
+        case "text": if let text = event["text"] as? String { Self.type(text, atLockScreen: event["lockScreen"] as? Bool == true) }
         case "key": if let key = event["key"] as? String { press(key) }
         case "modifiers": hold(Self.flags(names: event["held"] as? [String] ?? []))
         default: break
@@ -595,7 +599,34 @@ struct DesktopInput {
         }
     }
 
-    private static func type(_ text: String) {
+    #if DEBUG
+    /// Automation (LS-08): typing as at a locked Mac without locking it.
+    nonisolated(unsafe) static var assumeLocked = false
+    #endif
+
+    /// Decision 0070: the lock screen's password field takes key presses, not typed text. Text the Host marks for a locked Mac's own lock screen (a device
+    /// typing there, with the app shell, over an encrypted connection) goes as the keys of its layout; anything else as before.
+    private static func type(_ text: String, atLockScreen: Bool) {
+        var locked = ComputerBridge.screenLocked()
+        #if DEBUG
+        locked = locked || assumeLocked
+        #endif
+        if atLockScreen && locked {
+            let keys = MacUnlock.layoutKeys()
+            for character in text {
+                guard let (code, shift) = keys[character] else { type(String(character), asText: true); continue }
+                for down in [true, false] {
+                    guard let key = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
+                    key.flags = shift ? .maskShift : []
+                    post(key)
+                }
+            }
+            return
+        }
+        type(text, asText: true)
+    }
+
+    private static func type(_ text: String, asText: Bool) {
         let send = { (units: [UniChar]) in
             for down in [true, false] {
                 guard let key = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { continue }
