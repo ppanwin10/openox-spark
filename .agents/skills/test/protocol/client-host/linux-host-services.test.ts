@@ -20,8 +20,12 @@ const { default: Ajv } = await import(Bun.resolveSync("ajv", join(ROOT, "apps", 
 const validator = new Ajv({ strict: false, validateFormats: false, allowUnionTypes: true });
 const contracts: Record<string, { outputSchema: unknown }> = Object.assign({}, ...await Promise.all(["service", "web", "repository", "secret"].map(async namespace =>
   JSON.parse(await readFile(join(ROOT, "packages", "agent", "src", "functions", namespace, "contracts.json"), "utf8")))));
+const { scriptContracts } = await import(join(ROOT, "packages", "agent", "src", "adapters", "linux", "functions.ts")) as
+  { scriptContracts: (names: readonly string[], options: { clearTools?: boolean }) => Record<string, { outputSchema: unknown } | null> };
 function conforms(name: string, value: unknown) {
-  const validate = validator.compile(contracts[name]!.outputSchema);
+  // Decision 0079: with OPENOX_CLEAR_TOOLS the Host checks a service listing against that gate's contract, which adds actionIndex.
+  const contract = process.env.OPENOX_CLEAR_TOOLS === "1" && name === "ox.service.inspect" ? scriptContracts([name], { clearTools: true })[name]! : contracts[name]!;
+  const validate = validator.compile(contract.outputSchema);
   if (!validate(value)) throw new Error(`${name} output does not match its contract: ${JSON.stringify(validate.errors)}`);
 }
 
@@ -3082,6 +3086,54 @@ test("Hand-back cards HO-06 (decision 0076) with the gate a service's log-in pag
     await restartSecretsHost();
   }
 }, 90_000);
+
+test("Clear tools CT-06 (decision 0079) with the gate a service's first listing names all 25 actions with their first sentence, later pages and named actions carry no list, and listing named actions returns just their contracts; without the gate, as before", async () => {
+  const names = Array.from({ length: 25 }, (_, index) => `a${String(index + 1).padStart(2, "0")}`);
+  await writeService("web", "many.localhost", {
+    domain: "many.localhost", name: "Many Fixture", description: "Fixture with many actions.", baseUrl: `http://many.localhost:${port}/`,
+    actions: names.map(name => action(name, object({}), object({ name: { type: "string" } }), { description: `Reads item ${name}. Returns its details.` })),
+  }, `window.ox.install(({ action }) => { for (const name of ${JSON.stringify(names)}) action(name, { async invoke() { return { name }; } }); });\n`);
+  const prior = process.env.OPENOX_CLEAR_TOOLS;
+  try {
+    for (const on of [true, false]) {
+      if (on) process.env.OPENOX_CLEAR_TOOLS = "1"; else delete process.env.OPENOX_CLEAR_TOOLS;
+      await restartSecretsHost();
+      const id = await conversation();
+      const { value } = await run(id, `
+        await ox.service.attach({ purpose: "Attach the fixture", domain: "many.localhost" });
+        const first = await ox.service.inspect({ purpose: "List the actions", domain: "many.localhost" });
+        const second = await ox.service.inspect({ purpose: "Next page", domain: "many.localhost", cursor: first.nextCursor });
+        const attempt = async work => { try { return await work(); } catch (error) { return { code: error.code, message: error.message }; } };
+        const named = await attempt(() => ox.service.inspect({ purpose: "Read two actions", domain: "many.localhost", actions: ["a17", "a03"] }));
+        const unknown = await attempt(() => ox.service.inspect({ purpose: "Read a missing action", domain: "many.localhost", actions: ["a03", "sing"] }));
+        return { first, second, named, unknown };
+      `);
+      expect(Object.keys(value.first.actions)).toEqual(names.slice(0, 10));
+      expect(value.first.nextCursor).toBe("web:many.localhost:a10");
+      expect(Object.keys(value.second.actions)).toEqual(names.slice(10, 20));
+      expect(value.second.actionIndex).toBeUndefined();
+      if (on) {
+        const indexed = validator.compile(scriptContracts(["ox.service.inspect"], { clearTools: true })["ox.service.inspect"]!.outputSchema);
+        for (const result of [value.first, value.second, value.named]) expect(indexed(result)).toBe(true);
+        expect(value.first.actionIndex).toEqual(names.map(name => ({ name, summary: `Reads item ${name}.` })));
+        expect(Object.keys(value.named.actions)).toEqual(["a17", "a03"]);
+        expect(value.named.actions.a17.inputSchema).toMatchObject({ type: "object" });
+        expect(value.named.actionIndex).toBeUndefined();
+        expect(value.named.nextCursor).toBeUndefined();
+        expect(value.unknown).toMatchObject({ code: "invalid_argument" });
+        expect(value.unknown.message).toContain("no action named sing");
+        expect(value.unknown.message).not.toContain("a03");
+      } else {
+        expect(value.first.actionIndex).toBeUndefined();
+        conforms("ox.service.inspect", value.first);
+        expect(value.named).toMatchObject({ code: "invalid_argument" });
+      }
+    }
+  } finally {
+    if (prior === undefined) delete process.env.OPENOX_CLEAR_TOOLS; else process.env.OPENOX_CLEAR_TOOLS = prior;
+    await restartSecretsHost();
+  }
+}, 120_000);
 test("Website conversations submit, read and continue on a dedicated page", async () => {
   const id = await conversation();
   const { value } = await run(id, `

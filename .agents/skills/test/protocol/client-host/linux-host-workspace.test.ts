@@ -69,6 +69,8 @@ const summaryRequests: string[] = [];
 const ltRequests: Message[][] = [];
 const slowReads = { now: 0, most: 0 };
 let summaryDelayMs = 0;
+// Decision 0079 (CT): requests of scripted turns (their tools and system prompt).
+const ctRequests: { system: string; tools: string }[] = [];
 const goalSource = { version: 1, status: 200, held: false, waiting: new Set<() => void>(), cookies: [] as (string | null)[], searchCookies: [] as (string | null)[] };
 let transferResponse: (() => Promise<string>) | undefined;
 const exhibitEntry = "- The east cabinet holds the blue specimen on Tuesday only; the register does not certify its availability on other days.";
@@ -223,6 +225,27 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
       if (latest.includes("LT-failsummary")) return new Response("summary unavailable", { status: 500 });
       if (summaryDelayMs) await Bun.sleep(summaryDelayMs);
       return new Response(reply("LT-SUMMARY: earlier the person said the gate code is 4417.").join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    }
+    // Decision 0079 (CT): run the script in the message (routed as asked in evidence mode), then reply with what it returned.
+    const scripted = /CT-SCRIPT(-ACT)? ([A-Za-z0-9+/=]+)/.exec(latest);
+    if (scripted) {
+      const sse = (events: string[]) => new Response(events.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+      const offered = body.tools?.map(tool => tool.function?.name) ?? [];
+      ctRequests.push({ system, tools: JSON.stringify(body.tools ?? []) });
+      if (offered.length === 1 && offered[0] === "ox_evidence_route") return sse(callFunction("ox_evidence_route", { kind: scripted[1] ? "act" : "direct", language: "en" }));
+      const routed = new Set(body.messages.flatMap(message => message.tool_calls?.filter(item => item.function.name === "ox_evidence_route").map(item => item.id) ?? []));
+      const outputs = body.messages.slice(body.messages.findLastIndex(message => message.role === "user") + 1).filter(message => message.role === "tool" && !routed.has(message.tool_call_id ?? ""));
+      return sse(outputs.length ? reply(`RESULT ${textOf(outputs.at(-1)?.content)}`) : call(Buffer.from(scripted[2]!, "base64").toString("utf8")));
+    }
+    // Decision 0079 (CT): call the named direct tool with the given arguments, then reply with its result.
+    const ctDirectCall = /CT-DIRECT ([A-Za-z_]+) ([A-Za-z0-9+/=]+)/.exec(latest);
+    if (ctDirectCall) {
+      const sse = (events: string[]) => new Response(events.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+      const offered = body.tools?.map(tool => tool.function?.name) ?? [];
+      if (offered.length === 1 && offered[0] === "ox_evidence_route") return sse(callFunction("ox_evidence_route", { kind: "direct", language: "en" }));
+      const routed = new Set(body.messages.flatMap(message => message.tool_calls?.filter(item => item.function.name === "ox_evidence_route").map(item => item.id) ?? []));
+      const outputs = body.messages.slice(body.messages.findLastIndex(message => message.role === "user") + 1).filter(message => message.role === "tool" && !routed.has(message.tool_call_id ?? ""));
+      return sse(outputs.length ? reply(`RESULT ${textOf(outputs.at(-1)?.content)}`) : callFunction(ctDirectCall[1]!, JSON.parse(Buffer.from(ctDirectCall[2]!, "base64").toString("utf8"))));
     }
     if (latest.includes("LT-long")) {
       const offered = body.tools?.map(tool => tool.function?.name) ?? [];
@@ -4864,6 +4887,184 @@ test("Fewer turns LT-09 (decision 0078) without the gate the route has no skills
     expect(notes).toContain("After reading, call ox_evidence_sources to get source IDs.");
     expect(evidenceRequests.slice(start).find(request => request.names.includes("ox_evidence_answer"))!.tools).toContain("Source IDs from ox_evidence_sources that your reply relies on");
   }, true)))), 120_000);
+
+// Decision 0079 (CT): Browser and tool contracts that do what they say.
+/** Runs a script in a chat turn (answering cards with their approve or allow option) and returns what it returned. */
+async function ctRun(id: number, script: string, act = false) {
+  const wrapped = `try { return await (async () => { ${script} })(); } catch (error) { return { error: String(error.code ?? "error"), message: String(error.message ?? error) }; }`;
+  const done = await evidenceTurn(id, `CT-SCRIPT${act ? "-ACT" : ""} ${Buffer.from(wrapped).toString("base64")}`);
+  const reply = textOf(done.view.messages.filter(message => message.role === "assistant").at(-1)?.content);
+  if (!reply.startsWith("RESULT ")) throw new Error(`Unexpected reply: ${reply.slice(0, 600)} ${done.view.error ?? ""}`);
+  return JSON.parse(reply.slice(7)) as Record<string, unknown>;
+}
+/** Calls a direct tool in a chat turn and returns its result's text. */
+async function ctDirect(id: number, tool: string, args: object) {
+  const done = await evidenceTurn(id, `CT-DIRECT ${tool} ${Buffer.from(JSON.stringify(args)).toString("base64")}`);
+  const reply = textOf(done.view.messages.filter(message => message.role === "assistant").at(-1)?.content);
+  if (!reply.startsWith("RESULT ")) throw new Error(`Unexpected reply: ${reply.slice(0, 600)} ${done.view.error ?? ""}`);
+  return reply.slice(7);
+}
+/** The pages of a chat's Browsers, as the Browsers tab lists them. */
+const ctPages = async (id: number) => (await read<{ pages: { id: string; url: string; owner: string }[] }>(`/api/pages?conversation=${id}`)).pages;
+const ctGates = (on: boolean) => ({ OPENOX_CLEAR_TOOLS: on ? "1" : undefined, OPENOX_BROWSER_JOBS: "1", OPENOX_MULTI_BROWSER: "1" });
+
+test("Clear tools CT-01/02/03/04/05/07 (decision 0079) Browser jobs' scripts aren't told about page scripts; `source` runs as a page script's script; a site in a search's domains scopes its query; an empty Browser names the chat's Browsers with a page; the takeover and routing notes", async () => {
+  const { siteScoped } = await import(join(ROOT, "packages/agent/src/adapters/linux/profile")) as typeof import("../../../../../packages/agent/src/adapters/linux/profile");
+  const { withAliases } = await import(join(ROOT, "packages/agent/src/adapters/linux/functions")) as typeof import("../../../../../packages/agent/src/adapters/linux/functions");
+  // CT-02/03: an alias stands in for a missing right name; when both are given, the right one is kept.
+  expect(withAliases("ox.web.browser.executeScript", { purpose: "p", source: "return 1" })).toEqual({ purpose: "p", script: "return 1" });
+  expect(withAliases("ox.web.browser.executeScript", { purpose: "p", source: "a", script: "b" })).toEqual({ purpose: "p", script: "b" });
+  expect(withAliases("ox.web.search", { purpose: "p", pattern: "tv deals" })).toEqual({ purpose: "p", query: "tv deals" });
+  expect(withAliases("ox.fs.grep", { purpose: "p", query: "TODO" })).toEqual({ purpose: "p", pattern: "TODO" });
+  // CT-04: a store's site in domains scopes the query; engines stay engines; anything else is left for the usual refusal.
+  expect(siteScoped({ purpose: "p", query: "65 inch TV", domains: ["bestbuy.com"] })).toEqual({ purpose: "p", query: "65 inch TV site:bestbuy.com" });
+  expect(siteScoped({ purpose: "p", query: "TV", domains: ["google.com", "bestbuy.com", "target.com"] })).toEqual({ purpose: "p", query: "TV site:bestbuy.com OR site:target.com", domains: ["google.com"] });
+  expect(siteScoped({ purpose: "p", query: "TV", domains: ["google.com"] })).toEqual({ purpose: "p", query: "TV", domains: ["google.com"] });
+  expect(siteScoped({ purpose: "p", query: "TV", domains: ["not a domain"] })).toEqual({ purpose: "p", query: "TV", domains: ["not a domain"] });
+  expect(siteScoped({ purpose: "p", query: "TV", domains: ["bestbuy.com", "https://target.com"] })).toEqual({ purpose: "p", query: "TV", domains: ["bestbuy.com", "https://target.com"] });
+  // A supported engine written another way is that engine; another search engine's host is never taken as a site (the usual refusal follows).
+  expect(siteScoped({ purpose: "p", query: "TV", domains: ["www.google.com"] })).toEqual({ purpose: "p", query: "TV", domains: ["google.com"] });
+  expect(siteScoped({ purpose: "p", query: "TV", domains: ["google.com", "www.google.com"] })).toEqual({ purpose: "p", query: "TV", domains: ["google.com"] });
+  expect(siteScoped({ purpose: "p", query: "TV", domains: ["Google.com", "www.bestbuy.com"] })).toEqual({ purpose: "p", query: "TV site:bestbuy.com", domains: ["google.com"] });
+  for (const engine of ["brave.com", "bing.com", "www.yahoo.com", "google.co.uk", "google.com.au", "cn.bing.com", "html.duckduckgo.com", "duck.com", "you.com", "ask.com", "search.example.com"])
+    expect(siteScoped({ purpose: "p", query: "TV", domains: [engine, "bestbuy.com"] })).toEqual({ purpose: "p", query: "TV", domains: [engine, "bestbuy.com"] });
+  // A search company's store or news site is a site like any other.
+  expect(siteScoped({ purpose: "p", query: "Pixel 9", domains: ["store.google.com"] })).toEqual({ purpose: "p", query: "Pixel 9 site:store.google.com" });
+  expect(siteScoped({ purpose: "p", query: "AAPL", domains: ["finance.yahoo.com", "market.yandex.ru"] })).toEqual({ purpose: "p", query: "AAPL site:finance.yahoo.com OR site:market.yandex.ru" });
+  // A long query is shortened, never its site scope (the query's limit is 500 characters).
+  const long = siteScoped({ purpose: "p", query: "a ".repeat(250), domains: ["bestbuy.com"] }) as { query: string };
+  expect(long).toEqual({ purpose: "p", query: `${"a ".repeat(242).trimEnd()} site:bestbuy.com` });
+  expect(long.query.length).toBe(500);
+  await withEnv(ctGates(true), () => withRich(() => dataControlsFixture(async () => {
+    await learnProvider();
+    const page = `http://127.0.0.1:${model.port}/deal-list`, start = ctRequests.length;
+    // CT-01: a Browser job's script isn't told it can run page scripts (like a function the Host doesn't have); a call still gets the refusal that
+    // points to interact and readText; it can still interact and read.
+    const act = await ctRun(await conversation(), `let refused; try { await ox.web.browser.executeScript({ purpose: "Read", script: "return 1" }); } catch (error) { refused = error.message; }
+      return { help: ox.help().includes("ox.web.browser.executeScript"), browserHelp: ox.web.browser.help().includes("executeScript"), own: ox.web.browser.executeScript.help(),
+        refused, interact: typeof ox.web.browser.interact, readText: typeof ox.web.browser.readText, readHelp: ox.web.browser.help().includes("readText") };`, true);
+    expect(act).toEqual({ help: false, browserHelp: false, own: "ox.web.browser.executeScript is not available on this Host.", refused: expect.stringContaining("Browser jobs do not run raw page scripts. Use ox.web.browser.interact"),
+      interact: "function", readText: "function", readHelp: true });
+    // CT-02: outside a Browser job, a page script given `source` runs.
+    const chat = await conversation();
+    const ran = await ctRun(chat, `await ox.web.browser.navigate({ purpose: "Open the deals", url: ${JSON.stringify(page)} });
+      return { heading: await ox.web.browser.executeScript({ purpose: "Read the heading", source: "return document.querySelector('h1').textContent" }) };`);
+    expect(JSON.stringify(ran)).toContain("Weekend deals");
+    // Outside a Browser job, page scripts are in the help as before.
+    expect(await ctRun(chat, `return { help: ox.help().includes("ox.web.browser.executeScript") };`)).toEqual({ help: true });
+    // CT-02: the page-script tool given `source` runs too.
+    expect(await ctDirect(chat, "ox_web_browser_executeScript", { purpose: "Read the heading", source: "return document.querySelector('h1').textContent" })).toContain("Weekend deals");
+    // CT-05: an empty Browser says which of the chat's Browsers has a page (not another chat's), and what to do.
+    const shop = `http://127.0.0.1:${model.port}/big-deals`, elsewhere = `http://127.0.0.1:${model.port}/deal-page`;
+    await ctRun(chat, `await ox.web.browser.navigate({ purpose: "Open the big deals", browser: "shop", url: ${JSON.stringify(shop)} }); return { opened: true };`);
+    await ctRun(await conversation(), `await ox.web.browser.navigate({ purpose: "Open another page", url: ${JSON.stringify(elsewhere)} }); return { opened: true };`);
+    const empty = await ctRun(chat, `return await ox.web.browser.getPageState({ purpose: "See the page", browser: "notes" });`);
+    expect(empty.error).toBe("operation_failed");
+    expect(String(empty.message)).toContain(`This chat's Browser "notes" has no page open. This chat's Browsers with a page: "main" (`);
+    expect(String(empty.message)).toContain(page);
+    expect(String(empty.message)).toContain(`"shop" (`);
+    expect(String(empty.message)).toContain(shop);
+    expect(String(empty.message)).not.toContain(elsewhere);
+    expect(String(empty.message)).toContain("ask the person which page they mean");
+    // Reading an empty Browser in a Browser job says so too, instead of reading a blank page.
+    const unread = await ctRun(await conversation(), `return await ox.web.browser.readText({ purpose: "Read the page", browser: "notes" });`, true);
+    expect(unread.error).toBe("operation_failed");
+    expect(String(unread.message)).toContain(`This chat's Browser "notes" has no page open. No Browser of this chat has a page open.`);
+    // Pages the person opened from the Browsers tab, that no step has used yet, are taken over (code review).
+    const mine = await conversation();
+    for (const url of [page, elsewhere]) expect((await api("/api/pages", { method: "POST", json: { conversation: mine, url } })).status).toBe(201);
+    const taken = await ctRun(mine, `const state = await ox.web.browser.getPageState({ purpose: "See the page I opened" });
+      const other = await ox.web.browser.readText({ purpose: "Read the other page I opened", browser: "tab2" });
+      return { url: state.url, other: other.text };`, true);
+    expect(taken).toEqual({ url: page, other: expect.stringContaining("Blue specimen cards") });
+    // A blank Browser the person opened doesn't count as one with a page.
+    const blank = await conversation();
+    expect((await api("/api/pages", { method: "POST", json: { conversation: blank } })).status).toBe(201);
+    expect(String((await ctRun(blank, `return await ox.web.browser.getPageState({ purpose: "See the page", browser: "notes" });`)).message))
+      .toContain(`This chat's Browser "notes" has no page open. No Browser of this chat has a page open.`);
+    // After the agent's own page in a Browser closed (as when it sits idle), a page the person opens there loads, and taking it over drops
+    // the agent's earlier capture, as a hand-over does (code review).
+    const reused = await conversation();
+    expect(await ctRun(reused, `await ox.web.browser.navigate({ purpose: "Open the deals", url: ${JSON.stringify(page)} });
+      return { active: (await ox.web.browser.startCapture({ purpose: "Watch the requests" })).active };`)).toEqual({ active: true });
+    expect((await api(`/api/pages/${(await ctPages(reused)).find(item => item.url === page)!.id}`, { method: "DELETE" })).status).toBe(200);
+    expect((await api("/api/pages", { method: "POST", json: { conversation: reused, url: elsewhere } })).status).toBe(201);
+    expect((await ctPages(reused)).map(item => [item.owner, item.url])).toEqual([[`browser:${reused}`, elsewhere]]);
+    expect(await ctRun(reused, `const read = await ox.web.browser.readText({ purpose: "Read the page I opened" });
+      return { text: read.text, marked: (await ox.web.browser.markCapture({ purpose: "Mark", label: "after" })).marked };`, true))
+      .toEqual({ text: expect.stringContaining("Blue specimen cards"), marked: false });
+    // The agent's own page reopened after it closed keeps the agent's capture.
+    const own = await conversation();
+    await ctRun(own, `await ox.web.browser.navigate({ purpose: "Open the deals", url: ${JSON.stringify(page)} });
+      return { active: (await ox.web.browser.startCapture({ purpose: "Watch the requests" })).active };`);
+    expect((await api(`/api/pages/${(await ctPages(own)).find(item => item.url === page)!.id}`, { method: "DELETE" })).status).toBe(200);
+    expect(await ctRun(own, `await ox.web.browser.navigate({ purpose: "Open the deals again", url: ${JSON.stringify(page)} });
+      return { marked: (await ox.web.browser.markCapture({ purpose: "Mark", label: "again" })).marked };`)).toEqual({ marked: true });
+    // CT-07: the takeover note is in the execute tool's notes; the router is told that naming the Browser means act.
+    expect(ctRequests.slice(start).some(request => request.tools.includes("When the person names the Browser, or a page they opened in it, do it in the Browser"))).toBe(true);
+    expect(ctRequests.slice(start).some(request => request.system.includes("Choose act too when the user names the Browser or a page they opened in it"))).toBe(true);
+  }, true)));
+}, 180_000);
+
+test("Clear tools CT-05c (decision 0079, code review) with no page of the agent's own in a Browser, only a page the person opened there loads without the agent's rules; a page of the agent's never does", async () => {
+  const { BrowserSession } = await import(join(ROOT, "apps/linux/src/vm/browser/session.ts")) as typeof import("../../../../../apps/linux/src/vm/browser/session");
+  const page = (opener: unknown = null) => ({ isClosed: () => false, opener: async () => opener });
+  const guards = (pages: Map<string, { page: unknown; person?: boolean }>) => {
+    let guard: ((url: string, page: unknown) => Promise<boolean>) | undefined;
+    const manager = { permissionGuard: (_owner: string, registered?: typeof guard) => { guard = registered; }, byOwner: (owner: string) => pages.get(owner) };
+    new BrowserSession(7, manager as never, { network: () => false, siteBlocked: async () => true } as never, { info() {}, warning() {} } as never);
+    return guard!;
+  };
+  const theirs = page(), popup = page(theirs), stranger = page(), left = page(), url = "https://shop.example/cart";
+  await withEnv({ OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_CLEAR_TOOLS: "1" }, async () => {
+    const person = guards(new Map([["browser:7", { page: theirs, person: true }]]));
+    // Its popups aren't let through: a popup's first request comes without a page (the manager can't trace it), so only the page itself counts.
+    expect([await person(url, theirs), await person(url, popup), await person(url, stranger), await person(url, null)]).toEqual([true, false, false, false]);
+    // A page of the agent's that is still open while the agent has none current (while it's being closed, or left by a failed start) stays under its rules.
+    const agent = guards(new Map([["browser:7", { page: left }]]));
+    expect(await agent(url, left)).toBe(false);
+  });
+  await withEnv({ OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_CLEAR_TOOLS: undefined }, async () => {
+    expect(await guards(new Map([["browser:7", { page: theirs, person: true }]]))(url, theirs)).toBe(false);
+  });
+});
+
+test("Clear tools CT-07b (decision 0079, code review) the takeover note is only given where the Browser steps it names are on offer", async () =>
+  withEnv({ OPENOX_CLEAR_TOOLS: "1", OPENOX_BROWSER_JOBS: undefined, OPENOX_MULTI_BROWSER: "1" }, () => withRich(() => dataControlsFixture(async () => {
+    await learnProvider();
+    const start = ctRequests.length;
+    expect(await ctRun(await conversation(), `return { readText: typeof ox.web.browser.readText };`)).toEqual({ readText: "undefined" });
+    expect(ctRequests.slice(start).some(request => request.tools.includes("When the person names the Browser"))).toBe(false);
+  }, true))), 120_000);
+
+test("Clear tools CT-08 (decision 0079) without the gate Browser jobs' scripts still list page scripts, `source` is refused, the empty Browser message and the notes are as before", async () =>
+  withEnv(ctGates(false), () => withRich(() => dataControlsFixture(async () => {
+    await learnProvider();
+    const start = ctRequests.length;
+    const act = await ctRun(await conversation(), `return { help: ox.help().includes("ox.web.browser.executeScript"), browserHelp: ox.web.browser.help().includes("executeScript") };`, true);
+    expect(act).toEqual({ help: true, browserHelp: true });
+    const chat = await conversation(), page = `http://127.0.0.1:${model.port}/deal-list`;
+    const refused = await ctRun(chat, `await ox.web.browser.navigate({ purpose: "Open the deals", url: ${JSON.stringify(page)} });
+      return await ox.web.browser.executeScript({ purpose: "Read the heading", source: "return 1" });`);
+    expect(refused.error).toBe("invalid_argument");
+    expect(await ctDirect(chat, "ox_web_browser_executeScript", { purpose: "Read the heading", source: "return 1" })).toContain("script: missing");
+    const empty = await ctRun(chat, `return await ox.web.browser.getPageState({ purpose: "See the page", browser: "notes" });`);
+    expect(String(empty.message)).toContain("Browser has no open page. Open one with ox.web.browser.navigate first.");
+    const unread = await ctRun(await conversation(), `return await ox.web.browser.readText({ purpose: "Read the page", browser: "notes" });`, true);
+    expect(unread).toEqual({ url: "about:blank", title: "", text: "", truncated: false });
+    const mine = await conversation();
+    expect((await api("/api/pages", { method: "POST", json: { conversation: mine, url: page } })).status).toBe(201);
+    expect(String((await ctRun(mine, `return await ox.web.browser.getPageState({ purpose: "See the page I opened" });`, true)).message))
+      .toContain("Browser has no open page. Open one with ox.web.browser.navigate first.");
+    // As before: once the agent has used a Browser, a page the person opens there after the agent's page closed doesn't load until a step takes it over.
+    const reused = await conversation(), elsewhere = `http://127.0.0.1:${model.port}/deal-page`;
+    await ctRun(reused, `await ox.web.browser.navigate({ purpose: "Open the deals", url: ${JSON.stringify(page)} }); return { opened: true };`);
+    expect((await api(`/api/pages/${(await ctPages(reused)).find(item => item.url === page)!.id}`, { method: "DELETE" })).status).toBe(200);
+    expect((await api("/api/pages", { method: "POST", json: { conversation: reused, url: elsewhere } })).status).toBe(201);
+    expect((await ctPages(reused)).map(item => item.url)).not.toContain(elsewhere);
+    expect(ctRequests.slice(start).some(request => request.tools.includes("When the person names the Browser"))).toBe(false);
+    expect(ctRequests.slice(start).some(request => request.system.includes("Choose act too when the user names the Browser"))).toBe(false);
+  }, true))), 180_000);
 
 test("Muse pages MP-06 rich Ideas generation publishes first-person ideas with a category, icon and message; numbers must come from shared topics, memory or recent chats; Not interested hides one", async () => withRich(() => dataControlsFixture(async () => {
   await learnProvider();

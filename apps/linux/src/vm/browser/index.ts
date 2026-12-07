@@ -4,7 +4,7 @@ import type { VMFactory } from "../context";
 import { SiteApprovals } from "./approvals";
 import { BrowserSession } from "./session";
 import { Approvals } from "../approvals";
-import { browserJobsEnabled, multiBrowserEnabled } from "../../config";
+import { browserJobsEnabled, clearToolsEnabled, multiBrowserEnabled } from "../../config";
 import { join } from "node:path";
 import { BrowserExtensions, validExtensionID } from "./extensions";
 import { sameOrigin } from "../../auth";
@@ -35,6 +35,22 @@ export const browserModule: VMFactory = context => {
     }
     return found;
   };
+  // Decision 0079: an empty Browser says what this chat's Browsers have open and what to do.
+  const chatPages = (call: FunctionCall) => Promise.all(context.browser.list()
+    .filter(page => page.conversationId === call.conversationId && (page.owner === `browser:${call.conversationId}` || page.owner.startsWith(`browser:${call.conversationId}:`)))
+    .map(async page => { const state = await context.browser.state(page).catch(() => undefined); return { name: page.owner.split(":")[2] ?? "main", url: state?.url ?? "", title: state?.title ?? "" }; }));
+  const openPage = async <T>(call: FunctionCall, work: () => Promise<T>, empty = () => false) => {
+    try {
+      // Reading an empty Browser says so, instead of opening a blank page there.
+      if (clearToolsEnabled() && empty()) throw new Error("Browser has no open page");
+      return await work();
+    } catch (error) {
+      if (!clearToolsEnabled() || !(error instanceof Error) || !/^Browser has no open page/.test(error.message)) throw error;
+      const name = typeof call.args.browser === "string" ? call.args.browser : "main", open = (await chatPages(call)).filter(page => page.url && page.url !== "about:blank" && page.name !== name);
+      throw new OxError("operation_failed", `This chat's Browser "${name}" has no page open.${open.length ? ` This chat's Browsers with a page: ${open.map(page => `"${page.name}" (${page.title ? `${page.title}, ` : ""}${page.url})`).join("; ")}.` : " No Browser of this chat has a page open."}`,
+        open.length ? "Pass browser to use one of those, open the page with ox.web.browser.navigate, or ask the person which page they mean." : "Open the page with ox.web.browser.navigate, or ask the person which page they mean.");
+    }
+  };
   return {
     limitations: ["Browser is headless Chromium on this Host: exportPdf saves the PDF in the conversation folder and returns its file name instead of attaching it, and a link that opens a new window opens a separate popup page that ox.web.browser functions do not control, so navigate to such links directly. Browser only inspects and executes in its current main document; child-frame and service-page targeting are unavailable, and omitted live frames set framesTruncated. showPage only presents the live page; use waitForUserInteraction for an explicit Done/Cancel acknowledgment."],
     handlers: {
@@ -44,7 +60,7 @@ export const browserModule: VMFactory = context => {
       "ox.web.browser.goBack": async call => session(call).traverse(call, -1),
       "ox.web.browser.goForward": async call => session(call).traverse(call, 1),
       "ox.web.browser.getNavigationHistory": async call => session(call).navigationHistory(call),
-      "ox.web.browser.getPageState": async call => session(call).pageState(call),
+      "ox.web.browser.getPageState": async call => openPage(call, () => session(call).pageState(call)),
       "ox.web.browser.waitForNavigation": async call => session(call).waitForNavigation(call),
       "ox.web.browser.showPage": async call => session(call).showPage(call),
       "ox.web.browser.executeScript": async call => session(call).executeScript(call),
@@ -64,7 +80,7 @@ export const browserModule: VMFactory = context => {
       } : {}),
       ...(browserJobsEnabled() ? {
         "ox.web.browser.interact": async (call: FunctionCall) => session(call).interact(call),
-        "ox.web.browser.readText": async (call: FunctionCall) => session(call).readText(call),
+        "ox.web.browser.readText": async (call: FunctionCall) => openPage(call, () => session(call).readText(call), () => !session(call).hasPage()),
         "ox.web.browser.signIn": async (call: FunctionCall) => session(call).signIn(call),
         "ox.web.browser.humanCheck": async (call: FunctionCall) => session(call).humanCheck(call),
         "ox.web.browser.extensions.list": async () => ({ extensions: await extensions.list() }),

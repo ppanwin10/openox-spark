@@ -109,6 +109,8 @@ export const lightLongChatsLimit = () => {
 };
 /** Decision 0078: sourced work takes fewer bookkeeping turns: the route lists saved skills, reads name their sources, independent reads go together. */
 export const fewerTurnsEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_FEWER_TURNS === "1";
+/** Decision 0079: nothing always refused is on offer, common argument mix-ups are accepted, a site in a search's domains is searched, and clearer Browser and service answers. */
+export const clearToolsEnabled = () => process.env.OPENOX_CLEAR_TOOLS === "1";
 export const sourceLabelsEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_SOURCE_LABELS === "1";
 export const priceSummaryEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_PRICE_SUMMARY === "1";
 export const researchPagesEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_RESEARCH_PAGES === "1";

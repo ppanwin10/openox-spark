@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FunctionCall, FunctionHandler } from "@openox/agent/linux";
 import { allowsURL } from "../net";
+import { clearToolsEnabled } from "../../config";
 import { actionDetail, exposedActions, findAction, qualifiedName, standardActions, type Candidate } from "./catalog";
 import { iosUnavailable } from "./errors";
 import { addLocalService, localServices, removeLocalService } from "./local";
@@ -69,6 +70,14 @@ export function serviceFunctions(services: Services): Record<string, FunctionHan
       const definition = snapshot.definition;
       const standard = standardActions(definition), ids = new Set(standard.map(action => action.id));
       const actions = exposedActions(definition).filter(action => !ids.has(action.id)).sort((a, b) => compare(a.id, b.id));
+      // Decision 0079: every action's name first, and the contracts of the actions asked for.
+      const asked = clearToolsEnabled() && Array.isArray(call.args.actions) ? call.args.actions.map(String) : undefined;
+      if (asked) {
+        const missing = asked.filter(id => !actions.some(action => action.id === id));
+        if (missing.length) throw fail("invalid_argument", `This service has no action named ${missing.join(", ")}.`, "Use names from actionIndex (inspect without actions or cursor).");
+        return { service: services.serviceSnapshot(definition, true), standardActions: standard.map(action => action.id),
+          actions: Object.fromEntries(asked.map(id => [id, actionDetail(definition, id)])), secrets: services.secrets.forService(definition.candidate.qualified) };
+      }
       let start = 0;
       if (cursor) {
         const previous = actions.findIndex(action => qualifiedName(definition, action.id) === cursor);
@@ -80,6 +89,10 @@ export function serviceFunctions(services: Services): Record<string, FunctionHan
         actions: Object.fromEntries(page.map(action => [action.id, actionDetail(definition, action.id)])),
         secrets: services.secrets.forService(definition.candidate.qualified) };
       if (start + page.length < actions.length && page.length) result.nextCursor = qualifiedName(definition, page.at(-1)!.id);
+      if (clearToolsEnabled() && !cursor) result.actionIndex = actions.map(action => {
+        const line = typeof action.raw.description === "string" ? action.raw.description : typeof action.raw.label === "string" ? action.raw.label : "";
+        return { name: action.id, summary: line.split(/(?<=[.!?])\s|\n/)[0]!.slice(0, 160) };
+      });
       return result;
     }),
 

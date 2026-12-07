@@ -16,6 +16,8 @@ export interface LivePage {
   readonly createdAt: number;
   usedAt: number;
   view?: PageView;
+  /** Opened by the person (the Browsers tab's "+") and not yet taken over by a step. */
+  person?: boolean;
 }
 interface PageCast { session: CDPSession; latest?: Frame; rejected?: string; pendingSize?: { width: number; height: number }; crop?: string; cropSeen?: number }
 interface PageView { session: Promise<CDPSession>; serial: Promise<unknown>; mobile: number; buttons: number; touching: boolean; points: Map<number, Contact>; clock: number; last: number;
@@ -770,6 +772,7 @@ export class BrowserManager {
     const owner = owners.find(candidate => !this.byOwner(candidate));
     if (!owner) throw new Error("This chat already has four browsers");
     const live = await this.open(owner, owner.includes(":tab") ? `Browser ${owner.split(":tab")[1]}` : "Browser", conversationId);
+    live.person = true;
     if (url) await live.page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => null);
     return live;
   }

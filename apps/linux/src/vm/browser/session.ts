@@ -2,7 +2,7 @@ import { extname } from "node:path";
 import type { CDPSession, Disposable, Page } from "playwright-core";
 import { OxError, type FunctionCall, type LinuxProfile } from "@openox/agent/linux";
 import type { Logger } from "../../logs";
-import { browserJobsEnabled, museParityEnabled, oneSignInEnabled } from "../../config";
+import { browserJobsEnabled, clearToolsEnabled, museParityEnabled, oneSignInEnabled } from "../../config";
 import { botCheck } from "../web/fetch";
 import { allowsURL, resolvesPublic } from "../net";
 import type { SiteApprovals } from "./approvals";
@@ -234,6 +234,9 @@ export class BrowserSession {
     this.logs = logs;
     if (museParityEnabled()) this.browser.permissionGuard(this.owner, async (url, page) => {
       const current = this.current?.page;
+      // Decision 0079: with no page of its own here, a page the person opened in this Browser loads like any page they open, until a step takes it
+      // over. (Its popups still don't: their first request can't be traced to a page.)
+      if (clearToolsEnabled() && (!current || current.isClosed()) && page && this.browser.byOwner(this.owner)?.person && this.browser.byOwner(this.owner)?.page === page) return true;
       // Browser jobs: once the user approved the job's site, its pages and their popups load like a normal browser; blocked sites stay blocked.
       if (browserJobsEnabled() && current && !current.isClosed() && this.destinationSite && (page === null || page === current || await page.opener().catch(() => null) === current))
         return !await this.approvals.siteBlocked(siteOf(url));
@@ -242,6 +245,8 @@ export class BrowserSession {
   }
 
   private existing() { return this.current && !this.current.page.isClosed() ? this.current : undefined; }
+  /** Whether this Browser has a page open (or opening), including one the person opened that no step has used yet. */
+  hasPage() { return !!this.existing() || !!this.opening || !!this.browser.byOwner(this.owner); }
 
   private frame(call: FunctionCall, tab: Tab) {
     const id = `${tab.live.id}:${tab.generation}`;
@@ -262,6 +267,9 @@ export class BrowserSession {
   private async attach() {
     const permissions = this.permissionGeneration;
     const live = await this.browser.open(this.owner, this.label, this.conversationId);
+    // Decision 0079: taking over a page the person opened drops the agent's earlier scripts and capture, as a hand-over does.
+    const theirs = clearToolsEnabled() && live.person === true;
+    if (theirs) { this.capture = undefined; this.scripts = []; this.clearEvents(); }
     const page = live.page;
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Page.enable");
@@ -297,6 +305,8 @@ export class BrowserSession {
       throw error;
     }
     this.current = tab;
+    // Only once it's taken over is it the agent's page.
+    if (theirs) live.person = false;
     this.logs.info("browser", `open conversation=${this.conversationId} page=${live.id}`);
     return tab;
   }
@@ -577,7 +587,8 @@ export class BrowserSession {
   }
 
   async pageState(call: FunctionCall) {
-    const tab = this.existing();
+    // Decision 0079: a page the person opened in this Browser, that no step has used yet, is taken over rather than reported missing.
+    const tab = this.existing() ?? (clearToolsEnabled() && this.browser.byOwner(this.owner) ? await this.tab() : undefined);
     if (!tab) throw failed("Browser has no open page. Open one with ox.web.browser.navigate first.");
     if (tab.loading && !tab.committed) await until(tab, () => tab.committed || !tab.loading, 3_000, call.signal);
     if (call.signal.aborted) throw cancelled();

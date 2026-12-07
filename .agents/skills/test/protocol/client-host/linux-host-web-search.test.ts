@@ -14,15 +14,16 @@ const grounded = (text: string, chunks: { uri: string; title: string }[], suppor
   groundingSupports: supports.map(s => ({ segment: { text: s.text }, groundingChunkIndices: s.chunks })) } }] });
 const ld = (offer: object) => `<html><head><title>Shoe</title><script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "Product", name: "Court Shoe Pro", brand: { name: "Nike" }, image: ["/img/court-shoe-pro.jpg"], offers: offer })}</script></head><body><h1>Court Shoe Pro</h1><p>Great shoe for clay and hard courts.</p></body></html>`;
 
-interface Run { cards?: number; tools: string[]; seen: string[]; result: Record<string, any> | undefined; prompts: string[]; engine: string[]; reading: string[]; requests: string[]; api: (path: string, method?: string, body?: object) => Promise<any> }
+interface Run { cards?: number; tools: string[]; seen: string[]; result: Record<string, any> | undefined; prompts: string[]; engine: string[]; engineURLs: string[]; reading: string[]; requests: string[]; api: (path: string, method?: string, body?: object) => Promise<any> }
 
-async function journey(gates: Record<string, string>, call: { name: string; arguments: object }, options: { fail?: boolean; engine?: string; answer?: string; before?: (api: Run["api"], host: Host) => Promise<void> } = {}) {
+async function journey(gates: Record<string, string>, call: { name: string; arguments: object }, options: { fail?: boolean; engine?: string; answer?: string; before?: (api: Run["api"], host: Host) => Promise<void>; next?: { name: string; arguments: object }[] } = {}) {
   const data = await mkdtemp(join(tmpdir(), "openox-google-search-"));
   const env: Record<string, string> = { OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_EVIDENCE_ONLY: "0", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
     OPENOX_SEARCH_ENGINES: "0", OPENOX_SHOPPING: "0", OPENOX_BROWSER_JOBS: "0", OPENOX_VISIBLE_RESEARCH: "0", OPENOX_IMPLICIT_PUBLIC_READS: "1", OX_HOST_TEST_ORIGINS: "https://duckduckgo.com,https://search.brave.com,https://www.google.com,https://www.uscis.gov,https://law.example,https://shop.example,https://vertexaisearch.cloud.google.com", ...gates };
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
-  const native = globalThis.fetch, generate = googleSearchBackend.generate, available = googleSearchBackend.available, run: Run = { tools: [], seen: [], result: undefined, prompts: [], engine: [], reading: [], requests: [], api: async () => undefined };
+  const native = globalThis.fetch, generate = googleSearchBackend.generate, available = googleSearchBackend.available, run: Run = { tools: [], seen: [], result: undefined, prompts: [], engine: [], engineURLs: [], reading: [], requests: [], api: async () => undefined };
+  const queued = [...options.next ?? []];
   googleSearchBackend.available = async () => true;
   googleSearchBackend.generate = async (_context, prompt) => {
     run.prompts.push(prompt);
@@ -39,9 +40,11 @@ async function journey(gates: Record<string, string>, call: { name: string; argu
     run.seen = [...new Set([...run.seen, ...run.tools])];
     const last = b.messages.at(-1)!;
     if (last.role === "tool") { const text = typeof last.content === "string" ? last.content : JSON.stringify(last.content); try { run.result = JSON.parse(text); } catch { run.result = { raw: text }; } }
-    const use = last.role === "user" && step++ === 0 && run.tools.includes(call.name);
+    // After the first call, `next` calls follow one per tool result, when offered.
+    const use = last.role === "user" && step++ === 0 && run.tools.includes(call.name) ? call
+      : last.role === "tool" && queued[0] && run.tools.includes(queued[0].name) ? queued.shift() : undefined;
     const chunk = (d: object, finish: string | null) => `data: ${JSON.stringify({ id: "f", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta: d, finish_reason: finish }] })}\n\n`;
-    const delta = use ? { tool_calls: [{ index: 0, id: "call_" + crypto.randomUUID(), type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] } : { content: "Done." };
+    const delta = use ? { tool_calls: [{ index: 0, id: "call_" + crypto.randomUUID(), type: "function", function: { name: use.name, arguments: JSON.stringify(use.arguments) } }] } : { content: "Done." };
     return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, use ? "tool_calls" : "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
   try {
@@ -83,7 +86,7 @@ async function journey(gates: Record<string, string>, call: { name: string; argu
     host.browser.withAnonymousPage = (url, domain, signal, work) => anonymous(url, domain, signal, async tab => {
       await tab.route("**/*", route => {
         if (route.request().url() !== url) return route.abort();
-        run.engine.push(domain);
+        run.engine.push(domain); run.engineURLs.push(url);
         return route.fulfill({ contentType: "text/html", body: `<article class="result" data-type="web"><a class="result__a" href="${official}"><span class="search-snippet-title">USCIS fee</span></a></article>` });
       });
       return work(tab);
@@ -250,3 +253,22 @@ test("SH-07: prices written with a decimal comma read correctly, ambiguous ones 
   const ld = (name: string) => pageProducts(`<script type="application/ld+json">${JSON.stringify({ "@type": "Product", name, offers: { "@type": "Offer", price: "19,50", priceCurrency: "EUR" } })}</script>`)[0];
   expect(ld("A &#99999999; B")).toMatchObject({ name: "A &#99999999; B", price: 19.5 });
 });
+
+test("CT-03/04 (decision 0079): with OPENOX_CLEAR_TOOLS a sourced search with a store's site in domains (and `pattern` for its query) searches that site on the usual engines, and an engine there works as before; without the gate the site is refused", async () => {
+  const route = { name: "ox_evidence_route", arguments: { language: "en", kind: "public" } };
+  const scoped = (domains: string[]) => ({ name: "ox_evidence_search", arguments: { purpose: "Find the TV at Best Buy", query: "65 inch TV", domains } });
+  const queries = (run: Run) => run.engineURLs.map(url => new URL(url).searchParams.get("q"));
+  // `pattern` for `query` (CT-03) is accepted on the way.
+  const site = await journey({ OPENOX_EVIDENCE_ONLY: "1", OPENOX_CLEAR_TOOLS: "1" }, route,
+    { next: [{ name: "ox_evidence_search", arguments: { purpose: "Find the TV at Best Buy", pattern: "65 inch TV", domains: ["bestbuy.com"] } }] });
+  expect(site.engine.length).toBeGreaterThan(0);
+  expect(site.engine.every(domain => ["duckduckgo.com", "search.brave.com", "google.com"].includes(domain))).toBe(true);
+  expect(new Set(queries(site))).toEqual(new Set(["65 inch TV site:bestbuy.com"]));
+  expect(JSON.stringify(site.result)).not.toContain("cannot select");
+  const engine = await journey({ OPENOX_EVIDENCE_ONLY: "1", OPENOX_CLEAR_TOOLS: "1" }, route, { next: [scoped(["duckduckgo.com"])] });
+  expect(engine.engine).toEqual(["duckduckgo.com"]);
+  expect(queries(engine)).toEqual(["65 inch TV"]);
+  const off = await journey({ OPENOX_EVIDENCE_ONLY: "1", OPENOX_CLEAR_TOOLS: "0" }, route, { next: [scoped(["bestbuy.com"])] });
+  expect(off.engine).toEqual([]);
+  expect(JSON.stringify(off.result)).toContain("Public evidence search cannot select account sessions or private services");
+}, 120_000);

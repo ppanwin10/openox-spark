@@ -32,7 +32,7 @@ import { sqliteDatabase } from "./database";
 import { digest, diskPath, diskProfileFiles } from "./files";
 import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
-import { browserJobFunctions, checkedCall, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
+import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
 import { assistantError, assistantSeed, displayed, followNoticeKind, isPublicReadOrDownload, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, HistorySkills, type AttachedSkill } from "./history-skills";
@@ -75,6 +75,22 @@ const recoveries: Record<string, string> = {
   invalid: "Read the current file or directory state, then retry with corrected arguments.",
   not_supported: "Tell the user this file or operation is unsupported on this Host.",
 };
+/** Other search engines' own hosts (not their stores or news sites): never taken as a site to search. */
+const otherEngine = /^(?:(?:m|search|html|lite|cn)\.)?(?:google|bing|brave|duckduckgo|duck|yahoo|yandex|baidu|ecosia|startpage|qwant|kagi|naver|sogou|ask|you|aol)\.(?:(?:co|com)\.)?[a-z]{2,}$|^search\./;
+/** Decision 0079: a site (not a search engine) in a sourced search's domains scopes its query to that site; a supported engine written another way ("www.google.com") is that engine. */
+export function siteScoped(args: unknown) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return args;
+  const { domains, query, ...rest } = args as { domains?: unknown; query?: unknown };
+  if (!Array.isArray(domains) || typeof query !== "string" || domains.some(domain => typeof domain !== "string")) return args;
+  const named = (domains as string[]).map(domain => domain.trim().toLowerCase().replace(/^www\./, ""));
+  const engines = [...new Set(named.filter(domain => evidenceSearchDomains.has(domain)))];
+  const sites = [...new Set(named.filter(domain => !evidenceSearchDomains.has(domain) && /^(?:[a-z0-9-]+\.)+[a-z]{2,}$/.test(domain) && !otherEngine.test(domain)))];
+  // Anything that is neither (another search engine, not a domain) is left for the usual refusal.
+  if (named.some(domain => !evidenceSearchDomains.has(domain) && !sites.includes(domain))) return args;
+  if (!sites.length) return engines.length === domains.length && engines.every((engine, index) => engine === domains[index]) ? args : { ...rest, query, domains: engines };
+  const scope = ` ${sites.map(site => `site:${site}`).join(" OR ")}`;
+  return { ...rest, query: `${query.slice(0, 500 - scope.length).trimEnd()}${scope}`, ...engines.length ? { domains: engines } : {} };
+}
 const oxCause = (error: unknown): OxError | undefined => error instanceof OxError ? error : error instanceof Error ? oxCause(error.cause) : undefined;
 
 export interface ModelChoice { provider: string; modelId: string; thinkingLevel?: ModelThinkingLevel }
@@ -106,6 +122,8 @@ export interface LinuxProfileOptions {
   lightLongChats?: number;
   /** Decision 0078: the route lists saved skills, reads name the sources they captured, and independent reads run side by side. */
   fewerTurns?: boolean;
+  /** Decision 0079: nothing always refused is on offer, common argument mix-ups are accepted, a site in a search's domains is searched, and a Browser takeover note. */
+  clearTools?: boolean;
   evidenceGoalChecks?: boolean;
   renderedReads?: boolean;
   learnedSkills?: boolean;
@@ -298,7 +316,7 @@ export class LinuxProfile {
     this.state = join(options.directory, "state");
     this.names = supportedFunctions(Object.keys(options.functions?.handlers ?? {}));
     this.supported = new Set(this.names);
-    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, nonblockingHandoffs: options.nonblockingHandoffs === true });
+    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true });
     this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions]
       .filter(name => this.supported.has(name) && (!["ox.web.search", "ox.shop.search"].includes(name) || this.supported.has("ox.web.fetch"))
         && (name !== "ox.memory.propose" || this.supported.has("ox.memory.remember"))) : [];
@@ -719,7 +737,7 @@ export class LinuxProfile {
     const backend = diskProfileFiles(this.content, this.state, this.options.identityEnabled);
     this.readArtwork = backend.read;
     this.runtime = await openProfileRuntime({ database: sqliteDatabase(database), profileID: this.id,
-      models: this.options.evidenceOnly || this.options.publicLookup ? withEvidenceWorkflow(this.options.models, !this.options.evidenceOnly, this.options.onePassChecks === true, this.options.fewerTurns === true) : this.options.models,
+      models: this.options.evidenceOnly || this.options.publicLookup ? withEvidenceWorkflow(this.options.models, !this.options.evidenceOnly, this.options.onePassChecks === true, this.options.fewerTurns === true, this.options.clearTools === true) : this.options.models,
       fileStorage: { kind: "physical", backend, publicFiles: true,
         retainMovedReferences: this.options.retainMovedReferences === true }, mounts: this.options.functions?.mounts ?? [],
       settings: { retry: { enabled: true, maxRetries: 2 }, toolExecution: "parallel", progress: { partialIntervalMs: 50 },
@@ -892,6 +910,7 @@ export class LinuxProfile {
           + (name === "ox.web.fetch" && this.options.renderedReads ? " Script-built public pages are rendered anonymously when needed." : "");
       return defineTool({ name: toolName, description,
         parameters: contract.inputSchema, replay: "unsafe", outputLimits: execute.outputLimits,
+        ...this.options.clearTools ? { prepareArguments: (args: unknown) => (toolName === evidenceReadNames.get("ox.web.search") ? siteScoped(withAliases(name, args)) : withAliases(name, args)) as never } : {},
         executionMode: this.options.fewerTurns && [...evidenceReadNames.values()].includes(toolName) ? "parallel" : "sequential",
         execute: async (args, api, toolContext): Promise<ToolExecutionResult> => {
           if (!args || typeof args !== "object" || !("purpose" in args) || typeof args.purpose !== "string") {
@@ -1142,6 +1161,9 @@ export class LinuxProfile {
       entry,
       "Run an async JavaScript body with top-level await/return. Print results with console.log or return. Use only exposed capabilities: no shell, Node or direct filesystem access.",
       "Print synchronous ox.help() to discover the available functions, and ox.namespace.function.help() for an unfamiliar function's full input/output contract. Reuse contracts already supplied by direct tools or ox.service.inspect. Operational calls require a short purpose; help does not. Use ox.fs for files.",
+      // Only where the Browser steps it names are on offer (several Browsers and Browser jobs).
+      ...this.options.clearTools && ["ox.web.browser.list", "ox.web.browser.getPageState", "ox.web.browser.readText", "ox.web.browser.interact"].every(name => this.supported.has(name))
+        ? ["When the person names the Browser, or a page they opened in it, do it in the Browser: ox.web.browser.list to see this chat's Browsers and pages, then getPageState, readText, and interact. Use public research only when they didn't name a place."] : [],
       "Call standard service actions through ox.service.invoke, not as ox methods. Inspect their contracts and optional support before use. Use service handoffs for login, human verification and payment; never request credentials in chat, submit payment from preparation or replay writes after handoff.",
       "Scripts are self-contained; never store continuation state on globalThis. Use bounded loops and await needed calls; pending calls are cancelled at exit. Batch independent reads with Promise.allSettled, serialize writes/approval-dependent calls, and preserve error code/message/recovery. Effects are not rolled back; verify uncertain effects before retrying writes.",
       `The active execution limit is ${limits.activeMs / 1000} seconds, excluding service actions and handoffs; JavaScript loops are interruptible. Each execution allows ${web ? executionLimits.fetches : 0} public fetches and ${this.supported.has("ox.fs.attach") ? executionLimits.attachments : 0} transient attachments.`,
@@ -1207,7 +1229,11 @@ export class LinuxProfile {
             throw error;
           } finally { void publish(); }
         };
-        const outcome = await runScript(source, this.contracts, dispatch, toolContext.abortSignal, limits);
+        // Decision 0079: Browser jobs never run raw page scripts, so their scripts aren't told they can: it's left out of help like a function this Host
+        // doesn't have, and a call still gets the refusal that points to interact and readText.
+        const contracts = this.options.clearTools && this.options.browserJobs && this.live(api.conversationId).evidenceMode === "act"
+          ? { ...this.contracts, "ox.web.browser.executeScript": null } : this.contracts;
+        const outcome = await runScript(source, contracts, dispatch, toolContext.abortSignal, limits);
         await flushing;
         return { output: [{ type: "text" as const, text: outcome.text }, ...execution.attachments.map(attachmentContent)], isError: outcome.isError,
           details: { purpose, steps } as unknown as JsonValue };
@@ -1215,7 +1241,9 @@ export class LinuxProfile {
   }
 
   private async invoke(id: number, name: string, args: unknown, signal: AbortSignal, clock: ExecutionClock, step: Step, publish: () => Promise<void>, execution: ExecutionBudget, dispatch: ScriptCall, requestID: string) {
-    const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true, followThroughUntilDone: this.options.followThroughUntilDone === true, nonblockingHandoffs: this.options.nonblockingHandoffs === true });
+    if (this.options.clearTools) args = withAliases(name, args);
+    const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true, followThroughUntilDone: this.options.followThroughUntilDone === true, nonblockingHandoffs: this.options.nonblockingHandoffs === true,
+      clearTools: this.options.clearTools === true });
     if (this.options.browserJobs && this.live(id).evidenceMode === "act") {
       if (fn === "ox.web.browser.executeScript") throw new OxError("permission_denied", "Browser jobs do not run raw page scripts. Use ox.web.browser.interact to click, type, select or press, and ox.web.browser.readText or getPageState to read the page.");
       if (fn === "ox.web.browser.showPage") throw new OxError("permission_denied", "In a browser job, hand the page to the user with ox.web.browser.waitForUserInteraction (or signIn/humanCheck) so they can take over and hand back; do not just show the page.");

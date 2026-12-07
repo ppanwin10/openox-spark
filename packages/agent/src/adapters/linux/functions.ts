@@ -135,7 +135,32 @@ const productSchema = { type: "object", description: "The product and price this
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
 /** Contract variants a Host's gates choose. */
-export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; nonblockingHandoffs?: boolean };
+export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean };
+/** Decision 0079: argument names models often mix up (`execute` takes `source`, search `query`, grep `pattern`); when both are given, the right one is kept. */
+const argumentAliases: Record<string, [alias: string, name: string][]> = {
+  "ox.web.browser.executeScript": [["source", "script"]],
+  "ox.web.search": [["pattern", "query"]],
+  "ox.fs.grep": [["query", "pattern"]],
+};
+export function withAliases(name: string, args: unknown) {
+  const aliases = argumentAliases[name];
+  if (!aliases || !args || typeof args !== "object" || Array.isArray(args)) return args;
+  let repaired = args as Record<string, unknown>;
+  for (const [alias, canonical] of aliases) if (alias in repaired) {
+    const { [alias]: value, ...rest } = repaired;
+    repaired = canonical in repaired ? rest : { ...rest, [canonical]: value };
+  }
+  return repaired;
+}
+// Decision 0079: the service listing gives every action's name first, and details for the actions asked about.
+const actionIndexSchema = { type: "array", maxItems: 500, description: "Every non-standard action's name and one-line summary (on the first page only).",
+  items: { type: "object", additionalProperties: false, required: ["name", "summary"], properties: { name: { type: "string" }, summary: { type: "string" } } } };
+let indexedInspect: Contract | undefined;
+const withActionIndex = (contract: Contract) => indexedInspect ??= { ...contract,
+  description: `${contract.description} On this Host the first page also lists every action's name and one-line summary in actionIndex, and passing actions (names from it) returns just those actions' contracts.`,
+  inputSchema: { ...contract.inputSchema, properties: { ...(contract.inputSchema as unknown as { properties: Record<string, unknown> }).properties,
+    actions: { type: "array", minItems: 1, maxItems: 20, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 200 }, description: "Action names (from actionIndex) to get the contracts of, instead of the next page." } } } as unknown as TSchema,
+  outputSchema: { ...contract.outputSchema, properties: { ...(contract.outputSchema as unknown as { properties: Record<string, unknown> }).properties, actionIndex: actionIndexSchema } } as unknown as TSchema };
 // Decision 0076: the steps whose card the person hands back return at once; the answer comes back as a new turn.
 const handBackFunctions = new Set(["ox.web.browser.signIn", "ox.web.browser.humanCheck", "ox.web.browser.waitForUserInteraction", "ox.web.browser.interact", "ox.service.invoke"]);
 const handBackNote = " On this Host, when the user must act on a card (signing in, taking over a step, a human check, a log-in page, or the Mac paused or handed to them), "
@@ -168,6 +193,7 @@ function contractFor(name: string, supported: ReadonlySet<string>, options: Cont
   if (options.fastComputerUse && Object.hasOwn(fastComputerUseContracts, name)) return fastComputerUseContracts[name as keyof typeof fastComputerUseContracts] as unknown as Contract;
   const contract = catalog[name]!;
   if (options.followThroughUntilDone && name === "ox.schedule.create") return untilDone(contract);
+  if (options.clearTools && name === "ox.service.inspect") return withActionIndex(contract);
   if (name === "ox.web.fetch" && supported.has("ox.shop.search")) {
     const output = contract.outputSchema as unknown as { properties: Record<string, unknown> };
     return fetchWithProduct ??= { ...contract, outputSchema: { ...contract.outputSchema, properties: { ...output.properties, product: productSchema,

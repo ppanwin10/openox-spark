@@ -544,7 +544,9 @@ export const fewerTurnsNotes = (prompt: string) => `${prompt
   .replace("read the original pages, then call ox_evidence_sources for source IDs.", "read the original pages; each read's result names the sources it captured (capturedSources), so cite those IDs.")
   .replace("check ox_evidence_skills before researching and reuse a matching one with ox_evidence_skill.", "the route's result lists their saved skills (skills); reuse a matching one with ox_evidence_skill.")}\n\n`
   + "Independent reads can go together: make up to four reads (pages or searches) in one turn, and they run side by side.";
-export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = false, onePass = false, fewerTurns = false): T {
+/** Decision 0079: a request that names the Browser is done there. */
+const browserRoutingNote = "Choose act too when the user names the Browser or a page they opened in it (take over the Browser, do it in the Browser, use the page I opened). ";
+export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = false, onePass = false, fewerTurns = false, clearTools = false): T {
   return new Proxy(models, { get(target, key) {
     const value = Reflect.get(target, key, target);
     if (typeof value !== "function") return value;
@@ -556,7 +558,7 @@ export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = f
         return evidenceStream(target.streamSimple(model, input, options), undefined, tools[0].name);
       if (!router || lookupOnly) return target.streamSimple(model, input, options);
       const route = modelEvidenceRoute(input.messages);
-      if (!route) return evidenceStream(target.streamSimple(model, { systemPrompt: routingPrompt + (JSON.stringify(router.parameters).includes("\"act\"") ? actRoutingPrompt : "")
+      if (!route) return evidenceStream(target.streamSimple(model, { systemPrompt: routingPrompt + (JSON.stringify(router.parameters).includes("\"act\"") ? actRoutingPrompt + (clearTools ? browserRoutingNote : "") : "")
           + (tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"reply\"")) ? voiceRoutingPrompt : "")
           + (tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"cards\"")) ? richRoutingPrompt
             + (JSON.stringify(router.parameters).includes("\"act\"") ? richActRoutingPrompt : "") : ""),
