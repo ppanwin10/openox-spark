@@ -100,6 +100,8 @@ export interface LinuxProfileOptions {
   priceSummary?: boolean;
   sourceLabels?: boolean;
   readableQuotes?: boolean;
+  /** Decision 0077: report every problem in a sourced draft at once, leave out repeats, count the page's own names. */
+  onePassChecks?: boolean;
   evidenceGoalChecks?: boolean;
   renderedReads?: boolean;
   learnedSkills?: boolean;
@@ -317,7 +319,7 @@ export class LinuxProfile {
   get identity() { return this.identityStore ??= new IdentityStore(this.runtime.harness, this.readArtwork); }
   get approvalHistory() { return this.approvalHistoryStore ??= new ApprovalHistoryStore(this.runtime.harness, this.options.onApprovalRecorded); }
   private get evidence() {
-    if (!this.evidenceStore) { this.evidenceStore = new PublicEvidence(this.runtime, this.discovery); this.evidenceStore.readableQuotes = this.options.readableQuotes === true; this.evidenceStore.photoQuestions = this.options.assistantVoice === true && this.options.richAnswers === true; this.evidenceStore.partyTotals = this.evidenceStore.photoQuestions; this.evidenceStore.richPages = this.evidenceStore.photoQuestions; this.evidenceStore.agentInterpretation = this.options.agentInterpretation === true;
+    if (!this.evidenceStore) { this.evidenceStore = new PublicEvidence(this.runtime, this.discovery); this.evidenceStore.readableQuotes = this.options.readableQuotes === true; this.evidenceStore.onePass = this.options.onePassChecks === true; this.evidenceStore.photoQuestions = this.options.assistantVoice === true && this.options.richAnswers === true; this.evidenceStore.partyTotals = this.evidenceStore.photoQuestions; this.evidenceStore.richPages = this.evidenceStore.photoQuestions; this.evidenceStore.agentInterpretation = this.options.agentInterpretation === true;
       this.evidenceStore.learnedSkills = this.options.learnedSkills === true && !!this.options.renderPage; }
     return this.evidenceStore;
   }
@@ -686,7 +688,7 @@ export class LinuxProfile {
     const backend = diskProfileFiles(this.content, this.state, this.options.identityEnabled);
     this.readArtwork = backend.read;
     this.runtime = await openProfileRuntime({ database: sqliteDatabase(database), profileID: this.id,
-      models: this.options.evidenceOnly || this.options.publicLookup ? withEvidenceWorkflow(this.options.models, !this.options.evidenceOnly) : this.options.models,
+      models: this.options.evidenceOnly || this.options.publicLookup ? withEvidenceWorkflow(this.options.models, !this.options.evidenceOnly, this.options.onePassChecks === true) : this.options.models,
       fileStorage: { kind: "physical", backend, publicFiles: true,
         retainMovedReferences: this.options.retainMovedReferences === true }, mounts: this.options.functions?.mounts ?? [],
       settings: { retry: { enabled: true, maxRetries: 2 }, toolExecution: "parallel", progress: { partialIntervalMs: 50 } },
@@ -1009,7 +1011,8 @@ export class LinuxProfile {
           if (!receipt.publishedAt || receipt.publicationCount !== draft.items.length) throw new OxError("conflict", "The original publication count was not confirmed. Inspect saved items before retrying.");
           toolContext.abortSignal?.throwIfAborted();
           const text = `${receipt.publicationCount} ${draft.kind === "feed" ? "source-derived Feed items" : "topic-based Idea proposals"} saved. `
-            + (draft.kind === "ideas" ? "No work, Goal or schedule was started." : "These are attributed source excerpts, not independently verified conclusions.");
+            + (draft.kind === "ideas" ? "No work, Goal or schedule was started." : "These are attributed source excerpts, not independently verified conclusions.")
+            + ("leftOut" in draft && draft.leftOut.length ? ` Left out as already on their ${draft.kind === "feed" ? "Feed" : "Ideas"} with nothing new: ${draft.leftOut.join("; ")}.` : "");
           const sourceReply = await this.evidence.makeReply(api.conversationId, api.callId, text);
           if (!result.details || typeof result.details !== "object" || Array.isArray(result.details)) throw new Error("Source-bound publication is missing its original diagnostics.");
           return { ...result, details: { ...result.details, source, sourceReply }, control: { terminate: true } };

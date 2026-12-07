@@ -99,6 +99,8 @@ export const blockedPagesEnabled = () => process.env.OPENOX_BLOCKED_PAGES === "1
 export const goalSoftBudgetEnabled = () => proactiveAgentEnabled() && process.env.OPENOX_GOAL_SOFT_BUDGET === "1";
 export const evidenceGoalChecksEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_EVIDENCE_GOAL_CHECKS === "1";
 export const readableQuotesEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_READABLE_QUOTES === "1";
+/** Decision 0077: the Host's checks of sourced output report every problem at once, leave out repeats, and count the page's own names. */
+export const onePassChecksEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_ONE_PASS_CHECKS === "1";
 export const sourceLabelsEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_SOURCE_LABELS === "1";
 export const priceSummaryEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_PRICE_SUMMARY === "1";
 export const researchPagesEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_RESEARCH_PAGES === "1";

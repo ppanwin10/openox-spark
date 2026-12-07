@@ -34,7 +34,9 @@ const storedRouteSchema = Type.Object({ version: Type.Literal(1), userAt: Type.N
 const sourceSchema = Type.Object({ version: Type.Literal(1), url: Type.String({ minLength: 1, maxLength: 4_096 }),
   title: Type.String({ minLength: 1, maxLength: 200 }), text: Type.String({ minLength: 1, maxLength: 32_768 }),
   at: Type.Number({ minimum: 1 }), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), truncated: Type.Boolean(),
-  images: Type.Optional(Type.Array(Type.Object({ url: Type.String({ maxLength: 600 }), alt: Type.String({ maxLength: 200 }), before: Type.String({ maxLength: 200 }), after: Type.String({ maxLength: 200 }) }, strict), { maxItems: 120 })) }, strict);
+  images: Type.Optional(Type.Array(Type.Object({ url: Type.String({ maxLength: 600 }), alt: Type.String({ maxLength: 200 }), before: Type.String({ maxLength: 200 }), after: Type.String({ maxLength: 200 }) }, strict), { maxItems: 120 })),
+  /** The page's own names its text may not repeat: document title, og:site_name, og:title (decision 0077). */
+  site: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 4 })) }, strict);
 const maxPassageId = 1_000;
 const selectionSchema = Type.Object({ source: integer, passages: Type.Array(Type.Integer({ minimum: 1, maximum: maxPassageId }), { minItems: 1, maxItems: 5 }) }, strict);
 export const evidenceSelectionsSchema = Type.Array(selectionSchema, { minItems: 1, maxItems: 3 });
@@ -91,15 +93,17 @@ export function unsupportedValues(text: string, pagesText: string, counts: numbe
 const nameStopwords = new Set(["the", "and", "for", "with", "from", "this", "that", "vs", "def", "pts", "points", "round", "final", "finals", "semifinal", "semifinals", "quarterfinal", "quarterfinals", "today", "yesterday", "live", "score", "scores", "price", "was", "now", "new",
   "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
   "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "mon", "tue", "wed", "thu", "fri", "sat", "sun"]);
+/** Decision 0077: the actions the Feed's tool notes ask post titles to start with ("Buy …", "Track …", "Book …", "Add … to calendar") aren't names. */
+const titleActions = ["buy", "track", "book", "add"];
 /** Capitalized words on lines that also carry a checked value, which appear in none of the given page text. */
-export function unsupportedNames(lines: string[], pagesText: string) {
+export function unsupportedNames(lines: string[], pagesText: string, notNames: readonly string[] = []) {
   const pages = pagesText.toLowerCase();
   const names = new Set<string>();
   for (const line of lines) {
     if (!/\$\d|\d%|\d{2,}/.test(line)) continue;
     for (const match of line.matchAll(/\p{Lu}[\p{L}'’-]{2,}/gu)) {
       const word = match[0], lower = word.toLowerCase();
-      if (!nameStopwords.has(lower) && !pages.includes(lower)) names.add(word);
+      if (!nameStopwords.has(lower) && !notNames.includes(lower) && !pages.includes(lower)) names.add(word);
     }
   }
   return [...names];
@@ -252,6 +256,35 @@ const sourceKind = "ox.evidence.source";
 const hash = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 const unavailable = () => new OxError("unavailable", "The original source evidence is unavailable or invalid. No factual reply was finalized.");
 const invalid = (message: string) => new OxError("invalid_argument", message, "Read the current owned evidence references and select complete available passages.");
+/** Decision 0077: with one-pass checks a draft's problems are collected and refused together, each saying where it is; otherwise the first is refused at once, as before. */
+class Problems {
+  private readonly lines: string[] = [];
+  private readonly collect: boolean;
+  constructor(collect: boolean) { this.collect = collect; }
+  /** `alone` is the refusal when problems aren't collected (unchanged); `listed` is the problem's line in the list. */
+  add(alone: string, listed = alone) {
+    if (!this.collect) throw invalid(alone);
+    this.lines.push(listed);
+  }
+  refuse(nothing: string, after = "") {
+    const count = this.lines.length;
+    if (!count) return;
+    throw invalid(`${nothing}: ${count === 1 ? "one problem" : `${count} problems`}, listed below. Fix ${count === 1 ? "it" : "them all"} in one try, keep everything else as it is, and send it again.\n`
+      + `${this.lines.map((line, index) => `${index + 1}. ${line}`).join("\n")}${after}`);
+  }
+}
+/** Where a problem is, with the fields (by name) whose text holds any of the values or names found. */
+const whereIn = (where: string, found: string[], fields: [string, string | undefined][]) => {
+  const names = fields.filter(([, text]) => text && found.some(value => text.includes(value))).map(([name]) => name);
+  return names.length ? `${where} (${names.join(", ")})` : where;
+};
+/** Decision 0077: the cited page's own names count as on it: its title, its site's name and its host's labels ("theverge" for www.theverge.com). */
+export function ownNames(page: Pick<Source, "url" | "title" | "site">) {
+  let host = "";
+  try { host = new URL(page.url).hostname; } catch {}
+  const labels = /^[\d.]+$|:/.test(host) ? [] : host.split(".").slice(0, -1).filter(label => !/^(www\d*|m|amp|mobile)$/.test(label));
+  return [page.title, ...page.site ?? [], ...labels].join("\n");
+}
 
 export function evidenceReply(message: Message): EvidenceReply | undefined {
   if (message.role !== "toolResult") return undefined;
@@ -484,7 +517,13 @@ function evidenceStream(stream: AssistantMessageEventStream, route?: EvidenceRou
 
 export const stockToolPrompt = "Use the sole public quote lookup tool. The Host will answer from the original source record.";
 export const lookupReadPrompt = "This is a user-requested anonymous public lookup. Use the one available tool for the current subject or URL. For search, omit domains to use the built-in public engines. Only readable pages can support an answer. Do not use private history or accounts.";
-export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = false): T {
+/** Decision 0077: the rules behind most refusals, and how a refusal reads (every problem at once). */
+export const onePassRules = (kind: "rich" | "answer" | "feed" | "ideas") => [
+  kind === "ideas" ? "Copy every number exactly as their topics or what you know about them gives it, and don't work out new ones."
+    : `Copy every number, price and date exactly as the cited page shows it, and don't work out new ones the page doesn't show (totals, differences, savings, conversions)${kind === "rich" ? ", apart from the party total described above" : ""}.`,
+  ...kind === "rich" ? ["Don't repeat in reply what your cards, tables or timelines already show."] : [],
+  "If the Host refuses a draft, it lists every problem at once: fix them all in one try and keep the rest as it was."].join(" ");
+export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = false, onePass = false): T {
   return new Proxy(models, { get(target, key) {
     const value = Reflect.get(target, key, target);
     if (typeof value !== "function") return value;
@@ -504,13 +543,15 @@ export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = f
       { ...options, toolChoice: "auto", deferred: false }));
       if (route.kind === "public") return evidenceStream(target.streamSimple(model, {
         systemPrompt: route.goal && tools.some(tool => tool.name === evidenceTools.publish && JSON.stringify(tool.parameters).includes("\"posts\""))
-          ? [route.goal.kind === "ideas" ? richIdeasPrompt : `${publicPrompt}\n\n${richFeedPrompt}`, ...userMemory(input.systemPrompt, input.messages)].join("\n\n")
+          ? [route.goal.kind === "ideas" ? richIdeasPrompt : `${publicPrompt}\n\n${richFeedPrompt}`, ...onePass ? [onePassRules(route.goal.kind === "ideas" ? "ideas" : "feed")] : [],
+            ...userMemory(input.systemPrompt, input.messages)].join("\n\n")
           : route.goal?.kind === "ideas" ? ideasPrompt : route.goal?.kind === "feed" ? `${publicPrompt}\n\n${feedPrompt}`
           : tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"reply\""))
           ? (rich => [rich ? voicePrompt.replace(/If the product itself is unclear[^.]*\. /, "").replace(/When a fact comes only from a third party[^.]*\. /, "").replace("keep it to a few short sentences or a short list", "size it to the request").replace(", mention the one or two things that change the decision", "") : voicePrompt,
             ...tools.some(tool => tool.name === evidenceTools.skill) ? [learnedPrompt] : [],
             ...tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"remaining\"")) ? [remainingPrompt] : [],
-            ...agentGuidance(input.systemPrompt, input.messages), ...rich ? [richPrompt, ...userMemory(input.systemPrompt, input.messages)] : []].join("\n\n"))(
+            ...agentGuidance(input.systemPrompt, input.messages), ...rich ? [richPrompt, ...onePass ? [onePassRules("rich")] : [], ...userMemory(input.systemPrompt, input.messages)]
+              : onePass ? [onePassRules("answer")] : []].join("\n\n"))(
             tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"cards\"")))
           : [publicPrompt, ...tools.some(tool => tool.name === evidenceTools.skill) ? [learnedPrompt] : [],
             ...tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"remaining\"")) ? [remainingPrompt] : []].join("\n\n"),
@@ -589,6 +630,8 @@ export class PublicEvidence {
   richPages = false;
   /** Rich answers: a reply may give a total for the party size or quantity the user stated, computed from page prices. */
   partyTotals = false;
+  /** Decision 0077: report every problem in a draft at once, leave out repeats, count the page's own names. */
+  onePass = false;
   agentInterpretation = false;
   learnedSkills = false;
   private readonly runtime: ProfileRuntime;
@@ -685,7 +728,7 @@ export class PublicEvidence {
     }
     return undefined;
   }
-  async capture(id: number, input: { url: string; text: string | null; ok: boolean; truncated: boolean }, signal: AbortSignal) {
+  async capture(id: number, input: { url: string; text: string | null; ok: boolean; truncated: boolean; site?: string[] }, signal: AbortSignal) {
     if ((await this.route(id))?.kind !== "public" || !input.ok || !input.text?.trim()) return;
     signal.throwIfAborted();
     const limited = boundedText(this.readableQuotes ? withoutLinkTargets(input.text) : input.text), url = publicURL(input.url);
@@ -697,7 +740,8 @@ export class PublicEvidence {
       covered = Math.min(input.text.length, low + 600);
     }
     const images = pageImages(input.text.slice(0, covered));
-    const source: Source = { version: 1, url, title, text: limited.text, at: Date.now(), sha256: hash(limited.text), truncated: input.truncated || limited.clipped, ...images.length ? { images } : {} };
+    const site = this.onePass ? [...new Set((input.site ?? []).map(name => name.replace(/\s+/g, " ").trim().slice(0, 200)).filter(Boolean))].slice(0, 4) : [];
+    const source: Source = { version: 1, url, title, text: limited.text, at: Date.now(), sha256: hash(limited.text), truncated: input.truncated || limited.clipped, ...images.length ? { images } : {}, ...site.length ? { site } : {} };
     await this.runtime.harness.commit(tx => {
       signal.throwIfAborted();
       return tx.appendEntry(id as ConversationId, { kind: sourceKind, data: source });
@@ -708,6 +752,8 @@ export class PublicEvidence {
     if (!Value.Check(sourceSchema, entry.data) || hash(entry.data.text) !== entry.data.sha256) throw unavailable();
     return entry.data;
   }
+  /** The text a name is checked against: the page's text, plus its own names with one-pass checks. */
+  private nameText(page: Source) { return this.onePass ? `${page.text}\n${ownNames(page)}` : page.text; }
   private checkedSource(entry: EntryRecord | undefined, recent: EntryRecord[]) {
     const source = entry && this.source(entry);
     if (!source) throw invalid("That reference is not an original source observation in this conversation.");
@@ -776,18 +822,21 @@ export class PublicEvidence {
     }
     const reply = answer.reply.replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
     const pages = cited.map(source => source.text.replace(/(\d),(?=\d{3}\b)/g, "$1")).join("\n");
+    const problems = new Problems(this.onePass);
     let card = "";
     if (answer.product) {
       const index = answer.sources.indexOf(answer.product.source), page = cited[index];
       if (!page) throw invalid("The product card's source must be one of the cited sources.");
-      if (answer.reported?.includes(answer.product.source)) throw invalid("A product card must come from the seller's own product page, not a third-party page. Cite the store's product page for the card, or leave the card out.");
-      const text = page.text.toLowerCase(), words = answer.product.name.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+      const where = `Product card "${answer.product.name}"`, onProduct = (field: string, message: string) => problems.add(message, `${where}${field ? ` (${field})` : ""}: ${message}`);
+      if (answer.reported?.includes(answer.product.source)) onProduct("", "A product card must come from the seller's own product page, not a third-party page. Cite the store's product page for the card, or leave the card out.");
+      const text = this.nameText(page).toLowerCase(), words = answer.product.name.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
       const found = words.filter(word => text.includes(word)).length;
-      if (!words.length || found / words.length < 0.6) throw invalid(`The product name is not on the pages you cited: ${answer.product.name}. Use the name as the cited page writes it.`);
-      for (const value of [answer.product.price, answer.product.was].filter((item): item is string => !!item)) {
+      if (!words.length || found / words.length < 0.6) onProduct("name", `The product name is not on the pages you cited: ${answer.product.name}. Use the name as the cited page writes it.`);
+      for (const [field, value] of [["price", answer.product.price], ["was", answer.product.was]] as const) {
+        if (!value) continue;
         const bare = value.slice(1).replace(/,/g, "");
         if (!new RegExp(`\\$\\s?${bare.replace(/\./g, "\\.")}(?![\\d]|\\.\\d)`).test(page.text.replace(/(\d),(?=\d{3}\b)/g, "$1")))
-          throw invalid(`These values are not on the pages you cited: ${value}. Write values exactly as a cited page shows them, cite the page that shows them, or leave them out.`);
+          onProduct(field, `These values are not on the pages you cited: ${value}. Write values exactly as a cited page shows them, cite the page that shows them, or leave them out.`);
       }
       const image = answer.product.image;
       if (image !== undefined) {
@@ -795,40 +844,44 @@ export class PublicEvidence {
         try { target = new URL(image); } catch {}
         const bare = target ? `${target.origin}${target.pathname}` : "";
         if (!target || !/^https?:$/.test(target.protocol) || target.username || target.password || !page.text.includes(bare) && !page.images?.some(shown => shown.url.startsWith(bare)))
-          throw invalid(`The product image is not on the page you cited: ${image}. Use an image URL the cited page shows, or leave it out.`);
+          onProduct("image", `The product image is not on the page you cited: ${image}. Use an image URL the cited page shows, or leave it out.`);
       }
       const query = new URLSearchParams({ u: page.url, p: answer.product.price, ...(answer.product.was ? { w: answer.product.was } : {}), ...(image ? { i: image } : {}) }).toString().replace(/[()!'*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
       card = `\n\n[${escaped(answer.product.name.replace(/\s+/g, " ").trim())}](#/product?${query})`;
     }
-    if (/(```|~~~)\s*ox-/i.test(reply)) throw invalid("Don't write card blocks in reply; give cards, tables or timelines in their fields and place them with [[cards N]], [[table N]] or [[timeline N]].");
+    const inReply = (message: string) => problems.add(message, `Reply: ${message}`);
+    if (/(```|~~~)\s*ox-/i.test(reply)) inReply("Don't write card blocks in reply; give cards, tables or timelines in their fields and place them with [[cards N]], [[table N]] or [[timeline N]].");
     for (const [kind, list] of [["table", answer.tables], ["timeline", answer.timelines]] as const)
-      if ([...reply.matchAll(new RegExp(`\\[\\[${kind} (\\d+)\\]\\]`, "g"))].some(match => !list?.[Number(match[1]) - 1])) throw invalid(`A [[${kind} N]] marker points at a ${kind} you didn't give.`);
+      if ([...reply.matchAll(new RegExp(`\\[\\[${kind} (\\d+)\\]\\]`, "g"))].some(match => !list?.[Number(match[1]) - 1])) inReply(`A [[${kind} N]] marker points at a ${kind} you didn't give.`);
     const placed = [...reply.matchAll(/\[\[cards (\d+)\]\]/g)].map(match => Number(match[1]));
-    if (placed.some(n => !answer.cards?.[n - 1])) throw invalid("A [[cards N]] marker points at a card group you didn't give.");
+    if (placed.some(n => !answer.cards?.[n - 1])) inReply("A [[cards N]] marker points at a card group you didn't give.");
     const lowered = reply.toLowerCase(), repeated = new Set((answer.cards ?? []).flatMap(group => group.items).map(item => item.title)
       .filter(title => { const words = (title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).slice(0, 3); return words.length >= 2 && words.every(word => lowered.includes(word)); }));
-    if (repeated.size > 1) throw invalid(`Don't repeat items you show as cards in reply (${[...repeated].slice(0, 3).join("; ")}); cards already show them. Mention at most the one you recommend.`);
+    if (repeated.size > 1) inReply(`Don't repeat items you show as cards in reply (${[...repeated].slice(0, 3).join("; ")}); cards already show them. Mention at most the one you recommend.`);
     const request = this.partyTotals ? await this.user(id).then(({ message }) => typeof message.content === "string" ? message.content
       : message.content.map(part => part.type === "text" ? part.text : "").join(" ")).catch(() => "") : "";
     const missing = unsupportedValues(reply.replace(/\[\[(?:cards|table|timeline) \d+\]\]/g, ""), `${pages}\n${personal}`, requestCounts(request));
-    if (missing.length) throw invalid(`These values are not on the pages you cited: ${missing.slice(0, 6).join(", ")}. Write values exactly as a cited page shows them, cite the page that shows them, or leave them out.`);
+    if (missing.length) problems.add(`These values are not on the pages you cited: ${missing.slice(0, 6).join(", ")}. Write values exactly as a cited page shows them, cite the page that shows them, or leave them out.`,
+      `Reply: These values are not on the pages you cited: ${missing.join(", ")}. Write values exactly as a cited page shows them, cite the page that shows them, or leave them out.`);
     if (answer.goal) {
       if (!answer.goal.id && !(answer.goal.title && answer.goal.outcome)) throw invalid("A goal needs a tracked goal's id, or a title and outcome for a new one.");
       const off = unsupportedValues(`${answer.goal.title ?? ""}\n${answer.goal.outcome ?? ""}\n${answer.goal.status}`, `${pages}\n${personal}`);
-      if (off.length) throw invalid(`These goal values are not on the pages you cited or in what you know about the user: ${off.slice(0, 6).join(", ")}. Write them as shown, or leave them out.`);
+      if (off.length) problems.add(`These goal values are not on the pages you cited or in what you know about the user: ${off.slice(0, 6).join(", ")}. Write them as shown, or leave them out.`,
+        `${whereIn("Goal", off, [["title", answer.goal.title], ["outcome", answer.goal.outcome], ["status", answer.goal.status]])}: These goal values are not on the pages you cited or in what you know about the user: ${off.join(", ")}. Write them as shown, or leave them out.`);
     }
     const labelled = (n: number) => { const at = reply.indexOf(`[[cards ${n}]]`), line = reply.slice(0, Math.max(0, at)).trimEnd().split("\n").at(-1) ?? "";
       const title = answer.cards?.[n - 1]?.title?.toLowerCase().trim(); return at >= 0 && !!title && line.replace(/[*_#:]/g, "").trim().toLowerCase() === title; };
-    const groups = (answer.cards ?? []).map((group, index) => this.cardGroup(labelled(index + 1) ? { ...group, title: undefined } : group, answer, cited));
+    const groups = (answer.cards ?? []).map((group, index) => this.cardGroup(labelled(index + 1) ? { ...group, title: undefined } : group, answer, cited, problems));
     let text = reply.replace(/[ \t]*\[\[cards (\d+)\]\][ \t]*/g, (_, n: string) => `\n\n${groups[Number(n) - 1]}\n\n`).replace(/\n{3,}/g, "\n\n").trim();
     const unplaced = groups.filter((_, index) => !placed.includes(index + 1));
     if (unplaced.length) text += `\n\n${unplaced.join("\n\n")}`;
-    for (const [kind, blocks] of [["table", (answer.tables ?? []).map(table => this.tableBlock(table, answer, cited))], ["timeline", (answer.timelines ?? []).map(timeline => this.timelineBlock(timeline, answer, cited))]] as const) {
+    for (const [kind, blocks] of [["table", (answer.tables ?? []).map(table => this.tableBlock(table, answer, cited, problems))], ["timeline", (answer.timelines ?? []).map(timeline => this.timelineBlock(timeline, answer, cited, problems))]] as const) {
       const used = new Set<number>();
       text = text.replace(new RegExp(`[ \\t]*\\[\\[${kind} (\\d+)\\]\\][ \\t]*`, "g"), (_, n: string) => { used.add(Number(n)); return `\n\n${blocks[Number(n) - 1]}\n\n`; }).replace(/\n{3,}/g, "\n\n").trim();
       const rest = blocks.filter((_, index) => !used.has(index + 1));
       if (rest.length) text += `\n\n${rest.join("\n\n")}`;
     }
+    problems.refuse("Nothing was shown");
     const steps = answer.nextSteps?.length ? `\n\n${answer.nextSteps.map(sayLink).join(" ")}` : "";
     if (!cited.length) return text + card + steps;
     if (answer.reported?.some(id => !answer.sources.includes(id))) throw invalid("Mark only cited sources as third-party.");
@@ -842,56 +895,63 @@ export class PublicEvidence {
     if (!page) throw invalid(`Each ${what}'s source must be one of the cited sources.`);
     return page;
   }
-  private named(page: Source, name: string, what: string) {
-    const text = page.text.toLowerCase(), words = name.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
-    if (!words.length || words.filter(word => text.includes(word)).length / words.length < 0.6) throw invalid(`This ${what} names something that is not on the page it cites: ${name}. Use the name as that page writes it.`);
+  private named(page: Source, name: string, what: string, problems: Problems) {
+    const text = this.nameText(page).toLowerCase(), words = name.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+    if (!words.length || words.filter(word => text.includes(word)).length / words.length < 0.6) {
+      const message = `This ${what} names something that is not on the page it cites: ${name}. Use the name as that page writes it.`;
+      problems.add(message, `${what[0]!.toUpperCase()}${what.slice(1)} "${name}": ${message}`);
+    }
   }
-  private tableBlock(table: TableBlock, answer: VoiceAnswer, cited: Source[]) {
+  private tableBlock(table: TableBlock, answer: VoiceAnswer, cited: Source[], problems: Problems) {
     const unescape = (value: string) => value.replace(/\\(?=["'])/g, "").replace(/\s+/g, " ").trim();
     const rows = table.rows.map(row => {
       if (row.cells.length !== table.columns.length) throw invalid("Each table row needs one cell per column.");
       const page = this.citedPage(row.source, answer, cited, "table row"), cells = row.cells.map(unescape);
-      this.named(page, cells[0]!, "table row");
+      this.named(page, cells[0]!, "table row", problems);
       const values = unsupportedValues(cells.slice(1).join(" "), page.text);
-      if (values.length) throw invalid(`These table values are not on the page the row cites: ${values.slice(0, 6).join(", ")}. Use values exactly as that page shows them, or leave the cell empty.`);
+      if (values.length) problems.add(`These table values are not on the page the row cites: ${values.slice(0, 6).join(", ")}. Use values exactly as that page shows them, or leave the cell empty.`,
+        `${whereIn(`Table row "${cells[0]}"`, values, table.columns.slice(1).map((column, index) => [column, cells[index + 1]]))}: These table values are not on the page the row cites: ${values.join(", ")}. Use values exactly as that page shows them, or leave the cell empty.`);
       return { cells, u: page.url, h: new URL(page.url).hostname, ...answer.reported?.includes(row.source) ? { x: 1 } : {} };
     });
     return `\`\`\`ox-table\n${JSON.stringify({ ...table.title ? { g: table.title } : {}, c: table.columns, r: rows }).replace(/`/g, "\\u0060")}\n\`\`\``;
   }
-  private timelineBlock(timeline: TimelineBlock, answer: VoiceAnswer, cited: Source[]) {
+  private timelineBlock(timeline: TimelineBlock, answer: VoiceAnswer, cited: Source[], problems: Problems) {
     const unescape = (value: string) => value.replace(/\\(?=["'])/g, "").replace(/\s+/g, " ").trim();
     const items = timeline.items.map(item => {
       const page = this.citedPage(item.source, answer, cited, "timeline item");
-      this.named(page, item.title, "timeline item");
+      this.named(page, item.title, "timeline item", problems);
       const values = unsupportedValues(`${item.date} ${item.title} ${item.note ?? ""}`, page.text);
       const day = /\b(\d{1,2})\b/.exec(item.date.replace(/\b\d{4}\b/, ""))?.[1];
       const month = item.date.toLowerCase().match(/[a-z]{3,}/)?.[0]?.slice(0, 3);
       const text = page.text.toLowerCase();
       if (values.length || month && day && !new RegExp(`${month}[a-z]*\\.?\\s+${day}\\b|\\b${day}\\s+${month}`).test(text))
-        throw invalid(`These timeline values are not on the page the item cites: ${values.length ? values.slice(0, 6).join(", ") : item.date}. Use dates and values exactly as that page shows them.`);
+        problems.add(`These timeline values are not on the page the item cites: ${values.length ? values.slice(0, 6).join(", ") : item.date}. Use dates and values exactly as that page shows them.`,
+          `${values.length ? whereIn(`Timeline item "${item.title}"`, values, [["date", item.date], ["title", item.title], ["note", item.note]]) : `Timeline item "${item.title}" (date)`}: These timeline values are not on the page the item cites: ${values.length ? values.join(", ") : item.date}. Use dates and values exactly as that page shows them.`);
       return { d: unescape(item.date), t: unescape(item.title), ...item.note ? { n: unescape(item.note) } : {}, u: page.url, h: new URL(page.url).hostname, ...answer.reported?.includes(item.source) ? { x: 1 } : {} };
     });
     return `\`\`\`ox-timeline\n${JSON.stringify({ ...timeline.title ? { g: timeline.title } : {}, items }).replace(/`/g, "\\u0060")}\n\`\`\``;
   }
-  private cardGroup(group: CardGroup, answer: VoiceAnswer, cited: Source[]) {
+  private cardGroup(group: CardGroup, answer: VoiceAnswer, cited: Source[], problems: Problems) {
     const items = group.items.map(item => {
       const page = cited[answer.sources.indexOf(item.source)];
       if (!page) throw invalid("Each card's source must be one of the cited sources.");
-      const text = page.text.toLowerCase(), words = item.title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+      const where = `Card "${item.title}"`, onCard = (field: string, message: string) => problems.add(message, `${where} (${field}): ${message}`);
+      const text = this.nameText(page).toLowerCase(), words = item.title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
       if (!words.length || words.filter(word => text.includes(word)).length / words.length < 0.6)
-        throw invalid(`This card's title is not on the page it cites: ${item.title}. Use the name as that page writes it.`);
+        onCard("title", `This card's title is not on the page it cites: ${item.title}. Use the name as that page writes it.`);
       const values = unsupportedValues([item.value, item.was, item.badge, item.subtitle, item.note, item.hours, item.rating].filter(Boolean).join(" "), page.text);
       if (item.address) {
         const words = item.address.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [], text = page.text.toLowerCase();
-        if (!words.length || words.filter(word => text.includes(word)).length / words.length < 0.7) throw invalid(`This card's address is not on the page it cites: ${item.address}. Use the address as that page writes it, or leave it out.`);
+        if (!words.length || words.filter(word => text.includes(word)).length / words.length < 0.7) onCard("address", `This card's address is not on the page it cites: ${item.address}. Use the address as that page writes it, or leave it out.`);
       }
-      if (values.length) throw invalid(`These card values are not on the page the card cites: ${values.slice(0, 6).join(", ")}. Use values exactly as that page shows them, or leave them out.`);
+      if (values.length) problems.add(`These card values are not on the page the card cites: ${values.slice(0, 6).join(", ")}. Use values exactly as that page shows them, or leave them out.`,
+        `${whereIn(where, values, [["value", item.value], ["was", item.was], ["badge", item.badge], ["subtitle", item.subtitle], ["note", item.note], ["hours", item.hours], ["rating", item.rating]])}: These card values are not on the page the card cites: ${values.join(", ")}. Use values exactly as that page shows them, or leave them out.`);
       if (item.image !== undefined) {
         let target: URL | undefined;
         try { target = new URL(item.image); } catch {}
         if (!target || !/^https?:$/.test(target.protocol) || target.username || target.password
           || !page.text.includes(`${target.origin}${target.pathname}`) && !page.images?.some(shown => shown.url.startsWith(`${target!.origin}${target!.pathname}`)))
-          throw invalid(`This card's image is not on the page it cites: ${item.image}. Use an image URL that page shows, or leave it out.`);
+          onCard("image", `This card's image is not on the page it cites: ${item.image}. Use an image URL that page shows, or leave it out.`);
       }
       const third = answer.reported?.includes(item.source) === true;
       const image = item.image ?? nearbyImage(page.images ?? pageImages(page.text), item.title);
@@ -1055,24 +1115,28 @@ export class PublicEvidence {
     return { topics, coverage };
   }
   /** Rich pages: refuse posts that repeat one already on the page with nothing changed (same page and numbers, or nearly the same words). */
-  private async repeats(kind: "feed" | "ideas", items: { name: string; body: string; sources?: { url: string }[] }[]) {
+  private async repeats<T extends { name: string; body: string; sources?: { url: string }[] }>(kind: "feed" | "ideas", items: T[]) {
     const words = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}$.]+/gu)?.filter(word => !/^(i|can|you|your|the|a|an|to|for|and|of|on|in|at|my)$/.test(word)) ?? []);
     const similar = (a: string, b: string) => { const x = words(a), y = words(b), both = [...x].filter(word => y.has(word)).length; return both / Math.max(1, Math.min(x.size, y.size)) >= 0.8; };
     const numbers = (text: string) => JSON.stringify([...new Set(text.replace(/\]\([^)]*\)/g, "]").match(/\$?\d[\d,.]*%?/g) ?? [])].sort());
     const page = (url?: string) => { try { const parsed = new URL(url ?? ""); return parsed.host + parsed.pathname.replace(/\/$/, ""); } catch { return ""; } };
     const earlier = await this.discovery.list(kind, true);
     return items.filter(item => earlier.some(old => similar(old.name, item.name)
-      || kind === "feed" && page(old.sources[0]?.url) === page(item.sources?.[0]?.url) && numbers(`${old.name} ${old.body}`) === numbers(`${item.name} ${item.body}`))).map(item => item.name);
+      || kind === "feed" && page(old.sources[0]?.url) === page(item.sources?.[0]?.url) && numbers(`${old.name} ${old.body}`) === numbers(`${item.name} ${item.body}`)));
   }
   async publication(id: number, value: Static<typeof evidenceRichPublishSchema>, personal = "") {
-    const result = await this.checkedPublication(id, value, personal);
-    if (this.richPages && (value.posts || value.ideas) && "items" in result) {
-      const repeated = await this.repeats(result.kind, result.items);
-      if (repeated.length) throw invalid(`These are already on their ${result.kind === "feed" ? "Feed" : "Ideas"} with nothing new: ${repeated.slice(0, 4).join("; ")}. Leave them out, or post only what changed; publish the rest, or nothing if nothing is new.`);
-    }
-    return result;
+    const problems = new Problems(this.onePass), result = await this.checkedPublication(id, value, personal, problems);
+    if (!(this.richPages && (value.posts || value.ideas))) { problems.refuse("Nothing was published"); return result; }
+    const items: { name: string; body: string; sources?: { url: string }[] }[] = result.items;
+    const repeated = await this.repeats(result.kind, items), names = repeated.map(item => item.name), where = result.kind === "feed" ? "Feed" : "Ideas";
+    const nothingNew = `These are already on their ${where} with nothing new: ${names.slice(0, 4).join("; ")}. Leave them out, or post only what changed; publish the rest, or nothing if nothing is new.`;
+    if (!this.onePass) { if (repeated.length) throw invalid(nothingNew); return result; }
+    // Decision 0077: a repeat is left out, not a reason to refuse the rest.
+    problems.refuse("Nothing was published", repeated.length ? `\nAlready on their ${where} with nothing new, so they'll be left out: ${names.join("; ")}.` : "");
+    if (repeated.length && repeated.length === items.length) throw invalid(nothingNew);
+    return { ...result, items: items.filter(item => !repeated.includes(item)) as typeof result.items, leftOut: names };
   }
-  private async checkedPublication(id: number, value: Static<typeof evidenceRichPublishSchema>, personal = "") {
+  private async checkedPublication(id: number, value: Static<typeof evidenceRichPublishSchema>, personal: string, problems: Problems) {
     const route = await this.route(id), goal = await this.ownedGeneration(id);
     if (!goal || route?.goal?.id !== goal.id) throw new OxError("permission_denied", "Source-bound publication requires this original generation and submission, not a typed marker.");
     if (this.richPages && goal.kind === "feed" && value.posts) {
@@ -1080,21 +1144,24 @@ export class PublicEvidence {
       const items = value.posts.map(post => {
         const entry = turn.find(item => item.id === post.source);
         if (!entry) throw invalid("Cite only sources read for this generation, by their ox_evidence_sources IDs.");
-        const page = this.checkedSource(entry, turn), text = page.text.replace(/(\d),(?=\d{3}\b)/g, "$1");
+        const page = this.checkedSource(entry, turn), text = page.text.replace(/(\d),(?=\d{3}\b)/g, "$1"), where = `Post "${post.title}"`;
         const links = [...post.body.matchAll(/\]\(([^)\s]+)\)/g)].map(match => match[1]!);
         if (links.length > 1 || links.some(link => identity(link) !== identity(page.url)) || /(^|[^(])https?:\/\//.test(post.body.replace(/\]\([^)]*\)/g, "]")))
-          throw invalid(`Link only the cited page (${page.url}), once, as [phrase](URL): ${post.title}`);
-        const plain = post.body.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
-        const missing = [...unsupportedValues(`${post.title}\n${plain}`, text), ...unsupportedValues(post.why, `${text}\n${personal}`)];
-        if (missing.length) throw invalid(`These values are not on the page you cited: ${[...new Set(missing)].slice(0, 6).join(", ")} (${post.title}). Write values exactly as the page shows them, or leave them out.`);
-        const names = unsupportedNames([post.title, plain], page.text);
-        if (names.length) throw invalid(`These names are not on the page you cited: ${names.slice(0, 4).join(", ")} (${post.title}). Use names as the page writes them.`);
+          problems.add(`Link only the cited page (${page.url}), once, as [phrase](URL): ${post.title}`, `${where} (body): Link only the cited page (${page.url}), once, as [phrase](URL).`);
+        const plain = post.body.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1"), fields: [string, string][] = [["title", post.title], ["body", plain], ["why", post.why]];
+        const missing = [...new Set([...unsupportedValues(`${post.title}\n${plain}`, text), ...unsupportedValues(post.why, `${text}\n${personal}`)])];
+        if (missing.length) problems.add(`These values are not on the page you cited: ${missing.slice(0, 6).join(", ")} (${post.title}). Write values exactly as the page shows them, or leave them out.`,
+          `${whereIn(where, missing, fields)}: These values are not on the page you cited: ${missing.join(", ")}. Write values exactly as the page shows them, or leave them out.`);
+        const names = unsupportedNames([post.title, plain], this.nameText(page), this.onePass ? titleActions : []);
+        if (names.length) problems.add(`These names are not on the page you cited: ${names.slice(0, 4).join(", ")} (${post.title}). Use names as the page writes them.`,
+          `${whereIn(where, names, fields)}: These names are not on the page you cited: ${names.join(", ")}. Use names as the page writes them, or leave them out.`);
         for (const image of post.images ?? []) {
           let target: URL | undefined;
           try { target = new URL(image); } catch {}
           const bare = target ? `${target.origin}${target.pathname}${target.search}` : "";
           if (!target || !/^https?:$/.test(target.protocol) || target.username || target.password || !page.text.includes(bare) && !page.images?.some(shown => shown.url === bare || shown.url === image))
-            throw invalid(`This image is not on the page you cited: ${image}. Use image URLs the cited page shows, or leave them out.`);
+            problems.add(`This image is not on the page you cited: ${image}. Use image URLs the cited page shows, or leave them out.`,
+              `${where} (images): This image is not on the page you cited: ${image}. Use image URLs the cited page shows, or leave it out.`);
         }
         return { name: post.title.trim(), body: post.body.trim(), icon: post.icon.trim(), actionKind: post.action, why: post.why.trim(),
           ...(post.images?.length ? { images: post.images } : {}), sources: [{ name: page.title, url: page.url }] };
@@ -1106,7 +1173,8 @@ export class PublicEvidence {
       const items = value.ideas.map(idea => {
         if (idea.topic && !topics.topics.some(topic => topic.id === idea.topic)) throw invalid("That original shared topic is unavailable.");
         const missing = unsupportedValues(`${idea.title}\n${idea.body}\n${idea.message}`, context);
-        if (missing.length) throw invalid(`These values aren't in their topics or what you know about them: ${missing.slice(0, 6).join(", ")} (${idea.title}). Leave them out or use what they shared.`);
+        if (missing.length) problems.add(`These values aren't in their topics or what you know about them: ${missing.slice(0, 6).join(", ")} (${idea.title}). Leave them out or use what they shared.`,
+          `${whereIn(`Idea "${idea.title}"`, missing, [["title", idea.title], ["body", idea.body], ["message", idea.message]])}: These values aren't in their topics or what you know about them: ${missing.join(", ")}. Leave them out or use what they shared.`);
         return { name: idea.title.trim(), body: idea.body.trim(), icon: idea.icon.trim(), category: idea.category, action: idea.message.trim() };
       });
       return { kind: goal.kind, generationId: goal.id, items };

@@ -106,6 +106,8 @@ function scriptedModel() {
         return new Response("# Visitor register\n\nThe north gallery hosts the public exhibit. Its opening hours vary by season; see the gallery notice before travelling.\n\nAdmission to see the blue specimen costs 12 credits per adult.", { headers: { "content-type": "text/plain; charset=utf-8" } });
       }
       if (url.pathname === "/deal-page") return new Response(`<main><h1>Blue specimen cards</h1><p>Autoship $30.60 a pack, was $34.00, at Riverside Market.</p></main>`, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/deal-list" && url.searchParams.has("site")) return new Response(`<html><head><title>Weekend deals | Shopwise</title><meta property="og:site_name" content="Dealhound"></head><body><main><h1>Weekend deals</h1>
+        <article><img src="/pack.png" alt="TV"><h2>Hisense 65" U65 Pro Mini-LED</h2><p>$529.99, was $599.99. Save $70.</p></article></main></body></html>`, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/deal-list") return new Response(`<main><h1>Weekend deals</h1>
         <article><img src="/pack.png" alt="TV"><h2>Hisense 65" U65 Pro Mini-LED</h2><p>$529.99, was $599.99. Save $70.</p></article>
         <article><h2>KitchenAid Artisan Plus Stand Mixer</h2><p>$459.99, was $599.99. Save $140.</p><a href="/other">Buy online</a></article>
@@ -384,10 +386,28 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
       if (generation?.[1] === "feed" && marker.includes("EB-feedbig")) return respond(reply(`EB_UNSUPPORTED ${"Long feed notes. ".repeat(12_000)}`));
       if (generation?.[1] === "feed" && marker.includes("EB-feedrich")) {
         const rich = JSON.stringify(body.tools ?? []).includes("\"posts\"");
-        if (!outputs.length) return respond(callFunction("ox_evidence_fetch", { purpose: "Read the deals", url: `http://127.0.0.1:${model.port}/deal-list` }));
+        const site = marker.includes("sitename") ? "?site=1" : "";
+        if (!outputs.length) return respond(callFunction("ox_evidence_fetch", { purpose: "Read the deals", url: `http://127.0.0.1:${model.port}/deal-list${site}` }));
         if (outputs.length === 1) return respond(callFunction("ox_evidence_sources", { purpose: "List sources" }));
         const list = JSON.parse(textOf(outputs[1]?.content)) as { sources: { id: number; url: string; passages: { id: number; text: string; quotable: boolean }[] }[] };
-        const deals = list.sources[0]!, page = `http://127.0.0.1:${model.port}/deal-list`, first = outputs.length === 2;
+        const deals = list.sources[0]!, page = `http://127.0.0.1:${model.port}/deal-list${site}`, first = outputs.length === 2;
+        // Decision 0077 (OP): two posts with a value and a name not on the page, one fine, then all fixed; the site named by the page's own names; a repeat sent with a new post.
+        const mixer = { source: deals.id, title: "KitchenAid Artisan Plus at $459.99", icon: "🧁", action: "do" as const, body: `The [KitchenAid Artisan Plus Stand Mixer](${page}) is $459.99, down from $599.99.`, why: "It's new on the deals page you follow." };
+        if (marker.includes("multibad")) return respond(outputs.length >= 6 ? reply("EB_UNSUPPORTED feed retry exhausted") : callFunction("ox_evidence_publish", { purpose: "Publish deals", posts: first ? [
+          { source: deals.id, title: "Hisense 65\" U65 Pro drops to $499.99", icon: "📺", action: "do", body: `The [Hisense 65" U65 Pro Mini-LED](${page}) is $529.99 at Samsung.`, why: "You were looking at TV deals this weekend." },
+          { source: deals.id, title: "Sony Bravia blender back at $199.99", icon: "🥤", action: "discuss", body: "The Vitamix Alta Pro Blender is $299.99, though the price was lower last month.", why: "It came up next to the TV deal." }, mixer] : [
+          { source: deals.id, title: "Hisense 65\" U65 Pro at $529.99", icon: "📺", action: "do", body: `The [Hisense 65" U65 Pro Mini-LED](${page}) is $529.99, down from $599.99.`, why: "You were looking at TV deals this weekend." },
+          { source: deals.id, title: "Vitamix Alta Pro back at $299.99", icon: "🥤", action: "discuss", body: "The Vitamix Alta Pro Blender is $299.99, though the price was lower last month.", why: "It came up next to the TV deal." }, mixer] }));
+        if (first && marker.includes("sitename")) return respond(callFunction("ox_evidence_publish", { purpose: "Publish deals", posts: [
+          { source: deals.id, title: `Buy the Hisense 65" U65 Pro at $529.99 from Shopwise${marker.includes("stranger") ? " via Samsung" : ""}`, icon: "📺", action: "do", body: `The [Hisense 65" U65 Pro Mini-LED](${page}) is $529.99 at Dealhound, down from $599.99.`, why: "You were looking at TV deals this weekend." }] }));
+        if (marker.includes("sitename")) return respond(outputs.length >= 6 ? reply("EB_UNSUPPORTED feed retry exhausted") : callFunction("ox_evidence_publish", { purpose: "Publish deals", posts: [
+          { source: deals.id, title: "Hisense 65\" U65 Pro at $529.99", icon: "📺", action: "do", body: `The [Hisense 65" U65 Pro Mini-LED](${page}) is $529.99, down from $599.99.`, why: "You were looking at TV deals this weekend." }] }));
+        const tv = { source: deals.id, title: "Buy the Hisense 65\" U65 Pro at $529.99", icon: "📺", action: "do" as const, body: `The [Hisense 65" U65 Pro Mini-LED](${page}) is $529.99, down from $599.99.`, images: [`http://127.0.0.1:${model.port}/pack.png`], why: "You were looking at TV deals this weekend." };
+        // "mixed": the TV post again, unchanged, with a new one ("withbad": the new one's price isn't on the page at first); dropped once the Host refuses the repeat.
+        if (marker.includes("mixed")) return respond(outputs.length >= 6 ? reply("EB_UNSUPPORTED feed retry exhausted") : callFunction("ox_evidence_publish", { purpose: "Publish deals", posts: [
+          ...outputs.some(output => textOf(output.content).includes("already on their")) ? [] : [tv], first && marker.includes("withbad") ? { ...mixer, title: "KitchenAid Artisan Plus at $409.99" } : mixer] }));
+        if (marker.includes("allrepeat")) return respond(first ? callFunction("ox_evidence_publish", { purpose: "Publish deals", posts: [tv,
+          { source: deals.id, title: "Vitamix Alta Pro back at $299.99", icon: "🥤", action: "discuss", body: "The Vitamix Alta Pro Blender is $299.99, though the price was lower last month.", why: "It came up next to the TV deal." }] }) : outputs.length >= 6 ? reply("EB_UNSUPPORTED feed retry exhausted") : callFunction("ox_evidence_publish", { purpose: "Nothing new", posts: [] }));
         if (outputs.length >= 6) return respond(reply("EB_UNSUPPORTED feed retry exhausted"));
         if (!rich) return respond(callFunction("ox_evidence_publish", { purpose: "Publish deals", selections: [{ source: deals.id, passages: [deals.passages.find(p => p.quotable && p.text.includes("$529.99"))!.id] }] }));
         const bad = first ? ["badvalue", "badlink", "badimage", "badname"].find(flag => marker.includes(flag)) : undefined;
@@ -406,13 +426,15 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         if (outputs.length >= 4) return respond(reply("EB_UNSUPPORTED ideas retry exhausted"));
         if (outputs.some(output => textOf(output.content).includes("already on their"))) return respond(callFunction("ox_evidence_publish", { purpose: "Save new ideas", ideas: [
           { title: "I can plan a slow Sunday brunch", body: "Tell me who's coming and I'll suggest a menu and a shopping list.", category: "Productivity", icon: "🥞", message: "Help me plan a Sunday brunch." }] }));
-        const bad = outputs.length === 1 && marker.includes("badvalue");
+        // OP-06: a shared chat with "OP-ideas-twobad" makes the first draft carry a value that isn't in the topics in two ideas.
+        const twobad = outputs.length === 1 && textOf(outputs[0]?.content).includes("OP-ideas-twobad");
+        const bad = outputs.length === 1 && marker.includes("badvalue") || twobad, worse = twobad;
         return respond(callFunction("ox_evidence_publish", { purpose: "Save ideas", ideas: [
           { title: "I can tell you when the Vitamix drops", body: `It's $${bad ? "199.99" : "299.99"} now; I'll check it each morning and tell you when it's lower.`, category: "Shopping", icon: "🥤",
             message: "Watch the Vitamix Alta Pro price for me and tell me when it drops.", topic: topics.topics[0]?.id },
           { title: "I can line up your weekend errands", body: "Give me your list and I'll order it by opening hours and distance.", category: "Productivity", icon: "🗓️",
             message: "Help me plan my weekend errands." },
-          { title: "I can compare the stand mixers on sale", body: "I'll put the sale prices side by side and pick one.", category: "Shopping", icon: "🧁",
+          { title: "I can compare the stand mixers on sale", body: worse ? "I'll find you one under $89.50 and put the sale prices side by side." : "I'll put the sale prices side by side and pick one.", category: "Shopping", icon: "🧁",
             message: "Compare the stand mixers on sale this weekend." },
           { title: "I can find subscriptions you forgot about", body: "I'll list what renews this month so you can cancel the ones you don't use.", category: "Financial Management", icon: "💳",
             message: "Find subscriptions I forgot about." },
@@ -512,9 +534,11 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         if (turn.length === 1) return respond(callFunction("ox_evidence_sources", { purpose: "List sources" }));
         if (turn.length >= 4 || !names.includes("ox_evidence_answer")) return respond(reply("EB_UNSUPPORTED rich retry exhausted"));
         const id = (JSON.parse(textOf(turn[1]?.content)) as { sources: { id: number }[] }).sources[0]!.id, first = turn.length === 2;
-        const tv = { source: id, title: 'Hisense 65" U65 Pro Mini-LED', subtitle: '65\\" Class', value: "$529.99", was: "$599.99", badge: first && marker.includes("badvalue") ? "Save $99" : "Save $70", ...marker.includes("noimg") ? {} : { image: `http://127.0.0.1:${model.port}/pack.png` } };
-        const mixer = { source: id, title: first && marker.includes("badtitle") ? "Sony Bravia 8 II" : "KitchenAid Artisan Plus Stand Mixer", value: "$459.99", was: "$599.99", badge: "Save $140" };
-        const reply_ = first && marker.includes("dupe") ? "Two standouts:\n\n[[cards 1]]\n\nThe Hisense 65 U65 Pro is great and the KitchenAid Artisan Plus is great too." : first && marker.includes("forged") ? "Deals:\n\n```ox-cards\n{}\n```" : first && marker.includes("badmarker") ? "Deals:\n\n[[cards 3]]"
+        // OP-05: "multibad" puts two card problems, a table row problem and a reply value no cited page shows in the first draft.
+        const multibad = first && marker.includes("multibad");
+        const tv = { source: id, title: 'Hisense 65" U65 Pro Mini-LED', subtitle: '65\\" Class', value: "$529.99", was: "$599.99", badge: first && marker.includes("badvalue") || multibad ? "Save $99" : "Save $70", ...marker.includes("noimg") ? {} : { image: `http://127.0.0.1:${model.port}/pack.png` } };
+        const mixer = { source: id, title: first && marker.includes("badtitle") || multibad ? "Sony Bravia 8 II" : "KitchenAid Artisan Plus Stand Mixer", value: "$459.99", was: "$599.99", badge: "Save $140" };
+        const reply_ = multibad ? "Two standouts this weekend, from **$1,999** down:\n\n[[cards 1]]\n\n[[table 1]]" : first && marker.includes("dupe") ? "Two standouts:\n\n[[cards 1]]\n\nThe Hisense 65 U65 Pro is great and the KitchenAid Artisan Plus is great too." : first && marker.includes("forged") ? "Deals:\n\n```ox-cards\n{}\n```" : first && marker.includes("badmarker") ? "Deals:\n\n[[cards 3]]"
           : marker.includes("total") ? "Two standouts; two of the Hisense TV come to **$1,059.98**:\n\n[[cards 1]]"
           : marker.includes("history") ? "Two standouts, and the TV is cheaper than the **$612.34** you paid last time:\n\n[[cards 1]]"
           : marker.includes("label") ? "Two standouts this weekend.\n\n**Big savings**\n\n[[cards 1]]\n\n**Skip for now:** the Vitamix at **$299.99** was lower last month."
@@ -523,6 +547,7 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         const goal = marker.includes("goalnew") ? { goal: { title: "Weekend TV deal", outcome: "Buy a 65-inch TV at a good price", status: first && marker.includes("goalbad") ? "Best so far $399.99." : "Best so far: the Hisense at $529.99." } }
           : marker.includes("goalupdate") && tracked ? { goal: { id: tracked, status: "Still $529.99; the Vitamix is $299.99." } } : {};
         return respond(callFunction("ox_evidence_answer", { purpose: "Share the deals", sources: [id], ...(marker.includes("third") ? { reported: [id] } : {}), ...goal, reply: reply_,
+          ...multibad ? { tables: [{ title: "Compare", columns: ["Item", "Price", "Was"], rows: [{ source: id, cells: ['Hisense 65" U65 Pro Mini-LED', "$529.99", "$649.99"] }] }] } : {},
           cards: [{ title: "Big savings", layout: marker.includes("grid") ? "grid" : marker.includes("carousel") ? "carousel" : "list", items: [tv, mixer] },
             { layout: "grid", items: [{ source: id, title: "Vitamix Alta Pro Blender", value: "$299.99", note: "This price was lower last month." }] }],
           nextSteps: ["Show kitchen deals only"] }));
@@ -4402,6 +4427,158 @@ test("Muse pages MP-20 with rich pages a later Feed or Ideas run sees what's alr
   }
 }, true)), 180_000);
 
+// Decision 0077 (OP): with OPENOX_ONE_PASS_CHECKS the Host's checks of sourced output report every problem at once, leave out repeats and count the page's own names.
+const withOnePass = async (on: boolean, work: () => Promise<void>) => {
+  const previous = process.env.OPENOX_ONE_PASS_CHECKS;
+  if (on) process.env.OPENOX_ONE_PASS_CHECKS = "1"; else delete process.env.OPENOX_ONE_PASS_CHECKS;
+  try { await withRich(work); } finally { if (previous === undefined) delete process.env.OPENOX_ONE_PASS_CHECKS; else process.env.OPENOX_ONE_PASS_CHECKS = previous; }
+};
+/** The Host's answers to one tool's calls that the fixture model saw since `start`, once each, in order (a successful publish or answer ends the run, so these are the refusals). */
+function toolAnswers(start: number, name: string) {
+  const seen = new Map<string, string>();
+  for (const request of evidenceRequests.slice(start)) {
+    const calls = new Map(request.messages.flatMap(message => message.tool_calls ?? []).map(call => [call.id, call.function.name]));
+    for (const message of request.messages)
+      if (message.role === "tool" && message.tool_call_id && calls.get(message.tool_call_id) === name && !seen.has(message.tool_call_id))
+        seen.set(message.tool_call_id, textOf(message.content).replace(/^<harness>\n\[error\] /, "").replace(/\n<\/harness>$/, ""));
+  }
+  return [...seen.values()];
+}
+const listed = (refusal: string | undefined) => (refusal ?? "").split("\n").filter(line => /^\d+\. /.test(line));
+const feedFixture = () => api("/api/settings/providers/custom", { method: "PUT", json: { name: "Owned evidence Feed fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } });
+const feedNames = async () => (await read<{ items: { name: string; body: string }[] }>("/api/feed")).items.map(item => item.name).sort();
+
+test("Fact-check OP-01/02/06/08 (decision 0077) with one-pass checks a Feed publish with a value and a name off the page in two of three posts is refused once, listing all four (post, field, what wasn't found, what to do) with nothing published; the fixed retry publishes all three; an Ideas publish lists both ideas' problems; the tool notes give the three rules", async () => withOnePass(true, () => dataControlsFixture(async () => {
+  await learnProvider();
+  await evidenceTurn(await conversation(), "EB-rich any deals this weekend? OP-ideas-twobad");
+  await feedFixture();
+  const start = evidenceRequests.length;
+  const finished = await evidenceFinish((await evidenceGenerate("feed", "EB-feedrich multibad weekend deals")).conversationId);
+  expect(finished.view.error).toBeFalsy();
+  const refusals = toolAnswers(start, "ox_evidence_publish");
+  expect(refusals).toHaveLength(1);
+  expect(refusals[0]).toStartWith("Nothing was published: 4 problems, listed below. Fix them all in one try, keep everything else as it is, and send it again.");
+  expect(listed(refusals[0])).toEqual([
+    '1. Post "Hisense 65" U65 Pro drops to $499.99" (title): These values are not on the page you cited: $499.99. Write values exactly as the page shows them, or leave them out.',
+    '2. Post "Hisense 65" U65 Pro drops to $499.99" (body): These names are not on the page you cited: Samsung. Use names as the page writes them, or leave them out.',
+    '3. Post "Sony Bravia blender back at $199.99" (title): These values are not on the page you cited: $199.99. Write values exactly as the page shows them, or leave them out.',
+    '4. Post "Sony Bravia blender back at $199.99" (title): These names are not on the page you cited: Sony, Bravia. Use names as the page writes them, or leave them out.']);
+  expect(await feedNames()).toEqual(['Hisense 65" U65 Pro at $529.99', "KitchenAid Artisan Plus at $459.99", "Vitamix Alta Pro back at $299.99"]);
+  const feedSystem = evidenceRequests.slice(start).map(request => request.system).find(system => system.includes("owner-bound Feed generation"))!;
+  expect(feedSystem).toContain("Copy every number, price and date exactly as the cited page shows it, and don't work out new ones the page doesn't show (totals, differences, savings, conversions).");
+  expect(feedSystem).toContain("If the Host refuses a draft, it lists every problem at once");
+  expect(feedSystem).not.toContain("Don't repeat in reply what your cards");
+  await learnProvider();
+  const ideas = evidenceRequests.length;
+  expect((await evidenceFinish((await evidenceGenerate("ideas")).conversationId)).view.error).toBeFalsy();
+  const ideaRefusals = toolAnswers(ideas, "ox_evidence_publish");
+  expect(ideaRefusals).toHaveLength(1);
+  expect(listed(ideaRefusals[0])).toEqual([
+    `1. Idea "I can tell you when the Vitamix drops" (body): These values aren't in their topics or what you know about them: $199.99. Leave them out or use what they shared.`,
+    `2. Idea "I can compare the stand mixers on sale" (body): These values aren't in their topics or what you know about them: $89.50. Leave them out or use what they shared.`]);
+  expect((await read<{ items: unknown[] }>("/api/ideas")).items).toHaveLength(6);
+  expect(evidenceRequests.slice(ideas).some(request => request.system.includes("Copy every number exactly as their topics or what you know about them gives it"))).toBe(true);
+  // OP-08: a chat answer's notes, with the party-total exception and the cards rule.
+  const chat = evidenceRequests.length;
+  await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
+  const chatSystem = evidenceRequests.slice(chat).map(request => request.system).find(system => system.includes("These rules take precedence"))!;
+  expect(chatSystem).toContain("apart from the party total described above. Don't repeat in reply what your cards, tables or timelines already show.");
+}, true)), 240_000);
+
+test("Fact-check OP-03/04 (decision 0077) with one-pass checks a post already on the Feed is left out and the rest published, the agent told which; the page's title, og:site_name and host count as its names, and so do the actions titles start with (Buy …); a name that's nowhere on the page is still refused", async () => {
+  const { ownNames, unsupportedNames } = await import(join(ROOT, "packages/agent/src/adapters/linux/evidence")) as typeof import("../../../../../packages/agent/src/adapters/linux/evidence");
+  const { pageNames } = await import(join(ROOT, "apps/linux/src/vm/web/defuddle")) as typeof import("../../../../../apps/linux/src/vm/web/defuddle");
+  const verge = { url: "https://www.theverge.com/news/1", title: "Deals this week" };
+  expect(unsupportedNames(["The Verge has the Hisense at $529.99"], `Hisense $529.99\n${ownNames(verge)}`)).toEqual([]);
+  expect(unsupportedNames(["Best Buy has the Hisense at $529.99"], `Hisense $529.99\n${ownNames({ url: "https://bestbuy.com/a", title: "TVs" })}`)).toEqual([]);
+  expect(unsupportedNames(["Target has the Hisense at $529.99"], `Hisense $529.99\n${ownNames(verge)}`)).toEqual(["Target"]);
+  expect(ownNames({ url: "http://127.0.0.1:8080/a", title: "Deals", site: ["Shopwise"] })).toBe("Deals\nShopwise");
+  expect(pageNames(`<html><head><title>Weekend deals &amp; more | Shopwise</title><meta property="og:site_name" content="Dealhound"><meta name="application-name" content="Dealhound"></head><body><h1>Other</h1></body></html>`))
+    .toEqual(["Weekend deals & more | Shopwise", "Dealhound"]);
+  await withOnePass(true, () => dataControlsFixture(async () => {
+    await feedFixture();
+    expect((await evidenceFinish((await evidenceGenerate("feed", "EB-feedrich weekend deals")).conversationId)).view.error).toBeFalsy();
+    const start = evidenceRequests.length;
+    const again = await evidenceFinish((await evidenceGenerate("feed", "EB-feedrich mixed withbad weekend deals again")).conversationId);
+    expect(again.view.error).toBeFalsy();
+    const refusals = toolAnswers(start, "ox_evidence_publish");
+    expect(refusals).toHaveLength(1);
+    expect(listed(refusals[0])).toEqual(['1. Post "KitchenAid Artisan Plus at $409.99" (title): These values are not on the page you cited: $409.99. Write values exactly as the page shows them, or leave them out.']);
+    expect(refusals[0]).toEndWith('\nAlready on their Feed with nothing new, so they\'ll be left out: Buy the Hisense 65" U65 Pro at $529.99.');
+    expect(again.text).toContain('1 source-derived Feed items saved. These are attributed source excerpts, not independently verified conclusions. Left out as already on their Feed with nothing new: Buy the Hisense 65" U65 Pro at $529.99.');
+    expect(await feedNames()).toEqual(['Buy the Hisense 65" U65 Pro at $529.99', "KitchenAid Artisan Plus at $459.99", "Vitamix Alta Pro back at $299.99"]);
+    // Nothing new at all: refused as before, nothing published.
+    const repeat = evidenceRequests.length;
+    const none = await evidenceFinish((await evidenceGenerate("feed", "EB-feedrich allrepeat weekend deals")).conversationId);
+    expect(none.view.error).toBeFalsy();
+    expect(none.text).toContain("0 source-derived Feed items saved.");
+    expect(toolAnswers(repeat, "ox_evidence_publish")).toEqual(['These are already on their Feed with nothing new: Buy the Hisense 65" U65 Pro at $529.99; Vitamix Alta Pro back at $299.99. Leave them out, or post only what changed; publish the rest, or nothing if nothing is new.']);
+    expect(await feedNames()).toEqual(['Buy the Hisense 65" U65 Pro at $529.99', "KitchenAid Artisan Plus at $459.99", "Vitamix Alta Pro back at $299.99"]);
+  }, true));
+  await withOnePass(true, () => dataControlsFixture(async () => {
+    await feedFixture();
+    const start = evidenceRequests.length;
+    expect((await evidenceFinish((await evidenceGenerate("feed", "EB-feedrich sitename weekend deals")).conversationId)).view.error).toBeFalsy();
+    expect(toolAnswers(start, "ox_evidence_publish")).toEqual([]);
+    const items = (await read<{ items: { name: string; body: string }[] }>("/api/feed")).items;
+    expect(items.map(item => item.name)).toEqual(['Buy the Hisense 65" U65 Pro at $529.99 from Shopwise']);
+    expect(items[0]!.body).toContain("at Dealhound");
+  }, true));
+  await withOnePass(true, () => dataControlsFixture(async () => {
+    await feedFixture();
+    const start = evidenceRequests.length;
+    expect((await evidenceFinish((await evidenceGenerate("feed", "EB-feedrich sitename stranger weekend deals")).conversationId)).view.error).toBeFalsy();
+    const refusals = toolAnswers(start, "ox_evidence_publish");
+    expect(refusals).toHaveLength(1);
+    expect(listed(refusals[0])).toEqual(['1. Post "Buy the Hisense 65" U65 Pro at $529.99 from Shopwise via Samsung" (title): These names are not on the page you cited: Samsung. Use names as the page writes them, or leave them out.']);
+    expect(await feedNames()).toEqual(['Hisense 65" U65 Pro at $529.99']);
+  }, true));
+}, 300_000);
+
+test("Fact-check OP-05 (decision 0077) with one-pass checks a sourced answer with two card problems, a table row problem and a reply value no cited page shows is refused once, listing all four; the fixed answer is shown", async () => withOnePass(true, () => dataControlsFixture(async () => {
+  await learnProvider();
+  const start = evidenceRequests.length, retried = await evidenceTurn(await conversation(), "EB-rich multibad any deals this weekend?");
+  expect(retried.view.error).toBeFalsy();
+  const refusals = toolAnswers(start, "ox_evidence_answer");
+  expect(refusals).toHaveLength(1);
+  expect(refusals[0]).toStartWith("Nothing was shown: 4 problems, listed below.");
+  expect(listed(refusals[0])).toEqual([
+    "1. Reply: These values are not on the pages you cited: $1,999. Write values exactly as a cited page shows them, cite the page that shows them, or leave them out.",
+    '2. Card "Hisense 65" U65 Pro Mini-LED" (badge): These card values are not on the page the card cites: $99. Use values exactly as that page shows them, or leave them out.',
+    '3. Card "Sony Bravia 8 II" (title): This card\'s title is not on the page it cites: Sony Bravia 8 II. Use the name as that page writes it.',
+    '4. Table row "Hisense 65" U65 Pro Mini-LED" (Was): These table values are not on the page the row cites: $649.99. Use values exactly as that page shows them, or leave the cell empty.']);
+  expect(retried.text).toContain("Two standouts this weekend");
+  expect(retried.text).toContain("```ox-cards");
+  expect(retried.text).not.toContain("Sony Bravia");
+  expect(retried.text).not.toContain("$1,999");
+}, true)), 120_000);
+
+test("Fact-check OP-07/08 (decision 0077) without the gate the checks are as before: the first problem only, a repeat refuses the publish, the site's own names don't count, and the notes don't carry the rules", async () => {
+  for (const [flag, first] of [["multibad", "These values are not on the page you cited: $499.99 (Hisense 65\" U65 Pro drops to $499.99). Write values exactly as the page shows them, or leave them out."],
+    ["sitename", "These names are not on the page you cited: Buy, Shopwise, Dealhound (Buy the Hisense 65\" U65 Pro at $529.99 from Shopwise). Use names as the page writes them."]] as const) {
+    await withOnePass(false, () => dataControlsFixture(async () => {
+      await feedFixture();
+      const start = evidenceRequests.length;
+      expect((await evidenceFinish((await evidenceGenerate("feed", `EB-feedrich ${flag} weekend deals`)).conversationId)).view.error).toBeFalsy();
+      expect(toolAnswers(start, "ox_evidence_publish")[0]).toBe(first);
+      expect(evidenceRequests.slice(start).some(request => request.system.includes("If the Host refuses a draft"))).toBe(false);
+    }, true));
+  }
+  await withOnePass(false, () => dataControlsFixture(async () => {
+    await feedFixture();
+    expect((await evidenceFinish((await evidenceGenerate("feed", "EB-feedrich weekend deals")).conversationId)).view.error).toBeFalsy();
+    const start = evidenceRequests.length;
+    const again = await evidenceFinish((await evidenceGenerate("feed", "EB-feedrich mixed weekend deals again")).conversationId);
+    expect(toolAnswers(start, "ox_evidence_publish")).toEqual(['These are already on their Feed with nothing new: Buy the Hisense 65" U65 Pro at $529.99. Leave them out, or post only what changed; publish the rest, or nothing if nothing is new.']);
+    expect(again.text).not.toContain("Left out");
+    expect(await feedNames()).toEqual(['Buy the Hisense 65" U65 Pro at $529.99', "KitchenAid Artisan Plus at $459.99", "Vitamix Alta Pro back at $299.99"]);
+    await learnProvider();
+    const chat = evidenceRequests.length;
+    await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
+    expect(evidenceRequests.slice(chat).some(request => request.system.includes("Don't repeat in reply what your cards"))).toBe(false);
+  }, true));
+}, 300_000);
+
 test("Muse pages MP-06 rich Ideas generation publishes first-person ideas with a category, icon and message; numbers must come from shared topics, memory or recent chats; Not interested hides one", async () => withRich(() => dataControlsFixture(async () => {
   await learnProvider();
   await evidenceTurn(await conversation(), "EB-rich any deals this weekend?");
@@ -5447,7 +5624,8 @@ test("Pair page NA-30 with OPENOX_PAIR_PAGE, Pair a device's QR opens the public
 test("Phone guide NA-25/27 with OPENOX_NATIVE_APPS, without Tailscale the Host says it is needed away from home and shows this Host's setup command; once Tailscale Serve forwards to its port, the Host finds the address and pairing codes carry it", async () => {
   const work = await mkdtemp(join(tmpdir(), "ox-tailscale-"));
   const fake = join(work, "tailscale"), portFile = join(work, "port");
-  await writeFile(fake, `#!/bin/sh\n[ "$1 $2 $3" = "serve status --json" ] || exit 2\nPORT=$(cat "${portFile}" 2>/dev/null)\n`
+  // Tailscale is slow to answer while Serve isn't set up (1 s a call): Settings read meanwhile still has this Host's port.
+  await writeFile(fake, `#!/bin/sh\n[ "$1 $2 $3" = "serve status --json" ] || exit 2\n[ -f "${portFile}" ] || sleep 1\nPORT=$(cat "${portFile}" 2>/dev/null)\n`
     + `if [ -n "$PORT" ]; then printf '{"Web":{"qa-mac.tail0000.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:%s"}}}}}' "$PORT"; else printf '{}'; fi\n`, { mode: 0o755 });
   const previous = { flag: process.env.OPENOX_NATIVE_APPS, cli: process.env.OPENOX_TAILSCALE_CLI, url: process.env.OPENOX_PUBLIC_URL };
   process.env.OPENOX_NATIVE_APPS = "1"; process.env.OPENOX_TAILSCALE_CLI = fake; delete process.env.OPENOX_PUBLIC_URL;

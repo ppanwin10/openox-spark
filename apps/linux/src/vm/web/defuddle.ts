@@ -741,6 +741,15 @@ function purchaseOptions(body: Node) {
   return `${escapeText(titles[0]!.textContent)}\n${rows.join("\n")}`;
 }
 
+/** The page's own names, which its text may not repeat: the document title, og:site_name, og:title and application-name (decision 0077). */
+export function pageNames(html: string) {
+  const end = html.search(/<\/head\s*>|<body[\s>]/i), head = parse(html.slice(0, end < 0 ? 200_000 : end));
+  const meta = (key: string) => head.elements.find(element => element.tag === "meta"
+    && [element.attribute("property"), element.attribute("name")].some(value => value.toLowerCase() === key))?.attribute("content") ?? "";
+  const names = [head.first(node => node.tag === "title")?.textContent ?? "", meta("og:site_name"), meta("og:title"), meta("application-name")]
+    .map(name => name.replace(/\s+/g, " ").trim().slice(0, 200)).filter(Boolean);
+  return [...new Set(names)];
+}
 export function htmlMarkdown(html: string, base: string, includePurchaseOptions = false) {
   const document = parse(html);
   const og = document.elements.find(element => element.tag === "meta" && element.attribute("property").toLowerCase() === "og:title");

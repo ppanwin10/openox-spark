@@ -154,10 +154,11 @@ if (command === "serve") {
   const configured = values.url ?? process.env.OPENOX_PUBLIC_URL;
   // Best effort and read only: a Tailscale install that can't answer never stops the Host or breaks Settings.
   const detected = async () => await publicURL().catch(() => undefined) ?? await tailscaleServeAddress(server.port!);
+  // The port is known already; Settings may be read while Tailscale is still being asked for the address.
+  if (nativeAppsEnabled()) host.localPort = server.port!;
   const phoneAddress = configured ?? (nativeAppsEnabled() ? await detected() : values.console ? await publicURL() : undefined);
   if (nativeAppsEnabled()) {
     if (phoneAddress && URL.canParse(phoneAddress)) host.publicOrigin = new URL(phoneAddress).origin;
-    host.localPort = server.port!;
     if (!configured) host.refreshPublicOrigin = async () => {
       const found = await detected();
       host.publicOrigin = found && URL.canParse(found) ? new URL(found).origin : null;

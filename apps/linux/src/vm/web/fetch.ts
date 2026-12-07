@@ -3,7 +3,7 @@ import { documentText, OxError, type FunctionCall } from "@openox/agent/linux";
 import { Approvals } from "../approvals";
 import type { VMContext } from "../context";
 import { fetchResource, webURL } from "./client";
-import { htmlMarkdown, yahooQuoteText } from "./defuddle";
+import { htmlMarkdown, pageNames, yahooQuoteText } from "./defuddle";
 import { pageProducts, productLines } from "./product";
 import { parseFeed } from "./feed";
 import { kindOf, limits, webFilename } from "./media";
@@ -76,7 +76,8 @@ function findLines(text: string, words: string[]) {
   return `${lines.length} matching lines for: ${words.join(", ")}\n\n${lines.join("\n")}`;
 }
 
-export async function webFetch(call: FunctionCall, context: VMContext, quoteSymbol?: string) {
+/** `names`, when given, receives an HTML page's own names (title, site name) for the evidence check (decision 0077). */
+export async function webFetch(call: FunctionCall, context: VMContext, quoteSymbol?: string, names?: string[]) {
   const options = (call.args.options ?? {}) as { maxBytes?: number; maxPages?: number; find?: string[] };
   if (options.find !== undefined && !fetchFindEnabled()) throw new OxError("invalid_argument", `${call.name}: options.find is not available on this Host`, "Read the page without find.");
   const pick = (text: string) => options.find?.length ? findLines(text, options.find) : text;
@@ -93,6 +94,7 @@ export async function webFetch(call: FunctionCall, context: VMContext, quoteSymb
     if (rendered && new URL(rendered.url).origin === new URL(response.requested).origin && !isBotCheck(rendered.html, {})) {
       const markdown = htmlMarkdown(rendered.html, rendered.url, evidenceOnlyEnabled() && call.name === "ox.web.fetch");
       if (markdown && words(markdown) > 0) {
+        names?.push(...pageNames(rendered.html));
         context.logs.info("web", `fetch host=${new URL(rendered.url).host} rate-limited; rendered read used`);
         return { ...result, ok: true, status: 200, statusText: "OK", kind: "html", url: rendered.url, redirected: rendered.url !== response.requested,
           filename: webFilename(rendered.url, "text/html"), bytes: Buffer.byteLength(rendered.html), ...limitText(markdown, Math.min(options.maxBytes ?? limits.file, limits.file)) };
@@ -118,6 +120,7 @@ export async function webFetch(call: FunctionCall, context: VMContext, quoteSymb
       return { ...result, ...limited };
     }
     let renderedURL: string | undefined;
+    names?.push(...pageNames(html));
     let markdown = htmlMarkdown(html, response.url, evidenceOnlyEnabled() && call.name === "ox.web.fetch" && result.ok && !result.redirected);
     if (renderedReadsEnabled() && result.ok && html.length > 30_000 && words(markdown) < 150) {
       const start = new URL(response.requested).origin === new URL(response.url).origin ? response.requested : response.url;
