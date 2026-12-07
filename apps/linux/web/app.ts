@@ -91,7 +91,7 @@ type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "sp
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
-type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string };
+type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number };
 type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem };
 /** Decision 0072: a skill learned or updated from this chat. */
 type SkillNoteItem = { change: "learned" | "updated"; name: string; title: string; entry: number; undone: boolean };
@@ -3778,6 +3778,8 @@ function renderConversation(initial = false) {
     }
     return false;
   };
+  const lastBlock = view.blocks.at(-1);
+  latestNote = lastBlock?.kind.type === "agentContent" ? ((lastBlock.kind.items as Item[] | undefined) ?? []).at(-1)?.followThrough : undefined;
   view.blocks.forEach((block, index) => {
     if (richPagesOn() && block.kind.type === "agentContent" && block.kind.failure && laterFailure(index)) return;
     if (block.kind.type === "userText") appendEventsBefore((block.createdAt + 978307200) * 1000);
@@ -4047,9 +4049,12 @@ function unlockState() {
 const macName = () => { unlockState(); return macUnlockName; };
 /** Decision 0059: whenever a follow-through is blocked by the lock and no password is saved, its line offers both ways to unlock the Mac. */
 const unlockOffered = (note: FollowNote) => note.kind === "blocked" && note.reason === "locked" && unlockState()?.saved === false;
-/** Decision 0073: an ended wait offers Keep waiting while the Host says it can start again (not since set up again in its chat). */
+/** Decision 0073: the chat's latest item, when it's a follow-through's note. */
+let latestNote: FollowNote | undefined;
+/** Decision 0073: an ended wait offers Keep waiting while it's the latest thing in its chat (once the chat has moved on, a tap could repeat a step done since)
+ * and the Host says it can start again (not since set up again in its chat). */
 function renewable(note: FollowNote) {
-  if (note.kind !== "expired" || !note.schedule) return false;
+  if (note.kind !== "expired" || !note.schedule || latestNote?.schedule !== note.schedule || latestNote.at !== note.at) return false;
   const list = cachedSchedules();
   if (!list && !schedulesRequested) {
     schedulesRequested = true;

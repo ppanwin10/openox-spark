@@ -1727,6 +1727,7 @@ test("Follow-through UI FU-09 (decision 0073) the card names the step that won't
       const expiring = await chat([followThrough({ name: "Book the table once it opens", intervalSeconds: 30, deadline: later(31_000), condition: never(), asked: askedStep, prompt: askedPrompt })]);
       const expiringZh = await chat([followThrough({ name: "Book the table once it opens", intervalSeconds: 30, deadline: later(31_000), condition: never() })]);
       const rearmed = await chat([followThrough({ name: "Book the table once it opens", intervalSeconds: 30, deadline: later(31_000), condition: never() })]);
+      const movedOn = await chat([followThrough({ name: "Book the table once it opens", intervalSeconds: 30, deadline: later(31_000), condition: never() })]);
       const waiting = await chat([followThrough({ name: "Send the next task when the agent finishes", deadline: undefined, condition: never(), asked: askedStep, prompt: askedPrompt })]);
       const waitingID = parsed(waiting.results[0]!).id as string;
       const [name, ...value] = localCookie.split("=");
@@ -1758,12 +1759,16 @@ test("Follow-through UI FU-09 (decision 0073) the card names the step that won't
       expect(await asked.innerText()).toBe("Without asking\nTypes your text in Terminal and presses Return, once");
       if (shots) await desk.page.screenshot({ path: join(shots, "fu-details-1280.png"), animations: "disabled" });
 
-      for (const chatID of [expiring.id, expiringZh.id, rearmed.id]) await poll(() => viewOf(api, chatID), view => said(view).length === 1, "the deadline line", 50_000);
-      // A wait set up again in its chat leaves the lapsed one without Keep waiting.
+      for (const chatID of [expiring.id, expiringZh.id, rearmed.id, movedOn.id]) await poll(() => viewOf(api, chatID), view => said(view).length === 1, "the deadline line", 50_000);
+      // A wait set up again in its chat leaves the lapsed one without Keep waiting; so does a chat that has moved on since (the wait itself could still start).
       await chat([followThrough({ name: "Book the table once it opens", deadline: undefined, condition: never() })], { conversation: rearmed.id });
-      await desk.open(rearmed.id);
-      await desk.page.getByTestId("follow-note").waitFor();
-      expect(await desk.page.getByTestId("follow-keep-waiting").count()).toBe(0);
+      await chat([], { conversation: movedOn.id, say: "Thanks, I'll book it myself." });
+      expect(await rowOf(api, parsed(movedOn.results[0]!).id)).toMatchObject({ state: "expired", renewable: true });
+      for (const chatID of [rearmed.id, movedOn.id]) {
+        await desk.open(chatID);
+        await desk.page.getByTestId("follow-note").waitFor();
+        expect(await desk.page.getByTestId("follow-keep-waiting").count()).toBe(0);
+      }
       await desk.open(expiring.id);
       const keep = desk.page.getByTestId("follow-keep-waiting");
       await keep.waitFor();
