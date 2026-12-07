@@ -4767,7 +4767,7 @@ async function withMacUnlock(run: () => Promise<void>) {
 }
 const lockedStatus = (extra: object = {}) => ({ ...hello, type: "status", locked: true, ...extra });
 
-test("App shell SS-15 (owner's recording, 12-06) a new frame takes the shown picture's place only once it's decoded, so the screen is never blank between two (on the iPhone, WebKit painted an undecoded picture as nothing); frames that come meanwhile wait, the newest only, and the newest is the one left, also across a rearrangement, while a display that left and came back drops its old one; one that can't be decoded is skipped; one decoded after the Mac locked never shows, and doesn't hold back the frames after it", async () => {
+test("App shell SS-16 (owner's recording, 12-06) a new frame takes the shown picture's place only once it's decoded, so the screen is never blank between two (on the iPhone, WebKit painted an undecoded picture as nothing); frames that come meanwhile wait, the newest only, and the newest is the one left, also across a rearrangement, while a display that left and came back drops its old one; one that can't be decoded is skipped; one decoded after the Mac locked never shows, and doesn't hold back the frames after it", async () => {
   await withMacUnlock(async () => {
     await fixture(true, async ({ open, bridgeSend, bridgePicture, bridgeStill, bridgeFrame, pictureData }) => {
       const page = await open(390, { hash: "#/computer", phone: true, holdDecodes: true });
