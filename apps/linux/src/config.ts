@@ -86,6 +86,9 @@ export const followThroughUntilDoneEnabled = () => followThroughEnabled() && pro
 /** Decision 0074: one status at a time: the line under the agent's name is the live status, the chat shows one "•••" while it works and one steps row per
  * request once done, with answered cards and the in-request unlock line in the steps. */
 export const clearStatusEnabled = () => appShellEnabled() && process.env.OPENOX_CLEAR_STATUS === "1";
+/** Decision 0076: a card the person hands back (a sign-in, a take-over, a service's log-in page, a paused or handed-over Mac step) doesn't hold the chat:
+ * the step returns "waiting for you" at once, and the answer starts a new turn. */
+export const nonblockingHandoffsEnabled = () => clearStatusEnabled() && process.env.OPENOX_NONBLOCKING_HANDOFFS === "1";
 export const agentPresenceEnabled = () => museParityEnabled() && process.env.OPENOX_AGENT_PRESENCE === "1";
 export const assistantVoiceEnabled = () => museParityEnabled() && process.env.OPENOX_ASSISTANT_VOICE === "1";
 export const learnedSkillsEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_LEARNED_SKILLS === "1";

@@ -298,8 +298,14 @@ export class Services {
     throw iosUnavailable(definition.domain);
   }
 
+  /** Decision 0076: the log-in card waiting for the person on its own, by service. */
+  private loggingIn = new Map<string, FunctionCall>();
   async invoke(call: FunctionCall, snapshot: Snapshot, actionId: string, args: JSONObject, session?: unknown, pageURL?: string) {
     if (snapshot.kind === "ios") throw iosUnavailable(snapshot.domain);
+    // Only in the chat whose log-in card waits (its turn comes back with the answer); other chats wait for the page as before.
+    const loggingIn = this.loggingIn.get(snapshot.definition.domain), waiting = loggingIn?.conversationId === call.conversationId ? loggingIn.handedOff : undefined;
+    if (waiting !== undefined) throw fail("conflict", `This service is waiting for the person on "${waiting}". Nothing was done.`,
+      "Tell them to finish it or close the card first; their answer comes back to you as a new turn.");
     if (museParityEnabled()) {
       await this.spaceAccess(call, snapshot);
       await this.approvals.current();
@@ -393,8 +399,10 @@ export class Services {
     if (definition.kind === "web" && sessionsEnabled(definition) && actionId === "login") {
       const title = this.title(definition);
       await this.web.presentLogin({ snapshot, actionId, args: input, session, pageURL: pageURL ?? null, approve, signal: call.signal }, async page => {
+        this.loggingIn.set(definition.domain, call);
         const answer = await call.untimed(() => call.ask({ kind: "page", title: `${title} - Log in`, page: page.live.id, done: "Done", login: true,
-          body: `Sign in to ${title} below or on the page, then choose Done. What you type goes only into the page; the assistant doesn't see it.` }));
+          body: `Sign in to ${title} below or on the page, then choose Done. What you type goes only into the page; the assistant doesn't see it.` }))
+          .finally(() => { if (this.loggingIn.get(definition.domain) === call) this.loggingIn.delete(definition.domain); });
         return answer.kind === "answer";
       });
     }

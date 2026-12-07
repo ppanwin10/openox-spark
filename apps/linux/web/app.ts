@@ -83,7 +83,7 @@ type Summary = { id: number; title: string; model: ModelChoice | null; createdAt
   archived?: boolean };
 type Kind = { type: string; [key: string]: unknown };
 type Block = { id: string; createdAt: number; kind: Kind };
-type Prompt = { id: string; prompt: string; options: string[] };
+type Prompt = { id: string; prompt: string; options: string[]; handedOff?: true };
 type View = { summary: Summary; blocks: Block[]; busy: boolean; pendingPrompt?: Prompt; follow: { label: string; message: string }[]; error: string | null; messageActions?: MessageActionsView; proactive?: ProactiveConversation };
 type Entry = { path: string; name: string; kind: "file" | "directory"; size: number; modified: number };
 type Invocation = { id: string; name: string; purpose: string; args: { source?: string; path?: string; from?: string }; outcome: Record<string, { _0?: unknown }> };
@@ -154,6 +154,8 @@ const state = {
 const museMode = () => state.settings?.features?.museParity === true;
 /** Decision 0074: one status at a time. */
 const clearStatus = () => appShell() && state.settings?.features?.clearStatus === true;
+/** Decision 0076: a card the person hands back can wait across requests. */
+const handoffs = () => clearStatus() && state.settings?.features?.handoffs === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
 /** Decision 0049: the L1 Desktop page, with OPENOX_REMOTE_CONTROL. */
@@ -1912,9 +1914,11 @@ function updatePresence(view: View | null) {
   else if (view?.busy) {
     const running = view.blocks.flatMap(block => block.kind.type === "thinking" ? (block.kind.trace as Trace).entries.flatMap(entry => entry.invocation && "running" in entry.invocation.outcome ? [entry.invocation] : []) : []).at(-1);
     label = running ? (richPagesOn() ? shortStatus(running) : running.purpose || running.name) : t(richPagesOn() ? "statusThinking" : "museAgentWorking");
-    // Decision 0074: a card waits for the person.
-    if (clearStatus() && view.pendingPrompt) label = t("statusWaitingForYou");
+    // Decision 0074: a card waits for the person (decision 0076: one waiting on its own doesn't stop the agent working on something else).
+    if (clearStatus() && view.pendingPrompt && !view.pendingPrompt.handedOff) label = t("statusWaitingForYou");
   }
+  // Decision 0076: a card the person hands back waits after the agent's turn has ended.
+  else if (clearStatus() && view?.pendingPrompt) label = t("statusWaitingForYou");
   const text = stageStatus.lastElementChild!;
   if (text.textContent !== label) text.textContent = label;
   if (stageStatus.hidden !== !label) stageStatus.hidden = !label;
@@ -3851,8 +3855,10 @@ function renderConversation(initial = false) {
     if (kind.type === "userText") turnEntry = typeof kind.entry === "number" ? kind.entry : undefined;
     const liveTrace = kind.type === "thinking" && last && view.busy;
     const content = JSON.stringify(kind);
+    // Decision 0076: a card waiting across requests isn't redrawn as the chat starts and stops working (a redraw reloads its page preview, and WebKit then moves the list).
+    const waitingCard = handoffs() && kind.type === "confirm" && !!(kind as PromptKind).promptId;
     const signature = content + (state.expanded.has(block.id) ? "+" : "") + (liveTrace ? "~" : "") + (kind.type === "confirm" ? String(pending) : "")
-      + (museMode() ? `:actions:${view.messageActions?.revision ?? "unready"}:${view.busy}` : "")
+      + (museMode() && !waitingCard ? `:actions:${view.messageActions?.revision ?? "unready"}:${view.busy}` : "")
       + (kind.type === "userText" ? `${editable}:${view.summary.id}` : "") + (kind.type === "thinking" ? `@${block.createdAt}` : "")
       // Decision 0058: a "locked" line shows the unlock choice only while it's open, so its block redraws when that changes.
       + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && unlockOffered(item.followThrough)) ? ":unlock" : "")
@@ -3919,7 +3925,9 @@ function renderConversation(initial = false) {
   if (museMode() && view.messageActions?.limited) elements.push(h("p", { className: "muted small", "data-testid": "message-actions-limited", role: "status" }, t("mrActionsLimited")));
   // Decision 0074: one "•••" while the agent works and nothing waits on the person, unless the reply is being written.
   const writing = (() => { const end = view.blocks.at(-1); return end?.kind.type === "agentContent" && ((end.kind.items as Item[] | undefined) ?? []).at(-1)?.text !== undefined; })();
-  if (view.busy && !pending && (clearStatus() ? !!state.optimistic || !writing : state.optimistic || !lastKind || lastKind === "userText") && workingDot && !hostAway()) elements.push(workingDot);
+  // Decision 0076: a card waiting on its own doesn't hold the agent, so it doesn't hide that it's working.
+  const holding = pending && !view.pendingPrompt?.handedOff;
+  if (view.busy && !holding && (clearStatus() ? !!state.optimistic || !writing : state.optimistic || !lastKind || lastKind === "userText") && workingDot && !hostAway()) elements.push(workingDot);
   const failedTurn = museMode() && blocks.slice(Math.max(0, turnStart)).some(block => block.kind.type === "agentContent" && block.kind.failure);
   if (view.error && !view.busy && !failedTurn) elements.push(museMode() ? h("div", { className: "turn agent failure" }, runFailure(view.error))
     : h("div", { className: "turn agent failure", "data-testid": "run-error" }, h("p", {}, hostText(view.error))));

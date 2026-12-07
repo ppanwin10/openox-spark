@@ -108,21 +108,40 @@ const shop = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
 } });
 base = `http://127.0.0.1:${shop.port}`;
 
+/** HO-12: requests in plain words, for the screens: the agent signs in to the shop and hands the page to the person; a question meanwhile; then the answer's turn. */
+const signInAsk = "Sign in to the shop and check my orders", listAsk = "What's on my shopping list?";
+function handoffFlow(messages: { role: string; content: unknown }[], last: { role: string; content: unknown }) {
+  if (!messages.some(message => message.role === "user" && plain(message.content).includes(signInAsk))) return undefined;
+  const lastUser = plain(messages.findLast(message => message.role === "user")?.content);
+  if (last.role === "user" && lastUser.includes("<user_interaction>")) return text(lastUser.includes("handedOff") ? "You're signed in as ada@example.com, and there are no open orders." : "OK, I've stopped signing in.");
+  if (last.role === "user" && lastUser.includes(listAsk)) return text("Milk, eggs and bread.");
+  if (last.role === "user" && lastUser.includes(signInAsk)) return call("Sign in to the shop", `const BASE = ${JSON.stringify(base)};
+await ox.web.browser.navigate({ purpose: "Open the shop's sign-in page", url: BASE + "/login" });
+return await ox.web.browser.signIn({ purpose: "Sign in to the shop" });`);
+  if (last.role === "tool" && plain(last.content).includes("awaiting_user")) return text("Please sign in to the shop on the page below, then tap Hand back. I'll check your orders from there.");
+  return undefined;
+}
+
 const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   if (request.method === "GET") return new Response("Not found", { status: 404 });
   const body = await request.json() as { messages: { role: string; content: unknown }[] };
   const last = body.messages.at(-1)!;
+  const flow = handoffFlow(body.messages, last);
+  // The question asked meanwhile takes a moment, as a model's reply does, so the chat shows it working first.
+  if (flow && last.role === "user" && plain(last.content).includes(listAsk)) await Bun.sleep(1_000);
+  if (flow) return new Response(flow.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   const script = /SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(last.content))?.[1];
   if (last.role === "tool" && plain(last.content).includes("HOLD_AFTER_TOOL")) {
     await new Promise<void>(resolve => { const timer = setTimeout(resolve, 60_000); request.signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }); });
     return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   }
-  const events = last.role === "tool" ? text(`RESULT ${plain(last.content)}`) : script ? call("Use the browser", Buffer.from(script, "base64").toString()) : text("No script.");
+  const events = last.role === "tool" ? text(`RESULT ${plain(last.content)}`) : script ? call("Use the browser", Buffer.from(script, "base64").toString())
+    : /<user_interaction>[\s\S]*<\/user_interaction>/.test(plain(last.content)) ? text(`INTERACTION ${/<user_interaction>[\s\S]*<\/user_interaction>/.exec(plain(last.content))![0]}`) : text("No script.");
   return new Response(events.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
 } });
 
-async function startHost(jobs: boolean, extra: Record<string, string> = {}): Promise<Host> {
-  const data = await mkdtemp(join(tmpdir(), "ox-browser-jobs-"));
+async function startHost(jobs: boolean, extra: Record<string, string> = {}, kept?: string): Promise<Host> {
+  const data = kept ?? await mkdtemp(join(tmpdir(), "ox-browser-jobs-"));
   const env = { ...Bun.env, OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "", OX_HOST_TEST_ORIGINS: `${base},${base.replace("127.0.0.1", "hop.localhost")}`, OPENOX_BROWSER_JOBS: jobs ? "1" : "0", OX_EXTENSION_STORE_URL: `${base}/store/{id}.crx`, ...extra };
   const child = Bun.spawn([process.execPath, `${ROOT}/apps/linux/src/main.ts`, "serve", "--data", data, "--port", "0", "--name", "fixture"], { stdout: "pipe", stderr: "pipe", env });
   const reader = child.stdout.getReader();
@@ -1607,3 +1626,300 @@ await ox.web.browser.showPage({ purpose: "Show you the cart" });\nawait ox.web.b
     await page.close();
   } finally { await browser.close(); await stopHost(host); }
 }, 120_000);
+
+// Decision 0076, cards the person hands back don't hold the chat (HO).
+const handoffGates = (on: boolean) => ({ OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1",
+  OPENOX_MUSE_APP_SHELL: "1", OPENOX_CLEAR_STATUS: "1", OPENOX_NONBLOCKING_HANDOFFS: on ? "1" : "0" });
+const lastReply = (view: View) => plain(view.messages.filter(message => message.role === "assistant").at(-1)?.content);
+/** The scripted model's RESULT (the script's return value), if the latest reply is one. */
+const lastResult = (view: View): Record<string, any> | undefined => { try { return lastReply(view).startsWith("RESULT {") ? JSON.parse(lastReply(view).slice(7)) : undefined; } catch { return undefined; } };
+async function handoffChat(host: Host) { return (await (await api(host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id; }
+async function sendScript(host: Host, id: number, body: string) {
+  const prelude = `const BASE = ${JSON.stringify(base)}; const attempt = async work => { try { return { ok: await work() }; } catch (error) { return { code: error.code, message: error.message }; } };\n`;
+  expect((await api(host, `/api/conversations/${id}/messages`, { method: "POST", body: JSON.stringify({ text: `SCRIPT:${Buffer.from(prelude + body).toString("base64")}` }) })).status).toBe(202);
+}
+/** The chat's view once `done` holds; a site-access approval on the way is approved. */
+async function viewWhen(host: Host, id: number, done: (view: View) => boolean, label: string, timeout = 40_000) {
+  const deadline = Date.now() + timeout, approved = new Set<string>();
+  while (Date.now() < deadline) {
+    const view = await (await api(host, `/api/conversations/${id}`)).json() as View;
+    const prompt = view.pendingPrompt;
+    const approve = prompt?.options.find(option => option === "Approve once" || option === "Approve");
+    if (prompt && approve && !approved.has(prompt.id)) {
+      approved.add(prompt.id);
+      expect((await api(host, `/api/conversations/${id}/respond`, { method: "POST", body: JSON.stringify({ promptId: prompt.id, answer: approve }) })).status).toBe(200);
+      continue;
+    }
+    if (done(view)) return view;
+    await Bun.sleep(50);
+  }
+  const view = await (await api(host, `/api/conversations/${id}`)).json() as View;
+  throw new Error(`Timed out waiting for ${label}: busy ${view.busy}, error ${JSON.stringify((view as { error?: unknown }).error ?? null)}, card ${JSON.stringify(view.pendingPrompt?.prompt.slice(0, 40) ?? null)}, reply ${lastReply(view).slice(0, 200)}, last blocks ${JSON.stringify(view.blocks.slice(-4).map(block => block.kind)).slice(0, 1500)}`);
+}
+const signInScript = `
+  await ox.web.browser.navigate({ purpose: "Open sign-in", url: BASE + "/login" });
+  const started = Date.now();
+  const signIn = await ox.web.browser.signIn({ purpose: "Sign in to the shop" });
+  const ms = Date.now() - started;
+  const after = await attempt(() => ox.web.browser.readText({ purpose: "Check the account" }));
+  return { signIn, ms, after };`;
+const cardOf = (view: View, id: string) => view.blocks.map(block => block.kind).find(kind => kind.promptId === id);
+const interactions = (view: View) => view.messages.filter(message => message.role === "assistant" && plain(message.content).startsWith("INTERACTION"));
+
+test("Hand-back cards HO-01/02/03 (decision 0076) with the gate a sign-in card doesn't hold the chat: the step returns at once and the turn ends; another message is answered meanwhile; Hand back starts one new turn with what happened", async () => {
+  const host = await startHost(true, handoffGates(true));
+  try {
+    const id = await handoffChat(host);
+    await sendScript(host, id, signInScript);
+    const first = await viewWhen(host, id, view => !view.busy && lastReply(view).startsWith("RESULT {"), "the request to end");
+    const result = JSON.parse(lastReply(first).slice(7));
+    expect(result.signIn).toMatchObject({ status: "awaiting_user" });
+    expect(String(result.signIn.card)).toMatch(/^Sign in to /);
+    expect(result.ms).toBeLessThan(5_000);
+    // HO-02: nothing more in that turn.
+    expect(result.after.message).toContain("Waiting for the person");
+    const card = first.pendingPrompt!;
+    expect(card).toBeDefined();
+    expect(cardOf(first, card.id)).toMatchObject({ promptKind: "page", done: "Hand back", login: true });
+    expect(first.blocks.filter(block => block.kind.type === "confirm" && block.kind.resolution !== undefined)).toEqual([]);
+    // HO-03: another request is answered while the card waits, and the card stays.
+    await sendScript(host, id, `return { sum: 1 + 1 };`);
+    const other = await viewWhen(host, id, view => !view.busy && lastResult(view)?.sum === 2, "the other request");
+    expect(other.pendingPrompt?.id).toBe(card.id);
+    const page = String(cardOf(other, card.id)!.page);
+    expect((await api(host, `/api/pages/${encodeURIComponent(page)}/sign-in`, { method: "POST", body: JSON.stringify({ username: "ada@example.com", password: "correct horse", save: false }) })).status).toBe(200);
+    expect((await api(host, `/api/conversations/${id}/respond`, { method: "POST", body: JSON.stringify({ promptId: card.id, answer: "Hand back" }) })).status).toBe(200);
+    const resumed = await viewWhen(host, id, view => !view.busy && lastReply(view).startsWith("INTERACTION"), "the new turn");
+    const said = lastReply(resumed);
+    expect(said).toContain(String(result.signIn.card));
+    expect(said).toContain("Hand back");
+    expect(said).toContain(`"status":"handedOff"`);
+    expect(resumed.pendingPrompt).toBeUndefined();
+    await Bun.sleep(1_500);
+    const settled = await (await api(host, `/api/conversations/${id}`)).json() as View;
+    expect(interactions(settled)).toHaveLength(1);
+    // The answered card is in the first request's steps: after its message, before the second request.
+    const kinds = settled.blocks.map(block => block.kind), users = kinds.flatMap((kind, index) => kind.type === "userText" ? [index] : []);
+    const answered = kinds.findIndex(kind => kind.type === "confirm" && kind.answer === "Hand back");
+    expect(answered).toBeGreaterThan(users[0]!);
+    expect(answered).toBeLessThan(users[1]!);
+    expect(kinds.filter(kind => kind.type === "confirm" && kind.resolution !== undefined)).toEqual([]);
+    expect(JSON.stringify(settled)).not.toContain("correct horse");
+  } finally { await stopHost(host); }
+}, 120_000);
+
+test("Hand-back cards HO-04/05 (decision 0076) closing the card starts one new turn that says so; while a card waits, another card and Browser steps are refused at once with its title", async () => {
+  const host = await startHost(true, handoffGates(true));
+  try {
+    const id = await handoffChat(host);
+    await sendScript(host, id, signInScript);
+    const first = await viewWhen(host, id, view => !view.busy && lastReply(view).startsWith("RESULT {"), "the request to end");
+    const card = first.pendingPrompt!, title = String(JSON.parse(lastReply(first).slice(7)).signIn.card);
+    // HO-05
+    await sendScript(host, id, `
+      const t1 = Date.now(); const choose = await attempt(() => ox.user.choose({ purpose: "Ask which one", body: "Which one?", options: ["A", "B"] })); const chooseMs = Date.now() - t1;
+      const t2 = Date.now(); const read = await attempt(() => ox.web.browser.readText({ purpose: "Read the page" })); const readMs = Date.now() - t2;
+      return { choose, chooseMs, read, readMs };`);
+    const refused = await viewWhen(host, id, view => !view.busy && lastResult(view)?.choose !== undefined, "the refusals");
+    const second = lastResult(refused)!;
+    expect(second.choose.message).toContain(title);
+    expect(second.read.message).toContain(title);
+    expect(second.chooseMs).toBeLessThan(1_000);
+    expect(second.readMs).toBeLessThan(1_000);
+    expect(refused.pendingPrompt?.id).toBe(card.id);
+    // HO-04
+    expect((await api(host, `/api/conversations/${id}/respond`, { method: "POST", body: JSON.stringify({ promptId: card.id, cancel: true }) })).status).toBe(200);
+    const closed = await viewWhen(host, id, view => !view.busy && lastReply(view).startsWith("INTERACTION"), "the new turn");
+    expect(lastReply(closed)).toContain(title);
+    expect(lastReply(closed)).toMatch(/closed/i);
+    await Bun.sleep(1_500);
+    const settled = await (await api(host, `/api/conversations/${id}`)).json() as View;
+    expect(interactions(settled)).toHaveLength(1);
+    expect(settled.pendingPrompt).toBeUndefined();
+    expect(settled.blocks.map(block => block.kind).filter(kind => kind.type === "confirm" && kind.promptKind === "page").map(kind => kind.answer)).toEqual(["Closed"]);
+  } finally { await stopHost(host); }
+}, 120_000);
+
+test("Hand-back cards HO-03b (decision 0076) a card answered while another request is working starts its turn once that request is done", async () => {
+  const host = await startHost(true, handoffGates(true));
+  try {
+    const id = await handoffChat(host);
+    await sendScript(host, id, signInScript);
+    const first = await viewWhen(host, id, view => !view.busy && lastReply(view).startsWith("RESULT {"), "the request to end");
+    const card = first.pendingPrompt!;
+    // A stop of a later request leaves the card waiting.
+    const holding = (view: View) => view.busy && view.messages.filter(message => message.role === "toolResult" && plain(message.content).includes("HOLD_AFTER_TOOL")).length;
+    await sendScript(host, id, `return "HOLD_AFTER_TOOL";`);
+    await viewWhen(host, id, view => holding(view) === 1, "the later request to work");
+    expect((await api(host, `/api/conversations/${id}/stop`, { method: "POST" })).status).toBeLessThan(300);
+    const kept = await viewWhen(host, id, view => !view.busy, "the stop");
+    expect(kept.pendingPrompt?.id).toBe(card.id);
+    // A request that keeps working (the model holds its reply after the step) while the person answers the card.
+    await sendScript(host, id, `return "HOLD_AFTER_TOOL";`);
+    await viewWhen(host, id, view => holding(view) === 2, "the other request to work");
+    expect((await api(host, `/api/conversations/${id}/respond`, { method: "POST", body: JSON.stringify({ promptId: card.id, cancel: true }) })).status).toBe(200);
+    await Bun.sleep(1_500);
+    const during = await (await api(host, `/api/conversations/${id}`)).json() as View;
+    expect(during.busy).toBe(true);
+    expect(interactions(during)).toHaveLength(0);
+    expect((await api(host, `/api/conversations/${id}/stop`, { method: "POST" })).status).toBeLessThan(300);
+    const after = await viewWhen(host, id, view => !view.busy && interactions(view).length > 0, "the answer's turn after the other request");
+    expect(lastReply(after)).toMatch(/closed/i);
+    await Bun.sleep(1_000);
+    expect(interactions(await (await api(host, `/api/conversations/${id}`)).json() as View)).toHaveLength(1);
+  } finally { await stopHost(host); }
+}, 120_000);
+
+test("Hand-back cards HO-04b/05b (decision 0076) a stop while the asking request still runs closes its card with no new turn; a take-over card the agent describes holds the Browser too", async () => {
+  const host = await startHost(true, handoffGates(true));
+  try {
+    // HO-04b: the card is handed off, then the request goes on working (the model holds its reply) and the person stops it.
+    const id = await handoffChat(host);
+    await sendScript(host, id, `
+      await ox.web.browser.navigate({ purpose: "Open sign-in", url: BASE + "/login" });
+      const signIn = await ox.web.browser.signIn({ purpose: "Sign in to the shop" });
+      return { signIn, hold: "HOLD_AFTER_TOOL" };`);
+    const working = await viewWhen(host, id, view => view.busy && !!view.pendingPrompt && view.messages.some(message => message.role === "toolResult" && plain(message.content).includes("awaiting_user")), "the card while the request still works");
+    expect(working.pendingPrompt).toBeDefined();
+    expect((await api(host, `/api/conversations/${id}/stop`, { method: "POST" })).status).toBeLessThan(300);
+    const stopped = await viewWhen(host, id, view => !view.busy && !view.pendingPrompt, "the stop to close the card");
+    await Bun.sleep(1_500);
+    const after = await (await api(host, `/api/conversations/${id}`)).json() as View;
+    expect(after.pendingPrompt).toBeUndefined();
+    expect(interactions(after)).toHaveLength(0);
+    expect(stopped.blocks.map(block => block.kind).filter(kind => kind.type === "confirm" && kind.promptKind === "page").map(kind => kind.resolution)).toEqual(["Not answered"]);
+    // HO-05b: a take-over card with the agent's own instructions (asked outside the Browser's queue) holds the Browser while it waits.
+    const other = await handoffChat(host);
+    await sendScript(host, other, `
+      await ox.web.browser.navigate({ purpose: "Open the cart", url: BASE + "/cart" });
+      return await ox.web.browser.waitForUserInteraction({ purpose: "Let you pay", instructions: "Enter your card on the page and tap Pay, then Done." });`);
+    const paying = await viewWhen(host, other, view => !view.busy && !!view.pendingPrompt, "the take-over card with the chat free");
+    expect(lastResult(paying)).toMatchObject({ status: "awaiting_user", card: "Browser" });
+    await sendScript(host, other, `const t = Date.now(); const went = await attempt(() => ox.web.browser.navigate({ purpose: "Open the shop", url: BASE + "/login" })); return { went, ms: Date.now() - t };`);
+    const refused = await viewWhen(host, other, view => !view.busy && lastResult(view)?.went !== undefined, "the refusal");
+    expect(lastResult(refused)!.went.message).toContain(`The Browser is waiting for the person on "Browser"`);
+    expect(lastResult(refused)!.ms).toBeLessThan(1_000);
+    expect(refused.pendingPrompt?.id).toBe(paying.pendingPrompt!.id);
+  } finally { await stopHost(host); }
+}, 120_000);
+
+test("Hand-back cards HO-02b (decision 0076) a step that hands its card off gives the turn its time limit back: a script that keeps going after it is stopped at the limit", async () => {
+  const host = await startHost(true, handoffGates(true));
+  try {
+    const id = await handoffChat(host);
+    await sendScript(host, id, `
+      await ox.web.browser.navigate({ purpose: "Open sign-in", url: BASE + "/login" });
+      await ox.web.browser.signIn({ purpose: "Sign in to the shop" });
+      const start = Date.now();
+      while (Date.now() - start < 75_000) await attempt(() => ox.web.browser.readText({ purpose: "Check the page" }));
+      return "still running";`);
+    const ended = await viewWhen(host, id, view => !view.busy && lastReply(view).startsWith("RESULT"), "the script to end", 100_000);
+    expect(lastReply(ended)).toContain("active time limit");
+    expect(lastReply(ended)).not.toContain("still running");
+    expect(ended.pendingPrompt).toBeDefined();
+  } finally { await stopHost(host); }
+}, 130_000);
+
+test("Hand-back cards HO-10/11 (decision 0076) a restart ends a waiting card (Not answered; a late answer is refused, no new turn); with the gate off the step waits inside the turn as before", async () => {
+  const extra = handoffGates(true);
+  let host = await startHost(true, extra);
+  try {
+    const id = await handoffChat(host);
+    await sendScript(host, id, signInScript);
+    const first = await viewWhen(host, id, view => !view.busy && lastReply(view).startsWith("RESULT {"), "the request to end");
+    const card = first.pendingPrompt!;
+    host.process.kill("SIGTERM"); await host.process.exited;
+    host = await startHost(true, extra, host.data);
+    const after = await (await api(host, `/api/conversations/${id}`)).json() as View;
+    expect(after.pendingPrompt).toBeUndefined();
+    expect(after.blocks.map(block => block.kind).filter(kind => kind.type === "confirm" && kind.promptKind === "page").map(kind => kind.resolution)).toEqual(["Not answered"]);
+    expect((await api(host, `/api/conversations/${id}/respond`, { method: "POST", body: JSON.stringify({ promptId: card.id, answer: "Hand back" }) })).status).toBeGreaterThanOrEqual(400);
+    await Bun.sleep(1_500);
+    expect(interactions(await (await api(host, `/api/conversations/${id}`)).json() as View)).toHaveLength(0);
+  } finally { await stopHost(host); }
+  // Off: the gate off, or on without OPENOX_CLEAR_STATUS (which it needs).
+  for (const gates of [handoffGates(false), { ...handoffGates(true), OPENOX_CLEAR_STATUS: "0" }]) {
+  const off = await startHost(true, gates);
+  try {
+    let waited = false;
+    const { result } = await run(off, signInScript, async (prompt, view) => {
+      const approve = prompt.options.find(option => option === "Approve once" || option === "Approve");
+      if (approve) return { answer: approve };
+      waited = view.busy;
+      const page = String(cardOf(view, prompt.id)!.page);
+      expect((await api(off, `/api/pages/${encodeURIComponent(page)}/sign-in`, { method: "POST", body: JSON.stringify({ username: "ada@example.com", password: "correct horse", save: false }) })).status).toBe(200);
+      return { answer: "Hand back" };
+    });
+    expect(waited).toBe(true);
+    expect(result.signIn).toMatchObject({ status: "handedOff" });
+    expect(result.after.ok.text).toContain("Signed in as ada@example.com");
+  } finally { await stopHost(off); }
+  }
+}, 180_000);
+
+test("Hand-back cards HO-12 (decision 0076) on a phone the sign-in card waits after the agent's message, with Waiting for you under its name and Send in the box; a question meanwhile is answered; Hand back brings the reply and puts the card in the request's steps (English light, Chinese dark)", async () => {
+  const host = await startHost(true, { ...handoffGates(true), OPENOX_AGENT_PRESENCE: "1", OPENOX_BROWSER_TRUST: "1" });
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const origin = `http://127.0.0.1:${host.port}`, shots = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    for (const [language, scheme] of [["en", "light"], ["zh-Hans", "dark"]] as const) {
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "block", colorScheme: scheme });
+      const page = await context.newPage();
+      await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+      const pair = await (await api(host, "/api/devices/pairing", { method: "POST" })).json() as { code: string };
+      await page.goto(origin); await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill("Hand back"); await page.getByTestId("pair-submit").click();
+      await page.locator('[data-testid="onboarding-start"], [data-testid="composer-input"]').first().waitFor({ timeout: 15_000 });
+      await page.evaluate(value => localStorage.setItem("ox.language", value), language); await page.reload();
+      const start = page.getByTestId("onboarding-start");
+      if (await start.waitFor({ timeout: 5_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+      const id = await handoffChat(host);
+      await page.goto(`${origin}/#/c/${id}`);
+      await page.getByTestId("composer-input").fill(signInAsk); await page.getByTestId("send").click();
+      const waiting = await viewWhen(host, id, view => !view.busy && !!view.pendingPrompt, "the card with the chat free");
+      const card = page.getByTestId("pending-page");
+      await card.waitFor({ timeout: 15_000 });
+      await page.getByText("then tap Hand back", { exact: false }).waitFor({ timeout: 10_000 });
+      const status = language === "en" ? "Waiting for you" : "等你操作";
+      await page.waitForFunction(text => document.querySelector('[data-testid="agent-presence-status"]')?.textContent === text, status, { timeout: 10_000 });
+      expect(await page.locator('[data-testid="working"]').count()).toBe(0);
+      await page.waitForFunction(label => document.querySelector('[data-testid="send"]')?.getAttribute("aria-label") === label, language === "en" ? "Send" : "发送", { timeout: 5_000 });
+      expect(await page.evaluate(() => {
+        const card = document.querySelector('[data-testid="pending-page"]')!, reply = [...document.querySelectorAll(".markdown")].find(element => element.textContent?.includes("Hand back"));
+        return !!reply && !!(reply.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING);
+      })).toBe(true);
+      if (shots) await page.screenshot({ path: join(shots, `ho-waiting-390-${language}-${scheme}.png`), animations: "disabled" });
+      // A question while the card waits is answered, and the card stays: the same card, not redrawn (a redraw reloads its preview, and WebKit moves the list).
+      await card.evaluate(element => { (element as unknown as { kept: boolean }).kept = true; });
+      await page.getByTestId("composer-input").fill(listAsk); await page.getByTestId("send").click();
+      // While the agent answers, it shows it's working: one •••, and the line under its name is the work, not the card.
+      await page.locator('[data-testid="working"]').waitFor({ timeout: 5_000 });
+      expect(await page.evaluate(() => document.querySelector('[data-testid="agent-presence-status"]')?.textContent)).not.toBe(status);
+      await page.getByText("Milk, eggs and bread.").waitFor({ timeout: 15_000 });
+      await viewWhen(host, id, view => !view.busy, "the question's turn to end");
+      // The chat redraws as it stops working; the list stays at the answer (the card isn't new again).
+      await page.waitForTimeout(1_500);
+      expect(await card.count()).toBe(1);
+      expect(await card.evaluate(element => (element as unknown as { kept?: boolean }).kept === true)).toBe(true);
+      // The card stays with the request that asked for it: the answer comes after it, at the bottom, in view.
+      expect(await page.evaluate(() => {
+        const card = document.querySelector('[data-testid="pending-page"]')!, answer = [...document.querySelectorAll(".markdown")].find(element => element.textContent?.includes("Milk, eggs and bread."))!;
+        const box = answer.getBoundingClientRect();
+        return !!(card.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING) && box.top >= 0 && box.bottom <= window.innerHeight;
+      })).toBe(true);
+      await page.waitForFunction(text => document.querySelector('[data-testid="agent-presence-status"]')?.textContent === text, status, { timeout: 10_000 });
+      if (shots) await page.screenshot({ path: join(shots, `ho-asked-meanwhile-390-${language}-${scheme}.png`), animations: "disabled" });
+      // Signed in on the page (as the card's form or the person on the page would), then Hand back on the card.
+      const pageId = String(cardOf(waiting, waiting.pendingPrompt!.id)!.page);
+      expect((await api(host, `/api/pages/${encodeURIComponent(pageId)}/sign-in`, { method: "POST", body: JSON.stringify({ username: "ada@example.com", password: "correct horse", save: false }) })).status).toBe(200);
+      await card.getByTestId("page-done").click();
+      await page.getByText("You're signed in as ada@example.com", { exact: false }).waitFor({ timeout: 20_000 });
+      await viewWhen(host, id, view => !view.busy, "the answer's turn to end");
+      expect(await page.getByTestId("pending-page").count()).toBe(0);
+      await page.waitForFunction(() => (document.querySelector('[data-testid="agent-presence-status"]')?.textContent ?? "") === "", undefined, { timeout: 10_000 });
+      expect(await page.getByTestId("activity").count()).toBeGreaterThanOrEqual(1);
+      if (shots) await page.screenshot({ path: join(shots, `ho-answered-390-${language}-${scheme}.png`), animations: "disabled" });
+      await context.close();
+    }
+  } finally { await browser.close(); await stopHost(host); }
+}, 180_000);

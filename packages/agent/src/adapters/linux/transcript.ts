@@ -14,6 +14,8 @@ export interface Step {
   error?: string; path?: string; message?: string; body?: string; options?: string[]; answer?: string; intents?: FollowIntent[];
   prompt?: PromptDetails; page?: PageCard; schedule?: { id: string; name: string }; skill?: string; from?: string;
   priorPublicApprovals?: { title: string; body: string; options: string[]; answer: string; persistentScope?: "site" }[];
+  /** Decision 0076: the card this step left waiting for the person (its prompt's id); the answer is a chat entry of its own. */
+  handoff?: string;
 }
 export const isPublicReadOrDownload = (step: Step) => step.name === "ox.web.fetch" || step.name === "ox.web.downloadText";
 export interface LivePrompt extends PromptDetails { id: string; prompt: string; options: string[] }
@@ -51,6 +53,8 @@ const hiddenKinds = new Set(["pi.reset", "pi.compaction"]);
 export const followNoticeKind = "ox.follow.notice";
 /** Decision 0075: a stop the Host keeps with the chat, so "Stopped." stays after later messages and restarts. */
 export const stopMarkKind = "ox.stop.mark";
+/** Decision 0076: how the person answered a card that waited without holding the turn ({ prompt, answer, at }); not part of the model's context. */
+export const handoffAnswerKind = "ox.handoff.answer";
 /** Decision 0072: a skill learned or updated from this chat, or its undo, shown in the chat but not part of the model's context. */
 export const skillNoteKind = "ox.skill.note";
 export type SkillNote = { change: "learned" | "updated" | "undone"; name: string; title: string; revision: number; savedAt?: string; hash?: string; of?: number; at: number };
@@ -124,8 +128,12 @@ class Blocks {
   private requestStart = 0;
   private startSeen = false;
   private time = Date.now();
+  private handedBack: ReadonlyMap<string, string>;
+  /** Decision 0076: a card waiting on its own shows at the end of the request that asked for it; later requests come after it. */
+  private waitingCard = false;
+  private promptShown = false;
 
-  constructor(live: LiveTranscript) { this.live = live; }
+  constructor(live: LiveTranscript, handedBack: ReadonlyMap<string, string> = new Map()) { this.live = live; this.handedBack = handedBack; }
 
   private push(seed: string, kind: Record<string, JsonValue>) {
     this.blocks.push({ id: stableID(seed), createdAt: date(this.time), kind: this.marked(kind) });
@@ -190,11 +198,15 @@ class Blocks {
           ...(decision.persistentScope ? { persistentScope: decision.persistentScope } : {}),
           title: decision.title, prompt: decision.body, options: decision.options, answer: decision.answer });
       });
-      if ((step.name === "ox.user.choose" || step.prompt) && step.body && (step.answer !== undefined || !pending)) {
+      // Decision 0076: a card the step left waiting shows at the end while it waits (the live prompt), and here once answered.
+      const answer = step.answer ?? (step.handoff !== undefined ? this.handedBack.get(step.handoff) : undefined);
+      const waiting = answer === undefined && step.handoff !== undefined && this.live.prompt?.id === step.handoff;
+      if (waiting) this.waitingCard = true;
+      if ((step.name === "ox.user.choose" || step.prompt) && step.body && !waiting && (answer !== undefined || !pending)) {
         this.closeTrace(); this.closeContent();
         this.push(decisionID(prior.length), { type: "confirm", ...promptFields(step.prompt), prompt: step.body, options: step.options ?? [],
-          ...(publicWeb && step.prompt?.kind === "approval" && (step.answer !== undefined || aborted) ? { publicWebApproval: true } : {}),
-          ...(step.answer !== undefined ? { answer: step.answer } : { resolution: aborted && step.prompt?.kind === "approval" ? "Not recorded" : "Not answered" }) });
+          ...(publicWeb && step.prompt?.kind === "approval" && (answer !== undefined || aborted) ? { publicWebApproval: true } : {}),
+          ...(answer !== undefined ? { answer } : { resolution: aborted && step.prompt?.kind === "approval" ? "Not recorded" : "Not answered" }) });
       }
       if (!pending && step.name === "ox.web.downloadText" && step.status === "ok" && step.path) {
         this.item(`${toolCallID}:download${index}`, { downloadedText: step.path });
@@ -202,6 +214,7 @@ class Blocks {
     });
   }
   user(message: UserMessage, seed: string, record: EntryRecord, note?: { schedule?: string; skill?: { name: string; argument: string }; continuation?: true }, source?: string) {
+    this.showWaiting();
     this.closeTrace(); this.closeContent();
     this.requestStart = this.blocks.length;
     this.runStart = !!note?.continuation && !!this.live.runs;
@@ -270,14 +283,21 @@ class Blocks {
   }
   liveSteps() {
     for (const [toolCallID, steps] of this.live.steps) this.requests(toolCallID, steps, true);
-    if (this.live.prompt) {
-      this.closeTrace(); this.closeContent();
-      this.push(`prompt:${this.live.prompt.id}`, { type: "confirm", ...promptFields(this.live.prompt), prompt: this.live.prompt.prompt,
-        options: this.live.prompt.options, promptId: this.live.prompt.id });
-    }
+    this.waitingCard = this.waitingCard || !!this.live.prompt;
+    this.showWaiting();
+  }
+  /** The card waiting for the person, once: at the end of the chat, or of its request when it waits on its own (decision 0076). */
+  private showWaiting() {
+    if (!this.waitingCard || !this.live.prompt || this.promptShown) return;
+    this.waitingCard = false;
+    this.promptShown = true;
+    this.closeTrace(); this.closeContent();
+    this.push(`prompt:${this.live.prompt.id}`, { type: "confirm", ...promptFields(this.live.prompt), prompt: this.live.prompt.prompt,
+      options: this.live.prompt.options, promptId: this.live.prompt.id });
   }
   at(milliseconds: number | undefined) { if (milliseconds) this.time = milliseconds; }
   notice(record: EntryRecord) {
+    this.showWaiting();
     const data = record.data && typeof record.data === "object" && !Array.isArray(record.data) ? record.data.followThrough : undefined;
     if (!data || typeof data !== "object" || Array.isArray(data)) return;
     this.closeTrace(); this.closeContent();
@@ -287,6 +307,7 @@ class Blocks {
   }
   /** Decision 0072: "Learned: …" or "Updated: …" with Undo, or that it was undone. */
   skillNote(record: EntryRecord, undone: ReadonlySet<number>) {
+    this.showWaiting();
     const note = skillNoteOf(record);
     if (!note || note.change === "undone") return;
     this.closeTrace(); this.closeContent();
@@ -326,7 +347,11 @@ const stopMarkTime = (entry: EntryRecord) => {
 };
 
 export function transcript(entries: readonly EntryRecord[], live: LiveTranscript, marks: ReadonlyMap<number, { schedule?: string; skill?: { name: string; argument: string } }> = new Map(), sources = false) {
-  const builder = new Blocks(live);
+  const handedBack = new Map(entries.flatMap(entry => {
+    const data = entry.kind === handoffAnswerKind && entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) ? entry.data : undefined;
+    return typeof data?.prompt === "string" && typeof data.answer === "string" ? [[data.prompt, data.answer] as const] : [];
+  }));
+  const builder = new Blocks(live, handedBack);
   const messages: TranscriptMessage[] = [];
   const seeds = new Set<string>();
   let publicMode = false;

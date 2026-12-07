@@ -135,7 +135,19 @@ const productSchema = { type: "object", description: "The product and price this
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
 /** Contract variants a Host's gates choose. */
-export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean };
+export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; nonblockingHandoffs?: boolean };
+// Decision 0076: the steps whose card the person hands back return at once; the answer comes back as a new turn.
+const handBackFunctions = new Set(["ox.web.browser.signIn", "ox.web.browser.humanCheck", "ox.web.browser.waitForUserInteraction", "ox.web.browser.interact", "ox.service.invoke"]);
+const handBackNote = " On this Host, when the user must act on a card (signing in, taking over a step, a human check, a log-in page, or the Mac paused or handed to them), "
+  + "the call returns { status: \"awaiting_user\", card } at once instead: tell them what to do and end your turn. Their answer (Hand back, Done, Continue, or closing the card) "
+  + "comes back to you as a new turn (<user_interaction>) with this step's result; any other call in the same turn is refused.";
+const handingBack = new Map<Contract, Contract>();
+const withHandBack = (name: string, contract: Contract) => {
+  if (!handBackFunctions.has(name) && !(name.startsWith("ox.computer.") && /paused|handedOff/.test(String(contract.description)))) return contract;
+  let noted = handingBack.get(contract);
+  if (!noted) handingBack.set(contract, noted = { ...contract, description: `${contract.description}${handBackNote}` });
+  return noted;
+};
 // Decision 0073: a follow-through with no deadline waits 24 hours, and the final step the person asked for is named so it runs without the card.
 let scheduleUntilDone: Contract | undefined;
 const untilDone = (contract: Contract) => scheduleUntilDone ??= { ...contract,
@@ -151,7 +163,8 @@ const untilDone = (contract: Contract) => scheduleUntilDone ??= { ...contract,
         app: { type: "string", minLength: 1, maxLength: 200, description: "The app, named as computer use names it (for example Terminal)." },
         text: { type: "string", minLength: 1, maxLength: 4000, description: "The exact text to type, one line, character for character as it appears in prompt." },
         key: { type: "string", minLength: 1, maxLength: 100, description: "The key that sends it, such as Enter." } } } } } as unknown as TSchema };
-function contractFor(name: string, supported: ReadonlySet<string>, options: ContractOptions = {}) {
+function contractFor(name: string, supported: ReadonlySet<string>, options: ContractOptions = {}): Contract {
+  if (options.nonblockingHandoffs) return withHandBack(name, contractFor(name, supported, { ...options, nonblockingHandoffs: false }));
   if (options.fastComputerUse && Object.hasOwn(fastComputerUseContracts, name)) return fastComputerUseContracts[name as keyof typeof fastComputerUseContracts] as unknown as Contract;
   const contract = catalog[name]!;
   if (options.followThroughUntilDone && name === "ox.schedule.create") return untilDone(contract);

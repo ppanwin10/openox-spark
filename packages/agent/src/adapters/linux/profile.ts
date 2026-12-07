@@ -34,7 +34,7 @@ import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { browserJobFunctions, checkedCall, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, displayed, followNoticeKind, isPublicReadOrDownload, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type SkillNote, type Step } from "./transcript";
+import { assistantError, assistantSeed, displayed, followNoticeKind, isPublicReadOrDownload, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, HistorySkills, type AttachedSkill } from "./history-skills";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { InboxStore } from "./inbox";
@@ -88,6 +88,8 @@ export interface LinuxProfileOptions {
   onChange?(conversationID: number): void;
   onSettled?(conversationID: number, outcome: RunOutcome, requestID: string, request?: string): void;
   onAttention?(conversationID: number, request: PromptRequest): void;
+  /** Decision 0076: a card that waited without holding the turn was answered and its step ended: start a new turn with `text` (hidden), named by the card. */
+  onHandoff?(conversationID: number, text: string, title: string): void;
   onStream?(conversationID: number, update: StreamUpdate): void;
   onReport?(error: unknown): void;
   retainMovedReferences?: boolean;
@@ -119,6 +121,8 @@ export interface LinuxProfileOptions {
   followThroughUntilDone?: boolean;
   /** Decision 0074: the chat's view marks where a follow-through's own step begins. */
   clearStatus?: boolean;
+  /** Decision 0076: a card the person hands back doesn't hold the person's own turn; its answer starts a new turn (onHandoff). */
+  nonblockingHandoffs?: boolean;
   /** A line for the Host's log (category, text). */
   onLog?(category: string, line: string): void;
   renderPage?(url: string, code: string | undefined, signal: AbortSignal): Promise<{ url: string; title: string; text: string; result: unknown }>;
@@ -139,7 +143,8 @@ export interface ConversationSummary {
   /** Decision 0062: archived; the app shell lists it under Data controls › Archived chats instead of Side chats. */
   archived?: true;
 }
-export interface PendingPrompt { id: string; prompt: string; options: string[]; allowsCustomAnswer: boolean; requiresApp: boolean; secure?: boolean }
+export interface PendingPrompt { id: string; prompt: string; options: string[]; allowsCustomAnswer: boolean; requiresApp: boolean; secure?: boolean;
+  /** Decision 0076: the card waits on its own: the chat isn't held, and its work may be something else. */ handedOff?: true }
 export interface RunOutcome { outcome: "completed" | "failed" | "cancelled"; text?: string; error?: string; /** Decision 0075: the run was cut short by a stop (not refused or replayed). */ stopped?: true }
 export interface StoredFile { path: string; name: string; kind: "file" | "directory"; size: number; modified: number }
 type PlanningTurnState = TurnState & { planning?: { timeZone: string | null; sentAt: number }; memoryReview?: "paused" | "enabled" | "temporary" | "unavailable";
@@ -152,7 +157,11 @@ interface Live {
   searchJob?: boolean;
   partial?: AssistantMessage;
   steps: Map<string, Step[]>;
-  prompt?: LivePrompt & { resolve(answer: PromptAnswer): void };
+  prompt?: LivePrompt & { resolve(answer: PromptAnswer): void; handedOff?: true };
+  /** Decision 0076: this turn left a card waiting for the person (its title); nothing more is done in this turn. */
+  handingOff?: string;
+  /** Decision 0076: closes the card this turn left waiting (a stop of the turn); gone once the turn ends. */
+  closeHandoff?: () => void;
   follow: FollowIntent[];
   error?: string;
   round: { unreadable: number; readable: number; sample?: string };
@@ -188,7 +197,7 @@ const titleFrom = (text: string) => {
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
 const lineageOf = (fields: JsonObject | undefined) => Array.isArray(fields?.lineage) ? fields.lineage.filter((id): id is number => typeof id === "number") : [];
 type MessageMark = { name: string; skill?: true; argument?: string; continuation?: true; request?: string; entry?: number };
-export type MessageOrigin = { schedule: string } | { skill: string; argument: string } | { continuation: true } | { reply: NonNullable<ReturnType<typeof originalReply>> };
+export type MessageOrigin = { schedule: string } | { skill: string; argument: string } | { continuation: true; handoff?: true } | { reply: NonNullable<ReturnType<typeof originalReply>> };
 export type MessageNote = { schedule?: string; skill?: { name: string; argument: string }; continuation?: true };
 const marksLimit = 2_000;
 const marksOf = (fields: JsonObject | undefined): MessageMark[] => [fields?.scheduled, fields?.marks].flatMap(list => Array.isArray(list) ? list : []).flatMap(value => {
@@ -218,6 +227,8 @@ const checkSkill = (text: unknown, name: string) => {
 };
 
 const readFunctions = new Set(["ox.web.fetch", "ox.web.search", "ox.space.source.read", "ox.web.browser.readText"]);
+/** Decision 0076: the cards a person hands back: a page (a sign-in, a take-over, a service's log-in, the paused or handed-over Mac), not the unlock card (the Host answers it once the Mac unlocks). */
+const handBack = (request: PromptRequest) => request.kind === "page" && request.page !== "unlock";
 const fileWorkGuidance = [
   "When the user asks you to make, create, export, convert, save or bundle a file (CSV, Excel, Word, PowerPoint, PDF, image, Markdown, HTML, JSON, calendar, zip), save it as a real file and link it in your reply on its own line with its full path, for example [customers.xlsx](/Work/Q3/customers.xlsx), or embed an image as ![Revenue chart](/Work/Q3/revenue.png). Don't only paste its content into the chat or ask whether to save it.",
   "Save it in the folder the user named, otherwise next to the source file they mentioned, otherwise in this chat's folder, with a short descriptive name. Make the file once: put drafts and checks in /tmp, never leave test copies or several versions in the user's folders, and never change the original.",
@@ -253,6 +264,8 @@ export class LinuxProfile {
   private historySkills?: HistorySkills;
   private continuations = new Map<number, string>();
   private followingUp = new Set<number>();
+  /** Decision 0076: where each running turn came from. */
+  private readonly origins = new Map<number, MessageOrigin | undefined>();
   /** Decision 0074: when each chat's running request started. */
   private readonly sendingSince = new Map<number, number>();
   private turnReads = new Map<number, number>();
@@ -277,7 +290,7 @@ export class LinuxProfile {
     this.state = join(options.directory, "state");
     this.names = supportedFunctions(Object.keys(options.functions?.handlers ?? {}));
     this.supported = new Set(this.names);
-    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true });
+    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, nonblockingHandoffs: options.nonblockingHandoffs === true });
     this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions]
       .filter(name => this.supported.has(name) && (!["ox.web.search", "ox.shop.search"].includes(name) || this.supported.has("ox.web.fetch"))
         && (name !== "ox.memory.propose" || this.supported.has("ox.memory.remember"))) : [];
@@ -1116,6 +1129,11 @@ export class LinuxProfile {
           return flushing;
         };
         const dispatch: ScriptCall = async (name, args, signal, clock) => {
+          // Decision 0076: once this turn left a card waiting for the person, nothing more is done in it (refused before it's a step, so a loop costs nothing).
+          const waitingOn = this.live(api.conversationId).handingOff;
+          if (waitingOn !== undefined && name !== "ox.user.progress" && name !== "ox.user.follow") {
+            throw new OxError("conflict", `Waiting for the person on "${waitingOn}". Nothing more was done in this turn.`, "End your turn: tell them what to do. Their answer comes back to you as a new turn.");
+          }
           const step: Step = { name, purpose: args && typeof args === "object" && typeof (args as { purpose?: unknown }).purpose === "string" ? (args as { purpose: string }).purpose : "", status: "running" };
           steps.push(step);
           void publish();
@@ -1141,20 +1159,31 @@ export class LinuxProfile {
   }
 
   private async invoke(id: number, name: string, args: unknown, signal: AbortSignal, clock: ExecutionClock, step: Step, publish: () => Promise<void>, execution: ExecutionBudget, dispatch: ScriptCall, requestID: string) {
-    const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true, followThroughUntilDone: this.options.followThroughUntilDone === true });
+    const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true, followThroughUntilDone: this.options.followThroughUntilDone === true, nonblockingHandoffs: this.options.nonblockingHandoffs === true });
     if (this.options.browserJobs && this.live(id).evidenceMode === "act") {
       if (fn === "ox.web.browser.executeScript") throw new OxError("permission_denied", "Browser jobs do not run raw page scripts. Use ox.web.browser.interact to click, type, select or press, and ox.web.browser.readText or getPageState to read the page.");
       if (fn === "ox.web.browser.showPage") throw new OxError("permission_denied", "In a browser job, hand the page to the user with ox.web.browser.waitForUserInteraction (or signIn/humanCheck) so they can take over and hand back; do not just show the page.");
     }
     const input = args as Record<string, unknown>;
     const handler = this.options.functions?.handlers[fn];
+    // Decision 0076: when this step shows a card the person hands back, the turn goes on without it; the step keeps waiting for the answer on its own signal.
+    let release: ((title: string) => void) | undefined;
+    const released = this.handsBack(id) ? new Promise<string>(resolve => { release = resolve; }) : undefined;
+    const own = released ? new AbortController() : undefined;
+    const follow = () => own!.abort(signal.reason);
+    if (own) { if (signal.aborted) own.abort(signal.reason); else signal.addEventListener("abort", follow, { once: true }); }
+    const callSignal = own?.signal ?? signal;
+    // The turn's time limit pauses while a step waits on the person; a step that hands its card off gives its pauses back, so the rest of the turn is timed again.
+    let held = 0, apart = false;
+    const callClock: ExecutionClock = { pause: () => { if (apart) return; held += 1; clock.pause(); }, resume: () => { if (apart) return; held -= 1; clock.resume(); } };
     const call: FunctionCall = {
-      name: fn, args: input, conversationId: id, signal, step, execution, profile: this, requestID,
-      update: async fields => { Object.assign(step, fields); this.changed(id); void publish(); },
-      ask: request => this.ask(id, request, signal, clock, step, publish),
+      name: fn, args: input, conversationId: id, signal: callSignal, step, execution, profile: this, requestID,
+      // A step whose card the person hands back finishes after its turn: nothing more to publish to that turn.
+      update: async fields => { Object.assign(step, fields); this.changed(id); if (call.handedOff === undefined) void publish(); },
+      ask: request => this.ask(id, request, callSignal, callClock, step, publish, release && handBack(request) ? release : undefined),
       untimed: async work => {
-        clock.pause();
-        try { return await work(); } finally { clock.resume(); }
+        callClock.pause();
+        try { return await work(); } finally { callClock.resume(); }
       },
       evaluate: (source, scriptArgs) => evaluateScript(source, scriptArgs, this.contracts, dispatch, clock, signal),
     };
@@ -1176,7 +1205,23 @@ export class LinuxProfile {
     if (binding) await this.validateSpaceBinding(binding);
     if (!handler) return this.filesystem(id, fn.slice(6) as FileOperation, input as FileRequest, signal, step, call);
     try {
-      const result = await handler(call);
+      const done = handler(call).then(value => ({ value }), (error: unknown) => ({ error }));
+      const first = released ? await Promise.race([done, released.then(title => ({ title }))]) : await done;
+      if ("title" in first) {
+        apart = true;
+        for (; held > 0; held -= 1) clock.resume();
+        call.handedOff = first.title;
+        const live = this.live(id);
+        live.handingOff = first.title;
+        signal.removeEventListener("abort", follow);
+        // A stop of this request while it still runs closes its card too, as before; once the request ends, the card waits on its own.
+        live.closeHandoff = () => own!.abort(new OxError("cancelled", "The request was stopped before the person answered", "Ask again only if it's still needed."));
+        void this.handedOff(id, first.title, step, done, own!.signal);
+        return { status: "awaiting_user", card: first.title,
+          note: "The card waits for the person; you're not waiting inside this step. Tell them what to do and end your turn. Their answer comes back to you as a new turn (<user_interaction>)." };
+      }
+      if ("error" in first) throw first.error;
+      const result = first.value;
       if (this.options.functions?.afterFunction) await this.options.functions.afterFunction(call, result);
       if (this.linkingGoals) await this.noteTurnItem(id, fn, result).catch(error => this.options.onReport?.(error));
       if (this.options.checkedSpaces && readFunctions.has(fn)) this.rememberRead(id, result);
@@ -1189,8 +1234,12 @@ export class LinuxProfile {
     }
   }
 
-  private async ask(id: number, request: PromptRequest, signal: AbortSignal, clock: ExecutionClock, step: Step, publish: () => Promise<void>): Promise<PromptAnswer> {
+  private async ask(id: number, request: PromptRequest, signal: AbortSignal, clock: ExecutionClock, step: Step, publish: () => Promise<void>, release?: (title: string) => void): Promise<PromptAnswer> {
     const live = this.live(id);
+    if (live.prompt?.handedOff) {
+      throw new OxError("conflict", `A card is already waiting for the person: "${live.prompt.title ?? "Browser"}". Nothing was asked.`,
+        "Tell them to finish it or close it first; their answer to it comes back to you as a new turn.");
+    }
     if (live.prompt) throw new OxError("conflict", "Another request is already waiting for the user", "Wait for the pending request before asking again.");
     const options = request.kind === "choice" ? request.options : request.kind === "approval" ? [...(request.options ?? approvalOptions)] : [];
     const details = request.kind === "choice" ? { kind: "choice" as const } : request.kind === "approval" ? { kind: "approval" as const, title: request.title,
@@ -1207,6 +1256,8 @@ export class LinuxProfile {
     step.body = prompt.prompt;
     step.options = options;
     if (this.options.directTools && request.kind === "approval") delete step.answer;
+    // Decision 0076: the step is kept before this card is answered, so an earlier card's answer in the same step mustn't read as this one's.
+    if (release) delete step.answer;
     if (request.kind !== "choice") step.prompt = details;
     void publish();
     clock.pause();
@@ -1215,18 +1266,47 @@ export class LinuxProfile {
         const abort = () => reject(new OxError("cancelled", "The run stopped before the user answered", "Ask again only if the request is still needed."));
         if (signal.aborted) { abort(); return; }
         signal.addEventListener("abort", abort, { once: true });
-        live.prompt = { ...prompt, resolve: answer => { signal.removeEventListener("abort", abort); resolve(answer); } };
+        live.prompt = { ...prompt, resolve: answer => { signal.removeEventListener("abort", abort); resolve(answer); }, ...release ? { handedOff: true as const } : {} };
+        if (release) step.handoff = prompt.id;
         this.changed(id);
         try { this.options.onAttention?.(id, request); } catch (error) { this.options.onReport?.(error); }
+        release?.(prompt.title ?? "Browser");
       });
       step.answer = answer.kind === "answer" ? answer.text : answer.kind === "values" ? "Submitted" : request.kind === "page" ? "Closed" : "Cancelled";
       return answer;
     } finally {
+      // Decision 0076: the answer to a card that waited on its own is kept with the chat before the card goes, so it shows as answered at once.
+      if (release && step.answer !== undefined) await this.noteHandedBack(id, prompt.id, step.answer).catch(error => this.options.onReport?.(error));
       if (this.live(id).prompt?.id === prompt.id) this.live(id).prompt = undefined;
       clock.resume();
       this.changed(id);
       if (this.options.directTools && request.kind === "approval" && step.answer !== undefined) await publish();
     }
+  }
+
+  /** Decision 0076: the person's own turns, and the turns their answers start, don't wait on a card they hand back; schedules, checks and follow-through steps still do. */
+  private handsBack(id: number) {
+    if (this.options.nonblockingHandoffs !== true || !this.sending.has(id)) return false;
+    const origin = this.origins.get(id);
+    return !origin || "reply" in origin || "skill" in origin || "continuation" in origin && origin.handoff === true;
+  }
+  private async noteHandedBack(id: number, prompt: string, answer: string) {
+    const conversation = await this.runtime.harness.conversation(id as ConversationId, context);
+    if (!conversation || !await this.runtime.conversations.visible(this.reference(id))) return;
+    await conversation.submit({ type: "write", requestId: crypto.randomUUID(), entry: { kind: handoffAnswerKind, data: { prompt, answer, at: Date.now() } } }, context);
+  }
+  /** Decision 0076: a step whose card waited on its own ends once the person answers; what happened starts a new turn in that chat. */
+  private async handedOff(id: number, title: string, step: Step, done: Promise<{ value: unknown } | { error: unknown }>, stopped: AbortSignal) {
+    const ended = await done;
+    // The request was stopped while it ran (the card went with it), or the Host withdrew the card: nothing starts again.
+    const withdrawn = step.handoff !== undefined && this.withdrawn.delete(step.handoff);
+    if (stopped.aborted || withdrawn || !await this.runtime.conversations.visible(this.reference(id)).catch(() => false)) return;
+    const answer = step.answer ?? "Closed";
+    const result = "error" in ended ? `It ended with: ${describe(ended.error)}` : `The step's result: ${JSON.stringify(ended.value ?? null).slice(0, 4_000)}`;
+    const text = `<user_interaction>\nThe person ${answer === "Closed" ? `closed the card "${title}"` : `chose "${answer}" on the card "${title}"`}.\n${result}\n</user_interaction>\n`
+      + (answer === "Closed" ? "They closed it: stop the work that needed it, and don't open it again unless they ask."
+        : "That means they say they're done, not that it worked: look at the page or the screen again before you go on.");
+    try { this.options.onHandoff?.(id, text, title); } catch (error) { this.options.onReport?.(error); }
   }
 
   private pageReads = new Map<number, { at: number; text: string }[]>();
@@ -1959,6 +2039,7 @@ export class LinuxProfile {
     await this.runtime.conversations.present(this.reference(id), { visible: false });
     if (this.running(id)) await this.runtime.abort(this.reference(id)).catch(error => this.options.onReport?.(error));
     await this.options.functions?.conversationRemoved?.(id).catch(error => this.options.onReport?.(error));
+    this.endHandoff(id);
     this.lives.delete(id);
     this.projections.delete(id);
     this.changed(id);
@@ -1968,6 +2049,7 @@ export class LinuxProfile {
     await this.presentation.delete(this.reference(id));
     await this.trashConversationFolders([id]);
     await this.options.functions?.conversationRemoved?.(id).catch(error => this.options.onReport?.(error));
+    this.endHandoff(id);
     this.lives.delete(id);
     this.projections.delete(id);
     this.changed(id);
@@ -2014,12 +2096,15 @@ export class LinuxProfile {
     if (origin && "continuation" in origin) this.followingUp.add(id); else this.followingUp.delete(id);
     const started = Date.now();
     this.sendingSince.set(id, started);
+    this.origins.set(id, origin);
     const run = this.run(id, text, attachments, requestID, origin, submission, planning);
     this.sending.set(id, run);
     const settle = () => {
-      if (this.sending.get(id) === run) { this.sending.delete(id); this.sendingSince.delete(id); }
+      if (this.sending.get(id) === run) { this.sending.delete(id); this.sendingSince.delete(id); this.origins.delete(id); }
       const live = this.live(id);
       live.running = false;
+      live.handingOff = undefined;
+      live.closeHandoff = undefined;
       live.partial = undefined;
       live.steps.clear();
       this.changed(id);
@@ -2172,7 +2257,7 @@ export class LinuxProfile {
   private readonly stoppedAt = new Map<number, number>();
   async stop(id: number) {
     const running = this.running(id);
-    if (running) { this.stoppedAt.set(id, Date.now()); await this.runtime.abort(this.reference(id)); }
+    if (running) { this.lives.get(id)?.closeHandoff?.(); this.stoppedAt.set(id, Date.now()); await this.runtime.abort(this.reference(id)); }
     return running;
   }
 
@@ -2208,9 +2293,20 @@ export class LinuxProfile {
     prompt.resolve({ kind: "answer", text });
   }
 
+  /** Decision 0076: a card in this chat waits for the person on its own (its step still holds what it uses, such as the Mac). */
+  waitingOnPerson(id: number) { return this.lives.get(id)?.prompt?.handedOff === true; }
+  /** Decision 0076: a removed chat's waiting card ends, so its step does too (no new turn: the chat is gone). */
+  private endHandoff(id: number) {
+    const prompt = this.lives.get(id)?.prompt;
+    if (prompt?.handedOff) prompt.resolve({ kind: "cancelled" });
+  }
+
+  /** Decision 0076: waiting cards the Host withdrew (a stop at the Mac, computer use turned off): the person didn't answer, so nothing starts again. */
+  private readonly withdrawn = new Set<string>();
   cancelPrompt(id: number, promptID: string) {
     const prompt = this.lives.get(id)?.prompt;
     if (prompt?.id !== promptID) return false;
+    if (prompt.handedOff) this.withdrawn.add(promptID);
     prompt.resolve({ kind: "cancelled" });
     return true;
   }
@@ -2220,7 +2316,7 @@ export class LinuxProfile {
     if (!prompt) return undefined;
     const kind = prompt.kind ?? "choice";
     return { id: prompt.id, prompt: prompt.title ? `${prompt.title}\n\n${prompt.prompt}` : prompt.prompt, options: kind === "page" && prompt.done ? [prompt.done] : prompt.options,
-      allowsCustomAnswer: kind === "choice", requiresApp: kind === "form" || kind === "page", ...(prompt.secure ? { secure: true } : {}) };
+      allowsCustomAnswer: kind === "choice", requiresApp: kind === "form" || kind === "page", ...(prompt.secure ? { secure: true } : {}), ...(prompt.handedOff ? { handedOff: true } : {}) };
   }
 
   private async entries(reference: ConversationReference, limit = 600) {

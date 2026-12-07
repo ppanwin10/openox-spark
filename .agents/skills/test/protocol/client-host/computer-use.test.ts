@@ -3671,3 +3671,160 @@ test("Status UI ST-19 (decision 0075, the app shell) a chat with only short mess
     }));
   } finally { await browser.close(); }
 }, 120_000);
+
+// Decision 0076 (HO): computer use's cards the person hands back don't hold the chat; approval, choice and unlock cards, and a follow-through's own step, still do.
+const handoffGates = { OPENOX_CLEAR_STATUS: "1", OPENOX_NONBLOCKING_HANDOFFS: "1" };
+type HandoffView = { busy: boolean; error?: string | null; pendingPrompt?: Prompt; messages: { role: string; content: unknown }[] };
+/** Sends a scripted request and waits for its reply; `answer` sees each card once (undefined leaves it), with whether the chat was busy then. */
+async function handoffTurn(api: Fixture["api"], calls: Call[], options: { conversation?: number; answer?: (prompt: Prompt, view: HandoffView) => Answer | Promise<Answer> } = {}) {
+  const id = options.conversation ?? ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+  const nonce = crypto.randomUUID().slice(0, 8), script = Buffer.from(JSON.stringify({ nonce, calls })).toString("base64");
+  expect((await api(`/api/conversations/${id}/messages`, "POST", { text: `SCRIPT:${script}`, requestId: crypto.randomUUID() })).status).toBe(202);
+  const seen = new Set<string>();
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline; await Bun.sleep(40)) {
+    const view = await (await api(`/api/conversations/${id}`)).json() as HandoffView;
+    const pending = view.pendingPrompt;
+    if (pending && !seen.has(pending.id) && options.answer) {
+      seen.add(pending.id);
+      const answer = await options.answer(pending, view);
+      if (answer !== undefined) expect((await api(`/api/conversations/${id}/respond`, "POST", { promptId: pending.id, ...typeof answer === "string" ? { answer } : answer })).status).toBe(200);
+      continue;
+    }
+    const reply = plain(view.messages.at(-1)?.content);
+    if (!view.busy && reply.startsWith(`RESULT ${nonce} `)) return { id, view, results: JSON.parse(reply.slice(`RESULT ${nonce} `.length)) as string[] };
+    if (!view.busy && view.error) throw new Error(`The turn failed: ${view.error}`);
+  }
+  throw new Error("The turn did not finish");
+}
+/** The hidden messages the Host started turns with, as the model got them. */
+const interactionTurns = (requests: any[]) => requests.map(body => plain((body.messages as { role: string; content: unknown }[]).findLast(message => message.role === "user")?.content))
+  .filter(text => text.includes("<user_interaction>"));
+
+test("Hand-back cards HO-07 (decision 0076) with the gate a step paused by the person, or handed to them, returns at once and the chat is free; Continue or Done starts one new turn with the step's result, and the old step sends nothing more", async () => {
+  await withGates(handoffGates, () => fixture({ rich: true, shell: true }, async ({ api, bridge, requests }) => {
+    const desk = desktop();
+    let mac!: Bridge, poke = true;
+    mac = await bridge(ready, command => {
+      if (poke && command.op === "act" && command.action === "click") { poke = false; mac.send({ type: "local-input" }); }
+      return desk(command);
+    });
+    const look = call("observe", { screenshot: false });
+    const paused = await handoffTurn(api, [call("open_app", { app: "QA Notes" }), look, call("act", { action: "click", target: { element: "n1" } }), call("act", { action: "type", text: "Buy milk" }), look]);
+    expect(parsed(paused.results[3]!)).toMatchObject({ status: "awaiting_user", card: "Paused while you use the Mac" });
+    expect(paused.results[4]).toContain(`Waiting for the person on "Paused while you use the Mac"`);
+    expect(paused.view.busy).toBe(false);
+    expect(paused.view.pendingPrompt!.prompt).toStartWith("Paused while you use the Mac");
+    expect(acts(mac)).toEqual([{ action: "click", element: "n1" }]);
+    expect(interactionTurns(requests)).toEqual([]);
+    // The step still has the Mac while its card waits: the task stays (no relock, no other chat), and another Mac step in this chat is refused at once.
+    await Bun.sleep(1_200);
+    expect(((await (await api("/api/computer/agent")).json()) as { task: { state: string } | null }).task).not.toBeNull();
+    const meanwhile = await handoffTurn(api, [look], { conversation: paused.id });
+    expect(meanwhile.results[0]).toContain(`The Mac is waiting for the person on "Paused while you use the Mac"`);
+    expect(meanwhile.view.pendingPrompt?.id).toBe(paused.view.pendingPrompt!.id);
+    expect((await api(`/api/conversations/${paused.id}/respond`, "POST", { promptId: paused.view.pendingPrompt!.id, answer: "Continue" })).status).toBe(200);
+    await poll(async () => interactionTurns(requests), turns => turns.length > 0, "the new turn");
+    await poll(() => viewOf(api, paused.id), view => !view.busy && !(view as unknown as HandoffView).pendingPrompt, "the new turn to end");
+    const [said] = interactionTurns(requests);
+    expect(said).toContain(`chose "Continue" on the card "Paused while you use the Mac"`);
+    expect(said).toContain(`The step's result: {"paused":true}`);
+    expect(acts(mac)).toEqual([{ action: "click", element: "n1" }]);
+
+    // A secure field is handed to the person: the step returns at once, and Done starts the new turn with handedOff.
+    const handing = await handoffTurn(api, [call("open_app", { app: "QA Vault" }), call("act", { action: "type", text: "hunter2-typed" }), look]);
+    expect(parsed(handing.results[1]!)).toMatchObject({ status: "awaiting_user", card: "Your turn in QA Vault" });
+    expect(handing.results[2]).toContain("Waiting for the person");
+    expect(handing.view.busy).toBe(false);
+    // The Mac app refused to type into the secure field, which is what handed it over; nothing more goes to the Mac from that step.
+    const sent = acts(mac).length;
+    expect((await api(`/api/conversations/${handing.id}/respond`, "POST", { promptId: handing.view.pendingPrompt!.id, answer: "Done" })).status).toBe(200);
+    await poll(async () => interactionTurns(requests), turns => turns.length > 1, "the second new turn");
+    await poll(() => viewOf(api, handing.id), view => !view.busy && !(view as unknown as HandoffView).pendingPrompt, "the second new turn to end");
+    expect(interactionTurns(requests)[1]).toContain(`chose "Done" on the card "Your turn in QA Vault"`);
+    expect(interactionTurns(requests)[1]).toContain(`"handedOff":true`);
+    expect(interactionTurns(requests)).toHaveLength(2);
+    expect(acts(mac)).toHaveLength(sent);
+  }));
+}, 90_000);
+
+test("Hand-back cards HO-08/09 (decision 0076) with the gate approval, choice and unlock cards still wait inside the turn, and so does a hand-back card in a follow-through's own step", async () => {
+  await withGates(handoffGates, () => fixture({ rich: true, shell: true, unlock: true }, async ({ host, api, bridge, requests }) => {
+    const desk = desktop();
+    let mac!: Bridge, poke = false;
+    const screen = lockScreen(() => mac);
+    mac = await bridge(ready, command => {
+      if (poke && command.op === "act" && command.action === "click") { poke = false; mac.send({ type: "local-input" }); }
+      return screen.handle(command) ?? desk(command);
+    });
+    const look = call("observe", { screenshot: false }), busy: boolean[] = [];
+    const approved = await handoffTurn(api, [call("open_app", { app: "QA Mail" }), look, call("act", { action: "click", target: { element: "m1" } })],
+      { answer: (prompt, view) => { busy.push(view.busy); expect(prompt.prompt).toStartWith("Confirm in QA Mail"); return "Approve once"; } });
+    expect(parsed(approved.results[2]!)).toMatchObject({ app: mail });
+    const chosen = await handoffTurn(api, [{ name: "execute", arguments: { purpose: "Ask which", source: `return await ox.user.choose({ purpose: "Ask", body: "Which one?", options: ["A", "B"] });` } }],
+      { answer: (_prompt, view) => { busy.push(view.busy); return "B"; } });
+    expect(chosen.results[0]).toContain("B");
+    screen.lock();
+    await until(() => host.computer?.desktop.locked === true, "the Mac to lock");
+    const unlocked = await handoffTurn(api, [call("open_app", { app: "QA Notes" })], { answer: async (prompt, view) => {
+      busy.push(view.busy);
+      expect(prompt.prompt).toContain("Unlock");
+      expect((await api("/api/computer/agent/unlock/password", "POST", { password: macPassword })).status).toBe(200);
+      return undefined;
+    } });
+    expect(parsed(unlocked.results[0]!)).toMatchObject({ app: notes });
+    expect(busy).toEqual([true, true, true]);
+    // HO-09: a follow-through's own step (a turn the Host continues) still waits on a hand-back card.
+    const id = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+    const nonce = crypto.randomUUID().slice(0, 8);
+    poke = true;
+    const step = host.submit(id, `SCRIPT:${Buffer.from(JSON.stringify({ nonce, calls: [call("open_app", { app: "QA Notes" }), look,
+      call("act", { action: "click", target: { element: "n1" } }), call("act", { action: "type", text: "Buy milk" })] })).toString("base64")}`, [], { continuation: true });
+    const waiting = await poll(() => viewOf(api, id), view => !!(view as unknown as HandoffView).pendingPrompt, "the pause card");
+    expect(waiting.busy).toBe(true);
+    expect((await api(`/api/conversations/${id}/respond`, "POST", { promptId: (waiting as unknown as HandoffView).pendingPrompt!.id, answer: "Continue" })).status).toBe(200);
+    expect((await step).outcome).toBe("completed");
+    const done = await viewOf(api, id);
+    expect(parsed(JSON.parse(plain(done.messages.at(-1)?.content).slice(`RESULT ${nonce} `.length))[3])).toEqual({ paused: true });
+    expect(interactionTurns(requests)).toEqual([]);
+  }));
+}, 90_000);
+
+test("Hand-back cards HO-08b (decision 0076) with the gate the computer-use tools tell the model a hand-back card returns awaiting_user and comes back as a new turn; without it they don't", async () => {
+  const notes = async (on: boolean) => {
+    let tools = "";
+    await withGates({ OPENOX_CLEAR_STATUS: "1", OPENOX_NONBLOCKING_HANDOFFS: on ? "1" : "0" }, () => fixture({ rich: true, shell: true }, async ({ requests, chat }) => {
+      await chat([]);
+      tools = JSON.stringify(requests[0].tools.filter((tool: { function: { name: string } }) => tool.function.name === "ox_computer_act"));
+    }));
+    return tools;
+  };
+  expect(await notes(true)).toContain("awaiting_user");
+  expect(await notes(true)).toContain("comes back to you as a new turn");
+  expect(await notes(false)).not.toContain("awaiting_user");
+}, 60_000);
+
+test("Hand-back cards HO-07b (decision 0076) a stop at the Mac while a computer card waits on its own withdraws it with no new turn, and a turn an answer starts doesn't undo that stop", async () => {
+  await withGates(handoffGates, () => fixture({ rich: true, shell: true }, async ({ host, api, bridge, requests }) => {
+    const desk = desktop();
+    let mac!: Bridge, poke = true;
+    mac = await bridge(ready, command => {
+      if (poke && command.op === "act" && command.action === "click") { poke = false; mac.send({ type: "local-input" }); }
+      return desk(command);
+    });
+    const look = call("observe", { screenshot: false });
+    const paused = await handoffTurn(api, [call("open_app", { app: "QA Notes" }), look, call("act", { action: "click", target: { element: "n1" } }), call("act", { action: "type", text: "Buy milk" })]);
+    expect(paused.view.pendingPrompt!.prompt).toStartWith("Paused while you use the Mac");
+    mac.send({ type: "agent-stop" });
+    await poll(() => viewOf(api, paused.id), view => !(view as unknown as HandoffView).pendingPrompt, "the card to be withdrawn");
+    await Bun.sleep(1_500);
+    expect(interactionTurns(requests)).toEqual([]);
+    // A turn the Host starts for an answer isn't the person's own request: the Mac stays stopped for this chat.
+    const nonce = crypto.randomUUID().slice(0, 8);
+    const turn = await (host as unknown as { submitTask(...args: unknown[]): Promise<{ outcome: string }> }).submitTask(false, paused.id,
+      `SCRIPT:${Buffer.from(JSON.stringify({ nonce, calls: [look] })).toString("base64")}`, [], { continuation: true, handoff: true }, crypto.randomUUID(),
+      undefined, undefined, undefined, { trusted: true, title: "Check the notes" });
+    expect(turn.outcome).toBe("completed");
+    const after = await viewOf(api, paused.id);
+    expect(parsed(JSON.parse(plain(after.messages.at(-1)?.content).slice(`RESULT ${nonce} `.length))[0])).toEqual({ stopped: true });
+  }));
+}, 60_000);

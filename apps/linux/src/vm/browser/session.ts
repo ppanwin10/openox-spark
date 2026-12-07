@@ -207,6 +207,9 @@ export class BrowserSession {
   private current?: Tab;
   private opening?: Promise<Tab>;
   private queue: Promise<unknown> = Promise.resolve();
+  /** The step using the Browser now, and a take-over card's step (asked outside the queue). */
+  private holder?: FunctionCall;
+  private handing?: FunctionCall;
   private scripts: { domains: string[]; source: string }[] = [];
   private trusted = new Set<string>();
   private approving = new Map<string, Promise<void>>();
@@ -299,9 +302,14 @@ export class BrowserSession {
   }
 
   private exclusive<T>(call: FunctionCall, work: () => Promise<T>) {
+    // Decision 0076: while a step's card waits for the person, the Browser is theirs: another step is refused at once instead of waiting behind it.
+    const waiting = this.holder?.handedOff ?? this.handing?.handedOff;
+    if (waiting !== undefined) return Promise.reject(new OxError("conflict", `The Browser is waiting for the person on "${waiting}". Nothing was done.`,
+      "Tell them to finish it or close the card first; their answer comes back to you as a new turn."));
     const run = this.queue.then(() => {
       if (call.signal.aborted) throw cancelled();
-      return work();
+      this.holder = call;
+      return work().finally(() => { if (this.holder === call) this.holder = undefined; });
     });
     this.queue = run.catch(() => {});
     return run;
@@ -827,9 +835,12 @@ export class BrowserSession {
         return this.tab();
       });
       this.logs.info("browser", `handoff conversation=${this.conversationId} page=${tab.live.id}`);
-      const answer = await call.ask({ kind: "page", title: "Browser", body: String(call.args.instructions), page: tab.live.id, done: "Done" });
-      if (answer.kind !== "answer") throw cancelled();
-      return { completed: true };
+      this.handing = call;
+      try {
+        const answer = await call.ask({ kind: "page", title: "Browser", body: String(call.args.instructions), page: tab.live.id, done: "Done" });
+        if (answer.kind !== "answer") throw cancelled();
+        return { completed: true };
+      } finally { if (this.handing === call) this.handing = undefined; }
     });
   }
 

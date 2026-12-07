@@ -65,7 +65,9 @@ function scriptedModel() {
     const body = await request.json() as { messages: { role: string; content: unknown }[] };
     systemPrompts.push(contentText(body.messages.find(message => message.role === "system")?.content));
     const last = body.messages.at(-1)!;
-    const events = last.role === "tool" ? text("done") : call("Run the test script", contentText(last.content).replace(/^\[[^\]\n]*\]\n\n/, ""));
+    const interaction = last.role === "user" ? /<user_interaction>[\s\S]*<\/user_interaction>/.exec(contentText(last.content))?.[0] : undefined;
+    const events = last.role === "tool" ? text("done") : interaction ? text(`INTERACTION ${interaction}`)
+      : call("Run the test script", contentText(last.content).replace(/^\[[^\]\n]*\]\n\n/, ""));
     return new Response(events.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
 }
@@ -3006,6 +3008,80 @@ test("Website login hands off a live page and session-aware actions use the disc
   expect(plain.page).toMatchObject({ owner: "service:app.localhost", url: `http://app.localhost:${port}/` });
 }, 60_000);
 
+
+test("Hand-back cards HO-06 (decision 0076) with the gate a service's log-in page returns at once and the chat is free; Done starts one new turn with the log-in's result", async () => {
+  const gates = { OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1", OPENOX_MUSE_APP_SHELL: "1", OPENOX_CLEAR_STATUS: "1", OPENOX_NONBLOCKING_HANDOFFS: "1" };
+  const prior = Object.fromEntries(Object.keys(gates).map(key => [key, process.env[key]]));
+  Object.assign(process.env, gates);
+  try {
+    await restartSecretsHost(true, true);
+    const id = await conversation();
+    const source = `try { return await (async () => {
+      await ox.service.attach({ purpose: "Attach", domain: "auth.localhost" });
+      const started = Date.now();
+      const login = await ox.service.invoke({ purpose: "Log in", name: "web:auth.localhost:login" });
+      return { login, ms: Date.now() - started };
+    })(); } catch (error) { return { error: error.code ?? "error", message: String(error.message ?? error) }; }`;
+    expect((await api(`/api/conversations/${id}/messages`, { method: "POST", json: { text: source } })).status).toBe(202);
+    const approved = new Set<string>();
+    const settle = async (done: (view: View) => boolean, label: string) => {
+      for (let attempt = 0; attempt < 400; attempt++) {
+        const view = await getJSON<View>(`/api/conversations/${id}`);
+        const prompt = view.pendingPrompt, approve = prompt?.options.find(option => option === "Approve" || option === "Approve once");
+        if (prompt && approve && !approved.has(prompt.id)) {
+          approved.add(prompt.id);
+          expect((await api(`/api/conversations/${id}/respond`, { method: "POST", json: { promptId: prompt.id, answer: approve } })).status).toBe(200);
+          continue;
+        }
+        if (done(view)) return view;
+        await Bun.sleep(100);
+      }
+      throw new Error(`Timed out waiting for ${label}`);
+    };
+    const first = await settle(view => !view.busy && !!view.pendingPrompt?.requiresApp, "the log-in card with the chat free");
+    const result = JSON.parse(contentText([...first.messages].reverse().find(message => message.role === "toolResult")?.content));
+    expect(result.login).toMatchObject({ status: "awaiting_user", card: "Auth Fixture - Log in" });
+    expect(result.ms).toBeLessThan(5_000);
+    expect(first.pendingPrompt!.prompt).toContain("Auth Fixture - Log in");
+    // While the log-in card waits, another step on that service is refused at once instead of waiting behind it.
+    const other = `try { return await (async () => { const t = Date.now(); try { await ox.service.invoke({ purpose: "Sessions", name: "web:auth.localhost:listSessions" }); return { ran: true }; }
+      catch (error) { return { refused: String(error.message), ms: Date.now() - t }; } })(); } catch (error) { return { error: String(error) }; }`;
+    expect((await api(`/api/conversations/${id}/messages`, { method: "POST", json: { text: other } })).status).toBe(202);
+    const refused = await settle(view => !view.busy && contentText([...view.messages].reverse().find(message => message.role === "toolResult")?.content).includes("refused"), "the refusal");
+    const answer = JSON.parse(contentText([...refused.messages].reverse().find(message => message.role === "toolResult")?.content));
+    expect(answer.refused).toContain(`This service is waiting for the person on "Auth Fixture - Log in"`);
+    expect(answer.ms).toBeLessThan(1_000);
+    expect(refused.pendingPrompt?.id).toBe(first.pendingPrompt!.id);
+    // Another chat's step on that service isn't refused: it goes ahead (or waits for the page) as before.
+    const elsewhere = await conversation();
+    const theirsScript = `try { return await (async () => { await ox.service.attach({ purpose: "Attach", domain: "auth.localhost" });
+      try { await ox.service.invoke({ purpose: "Sessions", name: "web:auth.localhost:listSessions" }); return { ran: true }; } catch (error) { return { refused: String(error.message) }; } })(); }
+      catch (error) { return { error: String(error) }; }`;
+    expect((await api(`/api/conversations/${elsewhere}/messages`, { method: "POST", json: { text: theirsScript } })).status).toBe(202);
+    await Bun.sleep(1_000);
+    expect((await api(`/api/conversations/${id}/respond`, { method: "POST", json: { promptId: first.pendingPrompt!.id, answer: "Done" } })).status).toBe(200);
+    let theirs = "";
+    for (let attempt = 0; attempt < 300 && !theirs; attempt++) {
+      const view = await getJSON<View>(`/api/conversations/${elsewhere}`);
+      const approve = view.pendingPrompt?.options.find(option => option === "Approve" || option === "Approve once");
+      if (view.pendingPrompt && approve) { await api(`/api/conversations/${elsewhere}/respond`, { method: "POST", json: { promptId: view.pendingPrompt.id, answer: approve } }); continue; }
+      if (!view.busy) theirs = contentText([...view.messages].reverse().find(message => message.role === "toolResult")?.content);
+      else await Bun.sleep(100);
+    }
+    expect(JSON.parse(theirs)).toEqual({ ran: true });
+    const said = (view: View) => contentText([...view.messages].reverse().find(message => message.role === "assistant")?.content);
+    const resumed = await settle(view => !view.busy && said(view).startsWith("INTERACTION"), "the new turn");
+    expect(said(resumed)).toContain(`"Auth Fixture - Log in"`);
+    expect(said(resumed)).toContain(`"Done"`);
+    expect(said(resumed)).toContain("The step's result: null");
+    expect(resumed.pendingPrompt).toBeUndefined();
+    const sessions = await run(id, `return await ox.service.invoke({ purpose: "Sessions", name: "web:auth.localhost:listSessions" });`, prompt => prompt.options.includes("Approve") ? { answer: "Approve" } : undefined);
+    expect(sessions.value).toEqual([{ id: "ada", label: "Ada", url: `http://auth.localhost:${port}/account` }]);
+  } finally {
+    for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await restartSecretsHost();
+  }
+}, 90_000);
 test("Website conversations submit, read and continue on a dedicated page", async () => {
   const id = await conversation();
   const { value } = await run(id, `

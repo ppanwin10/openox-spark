@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunOutcome, type StreamUpdate } from "@openox/agent/linux";
-import { type AppNavigation, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { type AppNavigation, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, localMachines, machinePrefix, withSendTimes, withoutMachine } from "./providers";
 import { MediaClient } from "./media";
@@ -229,7 +229,7 @@ export class Host {
       directTools: museParityEnabled(),
       evidenceOnly: evidenceOnlyEnabled(), researchPages: researchPagesEnabled(), priceSummary: priceSummaryEnabled(), sourceLabels: sourceLabelsEnabled(), readableQuotes: readableQuotesEnabled(), evidenceGoalChecks: evidenceGoalChecksEnabled(), renderedReads: renderedReadsEnabled(),
       agentInterpretation: agentInterpretationEnabled(), continuation: continuationEnabled(), browserJobs: browserJobsEnabled(), assistantVoice: assistantVoiceEnabled(), richAnswers: richAnswersEnabled(), quickAnswers: quickAnswersEnabled(), checkedSpaces: checkedSpacesEnabled(),
-      followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), clearStatus: clearStatusEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
+      followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
       ...(learnedSkillsEnabled() ? { learnedSkills: true, renderPage: (url: string, code: string | undefined, signal: AbortSignal) => host.renderPage(url, code, signal) } : {}),
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => quietDiscoveryEnabled(host.settings) } } : {}),
@@ -237,6 +237,7 @@ export class Host {
       identityEnabled: museParityEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
       models: withSendTimes(providers.models), onChange: id => host.changed(id), onStream: (id, update) => host.emit({ type: "stream", id, ...update }),
       onSettled: (id, outcome, requestID, request) => host.finished(id, outcome, requestID, request), onAttention: (id, request) => host.attention(id, request),
+      onHandoff: (id, text, title) => host.handoffAnswered(id, text, title),
       onReport: error => logs.error("agent", describe(error)) });
     if (richAnswersEnabled() && browserJobsEnabled()) Approvals.for(context.paths.state).searchJob = id => host.profile.searchJob(id);
     if (richAnswersEnabled()) Approvals.for(context.paths.state).discoveryRun = id => host.profile.discoveryRun(id);
@@ -437,6 +438,31 @@ export class Host {
   renewTask(conversationId: number) { Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")).renewTask(conversationId); }
   async saveBrowserLogin(url: string, username: string, password: string) { if (!this.vm) throw new Error("The Host is not ready"); await this.vm.saveLogin(url, username, password); }
   submit(...args: Parameters<VMContext["submit"]>) { return this.submitTask(true, ...args); }
+  /** Decision 0076: the turns the person's answers to waiting cards start, in order, each once its chat is free (with the rules of the person's own turn). */
+  private readonly answers = new Map<number, { text: string; title: string }[]>();
+  private answersClosed = false;
+  handoffAnswered(id: number, text: string, title: string) {
+    const queue = this.answers.get(id) ?? [];
+    queue.push({ text, title });
+    this.answers.set(id, queue);
+    if (queue.length === 1) void this.answerTurns(id);
+  }
+  private async answerTurns(id: number) {
+    for (let next = this.answers.get(id)?.[0]; next && !this.answersClosed; next = this.answers.get(id)?.[0]) {
+      while (this.profile.busy(id) && !this.answersClosed) await Bun.sleep(250);
+      if (this.answersClosed) break;
+      try {
+        const result = await this.submitTask(false, id, next.text, [], { continuation: true, handoff: true }, crypto.randomUUID(), undefined, undefined, undefined, { trusted: true, title: next.title });
+        if (result.outcome === "failed") this.logs.warning("handoff", `answer turn failed conversation=${id}: ${result.error}`);
+      } catch (error) {
+        // The person sent something in the same moment: wait for it, then try again.
+        if (this.profile.busy(id)) continue;
+        this.logs.warning("handoff", `answer turn not started conversation=${id}: ${describe(error)}`);
+      }
+      this.answers.get(id)?.shift();
+    }
+    this.answers.delete(id);
+  }
   /** Decision 0057: a follow-through's step runs with the rules of the user's own turn, and its notification is named by the follow-through. */
   private readonly followTitles = new Map<string, string>();
   private submitTask(foreground: boolean, id: number, text: string, attachments: string[] = [], origin?: Parameters<LinuxProfile["send"]>[3], requestID: string = crypto.randomUUID(),
@@ -448,7 +474,8 @@ export class Host {
     const chatOnly = ordinary && requestsChatOnly(text);
     const namedSources = ordinary && !chatOnly && quietDiscoveryEnabled(this.settings) ? discoveryLinks(text) : undefined;
     const task = approvals.withTask(id, requestID, schedule, async () => {
-      this.computer?.turnStarted(id, foreground || !!follow?.trusted);
+      // Decision 0076: the turn an answer to a card starts isn't the person's own request, so a stop at the Mac stays.
+      this.computer?.turnStarted(id, (foreground || !!follow?.trusted) && !(origin && "handoff" in origin));
       if (chatOnly && quietDiscoveryAvailable()) {
         await this.profile.quietDiscovery.excludeChat(id);
         if (quietDiscoveryEnabled(this.settings)) this.emit({type:"discovery"});
@@ -579,6 +606,7 @@ export class Host {
   }
 
   async close() {
+    this.answersClosed = true;
     if (this.timer) clearTimeout(this.timer);
     if (this.watcher) clearInterval(this.watcher);
     if (this.skillReview) clearTimeout(this.skillReview);

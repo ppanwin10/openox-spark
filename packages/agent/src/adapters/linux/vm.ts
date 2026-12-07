@@ -37,6 +37,8 @@ export interface FunctionCall {
   untimed<T>(work: () => Promise<T>): Promise<T>;
   evaluate(source: string, args: unknown): Promise<{ value: unknown; logs: string[] }>;
   readonly page?: { path: string; source?: { id: string; fileId: string; sha256: string; grants: string } };
+  /** Decision 0076: set when this step's card waits for the person without holding the turn (the card's title); the step goes on by itself once answered. */
+  handedOff?: string;
 }
 export type FunctionHandler = (call: FunctionCall) => Promise<unknown>;
 export interface AppFileRequest { operation: FileOperation; path: string; diagnostics: { path: string; message: string }[] }

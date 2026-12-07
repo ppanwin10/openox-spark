@@ -374,8 +374,12 @@ export const computerUseModule: VMFactory = context => {
       void computer.command(op, args, undefined, cancel.signal).then(resolve)
         .finally(() => { call.signal.removeEventListener("abort", abort); task.stopped.removeEventListener("abort", stop); });
     }));
-  const queues = new Map<number, Promise<void>>();
+  const queues = new Map<number, Promise<void>>(), holders = new Map<number, FunctionCall>();
   const oneAtATime = (handler: (call: FunctionCall) => Promise<unknown>) => async (call: FunctionCall) => {
+    // Decision 0076: a step whose card waits for the person on its own still has the Mac: another step is refused at once instead of waiting behind it.
+    const waiting = holders.get(call.conversationId)?.handedOff;
+    if (waiting !== undefined) throw new OxError("conflict", `The Mac is waiting for the person on "${waiting}". Nothing was sent.`,
+      "Tell them to finish it or close the card first; their answer comes back to you as a new turn.");
     const conversation = call.conversationId, previous = queues.get(conversation) ?? Promise.resolve();
     let release!: () => void;
     const mine = new Promise<void>(resolve => { release = resolve; });
@@ -387,8 +391,10 @@ export const computerUseModule: VMFactory = context => {
         call.signal.addEventListener("abort", abort, { once: true });
         void previous.then(() => { call.signal.removeEventListener("abort", abort); resolve(); });
       }));
+      holders.set(conversation, call);
       return await handler(call);
     } finally {
+      if (holders.get(conversation) === call) holders.delete(conversation);
       void previous.then(() => {
         release();
         if (queues.get(conversation) === mine) queues.delete(conversation);

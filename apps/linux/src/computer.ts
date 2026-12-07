@@ -417,7 +417,8 @@ export class Computer {
   }
 
   private running(conversation: number) {
-    try { return this.host.profile.busy(conversation); } catch { return false; }
+    // Decision 0076: a card waiting for the person on its own still has the Mac (the step goes on once they answer).
+    try { return this.host.profile.busy(conversation) || this.host.profile.waitingOnPerson(conversation); } catch { return false; }
   }
 
   private endAgent() {
