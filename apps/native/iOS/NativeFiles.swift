@@ -7,26 +7,40 @@ import WebKit
 /// Round 5 (decision 0056): the "+" sheet's choices open the system's own pickers at once, with no second menu as a file input brings, and the files upload from
 /// disk, so a long video never sits in memory. The page asks with `openoxNative.pick(kind)`, then `openoxNative.upload(id, path, headers)` for each file
 /// (progress arrives as `openox-native-upload` events) or `openoxNative.discard(id)`.
+/// Decision 0081: a message that waits for the Host keeps its files across restarts: `openoxNative.keep(id)` moves a pick into this Host's folder
+/// (OfflineQueue, 25 MB in all) until it's uploaded or discarded, and `openoxNative.kept()` lists what's kept ({ id, name, type, size, at }),
+/// also after a restart.
 final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerViewControllerDelegate, UIDocumentPickerDelegate,
     UIImagePickerControllerDelegate, UINavigationControllerDelegate {
     static let handlerName = "openoxNativeFiles"
     private struct Picked { let url: URL; let name: String; let type: String; let size: Int64 }
 
     private let host: HostRecord
+    /// Decision 0081: attached to the Host's saved page, whose picks wait for the Host.
+    private let offline: Bool
     private weak var webView: WKWebView?
     private var picked: [String: Picked] = [:]
+    /// Decision 0081: picks kept for messages waiting for the Host.
+    private var kept: Set<String> = []
+    /// The page is gone (its web view was taken down): a pick that ends now has no page to go to.
+    private var detached = false
+    /// Picks the page has passed to upload(), which stay where they are.
+    private var uploading: Set<String> = []
     /// The open picker's request, with a token so that a late fallback for an earlier picker can't end a newer one.
     private var photosDone: (token: UUID, done: ([PHPickerResult]) -> Void)?
     private var documentsDone: (token: UUID, done: ([URL]) -> Void)?
     private var cameraDone: (token: UUID, done: (UIImage?) -> Void)?
 
-    init(host: HostRecord, webView: WKWebView) {
+    init(host: HostRecord, webView: WKWebView, offline: Bool) {
         self.host = host
         self.webView = webView
+        self.offline = offline
+        super.init()
+        _ = restoreKept()
     }
 
     deinit {
-        for file in picked.values { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+        for (id, file) in picked where !kept.contains(id) { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
@@ -41,9 +55,23 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
         Task { @MainActor in
             switch body["action"] as? String {
             // No picker here (no camera) is null to the page; a bare nil would arrive as undefined.
-            case "pick": replyHandler(await pick(body["kind"] as? String ?? "files") ?? NSNull(), nil)
+            case "pick":
+                // Decision 0081: while a picker is open, the app doesn't swap the saved page for the live workspace (WorkspaceView).
+                AppModel.shared.filesInFlight += 1
+                defer { AppModel.shared.filesInFlight -= 1 }
+                let files = await pick(body["kind"] as? String ?? "files")
+                if detached { keepLoosePicks() }
+                replyHandler(files ?? NSNull(), nil)
             case "upload": replyHandler(await upload(id: body["id"] as? String ?? "", path: body["path"] as? String ?? "", headers: body["headers"] as? [String: String] ?? [:]), nil)
             case "discard": discard(body["id"] as? String ?? ""); replyHandler(true, nil)
+            case "keep":
+                AppModel.shared.filesInFlight += 1
+                defer { AppModel.shared.filesInFlight -= 1 }
+                let problem = keep(body["id"] as? String ?? "")
+                replyHandler(problem == nil ? true : nil, problem)
+            case "kept":
+                if let entries = restoreKept() { replyHandler(entries.map { ["id": $0.id, "name": $0.name, "type": $0.type, "size": $0.size, "at": $0.at] as [String: Any] }, nil) }
+                else { replyHandler(nil, "unavailable") }
             default: replyHandler(nil, "unknown")
             }
         }
@@ -208,18 +236,82 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
         return top
     }
 
+    // MARK: Keeping
+
+    /// Decision 0081: moves a pick into this Host's folder for files waiting to be sent, so it lasts across restarts. Nil once it's kept, or why not:
+    /// "unknown" (no such pick), "too large" (over 25 MB kept in all) or "failed".
+    private func keep(_ id: String) -> String? {
+        guard let entries = restoreKept() else { return "failed" }
+        if entries.contains(where: { $0.id == id }) { return nil }
+        guard let file = picked[id] else { return "unknown" }
+        guard entries.reduce(0, { $0 + $1.size }) + file.size <= OfflineQueue.limit else { return "too large" }
+        let entry = OfflineQueue.Entry(id: id, name: file.name, type: file.type, size: file.size, file: file.url.lastPathComponent,
+                                       at: Int64((Date().timeIntervalSince1970 * 1000).rounded()))
+        let target = OfflineQueue.url(of: entry, for: host.id)
+        do {
+            try OfflineQueue.prepare(target.deletingLastPathComponent())
+            try FileManager.default.moveItem(at: file.url, to: target)
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: target.path)
+            try OfflineQueue.save(entries + [entry], for: host.id)
+        } catch {
+            Log.workspace.warning("native keep failed host=\(self.host.address, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+            if FileManager.default.fileExists(atPath: target.path) { try? FileManager.default.moveItem(at: target, to: file.url) }
+            try? FileManager.default.removeItem(at: target.deletingLastPathComponent())
+            return "failed"
+        }
+        try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent())
+        picked[id] = Picked(url: target, name: file.name, type: file.type, size: file.size)
+        kept.insert(id)
+        return nil
+    }
+
+    /// The page's web view was taken down (the live workspace opened, the Host was switched, or the page failed).
+    func detach() {
+        detached = true
+        keepLoosePicks()
+    }
+
+    /// Decision 0081: the saved page's picks wait for the Host, so those it hadn't kept, and any that end after it's gone (a photo taken meanwhile),
+    /// are kept (kept() lists them; the page discards those no waiting message names), within the 25 MB; what doesn't fit, a pick it's uploading,
+    /// and a live page's picks (on their way to the Host) go as before.
+    private func keepLoosePicks() {
+        guard offline, OfflineShell.opens(host) else { return }
+        for id in picked.keys where !kept.contains(id) && !uploading.contains(id) {
+            if let problem = keep(id) { Log.workspace.warning("native pick not kept host=\(self.host.address, privacy: .public) problem=\(problem, privacy: .public)") }
+        }
+    }
+
+    /// The kept picks as this Host's folder has them, also those kept before a restart or by an earlier page; nil while its list can't be read.
+    private func restoreKept() -> [OfflineQueue.Entry]? {
+        guard let entries = OfflineQueue.tidy(for: host.id) else { return nil }
+        for id in kept where !entries.contains(where: { $0.id == id }) {
+            kept.remove(id)
+            picked[id] = nil
+        }
+        for entry in entries where !kept.contains(entry.id) {
+            picked[entry.id] = Picked(url: OfflineQueue.url(of: entry, for: host.id), name: entry.name, type: entry.type, size: entry.size)
+            kept.insert(entry.id)
+        }
+        return entries
+    }
+
     // MARK: Uploading
 
     private func discard(_ id: String) {
-        guard let file = picked.removeValue(forKey: id) else { return }
-        try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent())
+        if let file = picked.removeValue(forKey: id) { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+        kept.remove(id)
+        OfflineQueue.drop(id, for: host.id)
     }
 
     /// POSTs the file from disk to `path` on the page's Host, with the page's cookies and headers: `{ status, body }`, or `{ status: 0, error }`.
     private func upload(id: String, path: String, headers: [String: String]) async -> [String: Any] {
+        if picked[id] == nil { _ = restoreKept() }
         guard let file = picked[id], let webView, let url = URL(string: path, relativeTo: host.origin)?.absoluteURL, HostAddress.sameOrigin(url, host.origin)
         else { return ["status": 0, "error": "That file is no longer available. Choose it again."] }
-        defer { discard(id) }
+        var sent = false
+        uploading.insert(id)
+        // A kept file stays until it's sent (decision 0081), so a failed attempt can be made again; any other pick is used once.
+        defer { uploading.remove(id); if sent || !kept.contains(id) { discard(id) } }
         var request = URLRequest(url: url, timeoutInterval: 600)
         request.httpMethod = "POST"
         for (key, value) in headers where key.lowercased().hasPrefix("x-openox-") { request.setValue(value, forHTTPHeaderField: key) }
@@ -241,7 +333,9 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
         defer { session.finishTasksAndInvalidate() }
         do {
             let (data, response) = try await session.upload(for: request, fromFile: file.url)
-            return ["status": (response as? HTTPURLResponse)?.statusCode ?? 0, "body": String(decoding: data, as: UTF8.self)]
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            sent = (200..<300).contains(status)
+            return ["status": status, "body": String(decoding: data, as: UTF8.self)]
         } catch {
             Log.workspace.warning("native upload failed host=\(self.host.address, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
             return ["status": 0, "error": error.localizedDescription]
@@ -286,5 +380,89 @@ private final class UploadProgress: NSObject, URLSessionTaskDelegate, @unchecked
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+/// Decision 0081: this Host's kept files, each in its own folder (`<id>/<file>`), listed in `index.json`; complete file protection, not backed up.
+extension OfflineQueue {
+    /// All the files kept for a Host together.
+    static let limit: Int64 = 25 * 1024 * 1024
+
+    struct Entry: Codable, Equatable {
+        let id: String
+        let name: String
+        let type: String
+        let size: Int64
+        /// The file's name in its folder.
+        let file: String
+        /// When it was kept, in milliseconds since 1970 (0 for one kept before this was recorded), so the page leaves a file kept moments ago alone.
+        let at: Int64
+    }
+
+    static func url(of entry: Entry, for host: UUID) -> URL {
+        folder(for: host).appending(path: entry.id, directoryHint: .isDirectory).appending(path: entry.file)
+    }
+
+    private static func index(for host: UUID) -> URL { folder(for: host).appending(path: "index.json") }
+
+    /// Nil when the list is there but can't be read (as while the device is locked), so that nothing is cleared; a list that can't be decoded starts over.
+    private static func listed(for host: UUID) -> [Entry]? {
+        let file = index(for: host)
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        return (try? JSONDecoder().decode([Entry].self, from: data)) ?? []
+    }
+
+    /// The listed files that are there, after clearing what a crash may have left: entries without their file, and folders no entry lists. Nil while
+    /// the list can't be read.
+    static func tidy(for host: UUID) -> [Entry]? {
+        guard let listed = listed(for: host) else { return nil }
+        var seen = Set<String>()
+        let entries = listed.filter { entry in
+            UUID(uuidString: entry.id) != nil && !entry.file.isEmpty && !entry.file.contains("/") && entry.file != "." && entry.file != ".."
+                && seen.insert(entry.id).inserted && FileManager.default.fileExists(atPath: url(of: entry, for: host).path)
+        }
+        if entries != listed { try? save(entries, for: host) }
+        let folders = (try? FileManager.default.contentsOfDirectory(at: folder(for: host), includingPropertiesForKeys: nil)) ?? []
+        for item in folders where item.lastPathComponent != "index.json" && !entries.contains(where: { $0.id == item.lastPathComponent }) {
+            try? FileManager.default.removeItem(at: item)
+        }
+        return entries
+    }
+
+    static func save(_ entries: [Entry], for host: UUID) throws {
+        guard !entries.isEmpty else {
+            try? FileManager.default.removeItem(at: folder(for: host))
+            return
+        }
+        try prepare(folder(for: host))
+        try JSONEncoder().encode(entries).write(to: index(for: host), options: [.atomic, .completeFileProtection])
+    }
+
+    /// Forgets a kept file once it's sent or discarded.
+    static func drop(_ id: String, for host: UUID) {
+        guard let listed = listed(for: host), let entry = listed.first(where: { $0.id == id }) else { return }
+        if UUID(uuidString: entry.id) != nil { try? FileManager.default.removeItem(at: url(of: entry, for: host).deletingLastPathComponent()) }
+        try? save(listed.filter { $0.id != id }, for: host)
+    }
+
+    static func prepare(_ folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+        var root = HostStore.directory.appending(path: "OfflineQueue", directoryHint: .isDirectory)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? root.setResourceValues(values)
+    }
+}
+
+extension OfflineQueue.Entry {
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        type = try container.decode(String.self, forKey: .type)
+        size = try container.decode(Int64.self, forKey: .size)
+        file = try container.decode(String.self, forKey: .file)
+        at = try container.decodeIfPresent(Int64.self, forKey: .at) ?? 0
     }
 }

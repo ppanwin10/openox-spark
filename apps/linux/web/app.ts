@@ -4,7 +4,7 @@ import { connectionCard, interruptionLine, renderPill, say, type ConnectionEnv }
 import { h, icon, loader, type IconName } from "./dom";
 import { closeOpen, copyText, patchMarkdown, type Resolve } from "./markdown";
 import { firstRun } from "./onboarding";
-import { clearForegroundNotices, closeReadNotifications, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
+import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOfflinePage, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
 import { hostText, locale, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
@@ -66,7 +66,8 @@ import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentName, museR
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
 import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
-import { onReadiness, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
+import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
+import { askingReadiness, heardReadiness, onReadiness, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
 import { appHeader, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
@@ -163,7 +164,9 @@ const appShell = () => museMode() && state.settings?.features?.appShell === true
 const alwaysOn = () => appShell() && state.settings?.features?.alwaysOn === true;
 async function loadReadiness() {
   if (!alwaysOn()) { setReadiness(null); return; }
-  try { setReadiness(await api<Readiness>("/api/computer/readiness")); } catch {}
+  // An answer older than a change the stream brought meanwhile isn't shown over it.
+  const answer = askingReadiness();
+  try { answer(await api<Readiness>("/api/computer/readiness")); } catch {}
 }
 /** Decision 0049: the L1 Desktop page, with OPENOX_REMOTE_CONTROL. */
 const desktopAvailable = () => museMode() && state.settings?.features?.remoteControl === true;
@@ -621,6 +624,7 @@ async function loadSettings() {
     reloadContent(); return;
   }
   setContentEpoch(state.settings.contentEpoch);
+  const keepCopy = appShell() && state.settings.features?.offlineCopy === true;
   document.documentElement.toggleAttribute("data-muse", museMode());
   document.documentElement.toggleAttribute("data-browser-jobs", state.settings?.features?.browserJobs === true);
   document.documentElement.toggleAttribute("data-proactive", proactiveMode());
@@ -641,6 +645,12 @@ async function loadSettings() {
   storeReplyProofs(true);
   // Decision 0060: what an automatic reload into a newer Host build carried over.
   takeCarried();
+  // Decision 0081: this device keeps a copy of what it reads, to open while the Host can't be reached (the service worker keeps the page in a browser). With
+  // the gate off a copy kept before goes, but not files in message boxes (what the reload carried over is back in them by now).
+  setCopyEnabled(keepCopy, [...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
+  if (keepCopy && !offlineStart() && !nativeShell()) void keepOfflinePage(); else if (!keepCopy) void dropOfflinePage();
+  // Once a page, kept files nothing will send go.
+  if (keepCopy && !swept) { swept = true; void sweepKept(); }
   if (!offered(state.settings, state.draftModel)) state.draftModel = state.settings.defaultModel;
   main?.querySelector(".workspace-context-bar")?.replaceWith(workspaceContext());
 }
@@ -690,8 +700,9 @@ function reloadContent() {
   retireQuotePreview(); clearMessageActions(); replySends.clear(); state.replyDrafts.clear(); state.editBackup = null;
   storeReplyProofs();
   state.drafts.clear(); state.attachmentDrafts.clear(); state.attachments = [];
-  // Decision 0064: messages waiting for the old workspace go with it.
+  // Decision 0064: messages waiting for the old workspace go with it; decision 0081: so does this device's copy of it.
   writeQueue([]);
+  void wipeCopy({ stop: true });
   setContentEpoch(undefined);
   history.replaceState(null, "", "#/settings/data");
   location.reload();
@@ -1032,6 +1043,10 @@ async function loadView() {
         }
         toast(museMode() ? t("chatUnavailable") : error.message, "error");
         go("#/", true);
+      } else if (museMode() && shownId() === id && state.view?.summary.id !== id && (error instanceof HostAwayError || offlineStart())) {
+        // Decision 0081 (0064's C10): a chat this device hasn't read waits for the Host; nothing failed.
+        transcriptRoot?.replaceChildren(h("div", { className: "muse-chat-read-state", role: "status", "data-testid": "conversation-needs-host" },
+          h("p", {}, say("connNeedsHost", connectionEnv()))));
       } else if (museMode() && shownId() === id && state.view?.summary.id !== id) {
         transcriptRoot?.replaceChildren(h("div", { className: "muse-chat-read-state", role: "alert", "data-testid": "conversation-load-error" },
           h("p", {}, t("chatLoadFailed")),
@@ -1178,7 +1193,8 @@ function thisDevice(): ConnectionEnv["device"] {
 function connectionEnv(): ConnectionEnv {
   const native = nativeShell();
   return { machine: state.settings?.host.platform === "darwin" ? "mac" : "computer", device: thisDevice(), address: location.host, route: reachOf(location.hostname, true),
-    retry: () => { void checkHost().then(check => heardBack(check)); },
+    retry: () => { void checkHost().then(check => { if (offlineStart() && check.kind === "ok") goLive(true); else heardBack(check); }); },
+    ...offlineStart() && copyTime() !== null ? { copyAt: copyTime()! } : {},
     ...native?.showHosts ? { switchHost: () => native.showHosts() } : {},
     open: openConnection };
 }
@@ -1218,6 +1234,8 @@ function checkHost() {
 /** A check's finding goes to the model; when the Host answers, a new stream says it's back for sure (the pill says "Connected" once that opens). */
 function heardBack(check: Check, error?: string) {
   if (check.kind === "ok") {
+    // Decision 0081: the live workspace takes over from the copy; it finds out there whether this device is still paired.
+    if (offlineStart()) { goLive(); return true; }
     if (monitor.troubled && (events?.readyState !== EventSource.CONNECTING || Date.now() - streamOpened > 4_000)) connectEvents();
     return true;
   }
@@ -1256,7 +1274,8 @@ for (const type of ["pointerdown", "click"] as const) document.addEventListener(
 }, { capture: true });
 /** C11: the screen's paused line. */
 const screenNote = () => say(monitor.snapshot().cause === "asleep" ? "connScreenPausedAsleep" : "connScreenPaused", connectionEnv());
-monitor.subscribe(snapshot => {
+monitor.subscribe(snapshot => drawConnection(snapshot));
+function drawConnection(snapshot = monitor.snapshot()) {
   const root = document.documentElement;
   if (!appShell() || !state.paired) {
     connectionPill?.remove(); connectionPill = null;
@@ -1267,14 +1286,15 @@ monitor.subscribe(snapshot => {
   const env = connectionEnv(), away = snapshot.phase === "reconnecting" || snapshot.phase === "unreachable", was = root.hasAttribute("data-host-away");
   connectionPill = renderPill(connectionPill, snapshot, env);
   // Pages make room for the pill under the header, so it covers none of their titles (the chat's list scrolls under it, as under the header).
-  root.toggleAttribute("data-conn-pill", !!connectionPill);
+  // Decision 0081: "2" when it has a second line (the copy's time), which needs more room.
+  if (connectionPill) root.setAttribute("data-conn-pill", connectionPill.querySelector(".connection-pill-copy") ? "2" : "1"); else root.removeAttribute("data-conn-pill");
   if (away) root.dataset.hostAway = env.machine; else delete root.dataset.hostAway;
   root.style.setProperty("--conn-answer-later", JSON.stringify(say("connAnswerLater", env)));
   if (was !== away) awayChanged(away);
   else if (away) desktopAway(screenNote());
   refreshComputerPage("connection");
   if (alwaysOn()) refreshAppShell();
-});
+}
 watchConnection(hostAway, quietConnectionError);
 // Decision 0080: the line under the agent's name, the Computer tab's card and scheduled work follow the Host's readiness.
 onReadiness(() => {
@@ -1307,6 +1327,8 @@ setInterval(() => {
 /** Decision 0064 (C7): messages written while the Host is away wait on this device (kept across a reload) and go once each, in order, when it's back: each
  * carries its own request id, so a send the Host already took isn't taken twice. */
 type Queued = { id: string; chat: number; text: string; files: string[]; at: number; state: "waiting" | "busy" | "failed";
+  /** Decision 0081: why it failed, when that's something to say: one of its kept files is gone from this device. */
+  reason?: "fileGone";
   /** The workspace's content epoch when it was written: after a reset (Data controls) its chat is gone, so it's dropped, never sent into the new workspace. */
   epoch: number | null };
 const queueKey = () => state.settings ? `ox.queue.${state.settings.host.id}.${state.settings.profile.id}` : null;
@@ -1349,7 +1371,7 @@ const chatsBusy = new Map<number, boolean>();
 const queuedElements = new Map<string, { signature: string; element: HTMLElement }>();
 function queuedBubble(item: Queued, resolve: Resolve) {
   const sending = sendingQueued === item.id;
-  const signature = `${item.state}:${sentQueued.has(item.id)}:${hostAway()}:${sending}`, cached = queuedElements.get(item.id);
+  const signature = `${item.state}:${item.reason ?? ""}:${sentQueued.has(item.id)}:${hostAway()}:${sending}`, cached = queuedElements.get(item.id);
   if (cached?.signature === signature) return cached.element;
   const element = cached?.element ?? userBubble(item.text, item.files, resolve, true);
   element.dataset.testid = "queued-message";
@@ -1358,15 +1380,25 @@ function queuedBubble(item: Queued, resolve: Resolve) {
   element.querySelector(".queued-status")?.remove();
   if (sending) element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" }, h("span", {}, t("connQueueSending"))));
   else if (!sentQueued.has(item.id)) {
-    const busy = item.state === "busy" && !hostAway();
+    const busy = item.state === "busy" && !hostAway(), gone = item.state === "failed" && item.reason === "fileGone";
     element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" },
-      h("span", {}, t(item.state === "failed" ? "connQueuedFailed" : busy ? "connQueueBusy" : "connQueued")),
-      item.state === "failed" ? h("button", { type: "button", className: "link-button", "data-testid": "queued-retry",
+      h("span", {}, t(gone ? "queueFileGone" : item.state === "failed" ? "connQueuedFailed" : busy ? "connQueueBusy" : "connQueued")),
+      // Trying again can't bring a file back.
+      item.state === "failed" && !gone ? h("button", { type: "button", className: "link-button", "data-testid": "queued-retry",
         onclick: () => { updateQueued(item.id, { state: "waiting" }); renderConversation(); void flushQueue(); } }, t("connQueuedRetry")) : null,
       h("button", { type: "button", className: "link-button", "data-testid": "queued-cancel", onclick: () => {
         updateQueued(item.id, null); queuedElements.delete(item.id); haptic("selection");
-        // The words come back to the message box, unless something else is being written there.
-        if (composerRefs && shownId() === item.chat && !composerRefs.textarea.value.trim()) { composerRefs.textarea.value = item.text; state.drafts.set(draftKey(), item.text); resizeComposer(); updateComposer(); }
+        // The words come back to the message box, unless something else is being written there. Decision 0081: so do files kept for it (or they go).
+        const kept = item.files.filter(path => keptPath.test(path));
+        if (composerRefs && shownId() === item.chat && !composerRefs.textarea.value.trim()) {
+          composerRefs.textarea.value = item.text; state.drafts.set(draftKey(), item.text);
+          resizeComposer(); updateComposer();
+          if (kept.length) void stillKept(kept).then(paths => {
+            if (shownId() !== item.chat) { for (const path of paths) dropKept(path); return; }
+            state.attachments = [...state.attachments, ...paths.map(path => ({ path, name: keptName(path) }))]; state.attachmentDrafts.set(draftKey(), state.attachments);
+            updateComposer();
+          });
+        } else for (const path of kept) dropKept(path);
         renderConversation();
       } }, t("connQueuedCancel"))));
   }
@@ -1384,6 +1416,13 @@ let flushing = false, flushTimer: ReturnType<typeof setTimeout> | undefined, flu
 function scheduleFlush(ms: number) { clearTimeout(flushTimer); flushTimer = setTimeout(() => void flushQueue(), ms); }
 const redrawQueue = () => { if (state.route.name === "chat" && state.view) renderConversation(); };
 async function flushQueue() {
+  // Decision 0081: one tab at a time sends the queue (it's shared, and so are kept files: two tabs would upload each twice). Without Web Locks (a page
+  // that isn't secure), there are no kept files, and each message's request id keeps it from being taken twice.
+  const key = queueKey();
+  if (key && navigator.locks && state.settings?.features?.offlineCopy === true) { await navigator.locks.request(key, { ifAvailable: true }, async lock => { if (lock) await flushQueueNow(); }); return; }
+  await flushQueueNow();
+}
+async function flushQueueNow() {
   if (flushing || !appShell() || !state.paired || monitor.troubled) return;
   const waiting = liveQueue().filter(item => item.state !== "failed");
   if (!waiting.length) return;
@@ -1400,12 +1439,15 @@ async function flushQueue() {
       sendingQueued = item.id;
       redrawQueue();
       try {
-        await api(`/api/conversations/${item.chat}/messages`, { method: "POST", json: { text: item.text, attachments: item.files, requestId: item.id } });
+        const files: string[] = [];
+        for (const path of item.files) files.push(keptPath.test(path) ? await sendKept(item, path) : path);
+        await api(`/api/conversations/${item.chat}/messages`, { method: "POST", json: { text: item.text, attachments: files, requestId: item.id } });
         sentQueued.set(item.id, { item, after: viewRequests });
         updateQueued(item.id, null);
         if (shownId() === item.chat) scheduleView(120);
         scheduleList();
       } catch (error) {
+        if (error instanceof FileGoneError) { updateQueued(item.id, { state: "failed", reason: "fileGone" }); continue; }
         if (error instanceof APIError && error.status === 409) { held.add(item.chat); updateQueued(item.id, { state: "busy" }); continue; }
         if (error instanceof APIError && error.status >= 400 && error.status < 500 && error.status !== 408) { updateQueued(item.id, { state: "failed" }); continue; }
         // Not the message's own failure (the connection, or the Host busy for a moment): its request id makes trying again safe.
@@ -1421,6 +1463,123 @@ async function flushQueue() {
   // Written while this pass was going: it goes next, after the ones before it.
   if (liveQueue().some(item => item.state === "waiting" && !held.has(item.chat) && !waiting.some(earlier => earlier.id === item.id))) scheduleFlush(0);
   else if (held.size) scheduleFlush(15_000);
+}
+/** Decision 0081 point 4: while the Host is away, photos and files added to a message are kept on this device, encrypted, and go with it once the Host is
+ * back: each is uploaded once, then the message is sent. A kept file's path is "kept:" (a browser's) or "native:" (the app's), its id, then its name. */
+const keptPath = /^(?:kept|native):[^/]+\//;
+const keptName = (path: string) => { try { return decodeURIComponent(path.slice(path.indexOf("/") + 1)); } catch { return path; } };
+/** Files can wait on this device: the iPhone app keeps its own; a browser or the Mac app needs a copy it can keep (a secure page, a key it can store). */
+const keepingFiles = () => appShell() && state.settings?.features?.offlineCopy === true && (hostAway() || offlineStart()) && state.route.name === "chat" && state.route.id !== null
+  && (!!nativeShell()?.keep || copyOn());
+async function keptSizes() { return await keptFilesSize() + (await nativeShell()?.kept?.().catch(() => []) ?? []).reduce((sum, file) => sum + file.size, 0); }
+const limitText = (total: number) => t("queueFilesLimit", { size: `${(total / 1024 / 1024).toFixed(1)} MB` });
+/** Files being kept right now (going live waits for them). */
+let keepingNow = 0;
+async function keepForQueue(files: { name: string; size: number; keep(): Promise<string>; drop?(): void }[]) {
+  keepingNow++;
+  try { await keepEach(files); } finally { keepingNow--; }
+}
+async function keepEach(files: { name: string; size: number; keep(): Promise<string>; drop?(): void }[]) {
+  const total = await keptSizes() + files.reduce((sum, file) => sum + file.size, 0);
+  if (total > queuedFilesLimit) { toast(limitText(total), "error"); for (const file of files) file.drop?.(); return; }
+  for (const file of files) {
+    try {
+      const path = await file.keep();
+      state.attachments.push({ path, name: file.name });
+      state.attachmentDrafts.set(draftKey(), state.attachments);
+      updateComposer();
+    } catch (error) {
+      file.drop?.();
+      // The app counts what it keeps itself; another file may have been kept meanwhile.
+      toast(/too large/.test(error instanceof Error ? error.message : String(error)) ? limitText(await keptSizes() + file.size) : t("queueKeepFailed", { name: file.name }), "error");
+    }
+  }
+}
+/** A file a waiting message names is no longer on this device (cleared, or the browser removed it). */
+class FileGoneError extends Error { constructor() { super(t("queueFileGone")); this.name = "FileGoneError"; } }
+/** Of these kept files, the ones still on this device. */
+async function stillKept(paths: string[]) {
+  // The app's list, unless it can't be read now (the iPhone is locked): then its files are taken to be there.
+  let native: Set<string> | null = new Set();
+  if (paths.some(path => path.startsWith("native:"))) try { native = new Set((await nativeShell()?.kept?.() ?? []).map(file => file.id)); } catch { native = null; }
+  const found: string[] = [];
+  for (const path of paths) {
+    const [, kind = "", id = ""] = /^(kept|native):([^/]+)\//.exec(path) ?? [];
+    if (kind === "kept" ? await hasKeptFile(id) : native === null || native.has(id)) found.push(path);
+  }
+  return found;
+}
+/** Kept files no waiting message or message box names (a reset dropped their message, or the page closed before it was sent) go, so they don't count
+ * against the 25 MB, once they're 10 minutes old: a browser's other tab may be holding one in its message box, and the app may be keeping one just now. */
+let swept = false;
+async function sweepKept() {
+  liveQueue();
+  const named = keptNamed([...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
+  const now = Date.now(), native = nativeShell();
+  for (const file of await keptFiles()) if (!named.has(file.id) && now - file.at > 10 * 60_000) void dropFile(file.id);
+  // The app's say when each was kept (build 14 and later; without it a file counts as old).
+  for (const file of await native?.kept?.().catch(() => []) ?? []) if (!named.has(file.id) && now - (file.at ?? 0) > 10 * 60_000) void native?.discard?.(file.id);
+}
+/** Decision 0081: this device signed out or no longer known: the copy, the messages waiting and what's held for them go (in this page's memory too). */
+function forgetHost() {
+  queueMemo = undefined;
+  state.attachments = state.attachments.filter(file => !keptPath.test(file.path));
+  for (const [key, files] of state.attachmentDrafts) state.attachmentDrafts.set(key, files.filter(file => !keptPath.test(file.path)));
+  return wipeCopy({ stop: true });
+}
+/** A kept file no message will send. */
+function dropKept(path: string) {
+  const [, kind = "", id = ""] = /^(kept|native):([^/]+)\//.exec(path) ?? [];
+  if (kind === "kept") void dropFile(id); else void nativeShell()?.discard?.(id);
+}
+/** Sends a kept file to the Host; its path there. Once it's there the waiting message keeps that path, so trying again doesn't send it twice. */
+async function sendKept(item: Queued, path: string) {
+  const [, kind = "", id = ""] = /^(kept|native):([^/]+)\//.exec(path) ?? [];
+  const stored = await uploadKept(item.chat, path);
+  updateQueued(item.id, { files: (readQueue().find(entry => entry.id === item.id)?.files ?? item.files).map(file => file === path ? stored.path : file) });
+  if (kind === "kept") void dropFile(id);
+  return stored.path;
+}
+/** Uploads a kept file to a chat; what the Host stored. The kept file stays until the caller has the Host's path written down. */
+async function uploadKept(chat: number, path: string): Promise<Entry> {
+  const [, kind = "", id = ""] = /^(kept|native):([^/]+)\//.exec(path) ?? [];
+  const target = `/api/conversations/${chat}/attachments?name=${encodeURIComponent(keptName(path))}`;
+  let stored: Entry;
+  if (kind === "kept") {
+    const file = await keptFile(id);
+    if (!file) throw new FileGoneError();
+    stored = await uploadFile<Entry>(target, file, () => {});
+  } else {
+    const native = nativeShell();
+    let list: { id: string }[];
+    // The app can't read its list while the iPhone is locked: that's tried again later, not given up.
+    try { list = await native?.kept?.() ?? []; } catch { throw new Error("The app's kept files can't be read right now."); }
+    if (!native?.upload || !list.some(file => file.id === id)) throw new FileGoneError();
+    stored = await nativeUpload<Entry>(id, target, () => {});
+  }
+  return stored;
+}
+/** Decision 0081: files kept while the Host was away, sent once it's back: each is uploaded to the chat first (into the message box, in place of the
+ * kept one), then the message goes like any other. False if one couldn't be. */
+async function uploadKeptAttachments(chat: number) {
+  const key = draftKey();
+  state.sending = true;
+  updateComposer();
+  try {
+    for (const file of [...state.attachments]) {
+      if (!keptPath.test(file.path)) continue;
+      const stored = await uploadKept(chat, file.path);
+      if (draftKey() !== key) return false;
+      state.attachments = state.attachments.map(item => item === file ? { path: stored.path, name: file.name } : item);
+      state.attachmentDrafts.set(key, state.attachments);
+      dropKept(file.path);
+      updateComposer();
+    }
+    return true;
+  } catch (error) {
+    if (error instanceof FileGoneError) toast(t("queueFileGone"), "error"); else failed(error);
+    return false;
+  } finally { state.sending = false; updateComposer(); }
 }
 /** C7: a message sent while the Host is away joins the queue; a new chat, a skill or a reply needs the Host itself. */
 function queueMessage(text: string, attachments: { path: string; name: string }[], retryKey: string, needsHost: boolean) {
@@ -1448,6 +1607,8 @@ function connectEvents() {
   streamOpened = Date.now();
   events = new EventSource(`/api/events?tab=${presenceTab}&visible=${document.visibilityState === "visible" ? 1 : 0}`);
   events.addEventListener("ready", () => {
+    // Decision 0081: the Host answers again: the live workspace replaces the copy.
+    if (offlineStart()) { goLive(); return; }
     lastFound = Date.now();
     monitor.found();
     reportPresence();
@@ -1524,7 +1685,7 @@ function connectEvents() {
   events.addEventListener("ping", () => monitor.heard());
   events.addEventListener("host", event => {
     const value = JSON.parse((event as MessageEvent).data) as { power?: Power | null; closing?: boolean; readiness?: Readiness };
-    if (value.readiness && alwaysOn()) setReadiness(value.readiness);
+    if (value.readiness && alwaysOn()) heardReadiness(value.readiness);
     monitor.heard();
     monitor.hostEvent({ ...value.power !== undefined ? { power: value.power } : {}, ...value.closing ? { closing: true } : {} });
   });
@@ -1536,11 +1697,45 @@ function connectEvents() {
   };
 }
 
+/** Decision 0081: from an offline start, the live workspace: the app checks the Host and opens it, a browser loads the page again (the service worker
+ * keeps the copy's page if the Host still doesn't answer). */
+let goingLive: ReturnType<typeof setTimeout> | undefined;
+/** `asked`: the person's Try again, which isn't held back by the wait between automatic attempts. */
+function goLive(asked = false) {
+  if (asked && goingLive !== undefined) { clearTimeout(goingLive); goingLive = undefined; }
+  if (goingLive !== undefined) return;
+  // A photo being picked or kept, or a message being queued, finishes first.
+  if (nativePicking > 0 || keepingNow > 0 || state.sending) { goingLive = setTimeout(() => { goingLive = undefined; goLive(asked); }, 1_500); return; }
+  // A page that came back offline (the Host answered its stream but too slowly for the page) waits a little before trying again.
+  let last = 0;
+  try { last = Number(localStorage.getItem("ox.goLive") ?? 0); } catch {}
+  const wait = asked ? 0 : Math.max(0, last + 20_000 - Date.now());
+  goingLive = setTimeout(() => {
+    try { localStorage.setItem("ox.goLive", String(Date.now())); } catch {}
+    // What's being written, in this chat and others, goes with it (the apps open the live page in a new view, so it's kept in local storage).
+    carryOver(true);
+    const native = nativeShell();
+    if (native?.retry) { goingLive = undefined; native.retry(); } else location.reload();
+  }, nativeShell()?.retry ? 0 : wait);
+}
+/** An offline start with nothing kept on this device: what the app's own "Can't reach" says, and Try again. */
+function renderNoCopy() {
+  const retry = h("button", { type: "button", className: "button primary", "data-testid": "offline-no-copy-retry", onclick: () => goLive(true) }, t("connTryAgain"));
+  app.replaceChildren(h("main", { className: "pair-page", "data-testid": "offline-no-copy" }, h("div", { className: "pair-card" },
+    h("h1", {}, t("offlineNoCopyTitle")), h("p", { className: "muted" }, t("offlineNoCopyBody")), retry)));
+  // The stream answering means the Host is back.
+  connectEvents();
+}
+
 async function checkSession() {
   try {
     const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; nativeApps?: boolean }>("/api/session");
     document.documentElement.toggleAttribute("data-reach-steps", session.nativeApps === true);
-    if (!session.paired) { state.paired = false; localEntry = session.localEntry === true; pairAppHint = session.nativeApps === true; events?.close(); renderPairing(); }
+    if (!session.paired) {
+      // Decision 0081: revoked or signed out (here or in another tab), this device keeps nothing of the Host.
+      void forgetHost();
+      state.paired = false; localEntry = session.localEntry === true; pairAppHint = session.nativeApps === true; events?.close(); renderPairing();
+    }
   } catch {}
 }
 
@@ -1874,7 +2069,9 @@ function renderSidebarList() {
     if (richPagesOn() && state.route.name === "chat" && state.route.id === null && !state.route.main && !query)
       list.prepend(h("a", { href: "#/side", className: "conversation-row active", "aria-current": "page", "data-testid": "conversation-new-side", onclick: () => closeDrawer() },
         h("span", { className: "row-title" }, t("museNewSide"))));
-    if (state.conversationsStatus === "failed" || state.conversationsStatus === "loading" && !conversationsLoaded) {
+    // Decision 0064 (C4): while the Host is away the pill says why the list can't be read again; the chats already shown stay, without a second error.
+    const quietFailure = state.conversationsStatus === "failed" && conversationsLoaded && hostAway();
+    if (state.conversationsStatus === "failed" && !quietFailure || state.conversationsStatus === "loading" && !conversationsLoaded) {
       const failed = state.conversationsStatus === "failed";
       list.prepend(h("div", { className: "list-status empty-list", role: failed ? "alert" : "status",
         "data-testid": failed ? "conversation-list-error" : "conversation-list-loading" },
@@ -2686,22 +2883,24 @@ function renderComposer(id: number | null) {
   const attachButton: HTMLButtonElement = h("button", { type: "button", className: "icon-button composer-attach", "aria-label": t("attach"), title: t("attach"), "aria-haspopup": "menu", "data-testid": "attach",
     onmousedown: (event: Event) => event.preventDefault(),
     onclick: () => appShell() && !wide.matches ? plusSheet({ field: textarea, opener: attachButton, picked: typing => { refocus = typing; wasTyping = typing; },
-      // Decision 0064 (C8): while the Host is away everything here needs it: shown greyed, with one line saying when it's back.
-      ...hostAway() ? { note: say("connNeedsHost", connectionEnv()), disabled: true } : {},
+      // Decision 0064 (C8): while the Host is away everything here needs it: shown greyed, with one line saying when it's back. Decision 0081: with the
+      // offline copy, photos and files can still be added (they wait with the message); only services and the model need the Host.
+      ...keepingFiles() ? { note: say("connFilesWait", connectionEnv()) } : hostAway() || offlineStart() ? { note: say("connNeedsHost", connectionEnv()), disabled: true } : {},
       tiles: [...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "plus-camera", run: () => choose("camera", camera) }] : []),
         { label: t("photos"), icon: "image", testID: "plus-photos", run: () => choose("photos", images) }],
       rows: [{ label: t("plusAddFiles"), icon: "clip", testID: "plus-files", run: () => choose("files", picker) },
         { label: t("plusAddVideos"), icon: "playCircle", testID: "plus-videos", run: () => choose("videos", videos) },
-        { label: t("services"), icon: "plug", testID: "plus-services", run: () => { refocus = false; startMention(); } },
+        { label: t("services"), icon: "plug", testID: "plus-services", disabled: keepingFiles(), run: () => { refocus = false; startMention(); } },
         // Decision 0062 (P1): the model, with the current one named; its sheet hands the keyboard back as "+" would have.
-        modelChoice(() => { refocus = false; const { current, disabled, change } = chatModel(); modelSheet(current, disabled, change, "plus-model", wasTyping ? textarea : null); })] })
-      : hostAway() ? cantNow() : menu(attachButton, [
+        { ...modelChoice(() => { refocus = false; const { current, disabled, change } = chatModel(); modelSheet(current, disabled, change, "plus-model", wasTyping ? textarea : null); }),
+          disabled: keepingFiles() }] })
+      : (hostAway() || offlineStart()) && !keepingFiles() ? cantNow() : menu(attachButton, [
         ...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "attach-camera", run: () => camera.click() }] : []),
         { label: t("photos"), icon: "image", testID: "attach-photos", run: () => photos.click() },
         { label: t("files"), icon: "clip", testID: "attach-files", run: () => picker.click() },
-        { label: t("services"), icon: "plug", testID: "attach-services", run: () => startMention() },
-        ...appShell() ? [(({ detail, ...choice }) => ({ ...choice, label: detail ? `${choice.label} · ${detail}` : choice.label, testID: "attach-model", separatorBefore: true }))(
-          modelChoice(() => modelMenu(attachButton)))] : [],
+        ...keepingFiles() ? [] : [{ label: t("services"), icon: "plug" as const, testID: "attach-services", run: () => startMention() },
+          ...appShell() ? [(({ detail, ...choice }) => ({ ...choice, label: detail ? `${choice.label} · ${detail}` : choice.label, testID: "attach-model", separatorBefore: true }))(
+            modelChoice(() => modelMenu(attachButton)))] : []],
       ], { className: "attach-menu", focus: document.activeElement !== textarea }) }, icon("plus", 22));
   let wasTyping = false;
   let box: HTMLElement | null = null;
@@ -2851,6 +3050,8 @@ function filesChip() {
 
 function updateComposer() {
   if (!composerRefs) return;
+  // Decision 0081: the apps may open the live workspace on their own check, so in an offline start what's being written is kept for it as it changes.
+  if (offlineStart()) carryOver(true);
   // C7: Stop needs the Host; while it's away the button is Send, and a message waits to be sent.
   const busy = isBusy() && !hostAway();
   const editing = editingHere();
@@ -2872,6 +3073,8 @@ function updateComposer() {
   composerRefs.chips.replaceChildren(...state.attachments.map(file => h("span", { className: "chip", "data-testid": "attachment-chip" }, icon("file", 14), h("span", {}, file.name),
     h("button", { type: "button", className: "chip-remove", "aria-label": t("removeAttachment"), "data-testid": "remove-attachment", onclick: () => {
       state.attachments = state.attachments.filter(item => item !== file); updateComposer();
+      // Decision 0081: a file kept for later goes from this device too.
+      if (keptPath.test(file.path)) dropKept(file.path);
     } }, icon("close", 12)))), ...state.uploads.values(), ...(state.uploading && !state.uploads.size ? [h("span", { className: "chip muted" }, t("uploading"))] : []));
   const intents = !busy ? state.view?.follow ?? [] : [];
   composerRefs.follow.replaceChildren(...intents.map(intent => h("button", { type: "button", className: "follow-chip", "data-testid": "follow-chip",
@@ -3245,6 +3448,10 @@ async function attach(files: File[]) {
     return;
   }
   const shell = appShell();
+  if (keepingFiles()) {
+    await keepForQueue(files.map(file => ({ name: file.name, size: file.size, keep: async () => `kept:${await keepFile(file)}/${encodeURIComponent(file.name)}` })));
+    return;
+  }
   await attachUploads(files.map(file => ({ name: file.name, size: file.size,
     send: (target, progress) => shell ? uploadFile<Entry>(target, file, progress) : api<Entry>(target, { method: "POST", body: file }) })), shell);
 }
@@ -3261,6 +3468,14 @@ async function attachNative(kind: "camera" | "photos" | "videos" | "files", pick
   try { files = await native.pick(kind); } catch (error) { failed(error); return; } finally { nativePicking--; picked(); }
   // No picker on this device (no camera): null, or undefined from an app that replies nothing.
   if (files == null) { toast(t("cameraUnavailable")); return; }
+  if (keepingFiles() && native.keep) {
+    await keepForQueue(files.map(file => ({ name: file.name, size: file.size, keep: async () => {
+      const kept = await native.keep!(file.id);
+      if (kept !== true) throw new Error(typeof kept === "string" ? kept : "failed");
+      return `native:${file.id}/${encodeURIComponent(file.name)}`;
+    }, drop: () => { void native.discard?.(file.id); } })));
+    return;
+  }
   await attachUploads(files.map(file => ({ name: file.name, size: file.size, send: (target, progress) => nativeUpload<Entry>(file.id, target, progress),
     drop: () => { void native.discard?.(file.id); } })), true);
 }
@@ -3331,6 +3546,11 @@ async function send(direct?: { skill: string; title: string }) {
   const files = attachments.map(file => file.path);
   if (!text && !files.length && !direct) return;
   if (museMode() && files.length > 10) { toast(t("attachmentCountLimit"), "error"); return; }
+  // Decision 0081: files kept while the Host was away, and it's back: they're uploaded first, then this goes on as any message (a reply too).
+  if (!direct && !editingHere() && !hostAway() && !offlineStart() && origin.name === "chat" && origin.id !== null && attachments.some(file => keptPath.test(file.path))) {
+    if (await uploadKeptAttachments(origin.id) && state.route === origin) await send(direct);
+    return;
+  }
   const reply = museMode() && !direct ? state.replyDrafts.get(draftKey()) : undefined;
   if (reply && !editingHere()) { await sendMessageReply(text, reply); return; }
   clearSearchAnchor();
@@ -3344,7 +3564,11 @@ async function send(direct?: { skill: string; title: string }) {
   // C7: once the Host is back, a new message still goes after the ones waiting for this chat (they may not have gone yet).
   const queueBehind = !editing && !direct && !slashInvocation(text) && appShell() && state.route.name === "chat" && state.route.id !== null
     && liveQueue().some(item => item.chat === (state.route as { id: number }).id && item.state !== "failed");
-  if (!editing && (hostAway() || queueBehind)) { queueMessage(text, attachments, retryKey, !!direct || !!slashInvocation(text)); return; }
+  // Decision 0081: one written in an offline start goes through the queue too.
+  if (!editing && (hostAway() || offlineStart() || queueBehind || attachments.some(file => keptPath.test(file.path)))) {
+    queueMessage(text, attachments, retryKey, !!direct || !!slashInvocation(text));
+    return;
+  }
   if (editing) {
     if (!text) return;
     state.sending = true;
@@ -3997,6 +4221,8 @@ function renderConversation(initial = false) {
 
 function fileChips(files: string[], resolve: Resolve) {
   return files.length ? h("div", { className: "bubble-files" }, ...files.map(path => {
+    // Decision 0081: a file waiting on this device has no place on the Host yet.
+    if (keptPath.test(path)) return h("span", { className: "chip", "data-testid": "kept-file" }, icon("file", 14), h("span", {}, keptName(path)));
     const target = resolve(`/${path}`);
     return h("a", { className: "chip", href: target?.href ?? "#", target: "_blank", rel: "noopener noreferrer" }, icon("file", 14), h("span", {}, path.split("/").at(-1)!));
   })) : null;
@@ -4068,17 +4294,22 @@ function refreshBusy() {
     || root.hasAttribute("data-keyboard");
 }
 // Other chats' drafts, files and quotes, kept in this tab's session storage over the reload, for the same profile and content.
-const carryKey = "ox.refresh-carry";
-function carryOver() {
-  const key = shownKey(), settings = state.settings;
+const carryKey = "ox.refresh-carry", liveCarryKey = "ox.live-carry";
+/** `live`: decision 0081, from an offline start to the live workspace: the shown chat's message box goes too, in local storage (the apps' live page is a new view). */
+function carryOver(live = false) {
+  const key = live ? null : shownKey(), settings = state.settings;
   if (!settings) return;
+  if (live && state.route.name === "chat" && composerRefs?.textarea.isConnected) {
+    const shown = shownKey();
+    if (shown !== null) { state.drafts.set(shown, composerRefs.textarea.value); state.attachmentDrafts.set(shown, state.attachments); }
+  }
   // A chat whose last send may have gone through keeps nothing, as with any reload: its "may already be sent" record doesn't survive one,
   // so its text and files coming back could be sent twice.
   const unsure = (entry: string) => state.unconfirmedSends.has(entry) || (replySends.get(entry)?.phase ?? "failed") !== "failed";
   const others = <T,>(map: Map<string, T>, keep: (value: T, entry: string) => boolean) =>
     [...map].filter(([entry, value]) => entry !== key && !unsure(entry) && keep(value, entry));
   try {
-    sessionStorage.setItem(carryKey, JSON.stringify({ profile: settings.profile.id, epoch: settings.contentEpoch ?? null,
+    (live ? localStorage : sessionStorage).setItem(live ? liveCarryKey : carryKey, JSON.stringify({ profile: settings.profile.id, epoch: settings.contentEpoch ?? null,
       // The new-Space prompt's untouched wording isn't the person's text (the new build has its own).
       drafts: others(state.drafts, (text, entry) => !!text.trim() && !(entry === "space-new" && text === t("spaceCreateDraft"))),
       files: others(state.attachmentDrafts, files => files.length > 0), quotes: others(state.replyDrafts, () => true) }));
@@ -4090,8 +4321,21 @@ const carriedFiles = new Set<string>();
 function takeCarried() {
   if (carryTaken) return;
   carryTaken = true;
-  let carried: { profile?: unknown; epoch?: unknown; drafts?: unknown; files?: unknown; quotes?: unknown } | null;
-  try { carried = JSON.parse(sessionStorage.getItem(carryKey) ?? "null"); sessionStorage.removeItem(carryKey); } catch { return; }
+  // An update's reload (decision 0060) carries in this tab's session storage; going live from an offline start (0081) in local storage.
+  for (const [storage, name] of [[sessionStorage, carryKey], [localStorage, liveCarryKey]] as const) {
+    let carried: { profile?: unknown; epoch?: unknown; drafts?: unknown; files?: unknown; quotes?: unknown } | null = null;
+    try { carried = JSON.parse(storage.getItem(name) ?? "null"); storage.removeItem(name); } catch {}
+    takeCarry(carried);
+  }
+  // A chat whose message box is already showing (it was opened while the page started) takes what it had at once.
+  const key = shownKey();
+  if (key === null || !composerRefs?.textarea.isConnected) return;
+  takeCarriedFiles(key);
+  const text = state.drafts.get(key);
+  if (text && !composerRefs.textarea.value) { composerRefs.textarea.value = text; resizeComposer(); }
+  updateComposer();
+}
+function takeCarry(carried: { profile?: unknown; epoch?: unknown; drafts?: unknown; files?: unknown; quotes?: unknown } | null) {
   const settings = state.settings;
   if (!carried || typeof carried !== "object" || !settings || carried.profile !== settings.profile.id || carried.epoch !== (settings.contentEpoch ?? null)) return;
   const entries = (value: unknown) => Array.isArray(value) ? value.filter((entry): entry is [string, unknown] => Array.isArray(entry) && typeof entry[0] === "string") : [];
@@ -4107,13 +4351,6 @@ function takeCarried() {
       && typeof quote.revision === "string" && typeof quote.epoch === "number")
       state.replyDrafts.set(key, { profileId: quote.profileId, conversationId: quote.conversationId!, source: quote.source, revision: quote.revision, epoch: quote.epoch });
   }
-  // A chat whose message box is already showing (it was opened while the page started) takes what it had at once.
-  const key = shownKey();
-  if (key === null || !composerRefs?.textarea.isConnected) return;
-  takeCarriedFiles(key);
-  const text = state.drafts.get(key);
-  if (text && !composerRefs.textarea.value) { composerRefs.textarea.value = text; resizeComposer(); }
-  updateComposer();
 }
 /** The first message box shown for a chat takes the files carried over for it (`state.attachments`, as after a route change); later ones
  * don't, so a file the person removes stays removed. */
@@ -4650,6 +4887,7 @@ const settingsHost: SettingsHost = {
   }),
   signOut: async () => {
     await api("/api/logout", { method: "POST" });
+    await forgetHost();
     closeSettings();
     state.paired = false;
     events?.close();
@@ -4767,6 +5005,8 @@ function route() {
 }
 
 onUnauthorized(() => { if (state.paired) {
+  // Decision 0081: a device the Host no longer knows keeps nothing of it.
+  void forgetHost();
   retireQuotePreview(); clearMessageActions(); replySends.clear(); state.replyDrafts.clear(); state.editBackup = null; storeReplyProofs();
   if (museMode()) closeSettings();
   state.paired = false; renderPairing();
@@ -4775,6 +5015,10 @@ onUnauthorized(() => { if (state.paired) {
 async function start() {
   canonicalHash();
   applyTheme();
+  // Decision 0081: the Host's one-file page opens this device's copy, read-only, while the Host can't be reached.
+  if (offlineShell() && !await openCopy()) { renderNoCopy(); return; }
+  // From the first moment, the Host is known to be away: what fails while the copy loads stays quiet.
+  if (offlineStart()) monitor.startedAway();
   const local = localWorkspaceGrant;
   if (local) {
     localWorkspaceGrant = "";
@@ -4805,7 +5049,8 @@ async function start() {
   pairAppHint = session.nativeApps === true;
   document.documentElement.toggleAttribute("data-reach-steps", session.nativeApps === true);
   hostConsole.available = session.hostConsole === true;
-  if (!session.paired) { renderPairing(); return; }
+  // Decision 0081: a device the Host doesn't know (revoked while it was closed, or never paired) keeps nothing of it.
+  if (!session.paired) { void forgetHost(); renderPairing(); return; }
   linkedCode = "";
   state.deviceID = session.device?.id ?? "";
   const file = fileLocation();
@@ -4813,6 +5058,11 @@ async function start() {
   state.route = parseRoute();
   await Promise.all([loadSettings(), loadConversations().catch(() => {}), refreshOpenPages(), loadMedia()]);
   if (museMode()) { await loadMainChat(); state.route = parseRoute(); }
+  // Decision 0081: with the settings read, the pill shows before the first page does, and the app's check names why the Host can't be reached.
+  if (offlineStart()) {
+    drawConnection();
+    void checkHost().then(check => heardBack(check));
+  }
   if (local && museMode()) state.attachments = state.route.name === "chat" ? state.attachmentDrafts.get(draftKey()) ?? [] : [];
   const drawer = state.route.name === "list";
   if (drawer) { state.route = { name: "chat", id: null }; history.replaceState(null, "", "#/"); }

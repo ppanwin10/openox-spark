@@ -1,0 +1,167 @@
+import Foundation
+import OSLog
+
+/// Decision 0081: the Host's web page as one file (`/offline.html`), saved after a live load and opened at the Host's own address when the Host can't be
+/// reached, in that Host's web storage, where the page keeps its encrypted copy and its queue. Nothing here is user data: the page tells the app whether it
+/// keeps a copy for this Host (`openoxNative.offlineCopy(exists)`), and the saved page opens only when it does.
+enum OfflineShell {
+    /// A larger page isn't saved.
+    nonisolated static let limit = 20 * 1024 * 1024
+
+    nonisolated struct Saved: Codable, Sendable {
+        let build: String
+        let savedAt: Date
+        let size: Int
+    }
+
+    private nonisolated enum Fetched: Sendable { case page(Data, build: String), unchanged, gone, skipped }
+
+    /// Hosts whose page is being fetched: one fetch at a time for each.
+    private static var fetching: Set<UUID> = []
+
+    nonisolated static func folder(for id: UUID) -> URL {
+        HostStore.directory.appending(path: "OfflineShell/\(id.uuidString)", directoryHint: .isDirectory)
+    }
+
+    private nonisolated static func page(in folder: URL) -> URL { folder.appending(path: "offline.html") }
+    private nonisolated static func info(in folder: URL) -> URL { folder.appending(path: "shell.json") }
+    private nonisolated static func marker(in folder: URL) -> URL { folder.appending(path: "copy") }
+
+    /// Whether the saved page opens for this Host in place of "Can't reach": it's saved and the page keeps a copy here. Never for this Mac's own Host.
+    static func opens(_ host: HostRecord) -> Bool {
+        guard host.kind != .thisMac else { return false }
+        let folder = folder(for: host.id)
+        return FileManager.default.fileExists(atPath: marker(in: folder).path) && FileManager.default.fileExists(atPath: page(in: folder).path)
+    }
+
+    /// The saved page, when it opens for this Host.
+    static func page(for host: HostRecord) -> Data? {
+        guard opens(host), let data = try? Data(contentsOf: page(in: folder(for: host.id))), !data.isEmpty, data.count <= limit else { return nil }
+        return data
+    }
+
+    static func saved(for id: UUID) -> Saved? {
+        let folder = folder(for: id)
+        guard FileManager.default.fileExists(atPath: page(in: folder).path), let data = try? Data(contentsOf: info(in: folder)) else { return nil }
+        return try? decoder.decode(Saved.self, from: data)
+    }
+
+    /// The page reports whether it keeps a copy for this Host: after it first saves one, and after wiping one.
+    static func setCopy(_ exists: Bool, for host: HostRecord) {
+        let folder = folder(for: host.id), file = marker(in: folder)
+        if exists {
+            guard !FileManager.default.fileExists(atPath: file.path) else { return }
+            prepare(folder)
+            try? Data().write(to: file, options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: file)
+        }
+        Log.workspace.info("offline copy host=\(host.address, privacy: .public) exists=\(exists)")
+    }
+
+    /// Everything kept for a Host, when it's removed from the app.
+    static func remove(_ id: UUID) {
+        try? FileManager.default.removeItem(at: folder(for: id))
+    }
+
+    /// After a live load: fetches the Host's page and saves it when its build is new; a Host that no longer offers it (404, the gate is off) has it deleted.
+    static func refresh(_ host: HostRecord) {
+        guard host.kind != .thisMac, !fetching.contains(host.id) else { return }
+        fetching.insert(host.id)
+        let known = saved(for: host.id)?.build
+        Task {
+            defer { fetching.remove(host.id) }
+            let fetched = await fetch(origin: host.origin, fingerprint: host.caFingerprint, known: known)
+            // Removed from the app meanwhile: nothing is written for it.
+            guard AppModel.shared.store.hosts.contains(where: { $0.id == host.id }) else { return }
+            let folder = folder(for: host.id)
+            switch fetched {
+            case .page(let data, let build):
+                do {
+                    prepare(folder)
+                    try data.write(to: page(in: folder), options: .atomic)
+                    try encoder.encode(Saved(build: build, savedAt: .now, size: data.count)).write(to: info(in: folder), options: .atomic)
+                    Log.workspace.info("offline page saved host=\(host.address, privacy: .public) build=\(build, privacy: .public) bytes=\(data.count)")
+                } catch {
+                    Log.workspace.warning("offline page not saved host=\(host.address, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+                }
+            case .gone:
+                guard FileManager.default.fileExists(atPath: page(in: folder).path) else { return }
+                try? FileManager.default.removeItem(at: page(in: folder))
+                try? FileManager.default.removeItem(at: info(in: folder))
+                Log.workspace.info("offline page removed host=\(host.address, privacy: .public)")
+            case .unchanged, .skipped: break
+            }
+        }
+    }
+
+    /// The saved page is a copy of what the Host serves, so it isn't backed up.
+    private static func prepare(_ folder: URL) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var root = folder.deletingLastPathComponent()
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? root.setResourceValues(values)
+    }
+
+    /// The build is checked before the page's bytes are read, so an unchanged page costs only its headers.
+    @concurrent private nonisolated static func fetch(origin: URL, fingerprint: String?, known: String?) async -> Fetched {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 120
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        let session = URLSession(configuration: configuration, delegate: ProbeDelegate(origin: origin, fingerprint: fingerprint), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        do {
+            let request = URLRequest(url: origin.appending(path: "offline.html"), cachePolicy: .reloadIgnoringLocalCacheData)
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let response = response as? HTTPURLResponse else { return .skipped }
+            if response.statusCode == 404 { return .gone }
+            guard response.statusCode == 200, response.mimeType == "text/html", let build = response.value(forHTTPHeaderField: "x-openox-build"),
+                  build.range(of: #"^[0-9A-Za-z_-]{1,64}$"#, options: .regularExpression) != nil else { return .skipped }
+            if build == known { return .unchanged }
+            guard response.expectedContentLength <= limit else { return .skipped }
+            var data = Data(), chunk: [UInt8] = []
+            chunk.reserveCapacity(1 << 16)
+            for try await byte in bytes {
+                chunk.append(byte)
+                guard chunk.count == 1 << 16 else { continue }
+                data.append(contentsOf: chunk)
+                chunk.removeAll(keepingCapacity: true)
+                if data.count > limit { return .skipped }
+            }
+            data.append(contentsOf: chunk)
+            guard data.count <= limit, data.range(of: Data(#"name="openox-offline""#.utf8)) != nil else { return .skipped }
+            return .page(data, build: build)
+        } catch {
+            return .skipped
+        }
+    }
+
+    private static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
+
+    private static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+}
+
+/// Decision 0081: files chosen for messages that wait for the Host, kept on this device across restarts until they're sent (the iPhone app's
+/// `openoxNative.keep(id)`).
+enum OfflineQueue {
+    nonisolated static func folder(for id: UUID) -> URL {
+        HostStore.directory.appending(path: "OfflineQueue/\(id.uuidString)", directoryHint: .isDirectory)
+    }
+
+    static func remove(_ id: UUID) {
+        try? FileManager.default.removeItem(at: folder(for: id))
+    }
+}

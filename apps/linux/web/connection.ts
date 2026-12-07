@@ -97,6 +97,14 @@ export class ConnectionMonitor {
     this.decideNow();
   }
 
+  /** Decision 0081: the page opened from this device's copy because the Host couldn't be reached at launch, so that's certain at once; checks then name why. */
+  startedAway() {
+    if (this.troubled) return;
+    this.clear();
+    this.since = this.clock.now();
+    this.set("unreachable");
+  }
+
   /** The Host's own word: the Mac is going to sleep or is awake again, or OpenOx is closing. */
   hostEvent(event: { power?: Power | null; closing?: boolean }) {
     if (event.power !== undefined) { this.power = event.power; this.sleepNoticeAt = event.power?.sleeping ? this.clock.now() : null; }
@@ -161,10 +169,15 @@ export class HostAwayError extends Error {
   constructor() { super("The Host can't be reached right now."); this.name = "HostAwayError"; }
 }
 
+/** Decision 0081: in an offline start, a read this device never made. Like a request the Host didn't answer, it's the connection's to report. */
+export class NotCopiedError extends Error {
+  constructor() { super("Not in this device's copy."); this.name = "NotCopiedError"; }
+}
+
 /** Errors that mean the request never reached the Host, or the Host couldn't answer: they're the connection's to report, not a toast's. */
 const networkText = /^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.?|The network connection was lost\.?|The Internet connection appears to be offline\.?|Fetch is aborted|The operation was aborted\.?|The operation timed out\.?|signal timed out|The request timed out\.?|A server with the specified hostname could not be found\.?|Could not connect to the server\.?)$/i;
 export function isNetworkError(error: unknown) {
-  if (error instanceof HostAwayError) return true;
+  if (error instanceof HostAwayError || error instanceof NotCopiedError) return true;
   if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) return true;
   const status = typeof error === "object" && error && "status" in error && typeof error.status === "number" ? error.status : undefined;
   if (status === 502 || status === 503 || status === 504) return true;

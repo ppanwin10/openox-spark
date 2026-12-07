@@ -1,8 +1,8 @@
 import { h, icon, loader, type IconName } from "./dom";
 import { hostText, locale, t } from "./i18n";
-import { explain, fixLabel, runFix } from "./explain";
+import { awayLine, explain, fixLabel, runFix } from "./explain";
 import { appShellOn, haptic, kitSheet, phoneKit, refocus, retireSheet, typingField, type SheetGroup, type SheetRow } from "./overlay-kit";
-import { HostAwayError, isNetworkError, type ProbeKind } from "./connection";
+import { HostAwayError, isNetworkError, NotCopiedError, type ProbeKind } from "./connection";
 
 let unauthorized = () => {};
 export function onUnauthorized(handler: () => void) { unauthorized = handler; }
@@ -37,28 +37,55 @@ function remember(path: string, body: unknown) {
 }
 const recalled = <T>(path: string) => structuredClone(lastReads.get(path)) as T;
 
+/** Decision 0081: this device's copy of what it read from the Host (offline-copy.ts). Reads are kept; an offline start answers from it, and while the Host
+ * is away a page's data or a chat read before (as with the reads above) is answered from it too, but never sign-in or settings. */
+type CopyHooks = { record(path: string, body: unknown): void; forget(path: string): void; replay(path: string): unknown; offline(): boolean; kept(path: string): boolean };
+let copy: CopyHooks | undefined;
+export function useCopy(hooks: CopyHooks) { copy = hooks; }
+const copyReads = /^\/api\/conversations(?:\/main|\/\d+)?$/;
+
 export async function api<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, ...rest } = init, method = (init.method ?? "GET").toUpperCase();
+  if (copy?.offline()) {
+    // An offline start: what was read before comes from the copy. A change needs the Host; a read this device never made fails like one the Host didn't answer.
+    if (method !== "GET") throw new HostAwayError();
+    const kept = copy.replay(path);
+    if (kept === undefined) {
+      // A page that shows an error's own words says what the pages say while the Host is away.
+      const error = new NotCopiedError();
+      error.message = awayLine(error) ?? error.message;
+      failedMethods.set(error, method);
+      throw error;
+    }
+    return structuredClone(kept) as T;
+  }
   if (method !== "GET" && method !== "HEAD" && hostAway()) throw new HostAwayError();
   const keep = method === "GET" && appShellOn() && pageReads.test(path);
+  const copied = method === "GET" && (pageReads.test(path) || copyReads.test(path)) && copy?.kept(path) === true;
   const response = await fetch(path, { ...rest, credentials: "same-origin",
     headers: { ...(contentEpoch === undefined ? {} : { "x-openox-content-epoch": String(contentEpoch) }),
       ...(document.documentElement.hasAttribute("data-proactive") && init.method === "POST" && /^\/api\/conversations\/\d+\/(?:messages|rerun)$/.test(path)
         ? { "x-openox-time-zone": Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
       ...(json === undefined ? {} : { "content-type": "application/json" }), ...rest.headers },
     body: json === undefined ? rest.body : JSON.stringify(json) }).catch((error: unknown) => {
-    if (keep && lastReads.has(path) && isNetworkError(error)) return null;
+    if ((keep && lastReads.has(path) || copied) && isNetworkError(error)) return null;
     if (typeof error === "object" && error) failedMethods.set(error, method);
     throw error;
   });
-  if (!response) return recalled<T>(path);
+  if (!response) return keep && lastReads.has(path) ? recalled<T>(path) : structuredClone(copy!.replay(path)) as T;
   noteBuild(response.headers.get("x-openox-web"));
   const body = await response.json().catch(() => ({})) as { error?: string; code?: string };
   if (response.status === 401) { lastReads.clear(); unauthorized(); }
   // A proxy in front of a Host that isn't running (Tailscale Serve) answers 502–504.
-  if (!response.ok && keep && lastReads.has(path) && [502, 503, 504].includes(response.status)) return recalled<T>(path);
+  if (!response.ok && [502, 503, 504].includes(response.status)) {
+    if (keep && lastReads.has(path)) return recalled<T>(path);
+    if (copied) return structuredClone(copy!.replay(path)) as T;
+  }
+  // A chat the Host no longer has, or one deleted here, goes from this device's copy.
+  if (/^\/api\/conversations\/\d+$/.test(path) && (method === "GET" && response.status === 404 || method === "DELETE" && response.ok)) copy?.forget(path);
   if (!response.ok) throw new APIError(response.status, body.error ?? `${t("error")} (${response.status})`, typeof body.code === "string" ? body.code : undefined);
   if (keep) remember(path, body);
+  if (method === "GET") copy?.record(path, body);
   return body as T;
 }
 
@@ -611,6 +638,10 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   upload?(id: string, path: string, headers: Record<string, string>): Promise<{ status: number; body?: string; error?: string }>;
   discard?(id: string): Promise<unknown>;
   /** Decision 0064 (build 11): why the app can't reach the Host it shows, as its own check finds it. */
-  probe?(): Promise<{ kind: ProbeKind } | null> };
+  probe?(): Promise<{ kind: ProbeKind } | null>;
+  /** Decision 0081 (build 12): the app checks the Host now and opens the live workspace if it answers; and whether this Host has a copy on the device. */
+  retry?(): void; offlineCopy?(exists: boolean): void;
+  /** Decision 0081 (build 12): a pick kept for a waiting message across restarts (true, or why not), and what's kept. */
+  keep?(id: string): Promise<true | string>; kept?(): Promise<(NativeFile & { at?: number })[]> };
 /** Decision 0046: the native OpenOx app's bridge; null in a browser. */
 export const nativeShell = () => (window as Window & { openoxNative?: NativeShell }).openoxNative ?? null;

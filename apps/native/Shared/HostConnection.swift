@@ -240,7 +240,8 @@ struct ReachProblem: Equatable {
     }
 }
 
-nonisolated private final class ProbeDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+/// Trusts the Host as the web view does (its pinned CA, if any) and follows no redirects.
+nonisolated final class ProbeDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let origin: URL
     let fingerprint: String?
     private let lock = NSLock()

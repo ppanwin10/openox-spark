@@ -28,6 +28,8 @@ const replies: Record<string, string> = {
 
 type View = { busy: boolean; error?: string | null; messages: { role: string; content: unknown }[] };
 type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; mac?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean;
+  /** Decision 0081: the page's service worker may run (it keeps the offline page). */
+  serviceWorkers?: boolean;
   /** The iPhone app's pickers (build 9): `window.__picks` holds what each pick returns; uploads go to the Host from the page, with progress events. */
   nativeFiles?: boolean;
   /** `window.__frames`: how often the shown screen pictures were decoded or drawn elsewhere, and the lock check's copies decoded (at most at once, in all). */
@@ -190,7 +192,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
     }
 
     const open = async (width: number, options: OpenOptions = {}) => {
-      const context = await browser.newContext({ viewport: { width, height: options.height ?? (width < 600 ? 844 : width < 1100 ? 768 : 860) }, serviceWorkers: "block",
+      const context = await browser.newContext({ viewport: { width, height: options.height ?? (width < 600 ? 844 : width < 1100 ? 768 : 860) }, serviceWorkers: options.serviceWorkers ? "allow" : "block",
         locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", hasTouch: width < 1100, isMobile: width < 600,
         reducedMotion: options.reducedMotion ? "reduce" : "no-preference" });
       if (process.env.OX_ENGINE) context.on("page", page => { page.on("pageerror", error => console.error("PAGEERROR", error.message)); page.on("console", message => { if (message.type() === "error") console.error("CONSOLE-ERROR", message.text()); }); });
@@ -388,8 +390,8 @@ const clearOfHeader = (page: Page) => page.evaluate(() => {
   const presence = document.querySelector<HTMLElement>(".app-presence")!.getBoundingClientRect();
   return { bubble: Math.round(bubble.top), header: Math.round(presence.bottom), clear: bubble.top >= presence.bottom };
 });
-async function until(check: () => Promise<boolean>, what: string) {
-  for (const deadline = Date.now() + 10_000; Date.now() < deadline; await Bun.sleep(50)) if (await check()) return;
+async function until(check: () => Promise<boolean>, what: string, ms = 10_000) {
+  for (const deadline = Date.now() + ms; Date.now() < deadline; await Bun.sleep(50)) if (await check()) return;
   throw new Error(`Timed out waiting for ${what}`);
 }
 
@@ -3295,8 +3297,11 @@ test("App shell CS-03 while the Host is away: \"+\" shows its choices greyed wit
     await page.getByTestId("attach").tap();
     const sheet = page.getByTestId("plus-sheet");
     await sheet.waitFor();
-    expect(await page.getByTestId("plus-note").innerText()).toMatch(/^Available when your (Mac|computer) is back$/);
-    expect(await sheet.locator(".plus-tile, .plus-row").evaluateAll(buttons => buttons.every(button => (button as HTMLButtonElement).disabled))).toBe(true);
+    // Decision 0081 (with its gate): photos and files wait with the message, so only what needs the Host is greyed (Services, the model).
+    const keeping = process.env.OPENOX_OFFLINE_COPY === "1";
+    expect(await page.getByTestId("plus-note").innerText()).toMatch(keeping ? /^Photos and files wait with your message until your (Mac|computer) is back\.$/ : /^Available when your (Mac|computer) is back$/);
+    const greyed = await sheet.locator(".plus-tile, .plus-row").evaluateAll(buttons => buttons.map(button => (button as HTMLButtonElement).disabled));
+    expect([greyed.every(Boolean), greyed.some(Boolean)]).toEqual([!keeping, true]);
     await shot(page, "cs03-plus");
     await page.keyboard.press("Escape");
     await sheet.waitFor({ state: "detached" });
@@ -3580,6 +3585,28 @@ test("App shell WR-02b (decision 0080) the line on any page: read when the page 
     bridgeSend({ type: "power", state: "sleeping", reason: "lid", onPower: true });
     bridgeSend({ type: "power", state: "awake", onPower: true });
     await until(async () => /^Last asleep \d{1,2}:\d{2}\s?(AM|PM)–\d{1,2}:\d{2}\s?(AM|PM) · lid closed$/.test(await page.getByTestId("computer-always-on-line").innerText().catch(() => "")), "Last asleep, live");
+  });
+}, 90_000);
+
+test("App shell WR-02c (decision 0080) a read of the readiness answered after a newer change came on the stream doesn't put the older state back", async () => {
+  await alwaysOnFixture(true, async ({ api, open, bridgeSend, ids }) => {
+    expect((await api("/api/computer/keep-awake", "PUT", { on: true })).status).toBe(200);
+    bridgeSend(ready());
+    await until(async () => (await readinessOf(api)).label === "alwaysOn", "Always on");
+    const page = await open(1280, { hash: `#/c/${ids.main}` });
+    const line = async () => await whereText(page).catch(() => "");
+    await until(async () => await line() === "On App shell fixture · Always on", "Always on, read at the start");
+    // The page's next reads are answered with what the Host said before the change, but only after the change has come on the stream.
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/computer/readiness", async route => { const response = await route.fetch(); await held; await route.fulfill({ response }).catch(() => {}); });
+    await page.reload();
+    await Bun.sleep(1_500);
+    bridgeSend(ready({ loginItem: "notRegistered" }));
+    await until(async () => await line() === "On App shell fixture · Stops if it restarts", "the change, from the stream");
+    release();
+    await Bun.sleep(1_500);
+    expect(await line()).toBe("On App shell fixture · Stops if it restarts");
   });
 }, 90_000);
 
@@ -4297,10 +4324,16 @@ test("App shell CS-19 away, \"+\", reactions, Reply and the microphone say why i
     await page.getByTestId("card-info").click();
     expect(await pressed()).toEqual(["card-info"]);
     await shot(page, "cs19-card-away");
-    // "+": once why, and no menu.
+    // "+": once why, and no menu (decision 0081, with its gate: the menu, as photos and files wait with the message).
     await page.getByTestId("attach").click();
-    await toast(cantNow);
-    expect(await page.locator(".attach-menu").count()).toBe(0);
+    if (process.env.OPENOX_OFFLINE_COPY === "1") {
+      await page.locator(".attach-menu").waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator(".attach-menu").waitFor({ state: "detached" });
+    } else {
+      await toast(cantNow);
+      expect(await page.locator(".attach-menu").count()).toBe(0);
+    }
     // Reactions and Reply on hover.
     const reply = page.locator(".message-part").first();
     await reply.hover();
@@ -5653,3 +5686,732 @@ test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "screen" || !shots)("App sh
     }
   });
 }, 180_000);
+
+// Decision 0081: an offline copy on each device and a queue kept across restarts.
+async function offlineFixture(on: boolean, work: (fixture: Fixture) => Promise<void>) {
+  const prior = process.env.OPENOX_OFFLINE_COPY;
+  if (on) process.env.OPENOX_OFFLINE_COPY = "1"; else delete process.env.OPENOX_OFFLINE_COPY;
+  try { await fixture(true, work); }
+  finally { if (prior === undefined) delete process.env.OPENOX_OFFLINE_COPY; else process.env.OPENOX_OFFLINE_COPY = prior; }
+}
+/** The copy as the page keeps it, read with the page's own key (which can't be exported); null without one. `look`: is this text in it, and in the bytes stored? */
+const storedCopy = (page: Page, look = "") => page.evaluate(async look => {
+  if (!(await indexedDB.databases()).some(db => db.name === "ox-offline")) return null;
+  const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+  try {
+    if (!db.objectStoreNames.contains("keys") || !db.objectStoreNames.contains("data")) return null;
+    const get = <T,>(store: string) => new Promise<T | undefined>((resolve, reject) => { const request = db.transaction(store).objectStore(store).get("copy"); request.onsuccess = () => resolve(request.result as T); request.onerror = () => reject(request.error); });
+    const key = await get<CryptoKey>("keys"), box = await get<{ iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer; at: number }>("data");
+    if (!key || !box) return null;
+    const text = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: box.iv }, key, box.data));
+    const plain = JSON.parse(text) as { entries: [string, { at: number; body: { blocks?: unknown[] } }][]; avatar?: string };
+    return { paths: plain.entries.map(([path]) => path), blocks: Object.fromEntries(plain.entries.filter(([, entry]) => Array.isArray(entry.body?.blocks)).map(([path, entry]) => [path, entry.body.blocks!.length])),
+      exportable: await crypto.subtle.exportKey("raw", key).then(() => true, () => false), extractable: key.extractable,
+      inPlain: look ? text.includes(look) : false, inStored: look ? new TextDecoder("utf-8", { fatal: false }).decode(box.data).includes(look) : false, bytes: box.data.byteLength };
+  } finally { db.close(); }
+}, look);
+/** The page goes to the background, as a phone app does, which writes its copy out at once. */
+const background = (page: Page) => page.evaluate(() => {
+  Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  delete (document as { visibilityState?: string }).visibilityState;
+  document.dispatchEvent(new Event("visibilitychange"));
+});
+const copyAllowed = [/^\/api\/session$/, /^\/api\/settings$/, /^\/api\/identity$/, /^\/api\/conversations$/, /^\/api\/conversations\/main$/, /^\/api\/conversations\/\d+$/,
+  /^\/api\/(?:feed|ideas)(?:\?[^#]*)?$/, /^\/api\/goals$/, /^\/api\/goals\/[A-Za-z0-9_-]+$/, /^\/api\/spaces(?:\?[^#]*)?$/, /^\/api\/spaces\/navigation$/, /^\/api\/library(?:\?[^#]*)?$/,
+  /^\/api\/connectors$/, /^\/api\/computer$/, /^\/api\/computer\/readiness$/, /^\/api\/schedules(?:\?summary=1)?$/, /^\/api\/todos\?summary=1$/];
+const offlinePage = (page: Page) => page.evaluate(() => !!document.querySelector('meta[name="openox-offline"]')).catch(() => false);
+
+/** Every toast a page shows from its next load on, in order (they go by themselves, so they're recorded as they come). */
+async function recordToasts(page: Page) {
+  await page.addInitScript(() => {
+    const seen: string[] = (window as unknown as { toastsSeen: string[] }).toastsSeen = [];
+    new MutationObserver(() => {
+      for (const toast of document.querySelectorAll<HTMLElement>(".toast")) if (!toast.dataset.seen) { toast.dataset.seen = "1"; seen.push(toast.innerText.replace(/\s+/g, " ").replace(/ ?Details$/, "").trim()); }
+    }).observe(document, { childList: true, subtree: true });
+  });
+}
+const toastsSeen = (page: Page) => page.evaluate(() => (window as unknown as { toastsSeen?: string[] }).toastsSeen ?? []);
+
+test("App shell OC-01 (decision 0081) without OPENOX_OFFLINE_COPY nothing is kept: no one-file page, no copy, no offline worker, no Data controls row", async () => {
+  await offlineFixture(false, async ({ api, open, origin, ids }) => {
+    expect((await fetch(`${origin}/offline.html`)).status).toBe(404);
+    expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.offlineCopy).toBeUndefined();
+    const page = await open(1280, { hash: `#/c/${ids.main}`, serviceWorkers: true });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await background(page);
+    await Bun.sleep(2_500);
+    expect(await page.evaluate(async () => ({ copy: (await indexedDB.databases()).some(db => db.name === "ox-offline"), marker: localStorage.getItem("ox.offlineCopy"),
+      worker: localStorage.getItem("ox.offlineWorker"), registrations: (await navigator.serviceWorker.getRegistrations()).length }))).toEqual({ copy: false, marker: null, worker: null, registrations: 0 });
+    await page.goto(page.url().replace(/#.*$/, "#/settings/data"));
+    await page.getByTestId("muse-data-privacy").waitFor();
+    expect(await page.getByTestId("data-device-copy").count()).toBe(0);
+  });
+}, 90_000);
+
+test("App shell OC-12/02/03 (decision 0081) the Host's one-file page; the copy keeps only the allowed reads, encrypted with a key that can't be exported", async () => {
+  await offlineFixture(true, async ({ api, open, origin, ids }) => {
+    // OC-12: one file, its script inside, allowed by hash; no cookie needed, and no user data in it.
+    const response = await fetch(`${origin}/offline.html`);
+    const html = await response.text(), policy = response.headers.get("content-security-policy") ?? "", script = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+    expect([response.status, response.headers.get("cache-control"), /^[0-9a-f]{16}$/.test(response.headers.get("x-openox-build") ?? "")]).toEqual([200, "no-store", true]);
+    expect([html.includes('<meta name="openox-offline" content="1">'), /<script[^>]+src=/.test(html), html.includes('rel="stylesheet"'), script.length > 100_000,
+      policy.includes(`'sha256-${new Bun.CryptoHasher("sha256").update(script).digest("base64")}'`), html.includes("coastal drive")]).toEqual([true, false, false, true, true, false]);
+    expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.offlineCopy).toBe(true);
+    // OC-02: what this device read is kept, and nothing else.
+    const page = await open(1280, { hash: `#/c/${ids.main}` });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    for (const hash of [`#/c/${ids.sides[0]}`, "#/feed", "#/ideas", "#/goals", "#/library", "#/computer"]) {
+      await page.evaluate(hash => { location.hash = hash; }, hash);
+      await Bun.sleep(700);
+    }
+    await background(page);
+    // A sentence from the main chat, to look for in the copy and in the bytes stored.
+    const sentence = /"text":"([^"\\]{24,80})"/.exec(await (await api(`/api/conversations/${ids.main}`)).text())?.[1] ?? "";
+    expect(sentence.length).toBeGreaterThan(23);
+    let copy: Awaited<ReturnType<typeof storedCopy>> = null;
+    const has = (start: string) => !!copy && copy.paths.some(path => path === start || path.startsWith(`${start}?`));
+    await until(async () => { copy = await storedCopy(page, sentence); return has("/api/feed") && has("/api/ideas") && has(`/api/conversations/${ids.sides[0]}`); }, "the copy");
+    const kept = copy!;
+    for (const path of ["/api/session", "/api/settings", "/api/conversations", "/api/conversations/main", `/api/conversations/${ids.main}`, `/api/conversations/${ids.sides[0]}`,
+      "/api/feed", "/api/ideas", "/api/goals", "/api/computer", "/api/identity"]) expect([path, has(path)]).toEqual([path, true]);
+    expect(kept.paths.filter(path => !copyAllowed.some(pattern => pattern.test(path)))).toEqual([]);
+    // Hiding the page saves at once what was read since (the next timed save is 30 s after the last).
+    await page.evaluate(hash => { location.hash = hash; }, `#/c/${ids.sides[1]}`);
+    await page.getByTestId("composer-input").waitFor();
+    await Bun.sleep(1_000);
+    await background(page);
+    await until(async () => (await storedCopy(page))?.paths.includes(`/api/conversations/${ids.sides[1]}`) === true, "saved when hidden", 5_000);
+    // OC-03: only ciphertext is stored, and the key can't be read out.
+    expect([kept.inPlain, kept.inStored, kept.exportable, kept.extractable]).toEqual([true, false, false, false]);
+    expect(await page.evaluate(() => localStorage.getItem("ox.offlineCopy"))).toBe("1");
+  });
+}, 120_000);
+
+test("App shell OC-04 (decision 0081) the copy keeps the chats opened last, each with its newest messages; over the size cap the chats go first", async () => {
+  await offlineFixture(true, async ({ open, ids }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}` });
+    await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ chats: 2, messages: 1, every: 0 })));
+    await page.reload();
+    await page.getByTestId("app-sidebar-title").waitFor();
+    for (const id of [ids.sides[0], ids.sides[1], ids.main]) { await page.evaluate(id => { location.hash = `#/c/${id}`; }, id); await Bun.sleep(700); }
+    await background(page);
+    await until(async () => { const copy = await storedCopy(page); return !!copy && copy.paths.includes(`/api/conversations/${ids.main}`); }, "the copy");
+    const copy = (await storedCopy(page))!;
+    expect(copy.paths.filter(path => /^\/api\/conversations\/\d+$/.test(path))).toEqual([`/api/conversations/${ids.sides[1]}`, `/api/conversations/${ids.main}`]);
+    expect(Object.values(copy.blocks).every(count => count <= 1)).toBe(true);
+    await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ bytes: 1, every: 0 })));
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, ids.sides[0]);
+    await Bun.sleep(700);
+    await background(page);
+    await until(async () => { const copy = await storedCopy(page); return !!copy && !copy.paths.some(path => /^\/api\/conversations\/\d+$/.test(path)); }, "every chat gone over the cap");
+    expect((await storedCopy(page))!.paths).toContain("/api/settings");
+  });
+}, 90_000);
+
+test("App shell OC-05/06 (decision 0081) the Host away: a reload opens the one-file page from the service worker with this device's copy, read-only; once the Host is back the live workspace opens by itself", async () => {
+  await offlineFixture(true, async ({ api, open, ids, stopHost, startHost }) => {
+    const identity = await (await api("/api/identity")).json() as { agent: { revision: number } };
+    expect((await api("/api/identity", "PATCH", { expectedRevision: identity.agent.revision, name: "Juniper" })).status).toBe(200);
+    const page = await open(390, { hash: `#/c/${ids.main}`, serviceWorkers: true, phone: true });
+    await page.getByTestId("app-menu-button").waitFor();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    for (const hash of [`#/c/${ids.sides[0]}`, "#/feed", `#/c/${ids.main}`]) { await page.evaluate(hash => { location.hash = hash; }, hash); await Bun.sleep(800); }
+    await background(page);
+    const has = (copy: Awaited<ReturnType<typeof storedCopy>>, start: string) => !!copy && copy.paths.some(path => path === start || path.startsWith(`${start}?`));
+    await until(async () => { const copy = await storedCopy(page); return has(copy, "/api/feed") && has(copy, `/api/conversations/${ids.sides[0]}`); }, "the copy");
+    const sentence = /"text":"([^"\\]{24,80})"/.exec(await (await api(`/api/conversations/${ids.main}`)).text())?.[1] ?? "";
+    await recordToasts(page);
+    // The app's own check answers slowly (a sleeping Mac makes it wait); the pill doesn't wait for it. It's held back for the whole offline start, so going
+    // live below is the stream's doing.
+    await page.route("**/api/health", async route => { await Bun.sleep(5_000); await route.abort().catch(() => {}); });
+    stopHost();
+    await page.reload();
+    await until(async () => await offlinePage(page), "the one-file page");
+    await until(async () => (await page.locator("main").innerText().catch(() => "")).includes(sentence.slice(0, 20)), "the main chat from the copy");
+    // The Host couldn't be reached at launch, so the pill says so (with the copy's time) as soon as the copy shows, before the app's slow check answers and
+    // without 0064's "Reconnecting…" first.
+    const pill = (await page.getByTestId("connection-pill").innerText().catch(() => "")).replace(/\s+/g, " ");
+    expect(pill).toMatch(/^Can't reach your Mac Showing the copy from \d{1,2}:\d{2}\s?(AM|PM)$/);
+    // The agent's own name, from the copy (its identity document isn't kept).
+    await until(async () => (await page.getByTestId("agent-presence-name").innerText().catch(() => "")) === "Juniper", "the agent's name offline");
+    expect(await page.getByTestId("muse-identity-status").isVisible().catch(() => false)).toBe(false);
+    await shot(page, "oc05-offline-main-390");
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, ids.sides[1]);
+    await Bun.sleep(1_500);
+    // A chat this device never read waits for the Host, calmly.
+    await page.getByTestId("conversation-needs-host").waitFor();
+    expect([await page.getByTestId("conversation-needs-host").innerText(), await page.getByTestId("conversation-load-error").count()]).toEqual(["Available when your Mac is back", 0]);
+    await shot(page, "oc05-offline-unopened-390");
+    await page.evaluate(() => { location.hash = "#/feed"; });
+    await Bun.sleep(1_500);
+    expect(await page.getByTestId("discovery-prompt").isVisible().catch(() => false) || (await page.locator("main").innerText()).includes("YOUR FEED PROMPT")).toBe(true);
+    // The pill's second line (the copy's time) covers no page title either (0064, CS-13).
+    expect(await page.evaluate(() => {
+      const pill = document.querySelector('[data-testid="connection-pill"]')!.getBoundingClientRect();
+      const heading = [...document.querySelectorAll<HTMLElement>(".muse-discovery-page h1, .page h1, main h1")].find(element => element.getBoundingClientRect().height > 0);
+      return !!heading && heading.getBoundingClientRect().top >= pill.bottom - 1;
+    })).toBe(true);
+    await shot(page, "oc05-offline-feed-390");
+    await page.getByTestId("connection-pill").click();
+    await until(async () => (await page.getByTestId("connection-still-works").innerText().catch(() => "")).includes("copy kept on this"), "the card says it's the copy");
+    await shot(page, "oc05-offline-card-390");
+    // No toasts: what the copy doesn't have, and what's put off till the Host is back, are the pill's to say.
+    expect(await toastsSeen(page)).toEqual([]);
+    await startHost();
+    for (const end = Date.now() + 25_000; Date.now() < end && await offlinePage(page); await Bun.sleep(300)) {}
+    expect(await offlinePage(page)).toBe(false);
+    await page.getByTestId("app-menu-button").waitFor();
+  });
+}, 150_000);
+
+test("App shell OC-10/11 (decision 0081) Data controls shows this device's copy and clears it (then an offline start has nothing to show); signing out wipes it too", async () => {
+  await offlineFixture(true, async ({ open, ids, stopHost, startHost }) => {
+    const saved = async (page: Page) => { await background(page); await until(async () => !!(await storedCopy(page)), "a copy"); };
+    const page = await open(1280, { hash: `#/c/${ids.main}`, serviceWorkers: true });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await saved(page);
+    // OC-10: the size and when, then Clear (asked first).
+    await page.evaluate(() => { location.hash = "#/settings/data"; });
+    await page.getByTestId("data-device-copy").waitFor();
+    await until(async () => /^\d+(\.\d)? (KB|MB) · updated /.test(await page.getByTestId("data-copy-meta").innerText().catch(() => "")), "its size and time");
+    await shot(page, "oc10-data-controls-1280");
+    await page.getByTestId("data-copy-clear").click();
+    await page.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
+    await until(async () => await storedCopy(page) === null && await page.evaluate(() => localStorage.getItem("ox.offlineCopy")) === null, "the copy cleared");
+    await until(async () => await page.getByTestId("data-copy-meta").innerText() === "Nothing kept yet", "nothing kept");
+    expect(await page.getByTestId("data-copy-clear").isVisible()).toBe(false);
+    // Clearing isn't turning it off: what the page reads from then on is kept again (as the dialog says).
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, ids.sides[0]);
+    await page.getByTestId("composer-input").waitFor();
+    await until(async () => { await background(page); return (await storedCopy(page))?.paths.includes(`/api/conversations/${ids.sides[0]}`) === true; }, "kept again after Clear");
+    await page.evaluate(() => { location.hash = "#/settings/data"; });
+    await page.getByTestId("data-copy-clear").click();
+    await page.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
+    await until(async () => await storedCopy(page) === null, "cleared again");
+    // With nothing kept, an offline start says so, instead of an empty workspace.
+    stopHost();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    expect(await storedCopy(page)).toBe(null);
+    await page.reload();
+    await page.getByTestId("offline-no-copy").waitFor();
+    expect(await page.getByTestId("offline-no-copy").innerText()).toContain("Nothing from it is kept on this device yet.");
+    await startHost();
+    for (const end = Date.now() + 25_000; Date.now() < end && await offlinePage(page); await Bun.sleep(300)) {}
+    expect(await offlinePage(page)).toBe(false);
+    // OC-11: signing out wipes it.
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await saved(page);
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    await page.getByTestId("muse-settings-logout").click();
+    await page.getByTestId("dialog").locator('button[type="submit"]').click();
+    await until(async () => await storedCopy(page) === null, "the copy gone after signing out");
+  });
+}, 150_000);
+
+test("App shell OC-11b (decision 0081) a device the Host revokes keeps nothing of it: the copy goes at its next request", async () => {
+  await offlineFixture(true, async ({ open, ids }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}` });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await background(page);
+    await until(async () => !!(await storedCopy(page)), "a copy");
+    // The browser here is this computer's own entry, which can't be revoked; its next read answers as a revoked device's would.
+    await page.route(`**/api/conversations/${ids.sides[0]}`, route => route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: "Device revoked" }) }));
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, ids.sides[0]);
+    await until(async () => await storedCopy(page) === null && await page.evaluate(() => localStorage.getItem("ox.offlineCopy")) === null, "the copy gone once revoked");
+  });
+}, 90_000);
+
+test("App shell OC-07/08/09 (decision 0081) while the Host is away, photos and files wait with a message across reloads and an offline start (25 MB in all); once it's back each file is sent once, then the message, once", async () => {
+  await offlineFixture(true, async ({ api, open, ids, stopHost, startHost }) => {
+    const chat = ids.sides[0];
+    const page = await open(1280, { hash: `#/c/${chat}`, serviceWorkers: true });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await background(page);
+    await until(async () => (await storedCopy(page))?.paths.includes(`/api/conversations/${chat}`) === true, "the copy");
+    await recordToasts(page);
+    stopHost();
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start");
+    await page.getByTestId("composer").waitFor();
+    await Bun.sleep(1_500);
+    expect(await toastsSeen(page)).toEqual([]);
+    // With the sidebar open, the pill is centred under the chat's header, over the main column.
+    const centres = await page.evaluate(() => [".connection-pill", ".shell.app-shell > .main"].map(selector => {
+      const box = document.querySelector(selector)!.getBoundingClientRect();
+      return Math.round(box.left + box.width / 2);
+    }));
+    expect(Math.abs(centres[0]! - centres[1]!)).toBeLessThanOrEqual(1);
+    // OC-08: over 25 MB in all is refused, and nothing is kept.
+    await page.getByTestId("attach-input").setInputFiles({ name: "big.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(26 * 1024 * 1024, 1) });
+    await until(async () => (await page.locator(".toast").allInnerTexts().catch(() => [] as string[])).some(text => text.includes("limited to 25 MB in all")), "the limit");
+    expect(await page.getByTestId("attachment-chip").count()).toBe(0);
+    // OC-07: a photo and a PDF wait with the message, across reloads.
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    await page.getByTestId("attach-input").setInputFiles([{ name: "beach.png", mimeType: "image/png", buffer: png }, { name: "plan.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n%offline test\n") }]);
+    await until(async () => await page.getByTestId("attachment-chip").count() === 2, "two files kept");
+    const words = `Waiting with files ${Date.now()}`;
+    await page.getByTestId("composer-input").fill(words);
+    await page.getByTestId("send").click();
+    const queued = page.getByTestId("queued-message");
+    await until(async () => await queued.count() === 1 && await queued.getByTestId("kept-file").count() === 2, "the message waits with its files");
+    expect(await queued.getByTestId("queued-status").innerText()).toContain("Waiting to send");
+    await shot(page, "oc07-waiting-with-files-1280");
+    expect(await toastsSeen(page)).toEqual(["Files waiting to be sent are limited to 25 MB in all. With these they'd come to 26.0 MB."]);
+    for (let reload = 0; reload < 2; reload++) {
+      await page.reload();
+      await until(async () => await offlinePage(page) && await queued.count() === 1 && await queued.getByTestId("kept-file").count() === 2, "still waiting after a reload");
+    }
+    // OC-09: the files go, then the send fails once (the Host goes again for a moment): the files aren't sent twice.
+    const uploads: string[] = [];
+    page.on("request", request => { if (request.method() === "POST" && request.url().includes("/attachments?name=")) uploads.push(decodeURIComponent(request.url().split("name=")[1]!)); });
+    let failedOnce = false;
+    await page.route(`**/api/conversations/${chat}/messages`, route => { if (!failedOnce && route.request().method() === "POST") { failedOnce = true; return route.abort("failed"); } return route.continue(); });
+    await startHost();
+    for (const end = Date.now() + 25_000; Date.now() < end && await offlinePage(page); await Bun.sleep(300)) {}
+    expect(await offlinePage(page)).toBe(false);
+    const view = async () => await (await api(`/api/conversations/${chat}`)).text();
+    for (const end = Date.now() + 60_000; Date.now() < end && !(await view()).includes(words); await Bun.sleep(500)) {}
+    const sent = await view();
+    expect([failedOnce, sent.split(words).length - 1 >= 1, sent.includes("beach.png"), sent.includes("plan.pdf")]).toEqual([true, true, true, true]);
+    expect(uploads.sort()).toEqual(["beach.png", "plan.pdf"]);
+    await until(async () => await page.getByTestId("queued-message").count() === 0, "nothing waiting");
+    // What was sent from the queue isn't carried back into the message box.
+    expect([await page.getByTestId("composer-input").inputValue(), await page.getByTestId("attachment-chip").count()]).toEqual(["", 0]);
+    // Nothing kept is left behind.
+    expect(await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      try { return db.objectStoreNames.contains("files") ? await new Promise<number>((resolve, reject) => { const request = db.transaction("files").objectStore("files").count(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }) : 0; }
+      finally { db.close(); }
+    })).toBe(0);
+  });
+}, 180_000);
+
+test("App shell OC-07b (decision 0081) a waiting file is deleted when it's removed; Cancel brings back the message with the files still kept; a file that's gone says so (no Retry); kept files nothing will send are deleted", async () => {
+  await offlineFixture(true, async ({ open, ids, stopHost, startHost }) => {
+    const chat = ids.sides[0];
+    const page = await open(390, { hash: `#/c/${chat}`, serviceWorkers: true, phone: true });
+    await page.getByTestId("app-menu-button").waitFor();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await background(page);
+    await until(async () => (await storedCopy(page))?.paths.includes(`/api/conversations/${chat}`) === true, "the copy");
+    stopHost();
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start");
+    await page.getByTestId("composer-input").waitFor();
+    const keptIds = () => page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      try { return await new Promise<string[]>((resolve, reject) => { const request = db.transaction("files").objectStore("files").getAllKeys(); request.onsuccess = () => resolve(request.result.map(String)); request.onerror = () => reject(request.error); }); }
+      finally { db.close(); }
+    });
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    const attach = async (name: string) => {
+      await page.getByTestId("attach-input").setInputFiles({ name, mimeType: "image/png", buffer: png });
+      await until(async () => (await page.getByTestId("attachment-chip").allInnerTexts()).some(text => text.includes(name)), `${name} kept`);
+    };
+    // Removed from the message box: deleted from this device.
+    await attach("first.png");
+    expect((await keptIds()).length).toBe(1);
+    await page.getByTestId("remove-attachment").click();
+    await until(async () => (await keptIds()).length === 0, "the removed file deleted");
+    // Cancel: the words and the file come back to the message box.
+    await attach("second.png");
+    const words = `Cancelled with a file ${Date.now()}`;
+    await page.getByTestId("composer-input").fill(words);
+    await page.getByTestId("send").click();
+    const queued = page.getByTestId("queued-message");
+    await until(async () => await queued.count() === 1 && await queued.getByTestId("kept-file").count() === 1, "waiting with its file");
+    await queued.getByTestId("queued-cancel").click();
+    await until(async () => await page.getByTestId("composer-input").inputValue() === words && await page.getByTestId("attachment-chip").count() === 1, "the message back in the box");
+    expect([await queued.count(), (await keptIds()).length]).toEqual([0, 1]);
+    // Sent again, but its file is gone from this device by the time the Host is back: it says so, and offers no Retry.
+    await page.getByTestId("send").click();
+    await until(async () => await queued.count() === 1, "waiting again");
+    await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      try { await new Promise<void>((resolve, reject) => { const transaction = db.transaction("files", "readwrite"); transaction.objectStore("files").clear(); transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error); }); }
+      finally { db.close(); }
+    });
+    await startHost();
+    for (const end = Date.now() + 25_000; Date.now() < end && await offlinePage(page); await Bun.sleep(300)) {}
+    expect(await offlinePage(page)).toBe(false);
+    await until(async () => (await queued.getByTestId("queued-status").innerText().catch(() => "")).includes("no longer on this device"), "the reason", 30_000);
+    expect([await queued.getByTestId("queued-status").innerText(), await queued.getByTestId("queued-retry").count()])
+      .toEqual(["A file of this message is no longer on this device. Cancel the message, then add the file again.\nCancel", 0]);
+    await shot(page, "oc07b-file-gone-390");
+    await queued.getByTestId("queued-cancel").click();
+    await until(async () => await page.getByTestId("composer-input").inputValue() === words, "the words back");
+    await Bun.sleep(500);
+    expect(await page.getByTestId("attachment-chip").count()).toBe(0);
+    // Kept files nothing names are deleted at the next start, once they're 10 minutes old (another tab may be holding a newer one).
+    await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const transaction = db.transaction("files", "readwrite"), store = transaction.objectStore("files");
+          for (const [id, at] of [[`${Date.now() - 11 * 60_000}-${crypto.randomUUID()}`, Date.now() - 11 * 60_000], [`${Date.now()}-${crypto.randomUUID()}`, Date.now()]] as const)
+            store.put({ iv: new Uint8Array(12), data: new ArrayBuffer(8), name: "orphan.png", type: "image/png", size: 8, at }, id);
+          transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error);
+        });
+      } finally { db.close(); }
+    });
+    expect((await keptIds()).length).toBe(2);
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    await until(async () => (await keptIds()).length === 1, "the old one deleted");
+    expect(Date.now() - Number((await keptIds())[0]!.split("-")[0])).toBeLessThan(5 * 60_000);
+  });
+}, 180_000);
+
+test("App shell OC-11c (decision 0081) a workspace reset (here from another device) wipes this device's copy of the old workspace", async () => {
+  await offlineFixture(true, async ({ api, open, ids }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}` });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    const sentence = /"text":"([^"\\]{24,80})"/.exec(await (await api(`/api/conversations/${ids.main}`)).text())?.[1] ?? "";
+    expect(sentence.length).toBeGreaterThan(23);
+    await background(page);
+    await until(async () => (await storedCopy(page, sentence))?.inPlain === true, "a copy with the main chat");
+    const reloaded = page.waitForEvent("load", { timeout: 30_000 }).then(() => true, () => false);
+    // A Host still busy with something just started (409) is asked again, as a person would.
+    let preparing = await api("/api/data-controls/resets", "POST", { requestId: crypto.randomUUID() });
+    for (const end = Date.now() + 15_000; preparing.status === 409 && Date.now() < end;) {
+      await Bun.sleep(500);
+      preparing = await api("/api/data-controls/resets", "POST", { requestId: crypto.randomUUID() });
+    }
+    expect(preparing.status).toBe(201);
+    const prepared = await preparing.json() as { requestId: string; confirmationId: string; inventory: unknown; profileId: string; epoch: number };
+    const reset = await api(`/api/data-controls/resets/${prepared.requestId}/confirm`, "POST", { confirmationId: prepared.confirmationId, inventory: prepared.inventory,
+      profileId: prepared.profileId, epoch: prepared.epoch, confirm: true, phrase: "RESET" });
+    expect(reset.status).toBe(200);
+    // The page hears of the new workspace, deletes the copy and reloads (into Data controls); what it keeps from then on is the new workspace's.
+    expect(await reloaded).toBe(true);
+    // Before the new page saves anything (2 s after its first read at the soonest), the old copy is already gone.
+    const right = await storedCopy(page, sentence);
+    expect(right === null || right.inPlain === false).toBe(true);
+    await page.getByTestId("data-device-copy").waitFor();
+    expect(await page.evaluate(() => location.hash)).toBe("#/settings/data");
+    await background(page);
+    await Bun.sleep(1_000);
+    const after = await storedCopy(page, sentence);
+    expect(after === null || after.inPlain === false).toBe(true);
+  });
+}, 90_000);
+
+test("App shell OC-05b (decision 0081) in an offline start, every page and Settings section this device never read says it's there when the Mac is back: no raw error, no toast", async () => {
+  await offlineFixture(true, async ({ open, ids, stopHost }) => {
+    const page = await open(390, { hash: `#/c/${ids.main}`, serviceWorkers: true, phone: true });
+    await page.getByTestId("app-menu-button").waitFor();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await background(page);
+    await until(async () => !!(await storedCopy(page)), "the copy");
+    await recordToasts(page);
+    stopHost();
+    await page.reload();
+    await until(async () => await offlinePage(page), "the one-file page");
+    const raw = /Not in this device|can't be reached right now|Failed to fetch|Load failed|NetworkError|HostAway|NotCopied/;
+    const seen: [string, string][] = [];
+    for (const hash of ["#/library", "#/goals", "#/ideas", "#/connectors", "#/feed", "#/settings/general", "#/settings/models", "#/settings/permissions",
+      "#/settings/profile", "#/settings/secrets", "#/settings/services", "#/settings/connectors", "#/settings/connections", "#/settings/data"]) {
+      await page.evaluate(hash => { location.hash = hash; }, hash);
+      await Bun.sleep(1_500);
+      const text = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
+      seen.push([hash, raw.exec(text)?.[0] ?? "ok"]);
+      if (["#/connectors", "#/settings/permissions"].includes(hash)) await shot(page, `oc05b-${hash.slice(2).replace("/", "-")}-390`);
+    }
+    expect(seen.filter(([, found]) => found !== "ok")).toEqual([]);
+    expect(await page.locator("body").innerText()).toContain("Not available right now. It'll be here when your Mac is back.");
+    expect(await toastsSeen(page)).toEqual([]);
+  });
+}, 120_000);
+
+test("App shell OC-11d (decision 0081) a device the Host no longer knows keeps nothing: told on opening (revoked while closed) or by its stream (signed out elsewhere), the copy goes and nothing more is kept", async () => {
+  await offlineFixture(true, async ({ open, ids, stopHost, startHost }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}` });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await background(page);
+    await until(async () => !!(await storedCopy(page)), "a copy");
+    // Revoked while closed: the next live start hears "not paired" from /api/session (a 200, not a 401).
+    const unpaired = (route: import("../../../../../apps/linux/node_modules/playwright-core").Route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ paired: false, device: null }) });
+    await page.evaluate(() => { localStorage.setItem("ox.live-carry", "{}"); localStorage.setItem("ox.queue.host.profile", "[]"); });
+    await page.route("**/api/session", unpaired);
+    await page.reload();
+    await until(async () => await storedCopy(page) === null && await page.evaluate(() => localStorage.getItem("ox.offlineCopy")) === null, "the copy gone at the start");
+    // Messages waiting to be sent and what was being written offline go with it.
+    expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("ox.queue.") || key === "ox.live-carry"))).toEqual([]);
+    await background(page);
+    await Bun.sleep(2_500);
+    expect(await storedCopy(page)).toBe(null);
+    // Signed out while open: the stream drops, the session says so, and the copy goes (and isn't written back from what the page still holds).
+    await page.unroute("**/api/session");
+    await page.reload();
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await background(page);
+    await until(async () => !!(await storedCopy(page)), "a copy again");
+    await page.route("**/api/session", unpaired);
+    stopHost();
+    await startHost();
+    await until(async () => await storedCopy(page) === null && await page.evaluate(() => localStorage.getItem("ox.offlineCopy")) === null, "the copy gone once the stream says so", 30_000);
+    await background(page);
+    await Bun.sleep(2_500);
+    expect(await storedCopy(page)).toBe(null);
+  });
+}, 150_000);
+
+test("App shell OC-11e (decision 0081) an offline start of a device revoked meanwhile: its stream is refused, the app's check reaches the Host, and the live page finds out and keeps nothing", async () => {
+  await offlineFixture(true, async ({ open, ids, stopHost, startHost }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}`, serviceWorkers: true });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await until(async () => { await background(page); return !!(await storedCopy(page)); }, "a copy");
+    stopHost();
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start");
+    // Revoked meanwhile: the stream is refused (no "ready"), and the session says so.
+    await page.route("**/api/events*", route => route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: "Device revoked" }) }));
+    await page.route("**/api/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ paired: false, device: null }) }));
+    await startHost();
+    for (const end = Date.now() + 30_000; Date.now() < end && await offlinePage(page); await Bun.sleep(300)) {}
+    expect(await offlinePage(page)).toBe(false);
+    await until(async () => await storedCopy(page) === null && await page.evaluate(() => localStorage.getItem("ox.offlineCopy")) === null, "the copy gone on the live page", 20_000);
+  });
+}, 150_000);
+
+test("App shell OC-07c (decision 0081) files kept while the Host was away go with a message sent after it's back; going live from an offline start keeps the message box; two tabs upload a kept file once", async () => {
+  await offlineFixture(true, async ({ api, open, ids, stopHost, startHost }) => {
+    const chat = ids.sides[0];
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    const page = await open(1280, { hash: `#/c/${chat}`, serviceWorkers: true });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await background(page);
+    await until(async () => (await storedCopy(page))?.paths.includes(`/api/conversations/${chat}`) === true, "the copy");
+    const view = async () => await (await api(`/api/conversations/${chat}`)).text();
+    // Away in a live page: a photo kept; back before Send: Send uploads it, then the message goes at once.
+    stopHost();
+    for (const end = Date.now() + 20_000; Date.now() < end && !/Can't reach|isn't running/.test(await page.getByTestId("connection-pill").innerText().catch(() => "")); await Bun.sleep(300)) {}
+    await page.getByTestId("attach-input").setInputFiles({ name: "kept-then-back.png", mimeType: "image/png", buffer: png });
+    await until(async () => (await page.getByTestId("attachment-chip").allInnerTexts()).some(text => text.includes("kept-then-back.png")), "the photo kept");
+    await startHost();
+    for (const end = Date.now() + 20_000; Date.now() < end && await page.getByTestId("connection-pill").count(); await Bun.sleep(300)) {}
+    const words = `Sent once it was back ${Date.now()}`;
+    await page.getByTestId("composer-input").fill(words);
+    await page.getByTestId("send").click();
+    for (const end = Date.now() + 10_000; Date.now() < end && !(await view()).includes(words); await Bun.sleep(300)) {}
+    const sent = await view();
+    expect([sent.includes(words), sent.includes("kept-then-back.png"), await page.getByTestId("queued-message").count()]).toEqual([true, true, 0]);
+    // A reply too: started while the Host answers, a photo kept while it's away, sent once it's back: the photo reaches the Host first, never a kept path.
+    const part = page.locator(".message-part").first();
+    await part.hover();
+    await part.getByTestId("message-reply").click();
+    await page.getByTestId("reply-draft").waitFor();
+    stopHost();
+    for (const end = Date.now() + 20_000; Date.now() < end && !/Can't reach|isn't running/.test(await page.getByTestId("connection-pill").innerText().catch(() => "")); await Bun.sleep(300)) {}
+    await page.getByTestId("attach-input").setInputFiles({ name: "reply-photo.png", mimeType: "image/png", buffer: png });
+    await until(async () => (await page.getByTestId("attachment-chip").allInnerTexts()).some(text => text.includes("reply-photo.png")), "the reply's photo kept");
+    await startHost();
+    for (const end = Date.now() + 20_000; Date.now() < end && await page.getByTestId("connection-pill").count(); await Bun.sleep(300)) {}
+    const replyWords = `A reply with a photo ${Date.now()}`;
+    await page.getByTestId("composer-input").fill(replyWords);
+    await page.getByTestId("send").click();
+    for (const end = Date.now() + 10_000; Date.now() < end && !(await view()).includes(replyWords); await Bun.sleep(300)) {}
+    const replied = await view();
+    expect([replied.includes(replyWords), replied.includes("reply-photo.png"), replied.includes("kept:")]).toEqual([true, true, false]);
+    // An offline start: what's being written (and a kept photo) is in the live page's message box once the Host is back.
+    await background(page);
+    stopHost();
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start");
+    const draft = `Still writing ${Date.now()}`;
+    await page.getByTestId("composer-input").fill(draft);
+    await page.getByTestId("attach-input").setInputFiles({ name: "carried.png", mimeType: "image/png", buffer: png });
+    await until(async () => await page.getByTestId("attachment-chip").count() === 1, "the photo kept offline");
+    await Bun.sleep(2_500);
+    await startHost();
+    for (const end = Date.now() + 30_000; Date.now() < end && await offlinePage(page); await Bun.sleep(300)) {}
+    expect(await offlinePage(page)).toBe(false);
+    await until(async () => await page.getByTestId("composer-input").inputValue().catch(() => "") === draft
+      && (await page.getByTestId("attachment-chip").allInnerTexts().catch(() => [] as string[])).some(text => text.includes("carried.png")), "the message box carried over");
+    await page.getByTestId("send").click();
+    for (const end = Date.now() + 10_000; Date.now() < end && !(await view()).includes(draft); await Bun.sleep(300)) {}
+    expect([(await view()).includes(draft), (await view()).includes("carried.png")]).toEqual([true, true]);
+    // Two tabs of one browser: the queue and kept files are shared, and only one tab sends them.
+    const other = await page.context().newPage();
+    await other.goto(page.url());
+    await other.getByTestId("app-sidebar-title").waitFor();
+    const uploads: string[] = [];
+    for (const tab of [page, other]) tab.on("request", request => { if (request.method() === "POST" && request.url().includes("/attachments?name=")) uploads.push(decodeURIComponent(request.url().split("name=")[1]!)); });
+    stopHost();
+    for (const end = Date.now() + 20_000; Date.now() < end && !/Can't reach|isn't running/.test(await page.getByTestId("connection-pill").innerText().catch(() => "")); await Bun.sleep(300)) {}
+    await page.getByTestId("attach-input").setInputFiles({ name: "two-tabs.png", mimeType: "image/png", buffer: png });
+    await until(async () => (await page.getByTestId("attachment-chip").allInnerTexts()).some(text => text.includes("two-tabs.png")), "kept");
+    const queuedWords = `Two tabs ${Date.now()}`;
+    await page.getByTestId("composer-input").fill(queuedWords);
+    await page.getByTestId("send").click();
+    await until(async () => await page.getByTestId("queued-message").count() === 1, "waiting");
+    await startHost();
+    for (const end = Date.now() + 40_000; Date.now() < end && !(await view()).includes(queuedWords); await Bun.sleep(400)) {}
+    await Bun.sleep(3_000);
+    const final = await view();
+    expect([(await userTexts(api, chat)).filter(text => text.includes(queuedWords)).length, uploads.filter(name => name === "two-tabs.png").length,
+      final.includes("two-tabs (2).png")]).toEqual([1, 1, false]);
+  });
+}, 240_000);
+
+test("App shell OC-02b (decision 0081) the copy shows the agent's name offline; a temporary chat isn't kept, and a chat deleted on the Host goes from the copy", async () => {
+  await offlineFixture(true, async ({ api, open, ids }) => {
+    const identity = await (await api("/api/identity")).json() as { agent: { revision: number }; soul: { revision: string } };
+    expect((await api("/api/identity", "PATCH", { expectedRevision: identity.agent.revision, name: "Juniper" })).status).toBe(200);
+    // The agent's identity document is never kept on a device (0081 point 1).
+    const soul = "Juniper keeps a quiet lighthouse journal every evening.";
+    expect((await api("/api/identity/soul", "PUT", { expectedSourceRevision: identity.soul.revision, text: soul })).status).toBe(200);
+    const temporary = ((await (await api("/api/conversations", "POST", { temporary: true })).json()) as { id: number }).id;
+    const page = await open(1280, { hash: `#/c/${ids.sides[1]}`, serviceWorkers: true });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    const has = async (path: string) => (await storedCopy(page))?.paths.includes(path) === true;
+    // A temporary chat read, with the chats list not read again meanwhile (that would leave it out anyway): it isn't kept.
+    await page.route(/\/api\/conversations$/, route => route.request().method() === "GET" ? route.abort() : route.continue());
+    await page.evaluate(hash => { location.hash = hash; }, `#/c/${temporary}`);
+    await until(async () => (await page.locator("main").innerText().catch(() => "")).length > 0 && await page.getByTestId("composer-input").count() > 0, "the temporary chat");
+    await Bun.sleep(400);
+    await until(async () => { await background(page); return !!(await storedCopy(page)); }, "saved");
+    expect(await has(`/api/conversations/${temporary}`)).toBe(false);
+    await page.unroute(/\/api\/conversations$/);
+    for (const hash of [`#/c/${ids.sides[2]}`, `#/c/${ids.main}`]) { await page.evaluate(hash => { location.hash = hash; }, hash); await Bun.sleep(900); }
+    await background(page);
+    await until(async () => await has(`/api/conversations/${ids.sides[1]}`) && await has(`/api/conversations/${ids.sides[2]}`) && await has("/api/identity"), "the copy");
+    expect(await has(`/api/conversations/${temporary}`)).toBe(false);
+    expect((await storedCopy(page, soul))?.inPlain).toBe(false);
+    // Deleted on the Host (from another device): read again here (with the chats list not read meanwhile), it's gone from the copy too.
+    expect((await api(`/api/conversations/${ids.sides[1]}`, "DELETE")).status).toBeLessThan(300);
+    await page.route(/\/api\/conversations$/, route => route.request().method() === "GET" ? route.abort() : route.continue());
+    await page.evaluate(hash => { location.hash = hash; }, `#/c/${ids.sides[1]}`);
+    await Bun.sleep(1_200);
+    await until(async () => { await background(page); return !(await has(`/api/conversations/${ids.sides[1]}`)); }, "the deleted chat gone from the copy");
+    await page.unroute(/\/api\/conversations$/);
+    // Deleted on another device and not opened here again: it goes once the chats list is read.
+    expect((await api(`/api/conversations/${ids.sides[2]}`, "DELETE")).status).toBeLessThan(300);
+    await until(async () => !(await page.locator('[data-testid="app-section-side"] .row-title').allInnerTexts()).includes("Big Sur weekend"), "the list without it");
+    await background(page);
+    await until(async () => !(await has(`/api/conversations/${ids.sides[2]}`)), "the chat deleted elsewhere gone from the copy");
+  });
+}, 120_000);
+
+test("App shell OC-10b (decision 0081) Clear deletes the copy but not the files of messages still waiting: once the Host is back the message goes with them", async () => {
+  await offlineFixture(true, async ({ api, open, ids, stopHost, startHost }) => {
+    const chat = ids.sides[0];
+    const page = await open(1280, { hash: `#/c/${chat}` });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await until(async () => { await background(page); return !!(await storedCopy(page)); }, "a copy");
+    stopHost();
+    for (const end = Date.now() + 20_000; Date.now() < end && !/Can't reach|isn't running/.test(await page.getByTestId("connection-pill").innerText().catch(() => "")); await Bun.sleep(300)) {}
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    await page.getByTestId("attach-input").setInputFiles({ name: "kept-through-clear.png", mimeType: "image/png", buffer: png });
+    await until(async () => (await page.getByTestId("attachment-chip").allInnerTexts()).some(text => text.includes("kept-through-clear.png")), "kept");
+    const words = `Through Clear ${Date.now()}`;
+    await page.getByTestId("composer-input").fill(words);
+    await page.getByTestId("send").click();
+    await until(async () => await page.getByTestId("queued-message").count() === 1, "waiting");
+    await page.evaluate(() => { location.hash = "#/settings/data"; });
+    // While the Host is away, this device's copy can still be seen and cleared (it's this device's own).
+    await page.getByTestId("data-copy-clear").waitFor();
+    await shot(page, "oc10b-data-controls-away-1280");
+    await page.getByTestId("data-copy-clear").click();
+    await page.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
+    await until(async () => await storedCopy(page) === null, "the copy cleared");
+    expect(await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      try { return await new Promise<number>((resolve, reject) => { const request = db.transaction("files").objectStore("files").count(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
+      finally { db.close(); }
+    })).toBe(1);
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, chat);
+    await startHost();
+    const view = async () => await (await api(`/api/conversations/${chat}`)).text();
+    for (const end = Date.now() + 40_000; Date.now() < end && !(await view()).includes(words); await Bun.sleep(400)) {}
+    const sent = await view();
+    expect([sent.includes(words), sent.includes("kept-through-clear.png"), (await userTexts(api, chat)).filter(text => text.includes(words)).length]).toEqual([true, true, 1]);
+  });
+}, 120_000);
+
+test("App shell OC-01b (decision 0081) the gate turned off: the copy and kept files no message names go at once, a waiting message still goes with its file, then nothing is left", async () => {
+  await offlineFixture(true, async ({ api, open, ids, stopHost, startHost }) => {
+    const chat = ids.sides[0];
+    const page = await open(1280, { hash: `#/c/${chat}` });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await until(async () => { await background(page); return !!(await storedCopy(page)); }, "a copy");
+    stopHost();
+    for (const end = Date.now() + 20_000; Date.now() < end && !/Can't reach|isn't running/.test(await page.getByTestId("connection-pill").innerText().catch(() => "")); await Bun.sleep(300)) {}
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    await page.getByTestId("attach-input").setInputFiles({ name: "gate-off.png", mimeType: "image/png", buffer: png });
+    await until(async () => (await page.getByTestId("attachment-chip").allInnerTexts()).some(text => text.includes("gate-off.png")), "kept");
+    const words = `Sent after the gate went off ${Date.now()}`;
+    await page.getByTestId("composer-input").fill(words);
+    await page.getByTestId("send").click();
+    await until(async () => await page.getByTestId("queued-message").count() === 1, "waiting");
+    const keys = () => page.evaluate(async () => {
+      if (!(await indexedDB.databases()).some(db => db.name === "ox-offline")) return null;
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      try { return await new Promise<string[]>((resolve, reject) => { const request = db.transaction("files").objectStore("files").getAllKeys(); request.onsuccess = () => resolve(request.result.map(String)); request.onerror = () => reject(request.error); }); }
+      finally { db.close(); }
+    });
+    // A file kept long ago that no message names (its page closed before sending).
+    await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      try { await new Promise<void>((resolve, reject) => { const transaction = db.transaction("files", "readwrite"); transaction.objectStore("files").put({ iv: new Uint8Array(12), data: new ArrayBuffer(8), name: "orphan.png", type: "image/png", size: 8, at: Date.now() }, `${Date.now()}-orphan`); transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error); }); }
+      finally { db.close(); }
+    });
+    expect((await keys())?.length).toBe(2);
+    process.env.OPENOX_OFFLINE_COPY = "0";
+    await startHost();
+    const view = async () => await (await api(`/api/conversations/${chat}`)).text();
+    for (const end = Date.now() + 40_000; Date.now() < end && !(await view()).includes(words); await Bun.sleep(400)) {}
+    expect([(await view()).includes(words), (await view()).includes("gate-off.png")]).toEqual([true, true]);
+    await until(async () => await storedCopy(page) === null || !(await storedCopy(page))?.paths.length, "the copy gone");
+    expect(await keys()).toEqual([]);
+    await page.reload();
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await until(async () => await keys() === null && await page.evaluate(() => localStorage.getItem("ox.offlineCopy")) === null, "nothing left");
+  });
+}, 150_000);
+
+test("App shell OC-05c (decisions 0064 and 0081) while the Host is away, Settings sections never read say what the pages say, not the browser's own error", async () => {
+  await fixture(true, async ({ open, stopHost }) => {
+    const page = await open(1280, { hash: "#/main" });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    stopHost();
+    for (const end = Date.now() + 20_000; Date.now() < end && !/Can't reach|isn't running/.test(await page.getByTestId("connection-pill").innerText().catch(() => "")); await Bun.sleep(300)) {}
+    for (const [hash, where] of [["#/connectors", "main"], ["#/settings/permissions", '[data-testid="permission-page"]']] as const) {
+      await page.evaluate(hash => { location.hash = hash; }, hash);
+      await until(async () => (await page.locator(where).first().innerText().catch(() => "")).includes("Not available right now. It'll be here when your Mac is back."), `${hash} says it`, 12_000);
+    }
+    // The chats already shown stay in the sidebar without a second error: the pill says why.
+    expect([await page.getByTestId("conversation-list-error").count(), await page.locator('[data-testid="app-section-side"] .row-title').count() > 0]).toEqual([0, true]);
+  });
+}, 90_000);
+
+test("App shell OC-07d (decision 0081) a file just kept in another tab's message box isn't swept by this tab's start", async () => {
+  await offlineFixture(true, async ({ open, ids, stopHost }) => {
+    const page = await open(1280, { hash: `#/c/${ids.sides[0]}`, serviceWorkers: true });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await until(async () => { await background(page); return !!(await storedCopy(page)); }, "a copy");
+    stopHost();
+    for (const end = Date.now() + 20_000; Date.now() < end && !/Can't reach|isn't running/.test(await page.getByTestId("connection-pill").innerText().catch(() => "")); await Bun.sleep(300)) {}
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    await page.getByTestId("attach-input").setInputFiles({ name: "held-in-tab-a.png", mimeType: "image/png", buffer: png });
+    await until(async () => (await page.getByTestId("attachment-chip").allInnerTexts()).some(text => text.includes("held-in-tab-a.png")), "kept in tab A");
+    const count = (tab: Page) => tab.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      try { return await new Promise<number>((resolve, reject) => { const request = db.transaction("files").objectStore("files").count(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
+      finally { db.close(); }
+    });
+    expect(await count(page)).toBe(1);
+    // Tab B opens (an offline start, which sweeps once its settings are read): tab A's photo, kept a moment ago, stays.
+    const other = await page.context().newPage();
+    await other.goto(page.url());
+    await until(async () => await offlinePage(other), "tab B's offline start");
+    await other.getByTestId("composer-input").waitFor();
+    await Bun.sleep(2_000);
+    expect(await count(page)).toBe(1);
+  });
+}, 120_000);

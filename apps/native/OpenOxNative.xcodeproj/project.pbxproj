@@ -23,12 +23,14 @@
 		483E431C0A473A2DFAE2DCC1 /* Log.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3168F8EA166E8DA4FF55D2 /* Log.swift */; };
 		4BA1EDD39FE632AEF44D45E0 /* HostViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 285A2075DB91794D087342FD /* HostViews.swift */; };
 		4F0EED48D9052A5DF901A873 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7DD8E713A07EF4FE42815C0 /* AppModel.swift */; };
+		55795240FF3E51EC71AAD605 /* OfflineShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 003DC046DBF651934C6D13A9 /* OfflineShell.swift */; };
 		5BBACEB39EBCC59E82AC6FE5 /* WorkspaceWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B71B5543D93F7185AD52B25 /* WorkspaceWebView.swift */; };
 		5BE5B3842ACC5E7DE7E31ABF /* WorkspaceWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B71B5543D93F7185AD52B25 /* WorkspaceWebView.swift */; };
 		5C315FC4B199E04C27744032 /* PowerWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF96AD5BE8DF84D54F073375 /* PowerWatch.swift */; };
 		5E42D5B56B72E143C2CB400C /* Log.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3168F8EA166E8DA4FF55D2 /* Log.swift */; };
 		609B2376405AAFD68C09C543 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0196DB4DA71A6BEA63625C9D /* Assets.xcassets */; };
 		74930C8943F7130AD05D6B17 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 02F492BDDE1ABC41E7F87322 /* Localizable.xcstrings */; };
+		758C3171CF851F99CCA76649 /* OfflineShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 003DC046DBF651934C6D13A9 /* OfflineShell.swift */; };
 		75E53F926728AF7E5B8CFE4E /* ComputerUse.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4ED17CA982215EB961591A5 /* ComputerUse.swift */; };
 		771044F7961CF249860C5D05 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = DCD90BCD8E16A2D32B358D23 /* InfoPlist.xcstrings */; };
 		7CAC1004231D7F0ACA903634 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 1EA59280AEB29A14EE24AA07 /* PrivacyInfo.xcprivacy */; };
@@ -55,6 +57,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		003DC046DBF651934C6D13A9 /* OfflineShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineShell.swift; sourceTree = "<group>"; };
 		0196DB4DA71A6BEA63625C9D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		02F492BDDE1ABC41E7F87322 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		1452DB9500D748F8BB01401A /* ComputerBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputerBridge.swift; sourceTree = "<group>"; };
@@ -146,6 +149,7 @@
 				02F492BDDE1ABC41E7F87322 /* Localizable.xcstrings */,
 				FB3168F8EA166E8DA4FF55D2 /* Log.swift */,
 				6FB0355CD81B93320E5A8D20 /* NativeProbe.swift */,
+				003DC046DBF651934C6D13A9 /* OfflineShell.swift */,
 				2B744853601EBD8B43200F96 /* Shared.xcassets */,
 				CF0BF467270B238B8AAA9030 /* Theme.swift */,
 				971A74CB6AB0A3BD9F5E60D0 /* WorkspaceView.swift */,
@@ -327,6 +331,7 @@
 				5E42D5B56B72E143C2CB400C /* Log.swift in Sources */,
 				436C64C1512F86D37920E12E /* MacViews.swift in Sources */,
 				94ECAAE75DCD0931331A24E3 /* NativeProbe.swift in Sources */,
+				55795240FF3E51EC71AAD605 /* OfflineShell.swift in Sources */,
 				22E998ED10056CAA0E6C8103 /* OpenOxApp.swift in Sources */,
 				5C315FC4B199E04C27744032 /* PowerWatch.swift in Sources */,
 				EC2A223F892C29E4030507CE /* Theme.swift in Sources */,
@@ -351,6 +356,7 @@
 				483E431C0A473A2DFAE2DCC1 /* Log.swift in Sources */,
 				1EAA53CDF16FEA8ACFFBEE8C /* NativeFiles.swift in Sources */,
 				E6323897F5447C22BE782FB4 /* NativeProbe.swift in Sources */,
+				758C3171CF851F99CCA76649 /* OfflineShell.swift in Sources */,
 				C05595508809E56931E8D2CA /* OpenOxApp.swift in Sources */,
 				377B911F45039F4342A8A5A5 /* Theme.swift in Sources */,
 				D1E97B59D8878F54E9466D7C /* WorkspaceView.swift in Sources */,
@@ -398,7 +404,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = "$(OX_NATIVE_TEAM)";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -469,7 +475,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = "$(OX_NATIVE_TEAM)";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -517,7 +523,7 @@
 				CODE_SIGN_IDENTITY = "$(OX_NATIVE_MAC_IDENTITY)";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				ENABLE_HARDENED_RUNTIME = NO;
 				INFOPLIST_FILE = macOS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -536,7 +542,7 @@
 				CODE_SIGN_IDENTITY = "$(OX_NATIVE_MAC_IDENTITY)";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				ENABLE_HARDENED_RUNTIME = NO;
 				INFOPLIST_FILE = macOS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (

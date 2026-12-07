@@ -1,3 +1,4 @@
+import { awayLine } from "./explain";
 import { api, APIError, ask, menu, toast } from "./client";
 import { h, icon, loader, type IconName } from "./dom";
 import { hostText, t, type StringKey } from "./i18n";
@@ -52,7 +53,7 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
   const section = (title: string, ...nodes: Node[]) => h("section", { className: "permission-section" },
     title ? h("h3", {}, title) : null, h("div", { className: "permission-card" }, ...nodes));
   const error = (failure: unknown) => h("p", { className: "form-error", role: "alert", "data-testid": "permission-error" },
-    hostText(failure instanceof Error ? failure.message : t("ppUnknown")));
+    awayLine(failure) ?? hostText(failure instanceof Error ? failure.message : t("ppUnknown")));
   async function read<T>(path: string) {
     const abort = new AbortController(); controllers.add(abort);
     try { return await api<T>(path, { signal: abort.signal }); } finally { controllers.delete(abort); }

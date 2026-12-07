@@ -11,7 +11,9 @@ import { spaceIcon } from "./space-icon";
 export { appShellOn, dragToClose, haptic, slideAway, type Haptic } from "./overlay-kit";
 
 let tracking = false;
-export type SheetChoice = { label: string; icon: IconName; testID: string; detail?: string; run(): void };
+export type SheetChoice = { label: string; icon: IconName; testID: string; detail?: string; run(): void;
+  /** Decision 0081: greyed on its own (while the Host is away, only what it needs). */
+  disabled?: boolean };
 /** Round 5: Muse's "+" sheet on phones: Library tiles, then rows. Decision 0061: it's the kit's bottom sheet, attached to the bottom edge. Opening it lowers the
  * keyboard; closing it without a choice (a tap outside, a drag down, Escape) gives the message box its focus back if it had it, so the keyboard comes back. A choice
  * closes it and runs at once (a file chooser has to open in the same tap). */
@@ -21,14 +23,14 @@ export function plusSheet(options: { tiles: SheetChoice[]; rows: SheetChoice[]; 
   const typing = document.activeElement === options.field;
   const view = sheet({ testID: "plus-sheet", className: "plus-sheet", label: t("attach"), whole: true });
   const choose = (choice: SheetChoice) => {
-    if (!view.open() || options.disabled) return;
+    if (!view.open() || options.disabled || choice.disabled) return;
     haptic("selection");
     // The page is usable again at once; the sheet stays drawn while it slides away.
     view.retire();
     options.picked(typing);
     choice.run();
   };
-  const button = (choice: SheetChoice, className: string, labelled: boolean) => h("button", { type: "button", className, "data-testid": choice.testID, disabled: !!options.disabled,
+  const button = (choice: SheetChoice, className: string, labelled: boolean) => h("button", { type: "button", className, "data-testid": choice.testID, disabled: !!options.disabled || !!choice.disabled,
     ...labelled ? {} : { "aria-label": choice.label, title: choice.label }, onclick: () => choose(choice) }, icon(choice.icon, labelled ? 22 : 26),
     labelled ? h("span", {}, choice.label) : null, labelled && choice.detail ? h("span", { className: "plus-row-detail" }, choice.detail) : null);
   view.dialog.append(...options.note ? [h("p", { className: "plus-note", role: "status", "data-testid": "plus-note" }, options.note)] : [],

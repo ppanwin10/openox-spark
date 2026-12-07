@@ -1,4 +1,4 @@
-import { richDescribe, explain, sentence } from "./explain";
+import { awayLine, richDescribe, explain, sentence } from "./explain";
 import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, nativeShell, openHostConsole, relativeTime, returnFocus, toast, type MenuItem, placeToasts } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { appShellOn, dragToClose, slideAway } from "./app-shell";
@@ -25,7 +25,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
   /** Decision 0062: the app shell's Tabs and the rest, kept on the Host (null before the first one). */
   appNavigation?: { tabs: string[]; others: string[] } | null;
-  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; appShell?: boolean; alwaysOn?: boolean } };
+  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
 export const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
@@ -1654,7 +1654,7 @@ async function musePasswords(target: HTMLElement, settings: Settings, live: () =
     } catch (failure) {
       if (!currentView(token)) return;
       state = "error";
-      swap(target, intro(false), message(hostText(failure instanceof Error ? failure.message : t("musePasswordUnavailable")), "muse-password-error", true),
+      swap(target, intro(false), message(awayLine(failure) ?? hostText(failure instanceof Error ? failure.message : t("musePasswordUnavailable")), "muse-password-error", true),
         button(t("museRetry"), "muse-password-retry", () => void load()), recovery(), privacy(), advancedEntry());
     }
   }

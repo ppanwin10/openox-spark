@@ -16,6 +16,8 @@ export type ConnectionEnv = {
   switchHost?: () => void;
   /** Tapping the pill: the Computer tab, or a sheet with the card. */
   open(): void;
+  /** Decision 0081: an offline start shows this device's copy, saved at this time. */
+  copyAt?: number;
 };
 
 const words = (env: ConnectionEnv) => ({ machine: t(env.machine === "mac" ? "connMachineMac" : "connMachineComputer"),
@@ -52,7 +54,8 @@ export function renderPill(current: HTMLButtonElement | null, snapshot: Snapshot
   const pill = current ?? h("button", { type: "button", className: "connection-pill", "data-testid": "connection-pill", onclick: () => { if (pill.dataset.phase !== "back") env.open(); } });
   const tone = snapshot.phase === "unreachable" ? "away" : snapshot.phase === "back" ? "back" : "reconnecting";
   // The same words stay the same nodes, so a tap that has begun on the pill isn't lost to a redraw.
-  const key = `${snapshot.phase}:${snapshot.cause ?? ""}:${text}`;
+  const copy = env.copyAt !== undefined && snapshot.phase === "unreachable" ? say("connCopyFrom", env, { time: clock(env.copyAt) }) : null;
+  const key = `${snapshot.phase}:${snapshot.cause ?? ""}:${text}:${copy ?? ""}`;
   if (pill.dataset.key === key && pill.isConnected) return pill;
   pill.dataset.key = key;
   pill.dataset.phase = snapshot.phase;
@@ -61,7 +64,10 @@ export function renderPill(current: HTMLButtonElement | null, snapshot: Snapshot
   pill.setAttribute("role", "status");
   pill.setAttribute("aria-live", "polite");
   const glyph: IconName = snapshot.phase === "back" ? "check" : snapshot.phase === "reconnecting" ? "reload" : glyphs[snapshot.cause ?? "unknown"];
-  pill.replaceChildren(icon(glyph, 15), h("span", {}, text), ...snapshot.phase === "unreachable" ? [icon("chevron", 13)] : []);
+  // Decision 0081: an offline start says, on a second line, that what's shown is this device's copy.
+  pill.replaceChildren(icon(glyph, 15), copy ? h("span", { className: "connection-pill-lines" }, h("span", {}, text),
+    h("span", { className: "connection-pill-copy", "data-testid": "connection-pill-copy" }, copy)) : h("span", {}, text),
+    ...snapshot.phase === "unreachable" ? [icon("chevron", 13)] : []);
   if (!pill.isConnected) document.body.append(pill);
   return pill;
 }
@@ -102,7 +108,8 @@ export function connectionCard(snapshot: Snapshot, env: ConnectionEnv, open = { 
   return h("section", { className: "computer-card connection-card", "aria-labelledby": "connection-title", "data-testid": "connection-card", "data-cause": reconnecting ? "reconnecting" : cause },
     cardHead("connection", reconnecting ? "reload" : glyphs[cause], h("span", { "data-testid": "connection-title" }, title), null, null),
     lead ? h("p", { className: "computer-card-lead", "data-testid": "connection-since" }, lead) : null,
-    h("p", { className: "computer-card-detail", "data-testid": "connection-still-works" }, say("connStillWorks", env)),
+    h("p", { className: "computer-card-detail", "data-testid": "connection-still-works" },
+      env.copyAt !== undefined ? say("connReadingCopy", env, { time: clock(env.copyAt) }) : say("connStillWorks", env)),
     reconnecting ? null : h("div", { className: "connection-steps" }, h("h3", {}, say("connStepsTitle", env)),
       h("ol", { "data-testid": "connection-steps" }, ...steps(snapshot, env).map(key => h("li", {}, say(key, env))))),
     cause === "asleep" && !reconnecting ? h("p", { className: "connection-next", "data-testid": "connection-next-time" }, say("connNextTime", env)) : null,

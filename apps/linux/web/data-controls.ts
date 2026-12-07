@@ -1,7 +1,8 @@
-import { api, APIError, download, relativeTime } from "./client";
+import { api, APIError, ask, download, relativeTime, toast } from "./client";
+import { copyInfo, wipeCopy } from "./offline-copy";
 import { richDescribe } from "./explain";
 import { h, icon, loader } from "./dom";
-import { hostText, t, type StringKey } from "./i18n";
+import { hostText, spacedLatin, t, type StringKey } from "./i18n";
 import type { Settings } from "./settings";
 import { memoryHash } from "./review";
 import type { ReviewCandidate } from "@openox/agent/linux";
@@ -22,6 +23,27 @@ const plainLabels: Record<string, StringKey> = { conversations: "dcChatsPlain", 
 /** Decision 0062 (N16): with the app shell, Data controls lists the archived chats, to open, unarchive or delete. */
 export type ArchivedChat = { id: number; title: string; createdAt: number; lastActivity: number | null };
 export interface ArchivedChats { list(): Promise<ArchivedChat[]>; open(id: number): void; unarchive(id: number): Promise<void>; remove(id: number): Promise<boolean> }
+
+const sizeText = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+/** Decision 0081: this device's copy of what it read from the Host: its size, when it was saved, and Clear (this device only). */
+function deviceCopy(host: string) {
+  const meta = h("div", { className: "setting-description data-copy-meta", "data-testid": "data-copy-meta" }, t("dataCopyNone"));
+  const show = () => void copyInfo().then(info => {
+    meta.textContent = info ? t("dataCopyMeta", { size: sizeText(info.bytes), time: relativeTime(info.at) }) : t("dataCopyNone");
+    clear.hidden = !info;
+  });
+  const clear = h("button", { type: "button", className: "button secondary small", "data-testid": "data-copy-clear", hidden: true, onclick: async () => {
+    if (await ask({ title: t("dataCopyClearTitle"), message: spacedLatin(t("dataCopyClearBody", { host })), confirm: t("dataCopyClear"), destructive: true,
+      testID: "data-copy-clear-confirm" }) !== "confirm") return;
+    await wipeCopy();
+    toast(t("dataCopyCleared"));
+    show();
+  } }, t("dataCopyClear"));
+  show();
+  return h("section", { className: "settings-card setting-row data-device-copy", "data-testid": "data-device-copy" },
+    h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, t("dataCopyTitle")),
+      h("div", { className: "setting-description" }, spacedLatin(t("dataCopyBody", { host }))), meta), clear);
+}
 
 export function mountDataControls(target: HTMLElement, settings: Settings, live: () => boolean, nav?: { title(text: string | null): void }, chats?: ArchivedChats) {
   const recoveryKey = `ox.data-controls.request.${settings.host.id}.${settings.profile.id}`;
@@ -135,13 +157,15 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
         h("div", { className: "settings-card data-actions", "data-testid": "data-actions-card" },
           chats ? action(t("appArchivedChats"), "muse-data-archived", () => void archived()) : null,
           action(t("dcImport"), "muse-data-import", importView), action(t("dcExport"), "muse-data-export", exportView)),
+        ...settings.features?.offlineCopy === true ? [deviceCopy(settings.host.id)] : [],
         h("section", { className: "data-danger" }, h("button", { type: "button", className: "settings-card setting-row data-reset", "data-testid": "muse-data-reset",
           disabled: state.resetPending, onclick: () => void resetView() }, t("dcReset")), h("p", { className: "data-root-note" }, k("dcResetBody", "dcResetBodyPlain"))));
       if (intent) target.querySelector(".muse-data-page")!.append(button(t("dcVerify"), "data-verify-pending", () => void proof(intent!)));
     } catch (failure) {
       if (!active() || view !== version) return;
       const message = error(); showError(message, failure);
-      frame("root", message, button(t("museRetry"), "data-retry", () => void root()));
+      // Decision 0081: this device's copy is this device's own, so it can be seen and cleared while the Host can't be reached.
+      frame("root", message, button(t("museRetry"), "data-retry", () => void root()), ...settings.features?.offlineCopy === true ? [deviceCopy(settings.host.id)] : []);
     } finally { controllers.delete(abort); }
   }
 

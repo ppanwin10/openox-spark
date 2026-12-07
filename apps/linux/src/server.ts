@@ -4,7 +4,7 @@ import type { Host } from "./host";
 import { handleAPI, json, uploadLimit } from "./api";
 import { handleRPC, changedNotification } from "./rpc";
 import { requestAddresses, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { appShellEnabled, clientRefreshEnabled, museParityEnabled } from "./config";
+import { appShellEnabled, clientRefreshEnabled, museParityEnabled, offlineCopyEnabled } from "./config";
 import type { BridgeSocket } from "./computer";
 
 type SocketData = { device: DeviceInfo | undefined; token: string | undefined; epoch: number } | BridgeSocket;
@@ -61,9 +61,42 @@ async function nameBuild(assets: Awaited<ReturnType<typeof webAssets>>) {
   return build;
 }
 
+/** Decision 0081: the web page as one file (its script and styles inside), which the apps and the service worker keep to open when the Host can't be
+ * reached. It holds no user data. Its policy allows only its own script, by hash; the app opens it without headers, so the page carries the policy too. */
+export async function offlinePage(assets: Awaited<ReturnType<typeof webAssets>>, build?: string) {
+  const index = assets.get("/");
+  if (!index) return undefined;
+  let html = await index.body.text(), script = "";
+  const file = (href: string) => assets.get("/" + href.replace(/^\.\//, ""));
+  const replace = async (pattern: RegExp, by: (match: RegExpExecArray) => Promise<string>) => {
+    let out = "", last = 0;
+    for (const match of html.matchAll(new RegExp(pattern.source, "g"))) { out += html.slice(last, match.index) + await by(match as RegExpExecArray); last = match.index! + match[0].length; }
+    html = out + html.slice(last);
+  };
+  await replace(/<link rel="stylesheet" crossorigin href="([^"]+)">/, async match => `<style>${(await file(match[1]!)!.body.text()).replaceAll("</style", "<\\/style")}</style>`);
+  await replace(/<script type="module" crossorigin src="([^"]+)"><\/script>/, async match => {
+    // "</script" would end the element early; "<!--" can't be escaped safely in every place it may appear, so then there's no one-file page.
+    const text = await file(match[1]!)!.body.text();
+    script = text.includes("<!--") ? "" : text.replaceAll("</script", "<\\/script");
+    return "\u0000script\u0000";
+  });
+  if (!script) return undefined;
+  await replace(/ href="(\.\/icon-[^"]+\.svg)"/, async match => ` href="data:image/svg+xml;base64,${Buffer.from(await file(match[1]!)!.body.arrayBuffer()).toString("base64")}"`);
+  html = html.replace(/\s*<link rel="manifest" href="[^"]+">/, "");
+  const hash = new Bun.CryptoHasher("sha256").update(script).digest("base64");
+  const policy = appPolicy.replace("script-src 'self'", `script-src 'self' 'sha256-${hash}'`);
+  const name = build ?? new Bun.CryptoHasher("sha256").update(html + script).digest("hex").slice(0, 16);
+  // frame-ancestors only works as a header; the page's copy of the policy leaves it out.
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${policy.replace(/; frame-ancestors [^;]+/, "")}"><meta name="openox-offline" content="1">`;
+  html = html.replace('<meta charset="utf-8">', `<meta charset="utf-8">${meta}`);
+  const [before, after] = html.split("\u0000script\u0000") as [string, string];
+  return { body: before + `<script type="module">${script}</script>` + after, policy, build: name };
+}
+
 export async function startServer(host: Host, options: { hostname: string; port: number; tls?: { cert: string; key: string } }) {
   const assets = await webAssets();
   const build = clientRefreshEnabled() ? await nameBuild(assets) : undefined;
+  const offline = await offlinePage(assets, build);
   const sockets = new Set<ServerWebSocket<SocketData>>();
   const server: Server<SocketData> = Bun.serve<SocketData>({
     hostname: options.hostname, port: options.port, tls: options.tls, idleTimeout: 120, maxRequestBodySize: appShellEnabled() ? uploadLimit + 256 * 1024 * 1024 : 210 * 1024 * 1024, development: false,
@@ -102,6 +135,10 @@ export async function startServer(host: Host, options: { hostname: string; port:
         for (const [key, value] of Object.entries(security)) response.headers.set(key, value);
         if (build) response.headers.set("x-openox-web", build);
         return response;
+      }
+      if (url.pathname === "/offline.html" && offline && offlineCopyEnabled() && request.method === "GET") {
+        return new Response(offline.body, { headers: { ...security, "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+          "content-security-policy": offline.policy, "x-openox-build": offline.build } });
       }
       return asset(assets, url.pathname) ?? (request.method === "GET" && !url.pathname.includes(".") ? asset(assets, "/") : undefined)
         ?? new Response("Not found", { status: 404, headers: security });

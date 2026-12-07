@@ -53,3 +53,30 @@ self.addEventListener("pushsubscriptionchange", event => {
     await fetch("/api/push", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(subscription) });
   })());
 });
+
+// Decision 0081: registered as worker.js?offline=1 when the Host keeps an offline copy. Then it keeps the Host's one-file page and opens it when loading a
+// page fails, or the Host hasn't answered in 8 s. Registered without it (the gate off), nothing below runs.
+if (new URL(self.location.href).searchParams.get("offline") === "1") {
+  self.addEventListener("message", event => {
+    if (event.data?.type !== "offline-page") return;
+    event.waitUntil((async () => {
+      if (event.data.drop) { await caches.delete("ox-offline"); return; }
+      const cache = await caches.open("ox-offline"), kept = await cache.match("/offline.html");
+      if (kept && event.data.build && kept.headers.get("x-openox-build") === event.data.build) return;
+      const response = await fetch("/offline.html", { cache: "no-store", credentials: "same-origin" });
+      if (response.ok) await cache.put("/offline.html", response);
+      else if (response.status === 404) await cache.delete("/offline.html");
+    })().catch(() => {}));
+  });
+  self.addEventListener("fetch", event => {
+    const request = event.request;
+    if (request.mode !== "navigate" || request.method !== "GET" || new URL(request.url).pathname.startsWith("/api/")) return;
+    event.respondWith((async () => {
+      const network = fetch(request);
+      const answered = await Promise.race([network.catch(() => null), new Promise(resolve => setTimeout(resolve, 8_000))]);
+      if (answered) return answered;
+      const kept = await caches.open("ox-offline").then(cache => cache.match("/offline.html"));
+      return kept ?? network;
+    })());
+  });
+}

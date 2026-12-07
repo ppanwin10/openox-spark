@@ -3492,6 +3492,11 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   text-align: center; cursor: pointer; animation: connection-pill-in 0.22s cubic-bezier(0.32, 0.72, 0, 1); }
 :root[data-app-shell] .connection-pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :root[data-app-shell] .connection-pill > svg { flex: none; }
+/* Decision 0081: an offline start's pill says, on a second line, when the copy it shows was saved. */
+:root[data-app-shell] .connection-pill > .connection-pill-lines { display: flex; flex-direction: column; text-align: left; }
+:root[data-app-shell] .connection-pill .connection-pill-lines > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell] .connection-pill .connection-pill-copy { font: 400 13px/17px var(--font); opacity: 0.8; }
+.data-device-copy .data-copy-meta { margin-top: 2px; }
 :root[data-app-shell] .connection-pill > * { pointer-events: none; }
 :root[data-app-shell] .connection-pill[data-tone="reconnecting"] > svg:first-child { color: var(--text-secondary); animation: connection-spin 1.2s linear infinite; }
 :root[data-app-shell] .connection-pill[data-tone="away"] { border-color: light-dark(#F3D9A6, #5A4419); background: light-dark(rgb(255 244 224 / 0.92), rgb(51 41 26 / 0.92)); }
@@ -3500,9 +3505,17 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 /* Pages (not the chat, whose list scrolls under the header) make room for the pill */
 :root[data-app-shell][data-conn-pill] .shell.app-shell > :is(.main, .muse-workbench) > :is(.page, .computer-page, .muse-connectors-page, .muse-goals-page, .muse-library-page, .muse-discovery-page, .muse-desktop-page) {
   padding-top: calc(var(--app-top) + 54px); }
+:root[data-app-shell][data-conn-pill="2"] .shell.app-shell > :is(.main, .muse-workbench) > :is(.page, .computer-page, .muse-connectors-page, .muse-goals-page, .muse-library-page, .muse-discovery-page, .muse-desktop-page) {
+  padding-top: calc(var(--app-top) + 72px); }
 :root[data-app-shell] .connection-pill[data-tone="back"] { cursor: default; }
 :root[data-app-shell] .connection-pill[data-tone="back"] > svg { color: light-dark(#17692F, #7BE39A); }
 :root[data-app-shell] .connection-pill:active:not([data-tone="back"]) { transform: scale(0.97); }
+/* On wider screens it's centred over the main column, under its header, whatever is open beside it */
+@media (min-width: 900px) {
+  :root[data-app-shell]:has(.shell.muse-shell.app-shell:not([data-collapsed="true"])) .connection-pill { left: var(--app-side-w); }
+  :root[data-app-shell]:has(.shell.muse-shell.app-shell[data-context="space"]) .connection-pill { left: 364px; }
+  :root[data-app-shell]:has(.shell.muse-shell.app-shell[data-agent="open"]) .connection-pill { right: 359px; }
+}
 @keyframes connection-pill-in { from { opacity: 0; transform: translateY(-6px); } }
 @keyframes connection-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { :root[data-app-shell] .connection-pill, :root[data-app-shell] .connection-pill > svg { animation: none !important; } }

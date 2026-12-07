@@ -1,4 +1,4 @@
-import { alwaysOnCard, readiness, setReadiness, type Readiness } from "./always-on";
+import { alwaysOnCard, askingReadiness, readiness, setReadiness, type Readiness } from "./always-on";
 import { api, ask, failed, relativeTime, toast } from "./client";
 import type { Power } from "./connection";
 import { keepFocus, type PageHost } from "./capabilities";
@@ -128,12 +128,12 @@ class ComputerPage {
   }
 
   private async loadPower() {
-    const ticket = ++this.loads.power;
+    const ticket = ++this.loads.power, answer = askingReadiness();
     try {
       const status = await api<PowerStatus>("/api/computer");
       if (ticket !== this.loads.power || !this.live()) return;
       this.powerStatus = status;
-      if (status.readiness) setReadiness(status.readiness);
+      if (status.readiness) answer(status.readiness);
       this.renderPower();
     } catch {}
   }

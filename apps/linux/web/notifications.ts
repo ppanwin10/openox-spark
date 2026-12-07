@@ -6,7 +6,9 @@ import { noticeTask } from "../../../packages/agent/src/adapters/linux/notice-ta
 
 type Support = "ready" | "app" | "homeScreen" | "insecure" | "unsupported";
 type PushState = { publicKey: string; subscribed: boolean };
-const worker = "/api/push/worker.js";
+/** Decision 0081: with the Host's offline copy, the same worker also keeps the Host's one-file page; its address says so, and without it nothing new runs. */
+const offlineWorker = "ox.offlineWorker";
+const worker = () => localStorage.getItem(offlineWorker) ? "/api/push/worker.js?offline=1" : "/api/push/worker.js";
 const dismissed = new Set<string>();
 // Rich pages: a dismissed banner stays dismissed after a reload (the last 50).
 const dismissedKey = "ox.dismissed-alerts";
@@ -53,7 +55,7 @@ export function pushSupport(): Support {
 }
 
 async function subscription(publicKey: string) {
-  await navigator.serviceWorker.register(worker, { scope: "/" });
+  await navigator.serviceWorker.register(worker(), { scope: "/" });
   const registration = await navigator.serviceWorker.ready;
   const key = keyBytes(publicKey);
   const current = await registration.pushManager.getSubscription();
@@ -199,4 +201,28 @@ export function openNotifications() {
       h("span", { className: "permission-pointer", "aria-hidden": "true" }, icon("chevron", 14))), error);
   };
   void render();
+}
+
+/** Decision 0081: a browser keeps the Host's one-file page in its service worker (HTTPS or this computer), which opens it when a page load fails or the
+ * Host doesn't answer. The page names its build, so an unchanged page isn't fetched again. */
+export async function keepOfflinePage() {
+  if (!("serviceWorker" in navigator) || !isSecureContext) return;
+  try {
+    localStorage.setItem(offlineWorker, "1");
+    const registration = await navigator.serviceWorker.register(worker(), { scope: "/" });
+    const active = registration.active ?? (await navigator.serviceWorker.ready).active;
+    active?.postMessage({ type: "offline-page", build: document.querySelector<HTMLMetaElement>('meta[name="openox-web"]')?.content ?? null });
+  } catch {}
+}
+/** The Host's gate is off: the worker forgets the page, and goes back to the plain worker (or away, without notifications). */
+export async function dropOfflinePage() {
+  if (!localStorage.getItem(offlineWorker) || !("serviceWorker" in navigator)) return;
+  localStorage.removeItem(offlineWorker);
+  try {
+    const registration = await navigator.serviceWorker.getRegistration("/");
+    registration?.active?.postMessage({ type: "offline-page", drop: true });
+    if (!registration) return;
+    if (await registration.pushManager.getSubscription()) await navigator.serviceWorker.register(worker(), { scope: "/" });
+    else await registration.unregister();
+  } catch {}
 }

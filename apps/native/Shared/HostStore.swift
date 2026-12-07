@@ -9,9 +9,14 @@ final class HostStore {
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let selectionKey = "selectedHost"
 
-    init() {
-        let directory = UserDefaults.standard.string(forKey: "StateDirectory").map { URL(fileURLWithPath: $0, isDirectory: true) }
+    /// The app's own folder: the Hosts list, and per Host the saved page and files waiting to be sent (decision 0081).
+    nonisolated static var directory: URL {
+        UserDefaults.standard.string(forKey: "StateDirectory").map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? URL.applicationSupportDirectory.appending(path: Bundle.main.bundleIdentifier ?? "com.openox.agent", directoryHint: .isDirectory)
+    }
+
+    init() {
+        let directory = Self.directory
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         file = directory.appending(path: "hosts.json")
         if let data = try? Data(contentsOf: file), let saved = try? Self.decoder.decode([HostRecord].self, from: data) { hosts = saved }

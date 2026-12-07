@@ -19,6 +19,15 @@ export function setReadiness(next: Readiness | null) {
   for (const listener of [...listeners]) listener();
 }
 export function onReadiness(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
+/** Counts readiness heard and asked for: an answer to a read begun before a change the Host's stream brought is older than that change. */
+let turn = 0;
+/** The Host's stream brought it: newer than any answer still on its way. */
+export function heardReadiness(next: Readiness) { turn++; setReadiness(next); }
+/** A read of it begins; the returned function shows its answer unless something newer was heard or asked for meanwhile. */
+export function askingReadiness() {
+  const asked = ++turn;
+  return (answer: Readiness | null | undefined) => { if (asked === turn && answer !== undefined) setReadiness(answer); };
+}
 
 const clock = (at: string | number) => new Date(at).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
 

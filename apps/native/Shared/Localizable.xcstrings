@@ -1581,16 +1581,6 @@
         }
       }
     },
-    "Your 24/7 agent, on your own computer.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "你的全天候助理，运行在你自己的电脑上。"
-          }
-        }
-      }
-    },
     "Your computer didn't answer. OpenOx may be closed, or the computer may be asleep.": {
       "localizations": {
         "zh-Hans": {
@@ -1607,6 +1597,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的电脑通过你自己的 Tailscale 私人网络共享，这台 %@ 只有在 Tailscale 已连接时才能访问它。"
+          }
+        }
+      }
+    },
+    "Your own agent, on your own computer. It works 24/7 while that computer stays on.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "属于你自己的助理，就在你的电脑上。电脑一直开着，它就能全天候工作。"
           }
         }
       }

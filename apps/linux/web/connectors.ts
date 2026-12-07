@@ -1,3 +1,4 @@
+import { awayLine } from "./explain";
 import { api } from "./client";
 import { keepFocus } from "./capabilities";
 import { h, icon, loader, type IconName } from "./dom";
@@ -72,7 +73,7 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
   const privacy = () => note(t("cnPrivacy"), "connector-privacy");
   const advanced = () => button(t("cnAdvanced"), "connector-advanced", () => { clearFields(); void cancel(true); bridge.advanced(); }, "ghost");
   const reportError = (failure: unknown) => h("p", { className: "form-error", role: "alert", tabindex: "-1", "data-testid": "connector-error" },
-    hostText(failure instanceof Error ? failure.message : t("cnResultUnknown")));
+    awayLine(failure) ?? hostText(failure instanceof Error ? failure.message : t("cnResultUnknown")));
   async function read<T>(path: string) {
     const abort = controller();
     try { return await api<T>(path, { signal: abort.signal }); } finally { controllers.delete(abort); }

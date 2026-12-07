@@ -61,6 +61,8 @@ final class AppModel {
     /// Decision 0056: the workspace's app shell draws its own glass header and keeps clear of the status bar, so the page reaches the screen's edges.
     var edgeToEdge = false
     @ObservationIgnored weak var webView: WKWebView?
+    /// Decision 0081: file pickers open, or picks being kept, in the workspace; the app doesn't swap the saved page for the live workspace meanwhile.
+    @ObservationIgnored var filesInFlight = 0
     #if os(macOS)
     /// Decision 0063: the workspace's app shell asks that the app itself not zoom (a trackpad pinch, smart zoom, View › Zoom); each new page lets it zoom again.
     var appZoom = true
@@ -112,6 +114,9 @@ final class AppModel {
         let data = WebsiteData.store(for: host.id)
         await data.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
         store.remove(host.id)
+        // Decision 0081: the Host's saved page and the files waiting to be sent to it go with its storage.
+        OfflineShell.remove(host.id)
+        OfflineQueue.remove(host.id)
         if navigation?.hostID == host.id { navigation = nil }
         try? await Task.sleep(for: .milliseconds(400))
         await WebsiteData.remove(host.id)

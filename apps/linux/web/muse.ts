@@ -1,3 +1,4 @@
+import { copiedAvatar, keepAvatar, offlineStart } from "./offline-copy";
 import { richDescribe } from "./explain";
 import { appShellOn } from "./overlay-kit";
 import type { AgentIdentity, ApprovalReceipt, SoulSnapshot } from "@openox/agent/linux";
@@ -82,7 +83,9 @@ function validSoul(value: SoulSnapshot) {
   return value;
 }
 export const museAgentName = (host: MuseHost) => host.identityAvailable() && agent ? agent.name : t("appName");
-export const avatarURL = (host: MuseHost) => host.identityAvailable() && agent?.avatarPath ? fileURL(agent.avatarPath) : "/icon.svg";
+// Decision 0081: an offline start shows the picture kept with the copy (and the page's own icon, which it carries inside).
+export const avatarURL = (host: MuseHost) => copiedAvatar() ?? (host.identityAvailable() && agent?.avatarPath ? fileURL(agent.avatarPath)
+  : offlineStart() ? document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href ?? "/icon.svg" : "/icon.svg");
 function portrait(image: HTMLImageElement, url: string) {
   if (image.getAttribute("src") === url) return;
   image.src = url; image.title = "";
@@ -101,6 +104,7 @@ async function readIdentity(host: MuseHost) {
     if (state.available !== true) throw new Error(t("museIdentityUnavailable"));
     validAgent(state.agent); validSoul(state.soul);
     if (request === portraitRequest) { agent = state.agent; drawPortrait(host); }
+    if (state.agent.avatarPath) void keepAvatar(fileURL(state.agent.avatarPath));
     return state;
   } catch (error) { if (request === portraitRequest) drawPortrait(host, true); throw error; }
 }

@@ -1,4 +1,6 @@
+import OSLog
 import SwiftUI
+import WebKit
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
@@ -34,6 +36,8 @@ struct WorkspaceView: View {
     enum Phase: Equatable {
         case checking(String?)
         case ready(NavigationRequest)
+        /// Decision 0081: the Host's saved page in place of "Can't reach", with what that would have said should the page be gone.
+        case offline(ReachProblem?, String)
         case failed(String)
         case unreachable(ReachProblem)
         #if os(macOS)
@@ -45,6 +49,11 @@ struct WorkspaceView: View {
     @Environment(AppModel.self) private var model
     @State private var phase = Phase.checking(nil)
     @State private var attempt = 0
+    /// While offline: bumped to check the Host again at once (the page's Try again, a navigation held on it, or a link for this Host).
+    @State private var recheck = 0
+    @State private var checkNow = false
+    /// The check at once comes from the page's own Try again, which it offers only once its picks are settled.
+    @State private var pageAsked = false
 
     var body: some View {
         ZStack {
@@ -59,12 +68,22 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("workspace.checking")
             case .ready(let start):
                 WorkspaceWebView(host: host, start: start, failed: { error in
-                    phase = ReachProblem.from(error, origin: host.origin).map { .unreachable($0) } ?? .failed(HostProbe.reachability(error))
+                    phase = unavailable(ReachProblem.from(error, origin: host.origin), reason: HostProbe.reachability(error))
                 })
                     // Decision 0055: full-screen control reaches under the status bar and the Dynamic Island; the page pads its controls itself.
                     // Decision 0056: so does the app shell, whose glass header keeps clear of the status bar.
                     .ignoresSafeArea(edges: model.fullControl || model.edgeToEdge ? .all : .bottom)
                     .accessibilityIdentifier("workspace.web")
+            case .offline(let problem, let reason):
+                ZStack {
+                    WorkspaceWebView(host: host, start: nil, offline: true, failed: { _ in
+                        phase = problem.map { .unreachable($0) } ?? .failed(reason)
+                    }, retry: { asked in checkNow = true; pageAsked = asked; recheck += 1 })
+                        .accessibilityIdentifier("workspace.web")
+                }
+                .ignoresSafeArea(edges: model.fullControl || model.edgeToEdge ? .all : .bottom)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("workspace.offline")
             case .failed(let reason):
                 MessageView(symbol: "wifi.exclamationmark", title: String(localized: "Can't reach \(host.name)"), message: reason) {
                     Button(String(localized: "Try Again")) { attempt += 1 }
@@ -98,9 +117,12 @@ struct WorkspaceView: View {
             }
         }
         .task(id: attempt) { await prepare() }
+        .task(id: offlineWatch) { await watchOffline() }
         .onChange(of: model.navigation) { _, navigation in
             if case .ready = phase { return }
-            if navigation?.hostID == host.id { attempt += 1 }
+            guard navigation?.hostID == host.id else { return }
+            // While the saved page shows, the link waits for the live workspace, and the Host is checked at once.
+            if case .offline = phase { checkNow = true; recheck += 1 } else { attempt += 1 }
         }
         #if os(macOS)
         .onChange(of: model.localHost.state) { _, state in
@@ -140,13 +162,64 @@ struct WorkspaceView: View {
         do {
             let session = try await HostProbe.session(origin: host.origin, cookies: await WebsiteData.cookies(for: host), caFingerprint: host.caFingerprint)
             guard !Task.isCancelled else { return }
-            model.store.rename(host.id, to: session.host.id)
-            phase = .ready(model.takeNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: host.home))
+            open(session)
         } catch {
             guard !Task.isCancelled else { return }
             // Decision 0047: an unreachable Host comes with the steps that fix it.
-            if let probe = error as? HostProbeError, case .unreachable(_, let code) = probe { phase = .unreachable(ReachProblem(code: code, origin: host.origin)) }
-            else { phase = .failed(error.localizedDescription) }
+            var problem: ReachProblem?
+            if let probe = error as? HostProbeError, case .unreachable(_, let code) = probe { problem = ReachProblem(code: code, origin: host.origin) }
+            phase = unavailable(problem, reason: error.localizedDescription)
+        }
+    }
+
+    /// A link for this Host goes first; going live from the saved page (decision 0081), the place the person was in there; otherwise Home.
+    private func open(_ session: HostSession, at place: URL? = nil) {
+        model.store.rename(host.id, to: session.host.id)
+        phase = .ready(model.takeNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: place ?? host.home))
+    }
+
+    /// Decision 0081: the saved page's current address, which its routes change (`location.hash`, `history.replaceState`) without a navigation, so the
+    /// live workspace opens where the person was, as a browser's reload does. Only an address of this Host's.
+    private var offlinePlace: URL? {
+        guard let url = model.webView?.url, HostAddress.sameOrigin(url, host.home) else { return nil }
+        return url
+    }
+
+    /// "Can't reach", or with decision 0081 the Host's saved page, when this device has it and the page keeps a copy here.
+    private func unavailable(_ problem: ReachProblem?, reason: String) -> Phase {
+        if OfflineShell.opens(host) { return .offline(problem, reason) }
+        return problem.map { .unreachable($0) } ?? .failed(reason)
+    }
+
+    private var offlineWatch: Int? {
+        if case .offline = phase { return recheck }
+        return nil
+    }
+
+    /// Decision 0081: while the saved page shows, the Host is checked every 15 seconds, and at once when the page asks; when it answers, the live
+    /// workspace opens. Not while a file picker is open or a pick is being kept on the saved page (opening the live workspace closes it, and a photo
+    /// just taken would have no page to go to): once that's done, the Host is checked again. The page's own Try again waits for its picks itself.
+    private func watchOffline() async {
+        guard case .offline = phase else { return }
+        var now = checkNow, asked = pageAsked
+        checkNow = false
+        pageAsked = false
+        while !Task.isCancelled {
+            if !now { try? await Task.sleep(for: .seconds(15)) }
+            now = false
+            guard !Task.isCancelled, case .offline = phase else { return }
+            let session = try? await HostProbe.session(origin: host.origin, cookies: await WebsiteData.cookies(for: host), caFingerprint: host.caFingerprint)
+            guard !Task.isCancelled, case .offline = phase else { return }
+            guard let session else { asked = false; continue }
+            if !asked, model.filesInFlight > 0 {
+                Log.workspace.info("workspace stays offline while a file picker is open host=\(host.address, privacy: .public)")
+                while model.filesInFlight > 0, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
+                now = true
+                continue
+            }
+            Log.workspace.info("workspace live again host=\(host.address, privacy: .public)")
+            open(session, at: offlinePlace)
+            return
         }
     }
 }

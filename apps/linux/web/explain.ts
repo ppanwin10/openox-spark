@@ -104,6 +104,9 @@ export function runFix(fix: Fix, retry?: () => void) {
 
 /** One readable line for inline page errors: title, then what to do. */
 export const sentence = (explained: Explained) => `${explained.title}${locale.startsWith("zh") ? "。" : ". "}${explained.body}`;
+/** Decision 0064 (C4): while the Host is away, a failure that's the connection's reads as the pages' own line ("Not available right now…"), never raw text;
+ * otherwise undefined. */
+export const awayLine = (error: unknown) => document.documentElement.dataset.hostAway && isNetworkError(error) ? sentence(explain(error)) : undefined;
 /** Rich pages read errors through `explain`; otherwise the caller's original wording stays. */
 export const richDescribe = (error: unknown, fallback: (error: unknown) => string) =>
   document.documentElement.hasAttribute("data-rich-pages") ? sentence(explain(error)) : fallback(error);

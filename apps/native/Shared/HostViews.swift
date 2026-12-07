@@ -51,7 +51,7 @@ struct WelcomeView: View {
                     .font(.system(size: 30, weight: .bold))
                     .foregroundStyle(Theme.text)
                     .padding(.top, 20)
-                Text(String(localized: "Your 24/7 agent, on your own computer."))
+                Text(String(localized: "Your own agent, on your own computer. It works 24/7 while that computer stays on."))
                     .font(.body)
                     .foregroundStyle(Theme.secondaryText)
                     .multilineTextAlignment(.center)
