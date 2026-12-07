@@ -66,6 +66,7 @@ import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentName, museR
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
 import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
+import { onReadiness, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
 import { appHeader, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
@@ -158,6 +159,12 @@ const clearStatus = () => appShell() && state.settings?.features?.clearStatus ==
 const handoffs = () => clearStatus() && state.settings?.features?.handoffs === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
+/** Decision 0080: where OpenOx runs and whether it keeps working while the person is away. */
+const alwaysOn = () => appShell() && state.settings?.features?.alwaysOn === true;
+async function loadReadiness() {
+  if (!alwaysOn()) { setReadiness(null); return; }
+  try { setReadiness(await api<Readiness>("/api/computer/readiness")); } catch {}
+}
 /** Decision 0049: the L1 Desktop page, with OPENOX_REMOTE_CONTROL. */
 const desktopAvailable = () => museMode() && state.settings?.features?.remoteControl === true;
 /** Decision 0054: with OPENOX_COMPUTER_PAGE the Computer page takes the Desktop page's place in the navigation. */
@@ -619,6 +626,7 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-proactive", proactiveMode());
   document.documentElement.toggleAttribute("data-rich-pages", museMode() && state.settings?.features?.richPages === true);
   document.documentElement.toggleAttribute("data-clear-status", clearStatus());
+  void loadReadiness();
   document.documentElement.toggleAttribute("data-native-app", museMode() && state.settings?.features?.nativeApps === true && !!nativeShell());
   if (document.documentElement.hasAttribute("data-app-shell") !== appShell()) {
     document.documentElement.toggleAttribute("data-app-shell", appShell());
@@ -1265,8 +1273,17 @@ monitor.subscribe(snapshot => {
   if (was !== away) awayChanged(away);
   else if (away) desktopAway(screenNote());
   refreshComputerPage("connection");
+  if (alwaysOn()) refreshAppShell();
 });
 watchConnection(hostAway, quietConnectionError);
+// Decision 0080: the line under the agent's name, the Computer tab's card and scheduled work follow the Host's readiness.
+onReadiness(() => {
+  refreshAppShell();
+  refreshComputerPage("power");
+  if (state.route.name === "chat" && state.view) renderConversation();
+  // The agent's panel says where its scheduled tasks run.
+  if (museMode()) refreshMuseAgent();
+});
 function awayChanged(away: boolean) {
   // Away, the page is offline: coming back reads everything again (pages refresh in place, C12), settings first, before the queue goes (C7).
   if (away && state.online) { state.online = false; renderOffline(); }
@@ -1436,7 +1453,11 @@ function connectEvents() {
     reportPresence();
     // Decision 0064 (C7): the queue goes once the settings say it's still the same workspace (a reset in between reloads the page and drops it).
     if (!state.online) { state.online = true; renderOffline(); void refresh().then(() => { if (appShell()) void flushQueue(); }); }
-    else { if (chatAttention()) scheduleView(); if (appShell()) void flushQueue(); }
+    else {
+      if (chatAttention()) scheduleView(); if (appShell()) void flushQueue();
+      // Decision 0080: a change between the page's first read and its stream starting isn't missed (after a drop, refresh() above reads it again).
+      if (alwaysOn()) void loadReadiness();
+    }
   });
   events.addEventListener("conversation", event => {
     if (museMode()) window.dispatchEvent(new Event("ox-search-changed"));
@@ -1502,7 +1523,8 @@ function connectEvents() {
   events.addEventListener("settings", refreshHome);
   events.addEventListener("ping", () => monitor.heard());
   events.addEventListener("host", event => {
-    const value = JSON.parse((event as MessageEvent).data) as { power?: Power | null; closing?: boolean };
+    const value = JSON.parse((event as MessageEvent).data) as { power?: Power | null; closing?: boolean; readiness?: Readiness };
+    if (value.readiness && alwaysOn()) setReadiness(value.readiness);
     monitor.heard();
     monitor.hostEvent({ ...value.power !== undefined ? { power: value.power } : {}, ...value.closing ? { closing: true } : {} });
   });
@@ -2252,7 +2274,8 @@ function refreshAppShell(force = false) {
   shellHeader?.update();
   if (state.route.name !== "chat") updatePresence(null);
   if (!sidebar) return;
-  const signature = JSON.stringify([where, museAgentName(museHost), state.pinnedSpaces.map(space => [space.id, space.name, space.revision]),
+  const ready = alwaysOn() ? readiness() : null, connection = monitor.snapshot();
+  const signature = JSON.stringify([where, museAgentName(museHost), ready && [ready.computer, ready.label, whereState(ready, connection)], state.pinnedSpaces.map(space => [space.id, space.name, space.revision]),
     state.mainSpaceTabs.map(space => [space.id, space.name, space.revision]), connectorsPageAvailable(), state.settings?.appNavigation ?? null, localPlacement(), locale]);
   if (!force && signature === shellSignature && sidebar.querySelector(".app-sidebar-scroll")) return;
   // As the rail did on each page, re-read the agent's name and avatar.
@@ -2265,6 +2288,13 @@ function refreshAppShell(force = false) {
 }
 const shellHost: ShellHost = {
   agentName: () => museAgentName(museHost),
+  whereLine: () => {
+    const ready = alwaysOn() ? readiness() : null;
+    return ready ? whereLine(ready, monitor.snapshot(), () => {
+      if (!computerPageAvailable()) return;
+      haptic("selection"); if (!wide.matches) closeDrawer(); go("#/computer");
+    }) : null;
+  },
   avatar: () => avatarURL(museHost),
   pages: () => {
     const features = state.settings?.features;
@@ -3647,7 +3677,7 @@ function scheduleRow(key: string, created: { id: string; name?: string }) {
     void loadSchedules().then(() => renderConversation(), () => {});
   }
   const schedule = list ? list.find(row => row.id === created.id) ?? null : undefined;
-  const signature = JSON.stringify([created, schedule === undefined ? "loading" : schedule && [schedule.name, schedule.state, schedule.recurrence, schedule.summary,
+  const signature = JSON.stringify([created, runsOn()?.text ?? null, schedule === undefined ? "loading" : schedule && [schedule.name, schedule.state, schedule.recurrence, schedule.summary,
     ...schedule.followThrough ? [schedule.followThrough.blocked, schedule.deadline, schedule.followThrough.asked ?? null] : []]]);
   const cached = blockCache.get(key);
   if (cached && cached.signature === signature) return cached.element;

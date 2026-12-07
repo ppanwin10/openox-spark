@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import Observation
+import OSLog
 import ServiceManagement
 
 struct LocalHostSettings: Codable, Equatable {
@@ -86,7 +87,11 @@ final class LocalHost {
         } else {
             settings = .standard(home: home)
         }
+        // Decision 0080: "Keep OpenOx running?" is for new installs; one that already has Host data is never asked.
+        if alwaysOn, hasExistingData { UserDefaults.standard.set(true, forKey: Self.keepRunningAsked) }
     }
+
+    static let keepRunningAsked = "OpenOxKeepRunningAsked"
 
     var origin: URL { URL(string: "http://127.0.0.1:\(settings.port)")! }
     var dataURL: URL { URL(fileURLWithPath: settings.dataDirectory, isDirectory: true) }
@@ -166,6 +171,7 @@ final class LocalHost {
                 guard process.isRunning else { throw LocalHostProblem.failed(String(localized: "The Host stopped while starting. Open the Host log for details.")) }
                 if let record = consoleRecord(), record.pid == process.processIdentifier, await healthy() {
                     state = .running(pid: record.pid, owned: true)
+                    askToKeepRunning()
                     return
                 }
             }
@@ -301,12 +307,55 @@ final class LocalHost {
     }
 
     var loginItemEnabled: Bool {
-        get { access(keyPath: \.loginItemEnabled); return SMAppService.mainApp.status == .enabled }
-        set {
-            withMutation(keyPath: \.loginItemEnabled) {
-                if newValue { try? SMAppService.mainApp.register() } else { try? SMAppService.mainApp.unregister() }
-            }
+        get { access(keyPath: \.loginItemEnabled); return Self.loginItemStatus == .enabled }
+        set { withMutation(keyPath: \.loginItemEnabled) { Self.setLoginItem(newValue) } }
+    }
+
+    /// Decision 0080: the login item as macOS has it; it may wait for the person's OK in System Settings.
+    static var loginItemStatus: SMAppService.Status {
+        #if DEBUG
+        if let debugLoginItemStatus { return debugLoginItemStatus }
+        #endif
+        return SMAppService.mainApp.status
+    }
+
+    static var loginItemState: String {
+        switch loginItemStatus {
+        case .enabled: "enabled"
+        case .requiresApproval: "requiresApproval"
+        case .notFound: "notFound"
+        default: "notRegistered"
         }
+    }
+
+    private static func setLoginItem(_ on: Bool) {
+        #if DEBUG
+        if debugLoginItemStatus != nil { return }
+        #endif
+        let change = on ? "on" : "off"
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            let reason = error.localizedDescription
+            Log.host.error("open at login \(change, privacy: .public) failed: \(reason, privacy: .public)")
+        }
+        let state = loginItemState
+        Log.host.info("open at login \(change, privacy: .public): \(state, privacy: .public)")
+    }
+
+    #if DEBUG
+    /// Automation (WR-10): the login item's state as macOS might report it; nothing is registered or removed meanwhile.
+    static var debugLoginItemStatus: SMAppService.Status?
+    #endif
+
+    /// Decision 0080: OPENOX_ALWAYS_ON in the launch settings: the readings for the Host's Always-on card, and "Keep OpenOx running?".
+    var alwaysOn: Bool { settings.environment["OPENOX_ALWAYS_ON"] == "1" }
+
+    /// Decision 0080 (rule W8): asked once, the first time the app starts its Host on a new install.
+    private func askToKeepRunning() {
+        guard alwaysOn, !UserDefaults.standard.bool(forKey: Self.keepRunningAsked) else { return }
+        UserDefaults.standard.set(true, forKey: Self.keepRunningAsked)
+        AppModel.shared.showKeepRunning()
     }
 
     private func environment() -> [String: String] {

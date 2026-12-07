@@ -6,7 +6,7 @@ import { hostTimeZone, isoDate, nextOccurrence, parseISODate, recurrenceSummary,
 import { scheduleErrors, ScheduleStore, type Schedule, type ScheduleEdit, type ScheduleOutcome } from "./schedules-store";
 import { FunctionApprovals } from "./skills-approval";
 import { attentionTitle, preview } from "../notifications";
-import { assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, followThroughUntilDoneEnabled, goalSoftBudgetEnabled, macUnlockEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { alwaysOnEnabled, assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, followThroughUntilDoneEnabled, goalSoftBudgetEnabled, macUnlockEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
 import { isDesktopKey } from "../computer";
 import { FollowThroughRuns, noticeBody, sameAskedStep, type AskedStep, type Blocker, type FollowNotice } from "./follow-through";
 import { Approvals } from "./approvals";
@@ -82,6 +82,8 @@ function editOf(body: Record<string, unknown>): ScheduleEdit {
 const followBounds = { seconds: 3_600, window: 24 * 3_600_000, pending: 3 };
 /** Decision 0073: after its first half hour a follow-through checks at most every 5 minutes (each check is a model call, and an unlock on a locked Mac). */
 export const followLimits = { slowAfter: 30 * 60_000, slowGap: 5 * 60_000 };
+/** Decision 0080: how late a run must start, past its due time, to say the Mac was asleep then (OX_LATE_RUN_MS lowers it in tests). */
+const lateAfter = () => { const lowered = Number(process.env.OX_LATE_RUN_MS || Number.NaN); return Number.isInteger(lowered) && lowered >= 0 ? lowered : 2 * 60_000; };
 // Typing a line break or another control character in a terminal is a command step of its own (and Tab completes), so an asked-for text is one plain line.
 const lineBreak = /[\x00-\x1f\x7f\x85\u2028\u2029]/;
 // The key name a step presses, as computer use compares it (a final A-Z lower-cased).
@@ -206,7 +208,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     condition: schedule.condition, deadline: schedule.deadline,
     nextFireAt: schedule.nextFireAt, lastRunAt: schedule.lastRunAt, lastOutcome: schedule.lastOutcome?.kind ?? null,
     lastError: schedule.lastOutcome?.kind === "failed" ? schedule.lastOutcome.message : null, conversationId: schedule.lastConversationId ?? schedule.conversationId,
-    runs: schedule.runs ?? [],
+    // Decision 0080: when a run fell due while the Mac slept, only with its gate on.
+    runs: alwaysOnEnabled() ? schedule.runs ?? [] : (schedule.runs ?? []).map(({ asleepAt: _, ...run }) => run),
     // Decision 0073: the step asked for shows only while it would run without asking; Keep waiting only while the wait can start again.
     ...(schedule.followThrough ? { followThrough: followThroughUntilDoneEnabled() ? { ...schedule.followThrough } : { ...schedule.followThrough, asked: undefined } } : {}),
     ...(followThroughUntilDoneEnabled() && schedule.followThrough && schedule.state === "expired" ? { renewable: !superseded(schedule) } : {}),
@@ -469,6 +472,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         if (blocker) { await tellBlocked(waiting, blocker).catch(log); await store.defer(due.id, Date.now()).catch(log); continue; }
       }
       active = { id: due.id };
+      // Decision 0080: a run that fell due while the Mac slept (and ran when it woke) says so on its row.
+      const dueAt = waiting.nextFireAt, asleepAt = alwaysOnEnabled() && dueAt !== null && Date.now() - dueAt >= lateAfter() && context.computer?.()?.asleepAt(dueAt) ? dueAt : undefined;
       let token: string;
       try { token = await store.claim(due.id, Date.now()); }
       catch (error) { active = undefined; log(error); continue; }
@@ -478,7 +483,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       if (detached) continue;
       const at = Date.now(), ran = store.get(due.id);
       const gap = followThroughUntilDoneEnabled() && following(ran) && at - ran!.createdAt > followLimits.slowAfter ? followLimits.slowGap : 0;
-      await store.record(due.id, token, outcome, conversationId ?? null, at, gap).catch(log);
+      await store.record(due.id, token, outcome, conversationId ?? null, at, gap, asleepAt).catch(log);
       context.logs.info("schedules", `run id=${due.id} conversation=${conversationId ?? "none"} outcome=${outcome.kind}`);
       const recorded = store.get(due.id);
       if (following(recorded) && outcome.kind === "failed") { await tell(recorded!, { kind: "failed", message: outcome.message }); continue; }

@@ -126,7 +126,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
     host.localPort = port;
     const { token } = await host.devices.add("Fixture reader", "cli");
     const api = (path: string, method = "GET", body?: unknown) => native(`${origin}${path}`, { method,
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(method === "POST" && path === "/api/spaces" ? { "idempotency-key": crypto.randomUUID() } : {}) },
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(method === "POST" && (path === "/api/spaces" || path === "/api/schedules") ? { "idempotency-key": crypto.randomUUID() } : {}) },
       ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }) });
     const post = (path: string, body: unknown) => native(`${origin}${path}`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body) });
     const mac = (await post("/api/local-workspace", { grant: host.devices.createWorkspaceGrant().grant, name: "Mac browser" })).headers.get("set-cookie")!.split(";")[0]!;
@@ -3418,7 +3418,8 @@ test("App shell CS-06 the Mac app's sleep and wake reach every device as host ev
       throw new Error(`No ${pattern} in ${text}`);
     };
     bridgeSend({ type: "power", state: "sleeping", reason: "lid", onPower: false });
-    await heard(/event: host\ndata: \{"type":"host","power":\{"sleeping":true,"since":"[^"]+","reason":"lid","onPower":false\}\}/);
+    // The power object, then the event ends (or, with 0080's gate, the readiness follows).
+    await heard(/event: host\ndata: \{"type":"host","power":\{"sleeping":true,"since":"[^"]+","reason":"lid","onPower":false\}[,}]/);
     bridgeSend({ type: "power", state: "awake", onPower: true });
     await heard(/"sleeping":false.*"lastSleep":\{"from":"[^"]+","to":"[^"]+","reason":"lid"\}/);
     await reader.cancel();
@@ -3445,6 +3446,373 @@ test("App shell CS-06 the Mac app's sleep and wake reach every device as host ev
     expect(bridgeMessages.some(message => message.type === "keep-awake")).toBe(false);
   });
 }, 90_000);
+
+// Decision 0080 (WR, 0068's round 10): where OpenOx runs and whether it keeps working while the person is away.
+const ready = (overrides: Record<string, unknown> = {}) => ({ type: "readiness", laptop: false, onPower: true, lid: null, externalDisplays: 1, loginItem: "enabled",
+  autoStart: true, keepAwakeHeld: true, ...overrides });
+type ReadinessView = { computer: string; kind: string | null; label: string; reason?: string; rows: { id: string; ok: boolean; approval?: boolean }[]; keepAwake: boolean };
+async function alwaysOnFixture(on: boolean, work: (fixture: Fixture) => Promise<void>, extra: Record<string, string> = {}) {
+  const keys = ["OPENOX_ALWAYS_ON", ...Object.keys(extra)], prior = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  if (on) process.env.OPENOX_ALWAYS_ON = "1"; else delete process.env.OPENOX_ALWAYS_ON;
+  Object.assign(process.env, extra);
+  try { await fixture(true, work); }
+  finally { for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+}
+const readinessOf = async (api: Fixture["api"]) => await (await api("/api/computer/readiness")).json() as ReadinessView;
+const whereText = (page: Page) => page.getByTestId("app-sidebar-where").innerText().then(text => text.replace(/\s+/g, " ").trim());
+
+test("App shell WR-01 (decision 0080) without OPENOX_ALWAYS_ON nothing new: no readiness, no line under the agent's name, no Always-on card, no Runs on, and Keep awake as before", async () => {
+  await alwaysOnFixture(false, async ({ api, open, bridgeSend }) => {
+    bridgeSend(ready());
+    expect((await api("/api/computer/readiness")).status).toBe(404);
+    expect((await api("/api/computer/login-item", "PUT", { on: true })).status).toBe(404);
+    expect("readiness" in await (await api("/api/computer")).json()).toBe(false);
+    expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.alwaysOn).toBeUndefined();
+    const page = await open(1280, { hash: "#/computer" });
+    await page.getByTestId("computer-keep-awake-row").waitFor();
+    expect(await page.getByTestId("app-sidebar-where").count()).toBe(0);
+    expect(await page.getByTestId("computer-always-on").count()).toBe(0);
+    // The empty Always-on slot takes no row (and no second gap) in the page's grid.
+    const [between, gap] = await page.evaluate(() => {
+      const slot = document.querySelector(".computer-always-on-slot")!, before = slot.previousElementSibling!.getBoundingClientRect(), after = slot.nextElementSibling!.getBoundingClientRect();
+      return [after.top - before.bottom, parseFloat(getComputedStyle(slot.parentElement!).rowGap)];
+    });
+    expect(between).toBe(gap);
+  });
+}, 90_000);
+
+test("App shell WR-02/04/08 (decision 0080) the Host turns the Mac app's readings into one label and a checklist, measured: a desktop with everything on is Always on; no Mac app is Not checked; readings that don't change or don't parse send nothing", async () => {
+  await alwaysOnFixture(true, async ({ api, open, bridgeSend, host, stopHost, startHost }) => {
+    // WR-04: before the Mac app reports, nothing is claimed.
+    const unknown = await readinessOf(api);
+    expect(unknown).toMatchObject({ computer: "App shell fixture", kind: null, label: "notChecked", rows: [] });
+    // Its routes answer without screen sharing and computer use too (they route the rest of /api/computer).
+    const others = ["OPENOX_REMOTE_CONTROL", "OPENOX_COMPUTER_USE"];
+    for (const key of others) process.env[key] = "0";
+    try { expect([(await api("/api/computer/readiness")).status, (await api("/api/computer/login-item", "PUT", { on: true })).status]).toEqual([200, 403]); }
+    finally { for (const key of others) process.env[key] = "1"; }
+    const page = await open(1280, { hash: "#/computer" });
+    await page.getByTestId("computer-always-on").waitFor();
+    expect(await whereText(page)).toBe("On App shell fixture");
+    expect(await page.getByTestId("computer-always-on-label").innerText()).toBe("Not checked");
+    expect(await page.getByTestId("computer-always-on-line").innerText()).toBe("Open the OpenOx app on this computer to check.");
+    // Keep awake stays switchable while nothing is measured (an older Mac app sends no readings), where 0064 put it.
+    await page.getByTestId("computer-keep-awake-row").waitFor();
+    // WR-08: one host event per change; a repeat or an invalid reading sends nothing.
+    const events: string[] = [];
+    const emit = host.emit.bind(host);
+    host.emit = event => { if (event.type === "host" && event.readiness) events.push(JSON.stringify(event.readiness)); emit(event); };
+    bridgeSend(ready({ keepAwakeHeld: false }));
+    bridgeSend(ready({ keepAwakeHeld: false }));
+    bridgeSend({ ...ready(), loginItem: "maybe" });
+    bridgeSend({ ...ready(), externalDisplays: -1 });
+    await until(async () => (await readinessOf(api)).kind === "desktop", "the desktop's readings");
+    await Bun.sleep(300);
+    expect(events).toHaveLength(1);
+    // Keep awake off: the Mac may sleep.
+    expect(await readinessOf(api)).toMatchObject({ label: "pauses", reason: "keepAwakeOff" });
+    // WR-02: Keep awake on, but not yet held while on power: still not Always on (a request isn't the effective state).
+    expect((await api("/api/computer/keep-awake", "PUT", { on: true })).status).toBe(200);
+    expect(await readinessOf(api)).toMatchObject({ label: "pauses", reason: "keepAwakeNotHeld", keepAwake: true });
+    await until(async () => (await page.getByTestId("always-on-row-awake").innerText().catch(() => "")).includes("Keeping it awake hasn't taken effect yet."), "the awake row's fix");
+    bridgeSend(ready());
+    await until(async () => (await readinessOf(api)).label === "alwaysOn", "always on");
+    const on = await readinessOf(api);
+    expect(on.rows.map(row => [row.id, row.ok])).toEqual([["login", true], ["awake", true], ["away", false]]);
+    await until(async () => await whereText(page) === "On App shell fixture · Always on", "the line says Always on");
+    expect(await page.getByTestId("computer-always-on-label").innerText()).toBe("Always on");
+    // Now Keep awake is one of the card's rows, and only there.
+    expect([await page.getByTestId("computer-keep-awake-row").count(), await page.getByTestId("always-on-keep-awake").count()]).toEqual([0, 1]);
+    // Reachable away from home doesn't change the label; the line says so.
+    expect(await page.getByTestId("computer-always-on-line").innerText()).toBe("Only reachable at home.");
+    expect(await texts(page, '[data-testid="always-on-rows"] .always-on-title')).toEqual(["Opens when you log in", "Stays awake while plugged in", "Reachable away from home"]);
+    expect(await page.getByTestId("always-on-row-away").getAttribute("data-ok")).toBe("false");
+    await page.getByTestId("always-on-tailscale").waitFor();
+    // An empty reading changes nothing.
+    bridgeSend({ type: "readiness" });
+    expect((await readinessOf(api)).label).toBe("alwaysOn");
+    // The Mac app's bridge goes (here with its Host): nothing is claimed until the app reports again.
+    stopHost();
+    await startHost();
+    expect(await readinessOf(api)).toMatchObject({ label: "notChecked", rows: [] });
+  });
+}, 120_000);
+
+test("App shell WR-02b (decision 0080) the line on any page: read when the page opens, then live as the Mac app's readings and Keep awake change, in each state's words (Chinese keeps spaces around the name); a tap opens the Computer tab; the card says when the Mac last slept", async () => {
+  await alwaysOnFixture(true, async ({ api, open, bridgeSend, ids, host }) => {
+    expect((await api("/api/computer/keep-awake", "PUT", { on: true })).status).toBe(200);
+    bridgeSend(ready({ laptop: true, onPower: false, keepAwakeHeld: false, lid: "open", externalDisplays: 0 }));
+    await until(async () => (await readinessOf(api)).label === "pauses", "a laptop on battery");
+    // Read when the page opens: a chat, not the Computer tab (which reads it for its card).
+    const page = await open(1280, { hash: `#/c/${ids.main}` });
+    const line = async (target = page) => await whereText(target).catch(() => "");
+    await until(async () => await line() === "On App shell fixture · Pauses when it sleeps", "Pauses when it sleeps, from the start");
+    // Then live, from the Host's readiness alone.
+    bridgeSend(ready({ loginItem: "notRegistered" }));
+    await until(async () => await line() === "On App shell fixture · Stops if it restarts", "Stops if it restarts");
+    bridgeSend(ready());
+    await until(async () => await line() === "On App shell fixture · Always on", "Always on");
+    // On a page that isn't a chat or the Computer tab (where nothing else redraws the sidebar), the same.
+    const feed = await open(1280, { hash: "#/feed" });
+    await until(async () => await line(feed) === "On App shell fixture · Always on", "Always on, on the Feed");
+    bridgeSend(ready({ loginItem: "notRegistered" }));
+    await until(async () => await line(feed) === "On App shell fixture · Stops if it restarts", "Stops if it restarts, on the Feed");
+    bridgeSend(ready());
+    await until(async () => await line(feed) === "On App shell fixture · Always on" && await line() === "On App shell fixture · Always on", "Always on again");
+    await feed.context().close();
+    // Keep awake turned off from another device: this one says so too.
+    expect((await api("/api/computer/keep-awake", "PUT", { on: false })).status).toBe(200);
+    await until(async () => await line() === "On App shell fixture · Pauses when it sleeps", "Pauses, once Keep awake is off elsewhere");
+    // Chinese keeps a space between its words and the Latin name (as written: innerText would put breaks between the line's parts anyway).
+    const zh = await open(1280, { hash: `#/c/${ids.main}`, language: "zh" });
+    const written = async () => ((await zh.getByTestId("app-sidebar-where").textContent().catch(() => "")) ?? "").trim();
+    await until(async () => await written() === "在 App shell fixture 上 · 睡眠时暂停", "the Chinese line");
+    await zh.context().close();
+    // A tap opens the Computer tab's card.
+    await page.getByTestId("app-sidebar-where").click();
+    await page.waitForFunction(() => location.hash === "#/computer");
+    await page.getByTestId("computer-always-on").waitFor();
+    // Always on and reachable away from home; the Mac sleeps and wakes: the card says when it last slept, live.
+    host.publicOrigin = "https://qa-mac.example.ts.net";
+    expect((await api("/api/computer/keep-awake", "PUT", { on: true })).status).toBe(200);
+    await until(async () => (await readinessOf(api)).rows.every(row => row.ok), "every row passes");
+    expect(await page.getByTestId("computer-always-on-line").count()).toBe(0);
+    bridgeSend({ type: "power", state: "sleeping", reason: "lid", onPower: true });
+    bridgeSend({ type: "power", state: "awake", onPower: true });
+    await until(async () => /^Last asleep \d{1,2}:\d{2}\s?(AM|PM)–\d{1,2}:\d{2}\s?(AM|PM) · lid closed$/.test(await page.getByTestId("computer-always-on-line").innerText().catch(() => "")), "Last asleep, live");
+  });
+}, 90_000);
+
+test("App shell WR-03 (decision 0080) a laptop is Always on only when every check passes: on battery, Keep awake off, Open at Login waiting for approval or off, and closed-display mode, each with its fix; switches only where they work", async () => {
+  await alwaysOnFixture(true, async ({ api, open, bridgeSend, bridgeMessages }) => {
+    expect((await api("/api/computer/keep-awake", "PUT", { on: true })).status).toBe(200);
+    const laptop = (overrides: Record<string, unknown>) => ready({ laptop: true, lid: "open", externalDisplays: 0, ...overrides });
+    const page = await open(1280, { hash: "#/computer" }), phone = await open(390, { hash: "#/computer", phone: true });
+    const states: [Record<string, unknown>, string, string | undefined, string][] = [
+      [{ onPower: false, keepAwakeHeld: false }, "pauses", "battery", "It's on battery."],
+      [{ loginItem: "requiresApproval" }, "wontRestart", "approval", "macOS still needs your OK for Open at Login."],
+      [{ loginItem: "notRegistered" }, "wontRestart", "loginItem", "OpenOx doesn't open when you log in."],
+      [{ autoStart: false }, "wontRestart", "autoStart", "OpenOx opens when you log in, but doesn't start its Host by itself."],
+      [{ lid: "closed", externalDisplays: 0 }, "pauses", "lid", "The lid is closed with no display connected."],
+      [{ lid: "closed", externalDisplays: 1 }, "alwaysOn", undefined, "Only reachable at home."],
+    ];
+    for (const [overrides, label, reason, line] of states) {
+      bridgeSend(laptop(overrides));
+      await until(async () => { const now = await readinessOf(api); return now.label === label && now.reason === reason; }, `${label} ${reason ?? ""}`);
+      const now = await readinessOf(api);
+      expect(now.rows.map(row => row.id)).toEqual(["login", "power", "awake", "lid", "away"]);
+      // Keep awake is on, and it holds only on power: on battery its row still passes.
+      if (overrides.onPower === false) expect(now.rows.find(row => row.id === "awake")?.ok).toBe(true);
+      // Never Always on while a row that matters fails.
+      if (label === "alwaysOn") expect(now.rows.filter(row => row.id !== "away").every(row => row.ok)).toBe(true);
+      else expect(now.rows.filter(row => row.id !== "away").some(row => !row.ok)).toBe(true);
+      await until(async () => await page.getByTestId("computer-always-on-line").innerText().catch(() => "") === line, `the card says "${line}"`);
+      await until(async () => await phone.getByTestId("computer-always-on-line").innerText().catch(() => "") === line, `the phone says "${line}"`);
+      // A failing row says how to fix it.
+      if (reason === "battery") expect(await page.getByTestId("always-on-row-power").innerText()).toContain("Plug in your Mac.");
+      if (reason === "lid") expect(await page.getByTestId("always-on-row-lid").innerText()).toContain("Keep the lid open, or connect a display, keyboard and mouse.");
+    }
+    // The Mac's own browser has the Open at Login switch; a phone says where to change it.
+    bridgeSend(laptop({ loginItem: "requiresApproval" }));
+    await until(async () => await page.getByTestId("always-on-login-settings").count() === 1, "the approval fix");
+    expect(await phone.getByTestId("always-on-login").count()).toBe(0);
+    expect(await phone.getByTestId("always-on-row-login").innerText()).toContain("On App shell fixture, open System Settings › General › Login Items and turn on OpenOx.");
+    await page.getByTestId("always-on-login-settings").click();
+    await until(async () => bridgeMessages.some(message => message.type === "login-item-settings"), "System Settings asked of the Mac app");
+    bridgeSend(laptop({ loginItem: "notRegistered" }));
+    await until(async () => await page.getByTestId("always-on-login").count() === 1 && !(await page.getByTestId("always-on-login").isChecked()), "the login switch, off");
+    const answered = page.waitForResponse(response => response.url().endsWith("/api/computer/login-item") && response.request().method() === "PUT");
+    await page.getByTestId("always-on-login").click();
+    await until(async () => bridgeMessages.some(message => message.type === "login-item" && message.on === true), "Open at Login asked of the Mac app");
+    // macOS changed nothing: the Mac app answers with the same readings. The Host replies as soon as it does (not at its 5-second limit), and the switch goes back off.
+    const sent = Date.now();
+    bridgeSend(laptop({ loginItem: "notRegistered" }));
+    const response = await answered;
+    expect([response.status(), Date.now() - sent < 2_000]).toEqual([200, true]);
+    await until(async () => await page.getByTestId("always-on-login").count() === 1 && !(await page.getByTestId("always-on-login").isChecked()), "the login switch, back off");
+    // This time macOS registers it: the switch stays on and the row passes.
+    await page.getByTestId("always-on-login").click();
+    await until(async () => bridgeMessages.filter(message => message.type === "login-item" && message.on === true).length === 2, "Open at Login asked again");
+    bridgeSend(laptop({ loginItem: "enabled" }));
+    await until(async () => await page.getByTestId("always-on-row-login").getAttribute("data-ok") === "true" && await page.getByTestId("always-on-login").isChecked(), "the login switch, on");
+    expect((await api("/api/computer/login-item", "PUT", { on: true })).status).toBe(403);
+    // Keep awake works from any device, as 0064 built it.
+    await phone.getByTestId("always-on-keep-awake").click();
+    await until(async () => (await readinessOf(api)).keepAwake === false, "keep awake off from the phone");
+    await until(async () => bridgeMessages.filter(message => message.type === "keep-awake").at(-1)?.on === false, "keep awake off at the bridge");
+    // On battery with Keep awake off, plugging in comes first.
+    bridgeSend(laptop({ onPower: false, keepAwakeHeld: false }));
+    await until(async () => (await readinessOf(api)).reason === "battery", "on battery, said first");
+    // The Mac app's "Keep OpenOx running?" turns Keep awake on through its Host.
+    bridgeSend({ type: "keep-awake-set", on: true });
+    await until(async () => (await readinessOf(api)).keepAwake === true, "keep awake on from the Mac app");
+    await shot(page, "wr03-laptop-1280");
+    await shot(phone, "wr03-laptop-390");
+  });
+}, 150_000);
+
+test("App shell WR-05/06 (decision 0080) scheduled work says where it runs, with Make it always on while the Mac may sleep; a run that fell due while the Mac slept says so", async () => {
+  await alwaysOnFixture(true, async ({ api, open, bridgeSend, ids, host }) => {
+    const response = await api("/api/schedules", "POST", { name: "Morning digest", prompt: "Summarize my morning.",
+      recurrence: { type: "daily", hour: 7, minute: 0, timeZone: "UTC" }, enabled: true });
+    const created = await response.json() as { schedule: { id: string } };
+    expect([response.status, JSON.stringify(created).slice(0, 300)]).toEqual([201, expect.stringContaining("Morning digest")]);
+    bridgeSend(ready({ laptop: true, onPower: false, keepAwakeHeld: false, lid: "open", externalDisplays: 0 }));
+    await until(async () => (await readinessOf(api)).label === "pauses", "a laptop on battery");
+    // WR-06: the Mac sleeps; a run that falls due then (here, asked for while it sleeps) runs late, and its row says so.
+    bridgeSend({ type: "power", state: "sleeping", reason: "lid", onPower: false });
+    await Bun.sleep(50);
+    expect((await api(`/api/schedules/${created.schedule.id}/run`, "POST")).status).toBe(200);
+    type Row = { id: string; runs: { at: number; asleepAt?: number }[] };
+    await until(async () => ((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules
+      .find(row => row.id === created.schedule.id)?.runs[0]?.asleepAt !== undefined, "the run's due time while asleep");
+    // With the gate off again, the run's row says nothing about the Mac's sleep.
+    process.env.OPENOX_ALWAYS_ON = "0";
+    try {
+      const rows = ((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules;
+      expect(rows.find(row => row.id === created.schedule.id)!.runs.map(run => "asleepAt" in run)).toEqual([false]);
+    } finally { process.env.OPENOX_ALWAYS_ON = "1"; }
+    // A run that starts on time isn't said to have waited, even with the Mac's sleep notice in (it ran, so the Host was up).
+    process.env.OX_LATE_RUN_MS = "600000";
+    try {
+      expect((await api(`/api/schedules/${created.schedule.id}/run`, "POST")).status).toBe(200);
+      const runs = async () => ((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules.find(row => row.id === created.schedule.id)!.runs;
+      await until(async () => (await runs()).length === 2, "the second run");
+      expect((await runs()).map(run => run.asleepAt === undefined)).toEqual([true, false]);
+    } finally { process.env.OX_LATE_RUN_MS = "0"; }
+    bridgeSend({ type: "power", state: "awake", onPower: false });
+    // Awake again, the last sleep still covers the run's due time (how a run that fell due overnight is told, when it runs at waking), and now isn't asleep.
+    const due = ((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules.find(row => row.id === created.schedule.id)!.runs.find(run => run.asleepAt !== undefined)!.asleepAt!;
+    await until(async () => !!host.computer?.asleepAt(due) && !host.computer.asleepAt(Date.now()), "the last sleep covers the run's due time");
+    const page = await open(1280, { hash: `#/c/${ids.main}` });
+    await page.getByTestId("agent-presence-avatar").click();
+    await page.getByTestId("muse-agent").waitFor();
+    const count = page.getByTestId("muse-task-count");
+    if (await count.getAttribute("aria-expanded") !== "true") await count.click();
+    expect(await page.locator("#muse-task-list [data-testid=task-runs-on]").innerText()).toContain("Runs on App shell fixture · pauses while it sleeps");
+    await page.getByTestId(`muse-task-${created.schedule.id}`).click();
+    const dialog = page.getByTestId("task-dialog");
+    await dialog.waitFor();
+    expect(await dialog.getByTestId("task-runs-on").innerText()).toMatch(/^Runs on App shell fixture · pauses while it sleeps\s*Make it always on$/);
+    await dialog.getByTestId("task-history").click();
+    expect(await dialog.getByTestId("task-runs").innerText()).toMatch(/Ran at .+ — the Mac was asleep at .+/);
+    await shot(page, "wr05-task-dialog");
+    // Make it always on opens the Computer tab's card.
+    await dialog.getByTestId("task-always-on").click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => location.hash === "#/computer");
+    await page.getByTestId("computer-always-on").waitFor();
+    // Once it's always on, scheduled work just says where it runs.
+    expect((await api("/api/computer/keep-awake", "PUT", { on: true })).status).toBe(200);
+    bridgeSend(ready());
+    await until(async () => (await readinessOf(api)).label === "alwaysOn", "always on");
+    await page.goto(page.url().replace(/#.*$/, `#/c/${ids.main}`));
+    await page.getByTestId("agent-presence-avatar").click();
+    await page.getByTestId("muse-agent").waitFor();
+    if (await page.getByTestId("muse-task-count").getAttribute("aria-expanded") !== "true") await page.getByTestId("muse-task-count").click();
+    await until(async () => (await page.locator("#muse-task-list [data-testid=task-runs-on]").innerText()).trim() === "Runs on App shell fixture", "Runs on, without the pause");
+    // Won't start again after a restart: Make it always on comes back, live in the open panel. With more than three tasks, See all says where they run too.
+    bridgeSend(ready({ loginItem: "notRegistered" }));
+    await until(async () => /^Runs on App shell fixture\s*Make it always on$/.test((await page.locator("#muse-task-list [data-testid=task-runs-on]").innerText().catch(() => "")).trim()), "Make it always on, live");
+    for (const name of ["Evening digest", "Weekly review", "Price check"]) {
+      expect((await api("/api/schedules", "POST", { name, prompt: `Do ${name}.`, recurrence: { type: "daily", hour: 9, minute: 0, timeZone: "UTC" }, enabled: true })).status).toBe(201);
+    }
+    await page.goto(page.url().replace(/#.*$/, `#/c/${ids.main}`));
+    await page.getByTestId("agent-presence-avatar").click();
+    await page.getByTestId("muse-agent").waitFor();
+    if (await page.getByTestId("muse-task-count").getAttribute("aria-expanded") !== "true") await page.getByTestId("muse-task-count").click();
+    await until(async () => /^Runs on App shell fixture\s*Make it always on$/.test((await page.locator("#muse-task-list [data-testid=task-runs-on]").innerText().catch(() => "")).trim()), "Runs on, with Make it always on");
+    await page.getByTestId("muse-tasks-all").click();
+    const all = page.getByTestId("tasks-all-dialog");
+    await all.waitFor();
+    expect((await all.getByTestId("task-runs-on").innerText()).trim()).toMatch(/^Runs on App shell fixture\s*Make it always on$/);
+  }, { OX_LATE_RUN_MS: "0" });
+}, 120_000);
+
+test("App shell WR-06b (decision 0080) a stored run's asleep time is checked when schedules load: never after the run itself", async () => {
+  const state = await mkdtemp(join(tmpdir(), "ox-asleep-runs-"));
+  try {
+    const store = new ScheduleStore(state, () => {});
+    await store.load();
+    const now = Date.now();
+    await store.create({ name: "Morning digest", prompt: "Summarize my morning.", services: [], condition: null, deadline: null, conversationId: 7,
+      recurrence: { type: "daily", hour: 7, minute: 0, timeZone: "UTC" } }, now, { key: "digest", enabled: true });
+    const file = join(state, "schedules.json"), saved = JSON.parse(await readFile(file, "utf8")) as { schedules: { runs?: unknown[] }[] };
+    const loads = async (asleepAt: number) => {
+      saved.schedules[0]!.runs = [{ at: now, outcome: "succeeded", asleepAt }];
+      await Bun.write(file, JSON.stringify(saved));
+      return await new ScheduleStore(state, () => {}).load().then(() => true, () => false);
+    };
+    expect([await loads(now - 60_000), await loads(now + 60_000)]).toEqual([true, false]);
+  } finally { await rm(state, { recursive: true, force: true }); }
+});
+
+test("App shell WR-09 (decision 0080) screens in English light and Chinese dark, at 390 and 1280: the line (a long computer name is shortened, never the state) and the card in each state, with nothing clipped", async () => {
+  await alwaysOnFixture(true, async ({ api, open, bridgeSend, ids, host }) => {
+    expect((await api("/api/computer/keep-awake", "PUT", { on: true })).status).toBe(200);
+    const states: [string, Record<string, unknown>][] = [
+      ["pauses", { laptop: true, onPower: false, keepAwakeHeld: false, lid: "open", externalDisplays: 0 }],
+      ["restart", { laptop: true, lid: "open", externalDisplays: 0, loginItem: "requiresApproval" }],
+      ["always", {}],
+    ];
+    for (const [language, dark] of [["en", false], ["zh", true]] as const) for (const width of [390, 1280]) {
+      const page = await open(width, { hash: "#/computer", language, dark, phone: width < 600 });
+      for (const [name, overrides] of states) {
+        bridgeSend(ready(overrides));
+        const label = name === "pauses" ? "pauses" : name === "restart" ? "wontRestart" : "alwaysOn";
+        await until(async () => await page.getByTestId("computer-always-on").getAttribute("data-label").catch(() => null) === label, `${name} on the card`);
+        // Nothing in the card is cut off.
+        expect(await page.locator('[data-testid="computer-always-on"] *:not(.visually-hidden)').evaluateAll(list => list.filter(element => element.scrollWidth > element.clientWidth + 1
+          && getComputedStyle(element).overflow !== "visible").map(element => element.className))).toEqual([]);
+        await shot(page, `wr09-${language}-${width}-${name}`);
+      }
+      if (width < 600) await page.getByTestId("app-menu-button").click();
+      await until(async () => await page.getByTestId("app-sidebar-where").isVisible().catch(() => false), "the line");
+      await shot(page, `wr09-${language}-${width}-line`);
+      await page.context().close();
+    }
+    // A long computer name: the name is shortened, the state stays whole.
+    (host as unknown as { hostID: string }).hostID = "Percy's MacBook Pro with a very long name for testing";
+    bridgeSend(ready({ autoStart: false }));
+    bridgeSend(ready());
+    const narrow = await open(390, { hash: `#/c/${ids.main}`, phone: true });
+    await narrow.getByTestId("app-menu-button").click();
+    await until(async () => /Percy's MacBook Pro/.test(await narrow.getByTestId("app-sidebar-where").innerText().catch(() => "")), "the long name");
+    const fit = await narrow.evaluate(() => {
+      const name = document.querySelector<HTMLElement>(".where-computer")!, state = document.querySelector<HTMLElement>(".where-state")!, line = document.querySelector<HTMLElement>(".app-sidebar-where")!;
+      return { nameShortened: name.scrollWidth > name.clientWidth, stateWhole: state.scrollWidth <= state.clientWidth + 1, inside: line.getBoundingClientRect().right <= document.querySelector<HTMLElement>(".app-sidebar")!.getBoundingClientRect().right + 1 };
+    });
+    expect(fit).toEqual({ nameShortened: true, stateWhole: true, inside: true });
+    await shot(narrow, "wr09-long-name-390");
+  });
+}, 180_000);
+
+test("App shell WR-07 (decision 0080) the line follows the connection: an asleep Mac is \"Asleep since\" its time, a Host that can't be reached is \"Can't reach it\"; the pill still leads to the Connection card", async () => {
+  await alwaysOnFixture(true, async ({ api, open, bridgeSend, stopHost }) => {
+    expect((await api("/api/computer/keep-awake", "PUT", { on: true })).status).toBe(200);
+    bridgeSend(ready());
+    const page = await open(1280, { hash: "#/computer" });
+    await until(async () => await whereText(page) === "On App shell fixture · Always on", "Always on");
+    bridgeSend({ type: "power", state: "sleeping", reason: "lid", onPower: true });
+    await page.waitForTimeout(300);
+    stopHost();
+    await until(async () => /^On App shell fixture · Asleep since \d{1,2}:\d{2}\s?(AM|PM)$/.test(await whereText(page).catch(() => "")), "Asleep since");
+    expect(await page.getByTestId("app-sidebar-where").getAttribute("data-state")).toBe("asleep");
+    await page.getByTestId("connection-pill").waitFor();
+    // The card keeps its checklist but doesn't vouch for Always on while the Mac sleeps.
+    await until(async () => await page.getByTestId("computer-always-on-label").innerText().catch(() => "") === "Offline", "the card's chip says Offline");
+    await shot(page, "wr07-asleep-1280");
+  });
+  await alwaysOnFixture(true, async ({ api, open, bridgeSend, stopHost }) => {
+    bridgeSend(ready());
+    const page = await open(390, { hash: "#/computer", phone: true });
+    await page.getByTestId("computer-always-on").waitFor();
+    stopHost();
+    await page.getByTestId("connection-pill").waitFor({ timeout: 25_000 });
+    await page.getByTestId("app-menu-button").click();
+    await until(async () => await whereText(page).catch(() => "") === "On App shell fixture · Can't reach it", "Can't reach it");
+  });
+}, 150_000);
 
 test("App shell Z4-01 a trackpad or mouse zooms the shared screen: a pinch (Ctrl with the wheel, or WebKit's gestures) zooms around the pointer and never reaches the Mac; watching, a scroll moves a zoomed screen and scrolls the page at the whole screen; controlling, a scroll goes to the Mac and ⌥ moves around; the bar and ⌘0 go back; a lost Host closes control and pauses the screen (C11)", async () => {
   await fixture(true, async ({ open, bridgeMessages, stopHost }) => {

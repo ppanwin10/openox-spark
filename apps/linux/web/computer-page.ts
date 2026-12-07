@@ -1,3 +1,4 @@
+import { alwaysOnCard, readiness, setReadiness, type Readiness } from "./always-on";
 import { api, ask, failed, relativeTime, toast } from "./client";
 import type { Power } from "./connection";
 import { keepFocus, type PageHost } from "./capabilities";
@@ -29,7 +30,7 @@ export type ComputerConnection = {
 };
 export type ComputerPageOptions = { features: NonNullable<Settings["features"]>; control: boolean; pair: boolean; openActivity(): void; signedOut(): void;
   connection?: ComputerConnection };
-type PowerStatus = { bridge: boolean; power?: Power | null; keepAwake?: boolean };
+type PowerStatus = { bridge: boolean; local?: boolean; power?: Power | null; keepAwake?: boolean; readiness?: Readiness };
 
 /** Decision 0054: the Computer page, the same on every device, in four section cards: this computer (its status and the address phones use),
  * screen sharing (OPENOX_REMOTE_CONTROL), whether OpenOx may use the Mac (OPENOX_COMPUTER_USE) and the devices with access. */
@@ -54,6 +55,9 @@ class ComputerPage {
   /** Decision 0064: the Connection card goes first while the Host can't be reached; the last interruption and Keep awake sit in the overview card. */
   private readonly connection = h("div", { className: "computer-connection", "data-testid": "computer-connection" });
   private readonly powerInfo = h("div", { className: "computer-power", "data-testid": "computer-power" });
+  /** Decision 0080: the Always-on card, after this computer's card and before Screen sharing. */
+  private readonly alwaysOn = h("div", { className: "computer-always-on-slot", hidden: true });
+  private setup: PhoneSetup | undefined;
   private powerStatus: PowerStatus | null = null;
   private closed = false;
   private readonly ticking = setInterval(() => { if (document.visibilityState === "visible") this.refresh(["devices"]); }, 30_000);
@@ -65,7 +69,7 @@ class ComputerPage {
     this.agent = options.features.computerUse ? h("section", { className: "computer-card computer-agent", "aria-labelledby": "computer-agent-title", "data-testid": "computer-agent" },
       cardHead("computer-agent", "spark", t("connAgentTitle"), null, null)) : null;
     this.element = h("div", { className: "computer-page", "data-testid": "computer-page" },
-      h("div", { className: "computer-content" }, h("h1", {}, t("museComputer")), options.connection ? this.connection : null, this.status, screen, this.agent, this.devices));
+      h("div", { className: "computer-content" }, h("h1", {}, t("museComputer")), options.connection ? this.connection : null, this.status, this.alwaysOn, screen, this.agent, this.devices));
     context.main.replaceChildren(this.element);
     if (screen) renderDesktop(context, options.control, screen);
     if (options.pair) this.pair();
@@ -95,7 +99,8 @@ class ComputerPage {
         h("p", { className: "computer-card-lead", "data-testid": "computer-later" }, connection.later()));
       return;
     }
-    if (part === "power") { if (connection) await this.loadPower(); return; }
+    // Decision 0080: the card follows the Host's latest readiness at once, then the status is read again.
+    if (part === "power") { if (connection) { this.renderPower(); await this.loadPower(); } return; }
     const ticket = ++this.loads[part], current = () => ticket === this.loads[part] && this.live();
     try {
       if (part === "agent") {
@@ -128,6 +133,7 @@ class ComputerPage {
       const status = await api<PowerStatus>("/api/computer");
       if (ticket !== this.loads.power || !this.live()) return;
       this.powerStatus = status;
+      if (status.readiness) setReadiness(status.readiness);
       this.renderPower();
     } catch {}
   }
@@ -137,7 +143,10 @@ class ComputerPage {
     const connection = this.options.connection;
     if (!connection) return;
     const status = this.powerStatus, line = connection.away() ? null : connection.lastLine(status?.power ?? null);
-    const offer = connection.keepAwake && status && status.keepAwake !== undefined && (status.bridge || status.keepAwake) ? connection.keepAwake : null;
+    // Decision 0080: with the Always-on card, Keep awake is one of its rows; while nothing's measured ("Not checked") it stays here, as 0064 built it.
+    const ready = status?.readiness ? readiness() ?? status.readiness : null;
+    const offer = !ready?.rows.some(row => row.id === "awake") && connection.keepAwake && status && status.keepAwake !== undefined && (status.bridge || status.keepAwake) ? connection.keepAwake : null;
+    this.renderAlwaysOn(ready, status?.local === true, connection.away());
     this.draw(this.powerInfo, [line, offer, status?.keepAwake, connection.away()], () => {
       const toggle = offer ? h("input", { type: "checkbox", className: "switch", role: "switch", checked: status!.keepAwake === true, disabled: connection.away(),
         "aria-label": offer.label, "data-testid": "computer-keep-awake" }) as HTMLInputElement : null;
@@ -153,6 +162,26 @@ class ComputerPage {
           h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, offer.label), h("div", { className: "setting-description" }, offer.note)),
           h("div", { className: "setting-control" }, toggle)) : null];
     });
+  }
+
+  private renderAlwaysOn(ready: Readiness | null, local: boolean, away: boolean) {
+    // An empty slot would still take a row (and a gap) in the page's grid.
+    this.alwaysOn.hidden = !ready;
+    this.draw(this.alwaysOn, [ready, local, away], () => ready ? [alwaysOnCard(ready, {
+      local, away,
+      keepAwake: async on => {
+        try { this.powerStatus = await api<PowerStatus>("/api/computer/keep-awake", { method: "PUT", json: { on } }); if (this.powerStatus.readiness) setReadiness(this.powerStatus.readiness); this.renderPower(); }
+        catch (error) { failed(error); throw error; }
+      },
+      // The Mac app changes it and answers with what macOS did. The card shows that answer, also when nothing changed (the switch goes back).
+      loginItem: async on => {
+        try { setReadiness(await api<Readiness>("/api/computer/login-item", { method: "PUT", json: { on } })); } catch (error) { failed(error); throw error; }
+        this.shown.delete(this.alwaysOn);
+        this.renderPower();
+      },
+      loginSettings: async () => { await api("/api/computer/login-item/settings", { method: "POST" }).catch(failed); },
+      tailscale: () => void openTailscaleGuide(this.setup),
+    })] : []);
   }
 
   private keepFocus(render: () => void) {
@@ -178,6 +207,7 @@ class ComputerPage {
 
   private renderStatus(connections: Connections, { devices, current }: Listed) {
     const name = connections.host.name, setup = connections.phone, here = devices.find(device => device.id === current)?.kind === "local";
+    this.setup = setup;
     const address = setup ? setup.address : connections.outside?.url ?? connections.local?.url ?? null;
     const route = setup ? address ? phoneRoute(address) : "none" : null;
     const copy = () => void navigator.clipboard.writeText(address!).then(() => toast(t("copied")), failed);

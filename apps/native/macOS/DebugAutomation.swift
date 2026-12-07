@@ -2,6 +2,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ServiceManagement
 import WebKit
 
 extension AppModel {
@@ -60,6 +61,31 @@ extension AppModel {
             let parts = value.split(separator: ":").map(String.init)
             ComputerBridge.shared.sendPower(state: parts.first ?? "sleeping", reason: parts.count > 2 ? parts[1] : nil, onPower: parts.last != "battery")
             record("power: \(value)")
+        case "readiness":
+            // Decision 0080 (WR-11): a JSON object of readings, any of them, in place of the measured ones until "clear"; each call replaces the last.
+            if value == "clear" {
+                ComputerBridge.shared.readinessOverrides = [:]
+            } else if let overrides = (try? JSONSerialization.jsonObject(with: Data(value.utf8))) as? [String: Any] {
+                ComputerBridge.shared.readinessOverrides = overrides
+            } else {
+                record("readiness: not a JSON object")
+                break
+            }
+            record("readiness: \(ComputerBridge.shared.sendReadiness(force: true) ?? "not sent (no bridge, or the Host's gate is off)")")
+        case "keep-running":
+            // Decision 0080 (WR-10): "show" shows "Keep OpenOx running?" now, whatever was asked before; "reset" lets the first start ask again; "status".
+            if value == "show" {
+                showMainWindow?()
+                sheet = .keepRunning
+            } else if value == "reset" {
+                UserDefaults.standard.removeObject(forKey: LocalHost.keepRunningAsked)
+            }
+            record("keep-running: \(value) loginItem=\(LocalHost.loginItemState) autoStart=\(localHost.autoStart) asked=\(UserDefaults.standard.bool(forKey: LocalHost.keepRunningAsked)) alwaysOn=\(localHost.alwaysOn)")
+        case "login-item-status":
+            // Decision 0080 (WR-10): the login item as macOS might report it, without registering anything; "clear" asks macOS again.
+            let statuses: [String: SMAppService.Status] = ["enabled": .enabled, "requiresApproval": .requiresApproval, "notRegistered": .notRegistered, "notFound": .notFound]
+            LocalHost.debugLoginItemStatus = statuses[value]
+            record("login-item-status: \(LocalHost.loginItemState)\(LocalHost.debugLoginItemStatus == nil ? " (macOS)" : " (faked)")")
         case "zoom":
             // Decision 0063: the app's own zoom as the model, the web view and the View menu have it; "set" zooms the window first, as a person might have.
             if value == "set", let webView { webView.pageZoom = 1.3; webView.magnification = 1.5 }

@@ -1,5 +1,6 @@
 import { api, ask, failed, formDialog, menu, relativeTime, sheet, toast, type MenuItem } from "./client";
 import { h, icon, type IconName } from "./dom";
+import { runsOn } from "./always-on";
 import { markdown } from "./markdown";
 import { hostText, locale, t, type StringKey } from "./i18n";
 
@@ -12,7 +13,7 @@ export type Recurrence = Record<string, unknown> & { kind?: string; type?: strin
 export type ScheduleRow = { id: string; name: string; prompt: string; recurrence: Recurrence | string; summary?: string; state: string; nextFireAt: number | string | null; lastRunAt: number | string | null;
   lastOutcome: string | { outcome?: string; kind?: string; status?: string } | null; lastError?: string | null; conversationId: number | string | null; condition?: string | null; deadline?: number | string | null;
   goal?: import("@openox/agent/linux").GoalTaskBinding; lastReport?: import("@openox/agent/linux").GoalRunReport | null;
-  limits?: { requests: number; milliseconds: number }; modelAvailable?: boolean; runs?: { at: number | string; outcome: string }[];
+  limits?: { requests: number; milliseconds: number }; modelAvailable?: boolean; runs?: { at: number | string; outcome: string; asleepAt?: number | string }[];
   followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string } }; renewable?: boolean };
 export interface PageHost { main: HTMLElement; topbar(title: string, ...actions: (Node | null)[]): HTMLElement; openPage(id: string): void; draftChat(text: string): void; route(): string }
 
@@ -372,7 +373,8 @@ export function scheduleCard(created: { id: string; name?: string }, schedule: S
   const card = element ?? h("button", { type: "button", className: "page-card schedule-card", "data-testid": "schedule-card", "data-schedule": created.id },
     h("span", { className: "page-icon" }, icon("clock", 18)),
     h("span", { className: "page-text" }, h("span", { className: "page-title" }), h("span", { className: "page-host", "data-testid": "schedule-card-summary" }),
-      h("span", { className: "page-host schedule-asked", "data-testid": "schedule-card-asked" })),
+      h("span", { className: "page-host schedule-asked", "data-testid": "schedule-card-asked" }),
+      h("span", { className: "page-host schedule-runs-on", "data-testid": "schedule-card-runs-on" })),
     icon("chevron", 14));
   card.classList.toggle("closed", schedule === null);
   card.querySelector(".page-title")!.textContent = name;
@@ -380,6 +382,9 @@ export function scheduleCard(created: { id: string; name?: string }, schedule: S
   const asked = card.querySelector<HTMLElement>("[data-testid=schedule-card-asked]")!;
   asked.textContent = askedLine(schedule);
   asked.hidden = !asked.textContent;
+  // Decision 0080: where it runs, and whether it pauses while the computer sleeps.
+  const where = card.querySelector<HTMLElement>("[data-testid=schedule-card-runs-on]");
+  if (where) { where.textContent = schedule ? runsOn()?.text ?? "" : ""; where.hidden = !where.textContent; }
   card.onclick = () => openScheduleDetails(created.id, name);
   return card;
 }

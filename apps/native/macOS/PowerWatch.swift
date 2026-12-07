@@ -10,6 +10,8 @@ import IOKit.pwr_mgt
 final class PowerWatch {
     /// The Mac is going to sleep (with its reason) or is awake again; called on the main thread.
     var notify: ((_ state: String, _ reason: String?, _ onPower: Bool) -> Void)?
+    /// Decision 0080: plugged in or unplugged, after keep-awake has followed; called on the main thread.
+    var powerChanged: (() -> Void)?
     private var port: IONotificationPortRef?
     private var root: io_connect_t = 0
     private var notifier: io_object_t = 0
@@ -33,7 +35,10 @@ final class PowerWatch {
         if let source = IOPSNotificationCreateRunLoopSource({ context in
             guard let context else { return }
             let watch = Unmanaged<PowerWatch>.fromOpaque(context).takeUnretainedValue()
-            MainActor.assumeIsolated { watch.applyKeepAwake() }
+            MainActor.assumeIsolated {
+                watch.applyKeepAwake()
+                watch.powerChanged?()
+            }
         }, context)?.takeRetainedValue() {
             powerSource = source
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
@@ -85,6 +90,17 @@ final class PowerWatch {
     static func onPower() -> Bool {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let type = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() else { return true }
         return (type as String) != kIOPSBatteryPowerValue
+    }
+
+    /// Decision 0080: a Mac with an internal battery is a laptop.
+    static func hasBattery() -> Bool {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return false }
+        return list.contains { (IOPSGetPowerSourceDescription(info, $0)?.takeUnretainedValue() as? [String: Any])?[kIOPSTypeKey] as? String == kIOPSInternalBatteryType }
+    }
+
+    /// Decision 0080: "closed" or "open"; nil when the Mac reports no lid.
+    static func lid() -> String? {
+        (registryValue("IOPMrootDomain", "AppleClamshellState") as? Bool).map { $0 ? "closed" : "open" }
     }
 
     /// Why the Mac is going to sleep: its lid closed, a low battery, no one using it, or else someone chose to (the Apple menu, the power button).

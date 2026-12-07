@@ -81,6 +81,16 @@
         }
       }
     },
+    "Best for running all the time: a Mac that stays on, like a Mac mini or iMac.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最适合全天候运行的，是一直开着的 Mac，比如 Mac mini 或 iMac。"
+          }
+        }
+      }
+    },
     "Can't reach %@": {
       "localizations": {
         "zh-Hans": {
@@ -301,6 +311,16 @@
         }
       }
     },
+    "Done. OpenOx opens when you log in.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成了。登录时会自动打开 OpenOx。"
+          }
+        }
+      }
+    },
     "Download Ready": {
       "localizations": {
         "zh-Hans": {
@@ -481,6 +501,36 @@
         }
       }
     },
+    "Keep OpenOx running": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让 OpenOx 一直运行"
+          }
+        }
+      }
+    },
+    "Keep OpenOx running?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让 OpenOx 一直运行吗？"
+          }
+        }
+      }
+    },
+    "Keep this Mac awake while it's plugged in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接电源时让这台 Mac 保持唤醒"
+          }
+        }
+      }
+    },
     "Keeping this Mac awake for OpenOx": {
       "localizations": {
         "zh-Hans": {
@@ -541,6 +591,16 @@
         }
       }
     },
+    "Not now": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以后再说"
+          }
+        }
+      }
+    },
     "Nothing is answering at this address. Check that the Host is running.": {
       "localizations": {
         "zh-Hans": {
@@ -561,6 +621,16 @@
         }
       }
     },
+    "On a MacBook, keep it plugged in with the lid open. A closed lid still sleeps, unless a display, keyboard and mouse are connected.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MacBook 请接着电源、保持屏幕打开。合上屏幕仍会睡眠，除非接了外接显示器、键盘和鼠标。"
+          }
+        }
+      }
+    },
     "On your computer, open OpenOx and choose Pair a new device, then scan its code here. At home your iPhone connects over the same Wi-Fi; anywhere else, through Tailscale.": {
       "localizations": {
         "zh-Hans": {
@@ -577,6 +647,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开主机管理台"
+          }
+        }
+      }
+    },
+    "Open OpenOx when you log in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录时打开 OpenOx"
           }
         }
       }
@@ -627,6 +707,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台 Mac 上的主机运行时，可从“主机”菜单打开管理台。"
+          }
+        }
+      }
+    },
+    "OpenOx can only work for you while this Mac is on and awake.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有这台 Mac 开着、没有睡眠时，OpenOx 才能替你工作。"
           }
         }
       }
@@ -1391,6 +1481,16 @@
         }
       }
     },
+    "This turns on:": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这会打开："
+          }
+        }
+      }
+    },
     "Try Again": {
       "localizations": {
         "zh-Hans": {
@@ -1471,6 +1571,16 @@
         }
       }
     },
+    "You can change this anytime on the Computer tab.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之后随时可以在“电脑”页更改。"
+          }
+        }
+      }
+    },
     "Your 24/7 agent, on your own computer.": {
       "localizations": {
         "zh-Hans": {
@@ -1517,6 +1627,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "缩小"
+          }
+        }
+      }
+    },
+    "macOS needs your OK: open System Settings › General › Login Items and turn on OpenOx.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS 需要你确认：打开“系统设置 › 通用 › 登录项”，然后打开 OpenOx。"
           }
         }
       }

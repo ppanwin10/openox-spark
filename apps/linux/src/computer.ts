@@ -3,7 +3,7 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { encryptedTransport, localDeviceID, requestToken, type DeviceInfo } from "./auth";
-import { appShellEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
+import { alwaysOnEnabled, appShellEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
 
@@ -27,6 +27,40 @@ export type DesktopInput =
 type Modifier = "Meta" | "Control" | "Alt" | "Shift";
 type Touch = { pending: (Point & { at: number }) | null; dragging: boolean; last: Point | null; pair: Point | null; display: number | undefined };
 export type CommandResult = { ok: true; data: unknown } | { ok: false; error: string; message?: string };
+/** Decision 0080: what the Mac app measures about staying on. */
+export type Readings = { laptop: boolean; onPower: boolean; lid: "open" | "closed" | null; externalDisplays: number;
+  loginItem: "enabled" | "requiresApproval" | "notRegistered" | "notFound"; autoStart: boolean; keepAwakeHeld: boolean };
+export type ReadinessRow = { id: "login" | "power" | "awake" | "lid" | "away"; ok: boolean; approval?: true };
+/** The label is the first that applies: Not checked, Pauses when your Mac sleeps, Won't start again after a restart, Always on. */
+export type Readiness = { computer: string; kind: "laptop" | "desktop" | null; label: "notChecked" | "pauses" | "wontRestart" | "alwaysOn";
+  reason?: "battery" | "keepAwakeOff" | "keepAwakeNotHeld" | "lid" | "approval" | "loginItem" | "autoStart"; rows: ReadinessRow[]; keepAwake: boolean;
+  lastSleep?: NonNullable<HostPower["lastSleep"]> };
+const loginItems = ["enabled", "requiresApproval", "notRegistered", "notFound"] as const;
+export function readingsOf(value: Record<string, unknown>): Readings | null {
+  const loginItem = loginItems.find(item => item === value.loginItem), displays = value.externalDisplays;
+  if (typeof value.laptop !== "boolean" || typeof value.onPower !== "boolean" || !(value.lid === null || value.lid === "open" || value.lid === "closed")
+    || typeof displays !== "number" || !Number.isSafeInteger(displays) || displays < 0 || displays > 32 || !loginItem
+    || typeof value.autoStart !== "boolean" || typeof value.keepAwakeHeld !== "boolean") return null;
+  return { laptop: value.laptop, onPower: value.onPower, lid: value.lid, externalDisplays: displays, loginItem, autoStart: value.autoStart, keepAwakeHeld: value.keepAwakeHeld };
+}
+/** Decision 0080: "Always on" only when every check passes, as measured; being reachable away from home never changes the label. */
+export function readinessOf(computer: string, readings: Readings | null, keepAwake: boolean, away: boolean, lastSleep?: HostPower["lastSleep"]): Readiness {
+  if (!readings) return { computer, kind: null, label: "notChecked", rows: [], keepAwake };
+  const login = readings.loginItem === "enabled" && readings.autoStart, held = !readings.onPower || readings.keepAwakeHeld;
+  const lid = readings.lid !== "closed" || readings.externalDisplays > 0;
+  const rows: ReadinessRow[] = [
+    { id: "login", ok: login, ...readings.loginItem === "requiresApproval" ? { approval: true as const } : {} },
+    ...readings.laptop ? [{ id: "power" as const, ok: readings.onPower }] : [],
+    { id: "awake", ok: keepAwake && held },
+    ...readings.laptop ? [{ id: "lid" as const, ok: lid }] : [],
+    { id: "away", ok: away },
+  ];
+  const reason: Readiness["reason"] = readings.laptop && !readings.onPower ? "battery" : !keepAwake ? "keepAwakeOff" : !held ? "keepAwakeNotHeld"
+    : readings.laptop && !lid ? "lid" : readings.loginItem === "requiresApproval" ? "approval" : readings.loginItem !== "enabled" ? "loginItem"
+    : !readings.autoStart ? "autoStart" : undefined;
+  const label = reason === undefined ? "alwaysOn" : ["approval", "loginItem", "autoStart"].includes(reason) ? "wontRestart" : "pauses";
+  return { computer, kind: readings.laptop ? "laptop" : "desktop", label, ...reason ? { reason } : {}, rows, keepAwake, ...lastSleep ? { lastSleep } : {} };
+}
 /** A preview is the Host computer's own view of its screens: no session, no input, about a frame a second. */
 type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since: number; width: number; height: number; preview: boolean; touch: Touch; control: boolean;
   held: Modifier[];
@@ -137,6 +171,10 @@ export class Computer {
   private woken = 0;
   /** Decision 0064: the Mac's own word on sleeping and waking (from the Mac app), passed on to devices; it outlives the bridge, which goes with the sleep. */
   private power: HostPower | null = null;
+  /** Decision 0080: the Mac app's last readings, while its bridge is connected. */
+  private readings: Readings | null = null;
+  /** Decision 0080: requests to change Open at Login, waiting for the Mac app's next readings (true), or for its bridge to go (false). */
+  private readonly readingsAnswers = new Set<(answered: boolean) => void>();
   /** Decision 0058: OpenOx unlocked the Mac, so it locks it again once nothing of the agent's needs it. */
   private unlockedByOx = false;
   private relockTimer?: ReturnType<typeof setTimeout>;
@@ -501,6 +539,8 @@ export class Computer {
     this.latest.clear();
     for (const settle of [...this.pending.values()]) settle({ ok: false, error: "bridge", message: "The computer bridge disconnected." });
     this.host.logs.info("computer", "bridge disconnected");
+    if (this.readings) { this.readings = null; this.readinessChanged(); }
+    for (const answer of [...this.readingsAnswers]) answer(false);
     this.broadcast();
     this.desktopChanged();
   }
@@ -535,6 +575,13 @@ export class Computer {
       if (before.unlockSaved !== this.state.unlockSaved) this.agentChanged();
     } else if (value.type === "power" && appShellEnabled()) {
       this.powerNotice(value);
+    } else if (value.type === "readiness" && alwaysOnEnabled()) {
+      const readings = readingsOf(value);
+      if (readings && JSON.stringify(readings) !== JSON.stringify(this.readings)) { this.readings = readings; this.readinessChanged(); }
+      for (const answer of [...this.readingsAnswers]) answer(true);
+    } else if (value.type === "keep-awake-set" && alwaysOnEnabled() && typeof value.on === "boolean") {
+      // Decision 0080: the Mac app's "Keep OpenOx running?" turns keep-awake on through its Host, which keeps the setting.
+      void this.setKeepAwake(value.on, "the Mac app").catch(error => this.host.logs.warning("computer", `keep awake from the Mac app failed: ${(error as Error).message}`));
     } else if (value.type === "stop") {
       this.host.logs.info("computer", "remote sessions stopped at the Host computer");
       this.endAll("stopped");
@@ -563,7 +610,33 @@ export class Computer {
         ...slept ? { lastSleep: { from: slept.since, to: now, ...slept.reason ? { reason: slept.reason } : {} } } : this.power?.lastSleep ? { lastSleep: this.power.lastSleep } : {} };
       this.host.logs.info("computer", `host awake${slept ? ` after=${Math.round((Date.parse(now) - Date.parse(slept.since)) / 1000)}s` : ""}`);
     } else return;
-    this.host.emit({ type: "host", power: this.power });
+    this.host.emit({ type: "host", power: this.power, ...alwaysOnEnabled() ? { readiness: this.readiness() } : {} });
+  }
+
+  /** Decision 0080: where OpenOx runs and whether it keeps working while the person is away. */
+  readiness(): Readiness {
+    return readinessOf(this.host.hostID, this.bridge ? this.readings : null, this.keepAwakeOnPower, !!this.host.publicOrigin, this.power?.lastSleep);
+  }
+
+  private readinessChanged() {
+    if (alwaysOnEnabled()) this.host.emit({ type: "host", readiness: this.readiness() });
+  }
+
+  /** Decision 0080: whether the Mac was asleep at this time, by its last sleep notices (for a scheduled run that fell due then). */
+  asleepAt(time: number) {
+    const power = this.power;
+    if (!power) return false;
+    if (power.sleeping && Date.parse(power.since) <= time) return true;
+    return !!power.lastSleep && Date.parse(power.lastSleep.from) <= time && time <= Date.parse(power.lastSleep.to);
+  }
+
+  private async setKeepAwake(on: boolean, by: string) {
+    await this.host.updateSettings({ keepAwakeOnPower: on });
+    this.host.logs.info("computer", `keep awake on power turned ${on ? "on" : "off"}${by === "a device" ? "" : ` by ${by}`}`);
+    this.sync();
+    this.broadcast();
+    this.host.emit({ type: "computer" });
+    this.readinessChanged();
   }
 
   /** Decision 0064: keep the Mac from idle sleep while it's on power (the Mac app holds the assertion). */
@@ -578,7 +651,8 @@ export class Computer {
       // Decision 0059: a locked Mac can be unlocked from the screen's lock panel.
       ...macUnlockEnabled() ? { unlock: true } : {},
       // Decision 0064: the last sleep and the keep-awake switch, for the Computer tab.
-      ...appShellEnabled() ? { power: this.power, keepAwake: this.keepAwakeOnPower } : {} };
+      ...appShellEnabled() ? { power: this.power, keepAwake: this.keepAwakeOnPower } : {},
+      ...alwaysOnEnabled() ? { readiness: this.readiness() } : {} };
   }
 
   async route(request: Request, url: URL, parts: string[], device: DeviceInfo) {
@@ -603,12 +677,27 @@ export class Computer {
     if (action === "keep-awake" && !sub && request.method === "PUT" && appShellEnabled()) {
       const body = await payload<{ on?: unknown }>(request);
       if (typeof body.on !== "boolean") throw new HTTPError(400, "Send whether to keep the Mac awake while it's plugged in.");
-      await this.host.updateSettings({ keepAwakeOnPower: body.on });
-      this.host.logs.info("computer", `keep awake on power turned ${body.on ? "on" : "off"}`);
-      this.sync();
-      this.broadcast();
-      this.host.emit({ type: "computer" });
+      await this.setKeepAwake(body.on, "a device");
       return json(this.status(device));
+    }
+    if (action === "readiness" && !sub && request.method === "GET" && alwaysOnEnabled()) return json(this.readiness());
+    // Decision 0080: Open at Login is changed only in the Mac app (on the Host computer); other devices say where.
+    if (action === "login-item" && alwaysOnEnabled() && (!sub && request.method === "PUT" || sub === "settings" && request.method === "POST")) {
+      if (device.id !== localDeviceID) throw new HTTPError(403, "Change Open at Login in the OpenOx app on the Host computer.");
+      if (!this.bridge) throw new HTTPError(409, "OpenOx isn't running on this computer.");
+      if (sub === "settings") { this.bridge.send(JSON.stringify({ type: "login-item-settings" })); return json({ requested: true }, { status: 202 }); }
+      const body = await payload<{ on?: unknown }>(request);
+      if (typeof body.on !== "boolean") throw new HTTPError(400, "Send whether OpenOx opens when you log in.");
+      // What macOS did: the Mac app answers with its readings, the same ones when macOS changed nothing (202 when it doesn't answer in time).
+      const answered = new Promise<boolean>(resolve => {
+        const answer = (value: boolean) => { clearTimeout(timer); this.readingsAnswers.delete(answer); resolve(value); };
+        const timer = setTimeout(() => answer(false), 5_000);
+        this.readingsAnswers.add(answer);
+      });
+      this.bridge.send(JSON.stringify({ type: "login-item", on: body.on }));
+      this.host.logs.info("computer", `open at login asked ${body.on ? "on" : "off"}`);
+      const status = await answered ? 200 : 202;
+      return json(this.readiness(), { status });
     }
     if (action === "permissions" && !sub && request.method === "POST") {
       if (device.id !== localDeviceID) throw new HTTPError(403, "Allow the permissions at the Host computer.");

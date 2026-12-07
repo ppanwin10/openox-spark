@@ -3579,3 +3579,31 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 
 /* Decision 0075: in the app shell the Browser pill sits below the glass header (the agent's name and status), not over it. */
 :root[data-app-shell] .browser-panel[data-variant="aside"][data-pill] { top: calc(var(--app-top) + 8px); }
+
+/* Decision 0080: where OpenOx runs, under the agent's name; the computer's name is shortened first, never the state. */
+:root[data-app-shell] .app-sidebar-where { display: flex; align-items: center; min-width: 0; max-width: calc(100% - 20px); margin: -10px 10px 14px; padding: 0;
+  border: 0; background: none; color: var(--text-secondary); font: 400 13px/18px var(--font); text-align: left; white-space: nowrap; cursor: pointer; }
+/* Only the icon is set apart: " · " carries its own spaces, so the dot sits evenly between the name and the state. */
+:root[data-app-shell] .app-sidebar-where .where-icon { flex: none; display: inline-flex; margin-right: 5px; color: var(--text-secondary); }
+:root[data-app-shell] .app-sidebar-where .where-on { display: flex; min-width: 0; }
+:root[data-app-shell] .app-sidebar-where .where-computer { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+:root[data-app-shell] .app-sidebar-where .where-fixed, :root[data-app-shell] .app-sidebar-where .where-state { flex: none; white-space: pre; }
+:root[data-app-shell] .app-sidebar-where[data-state="alwaysOn"] .where-state { color: light-dark(#17692F, #7BE39A); }
+/* The Always-on card's checklist: each row passes (✓) or shows its fix. */
+.always-on-rows { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--outline); }
+.always-on-row { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 10px 0; border-bottom: 1px solid var(--outline); }
+.always-on-mark { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font: 700 12px/1 var(--font-rounded, var(--font));
+  background: light-dark(#FFEFD2, #3E2E10); color: light-dark(#8A5300, #FFC46B); }
+.always-on-row.ok .always-on-mark { background: light-dark(#DCF5E3, #183A24); color: light-dark(#17692F, #7BE39A); }
+.always-on-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.always-on-title { font-size: 15px; line-height: 20px; color: var(--text); }
+.always-on-fix { font-size: 13px; line-height: 18px; color: var(--text-secondary); text-wrap: pretty; }
+.always-on-control { flex: none; }
+.always-on-details { font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.always-on-details summary { cursor: pointer; color: var(--text); font-weight: 500; }
+.always-on-details p { margin: 8px 0 0; }
+/* Where scheduled work runs. */
+.task-runs-on { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.dialog.sheet.task-dialog .task-runs-on { margin: -10px 0 16px; }
+.muse-task-list .task-runs-on { padding: 6px 12px 2px; }
+

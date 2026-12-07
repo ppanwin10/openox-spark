@@ -1399,6 +1399,47 @@ test("Follow-through FT-08b a Host shutting down during the final step leaves it
   });
 }, 60_000);
 
+test("Always on WR-05b (decision 0080) a follow-through's card in the chat says where it runs, and follows the Mac's readings live", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const prior = process.env.OPENOX_ALWAYS_ON;
+  process.env.OPENOX_ALWAYS_ON = "1";
+  try {
+    await fixture({ rich: true, follow: true, planning: true, shell: true }, async ({ origin, api, localCookie, bridge, chat }) => {
+      const waitFor = async (check: () => Promise<boolean>, what: string) => {
+        for (const end = Date.now() + 10_000; Date.now() < end; await Bun.sleep(50)) if (await check()) return;
+        throw new Error(`Timed out waiting for ${what}`);
+      };
+      const mac = await bridge();
+      const readings = (overrides: Record<string, unknown>) => mac.send({ type: "readiness", laptop: true, onPower: false, lid: "open", externalDisplays: 0,
+        loginItem: "enabled", autoStart: true, keepAwakeHeld: false, ...overrides });
+      const readiness = async () => await (await api("/api/computer/readiness")).json() as { computer: string; label: string };
+      expect((await api("/api/computer/keep-awake", "PUT", { on: true })).status).toBe(200);
+      readings({});
+      await waitFor(async () => (await readiness()).label === "pauses", "a laptop on battery");
+      const name = (await readiness()).computer;
+      const made = await chat([followThrough({ name: "Send the report when the export finishes", condition: `${encoded({ nonce: "never", calls: [] })} Never` })]);
+      const id = parsed(made.results[0]!).id as string;
+      const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: "block", locale: "en-US" });
+      const [cookie, ...value] = localCookie.split("=");
+      await context.addCookies([{ name: cookie!, value: value.join("="), url: origin }]);
+      const page = await context.newPage();
+      await page.goto(`${origin}/#/c/${made.id}`);
+      const start = page.getByTestId("onboarding-start");
+      if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+      const where = page.locator(`[data-testid="schedule-card"][data-schedule="${id}"] [data-testid="schedule-card-runs-on"]`);
+      await waitFor(async () => await where.innerText().catch(() => "") === `Runs on ${name} · pauses while it sleeps`, "Runs on, with the pause");
+      // Plugged in, with Keep awake held: the card follows, live.
+      readings({ onPower: true, keepAwakeHeld: true });
+      await waitFor(async () => await where.innerText().catch(() => "") === `Runs on ${name}`, "Runs on, without the pause");
+      await context.close();
+    });
+  } finally {
+    if (prior === undefined) delete process.env.OPENOX_ALWAYS_ON; else process.env.OPENOX_ALWAYS_ON = prior;
+    await browser.close();
+  }
+}, 120_000);
+
 test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting, blocked, done, stopped) and the Host's own lines, in English and Chinese, on a phone and a desktop", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const browser = await chromium.launch({ headless: true });

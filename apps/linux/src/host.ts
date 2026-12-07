@@ -15,7 +15,7 @@ import { PageCalls } from "./page-calls";
 import { factories } from "./vm/modules";
 import { allowTestOrigins } from "./vm/net";
 import type { LocalConnection } from "./connections";
-import { Computer } from "./computer";
+import { Computer, type Readiness } from "./computer";
 import { DataControls } from "./data-controls";
 import { GlobalSearch } from "./global-search";
 import { HTTPError } from "./http";
@@ -28,7 +28,7 @@ import { canonicalJSON, sha256 } from "./vm/services/support";
 export type HostPower = { sleeping: boolean; since: string; reason?: "lid" | "idle" | "user" | "battery"; onPower?: boolean;
   lastSleep?: { from: string; to: string; reason?: "lid" | "idle" | "user" | "battery" } };
 export type HostEvent = { type: "conversation"; id: number } | ({ type: "stream"; id: number } & StreamUpdate) | { type: "settings" } | { type: "devices" }
-  | { type: "content"; epoch: number } | { type: "host"; power?: HostPower; closing?: true } | VMEvent;
+  | { type: "content"; epoch: number } | { type: "host"; power?: HostPower; readiness?: Readiness; closing?: true } | VMEvent;
 export interface HostOptions { data: string; hostID: string; version: string; quiet?: boolean; browserCookieName?: string }
 export type HostContentSnapshot = { profile: Awaited<ReturnType<LinuxProfile["contentSnapshot"]>>; vm: Awaited<ReturnType<Awaited<ReturnType<typeof createVM>>["contentSnapshot"]>> };
 

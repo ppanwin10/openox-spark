@@ -128,6 +128,8 @@ export const nativeAppsEnabled = () => museParityEnabled() && process.env.OPENOX
 export const pairPageEnabled = () => nativeAppsEnabled() && process.env.OPENOX_PAIR_PAGE === "1";
 /** Decision 0056: the Muse app shell on every client: a floating tab bar, one sidebar with Tabs, Spaces, Connectors and Side chats, glass and motion. */
 export const appShellEnabled = () => richAnswersEnabled() && process.env.OPENOX_MUSE_APP_SHELL === "1";
+/** Decision 0080: every device says where OpenOx runs and whether it keeps working while the person is away, as the Mac app measures it. */
+export const alwaysOnEnabled = () => appShellEnabled() && process.env.OPENOX_ALWAYS_ON === "1";
 
 export function defaultDataDirectory() {
   return process.env.OPENOX_HOST_DATA ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "openox-host");

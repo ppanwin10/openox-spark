@@ -16,11 +16,18 @@ enum AddMode: String, Identifiable, Sendable {
 enum AppSheet: Identifiable, Equatable {
     case add(AddMode)
     case hosts
+    #if os(macOS)
+    /// Decision 0080: "Keep OpenOx running?" when the Mac app first starts its Host.
+    case keepRunning
+    #endif
 
     var id: String {
         switch self {
         case .add(let mode): "add-\(mode.rawValue)"
         case .hosts: "hosts"
+        #if os(macOS)
+        case .keepRunning: "keep-running"
+        #endif
         }
     }
 }
@@ -145,6 +152,14 @@ final class AppModel {
     func showConsole(_ url: URL) {
         consoleURL = url
         openConsoleWindow?()
+    }
+
+    /// Decision 0080: "Keep OpenOx running?" over the main window, once any other sheet there has closed.
+    func showKeepRunning() {
+        Task {
+            while sheet != nil || popup != nil { try? await Task.sleep(for: .seconds(1)) }
+            sheet = .keepRunning
+        }
     }
 
     enum HostConsoleTarget { case computerPage, console(URL) }

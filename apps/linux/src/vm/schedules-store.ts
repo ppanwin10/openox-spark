@@ -24,7 +24,8 @@ export interface Schedule {
   runs?: ScheduleRun[];
   followThrough?: FollowThrough;
 }
-export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"] };
+/** `asleepAt`: decision 0080, the time the run fell due while the Mac slept (it ran when the Mac woke). */
+export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"]; asleepAt?: number };
 export interface ScheduleDraft { name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null; recurrence: Recurrence; space?: SpaceScheduleBinding; goal?: GoalTaskBinding; followThrough?: FollowThrough }
 export interface ScheduleEdit { name: string; prompt: string; condition: string | null; deadline: number | null; recurrence: Recurrence }
 
@@ -72,7 +73,8 @@ function validated(schedules: Schedule[]) {
       && (outcome === null || ["succeeded", "cancelled"].includes(outcome.kind) || (outcome.kind === "failed" && text(outcome.message, scheduleLimits.outcome)))
       && !!schedule.recurrence && validRecurrence(schedule.recurrence)
       && (schedule.runs === undefined || Array.isArray(schedule.runs) && schedule.runs.length <= scheduleLimits.runs
-        && schedule.runs.every(run => typeof run?.at === "number" && Number.isFinite(run.at) && ["succeeded", "cancelled", "failed"].includes(run.outcome)))
+        && schedule.runs.every(run => typeof run?.at === "number" && Number.isFinite(run.at) && ["succeeded", "cancelled", "failed"].includes(run.outcome)
+          && (run.asleepAt === undefined || typeof run.asleepAt === "number" && Number.isFinite(run.asleepAt) && run.asleepAt <= run.at)))
       && followThroughValid(schedule);
     if (!valid || schedule.space !== undefined && !Value.Check(spaceScheduleSchema, schedule.space)
       || schedule.lastCommit !== undefined && !Value.Check(commitSchema, schedule.lastCommit)
@@ -356,12 +358,12 @@ export class ScheduleStore {
   }
 
   /** `gap`: decision 0073, the least time until the next check (a follow-through past its first half hour). */
-  record(id: string, token: string, outcome: ScheduleOutcome, conversationId: number | null, at: number, gap = 0) {
+  record(id: string, token: string, outcome: ScheduleOutcome, conversationId: number | null, at: number, gap = 0, asleepAt?: number) {
     return this.mutate(async schedules => {
       const schedule = schedules.find(entry => entry.id === id);
       if (!schedule) return;
       Object.assign(schedule, { lastRunAt: at, lastOutcome: bounded(outcome), lastConversationId: conversationId,
-        runs: [{ at, outcome: outcome.kind }, ...schedule.runs ?? []].slice(0, scheduleLimits.runs) });
+        runs: [{ at, outcome: outcome.kind, ...asleepAt === undefined ? {} : { asleepAt } }, ...schedule.runs ?? []].slice(0, scheduleLimits.runs) });
       if (outcome.kind === "succeeded" && outcome.commit) schedule.lastCommit = outcome.commit;
       if (outcome.kind === "succeeded" && outcome.report) schedule.lastReport = outcome.report;
       if (outcome.kind === "succeeded" && outcome.report?.outcome === "updated") schedule.lastProgressReport = outcome.report;

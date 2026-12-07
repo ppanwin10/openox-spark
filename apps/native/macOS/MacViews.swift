@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
@@ -207,5 +208,126 @@ struct PictureQRPicker: View {
             var rect = CGRect.zero
             picked(NSImage(contentsOf: url)?.cgImage(forProposedRect: &rect, context: nil, hints: nil))
         }
+    }
+}
+
+/// Decision 0080 (rule W8): "Keep OpenOx running?", asked once when the app first starts its Host on a new install. Nothing changes until a button is
+/// chosen; Keep OpenOx running then shows what macOS made of the login item.
+struct KeepRunningView: View {
+    private enum Step { case asking, done, needsApproval }
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var step = Step.asking
+    private let laptop = ComputerBridge.shared.laptop
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(String(localized: "Keep OpenOx running?"))
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Theme.text)
+            Text(String(localized: "OpenOx can only work for you while this Mac is on and awake."))
+                .font(.callout)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+            VStack(alignment: .leading, spacing: 10) {
+                Text(String(localized: "This turns on:"))
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                line(String(localized: "Open OpenOx when you log in"), symbol: "power", color: Theme.accent)
+                line(String(localized: "Keep this Mac awake while it's plugged in"), symbol: "powerplug", color: Theme.accent)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.outline, lineWidth: 1))
+            .padding(.top, 18)
+            line(laptop ? String(localized: "On a MacBook, keep it plugged in with the lid open. A closed lid still sleeps, unless a display, keyboard and mouse are connected.")
+                 : String(localized: "Best for running all the time: a Mac that stays on, like a Mac mini or iMac."),
+                 symbol: laptop ? "laptopcomputer" : "desktopcomputer", color: Theme.secondaryText)
+                .padding(.top, 18)
+                .accessibilityIdentifier("keep-running.advice")
+            Text(String(localized: "You can change this anytime on the Computer tab."))
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 10)
+            actions
+                .padding(.top, 24)
+        }
+        .frame(width: 420, alignment: .leading)
+        .padding(Theme.edge)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("keep-running")
+        .task {
+            // Back from System Settings, the result follows what was turned on there.
+            for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification) where step == .needsApproval { check() }
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        switch step {
+        case .asking:
+            VStack(spacing: 10) {
+                Button(String(localized: "Keep OpenOx running"), action: keepRunning)
+                    .buttonStyle(PillButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("keep-running.keep")
+                Button(String(localized: "Not now")) { dismiss() }
+                    .buttonStyle(PillButtonStyle(kind: .secondary))
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("keep-running.not-now")
+            }
+        case .done:
+            VStack(alignment: .leading, spacing: 16) {
+                line(String(localized: "Done. OpenOx opens when you log in."), symbol: "checkmark.circle.fill", color: Theme.accent)
+                    .accessibilityIdentifier("keep-running.result")
+                Button(String(localized: "Done")) { dismiss() }
+                    .buttonStyle(PillButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("keep-running.done")
+            }
+        case .needsApproval:
+            VStack(alignment: .leading, spacing: 16) {
+                line(String(localized: "macOS needs your OK: open System Settings › General › Login Items and turn on OpenOx."),
+                     symbol: "exclamationmark.circle.fill", color: .orange)
+                    .accessibilityIdentifier("keep-running.result")
+                VStack(spacing: 10) {
+                    Button(String(localized: "Open System Settings")) { SMAppService.openSystemSettingsLoginItems() }
+                        .buttonStyle(PillButtonStyle())
+                        .keyboardShortcut(.defaultAction)
+                        .accessibilityIdentifier("keep-running.settings")
+                    Button(String(localized: "Done")) { dismiss() }
+                        .buttonStyle(PillButtonStyle(kind: .secondary))
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("keep-running.done")
+                }
+            }
+        }
+    }
+
+    private func line(_ text: String, symbol: String, color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: symbol)
+                .foregroundStyle(color)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+            Text(text)
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
+    }
+
+    private func keepRunning() {
+        model.localHost.loginItemEnabled = true
+        model.localHost.autoStart = true
+        ComputerBridge.shared.askKeepAwake(true)
+        ComputerBridge.shared.sendReadiness()
+        check()
+    }
+
+    private func check() {
+        step = model.localHost.loginItemEnabled ? .done : .needsApproval
     }
 }

@@ -6,6 +6,7 @@ import CoreMedia
 import ImageIO
 import IOKit.pwr_mgt
 import ScreenCaptureKit
+import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -51,6 +52,13 @@ final class ComputerBridge {
     private var awakeKind = ""
     /// Decision 0064: the Mac's sleep and wake for the Host's devices, and Keep awake while plugged in.
     private let power = PowerWatch()
+    /// Decision 0080: the readings last sent, and keep-awake asked for by "Keep OpenOx running?" until it reaches the Host.
+    private var lastReadiness = ""
+    private var keepAwakeAsked: Bool?
+    #if DEBUG
+    /// Automation (WR-11): readings put in place of the measured ones until cleared.
+    var readinessOverrides: [String: Any] = [:]
+    #endif
     private lazy var statusItem = RemoteControlStatusItem(stop: { [weak self] in self?.stopSessions() }, stopAgent: { [weak self] in self?.stopAgent() },
                                                           allowSleep: { [weak self] in self?.allowSleep() })
 
@@ -70,12 +78,16 @@ final class ComputerBridge {
             MainActor.assumeIsolated { self?.locked = false; self?.sendStatus() }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sendStatus() }
+            MainActor.assumeIsolated {
+                self?.sendStatus()
+                self?.sendReadiness()
+            }
         }
         localInput.onInput = { [weak self] in
             Task { @MainActor [weak self] in self?.sendLocalInput() }
         }
         power.notify = { [weak self] state, reason, onPower in self?.sendPower(state: state, reason: reason, onPower: onPower) }
+        power.powerChanged = { [weak self] in self?.sendReadiness() }
         power.start()
         loop = Task { [weak self] in
             while !Task.isCancelled {
@@ -147,6 +159,64 @@ final class ComputerBridge {
         socket.send(.string(text)) { _ in }
     }
 
+    /// Decision 0080: a Mac with an internal battery is a laptop.
+    var laptop: Bool {
+        #if DEBUG
+        if let laptop = readinessOverrides["laptop"] as? Bool { return laptop }
+        #endif
+        return PowerWatch.hasBattery()
+    }
+
+    /// Decision 0080: whether OpenOx keeps working while the person is away, as measured: the login item as macOS has it, and keep-awake held
+    /// rather than asked for. A desktop has no lid.
+    private func readings() -> [String: Any] {
+        let laptop = self.laptop
+        var readings: [String: Any] = ["laptop": laptop, "onPower": PowerWatch.onPower(), "lid": (laptop ? PowerWatch.lid() : nil) as Any? ?? NSNull(),
+                                       "externalDisplays": Self.externalDisplays(), "loginItem": LocalHost.loginItemState,
+                                       "autoStart": localHost?.autoStart == true, "keepAwakeHeld": power.keepingAwake]
+        #if DEBUG
+        readings.merge(readinessOverrides) { _, override in override }
+        #endif
+        return readings
+    }
+
+    /// Decision 0080: the readings for the Host's Always-on card, when the bridge connects and whenever they change; only with the Host's gate.
+    @discardableResult
+    func sendReadiness(force: Bool = false) -> String? {
+        guard let socket, localHost?.alwaysOn == true else { return nil }
+        var message = readings()
+        message["type"] = "readiness"
+        guard let body = try? JSONSerialization.data(withJSONObject: message, options: .sortedKeys), let text = String(data: body, encoding: .utf8),
+              force || text != lastReadiness else { return nil }
+        lastReadiness = text
+        socket.send(.string(text)) { _ in }
+        return text
+    }
+
+    /// Decision 0080: displays connected besides the Mac's own, asleep or not; with one (and a keyboard and mouse) a closed MacBook stays awake.
+    private static func externalDisplays() -> Int {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return 0 }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return 0 }
+        return ids.prefix(Int(count)).filter { CGDisplayIsBuiltin($0) == 0 }.count
+    }
+
+    /// Decision 0080: "Keep OpenOx running?" turns keep-awake on through the Host, which keeps the setting and answers with `keep-awake`;
+    /// asked before the bridge connects, it's sent once it does.
+    func askKeepAwake(_ on: Bool) {
+        keepAwakeAsked = on
+        sendKeepAwakeAsked()
+    }
+
+    private func sendKeepAwakeAsked() {
+        guard let socket, let on = keepAwakeAsked else { return }
+        socket.send(.string(#"{"type":"keep-awake-set","on":\#(on)}"#)) { [weak self] error in
+            guard error == nil, let self else { return }
+            Task { @MainActor in if self.keepAwakeAsked == on { self.keepAwakeAsked = nil } }
+        }
+    }
+
     /// The person's own mouse or keys: they pause the agent's work, and after OpenOx unlocked the Mac, the Mac is theirs (decision 0058: no relock).
     private func sendLocalInput() {
         MacUnlock.sawLocalInput()
@@ -177,14 +247,18 @@ final class ComputerBridge {
         socket.resume()
         self.socket = socket
         lastStatus = ""
+        lastReadiness = ""
         sending = [:]
         sendStatus(type: "hello")
-        // Permissions granted in System Settings, the lock and the display size reach the Host within a few seconds.
+        sendReadiness()
+        sendKeepAwakeAsked()
+        // Permissions granted in System Settings, the lock, the display size and (decision 0080) the readings reach the Host within a few seconds.
         let watcher = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
                 self?.locked = ComputerBridge.screenLocked()
                 self?.sendStatus()
+                self?.sendReadiness()
             }
         }
         while !Task.isCancelled, let message = try? await socket.receive() {
@@ -248,7 +322,18 @@ final class ComputerBridge {
             applyAwake()
             showIndicators()
         case "keep-awake":
-            power.setKeepAwake(message["on"] as? Bool == true)
+            let on = message["on"] as? Bool == true
+            power.setKeepAwake(on)
+            if keepAwakeAsked == on { keepAwakeAsked = nil }
+            sendReadiness()
+        case "login-item":
+            // Decision 0080: Open at Login from the Computer tab; on, it also turns on the Host's auto-start, which the same check needs.
+            guard let localHost, localHost.alwaysOn, let on = message["on"] as? Bool else { break }
+            localHost.loginItemEnabled = on
+            if on { localHost.autoStart = true }
+            sendReadiness(force: true)
+        case "login-item-settings":
+            if localHost?.alwaysOn == true { SMAppService.openSystemSettingsLoginItems() }
         case "wake":
             // Decision 0070: a device opened the screen of this locked Mac while its display slept.
             if ComputerBridge.screenLocked() { MacUnlock.wakeDisplay() }

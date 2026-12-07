@@ -18,6 +18,9 @@ struct RootView: View {
             switch sheet {
             case .add(let mode): AddHostView(mode: mode)
             case .hosts: HostsView()
+            #if os(macOS)
+            case .keepRunning: KeepRunningView()
+            #endif
             }
         }
         .sheet(item: $model.popup) { PopupSheet(popup: $0) }

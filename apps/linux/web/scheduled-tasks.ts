@@ -1,5 +1,6 @@
 /** Rich pages: Muse keeps reminders and repeating jobs together as scheduled tasks, opened as dialogs over the chat (no separate page). */
 import { api, ask, failed, sheet } from "./client";
+import { asleepRunText, runsOn } from "./always-on";
 import { h, icon } from "./dom";
 import { locale, t } from "./i18n";
 import { recurrenceText, type ScheduleRow } from "./capabilities";
@@ -56,9 +57,12 @@ function status(task: ScheduledTask) {
   const state = task.schedule.state;
   return t(state === "paused" ? "taskPaused" : state === "completed" || state === "expired" ? "taskEnded" : "taskScheduled");
 }
-function runs(task: ScheduledTask): { at: number; outcome: string }[] {
+function runs(task: ScheduledTask): { at: number; outcome: string; asleepAt?: number }[] {
   if (task.kind === "reminder") { const at = millis(task.todo.reminderQueuedAt); return at === null ? [] : [{ at, outcome: "succeeded" }]; }
-  const list = (task.schedule.runs ?? []).flatMap(run => { const at = millis(run.at); return at === null ? [] : [{ at, outcome: run.outcome }]; });
+  const list = (task.schedule.runs ?? []).flatMap(run => {
+    const at = millis(run.at), asleepAt = millis(run.asleepAt);
+    return at === null ? [] : [{ at, outcome: run.outcome, ...asleepAt === null ? {} : { asleepAt } }];
+  });
   if (list.length) return list;
   const last = millis(task.schedule.lastRunAt), outcome = task.schedule.lastOutcome;
   return last === null || !outcome ? [] : [{ at: last, outcome: typeof outcome === "string" ? outcome : outcome.kind ?? outcome.outcome ?? "succeeded" }];
@@ -70,6 +74,14 @@ const runTime = (at: number) => {
 };
 const outcomeLabel = (outcome: string) => t(outcome === "failed" ? "outcomeFailed" : outcome === "cancelled" ? "outcomeCancelled" : "outcomeSucceeded");
 
+/** Decision 0080 (W4): where scheduled work runs; "Make it always on" opens the Computer tab's Always-on card. */
+export function runsOnLine(close?: () => void) {
+  const where = runsOn();
+  if (!where) return null;
+  return h("p", { className: "task-runs-on", "data-testid": "task-runs-on" }, h("span", {}, where.text),
+    where.fix ? h("button", { type: "button", className: "link-button", "data-testid": "task-always-on", onclick: () => { close?.(); location.hash = "#/computer"; } }, t("runsOnFix")) : null);
+}
+
 export function openTaskDialog(task: ScheduledTask, changed: () => void) {
   const view = sheet({ testID: "task-dialog", className: "task-dialog", label: taskName(task) });
   view.dialog.setAttribute("role", "dialog");
@@ -78,8 +90,10 @@ export function openTaskDialog(task: ScheduledTask, changed: () => void) {
   const list = h("div", { className: "task-runs", "data-testid": "task-runs", hidden: true });
   const drawRuns = () => {
     if (!history.length) { list.replaceChildren(h("p", { className: "task-none" }, t("taskNotRun"))); return; }
-    list.replaceChildren(...history.slice(0, shown).map(run => h("div", { className: `task-run ${run.outcome}` },
-      h("span", { className: "task-run-dot", "aria-hidden": "true" }), h("span", {}, `${outcomeLabel(run.outcome)} · ${t("taskTrigger")}`),
+    list.replaceChildren(...history.slice(0, shown).map(run => h("div", { className: `task-run ${run.outcome}`, ...run.asleepAt === undefined ? {} : { "data-asleep": "" } },
+      h("span", { className: "task-run-dot", "aria-hidden": "true" }),
+      // Decision 0080: a run that fell due while the Mac slept says so.
+      h("span", {}, run.asleepAt === undefined ? `${outcomeLabel(run.outcome)} · ${t("taskTrigger")}` : `${outcomeLabel(run.outcome)} · ${asleepRunText(run.at, run.asleepAt)}`),
       h("time", { datetime: new Date(run.at).toISOString() }, runTime(run.at)))));
     if (shown < history.length) list.append(h("button", { type: "button", className: "task-more", "data-testid": "task-runs-more", onclick: () => { shown += 10; drawRuns(); } }, t("taskSeeMore")));
   };
@@ -98,6 +112,7 @@ export function openTaskDialog(task: ScheduledTask, changed: () => void) {
     h("span", { className: "task-status", "data-testid": "task-status" }, status(task)),
     h("h2", { className: "task-title", "data-testid": "task-title" }, taskName(task)),
     h("p", { className: "task-when", "data-testid": "task-when" }, taskWhen(task)),
+    ...task.kind === "schedule" ? [runsOnLine(() => view.close())].filter(item => item !== null) : [],
     toggle, list,
     h("div", { className: "task-actions" },
       h("button", { type: "button", className: "button secondary", "data-testid": "task-permissions", onclick: () => { view.close(); location.hash = task.kind === "schedule" ? `#/settings/permissions/scheduledTasks/${encodeURIComponent(task.schedule.id)}` : "#/settings/permissions"; } }, t("taskViewPermissions")),
@@ -113,6 +128,7 @@ export function openAllTasks(tasks: ScheduledTask[], changed: () => void) {
   view.dialog.append(
     h("button", { type: "button", className: "icon-button task-close", "aria-label": t("close"), title: t("close"), "data-testid": "tasks-all-close", onclick: () => view.close() }, icon("close", 18)),
     h("h2", { className: "task-title" }, t("taskAllTitle")),
+    ...tasks.some(task => task.kind === "schedule") ? [runsOnLine(() => view.close())].filter(item => item !== null) : [],
     ...groups.flatMap(([group, label]) => {
       const rows = tasks.filter(task => taskGroup(task) === group);
       return rows.length ? [h("section", { className: "tasks-group" }, h("h3", {}, label), ...rows.map(task => taskRow(task, `task-row-${taskID(task)}`, () => openTaskDialog(task, () => { view.close(); changed(); }))))] : [];

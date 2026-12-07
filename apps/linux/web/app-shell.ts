@@ -54,6 +54,8 @@ export type PageKey = "feed" | "ideas" | "goals" | "computer" | "connectors" | "
 export type Where = { chat: boolean; page: PageKey | null; space: string | null };
 export interface ShellHost {
   agentName(): string;
+  /** Decision 0080: the line under the agent's name saying where OpenOx runs; null when there's nothing to say. */
+  whereLine?(): Node | null;
   avatar(): string;
   /** The pages this Host offers, with their address and, for Computer, the label it goes by here. */
   pages(): { key: PageKey; href: string; label?: string }[];
@@ -427,6 +429,7 @@ export function renderSidebar(element: HTMLElement, host: ShellHost, where: Wher
       icon(glyph, 22), h("span", { className: "app-row-label" }, label)));
   const body = h("div", { className: "app-sidebar-scroll" },
     h("h2", { className: "app-sidebar-title", "data-testid": "app-sidebar-title", "data-muse-agent-name": "" }, host.agentName()),
+    host.whereLine?.() ?? null,
     section("tabs", t("museMoreTabs"), h("nav", { className: "app-rows", "aria-label": t("museMoreTabs") }, ...tabs.map(entry => row(host, where, entry, entry.id !== "chat")))),
     // Decision 0062: as in Muse, the rest of the pages and the Spaces sit under a divider, with no heading (they're not all Spaces).
     h("section", { className: "app-section app-section-more", "data-testid": "app-section-spaces", "aria-label": t("appMoreSection") },
