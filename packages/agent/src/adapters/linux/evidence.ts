@@ -169,9 +169,9 @@ const goalNoteSchema = Type.Object({ id: Type.Optional(Type.String({ format: "uu
   headline: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "For a tracked goal: a short title for what this chat found or changed (\"Dec 19–26 fares checked for four cities\")." })),
   status: Type.String({ minLength: 1, maxLength: 240, description: "One line on where it stands now and what's next; values as the cited pages or the user's context show them." }) },
   { ...strict, description: "Record a goal whenever this request sets something up for later or asks you to keep an eye on something (a reminder, appointment, package or order, price, stock or deal watch, event or outing to go to, trip, bill, card, ticket or form): the id of a tracked goal it moves forward (also when that goal's title is in another language), or a title and outcome for a new one, plus its status line. Leave it out for plain one-off questions." });
-export const voiceAnswerSchemaFor = (remaining: boolean, rich = false) => Type.Object({ purpose: Type.String({ minLength: 1, maxLength: 80 }),
+export const voiceAnswerSchemaFor = (remaining: boolean, rich = false, fewerTurns = false) => Type.Object({ purpose: Type.String({ minLength: 1, maxLength: 80 }),
   reply: Type.String({ minLength: 1, maxLength: rich ? 4_000 : 1_500, description: "Your chat reply to the user, in your Agent guidance's voice: lead with the answer or recommendation, keep it short, bold the key numbers. Write every number, price, percentage and date exactly as a cited page shows it." }),
-  sources: Type.Array(integer, { maxItems: rich ? 8 : 5, uniqueItems: true, description: "Source IDs from ox_evidence_sources that your reply relies on. Empty only for a reply with no facts, such as a clarifying question." }),
+  sources: Type.Array(integer, { maxItems: rich ? 8 : 5, uniqueItems: true, description: `${fewerTurns ? "Source IDs your reply relies on, as your reads named them (capturedSources)" : "Source IDs from ox_evidence_sources that your reply relies on"}. Empty only for a reply with no facts, such as a clarifying question.` }),
   reported: Type.Optional(Type.Array(integer, { maxItems: rich ? 8 : 5, uniqueItems: true, description: "Cited source IDs that are third parties to what they say (blogs, reviews, coupon or deal sites, resellers describing another company's prices or policies). The Host labels them third-party." })),
   product: Type.Optional(Type.Object({ source: integer, name: Type.String({ minLength: 2, maxLength: 120 }),
     price: Type.String({ pattern: "^\\$\\d{1,3}(?:,\\d{3})*(?:\\.\\d{2})?$", maxLength: 16 }), was: Type.Optional(Type.String({ pattern: "^\\$\\d{1,3}(?:,\\d{3})*(?:\\.\\d{2})?$", maxLength: 16 })),
@@ -311,9 +311,21 @@ export function isEvidenceModelMessage(message: Message) {
   return message.role === "assistant" && message.diagnostics?.some(item => item.type === "openox.evidence.scope") === true;
 }
 
+/** Whether a user message is a compaction summary: pi-durable opens one in the model's context with this sentence. */
+const isSummary = (message: Message) => message.role === "user"
+  && (typeof message.content === "string" ? message.content : message.content.map(part => part.type === "text" ? part.text : "").join(""))
+    .startsWith("The conversation history before this point was compacted into the following summary:");
 export function modelEvidenceRoute(messages: readonly Message[]) {
   const user = [...messages].reverse().find(message => message.role === "user");
   if (!user) return undefined;
+  // Decision 0078: a summary that took in the person's request stands in for it; the newest route result after the summary is this request's.
+  if (isSummary(user)) {
+    for (const message of messages.slice(messages.lastIndexOf(user) + 1).reverse()) {
+      const data = evidenceRoute(message);
+      if (data) return data;
+    }
+    return undefined;
+  }
   for (const message of [...messages].reverse()) {
     if (message.role !== "toolResult" || message.toolName !== evidenceTools.route || message.isError) continue;
     const data = evidenceRoute(message);
@@ -457,7 +469,7 @@ export function evidenceToolPayload(api: string, payload: unknown) {
   return { ...payload, tool_choice: "required" };
 }
 
-function publicMessages(messages: readonly Message[]) {
+export function publicMessages(messages: readonly Message[]) {
   const allowed = new Set(messages.flatMap(message => {
     const route = evidenceRoute(message);
     return route?.kind === "public" ? [route.userAt] : [];
@@ -468,7 +480,9 @@ function publicMessages(messages: readonly Message[]) {
   return messages.filter(message => {
     if (message.role === "user") include = allowed.has(message.timestamp);
     return include && message.role !== "system";
-  });
+  // A summary covers the whole chat, private turns too, so public research gets a plain note in its place (decision 0078).
+  }).map(message => isSummary(message) ? { ...message, content: [{ type: "text" as const,
+    text: "Earlier parts of this chat were summarized for length. Go on with the current public request from the steps below." }] } : message);
 }
 
 function evidenceStream(stream: AssistantMessageEventStream, route?: EvidenceRoute, requiredLookupTool?: string) {
@@ -523,7 +537,14 @@ export const onePassRules = (kind: "rich" | "answer" | "feed" | "ideas") => [
     : `Copy every number, price and date exactly as the cited page shows it, and don't work out new ones the page doesn't show (totals, differences, savings, conversions)${kind === "rich" ? ", apart from the party total described above" : ""}.`,
   ...kind === "rich" ? ["Don't repeat in reply what your cards, tables or timelines already show."] : [],
   "If the Host refuses a draft, it lists every problem at once: fix them all in one try and keep the rest as it was."].join(" ");
-export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = false, onePass = false): T {
+/** Decision 0078: with fewer turns, the route lists saved skills, reads name the sources they captured, and independent reads go together. */
+export const fewerTurnsNotes = (prompt: string) => `${prompt
+  .replace("After reads, use ox_evidence_sources to obtain actual source and complete-passage IDs.", "After reads, cite the source IDs each read names (capturedSources); use ox_evidence_sources only for complete-passage IDs to quote.")
+  .replace("After reading, call ox_evidence_sources to get source IDs.", "Each read's result names the sources it captured (capturedSources): cite those IDs, and call ox_evidence_sources only to quote passages.")
+  .replace("read the original pages, then call ox_evidence_sources for source IDs.", "read the original pages; each read's result names the sources it captured (capturedSources), so cite those IDs.")
+  .replace("check ox_evidence_skills before researching and reuse a matching one with ox_evidence_skill.", "the route's result lists their saved skills (skills); reuse a matching one with ox_evidence_skill.")}\n\n`
+  + "Independent reads can go together: make up to four reads (pages or searches) in one turn, and they run side by side.";
+export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = false, onePass = false, fewerTurns = false): T {
   return new Proxy(models, { get(target, key) {
     const value = Reflect.get(target, key, target);
     if (typeof value !== "function") return value;
@@ -541,8 +562,9 @@ export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = f
             + (JSON.stringify(router.parameters).includes("\"act\"") ? richActRoutingPrompt : "") : ""),
         messages: input.messages.filter(message => message.role === "user").slice(-3), tools: [router] },
       { ...options, toolChoice: "auto", deferred: false }));
+      const notes = fewerTurns ? fewerTurnsNotes : (prompt: string) => prompt;
       if (route.kind === "public") return evidenceStream(target.streamSimple(model, {
-        systemPrompt: route.goal && tools.some(tool => tool.name === evidenceTools.publish && JSON.stringify(tool.parameters).includes("\"posts\""))
+        systemPrompt: notes(route.goal && tools.some(tool => tool.name === evidenceTools.publish && JSON.stringify(tool.parameters).includes("\"posts\""))
           ? [route.goal.kind === "ideas" ? richIdeasPrompt : `${publicPrompt}\n\n${richFeedPrompt}`, ...onePass ? [onePassRules(route.goal.kind === "ideas" ? "ideas" : "feed")] : [],
             ...userMemory(input.systemPrompt, input.messages)].join("\n\n")
           : route.goal?.kind === "ideas" ? ideasPrompt : route.goal?.kind === "feed" ? `${publicPrompt}\n\n${feedPrompt}`
@@ -554,7 +576,7 @@ export function withEvidenceWorkflow<T extends Models>(models: T, lookupOnly = f
               : onePass ? [onePassRules("answer")] : []].join("\n\n"))(
             tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"cards\"")))
           : [publicPrompt, ...tools.some(tool => tool.name === evidenceTools.skill) ? [learnedPrompt] : [],
-            ...tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"remaining\"")) ? [remainingPrompt] : []].join("\n\n"),
+            ...tools.some(tool => tool.name === evidenceTools.answer && JSON.stringify(tool.parameters).includes("\"remaining\"")) ? [remainingPrompt] : []].join("\n\n")),
         messages: publicMessages(input.messages), tools: tools.filter(tool => publicEvidenceTools(route).has(tool.name)) },
       { ...options, toolChoice: "auto", deferred: false }), route);
       const hidden = (name: string) => internalTools.has(name) || route.kind !== "act" && browserJobToolNames.has(name) || route.kind === "act" && name === "ox_web_browser_executeScript";
@@ -645,6 +667,8 @@ export class PublicEvidence {
       do {
         const page = await tx.scanEntries({ conversationId: id as ConversationId }, 16, cursor);
         for (const entry of page.items) {
+          // A summary that compaction placed during the turn isn't the person's message, nor part of the turn's work.
+          if (entry.kind === "pi.compaction") continue;
           bytes += Buffer.byteLength(JSON.stringify(entry));
           if (bytes > 1_048_576) {
             if (currentTurn) throw new OxError("limit_exceeded", "This source-workflow turn exceeds its 1 MiB history budget. Start a fresh explicit request.");
@@ -656,6 +680,21 @@ export class PublicEvidence {
         cursor = page.next;
       } while (cursor && entries.length < 256);
       return entries;
+    }, context);
+  }
+  /** Whether compaction placed a summary in this turn, after the person's request. */
+  private async summarizedInTurn(id: number) {
+    return this.runtime.harness.commit(async tx => {
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanEntries({ conversationId: id as ConversationId }, 16, cursor);
+        for (const entry of page.items) {
+          if (entry.kind === "pi.compaction") return true;
+          if (entry.model?.some(message => message.role === "user")) return false;
+        }
+        cursor = page.next;
+      } while (cursor);
+      return false;
     }, context);
   }
   async user(id: number) {
@@ -694,7 +733,8 @@ export class PublicEvidence {
     if (!Value.Check(evidenceSearchActRouteSchema, value)) throw invalid("Choose a declared request scope and framing language.");
     const { message } = await this.user(id), previous = await this.route(id);
     if (previous) {
-      if (previous.kind !== value.kind || previous.language !== value.language) throw new OxError("conflict", "This request's source scope is already fixed. Start a fresh explicit request to change it.");
+      // After a summary took in the request, the router sees only the summary and may pick differently: the scope stays fixed, without an error (decision 0078).
+      if ((previous.kind !== value.kind || previous.language !== value.language) && !await this.summarizedInTurn(id)) throw new OxError("conflict", "This request's source scope is already fixed. Start a fresh explicit request to change it.");
       return previous;
     }
     // With photo questions on, attached photos may go with a public request (researched by the item's name); other files and quotes stay private.
@@ -742,10 +782,11 @@ export class PublicEvidence {
     const images = pageImages(input.text.slice(0, covered));
     const site = this.onePass ? [...new Set((input.site ?? []).map(name => name.replace(/\s+/g, " ").trim().slice(0, 200)).filter(Boolean))].slice(0, 4) : [];
     const source: Source = { version: 1, url, title, text: limited.text, at: Date.now(), sha256: hash(limited.text), truncated: input.truncated || limited.clipped, ...images.length ? { images } : {}, ...site.length ? { site } : {} };
-    await this.runtime.harness.commit(tx => {
+    const entry = await this.runtime.harness.commit(tx => {
       signal.throwIfAborted();
       return tx.appendEntry(id as ConversationId, { kind: sourceKind, data: source });
     }, context);
+    return { id: entry.id as number, url: source.url, title: source.title };
   }
   private source(entry: EntryRecord) {
     if (entry.kind !== sourceKind) return undefined;

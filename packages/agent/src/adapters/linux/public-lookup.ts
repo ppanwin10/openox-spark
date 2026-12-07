@@ -45,6 +45,8 @@ async function adjacentLookup(runtime: ProfileRuntime, id: number, followSourceA
       const page = await tx.scanEntries({ conversationId: id as ConversationId }, 8, cursor);
       for (const entry of page.items) {
         if (entry.conversationId !== id || entry.kind === "pi.reset") return;
+        // A summary that compaction placed during the turn isn't the person's message.
+        if (entry.kind === "pi.compaction") continue;
         const record = lookupRecord(entry, id);
         if (record) return record;
         if (entry.model?.some(message => message.role === "user")) {

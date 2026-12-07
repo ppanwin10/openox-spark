@@ -101,6 +101,14 @@ export const evidenceGoalChecksEnabled = () => evidenceOnlyEnabled() && process.
 export const readableQuotesEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_READABLE_QUOTES === "1";
 /** Decision 0077: the Host's checks of sourced output report every problem at once, leave out repeats, and count the page's own names. */
 export const onePassChecksEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_ONE_PASS_CHECKS === "1";
+/** Decision 0078: past this many tokens a chat's older turns are summarized for the model (OX_LIGHT_CHAT_TOKENS lowers it in tests). */
+export const lightLongChatsLimit = () => {
+  if (process.env.OPENOX_LIGHT_LONG_CHATS !== "1") return undefined;
+  const lowered = Number(process.env.OX_LIGHT_CHAT_TOKENS);
+  return Number.isInteger(lowered) && lowered >= 1_000 ? lowered : 150_000;
+};
+/** Decision 0078: sourced work takes fewer bookkeeping turns: the route lists saved skills, reads name their sources, independent reads go together. */
+export const fewerTurnsEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_FEWER_TURNS === "1";
 export const sourceLabelsEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_SOURCE_LABELS === "1";
 export const priceSummaryEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_PRICE_SUMMARY === "1";
 export const researchPagesEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_RESEARCH_PAGES === "1";

@@ -103,9 +103,13 @@ export class OxConversations {
       this.harness.snapshot(AgentDoc, conversation.id, context),
       conversation.entries({}, 1, undefined, context),
     ]);
+    // A summary or reset placed after the person read the chat isn't anything new to read (look further back only then).
+    const hidden = (entry: { kind: string }) => entry.kind === "pi.compaction" || entry.kind === "pi.reset";
+    const shown = newest.items[0] && hidden(newest.items[0])
+      ? (await conversation.entries({}, 8, undefined, context)).items.find(entry => !hidden(entry)) ?? newest.items[0] : newest.items[0];
     return { reference: this.reference(conversation.id), record, presentation,
       favorite: favorite?.favorite ?? false, readState: readState ?? { lastReadEntryID: null }, agent,
-      unread: !!newest.items.length && (readState?.lastReadEntryID ?? -1) < newest.items[0]!.id };
+      unread: !!shown && (readState?.lastReadEntryID ?? -1) < shown.id };
   }
 
   /** A page scans at most `limit` Pi records. Hidden records can yield an empty page with `next`. */

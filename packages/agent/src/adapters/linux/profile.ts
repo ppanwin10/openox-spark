@@ -3,7 +3,7 @@ import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { AgentDoc, defineExtension, defineTool, GenerationTask, hook, section, ToolResultEntry, type ConversationId, type Cursor, type EntryId, type EntryRecord, type Extension, type JsonObject, type LiveState, type SubmissionId, type ToolExecutionResult } from "@earendil-works/pi-durable";
+import { AgentDoc, CompactionTask, defineExtension, defineTool, GenerationTask, hook, LiveDoc, section, ToolResultEntry, type ConversationId, type Cursor, type EntryId, type EntryRecord, type Extension, type JsonObject, type LiveState, type SubmissionId, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { FileError } from "@earendil-works/pi-durable/env";
 import type { AssistantMessage, Message, Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
@@ -102,6 +102,10 @@ export interface LinuxProfileOptions {
   readableQuotes?: boolean;
   /** Decision 0077: report every problem in a sourced draft at once, leave out repeats, count the page's own names. */
   onePassChecks?: boolean;
+  /** Decision 0078: past this many tokens a chat's older turns are summarized for the model. */
+  lightLongChats?: number;
+  /** Decision 0078: the route lists saved skills, reads name the sources they captured, and independent reads run side by side. */
+  fewerTurns?: boolean;
   evidenceGoalChecks?: boolean;
   renderedReads?: boolean;
   learnedSkills?: boolean;
@@ -257,6 +261,8 @@ export class LinuxProfile {
   private approvalHistoryStore?: ApprovalHistoryStore;
   private evidenceStore?: PublicEvidence;
   private readonly evidencePublications = new WeakMap<object, { args: Parameters<PublicEvidence["publication"]>[1]; personal: string }>();
+  /** Decision 0078: the sources a read captured, by its tool call and by the execution that ran it. */
+  private readonly captured = new WeakMap<object, { id: number; url: string; title: string }[]>();
   private presentation!: ApplicationPresentation;
   private extension!: Extension;
   private memory = "";
@@ -323,6 +329,19 @@ export class LinuxProfile {
       this.evidenceStore.learnedSkills = this.options.learnedSkills === true && !!this.options.renderPage; }
     return this.evidenceStore;
   }
+  /** The person's saved learned skills (page-reading procedures), with their extraction code. */
+  private async learnedSkillList() {
+    const text = async (path: string) => (await this.openFile(path)).file.text();
+    const disabled = this.disabledSkills(), skills: { name: string; description: string; site: string; exampleUrl: string; code: string }[] = [];
+    for (const folder of (await this.listFiles("skills").catch(() => [])).filter(item => item.kind === "directory" && !disabled.has(item.name))) {
+      try {
+        const meta = JSON.parse(await text(`skills/${folder.name}/references/learned.json`)) as { site: string; exampleUrl: string };
+        const description = /^description:\s*(.+)$/m.exec(await text(`skills/${folder.name}/SKILL.md`))?.[1]?.trim() ?? "";
+        skills.push({ name: folder.name, description, site: meta.site, exampleUrl: meta.exampleUrl, code: await text(`skills/${folder.name}/scripts/extract.js`) });
+      } catch {}
+    }
+    return skills;
+  }
   private learnedSkillTools() {
     const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "skill";
     const publicRoute = async (id: number) => {
@@ -331,17 +350,7 @@ export class LinuxProfile {
     };
     // Learned skills are ordinary user skills (skills/<name>/SKILL.md) with an extraction script, so the existing Skills list manages them.
     const text = async (path: string) => (await this.openFile(path)).file.text();
-    const saved = async () => {
-      const disabled = this.disabledSkills(), skills: { name: string; description: string; site: string; exampleUrl: string; code: string }[] = [];
-      for (const folder of (await this.listFiles("skills").catch(() => [])).filter(item => item.kind === "directory" && !disabled.has(item.name))) {
-        try {
-          const meta = JSON.parse(await text(`skills/${folder.name}/references/learned.json`)) as { site: string; exampleUrl: string };
-          const description = /^description:\s*(.+)$/m.exec(await text(`skills/${folder.name}/SKILL.md`))?.[1]?.trim() ?? "";
-          skills.push({ name: folder.name, description, site: meta.site, exampleUrl: meta.exampleUrl, code: await text(`skills/${folder.name}/scripts/extract.js`) });
-        } catch {}
-      }
-      return skills;
-    };
+    const saved = () => this.learnedSkillList();
     return [
       defineTool({ name: evidenceTools.skills, description: "List this user's saved learned skills: reusable page-reading procedures written in earlier requests (name, description, site, example URL). Check before researching and reuse a matching skill with ox_evidence_skill.",
         parameters: Type.Object({ purpose: Type.String({ minLength: 1, maxLength: 80 }) }, { additionalProperties: false }),
@@ -400,8 +409,30 @@ export class LinuxProfile {
   private evidenceBound(id: number) {
     return this.options.evidenceOnly === true && !(this.options.evidenceGoalChecks && this.options.functions?.goalTask?.(id));
   }
-  async capturePublicEvidence(id: number, source: Parameters<PublicEvidence["capture"]>[1], signal: AbortSignal) {
-    if (this.options.evidenceOnly) await this.evidence.capture(id, source, signal);
+  async capturePublicEvidence(id: number, source: Parameters<PublicEvidence["capture"]>[1], signal: AbortSignal, execution?: object) {
+    if (!this.options.evidenceOnly) return;
+    const captured = await this.evidence.capture(id, source, signal);
+    if (captured && execution) this.captured.get(execution)?.push(captured);
+  }
+  /**
+   * Decision 0078: per model, a chat is compacted in the background once its context passes `limit` tokens, keeping about 4/15 of it word for word.
+   * Only background compaction moves: a turn never waits for it, and one that fails leaves the chat whole (a failed blocking compaction would fail the
+   * turn); the blocking threshold stays near the model's window, as before.
+   */
+  private compactionLimits(limit: number) {
+    const models = this.options.models;
+    return new Proxy({} as Record<string, { keepRecentTokens: number; backgroundTokens: number }>, { get(_, key) {
+      if (typeof key !== "string") return undefined;
+      const at = key.indexOf("/"), window = at > 0 ? models.getModel(key.slice(0, at), key.slice(at + 1))?.contextWindow : undefined;
+      if (!window || window - 16_384 <= limit) return undefined;
+      return { backgroundTokens: window - 16_384 - limit, keepRecentTokens: Math.round(limit * 4 / 15) };
+    } });
+  }
+  /** Decision 0078: a read in sourced work names the sources it captured, so they can be cited without a turn to list them. */
+  private sourcesNamed(api: object, toolName: string) {
+    const captured = this.options.fewerTurns && [...evidenceReadNames.values()].includes(toolName) ? this.captured.get(api) : undefined;
+    this.captured.delete(api);
+    return captured?.length ? [{ type: "text" as const, text: JSON.stringify({ capturedSources: captured }) }] : [];
   }
   async validateEvidencePublication(call: FunctionCall) {
     const proof = this.evidencePublications.get(call.execution);
@@ -688,10 +719,11 @@ export class LinuxProfile {
     const backend = diskProfileFiles(this.content, this.state, this.options.identityEnabled);
     this.readArtwork = backend.read;
     this.runtime = await openProfileRuntime({ database: sqliteDatabase(database), profileID: this.id,
-      models: this.options.evidenceOnly || this.options.publicLookup ? withEvidenceWorkflow(this.options.models, !this.options.evidenceOnly, this.options.onePassChecks === true) : this.options.models,
+      models: this.options.evidenceOnly || this.options.publicLookup ? withEvidenceWorkflow(this.options.models, !this.options.evidenceOnly, this.options.onePassChecks === true, this.options.fewerTurns === true) : this.options.models,
       fileStorage: { kind: "physical", backend, publicFiles: true,
         retainMovedReferences: this.options.retainMovedReferences === true }, mounts: this.options.functions?.mounts ?? [],
-      settings: { retry: { enabled: true, maxRetries: 2 }, toolExecution: "parallel", progress: { partialIntervalMs: 50 } },
+      settings: { retry: { enabled: true, maxRetries: 2 }, toolExecution: "parallel", progress: { partialIntervalMs: 50 },
+        ...this.options.lightLongChats ? { compaction: { modelOverrides: this.compactionLimits(this.options.lightLongChats) } } : {} },
       onView: async (id, update) => this.observeView(id, update),
       onReport: error => this.options.onReport?.(error) });
     this.presentation = new ApplicationPresentation(this.runtime);
@@ -859,7 +891,8 @@ export class LinuxProfile {
         : `Direct JSON interface to ${name}. Results are returned automatically. ${contract.description}`
           + (name === "ox.web.fetch" && this.options.renderedReads ? " Script-built public pages are rendered anonymously when needed." : "");
       return defineTool({ name: toolName, description,
-        parameters: contract.inputSchema, replay: "unsafe", executionMode: "sequential", outputLimits: execute.outputLimits,
+        parameters: contract.inputSchema, replay: "unsafe", outputLimits: execute.outputLimits,
+        executionMode: this.options.fewerTurns && [...evidenceReadNames.values()].includes(toolName) ? "parallel" : "sequential",
         execute: async (args, api, toolContext): Promise<ToolExecutionResult> => {
           if (!args || typeof args !== "object" || !("purpose" in args) || typeof args.purpose !== "string") {
             throw new OxError("invalid_argument", "Direct tool input requires a purpose and its declared fields.");
@@ -921,10 +954,11 @@ export class LinuxProfile {
           if (this.options.continuation && [...evidenceReadNames.values()].includes(toolName)) {
             const reads = (this.turnReads.get(api.conversationId) ?? 0) + 1;
             this.turnReads.set(api.conversationId, reads);
-            if (reads >= turnReadNudge) return { ...result, details: { ...result.details, source }, output: [...result.output ?? [], { type: "text", text:
+            if (reads >= turnReadNudge) return { ...result, details: { ...result.details, source }, output: [...result.output ?? [], ...this.sourcesNamed(api, toolName), { type: "text", text:
               `You've made ${reads} page reads this turn. Answer now with what you've verified, and list the parts you haven't checked in remaining; you'll get one follow-up turn in this chat for them.` }] };
           }
-          return { ...result, details: { ...result.details, source } };
+          const named = this.sourcesNamed(api, toolName);
+          return { ...result, details: { ...result.details, source }, ...named.length ? { output: [...result.output ?? [], ...named] } : {} };
         } });
     };
     const evidence = this.options.evidenceOnly ? [
@@ -942,7 +976,10 @@ export class LinuxProfile {
           const route = await this.evidence.prepare(api.conversationId, args);
           this.live(api.conversationId).evidenceMode = route.kind;
           this.live(api.conversationId).searchJob = route.kind === "act" && route.search === true;
-          if (route.kind !== "clarify") return { output: [{ type: "text", text: JSON.stringify(route) }], details: { sourceRoute: route } };
+          // Decision 0078: a public request's route lists the person's saved learned skills, so the agent needn't ask for them.
+          const skills = this.options.fewerTurns && route.kind === "public" && this.options.learnedSkills && this.options.renderPage
+            ? (await this.learnedSkillList()).map(({ name, description, site, exampleUrl }) => ({ name, description, site, exampleUrl })) : undefined;
+          if (route.kind !== "clarify") return { output: [{ type: "text", text: JSON.stringify(skills ? { ...route, skills } : route) }], details: { sourceRoute: route } };
           const text = route.language === "zh" ? "请说明要查公开资料，还是处理你自己的文件或数据。尚未进行公开检索。" : "Please clarify whether to research public sources or work with your own files or data. No public search has run.";
           const sourceReply = await this.evidence.makeReply(api.conversationId, api.callId, text);
           return { output: [{ type: "text", text }], details: { sourceRoute: route, sourceReply }, control: { terminate: true } };
@@ -954,7 +991,7 @@ export class LinuxProfile {
           return { output: [{ type: "text", text: JSON.stringify(await this.evidence.list(api.conversationId)) }] };
         } }),
       defineTool({ name: evidenceTools.answer, description: "Finalize Chat with complete original passages in selections, a current-turn unverifiedSource for a fact the inspected page did not establish, or both for a partially answered question. Supply source IDs, never invented prose or URLs.",
-        parameters: this.options.assistantVoice ? voiceAnswerSchemaFor(this.options.continuation === true, this.options.richAnswers === true)
+        parameters: this.options.assistantVoice ? voiceAnswerSchemaFor(this.options.continuation === true, this.options.richAnswers === true, this.options.fewerTurns === true)
           : this.options.priceSummary || this.options.sourceLabels || this.options.agentInterpretation || this.options.continuation
           ? answerSchemaFor({ offers: this.options.priceSummary, reported: this.options.sourceLabels, interpretation: this.options.agentInterpretation, remaining: this.options.continuation }) : evidenceAnswerSchema, replay: "unsafe", executionMode: "sequential", callers: ["model"],
         execute: async (args, api, toolContext) => {
@@ -1032,7 +1069,22 @@ export class LinuxProfile {
       } })] : [];
     const transient = this.options.functions?.transientImages, hidden = this.options.functions?.hiddenFunctions;
     const requestHooks = [...transient ? [hook(GenerationTask, { beforeRequest: (request, api) => withTransientImages(request.messages, transient(api.conversationId)) })] : [],
-      ...hidden ? [hook(GenerationTask, { beforeRequest: request => withoutTools(request.messages, hidden()) })] : []];
+      ...hidden ? [hook(GenerationTask, { beforeRequest: request => withoutTools(request.messages, hidden()) })] : [],
+      // A background summary never takes in the person's newest request: when a turn's own steps outgrow the part a summary keeps word for word, it waits
+      // for a later turn (decision 0078, code review). A blocking or overflow one goes on, since it's what lets an over-long turn go on.
+      hook(CompactionTask, { beforeCompact: async (compaction, api, context) => {
+        if (compaction.reason !== "threshold") return;
+        if ((await api.snapshot(LiveDoc, api.conversationId, context))?.compactions?.find(status => status.taskId === api.taskId)?.blocking !== false) return;
+        const asks = (entry: EntryRecord) => entry.kind !== "pi.compaction" && entry.kind !== "pi.reset" && entry.model?.some(message => message.role === "user") === true;
+        if (!compaction.entries.some(asks)) return;
+        let cursor: Cursor | undefined;
+        do {
+          const page = await api.entries({ minEntryId: compaction.firstKept }, 32, cursor, context);
+          if (page.items.some(asks)) return;
+          cursor = page.next;
+        } while (cursor);
+        return { decline: true as const };
+      } })];
     return defineExtension({ name: "ox-linux", sections, tools: [...this.directNames.map(name => native(name)), execute, ...evidence, ...react],
       ...(this.options.evidenceOnly || this.options.planning || this.options.publicLookup ? { hooks: [hook(GenerationTask, {
         beforeRequest: (request, api) => {
@@ -1115,6 +1167,7 @@ export class LinuxProfile {
         const execution: ExecutionBudget = { fetches: 0, attachments: [] };
         const evidence = this.evidencePublications.get(api);
         if (evidence) this.evidencePublications.set(execution, evidence);
+        if (this.options.fewerTurns) { const captured: { id: number; url: string; title: string }[] = []; this.captured.set(api, captured); this.captured.set(execution, captured); }
         let requested = 0, published = 0, flushing: Promise<void> | undefined;
         const active = () => !this.options.identityEnabled || !toolContext.abortSignal?.aborted;
         const publish = () => {

@@ -34,9 +34,15 @@ const contracts = Object.assign({}, ...["skill", "schedule", "conversation", "pr
 const chunk = (delta: unknown, finish: string | null = null) => `data: ${JSON.stringify({ id: "chatcmpl-workspace", object: "chat.completion.chunk", created: 0, model: "fixture",
   choices: [{ index: 0, delta, finish_reason: finish }], ...(finish ? { usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } } : {}) })}\n\n`;
 const reply = (value: string) => [chunk({ role: "assistant", content: value }), chunk({}, "stop")];
+/** A stop chunk reporting the request's real size, so the Host's estimate of a chat's context grows with it (decision 0078). */
+const sizedStop = (prompt: number) => `data: ${JSON.stringify({ id: "chatcmpl-workspace", object: "chat.completion.chunk", created: 0, model: "fixture",
+  choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: prompt, completion_tokens: 5, total_tokens: prompt + 5 } })}\n\n`;
 const callFunction = (name: string, args: unknown) => [chunk({ role: "assistant", tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function",
   function: { name, arguments: JSON.stringify(args) } }] }), chunk({}, "tool_calls")];
 const call = (source: string) => callFunction("execute", { purpose: "Workspace step", source });
+/** Several calls in one model turn (decision 0078). */
+const callFunctions = (calls: [string, unknown][]) => [chunk({ role: "assistant", tool_calls: calls.map(([name, args], index) => ({ index, id: `call_${crypto.randomUUID()}`, type: "function",
+  function: { name, arguments: JSON.stringify(args) } })) }), chunk({}, "tool_calls")];
 const textOf = (content: unknown): string => typeof content === "string" ? content
   : Array.isArray(content) ? content.map(part => typeof part === "string" ? part : (part as { text?: string }).text ?? "").join("\n") : "";
 const script = (source: string) => `run:${Buffer.from(source).toString("base64")}`;
@@ -58,6 +64,11 @@ const evidenceRequests: { marker: string; names: string[]; system: string; messa
 const evidenceReads: (string | null)[] = [];
 const planningRequests: { marker: string; names: string[]; system: string; user: string; messages: Message[] }[] = [];
 const rememberedFeedInputs: Message[][] = [];
+// Decision 0078 (LT): the harness's summary requests, long chats' requests, and how many slow page reads were in flight at once.
+const summaryRequests: string[] = [];
+const ltRequests: Message[][] = [];
+const slowReads = { now: 0, most: 0 };
+let summaryDelayMs = 0;
 const goalSource = { version: 1, status: 200, held: false, waiting: new Set<() => void>(), cookies: [] as (string | null)[], searchCookies: [] as (string | null)[] };
 let transferResponse: (() => Promise<string>) | undefined;
 const exhibitEntry = "- The east cabinet holds the blue specimen on Tuesday only; the register does not certify its availability on other days.";
@@ -65,6 +76,11 @@ let foreignEvidenceSource = 0;
 function scriptedModel() {
   return Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request): Promise<Response> {
     const url = new URL(request.url);
+    if (request.method === "GET" && url.searchParams.has("slow")) {
+      slowReads.now += 1; slowReads.most = Math.max(slowReads.most, slowReads.now);
+      await Bun.sleep(Number(url.searchParams.get("slow")) || 400);
+      slowReads.now -= 1;
+    }
     if (url.pathname === "/watch-side-effect") { watchedPage.sideEffects++; return Response.json({ wrote: true }); }
     if (url.pathname === "/job-shop" && request.method === "POST") { jobCart.push("Friskies"); return Response.redirect(`http://127.0.0.1:${model.port}/job-shop/cart`, 303); }
     if (request.method === "GET") {
@@ -106,6 +122,9 @@ function scriptedModel() {
         return new Response("# Visitor register\n\nThe north gallery hosts the public exhibit. Its opening hours vary by season; see the gallery notice before travelling.\n\nAdmission to see the blue specimen costs 12 credits per adult.", { headers: { "content-type": "text/plain; charset=utf-8" } });
       }
       if (url.pathname === "/deal-page") return new Response(`<main><h1>Blue specimen cards</h1><p>Autoship $30.60 a pack, was $34.00, at Riverside Market.</p></main>`, { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/big-deals") return new Response(`<main><h1>Weekend deals</h1>
+        <article><h2>Hisense 65" U65 Pro Mini-LED</h2><p>$529.99, was $599.99. Save $70.</p></article>
+        ${Array.from({ length: 220 }, (_, index) => `<p>Buying guide note ${index + 1}: check the panel type, the warranty, the return window and the delivery date before you order any television this weekend.</p>`).join("")}</main>`, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/deal-list" && url.searchParams.has("site")) return new Response(`<html><head><title>Weekend deals | Shopwise</title><meta property="og:site_name" content="Dealhound"></head><body><main><h1>Weekend deals</h1>
         <article><img src="/pack.png" alt="TV"><h2>Hisense 65" U65 Pro Mini-LED</h2><p>$529.99, was $599.99. Save $70.</p></article></main></body></html>`, { headers: { "content-type": "text/html" } });
       if (url.pathname === "/deal-list") return new Response(`<main><h1>Weekend deals</h1>
@@ -198,6 +217,21 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
     const encoded = /run:([A-Za-z0-9+/=]+)/.exec(latest)?.[1];
     const marker = encoded ? Buffer.from(encoded, "base64").toString("utf8") : latest;
     const generation = /\[OpenOx (feed|ideas) generation ([a-f0-9-]{36})\]/.exec(latest);
+    // Decision 0078 (LT): the harness's summary request, and long chats that report their real size.
+    if (system.includes("You are a context summarization assistant")) {
+      summaryRequests.push(latest);
+      if (latest.includes("LT-failsummary")) return new Response("summary unavailable", { status: 500 });
+      if (summaryDelayMs) await Bun.sleep(summaryDelayMs);
+      return new Response(reply("LT-SUMMARY: earlier the person said the gate code is 4417.").join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    }
+    if (latest.includes("LT-long")) {
+      const offered = body.tools?.map(tool => tool.function?.name) ?? [];
+      if (offered.length === 1 && offered[0] === "ox_evidence_route")
+        return new Response(callFunction("ox_evidence_route", { kind: "direct", language: "en" }).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+      ltRequests.push(structuredClone(body.messages));
+      return new Response([chunk({ role: "assistant", content: `Noted ${latest.slice(latest.indexOf("LT-long")).split(" ").slice(0, 3).join(" ")}.` }), sizedStop(Math.ceil(JSON.stringify(body.messages).length / 4))].join("")
+        + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    }
     if (body.model === "remembered-feed") {
       const respond = (events: string[]) => new Response(events.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
       if (generation) rememberedFeedInputs.push(body.messages);
@@ -388,6 +422,12 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         const rich = JSON.stringify(body.tools ?? []).includes("\"posts\"");
         const site = marker.includes("sitename") ? "?site=1" : "";
         if (!outputs.length) return respond(callFunction("ox_evidence_fetch", { purpose: "Read the deals", url: `http://127.0.0.1:${model.port}/deal-list${site}` }));
+        const capturedId = /\{"capturedSources":\[\{"id":(\d+)/.exec(textOf(outputs[0]?.content))?.[1];
+        if (marker.includes("ltids") && capturedId) {
+          const page = `http://127.0.0.1:${model.port}/deal-list`;
+          return respond(outputs.length >= 3 ? reply("EB_UNSUPPORTED feed retry exhausted") : callFunction("ox_evidence_publish", { purpose: "Publish deals", posts: [
+            { source: Number(capturedId), title: "Buy the Hisense 65\" U65 Pro at $529.99", icon: "📺", action: "do", body: `The [Hisense 65" U65 Pro Mini-LED](${page}) is $529.99, down from $599.99.`, why: "You were looking at TV deals this weekend." }] }));
+        }
         if (outputs.length === 1) return respond(callFunction("ox_evidence_sources", { purpose: "List sources" }));
         const list = JSON.parse(textOf(outputs[1]?.content)) as { sources: { id: number; url: string; passages: { id: number; text: string; quotable: boolean }[] }[] };
         const deals = list.sources[0]!, page = `http://127.0.0.1:${model.port}/deal-list${site}`, first = outputs.length === 2;
@@ -616,23 +656,49 @@ document.getElementById("app").innerHTML = "<h1>Search results</h1><p>Prices inc
         return respond(callFunction("ox_evidence_answer", { purpose: "Quote cabinet rows", selections: [{ source: list.sources[0]!.id, passages: picks.map(p => p.id) }],
           ...(JSON.stringify(body.tools ?? []).includes("\"reported\"") ? { reported: [] } : {}) }));
       }
+      // LT-06/07 (decision 0078): cite the IDs a read names (capturedSources) without listing sources; three reads in one turn.
+      if (marker.includes("EB-lt-")) {
+        const turn = work.slice(work.findLastIndex(m => m.role === "user") + 1).filter(m => m.role === "tool");
+        const named = (output?: Message) => { const found = /\{"capturedSources":(\[[^\]]*\])\}/.exec(textOf(output?.content))?.[1]; return found ? (JSON.parse(found) as { id: number }[]).map(source => source.id) : []; };
+        if (marker.includes("EB-lt-three")) {
+          const pages = ["deal-list", "news-list", "ramen-list"].map(page => `http://127.0.0.1:${model.port}/${page}?slow=400`);
+          if (!turn.length) return respond(callFunctions(pages.map(url => ["ox_evidence_fetch", { purpose: "Read a page", url }] as [string, unknown])));
+          const ids = turn.flatMap(output => named(output));
+          return respond(ids.length === 3 && turn.length === 3 ? callFunction("ox_evidence_answer", { purpose: "Sum up the three pages", sources: ids, reply: "I read all three pages: the weekend deals, the news and the ramen list." })
+            : reply(`EB_UNSUPPORTED lt three ${ids.length}/${turn.length}`));
+        }
+        if (!turn.length) return respond(callFunction("ox_evidence_fetch", { purpose: "Read the deals",
+          url: `http://127.0.0.1:${model.port}/${marker.includes("big") ? "big-deals" : "deal-list"}${marker.includes("slow") ? "?slow=2000" : ""}` }));
+        const listed = turn.find(output => textOf(output.content).includes('"sources"') && textOf(output.content).includes('"passages"'));
+        if (!named(turn[0]).length && !listed) return respond(callFunction("ox_evidence_sources", { purpose: "List sources" }));
+        if (turn.length >= 4) return respond(reply("EB_UNSUPPORTED lt retry exhausted"));
+        const id = named(turn[0])[0] ?? (JSON.parse(textOf(listed!.content)) as { sources: { id: number }[] }).sources[0]!.id;
+        // "big": the first draft has a price no page shows, so the turn has a refused step before its answer.
+        if (marker.includes("big") && !turn.some(output => textOf(output.content).includes("not on the pages you cited")))
+          return respond(callFunction("ox_evidence_answer", { purpose: "Share the deals", sources: [id], reply: "The Hisense is down to **$499.99** this weekend." }));
+        if (marker.includes("big")) return respond(callFunction("ox_evidence_answer", { purpose: "Share the deals", sources: [id], reply: "The Hisense 65\" U65 Pro is **$529.99** this weekend, down from $599.99." }));
+        return respond(callFunction("ox_evidence_answer", { purpose: "Share the deals", sources: [id], reply: "Two standouts this weekend:\n\n[[cards 1]]",
+          cards: [{ layout: "list", items: [{ source: id, title: 'Hisense 65" U65 Pro Mini-LED', value: "$529.99", was: "$599.99" }, { source: id, title: "KitchenAid Artisan Plus Stand Mixer", value: "$459.99", was: "$599.99" }] }] }));
+      }
       if (marker.includes("EB-learn")) {
         const outputs = work.slice(work.findLastIndex(m => m.role === "user") + 1).filter(m => m.role === "tool");
         const reuse = marker.includes("again"), fares = `http://127.0.0.1:${model.port}/js-fares${marker.includes("dec18") ? "?day=18" : ""}`;
         const code = `const lists = [...document.querySelectorAll("ul")]; return { page: { party: document.querySelector("p").textContent, trip: document.querySelectorAll("p")[1].textContent },
           rows: [...lists.map(list => { const cells = [...list.children].map(item => item.textContent); return { airline: cells[1], depart: cells[0], price: cells[3], fare: cells[4], date: cells[5].replace("Departure ", "") }; }), { airline: "Delta", price: "$199" }] };`;
         const look = marker.includes("look");
-        if (!outputs.length) return respond(callFunction("ox_evidence_skills", { purpose: "Check saved skills" }));
-        if (look && outputs.length === 1) return respond(callFunction("ox_evidence_skill", { purpose: "Look at the rendered page", url: fares }));
-        if (look && outputs.length === 2) return respond(callFunction("ox_evidence_skill", { purpose: "Try a first extractor", url: fares, code: "return { rows: [{ price: '$999' }] };" }));
-        if (look) return respond(reply(`LOOKED ${textOf(outputs[1]?.content).includes("Departure Sat, Dec 19") && textOf(outputs[2]?.content).includes("Prices include required taxes") ? "preview-ok" : "preview-missing"}`));
-        if (outputs.length === 1) return respond(callFunction("ox_evidence_skill", reuse ? { purpose: "Reuse the saved fares skill", url: fares, skill: "fixture-fares" }
+        // LT-05 (decision 0078): when the route lists the saved skills, there's no turn to ask for them.
+        const shift = body.messages.some(m => m.role === "tool" && routed.has(m.tool_call_id ?? "") && textOf(m.content).includes('"skills":[{')) ? 1 : 0, done = outputs.length + shift;
+        if (!done) return respond(callFunction("ox_evidence_skills", { purpose: "Check saved skills" }));
+        if (look && done === 1) return respond(callFunction("ox_evidence_skill", { purpose: "Look at the rendered page", url: fares }));
+        if (look && done === 2) return respond(callFunction("ox_evidence_skill", { purpose: "Try a first extractor", url: fares, code: "return { rows: [{ price: '$999' }] };" }));
+        if (look) return respond(reply(`LOOKED ${textOf(outputs[1 - shift]?.content).includes("Departure Sat, Dec 19") && textOf(outputs[2 - shift]?.content).includes("Prices include required taxes") ? "preview-ok" : "preview-missing"}`));
+        if (done === 1) return respond(callFunction("ox_evidence_skill", reuse ? { purpose: "Reuse the saved fares skill", url: fares, skill: "fixture-fares" }
           : { purpose: "Extract the fares", url: fares, code, save: { name: "fixture fares", description: "Read round-trip fare rows from fixture flight results" } }));
-        if (outputs.length === 2) return respond(callFunction("ox_evidence_sources", { purpose: "Read owned source references" }));
-        const list = JSON.parse(textOf(outputs[2]?.content)) as { sources: { id: number; passages: { id: number; text: string; quotable: boolean }[] }[] };
+        if (done === 2) return respond(callFunction("ox_evidence_sources", { purpose: "Read owned source references" }));
+        const list = JSON.parse(textOf(outputs[2 - shift]?.content)) as { sources: { id: number; passages: { id: number; text: string; quotable: boolean }[] }[] };
         const row = list.sources.flatMap(source => source.passages.filter(p => p.quotable && p.text.includes("$525")).map(p => ({ source: source.id, passages: [p.id] }))).at(-1);
         const offersNote = JSON.stringify(body.tools ?? []).includes("\"interpretation\"");
-        if (row && marker.includes("dec18") && outputs.length > 3) return respond(callFunction("ox_evidence_answer", { purpose: "Report the unverified fare", unverifiedSource: row.source }));
+        if (row && marker.includes("dec18") && done > 3) return respond(callFunction("ox_evidence_answer", { purpose: "Report the unverified fare", unverifiedSource: row.source }));
         return respond(row ? callFunction("ox_evidence_answer", { purpose: "Quote the verified fare", selections: [row],
           ...(offersNote ? { interpretation: "I read \"Dec 18 evening\" as departures from 5 PM onward, so the 9:38 PM flight fits." } : {}),
           ...(marker.includes("EB-learn more") && JSON.stringify(body.tools ?? []).includes("\"remaining\"") ? { remaining: "EB-learn more dec18 the Dec 18 evening departures" } : {}) }) : reply("EB_UNSUPPORTED no verified fare row."));
@@ -4578,6 +4644,226 @@ test("Fact-check OP-07/08 (decision 0077) without the gate the checks are as bef
     expect(evidenceRequests.slice(chat).some(request => request.system.includes("Don't repeat in reply what your cards"))).toBe(false);
   }, true));
 }, 300_000);
+
+// Decision 0078 (LT): long chats compacted in the background past a limit; fewer bookkeeping turns in sourced work.
+const withEnv = async (values: Record<string, string | undefined>, work: () => Promise<void>) => {
+  const previous = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(values)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  try { await work(); } finally { for (const [key, value] of Object.entries(previous)) if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+};
+const ltFiller = "Notes from the planning meeting, item by item, with the details everyone agreed on. ".repeat(40);
+/** Sends a long-chat message and waits for the fixture's reply to it. */
+async function ltTurn(id: number, text: string) {
+  expect((await api(`/api/conversations/${id}/messages`, { method: "POST", json: { text } })).status).toBe(202);
+  const noted = `Noted ${text.split(" ").slice(0, 3).join(" ")}.`;
+  return until(() => read<View>(`/api/conversations/${id}`), view => !view.busy && JSON.stringify(view.messages).includes(noted), 30_000);
+}
+/** Long-chat messages until the Host asks for a summary (at most `most`). */
+async function ltUntilSummary(id: number, prefix: string, most = 14, filler = ltFiller) {
+  const summaries = summaryRequests.length, sent: string[] = [];
+  for (let index = 1; index <= most && summaryRequests.length === summaries; index++) {
+    const text = `LT-long ${index} ${index === 1 ? "The gate code is 4417. " : ""}${prefix}${filler}`;
+    sent.push(text);
+    expect((await ltTurn(id, text)).error).toBeFalsy();
+  }
+  return sent;
+}
+
+test("Light long chats LT-01/03 (decision 0078) past the limit a chat's older turns are summarized in the background by its own model: later requests carry the summary and the newest turns word for word, and the chat as shown keeps every message", async () =>
+  withEnv({ OPENOX_LIGHT_LONG_CHATS: "1", OX_LIGHT_CHAT_TOKENS: "6000" }, () => dataControlsFixture(async () => {
+    await learnProvider();
+    const id = await conversation(), summaries = summaryRequests.length;
+    // Shorter messages, so the part kept word for word (about 1,600 tokens here) spans several of them.
+    const sent = await ltUntilSummary(id, "", 30, ltFiller.slice(0, 1_400)), lastLong = sent.at(-1)!.trim(), earlierLong = sent.at(-2)!.trim();
+    expect(summaryRequests.length).toBeGreaterThan(summaries);
+    expect(summaryRequests.at(-1)).toContain("LT-long 1 The gate code is 4417.");
+    // The summary is placed in the background; a later request carries it.
+    let carried: Message[] | undefined;
+    for (let index = 0; index < 6 && !carried; index++) {
+      await Bun.sleep(300);
+      const text = `LT-long check ${index}`;
+      sent.push(text);
+      await ltTurn(id, text);
+      if (JSON.stringify(ltRequests.at(-1)).includes("LT-SUMMARY")) carried = ltRequests.at(-1);
+    }
+    expect(carried).toBeDefined();
+    const read_ = JSON.stringify(carried);
+    expect(read_).toContain("The conversation history before this point was compacted into the following summary");
+    expect(read_).not.toContain("LT-long 1 The gate code is 4417.");
+    expect(read_).toContain(sent.at(-1)!);
+    expect(read_).toContain(lastLong);
+    expect(read_).toContain(earlierLong);
+    expect(read_.length).toBeLessThan(JSON.stringify(ltRequests[ltRequests.length - 2]).length);
+    // LT-03: the chat as shown keeps every message, in order, and doesn't show the summary.
+    const view = await read<View>(`/api/conversations/${id}`);
+    const users = view.messages.filter(message => message.role === "user").map(message => textOf(message.content));
+    expect(users).toEqual(sent.map(text => text.trim()));
+    expect(JSON.stringify(view.messages)).not.toContain("LT-SUMMARY");
+  })), 240_000);
+
+test("Light long chats LT-02 (decision 0078) a summary that can't be made leaves the chat whole: every turn still answers with the whole chat, and a later turn tries again", async () =>
+  withEnv({ OPENOX_LIGHT_LONG_CHATS: "1", OX_LIGHT_CHAT_TOKENS: "6000" }, () => dataControlsFixture(async () => {
+    await learnProvider();
+    const id = await conversation(), summaries = summaryRequests.length;
+    await ltUntilSummary(id, "LT-failsummary ");
+    expect(summaryRequests.length).toBeGreaterThan(summaries);
+    const tried = summaryRequests.length;
+    for (let index = 0; index < 3; index++) {
+      const view = await ltTurn(id, `LT-long after ${index}`);
+      expect(view.error).toBeFalsy();
+      expect(JSON.stringify(ltRequests.at(-1))).toContain("LT-long 1 The gate code is 4417.");
+    }
+    await until(async () => summaryRequests.length, count => count > tried, 30_000);
+  })), 240_000);
+
+test("Light long chats LT-02b (decision 0078, code review) a summary placed in the middle of a public research turn doesn't hide the person's request: the turn's reads are kept and its answer goes through", async () =>
+  withEnv({ OPENOX_LIGHT_LONG_CHATS: "1", OX_LIGHT_CHAT_TOKENS: "6000" }, () => withRich(() => dataControlsFixture(async () => {
+    await learnProvider();
+    const id = await conversation();
+    // The summary takes 1.2 s; the public turn that follows at once reads a page for 2 s, so the summary is placed at the turn's next step.
+    summaryDelayMs = 1_200;
+    let answered: Awaited<ReturnType<typeof evidenceTurn>>;
+    try {
+      const summaries = summaryRequests.length;
+      await ltUntilSummary(id, "");
+      expect(summaryRequests.length).toBeGreaterThan(summaries);
+      answered = await evidenceTurn(id, "EB-lt-ids slow any deals this weekend?");
+    } finally { summaryDelayMs = 0; }
+    expect(answered.view.error).toBeFalsy();
+    expect(answered.text).toContain("```ox-cards");
+    expect(answered.text).toContain("Two standouts this weekend");
+  }, true))), 240_000);
+
+test("Light long chats LT-02c (decision 0078, code review) a summary that would swallow the running request (its own reads outgrew the part kept word for word) waits for a later turn: the turn keeps its request and answers", async () =>
+  withEnv({ OPENOX_LIGHT_LONG_CHATS: "1", OX_LIGHT_CHAT_TOKENS: "6000" }, () => withRich(() => dataControlsFixture(async () => {
+    // When a summary (a blocking one) did take in the request, the newest route after it is the request's, so the agent isn't asked to route again and again.
+    const { modelEvidenceRoute, publicMessages } = await import(join(ROOT, "packages/agent/src/adapters/linux/evidence")) as typeof import("../../../../../packages/agent/src/adapters/linux/evidence");
+    const routed = (userAt: number) => ({ role: "toolResult", toolCallId: "route", toolName: "ox_evidence_route", content: [{ type: "text", text: "{}" }], isError: false,
+      details: { sourceRoute: { version: 1, userAt, kind: "public", language: "en" } }, timestamp: userAt + 5 });
+    const summary = { role: "user", content: [{ type: "text", text: "The conversation history before this point was compacted into the following summary:\n\n<summary>\nThe person asked for this weekend's deals.\n</summary>" }], timestamp: 2_000 };
+    expect(modelEvidenceRoute([summary, routed(1_000)] as never)).toMatchObject({ kind: "public", userAt: 1_000 });
+    expect(modelEvidenceRoute([routed(1_000), summary] as never)).toBeUndefined();
+    expect(modelEvidenceRoute([{ role: "user", content: "any deals?", timestamp: 2_000 }, routed(1_000)] as never)).toBeUndefined();
+    // Public research never gets the summary (it covers private turns too), only a plain note in its place.
+    const researched = JSON.stringify(publicMessages([{ role: "user", content: "My bank PIN is 4417", timestamp: 500 }, summary, routed(1_000)] as never));
+    expect(researched).not.toContain("PIN");
+    expect(researched).not.toContain("weekend's deals");
+    expect(researched).toContain("Earlier parts of this chat were summarized for length.");
+    await learnProvider();
+    const start = evidenceRequests.length, summaries = summaryRequests.length;
+    const answered = await evidenceTurn(await conversation(), "EB-lt-big any deals this weekend?");
+    expect(answered.view.error).toBeFalsy();
+    expect(answered.text).toContain("$529.99");
+    expect(toolAnswers(start, "ox_evidence_answer")).toHaveLength(1);
+    // Every request of the turn still had the person's request; no summary was made of it.
+    expect(evidenceRequests.slice(start).every(request => request.messages.some(message => message.role === "user" && textOf(message.content).includes("EB-lt-big")))).toBe(true);
+    expect(summaryRequests.length).toBe(summaries);
+  }, true))), 120_000);
+
+test("Light long chats LT-03b (decision 0078, code review) a summary placed after the person read the chat doesn't mark it unread", async () =>
+  withEnv({ OPENOX_LIGHT_LONG_CHATS: "1", OX_LIGHT_CHAT_TOKENS: "6000" }, () => dataControlsFixture(async () => {
+    await learnProvider();
+    const id = await conversation(), summaries = summaryRequests.length;
+    const unread = async () => (await read<{ summary: { unread: boolean } }>(`/api/conversations/${id}`)).summary.unread;
+    summaryDelayMs = 1_500;
+    try {
+      await ltUntilSummary(id, "");
+      expect(summaryRequests.length).toBeGreaterThan(summaries);
+      expect((await api(`/api/conversations/${id}/read`, { method: "POST" })).status).toBe(200);
+      expect(await unread()).toBe(false);
+      await Bun.sleep(2_500);
+    } finally { summaryDelayMs = 0; }
+    expect(await unread()).toBe(false);
+    await ltTurn(id, "LT-long after the summary");
+    expect(JSON.stringify(ltRequests.at(-1))).toContain("LT-SUMMARY");
+  })), 120_000);
+
+test("Light long chats LT-04 (decision 0078) without the gate a long chat isn't compacted below the model's window, as before", async () =>
+  withEnv({ OPENOX_LIGHT_LONG_CHATS: undefined, OX_LIGHT_CHAT_TOKENS: "6000" }, () => dataControlsFixture(async () => {
+    await learnProvider();
+    const id = await conversation(), summaries = summaryRequests.length;
+    for (let index = 1; index <= 10; index++) expect((await ltTurn(id, `LT-long ${index} ${ltFiller}`)).error).toBeFalsy();
+    await Bun.sleep(1_000);
+    expect(summaryRequests.length).toBe(summaries);
+    expect(JSON.stringify(ltRequests.at(-1))).toContain("LT-long 1 ");
+  })), 180_000);
+
+/** The tool results the fixture model saw since `start`, with the name of the call each answers. */
+function toolResults(start: number) {
+  const seen = new Map<string, { name: string; text: string }>();
+  for (const request of evidenceRequests.slice(start)) {
+    const calls = new Map(request.messages.flatMap(message => message.tool_calls ?? []).map(call => [call.id, call.function.name]));
+    for (const message of request.messages) if (message.role === "tool" && message.tool_call_id && !seen.has(message.tool_call_id))
+      seen.set(message.tool_call_id, { name: calls.get(message.tool_call_id) ?? "", text: textOf(message.content) });
+  }
+  return [...seen.values()];
+}
+/** The calls the fixture model made since `start`, by model turn. */
+const callTurns = (start: number) => [...new Map(evidenceRequests.slice(start).flatMap(request => request.messages)
+  .filter(message => message.role === "assistant" && message.tool_calls?.length).map(message => [message.tool_calls!.map(call => call.id).join(","), message.tool_calls!.map(call => call.function.name)])).values()];
+
+test("Fewer turns LT-05 (decision 0078) once a learned skill is saved, a public request's route lists it and the agent reuses it without asking for the list; the notes say so", async () =>
+  withEnv({ OPENOX_FEWER_TURNS: "1" }, () => withLearnedSkills(() => dataControlsFixture(async () => {
+    await learnProvider();
+    expect((await evidenceTurn(await conversation(), "EB-learn Find the SEA to LAS fares for two adults.")).view.error).toBeFalsy();
+    const start = evidenceRequests.length;
+    const again = await evidenceTurn(await conversation(), "EB-learn again Find the SEA to LAS fares later.");
+    expect(again.view.error).toBeFalsy();
+    expect(again.text).toContain("price: $525");
+    expect(toolResults(start).find(result => result.name === "ox_evidence_route")?.text).toContain('"skills":[{"name":"fixture-fares","description":"Read round-trip fare rows from fixture flight results"');
+    expect(callTurns(start).flat()).not.toContain("ox_evidence_skills");
+    expect(evidenceRequests.slice(start).some(request => request.system.includes("the route's result lists their saved skills (skills); reuse a matching one with ox_evidence_skill."))).toBe(true);
+  }, true))), 120_000);
+
+test("Fewer turns LT-06/07/08 (decision 0078) reads name the sources they captured, so answers and Feed posts cite them without listing sources; independent reads go together in one turn and run side by side; the notes say so", async () =>
+  withEnv({ OPENOX_FEWER_TURNS: "1" }, () => withRich(() => dataControlsFixture(async () => {
+    await learnProvider();
+    // LT-06: a read names its source; the answer cites it with no turn to list sources.
+    let start = evidenceRequests.length;
+    const answered = await evidenceTurn(await conversation(), "EB-lt-ids any deals this weekend?");
+    expect(answered.view.error).toBeFalsy();
+    expect(answered.text).toContain("```ox-cards");
+    const reads = toolResults(start);
+    expect(reads.find(result => result.name === "ox_evidence_fetch")?.text).toMatch(/\{"capturedSources":\[\{"id":\d+,"url":"http:\/\/127\.0\.0\.1:\d+\/deal-list","title":"Weekend deals"\}\]\}/);
+    expect(callTurns(start).flat()).not.toContain("ox_evidence_sources");
+    const notes = evidenceRequests.slice(start).find(request => request.system.includes("These rules take precedence"))!.system;
+    expect(notes).toContain("Independent reads can go together: make up to four reads (pages or searches) in one turn, and they run side by side.");
+    expect(notes).toContain("Each read's result names the sources it captured (capturedSources)");
+    expect(notes).not.toContain("After reading, call ox_evidence_sources to get source IDs.");
+    expect(evidenceRequests.slice(start).find(request => request.names.includes("ox_evidence_answer"))!.tools).toContain("Source IDs your reply relies on, as your reads named them (capturedSources)");
+    // LT-07: three independent reads in one model turn, side by side.
+    start = evidenceRequests.length; slowReads.most = 0;
+    const three = await evidenceTurn(await conversation(), "EB-lt-three what's on these three pages?");
+    expect(three.view.error).toBeFalsy();
+    expect(three.text).toContain("I read all three pages");
+    expect(callTurns(start).filter(names => names.includes("ox_evidence_fetch"))).toEqual([["ox_evidence_fetch", "ox_evidence_fetch", "ox_evidence_fetch"]]);
+    expect(slowReads.most).toBeGreaterThanOrEqual(2);
+    // LT-06 for Feed: a post cites the read's ID with no turn to list sources.
+    await api("/api/settings/providers/custom", { method: "PUT", json: { name: "Owned evidence Feed fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] } });
+    start = evidenceRequests.length;
+    expect((await evidenceFinish((await evidenceGenerate("feed", "EB-feedrich ltids weekend deals")).conversationId)).view.error).toBeFalsy();
+    expect((await read<{ items: { name: string }[] }>("/api/feed")).items.map(item => item.name)).toEqual(['Buy the Hisense 65" U65 Pro at $529.99']);
+    expect(callTurns(start).flat()).not.toContain("ox_evidence_sources");
+    expect(evidenceRequests.slice(start).find(request => request.system.includes("owner-bound Feed generation"))!.system)
+      .toContain("read the original pages; each read's result names the sources it captured (capturedSources), so cite those IDs.");
+    expect(evidenceRequests.slice(start).find(request => request.system.includes("owner-bound Feed generation"))!.system)
+      .toContain("After reads, cite the source IDs each read names (capturedSources); use ox_evidence_sources only for complete-passage IDs to quote.");
+  }, true))), 240_000);
+
+test("Fewer turns LT-09 (decision 0078) without the gate the route has no skills, reads don't name their sources, and the notes are as before", async () =>
+  withEnv({ OPENOX_FEWER_TURNS: undefined }, () => withLearnedSkills(() => withRich(() => dataControlsFixture(async () => {
+    await learnProvider();
+    const start = evidenceRequests.length;
+    const answered = await evidenceTurn(await conversation(), "EB-lt-ids any deals this weekend?");
+    expect(answered.view.error).toBeFalsy();
+    expect(toolResults(start).find(result => result.name === "ox_evidence_fetch")?.text).not.toContain("capturedSources");
+    expect(toolResults(start).find(result => result.name === "ox_evidence_route")?.text).not.toContain('"skills"');
+    expect(callTurns(start).flat()).toContain("ox_evidence_sources");
+    const notes = evidenceRequests.slice(start).find(request => request.system.includes("These rules take precedence"))!.system;
+    expect(notes).not.toContain("Independent reads can go together");
+    expect(notes).toContain("After reading, call ox_evidence_sources to get source IDs.");
+    expect(evidenceRequests.slice(start).find(request => request.names.includes("ox_evidence_answer"))!.tools).toContain("Source IDs from ox_evidence_sources that your reply relies on");
+  }, true)))), 120_000);
 
 test("Muse pages MP-06 rich Ideas generation publishes first-person ideas with a category, icon and message; numbers must come from shared topics, memory or recent chats; Not interested hides one", async () => withRich(() => dataControlsFixture(async () => {
   await learnProvider();

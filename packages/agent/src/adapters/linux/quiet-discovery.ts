@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineDoc, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
+import { defineDoc, type ConversationId, type EntryId, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { discoveryInput } from "./discovery";
@@ -175,13 +175,17 @@ export class QuietDiscoveryStore {
       if (!row?.available || row.stamp !== sourceStamp(ideaDraft(id, conversation, saved.signal, saved.at))) return null;
       const source = await ideaInput(tx, conversation, proof.request, saved.signal.suggestion, true);
       if (!source || source.answer === undefined || source.entry !== proof.entry || source.inputHash !== proof.inputHash || source.at !== proof.at) return null;
-      const chat = conversation as ConversationId, latest = await tx.latestEntryId(chat);
+      // A summary or reset placed after the answer isn't a newer turn.
+      const shown = async (at?: EntryId) => (await tx.scanEntries({ conversationId: chat, ...at !== undefined ? { maxEntryId: at } : {} }, 8)).items
+        .find(entry => entry.kind !== "pi.compaction" && entry.kind !== "pi.reset")?.id;
+      const chat = conversation as ConversationId, latest = await shown();
       let turnRelation = !turn && latest === source.answer ? "latestAnswer" : "historical";
       if (turn) {
         const current = await tx.submissionByRequest(chat, turn);
         if (current?.type === "input" && current.status === "placed" && current.entry === latest) {
           const entry = await tx.entry(current.entry);
-          if (entry?.kind === "ox.user.input" && entry.conversationId === chat && inputData(entry)?.previousEntry === source.answer) turnRelation = "immediatelyBeforeTurn";
+          const previous = inputData(entry)?.previousEntry;
+          if (entry?.kind === "ox.user.input" && entry.conversationId === chat && previous !== undefined && await shown(previous as EntryId) === source.answer) turnRelation = "immediatelyBeforeTurn";
         }
       }
       return { provenance: "userStatement" as const, conversationId: conversation, itemId: id, title: saved.signal.title,

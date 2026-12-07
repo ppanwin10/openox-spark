@@ -18,7 +18,7 @@ export const webModule: VMFactory = context => ({
         try { url = publicSourceURL(result.url); } catch {}
         if (url && url.length <= 4096 && lookup.observed.pages.length < 8 && !lookup.observed.pages.includes(url)) lookup.observed.pages.push(url);
       }
-      await call.profile.capturePublicEvidence(call.conversationId, names?.length ? { ...result, site: names } : result, call.signal);
+      await call.profile.capturePublicEvidence(call.conversationId, names?.length ? { ...result, site: names } : result, call.signal, call.execution);
       return result;
     },
     "ox.fs.attach": call => attach(call, context),
