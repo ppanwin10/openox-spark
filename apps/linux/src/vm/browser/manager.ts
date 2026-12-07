@@ -568,6 +568,21 @@ export class BrowserManager {
     }
   }
 
+  // Chromium can start a cast on a page that has stopped drawing without sending a frame (its surface out of step with the viewport, under load),
+  // and then sends none until the page draws again, which leaves the viewer on "Connecting". If no frame comes, make the page draw with the same
+  // forced size step that corrects a mis-sized frame, at most three times.
+  private awaitFrame(live: LivePage, view: PageView, deliver: (frame: Frame) => void, attempt = 0) {
+    const cast = view.cast, seen = cast?.latest;
+    if (!cast) return;
+    const waiting = () => view.cast === cast && cast.latest === seen && view.listeners.has(deliver) && !live.page.isClosed();
+    setTimeout(() => {
+      if (!waiting()) return;
+      void this.chain(live, async (_view, session) => { if (waiting()) await this.visibleSize(live, session, true); })
+        .then(() => { if (attempt < 2 && waiting()) this.awaitFrame(live, view, deliver, attempt + 1); })
+        .catch(error => this.options.onWarning(`first frame wait failed: ${error instanceof Error ? error.message : String(error)}`));
+    }, 500 * (attempt + 1));
+  }
+
   private async stopCast(view: PageView) {
     const cast = view.cast;
     view.cast = undefined;
@@ -588,6 +603,7 @@ export class BrowserManager {
         if (!view.cast) await this.startCast(live, view);
         const frame = view.cast?.latest, size = live.page.viewportSize() ?? defaultViewport;
         if (frame?.width === size.width && frame.height === size.height) deliver(frame);
+        else this.awaitFrame(live, view, deliver);
       } catch (error) {
         view.listeners.delete(deliver);
         const failed = view.mobile;

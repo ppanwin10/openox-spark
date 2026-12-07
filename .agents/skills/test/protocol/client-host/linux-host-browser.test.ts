@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Value } from "typebox/value";
 import { scriptContracts } from "../../../../../packages/agent/src/adapters/linux/functions";
+import { BrowserManager } from "../../../../../apps/linux/src/vm/browser/manager";
 import { ROOT } from "../../../../lib.ts";
 
 type Prompt = { id: string; prompt: string; options: string[]; requiresApp: boolean };
@@ -679,6 +680,38 @@ test("A pending font does not block the viewer's first frame", async () => {
     await stream.close();
   }
 }, 15_000);
+
+test("A viewer gets its first frame when the browser sends none as the cast starts: the page is made to draw", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openox-first-frame-"));
+  const browser = new BrowserManager({ userDataDir: dir, onChange() {}, onWarning() {} });
+  try {
+    const live = await browser.open("first-frame", "First frame");
+    await live.page.setContent(`<!doctype html><title>Sign in</title><h1>Sign in</h1><input type="email"><input type="password">`);
+    // Chromium sometimes starts a cast on a page that has stopped drawing without sending a frame, then sends none until the page draws again
+    // (the service sign-in viewer stayed on "Connecting"); a size change or a capture makes it draw.
+    let drawing = false;
+    const context = live.page.context(), newSession = context.newCDPSession.bind(context);
+    context.newCDPSession = async target => {
+      const session = await newSession(target);
+      const on = session.on.bind(session), send = session.send.bind(session) as (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+      session.on = ((event: string, listener: (payload: { sessionId: number }) => void) => on(event as "Page.screencastFrame", event === "Page.screencastFrame"
+        ? (frame: { sessionId: number }) => drawing ? listener(frame) : void send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => {})
+        : listener as never)) as typeof session.on;
+      session.send = ((method: string, params?: Record<string, unknown>) => {
+        const size = live.page.viewportSize();
+        if (method === "Page.captureScreenshot" || (method === "Emulation.setVisibleSize" && (params?.width !== size?.width || params?.height !== size?.height))) drawing = true;
+        return send(method, params);
+      }) as typeof session.send;
+      return session;
+    };
+    await browser.resize(live, { width: 1000, height: 700 });
+    const frames: { width: number; height: number }[] = [];
+    const stop = await browser.stream(live, frame => frames.push(frame));
+    try {
+      expect(await until(async () => frames.at(-1), frame => frame?.width === 1000 && frame.height === 700, 4000)).toMatchObject({ width: 1000, height: 700 });
+    } finally { await stop(); }
+  } finally { await browser.shutdown(); await rm(dir, { recursive: true, force: true }); }
+}, 30_000);
 
 test("Closing one viewer leaves the same page live in another viewer", async () => {
   await open("/long");
