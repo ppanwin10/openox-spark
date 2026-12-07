@@ -49,6 +49,8 @@ const previewLimit = 4_000;
 const hiddenKinds = new Set(["pi.reset", "pi.compaction"]);
 /** Decision 0057: a message from the Host in a chat (a follow-through is blocked or ended); shown, not part of the model's context. */
 export const followNoticeKind = "ox.follow.notice";
+/** Decision 0075: a stop the Host keeps with the chat, so "Stopped." stays after later messages and restarts. */
+export const stopMarkKind = "ox.stop.mark";
 /** Decision 0072: a skill learned or updated from this chat, or its undo, shown in the chat but not part of the model's context. */
 export const skillNoteKind = "ox.skill.note";
 export type SkillNote = { change: "learned" | "updated" | "undone"; name: string; title: string; revision: number; savedAt?: string; hash?: string; of?: number; at: number };
@@ -118,6 +120,8 @@ class Blocks {
   private live: LiveTranscript;
   private runStart = false;
   private runSeed = "";
+  /** Where the current request's blocks start: a kept stop is matched only against them. */
+  private requestStart = 0;
   private startSeen = false;
   private time = Date.now();
 
@@ -199,6 +203,7 @@ class Blocks {
   }
   user(message: UserMessage, seed: string, record: EntryRecord, note?: { schedule?: string; skill?: { name: string; argument: string }; continuation?: true }, source?: string) {
     this.closeTrace(); this.closeContent();
+    this.requestStart = this.blocks.length;
     this.runStart = !!note?.continuation && !!this.live.runs;
     this.runSeed = seed;
     if (this.live.startedAt !== undefined && (!message.timestamp || message.timestamp >= this.live.startedAt)) this.startSeen = true;
@@ -290,6 +295,19 @@ class Blocks {
     this.closeContent();
   }
   stopped(seed: string) { this.closeTrace(); this.item(`${seed}:aborted`, { text: "Stopped." }, true); }
+  /** Decision 0075: a kept stop shows "Stopped.", once: not again when the cut reply or step already says it was stopped. */
+  stopMark(record: EntryRecord) {
+    this.closeTrace();
+    const data = record.data && typeof record.data === "object" && !Array.isArray(record.data) ? record.data : {};
+    this.at(typeof data.at === "number" ? data.at : undefined);
+    const last = this.blocks.length > this.requestStart
+      ? (this.blocks.at(-1) as { kind?: { type?: JsonValue; failure?: JsonValue; items?: JsonValue } } | undefined)?.kind : undefined;
+    const items = Array.isArray(last?.items) ? last.items : [];
+    const said = last?.type === "toolStopped" || last?.type === "agentContent" && last.failure === true
+      && (items.at(-1) as { text?: unknown } | undefined)?.text === "Stopped.";
+    if (!said) this.item(`stop:${record.id}`, { text: "Stopped." }, true);
+    this.closeContent();
+  }
   finish() {
     this.closeTrace();
     // A turn the Host continued that hasn't shown anything yet still starts here; so does a request whose message isn't written yet.
@@ -302,6 +320,10 @@ class Blocks {
 }
 
 export const assistantSeed = (message: AssistantMessage) => `a:${message.timestamp}`;
+const stopMarkTime = (entry: EntryRecord) => {
+  const data = entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) ? entry.data : undefined;
+  return typeof data?.at === "number" ? data.at : undefined;
+};
 
 export function transcript(entries: readonly EntryRecord[], live: LiveTranscript, marks: ReadonlyMap<number, { schedule?: string; skill?: { name: string; argument: string } }> = new Map(), sources = false) {
   const builder = new Blocks(live);
@@ -312,6 +334,7 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
   const undone = new Set(entries.flatMap(entry => { const note = skillNoteOf(entry); return note?.change === "undone" && note.of !== undefined ? [note.of] : []; }));
   for (const entry of entries) {
     if (entry.kind === followNoticeKind) { builder.notice(entry); continue; }
+    if (entry.kind === stopMarkKind) { builder.stopMark(entry); continue; }
     if (entry.kind === skillNoteKind) { builder.skillNote(entry, undone); continue; }
     if (!displayed(entry)) continue;
     entry.model!.forEach((message, index) => {
@@ -331,7 +354,10 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
     });
   }
   const lastShown = messages.filter(message => message.role !== "system").at(-1), lastUser = [...messages].reverse().find(message => message.role === "user");
-  if (live.stoppedAt && live.toolStops && !live.partial && lastShown?.role === "toolResult" && !(lastShown as ToolResultMessage).isError
+  // Decision 0075: a stop the Host kept since the last message replaces the one held in memory.
+  const kept = entries.some(entry => entry.kind === stopMarkKind && (stopMarkTime(entry) ?? 0) >= (lastUser?.timestamp ?? 0));
+  if (kept) {}
+  else if (live.stoppedAt && live.toolStops && !live.partial && lastShown?.role === "toolResult" && !(lastShown as ToolResultMessage).isError
     && lastUser && live.stoppedAt >= (lastUser.timestamp ?? 0)) builder.stopped(`tr:${lastShown.timestamp ?? 0}`);
   else if (live.stoppedAt && live.stopMarks && !live.partial && lastShown?.role === "user" && live.stoppedAt >= (lastShown.timestamp ?? 0)) builder.stopped(`user:${lastShown.timestamp ?? 0}`);
   if (live.partial && !seeds.has(assistantSeed(live.partial))) { builder.at(Date.now()); builder.assistant(live.partial, unique(assistantSeed(live.partial)), true, undefined, publicMode); }

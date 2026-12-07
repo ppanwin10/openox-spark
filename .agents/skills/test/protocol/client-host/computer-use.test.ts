@@ -3056,6 +3056,91 @@ test("Status ST-01 (decision 0074, no gate) a step during which the Host writes 
   });
 }, 60_000);
 
+test("Status ST-15/16 (decision 0075) with the gate a stop is kept with the chat: Stopped. stays after the next request and once the Host's memory of it is gone; without the gate nothing is kept, as before", async () => {
+  const stoppedIn = (view: View, text: string) => {
+    const start = view.blocks.findIndex(block => block.kind.type === "userText" && block.kind.text === text);
+    const end = view.blocks.findIndex((block, index) => index > start && block.kind.type === "userText");
+    return view.blocks.slice(start, end < 0 ? undefined : end).filter(block => block.kind.type === "agentContent" && block.kind.failure
+      && (block.kind.items as { text?: string }[]).some(item => item.text === "Stopped.")).length;
+  };
+  for (const clear of [true, false]) {
+    await withGates(statusGates(clear), () => fixture({ rich: true, shell: true }, async ({ host, api, scripted, bridge }) => {
+      const desk = desktop();
+      let hang = false;
+      await bridge(ready, command => hang && command.op === "observe" ? undefined : desk(command));
+      scripted.set("Look at the build twice", { calls: [call("observe", { purpose: "Look at the build", screenshot: false }), call("observe", { purpose: "Look again", screenshot: false })],
+        waits: { 1: 10_000 }, say: "Done." });
+      scripted.set("Anything else?", { calls: [], say: "Nothing else." });
+      const id = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+      const send = async (text: string) => expect((await api(`/api/conversations/${id}/messages`, "POST", { text, requestId: crypto.randomUUID() })).status).toBe(202);
+      await send("Look at the build twice");
+      await poll(() => viewOf(api, id), view => view.busy && traceRows(view).some(trace => trace.entries.some(entry => entry.invocation?.purpose === "Look at the build"
+        && !("running" in entry.invocation.outcome))), "the first step", 15_000);
+      expect((await api(`/api/conversations/${id}/stop`, "POST")).status).toBeLessThan(300);
+      const stopped = await poll(() => viewOf(api, id), view => !view.busy, "the stop", 15_000);
+      expect(stoppedIn(stopped, "Look at the build twice")).toBe(1);
+      await send("Anything else?");
+      const next = await poll(() => viewOf(api, id), view => !view.busy && plain(view.messages.at(-1)?.content) === "Nothing else.", "the next request", 15_000);
+      expect(stoppedIn(next, "Look at the build twice")).toBe(clear ? 1 : 0);
+      expect(stoppedIn(next, "Anything else?")).toBe(0);
+      // As after a restart: the Host's memory of the stop is gone.
+      (host.profile as unknown as { stoppedAt: Map<number, number> }).stoppedAt.clear();
+      expect(stoppedIn(await viewOf(api, id), "Look at the build twice")).toBe(clear ? 1 : 0);
+      // A stop during a step: the step says it was stopped, and nothing more.
+      scripted.set("Look at the screen", { calls: [call("observe", { purpose: "Look", screenshot: false })], say: "Done." });
+      hang = true;
+      await send("Look at the screen");
+      await poll(() => viewOf(api, id), view => view.busy && traceRows(view).some(trace => trace.entries.some(entry => entry.invocation?.purpose === "Look")), "the step running", 15_000);
+      await Bun.sleep(300);
+      expect((await api(`/api/conversations/${id}/stop`, "POST")).status).toBeLessThan(300);
+      const cut = await poll(() => viewOf(api, id), view => !view.busy, "the stop during the step", 15_000);
+      await Bun.sleep(300);
+      const last = (await viewOf(api, id)).blocks;
+      expect(last.at(-1)!.kind.type).toBe("toolStopped");
+      expect(stoppedIn(cut, "Look at the screen")).toBe(0);
+      expect(stoppedIn({ ...cut, blocks: last }, "Look at the screen")).toBe(0);
+      // A stop that lands before the request reaches the agent stops nothing: the full answer comes, and no "Stopped." after it.
+      hang = false;
+      scripted.set("Hello again", { calls: [], say: "Hello! Here is the full answer." });
+      const profile = host.profile as unknown as { turnState: (...args: unknown[]) => Promise<unknown> };
+      const turnState = profile.turnState.bind(profile);
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      profile.turnState = async (...args: unknown[]) => { await held; return turnState(...args); };
+      try {
+        const sending = send("Hello again");
+        await poll(() => viewOf(api, id), view => view.busy, "the request getting ready", 15_000);
+        expect((await api(`/api/conversations/${id}/stop`, "POST")).status).toBeLessThan(300);
+        release();
+        await sending;
+        const answered = await poll(() => viewOf(api, id), view => !view.busy && plain(view.messages.at(-1)?.content) === "Hello! Here is the full answer.", "the full answer", 15_000);
+        await Bun.sleep(300);
+        expect(stoppedIn(answered, "Hello again")).toBe(0);
+        expect(stoppedIn(await viewOf(api, id), "Hello again")).toBe(0);
+      } finally { delete (profile as { turnState?: unknown }).turnState; }
+    }));
+  }
+}, 120_000);
+
+test("Status ST-20 (decision 0075) a kept stop is matched only against its own request: a follow-through's step stopped before it shows anything says Stopped., after a stopped request too, and keeps it", async () => {
+  const { transcript, stopMarkKind } = await import("../../../../../packages/agent/src/adapters/linux/transcript");
+  const at = 1_700_000_000_000;
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  const user = (id: number, time: number, text: string) => ({ id, kind: "input", model: [{ role: "user", content: text, timestamp: time }] });
+  const reply = (id: number, time: number, text: string, stopReason: string) => ({ id, kind: "reply",
+    model: [{ role: "assistant", content: [{ type: "text", text }], api: "fixture", provider: "custom", model: "fixture", usage, stopReason, timestamp: time }] });
+  const mark = (id: number, time: number) => ({ id, kind: stopMarkKind, data: { at: time } });
+  const kinds = (entries: object[]) => transcript(entries as never, { steps: new Map(), toolStops: true, stopMarks: true, runs: true },
+    new Map([[4, { continuation: true }]]) as never).blocks.map(block => (block as { kind: Record<string, unknown> }).kind);
+  const stopped = { type: "agentContent", items: [{ text: "Stopped." }], failure: true };
+  const first = [user(1, at, "Write a long story"), reply(2, at + 10, "Once upon", "aborted"), mark(3, at + 20)];
+  // The cut reply already says it: one "Stopped.".
+  expect(kinds(first).filter(kind => kind.failure)).toEqual([stopped]);
+  const followed = [...first, user(4, at + 30, "Continue the follow-through"), mark(5, at + 40)];
+  expect(kinds(followed).slice(2)).toEqual([stopped, { ...stopped, run: "continuation" }]);
+  expect(kinds([...followed, user(6, at + 50, "Next"), reply(7, at + 60, "Hi", "stop")]).slice(2, 4)).toEqual([stopped, { ...stopped, run: "continuation" }]);
+});
+
 type Page = import("../../../../../apps/linux/node_modules/playwright-core").Page;
 type Browser = import("../../../../../apps/linux/node_modules/playwright-core").Browser;
 const statusGates = (clear: boolean) => ({ OPENOX_AGENT_PRESENCE: "1", OPENOX_QUICK_ANSWERS: "1", OPENOX_CLEAR_STATUS: clear ? "1" : "0" });
@@ -3360,6 +3445,22 @@ test("Status UI ST-07 (decision 0074) a failed request keeps its failure message
       expect(await lastRequest()).toEqual(["user-message", "activity", "resolved-choice", "agent-message"]);
       expect(await page.getByTestId("resolved-choice").innerText()).toContain("All tests");
       await shot("st-choice-390.png");
+      // ST-15: the stop is kept: after the next request, "Stopped." still follows the stopped request's steps row.
+      const requestRows = async (text: string) => {
+        const rows = await rowsOf(page), at = rows.findIndex(row => row.startsWith("user-message:") && row.includes(text));
+        const next = rows.findIndex((row, index) => index > at && row.startsWith("user-message:"));
+        return rows.slice(at, next < 0 ? undefined : next).map(row => row.split(":")[0]);
+      };
+      expect(await requestRows("Look at the build twice")).toEqual(["user-message", "activity", "agent-failure"]);
+      // A stop while the reply is being written: the cut reply, then "Stopped." once.
+      scripted.set("Tell me a long story", { calls: [], say: "Once upon a time there was a build that never ended. ".repeat(12), drip: 120 });
+      await sendFromBox(page, "Tell me a long story");
+      await page.getByText("Once upon a time", { exact: false }).first().waitFor({ timeout: 15_000 });
+      expect((await api(`/api/conversations/${main}/stop`, "POST")).status).toBeLessThan(300);
+      await poll(() => viewOf(api, main), view => !view.busy, "the stop", 15_000);
+      await poll(() => requestRows("Tell me a long story"), rows => rows.includes("agent-failure"), "Stopped. after the cut reply", 5_000);
+      await page.waitForTimeout(500);
+      expect(await requestRows("Tell me a long story")).toEqual(["user-message", "agent-message", "agent-failure"]);
 
       // A follow-through's check unlocks the Mac with the saved password while the gate is off (so its line isn't marked as a check's, like the lines in
       // chats from before it): the line comes after the request that set it up, so it stays a line, not one of that request's steps.
@@ -3546,3 +3647,27 @@ test("Status UI ST-10 (decision 0074) chat 52's request reads the same on a desk
     }
   } finally { await browser.close(); }
 }, 180_000);
+
+test("Status UI ST-19 (decision 0075, the app shell) a chat with only short messages uses the full width: the person's message at the right edge, the reply at the left", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    await withGates(statusGates(false), () => fixture({ rich: true, shell: true }, async ({ origin, api, localCookie, scripted }) => {
+      scripted.set("Hi", { calls: [], say: "Hello!" });
+      const { context, page } = await statusPage(browser, origin, localCookie, 390, "en", "light");
+      const main = ((await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+      await page.goto(`${origin}/#/c/${main}`); await page.reload();
+      await sendFromBox(page, "Hi");
+      await page.getByText("Hello!").waitFor({ timeout: 15_000 });
+      const edges = await page.evaluate(() => {
+        const list = document.querySelector('[data-testid="transcript"]')!.parentElement!.getBoundingClientRect();
+        const mine = document.querySelector('[data-testid="user-message"] .bubble')!.getBoundingClientRect();
+        const reply = [...document.querySelectorAll('[data-testid="agent-message"]')].at(-1)!.getBoundingClientRect();
+        return { right: list.right - mine.right, left: reply.left - list.left };
+      });
+      expect(edges.right).toBeLessThanOrEqual(24);
+      expect(edges.left).toBeLessThanOrEqual(24);
+      await context.close();
+    }));
+  } finally { await browser.close(); }
+}, 120_000);

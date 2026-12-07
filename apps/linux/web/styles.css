@@ -3210,6 +3210,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
    (it would follow a growing reply and shift the list on a rotation); once the person has the list, anchoring keeps their place */
 :root[data-app-shell] .shell.app-shell .main:not(.empty) .chat-stage > .scroller[data-at-end] { overflow-anchor: none; }
 :root[data-app-shell] .shell.app-shell .main:not(.empty) .chat-stage > .scroller > .transcript { margin-top: auto; flex: none; }
+/* Decision 0075: the list is a column of its own, so the chat takes the full width (to its 732px limit) even when its messages are short. */
+:root[data-app-shell] .shell.app-shell .main:not(.empty) .chat-stage > .scroller > .transcript { width: 100%; }
 /* A slimmer composer, like Muse's */
 :root[data-app-shell] .shell.app-shell .composer-controls { min-height: 48px; }
 :root[data-app-shell] .shell.app-shell .composer .icon-button { width: 40px; height: 40px; }
@@ -3574,3 +3576,6 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .activity-steps .step-status.card { color: var(--text-secondary); background: none; }
 .activity-steps .step-answer { color: var(--text-secondary); font-size: 13px; }
 .activity-steps .step-lines { white-space: pre-line; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+
+/* Decision 0075: in the app shell the Browser pill sits below the glass header (the agent's name and status), not over it. */
+:root[data-app-shell] .browser-panel[data-variant="aside"][data-pill] { top: calc(var(--app-top) + 8px); }

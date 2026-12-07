@@ -34,7 +34,7 @@ import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { browserJobFunctions, checkedCall, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, displayed, followNoticeKind, isPublicReadOrDownload, skillNoteKind, skillNoteOf, stepsOf, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type SkillNote, type Step } from "./transcript";
+import { assistantError, assistantSeed, displayed, followNoticeKind, isPublicReadOrDownload, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, HistorySkills, type AttachedSkill } from "./history-skills";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { InboxStore } from "./inbox";
@@ -140,7 +140,7 @@ export interface ConversationSummary {
   archived?: true;
 }
 export interface PendingPrompt { id: string; prompt: string; options: string[]; allowsCustomAnswer: boolean; requiresApp: boolean; secure?: boolean }
-export interface RunOutcome { outcome: "completed" | "failed" | "cancelled"; text?: string; error?: string }
+export interface RunOutcome { outcome: "completed" | "failed" | "cancelled"; text?: string; error?: string; /** Decision 0075: the run was cut short by a stop (not refused or replayed). */ stopped?: true }
 export interface StoredFile { path: string; name: string; kind: "file" | "directory"; size: number; modified: number }
 type PlanningTurnState = TurnState & { planning?: { timeZone: string | null; sentAt: number }; memoryReview?: "paused" | "enabled" | "temporary" | "unavailable";
   /** Decision 0072: the person's learned skills that fit this request. */
@@ -1792,6 +1792,12 @@ export class LinuxProfile {
     this.changed(id);
   }
 
+  /** Decision 0075: the person stopped the agent; kept with the chat (not part of the model's context). */
+  private async markStopped(id: number) {
+    const conversation = await this.handle(id);
+    await conversation.submit({ type: "write", requestId: crypto.randomUUID(), entry: { kind: stopMarkKind, data: { at: Date.now() } } }, context);
+  }
+
   /** Decision 0057: a message from the Host (a follow-through is blocked or ended), shown in the chat but not part of the model's context. */
   async postNotice(id: number, notice: Record<string, string | number>) {
     const conversation = await this.handle(id);
@@ -2006,7 +2012,8 @@ export class LinuxProfile {
     this.continuations.delete(id);
     this.turnReads.delete(id);
     if (origin && "continuation" in origin) this.followingUp.add(id); else this.followingUp.delete(id);
-    this.sendingSince.set(id, Date.now());
+    const started = Date.now();
+    this.sendingSince.set(id, started);
     const run = this.run(id, text, attachments, requestID, origin, submission, planning);
     this.sending.set(id, run);
     const settle = () => {
@@ -2017,7 +2024,9 @@ export class LinuxProfile {
       live.steps.clear();
       this.changed(id);
     };
-    run.then(outcome => {
+    run.then(async outcome => {
+      // Decision 0075: a stop that cut the request short is kept with the chat, before the chat is free again (so it comes before anything sent next).
+      if (this.options.clearStatus === true && outcome.stopped && (this.stoppedAt.get(id) ?? 0) >= started) await this.markStopped(id).catch(error => this.options.onReport?.(error));
       settle();
       try { this.options.onSettled?.(id, outcome, requestID, text); } catch (error) { this.options.onReport?.(error); }
       // Decision 0072: after the person's own request (not a scheduled run or a continuation), in the background.
@@ -2134,8 +2143,8 @@ export class LinuxProfile {
       }
       const sourceReply = last && evidenceReply(last);
       if (result.receipt.status === "done" && sourceReply) return { outcome: "completed", text: sourceReply.text };
-      if (this.options.directTools && result.receipt.status === "unanswered" && result.receipt.reason === "aborted") return { outcome: "cancelled" };
-      if (last?.role === "assistant" && last.stopReason === "aborted") return { outcome: "cancelled" };
+      if (this.options.directTools && result.receipt.status === "unanswered" && result.receipt.reason === "aborted") return { outcome: "cancelled", stopped: true };
+      if (last?.role === "assistant" && last.stopReason === "aborted") return { outcome: "cancelled", stopped: true };
       if (result.receipt.status !== "done" || last?.role !== "assistant" || last.stopReason === "error") {
         const error = last?.role === "assistant" && last.errorMessage || ("detail" in result.receipt ? String(result.receipt.detail) : `Run ended: ${result.receipt.status}`);
         live.error = error;

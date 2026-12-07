@@ -1586,6 +1586,11 @@ await ox.web.browser.showPage({ purpose: "Show you the cart" });\nawait ox.web.b
     expect(await page.locator('[data-testid="working"].typing').count()).toBe(1);
     expect(await after('[data-testid="page-card"]', '[data-testid="working"]')).toBe(true);
     expect(await page.getByTestId("activity").count()).toBe(0);
+    // ST-17 (decision 0075): the Browser pill sits below the agent's name and status, and the chat's first message isn't under it.
+    const box = (selector: string) => page.evaluate(selector => { const rect = document.querySelector(selector)!.getBoundingClientRect(); return { top: rect.top, bottom: rect.bottom }; }, selector);
+    const pill = await box('[data-testid="browser-panel"]'), name = await box(".app-presence"), first = await box('[data-testid="transcript"] > *');
+    expect(pill.top).toBeGreaterThanOrEqual(name.bottom);
+    expect(first.top).toBeGreaterThanOrEqual(pill.bottom);
     if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "st-page-working-390.png"), animations: "disabled" });
     for (const until = Date.now() + 30_000; Date.now() < until && ((await (await api(host, `/api/conversations/${id}`)).json()) as View).busy;) await Bun.sleep(100);
     await page.getByText("RESULT", { exact: false }).waitFor({ timeout: 10_000 });
