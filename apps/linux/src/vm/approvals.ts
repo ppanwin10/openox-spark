@@ -22,7 +22,7 @@ export type PermissionChange = { operation: "default"; target: keyof RiskDefault
 type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL?: string; detail?: string;
   browser?: { site: string | null; capability: string; familiar: boolean }; anonymousSearch?: boolean; connection?: boolean; originalAction?: string; standing?: string; explicit?: boolean };
 const trustedBrowser = new Set(["visit", "publicPages", "read", "interact", "download"]);
-type TaskScope = { id: string; expires: number; foreground: boolean; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string>;
+type TaskScope = { id: string; expires: number; foreground: boolean; person?: boolean; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string>;
   /** Decision 0057: one audit record for all of a follow-through's checks (same key, same chat), so repeated checks don't each add one. */
   audit?: { key: string; conversation: number } };
 const initialDefaults = (): RiskDefaults => ({ connectors: "some", web: "some" });
@@ -351,10 +351,10 @@ export class Approvals {
       this.file = next;
     });
   }
-  async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>) {
+  async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>, person = false) {
     if (!museParityEnabled()) return work();
     if (this.tasks.has(conversation) || this.tasks.size >= 128) throw fail("conflict", "This task's original permission identity is unavailable.");
-    const task: TaskScope = { id, foreground, discoveryURLs, expires: Date.now() + taskLifetime(), ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
+    const task: TaskScope = { id, foreground, ...person ? { person: true } : {}, discoveryURLs, expires: Date.now() + taskLifetime(), ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
       grants: new Set(schedule?.goal ? ["ox.goal.update"] : []), denials: new Set() };
     this.tasks.set(conversation, task);
     try {
@@ -373,6 +373,8 @@ export class Approvals {
     finally { if (this.tasks.get(conversation) === task) this.tasks.delete(conversation); task.grants.clear(); task.denials.clear(); }
   }
   scheduled(call: FunctionCall) { return this.tasks.get(call.conversationId)?.schedule; }
+  /** Decision 0073: the turn is one the person sent (not a check, a follow-through's step, a continuation, a scheduled or Feed run, or a chat the agent started). */
+  byPerson(call: FunctionCall) { return this.tasks.get(call.conversationId)?.person === true; }
   scheduledFollowUp(call: FunctionCall) { return this.tasks.get(call.conversationId)?.followUp === true; }
   discoveryTurn(call: FunctionCall) {
     return !call.page && !call.signal.aborted ? this.discoverySubmission(call.conversationId) : undefined;

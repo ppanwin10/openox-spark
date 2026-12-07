@@ -599,6 +599,8 @@ details.code pre.result { color: var(--text-secondary); }
 .page-text { display: grid; flex: 1; min-width: 0; }
 .page-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; line-height: 20px; font-weight: 600; }
 .page-host { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-tertiary); font-size: 13px; }
+.page-host.schedule-asked { white-space: normal; color: var(--text-secondary); }
+.page-host.schedule-asked[hidden] { display: none; }
 .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 260px; height: 32px; padding: 0 12px; border-radius: 999px; background: var(--surface-secondary); font-size: 13px; font-weight: 600; text-decoration: none; }
 .chip span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chip.muted { color: var(--text-tertiary); }

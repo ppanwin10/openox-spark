@@ -91,7 +91,7 @@ type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "sp
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
-type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string };
+type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string };
 type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem };
 /** Decision 0072: a skill learned or updated from this chat. */
 type SkillNoteItem = { change: "learned" | "updated"; name: string; title: string; entry: number; undone: boolean };
@@ -3601,7 +3601,7 @@ function scheduleRow(key: string, created: { id: string; name?: string }) {
   }
   const schedule = list ? list.find(row => row.id === created.id) ?? null : undefined;
   const signature = JSON.stringify([created, schedule === undefined ? "loading" : schedule && [schedule.name, schedule.state, schedule.recurrence, schedule.summary,
-    ...schedule.followThrough ? [schedule.followThrough.blocked, schedule.deadline] : []]]);
+    ...schedule.followThrough ? [schedule.followThrough.blocked, schedule.deadline, schedule.followThrough.asked ?? null] : []]]);
   const cached = blockCache.get(key);
   if (cached && cached.signature === signature) return cached.element;
   const element = scheduleCard(created, schedule, cached?.element as HTMLButtonElement | undefined);
@@ -3792,7 +3792,8 @@ function renderConversation(initial = false) {
       + (museMode() ? `:actions:${view.messageActions?.revision ?? "unready"}:${view.busy}` : "")
       + (kind.type === "userText" ? `${editable}:${view.summary.id}` : "") + (kind.type === "thinking" ? `@${block.createdAt}` : "")
       // Decision 0058: a "locked" line shows the unlock choice only while it's open, so its block redraws when that changes.
-      + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && unlockOffered(item.followThrough)) ? ":unlock" : "");
+      + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && unlockOffered(item.followThrough)) ? ":unlock" : "")
+      + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && renewable(item.followThrough)) ? ":renew" : "");
     const skillKind = kind.skill as { name: string; argument: string } | undefined;
     const matches = state.optimistic?.skill ? skillKind?.name === state.optimistic.skill.name && skillKind.argument === state.optimistic.skill.argument : String(kind.text ?? "") === state.optimistic?.text;
     if (kind.type === "userText" && state.optimistic?.element && !blockCache.has(block.id) && matches) {
@@ -3929,7 +3930,7 @@ function itemKey(item: Item) {
   if (item.text !== undefined) return `text:${item.ref ?? ""}`;
   if (item.progress !== undefined) return `progress:${item.progress}`;
   if (item.downloadedText) return `download:${item.downloadedText}`;
-  if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}:${unlockOffered(item.followThrough) ? "choose" : ""}`;
+  if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}:${unlockOffered(item.followThrough) ? "choose" : ""}:${renewable(item.followThrough) ? "renew" : ""}`;
   if (item.skillNote) return `skill:${item.skillNote.entry}:${item.skillNote.undone}`;
   return `page:${JSON.stringify(item.page)}:${item.page ? isPageOpen(item.page.id) : false}`;
 }
@@ -4046,6 +4047,22 @@ function unlockState() {
 const macName = () => { unlockState(); return macUnlockName; };
 /** Decision 0059: whenever a follow-through is blocked by the lock and no password is saved, its line offers both ways to unlock the Mac. */
 const unlockOffered = (note: FollowNote) => note.kind === "blocked" && note.reason === "locked" && unlockState()?.saved === false;
+/** Decision 0073: an ended wait offers Keep waiting while the Host says it can start again (not since set up again in its chat). */
+function renewable(note: FollowNote) {
+  if (note.kind !== "expired" || !note.schedule) return false;
+  const list = cachedSchedules();
+  if (!list && !schedulesRequested) {
+    schedulesRequested = true;
+    void loadSchedules().then(() => renderConversation(), () => {});
+  }
+  return list?.find(row => row.id === note.schedule)?.renewable === true;
+}
+function keepWaiting(event: Event, schedule: string) {
+  const button = event.currentTarget as HTMLButtonElement;
+  button.disabled = true;
+  void api(`/api/schedules/${encodeURIComponent(schedule)}/renew`, { method: "POST" })
+    .then(() => loadSchedules().then(() => { if (state.route.name === "chat") renderConversation(); }), error => { button.disabled = false; failed(error); });
+}
 /** Decision 0057: the Host's line when a follow-through is blocked or ends, in the reader's language; 0058 adds unlocking. */
 function followNote(note: FollowNote) {
   const host = note.host ?? "";
@@ -4063,7 +4080,10 @@ function followNote(note: FollowNote) {
       h("button", { type: "button", className: "button primary small", "data-testid": "follow-unlock-here",
         onclick: () => void unlockFromHere(host) }, t("unlockFromHere")),
       h("button", { type: "button", className: "button secondary small", "data-testid": "follow-unlock-save",
-        onclick: () => void saveMacPassword(host).then(settle({ saved: true, choice: "saved" })) }, t("unlockChoiceSave"))) : null);
+        onclick: () => void saveMacPassword(host).then(settle({ saved: true, choice: "saved" })) }, t("unlockChoiceSave"))) : null,
+    renewable(note) ? h("div", { className: "button-row follow-note-actions" },
+      h("button", { type: "button", className: "button secondary small", "data-testid": "follow-keep-waiting",
+        onclick: (event: Event) => keepWaiting(event, note.schedule!) }, t("followKeepWaiting"))) : null);
 }
 
 /** Decision 0072: a quiet line where a skill was learned or updated from this chat, with Undo. */

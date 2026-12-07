@@ -13,7 +13,7 @@ export type ScheduleRow = { id: string; name: string; prompt: string; recurrence
   lastOutcome: string | { outcome?: string; kind?: string; status?: string } | null; lastError?: string | null; conversationId: number | string | null; condition?: string | null; deadline?: number | string | null;
   goal?: import("@openox/agent/linux").GoalTaskBinding; lastReport?: import("@openox/agent/linux").GoalRunReport | null;
   limits?: { requests: number; milliseconds: number }; modelAvailable?: boolean; runs?: { at: number | string; outcome: string }[];
-  followThrough?: { blocked: string | null; computer: boolean; finishing: boolean } };
+  followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string } }; renewable?: boolean };
 export interface PageHost { main: HTMLElement; topbar(title: string, ...actions: (Node | null)[]): HTMLElement; openPage(id: string): void; draftChat(text: string): void; route(): string }
 
 const time = (value: number | string | null | undefined) => {
@@ -347,6 +347,15 @@ const dateTime = (value: number | string | null | undefined, zone?: unknown) => 
 };
 
 const followCard = { locked: "followCardLocked", bridge: "followCardBridge", screen: "followCardScreen", accessibility: "followCardAccessibility", off: "followCardOff" } as const;
+const keySymbols: Record<string, string> = { ControlOrMeta: "⌘", Control: "⌃", Alt: "⌥", Shift: "⇧" };
+/** A key as the Mac's keyboard names it: ⌘ and the like for modifiers, Return for Enter. */
+const keyLabel = (key: string) => key.split("+").map(part => keySymbols[part] ?? (part === "Enter" ? t("followKeyReturn") : part === "Escape" ? "Esc"
+  : part.length === 1 ? part.toUpperCase() : part)).join("");
+/** Decision 0073: the step a follow-through will do without asking, while it's still waiting. */
+const askedLine = (schedule: ScheduleRow | null | undefined) => {
+  const asked = schedule?.followThrough?.asked;
+  return asked && scheduleOn(schedule!) ? t("followCardAsked", { app: asked.app, key: keyLabel(asked.key) }) : "";
+};
 export function scheduleSummary(schedule: ScheduleRow | null | undefined) {
   if (schedule === undefined) return "";
   if (schedule === null) return t("scheduleUnavailable");
@@ -362,11 +371,15 @@ export function scheduleCard(created: { id: string; name?: string }, schedule: S
   const name = schedule?.name || created.name || t("schedule");
   const card = element ?? h("button", { type: "button", className: "page-card schedule-card", "data-testid": "schedule-card", "data-schedule": created.id },
     h("span", { className: "page-icon" }, icon("clock", 18)),
-    h("span", { className: "page-text" }, h("span", { className: "page-title" }), h("span", { className: "page-host", "data-testid": "schedule-card-summary" })),
+    h("span", { className: "page-text" }, h("span", { className: "page-title" }), h("span", { className: "page-host", "data-testid": "schedule-card-summary" }),
+      h("span", { className: "page-host schedule-asked", "data-testid": "schedule-card-asked" })),
     icon("chevron", 14));
   card.classList.toggle("closed", schedule === null);
   card.querySelector(".page-title")!.textContent = name;
   card.querySelector("[data-testid=schedule-card-summary]")!.textContent = scheduleSummary(schedule);
+  const asked = card.querySelector<HTMLElement>("[data-testid=schedule-card-asked]")!;
+  asked.textContent = askedLine(schedule);
+  asked.hidden = !asked.textContent;
   card.onclick = () => openScheduleDetails(created.id, name);
   return card;
 }
@@ -416,6 +429,8 @@ export function openScheduleDetails(id: string, fallback: string, onClose?: () =
           h("div", { className: "setting-title schedule-prompt", "data-testid": "schedule-prompt" }, schedule.prompt)))) : null,
         sheetGroup(null,
           schedule.condition ? sheetRow(t("stopWhen"), { description: schedule.condition, testID: "schedule-condition-row" }) : null,
+          schedule.followThrough?.asked ? sheetRow(t("followAskedTitle"), { description: t("followAskedDetail", { app: schedule.followThrough.asked.app,
+            key: keyLabel(schedule.followThrough.asked.key) }), testID: "schedule-asked-row" }) : null,
           schedule.deadline !== null && schedule.deadline !== undefined ? sheetRow(t("deadline"), { value: dateTime(schedule.deadline), testID: "schedule-deadline-row" }) : null,
           sheetRow(t("repeat"), { value: recurrenceText(schedule.recurrence, schedule.summary), testID: "schedule-repeat-row" }),
           on && schedule.nextFireAt !== null ? sheetRow(t("nextRunLabel"), { value: dateTime(schedule.nextFireAt, typeof schedule.recurrence === "object" ? schedule.recurrence.timeZone : null),

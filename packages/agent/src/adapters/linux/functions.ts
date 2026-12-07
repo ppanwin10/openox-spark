@@ -135,10 +135,26 @@ const productSchema = { type: "object", description: "The product and price this
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
 /** Contract variants a Host's gates choose. */
-export type ContractOptions = { fastComputerUse?: boolean };
+export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean };
+// Decision 0073: a follow-through with no deadline waits 24 hours, and the final step the person asked for is named so it runs without the card.
+let scheduleUntilDone: Contract | undefined;
+const untilDone = (contract: Contract) => scheduleUntilDone ??= { ...contract,
+  description: `${contract.description} A follow-through in this conversation (condition, frequency interval, conversation current) may leave out deadline: it then waits up to 24 hours. When the user's own message asked for its final step (for example "wait until it's finished, then send this"), add asked with that step's app, its exact text and the key that sends it; that one key press then runs without the Run a command card. Leave asked out otherwise.`,
+  inputSchema: { ...contract.inputSchema,
+    // A condition needs a deadline, except in a follow-through in this conversation.
+    anyOf: [...(contract.inputSchema as unknown as { anyOf: unknown[] }).anyOf,
+      { required: ["conversation"], properties: { frequency: { const: "interval" }, conversation: { const: "current" } } }],
+    properties: { ...(contract.inputSchema as unknown as { properties: Record<string, unknown> }).properties,
+    asked: { type: "object", additionalProperties: false, required: ["app", "text", "key"],
+      description: "Only when the user's own message asked for the final step: where it happens, what it types and the key that sends it.",
+      properties: {
+        app: { type: "string", minLength: 1, maxLength: 200, description: "The app, named as computer use names it (for example Terminal)." },
+        text: { type: "string", minLength: 1, maxLength: 4000, description: "The exact text to type, one line, character for character as it appears in prompt." },
+        key: { type: "string", minLength: 1, maxLength: 100, description: "The key that sends it, such as Enter." } } } } } as unknown as TSchema };
 function contractFor(name: string, supported: ReadonlySet<string>, options: ContractOptions = {}) {
   if (options.fastComputerUse && Object.hasOwn(fastComputerUseContracts, name)) return fastComputerUseContracts[name as keyof typeof fastComputerUseContracts] as unknown as Contract;
   const contract = catalog[name]!;
+  if (options.followThroughUntilDone && name === "ox.schedule.create") return untilDone(contract);
   if (name === "ox.web.fetch" && supported.has("ox.shop.search")) {
     const output = contract.outputSchema as unknown as { properties: Record<string, unknown> };
     return fetchWithProduct ??= { ...contract, outputSchema: { ...contract.outputSchema, properties: { ...output.properties, product: productSchema,

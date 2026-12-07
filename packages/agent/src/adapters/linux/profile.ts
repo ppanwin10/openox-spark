@@ -115,6 +115,8 @@ export interface LinuxProfileOptions {
   fastComputerUse?: boolean;
   /** Decision 0072: procedures learned from the person's requests become their skills, attached to later requests that fit, with a note and Undo in the chat. */
   skillsFromHistory?: boolean;
+  /** Decision 0073: follow-throughs wait 24 hours when no limit is given, carry on once a wait lapses, and record the final step the person asked for. */
+  followThroughUntilDone?: boolean;
   /** A line for the Host's log (category, text). */
   onLog?(category: string, line: string): void;
   renderPage?(url: string, code: string | undefined, signal: AbortSignal): Promise<{ url: string; title: string; text: string; result: unknown }>;
@@ -271,7 +273,7 @@ export class LinuxProfile {
     this.state = join(options.directory, "state");
     this.names = supportedFunctions(Object.keys(options.functions?.handlers ?? {}));
     this.supported = new Set(this.names);
-    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true });
+    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true });
     this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions]
       .filter(name => this.supported.has(name) && (!["ox.web.search", "ox.shop.search"].includes(name) || this.supported.has("ox.web.fetch"))
         && (name !== "ox.memory.propose" || this.supported.has("ox.memory.remember"))) : [];
@@ -1135,7 +1137,7 @@ export class LinuxProfile {
   }
 
   private async invoke(id: number, name: string, args: unknown, signal: AbortSignal, clock: ExecutionClock, step: Step, publish: () => Promise<void>, execution: ExecutionBudget, dispatch: ScriptCall, requestID: string) {
-    const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true });
+    const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true, followThroughUntilDone: this.options.followThroughUntilDone === true });
     if (this.options.browserJobs && this.live(id).evidenceMode === "act") {
       if (fn === "ox.web.browser.executeScript") throw new OxError("permission_denied", "Browser jobs do not run raw page scripts. Use ox.web.browser.interact to click, type, select or press, and ox.web.browser.readText or getPageState to read the page.");
       if (fn === "ox.web.browser.showPage") throw new OxError("permission_denied", "In a browser job, hand the page to the user with ox.web.browser.waitForUserInteraction (or signIn/humanCheck) so they can take over and hand back; do not just show the page.");
@@ -2297,10 +2299,15 @@ export class LinuxProfile {
 
   private followThroughPrompt() {
     const create = this.directNames.includes("ox.schedule.create") ? "ox_schedule_create" : "ox.schedule.create", list = this.directNames.includes("ox.schedule.list") ? "ox_schedule_list" : "ox.schedule.list";
+    const untilDone = this.options.followThroughUntilDone === true;
     return [
       "Follow through on what the user asks, the way a dependable assistant would.",
       "When the user tells you to do something (\"tell the agent …\", \"send it\", \"reply to …\"), do it; don't ask whether they want you to. Cards for final send, pay, order, book and delete steps, Terminal commands and the user's own Ask rules appear by themselves, so don't ask in text first.",
-      `When the step can only happen after something else finishes or changes (an app or agent finishes, a download completes, a page changes) and your tools can check it, look now. If it's already true, do the step now. If not, set up a follow-through: call ${create} with frequency interval, intervalSeconds 60 (up to 600 for slow things), a condition saying what must be true, a deadline within 24 hours (2 hours from now if the user gave none), conversation current, and a self-contained prompt with the exact final step, including the full text to type or send. Then tell the user in one plain sentence what you're waiting for and that you'll do it and tell them here, without naming follow-throughs, schedules or checks. Ox checks quietly, does the step in this chat once the condition is met, tells the user if it gets blocked (for example the Mac is locked) and carries on by itself once it's unblocked.`,
+      `When the step can only happen after something else finishes or changes (an app or agent finishes, a download completes, a page changes) and your tools can check it, look now. If it's already true, do the step now. If not, set up a follow-through: call ${create} with frequency interval, intervalSeconds 60 (up to 600 for slow things), a condition saying what must be true, ${untilDone ? "the user's deadline if they gave one (within 24 hours; leave it out otherwise, and it waits 24 hours)" : "a deadline within 24 hours (2 hours from now if the user gave none)"}, conversation current, and a self-contained prompt with the exact final step, including the full text to type or send. Then tell the user in one plain sentence what you're waiting for and that you'll do it and tell them here, without naming follow-throughs, schedules or checks. Ox checks quietly, does the step in this chat once the condition is met, tells the user if it gets blocked (for example the Mac is locked) and carries on by itself once it's unblocked.`,
+      ...untilDone ? [
+        "When the user's own message asked for that final step (\"wait until it's finished, then send this\"), add asked with the app, the exact text and the key that sends it (the text must appear in prompt exactly). That step then runs without a card: type the text, then press the key once, with nothing else in that app before or between (a click, scroll or other key there makes it ask).",
+        `If a follow-through ran out of time before it was done and the user asks about it or still wants the step, look now, and check ${list}: if one already waits for it again, just say so. If it's done, do the step; if not, set the follow-through up again with ${create} (with the same asked step if they had asked for it). Don't ask whether to keep waiting.`,
+      ] : [],
       "Never say you're watching, waiting or will do something later unless you set up a follow-through or a scheduled check in this turn: once you reply, nothing else runs. You can't wait or sleep inside a step.",
       "If the Mac is locked or unavailable when you need it, set up the follow-through anyway and say it will carry on once the Mac is back. Don't ask the user to tell you when it's unlocked.",
       `When the user asks whether something you're following through on is done, check it with ${list} before answering.`,

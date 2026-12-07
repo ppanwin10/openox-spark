@@ -568,7 +568,10 @@ export const computerUseModule: VMFactory = context => {
         ...(action === "drag" ? { toX: call.args.toX, toY: call.args.toY } : {}), ...(action === "type" ? { text: call.args.text } : {}), ...(action === "press" ? { key } : {}),
         ...(action === "scroll" ? { deltaX: call.args.deltaX ?? 0, deltaY: call.args.deltaY ?? 0 } : {}), pid: checked.pid, ...cardAnswered ? { activate: true } : {}, ...trash ? { trash: true } : {} });
       const trash = action === "drag" && found?.kind === "delete";
-      if (committing || found || asking) {
+      // Decision 0073: the key the person asked a follow-through to press, in that app, right after exactly the text they asked for, runs without the
+      // "Run a command" card; once (a final step has an asked-for step only with the gate on). Any other commit step, or an app with its own Ask rule, still asks.
+      const asked = action === "press" && found?.kind === "terminal" && apps.length === 1 && !committing && !asking && await follows.askedStep(call.conversationId, checked, key);
+      if ((committing || found || asking) && !asked) {
         const answer = await decide(found?.kind, trash);
         if (answer) return answer;
       }
@@ -611,8 +614,10 @@ export const computerUseModule: VMFactory = context => {
       else if (action === "press" && !character(key)) focused = undefined;
       front = { app: next, window: windowOf(data.window) };
       cardAnswered = false;
-      log(call, "act", checked, ` action=${action}${action === "type" ? ` chars=${typed.length}` : ""}${action === "press" ? ` key=${character(key) ? "character" : key}` : ""}${committing ? " committed" : ""}`);
+      log(call, "act", checked, ` action=${action}${action === "type" ? ` chars=${typed.length}` : ""}${action === "press" ? ` key=${character(key) ? "character" : key}` : ""}${committing ? " committed" : ""}${asked ? " asked" : ""}`);
       follows.acted(call.conversationId);
+      // Typing at a point clicks there first, so only typing into the focus or a named element counts as typing for the step asked for (decision 0073).
+      if (action === "type" && !point) follows.typed(call.conversationId, checked, typed, element?.id); else follows.otherAction(call.conversationId, checked);
       computer.recordAgent(call.conversationId, checked, action);
       if (!fastComputerUseEnabled()) return front;
       // Decision 0071: what the step did (the focused control; for typing and keys, whether its value changed), and a look in the same call when asked.

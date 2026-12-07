@@ -6,15 +6,16 @@ import { hostTimeZone, isoDate, nextOccurrence, parseISODate, recurrenceSummary,
 import { scheduleErrors, ScheduleStore, type Schedule, type ScheduleEdit, type ScheduleOutcome } from "./schedules-store";
 import { FunctionApprovals } from "./skills-approval";
 import { attentionTitle, preview } from "../notifications";
-import { assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, goalSoftBudgetEnabled, macUnlockEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
-import { FollowThroughRuns, noticeBody, type Blocker, type FollowNotice } from "./follow-through";
+import { assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, followThroughUntilDoneEnabled, goalSoftBudgetEnabled, macUnlockEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { isDesktopKey } from "../computer";
+import { FollowThroughRuns, noticeBody, sameAskedStep, type AskedStep, type Blocker, type FollowNotice } from "./follow-through";
 import { Approvals } from "./approvals";
 import { isObject, same } from "./services/support";
 
 type CreateInput = {
   name: string; prompt: string; frequency: string; fireAt?: string; intervalSeconds?: number; hour?: number; minute?: number; weekday?: string; timeZone?: string;
   condition?: string; deadline?: string; conversation?: "current" | "new"; services?: string[];
-  goalId?: string;
+  goalId?: string; asked?: AskedStep;
 };
 type GoalRun = { binding: GoalTaskBinding; goal: Goal; revision: number; models: number; operations: number; reads: number;
   sources: Map<string, { url: string; sha256: string }>; submissionId?: string; failure?: string; report?: GoalRunReport;
@@ -79,17 +80,24 @@ function editOf(body: Record<string, unknown>): ScheduleEdit {
 
 /** Decision 0057: what a follow-through may be without a card, because the user asked for it in this chat. */
 const followBounds = { seconds: 3_600, window: 24 * 3_600_000, pending: 3 };
+/** Decision 0073: after its first half hour a follow-through checks at most every 5 minutes (each check is a model call, and an unlock on a locked Mac). */
+export const followLimits = { slowAfter: 30 * 60_000, slowGap: 5 * 60_000 };
+// Typing a line break or another control character in a terminal is a command step of its own (and Tab completes), so an asked-for text is one plain line.
+const lineBreak = /[\x00-\x1f\x7f\x85\u2028\u2029]/;
+// The key name a step presses, as computer use compares it (a final A-Z lower-cased).
+const keyName = (key: string) => key.trim().replace(/(^|\+)([A-Z])$/, (_, plus: string, letter: string) => plus + letter.toLowerCase());
 const checkIntent = (schedule: Schedule) => `This is a quiet follow-through check for a request in one of the user's chats. Nobody reads this run's reply.
 Wait condition: ${schedule.condition}
 Check it now by looking only: observe the screen with ox.computer.observe (bring an app to the front with ox.computer.open_app if you need to) or read pages. Don't click, type, send or change anything, and don't do the final step here.
 If the condition is true, call ox.schedule.complete({ purpose: "Condition met" }) and end with one sentence on what you saw; Ox then does the final step in the user's chat.
 If it's false, or you can't tell yet, end with one short line; Ox checks again later. Don't sleep or poll.
 For context only, the final step (don't do it now): ${schedule.prompt}`;
-const finalIntent = (schedule: Schedule, evidence: string) => `Follow-through: do this now for the user, as they asked earlier in this chat: ${schedule.prompt}
+const finalIntent = (schedule: Schedule, evidence: string, asked?: AskedStep) => `Follow-through: do this now for the user, as they asked earlier in this chat: ${schedule.prompt}
 A quiet check found what you were waiting for (${schedule.condition}). What it saw: ${evidence.trim().slice(0, 1_000) || "the condition is met"}
 Look again before you act, in case things changed. Don't ask the user to confirm what they already asked for; a card appears by itself when a step needs their approval.
 If the computer is locked or unavailable, say so in one sentence; Ox continues on its own once it's back, so don't ask the user to tell you.
-Don't delete or pause this follow-through; Ox marks it done when you finish. When you're done, tell the user in one or two sentences what you did.`;
+Don't delete or pause this follow-through; Ox marks it done when you finish. When you're done, tell the user in one or two sentences what you did.${asked ? `
+The user asked for this step: in ${asked.app}, type ${JSON.stringify(asked.text)}, then press ${asked.key}. Look first if you need to, then do only that in ${asked.app}: no click, scroll or other key there before it, or it will need a card.` : ""}`;
 
 const intent = (schedule: Schedule) => schedule.condition === null ? schedule.prompt : `${schedule.prompt}
 
@@ -100,6 +108,8 @@ If it is false, finish this check without completing the schedule; Ox will check
 export const schedulesModule: VMFactory = (context: VMContext) => {
   const store = new ScheduleStore(context.paths.state, () => { context.emit({ type: "schedules" }); keepAwake(); });
   const follows = FollowThroughRuns.for(context.paths.state);
+  // Decision 0073: once the step asked for is used, it's gone from the follow-through, so a later final step asks as usual.
+  const spend = async (id: string, token: string | undefined) => { await store.spendAsked(id, token); context.logs.info("schedules", `follow-through id=${id} asked step used`); };
   /** Follow-through final steps under way in their chats, by schedule. */
   const finals = new Set<string>();
   let unwatch: (() => void) | undefined;
@@ -197,11 +207,16 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     nextFireAt: schedule.nextFireAt, lastRunAt: schedule.lastRunAt, lastOutcome: schedule.lastOutcome?.kind ?? null,
     lastError: schedule.lastOutcome?.kind === "failed" ? schedule.lastOutcome.message : null, conversationId: schedule.lastConversationId ?? schedule.conversationId,
     runs: schedule.runs ?? [],
-    ...(schedule.followThrough ? { followThrough: { ...schedule.followThrough } } : {}),
+    // Decision 0073: the step asked for shows only while it would run without asking; Keep waiting only while the wait can start again.
+    ...(schedule.followThrough ? { followThrough: followThroughUntilDoneEnabled() ? { ...schedule.followThrough } : { ...schedule.followThrough, asked: undefined } } : {}),
+    ...(followThroughUntilDoneEnabled() && schedule.followThrough && schedule.state === "expired" ? { renewable: !superseded(schedule) } : {}),
     ...(schedule.space ? { space: schedule.space, lastCommit: schedule.lastCommit ?? null, modelAvailable: !!context.defaultModel() } : {}),
     ...(schedule.goal ? { goal: schedule.goal, limits: limits(), lastReport: schedule.lastReport ?? null,
       modelAvailable: context.providers.configured(schedule.goal.model.provider) && !!context.providers.models.getModel(schedule.goal.model.provider, schedule.goal.model.modelId) } : {}) });
   const ready = () => { if (store.failure) throw new OxError("unavailable", store.failure, "Ask the user to repair or move the schedules file, then restart the Host."); };
+  // Decision 0073: a lapsed wait the chat has since set up again (or followed with another wait) can't start again, or its step could happen twice.
+  const superseded = (schedule: Schedule) => schedule.deadline !== null && store.list().some(other => other.id !== schedule.id && !!other.followThrough
+    && other.conversationId === schedule.conversationId && other.createdAt >= schedule.deadline!);
   const owned = (id: string) => {
     ready();
     const schedule = store.get(id);
@@ -362,9 +377,10 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       await store.finishing(schedule.id, token, true);
       while (live() && profile.busy(chat)) await Bun.sleep(1_000);
       if (!live()) return;
-      const run = follows.begin(chat, { schedule: schedule.id, chat, phase: "final" });
+      const asked = followThroughUntilDoneEnabled() ? store.get(schedule.id)?.followThrough?.asked : undefined;
+      const run = follows.begin(chat, { schedule: schedule.id, chat, phase: "final", token, ...asked ? { asked } : {} });
       let result: Awaited<ReturnType<VMContext["submit"]>>;
-      try { result = await context.continueChat!(chat, finalIntent(schedule, evidence), { title: schedule.name }); }
+      try { result = await context.continueChat!(chat, finalIntent(schedule, evidence, asked), { title: schedule.name }); }
       finally { follows.end(chat, run); }
       if (!live()) return;
       if (run.computer) await store.followUpdate(schedule.id, { computer: true });
@@ -460,7 +476,9 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       active = undefined;
       if (closed) return;
       if (detached) continue;
-      await store.record(due.id, token, outcome, conversationId ?? null, Date.now()).catch(log);
+      const at = Date.now(), ran = store.get(due.id);
+      const gap = followThroughUntilDoneEnabled() && following(ran) && at - ran!.createdAt > followLimits.slowAfter ? followLimits.slowGap : 0;
+      await store.record(due.id, token, outcome, conversationId ?? null, at, gap).catch(log);
       context.logs.info("schedules", `run id=${due.id} conversation=${conversationId ?? "none"} outcome=${outcome.kind}`);
       const recorded = store.get(due.id);
       if (following(recorded) && outcome.kind === "failed") { await tell(recorded!, { kind: "failed", message: outcome.message }); continue; }
@@ -561,7 +579,10 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         }
         const now = Date.now();
         const recurrence = recurrenceOf(input, now);
-        const deadline = input.deadline === undefined ? null : parseISODate(input.deadline) ?? null;
+        // Decision 0073: a follow-through in this chat with no limit given waits the longest one may, not the guidance's old 2 hours.
+        const untilDone = followThroughUntilDoneEnabled() && input.deadline === undefined && input.condition != null && input.conversation === "current"
+          && recurrence.type === "interval" && recurrence.seconds <= followBounds.seconds && !input.services?.length;
+        const deadline = input.deadline === undefined ? untilDone ? now + followBounds.window : null : parseISODate(input.deadline) ?? null;
         if (input.deadline !== undefined && deadline === null) throw scheduleErrors.invalid();
         const condition = input.condition ?? null;
         if (!input.name.trim() || !input.prompt.trim() || (condition !== null && (!condition.trim() || recurrence.type === "once" || deadline === null))) throw scheduleErrors.invalid();
@@ -578,18 +599,41 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
           && input.conversation === "current" && !input.services?.length && deadline !== null && deadline - now <= followBounds.window && pendingFollows < followBounds.pending
           && !permissions.scheduled(call) && !context.goalTask?.(call.conversationId) && !call.page && !(await permissions.discoveryRun?.(call.conversationId))
           && !(await context.profile().summary(call.conversationId)).temporary;
+        // Anything else with a condition still needs its deadline given.
+        if (untilDone && !followThrough) throw scheduleErrors.invalid();
+        // Decision 0073: the step the person's own message asked for, named exactly (its text is in the step), only for a follow-through set up in their turn.
+        const asked = input.asked === undefined ? undefined : { app: String(input.asked.app ?? "").trim(), text: String(input.asked.text ?? ""), key: keyName(String(input.asked.key ?? "")) };
+        if (asked) {
+          // Only a turn the person sent: not a check, the final step, a continuation, a Feed or scheduled run, or a chat the agent started.
+          if (!followThroughUntilDoneEnabled() || !followThrough || !permissions.byPerson(call)) {
+            throw new OxError("permission_denied", "Only a follow-through set up in the person's own turn can name a step that runs without asking.",
+              "Set it up without asked; the step will ask as usual.");
+          }
+          if (!asked.app || asked.app.length > 200 || !asked.text.trim() || asked.text.length > 4_000 || lineBreak.test(asked.text) || !isDesktopKey(asked.key)
+            || !input.prompt.includes(asked.text)) {
+            throw new OxError("invalid_argument", "asked needs the app, the exact text on one line (also written in prompt) and the key that sends it, such as Enter.",
+              "Name the app, copy the text exactly as in prompt, and give the key; or leave asked out.");
+          }
+          // One wait per step: a second would do it twice.
+          const twin = store.list().find(other => other.conversationId === call.conversationId && ["active", "running"].includes(other.state)
+            && !!other.followThrough?.asked && sameAskedStep(other.followThrough.asked, asked));
+          if (twin) throw new OxError("conflict", `A follow-through in this chat already waits to do that step${twin.deadline === null ? "" : ` (until ${isoDate(twin.deadline)})`}.`,
+            "Don't set up another. Tell the user it's still waiting and that you'll do it once it's ready.");
+        }
         const beyondFollowUp = richAnswersEnabled() && assistantVoiceEnabled() && input.goalId === undefined && !followUp;
         if (!followThrough) await approvals.require(call, { action: "ox.schedule.create", title: "Create a schedule", ...beyondFollowUp ? { explicit: true } : {},
           args: { ...call.args, ...(recurrence.type === "daily" || recurrence.type === "weekly" ? { timeZone: recurrence.timeZone } : {}) } });
+        // An older wait for the same step (paused, lapsed or done) gives it up first: if it's resumed or renewed later, its step asks.
+        if (followThrough && asked) await store.dropAsked(call.conversationId, asked);
         const usedComputer = context.computer?.()?.agentTask?.conversation === call.conversationId;
         const { schedule } = await store.create({ name: input.name, prompt: input.prompt, services: input.services ?? [], condition, deadline,
           conversationId: input.conversation === "current" ? call.conversationId : null, recurrence,
-          ...(followThrough ? { followThrough: { computer: usedComputer, blocked: null, finishing: false } } : {}) }, Date.now());
+          ...(followThrough ? { followThrough: { computer: usedComputer, blocked: null, finishing: false, ...asked ? { asked } : {} } } : {}) }, Date.now());
         if (followThrough) await permissions.set(`ox.schedule.execute:${schedule.id}`, "allow");
         // A one-time follow-up the user asked for in this chat carries consent for that single run, as creating a Goal watch does.
         if (assistantVoiceEnabled() && recurrence.type === "once" && input.conversation === "current" && !input.services?.length && condition === null)
           await permissions.set(`ox.schedule.execute:${schedule.id}`, "allow");
-        context.logs.info("schedules", `create id=${schedule.id} frequency=${input.frequency} conditional=${condition !== null}`);
+        context.logs.info("schedules", `create id=${schedule.id} frequency=${input.frequency} conditional=${condition !== null}${asked ? " asked=true" : ""}`);
         void refresh();
         return result(schedule);
       }),
@@ -778,6 +822,15 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
             return json({ schedule: row(created.schedule), replayed: created.replayed }, { status: created.replayed ? 200 : 201 });
           }
           const id = parts[0] ?? "";
+          // Decision 0073: Keep waiting on a follow-through that ran out of time.
+          if (parts.length === 2 && parts[1] === "renew" && request.method === "POST") {
+            if (!followThroughUntilDoneEnabled()) throw new HTTPError(404, "Follow-throughs can't wait again on this Host.");
+            if (superseded(owned(id))) throw new HTTPError(409, "This wait was set up again in its chat.");
+            const now = Date.now(), renewed = await store.renew(id, now + followBounds.window, now).catch(() => { throw new HTTPError(409, "This follow-through isn't waiting to be renewed."); });
+            context.logs.info("schedules", `renew id=${id} by=web`);
+            void refresh();
+            return json(row(renewed));
+          }
           if (parts.length === 2 && parts[1] === "run" && request.method === "POST") {
             owned(id);
             await store.fireNow(id, Date.now());
@@ -814,6 +867,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     },
     start: async () => {
       closed = false;
+      follows.spent = spend;
       try {
         await store.load();
         const recovered = await store.recover(followThroughEnabled());
@@ -831,6 +885,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     },
     close: async () => {
       closed = true;
+      if (follows.spent === spend) follows.spent = undefined;
       unwatch?.();
       if (timer) clearTimeout(timer);
       timer = undefined;

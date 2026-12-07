@@ -3,8 +3,22 @@ export type Blocker = "locked" | "bridge" | "screen" | "accessibility" | "off";
 export type FollowNotice = { kind: "blocked"; reason: Blocker } | { kind: "expired" } | { kind: "failed"; message: string } | { kind: "interrupted" } | { kind: "stopped" }
   /** Decision 0058: OpenOx unlocked the Mac with the saved password, or the saved password didn't work and was forgotten. */
   | { kind: "unlocked" } | { kind: "unlockFailed" };
-/** `retry`: the Mac was busy with another chat, so try again at the next check; `stopped`: the person pressed Stop at the Mac. */
-type Run = { schedule: string; chat: number; phase: "check" | "final"; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean };
+/** Decision 0073: the final step the person's own message asked for. It runs without the "Run a command" card: in this app, right after exactly this
+ * text, this key once. */
+export type AskedStep = { app: string; text: string; key: string };
+/** `retry`: the Mac was busy with another chat, so try again at the next check; `stopped`: the person pressed Stop at the Mac. `token`: the final step's
+ * claim on its follow-through. `typed`: what the final step has typed in the asked-for app (unset until it types there), `into` the input it named for that;
+ * `askedDone`: the asked-for step
+ * was used, or something else was done in that app, which may have changed what's on its line, so the rest of this step asks as usual. */
+type Run = { schedule: string; chat: number; phase: "check" | "final"; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean;
+  token?: string; asked?: AskedStep; typed?: string; into?: string; askedDone?: boolean };
+type Named = { name: string; bundleID?: string | null };
+// Spaces at either end of a terminal line don't change the command.
+const spaces = (text: string) => text.replace(/^ +| +$/g, "");
+/** Whether two asked-for steps may be the same step: the same text (as the exemption compares it) and key. The app isn't compared, since the exemption
+ * takes its name or bundle ID; counting more waits as the same is the safe side. */
+export const sameAskedStep = (one: AskedStep, other: AskedStep) => spaces(one.text) === spaces(other.text) && one.key === other.key;
+const askedApp = (asked: AskedStep, app: Named) => [app.name, app.bundleID ?? ""].some(name => !!name && name.toLowerCase() === asked.app.trim().toLowerCase());
 type Language = "en" | "zh-Hans";
 
 const registries = new Map<string, FollowThroughRuns>();
@@ -43,6 +57,33 @@ export class FollowThroughRuns {
   acted(conversation: number) {
     const run = this.runs.get(conversation);
     if (run) { run.retry = false; run.blocked = undefined; }
+  }
+  /** Decision 0073: saves that a follow-through's asked-for step was used by the final step holding `token`, so a later final step (after a resume or
+   * Keep waiting) asks as usual; it fails if that step no longer holds the follow-through (paused, deleted or begun again). Set by the schedules module. */
+  spent?: (schedule: string, token: string | undefined) => Promise<void>;
+  /** Decision 0073: text typed in the final step's asked-for app adds to what it has typed there, into the same input (`into`: the element it named,
+   * if any); typing that names another input ends the exemption. */
+  typed(conversation: number, app: Named, text: string, into?: string) {
+    const run = this.runs.get(conversation);
+    if (run?.phase !== "final" || !run.asked || !askedApp(run.asked, app)) return;
+    if (run.typed === undefined) Object.assign(run, { typed: text, into });
+    else if (into !== undefined && into !== run.into) run.askedDone = true;
+    else run.typed += text;
+  }
+  /** Anything else done in that app (a click, a scroll, another key) may change what's on its line, so the rest of this step asks. */
+  otherAction(conversation: number, app: Named) {
+    const run = this.runs.get(conversation);
+    if (run?.phase === "final" && run.asked && askedApp(run.asked, app)) run.askedDone = true;
+  }
+  /** Whether this key press is the step the person asked for: in that app, that key, right after typing exactly that text and nothing else there;
+   * once. The use is saved before the key is sent; if that fails, it asks. */
+  async askedStep(conversation: number, app: Named, key: string) {
+    const run = this.runs.get(conversation);
+    if (run?.phase !== "final" || !run.asked || run.askedDone || !askedApp(run.asked, app) || key !== run.asked.key || !this.spent) return false;
+    if (run.typed === undefined || spaces(run.typed) !== spaces(run.asked.text) || !spaces(run.asked.text)) return false;
+    run.askedDone = true;
+    try { await this.spent(run.schedule, run.token); } catch { return false; }
+    return true;
   }
   /** The Mac answered this run after all: an earlier busy Mac, or a blocker this call checked (the lock, the bridge, the switch, and the
    * permission it needs), no longer holds the follow-through back. */
