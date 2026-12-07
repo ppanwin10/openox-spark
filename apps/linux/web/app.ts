@@ -14,7 +14,7 @@ import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
   type SettingsHost, type SettingsTab } from "./settings";
-import { approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
+import { answeredCard, approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
 import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./browser-panel";
 import { openProductPanel } from "./product-panel";
@@ -91,11 +91,11 @@ type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "sp
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
-type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number };
+type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number };
 type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem };
 /** Decision 0072: a skill learned or updated from this chat. */
 type SkillNoteItem = { change: "learned" | "updated"; name: string; title: string; entry: number; undone: boolean };
-type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string } }[]; completedAt?: number };
+type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string }; card?: Block; note?: FollowNote }[]; completedAt?: number };
 type StreamEvent = { id: number; ref: string; kind: string; offset: number; delta: string; final?: boolean };
 type LiveText = { text: string; shown: number; kind: string; final?: boolean };
 type ServiceItem = { domain: string; name: string; available: boolean; attached?: boolean; saved?: boolean };
@@ -152,6 +152,8 @@ const state = {
   pinnedError: false,
 };
 const museMode = () => state.settings?.features?.museParity === true;
+/** Decision 0074: one status at a time. */
+const clearStatus = () => appShell() && state.settings?.features?.clearStatus === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
 /** Decision 0049: the L1 Desktop page, with OPENOX_REMOTE_CONTROL. */
@@ -229,6 +231,18 @@ let placedTop = 0, placedSize = "";
 let leftEnd = false;
 /** Decision 0061 (L6): a finger is on the list. Nothing moves the list under it: a slow drag moves less than a point at a time, and a move would fight the finger. */
 let touchingList = false;
+/** On a phone, a waiting card going away (answered here or elsewhere) while the list is at its newest message keeps the list there for what the agent does
+ * next: WebKit can move the list as the card is replaced, or report a position the list had a moment ago after a redraw, which isn't the person's move. It
+ * lasts until the person touches or moves the list, or a second after the request ends. `pendingIn`: the chat whose last redraw showed a card waiting. */
+let answerPin = false, pendingIn: number | undefined, answerPinTimer: ReturnType<typeof setTimeout> | undefined, resyncTimer: ReturnType<typeof setTimeout> | undefined;
+const unpinAnswer = () => { answerPin = false; clearTimeout(answerPinTimer); answerPinTimer = undefined; };
+/** Where the list stood at its newest message in the last 3 seconds: WebKit on the iPhone reports such older positions after the page has moved the list. */
+let endPositions: { top: number; at: number }[] = [];
+function noteEnd(top: number) {
+  const now = performance.now();
+  endPositions = [...endPositions.filter(item => now - item.at < 3_000 && Math.abs(item.top - top) >= 1), { top, at: now }];
+}
+const wasAtEnd = (top: number) => endPositions.some(item => Math.abs(item.top - top) < 1.5 && performance.now() - item.at < 3_000);
 /** Decision 0061 (L6): when a finger last left the list after moving it (its momentum carries on for a moment). */
 let swipedAt = Number.NEGATIVE_INFINITY, touchMoved = false;
 /** Decision 0061 (L6): whether the person can be moving the list. With a pointer that scrolls (a wheel, keys, the scroll bar) any move can be theirs; with only a
@@ -602,6 +616,7 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-browser-jobs", state.settings?.features?.browserJobs === true);
   document.documentElement.toggleAttribute("data-proactive", proactiveMode());
   document.documentElement.toggleAttribute("data-rich-pages", museMode() && state.settings?.features?.richPages === true);
+  document.documentElement.toggleAttribute("data-clear-status", clearStatus());
   document.documentElement.toggleAttribute("data-native-app", museMode() && state.settings?.features?.nativeApps === true && !!nativeShell());
   if (document.documentElement.hasAttribute("data-app-shell") !== appShell()) {
     document.documentElement.toggleAttribute("data-app-shell", appShell());
@@ -1897,6 +1912,8 @@ function updatePresence(view: View | null) {
   else if (view?.busy) {
     const running = view.blocks.flatMap(block => block.kind.type === "thinking" ? (block.kind.trace as Trace).entries.flatMap(entry => entry.invocation && "running" in entry.invocation.outcome ? [entry.invocation] : []) : []).at(-1);
     label = running ? (richPagesOn() ? shortStatus(running) : running.purpose || running.name) : t(richPagesOn() ? "statusThinking" : "museAgentWorking");
+    // Decision 0074: a card waits for the person.
+    if (clearStatus() && view.pendingPrompt) label = t("statusWaitingForYou");
   }
   const text = stageStatus.lastElementChild!;
   if (text.textContent !== label) text.textContent = label;
@@ -1904,6 +1921,7 @@ function updatePresence(view: View | null) {
 }
 
 function clearChatView() {
+  unpinAnswer(); pendingIn = undefined; clearTimeout(resyncTimer); endPositions = [];
   chatLayout?.disconnect(); chatLayout = undefined;
   cancelDictation();
   blockCache.clear();
@@ -2387,7 +2405,9 @@ function renderChat() {
   const header = h("div", { className: "conversation-header workspace-header" });
   transcriptRoot = h("div", { className: "transcript", "data-testid": "transcript" });
   spacer = h("div", { className: "turn-spacer", "aria-hidden": "true" });
-  workingDot = h("div", { className: "working", "data-testid": "working", role: "status" }, loader(16), h("span", { className: "shimmer" }, t("working")));
+  workingDot = clearStatus() ? h("div", { className: "turn agent typing", "data-testid": "working", role: "status", "aria-label": t("statusThinking") },
+    h("span", { className: "typing-dots", "aria-hidden": "true" }, h("i", {}), h("i", {}), h("i", {})))
+    : h("div", { className: "working", "data-testid": "working", role: "status" }, loader(16), h("span", { className: "shimmer" }, t("working")));
   const scroller = h("div", { className: "scroller" }, transcriptRoot);
   leftEnd = touchingList = false; placedTop = 0; placedSize = "";
   scroller.addEventListener("scroll", updateJump, { passive: true });
@@ -3431,11 +3451,29 @@ const keepComposerFocus = (event: Event) => { if (appShell() && composerRefs && 
 
 function leaveEnd() { leftEnd = true; atEnd = false; headingToEnd = keyboardPin = false; clearTimeout(headingTimer); clearTimeout(keyboardPinTimer); }
 const sizeOf = (scroller: HTMLElement) => `${scroller.clientWidth}x${scroller.clientHeight}`;
-function settleAt(scroller: HTMLElement) { placedTop = scroller.scrollTop; placedSize = sizeOf(scroller); }
-function place(scroller: HTMLElement, top: number) { scroller.scrollTop = top; settleAt(scroller); }
+function settleAt(scroller: HTMLElement) { placedTop = scroller.scrollTop; placedSize = sizeOf(scroller); if (contentEnd(scroller) - placedTop <= 2) noteEnd(placedTop); }
+function place(scroller: HTMLElement, top: number) { scroller.scrollTop = top; settleAt(scroller); if (answerPin) resyncSoon(); }
+/** WebKit on the iPhone can keep showing an older position after OpenOx placed the list: the page reads the new one, so placing it there again does nothing.
+ * While the list is pinned after a card, once placing stops for a moment it moves a point up and back, so the screen shows where the page has it. */
+function resyncSoon() {
+  clearTimeout(resyncTimer);
+  resyncTimer = setTimeout(() => {
+    const scroller = transcriptRoot?.parentElement;
+    if (!scroller?.isConnected || touchingList || leftEnd || !(answerPin || atEnd)) return;
+    const top = scroller.scrollTop;
+    if (top < 1 || contentEnd(scroller) - top > 2) return;
+    scroller.scrollTop = top - 1;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!scroller.isConnected || touchingList || leftEnd) return;
+      scroller.scrollTop = followEnd(scroller); settleAt(scroller); updateJump();
+    }));
+  }, 200);
+}
 document.addEventListener("touchstart", event => {
   if (event.touches.length === 1) touchingList = false;
   if (!appShell() || !transcriptRoot?.parentElement?.contains(event.target as Node)) return;
+  // A touch on the list hands it to the person, even one on a waiting card (a drag that starts there is theirs).
+  unpinAnswer();
   touchingList = true; touchMoved = false;
   // The finger may lift over something a redraw has replaced (the touch keeps its first target), so the touched node hears the lift too.
   event.target?.addEventListener("touchend", liftFromList, { once: true, passive: true });
@@ -3454,6 +3492,11 @@ document.addEventListener("touchcancel", liftFromList, { capture: true, passive:
 function updateJump() {
   const scroller = transcriptRoot?.parentElement;
   if (!scroller || !jump) return;
+  // Pinned after a card was answered: a report of a position the list just had at its newest message is WebKit's, so the list goes back to the newest; any
+  // other move is the person's (VoiceOver, a wheel, keys, the page showing a field), and the list is theirs.
+  if (answerPin && !touchingList && contentEnd(scroller) - scroller.scrollTop > 2 && !searchAnchor && !(anchor && anchor.id === state.view?.summary.id)) {
+    if (wasAtEnd(scroller.scrollTop)) place(scroller, followEnd(scroller)); else unpinAnswer();
+  }
   const away = contentEnd(scroller) - scroller.scrollTop;
   // At the newest message the list follows it again. Elsewhere, a move up from the furthest down it has come (a list made shorter under it ends at the newest
   // message, so doesn't count) is the person's: the list is theirs.
@@ -3463,7 +3506,7 @@ function updateJump() {
   // Decision 0061 (L5, L6, L9, K1): in the app shell "at the newest" allows about two lines, so a row added under the last reply (its actions) or a smooth move to the
   // newest that a reply overtakes doesn't lose it; a move to the newest after a send counts as there until the person touches the list. Once the person has moved
   // the list up, only its very end counts, and never while a finger is on it.
-  atEnd = appShell() ? !touchingList && (away <= 2 || (!leftEnd && (away <= 48 || headingToEnd))) : away <= 2;
+  atEnd = appShell() ? !touchingList && (away <= 2 || answerPin || (!leftEnd && (away <= 48 || headingToEnd))) : away <= 2;
   // While the list follows the newest message, or a finger is on it, the chat rules move it, so the browser's scroll anchoring is off: it would follow a growing
   // reply under a resting finger and move the list as a rotation reflows it. Once the person has the list, anchoring keeps their place through a reflow.
   scroller.toggleAttribute("data-at-end", appShell() && (touchingList || (!leftEnd && away <= 48)));
@@ -3737,8 +3780,10 @@ function renderConversation(initial = false) {
   if (!transcriptRoot || state.route.name !== "chat" || main?.classList.contains("empty")) return false;
   const view = state.view;
   if (!view || view.summary.id !== shownId()) return false;
+  if (appShell() && fingerOnly.matches && atEnd && pendingIn === view.summary.id && !view.pendingPrompt) { unpinAnswer(); answerPin = true; }
+  pendingIn = view.pendingPrompt ? view.summary.id : undefined;
   // Decision 0056: a list showing its newest message keeps showing it when a redraw adds to it (a card's buttons arriving, say).
-  const follow = appShell() && atEnd && !initial;
+  const follow = appShell() && (atEnd || answerPin) && !initial;
   // The main chat (#/main) learns its id after its first render; mount its browser once the view arrives.
   const header = main?.querySelector<HTMLElement>(":scope > .conversation-header");
   if (!browserPanel && view && header && state.route.name === "chat" && state.settings?.features?.browserJobs === true) mountChatBrowser(view.summary.id, header);
@@ -3760,7 +3805,8 @@ function renderConversation(initial = false) {
   let turnEntry: number | undefined;
   const editable = !view.busy && !view.summary.temporary;
   let newPrompt: HTMLElement | undefined;
-  const turnStart = view.blocks.map(block => block.kind.type).lastIndexOf("userText");
+  const blocks = clearStatus() ? arrange(view) : view.blocks;
+  const turnStart = blocks.map(block => block.kind.type).lastIndexOf("userText");
   const timeline = personalTimeline(view.proactive, () => scheduleView(0));
   let nextEvent = 0;
   const appendEventsBefore = (time: number) => {
@@ -3772,7 +3818,7 @@ function renderConversation(initial = false) {
   };
   // Rich pages: automatic retries each leave a failure; show only the turn's last one.
   const laterFailure = (index: number) => {
-    for (const next of view.blocks.slice(index + 1)) {
+    for (const next of blocks.slice(index + 1)) {
       if (next.kind.type === "userText") return false;
       if (next.kind.type === "agentContent") return !!next.kind.failure;
     }
@@ -3780,12 +3826,27 @@ function renderConversation(initial = false) {
   };
   const lastBlock = view.blocks.at(-1);
   latestNote = lastBlock?.kind.type === "agentContent" ? ((lastBlock.kind.items as Item[] | undefined) ?? []).at(-1)?.followThrough : undefined;
-  view.blocks.forEach((block, index) => {
+  const endTurn = (block: Block, index: number) => {
+    const last = index === blocks.length - 1;
+    if (!last && blocks[index + 1]!.kind.type !== "userText") return;
+    if ((!museMode() || !turnHasActions) && texts.length && !(last && view.busy)) { elements.push(replyActions(`actions:${block.id}`, texts, view, turnEntry)); seen.add(`actions:${block.id}`); }
+    texts = []; turnHasActions = false;
+  };
+  blocks.forEach((block, index) => {
+    // Decision 0074: a request's cards for what goes on, after its last message.
+    if (block.kind.type === "cards") {
+      for (const trace of block.kind.traces as Block[]) {
+        for (const created of createdSchedules(trace)) { const key = `schedule:${trace.id}:${created.id}`; elements.push(scheduleRow(key, created)); seen.add(key); }
+        for (const name of createdSkills(trace)) { const key = `skill:${trace.id}:${name}`; elements.push(skillRow(key, name)); seen.add(key); }
+      }
+      endTurn(block, index);
+      return;
+    }
     if (richPagesOn() && block.kind.type === "agentContent" && block.kind.failure && laterFailure(index)) return;
     if (block.kind.type === "userText") appendEventsBefore((block.createdAt + 978307200) * 1000);
     revealFrom = !initial && view.busy && index > turnStart ? 0 : Number.POSITIVE_INFINITY;
     seen.add(block.id);
-    const last = index === view.blocks.length - 1;
+    const last = index === blocks.length - 1;
     const kind = block.kind;
     if (kind.type === "userText") turnEntry = typeof kind.entry === "number" ? kind.entry : undefined;
     const liveTrace = kind.type === "thinking" && last && view.busy;
@@ -3826,7 +3887,7 @@ function renderConversation(initial = false) {
         onclick: () => void rerunFrom(view.summary.id, retry).catch(error => failed(error, t("rerunResultUnknown"))) }, t("retryReply")));
     }
     elements.push(element);
-    if (kind.type === "thinking") {
+    if (kind.type === "thinking" && !clearStatus()) {
       for (const created of createdSchedules(block)) {
         const key = `schedule:${block.id}:${created.id}`;
         elements.push(scheduleRow(key, created));
@@ -3843,11 +3904,7 @@ function renderConversation(initial = false) {
       texts.push(...items.flatMap(item => item.text ? [item.text] : []));
       turnHasActions ||= items.some(item => !!item.source && !!messageActionHost.current(item.source));
     }
-    const turnEnd = last || view.blocks[index + 1]!.kind.type === "userText";
-    if (turnEnd) {
-      if ((!museMode() || !turnHasActions) && texts.length && !(last && view.busy)) { elements.push(replyActions(`actions:${block.id}`, texts, view, turnEntry)); seen.add(`actions:${block.id}`); }
-      texts = []; turnHasActions = false;
-    }
+    endTurn(block, index);
   });
   revealFrom = Number.POSITIVE_INFINITY;
   appendEventsBefore(Infinity);
@@ -3860,8 +3917,10 @@ function renderConversation(initial = false) {
   if (appShell()) for (const item of queuedFor(view)) elements.push(queuedBubble(item, resolve));
   const lastKind = view.blocks.at(-1)?.kind.type;
   if (museMode() && view.messageActions?.limited) elements.push(h("p", { className: "muted small", "data-testid": "message-actions-limited", role: "status" }, t("mrActionsLimited")));
-  if (view.busy && !pending && (state.optimistic || !lastKind || lastKind === "userText") && workingDot && !hostAway()) elements.push(workingDot);
-  const failedTurn = museMode() && view.blocks.slice(Math.max(0, turnStart)).some(block => block.kind.type === "agentContent" && block.kind.failure);
+  // Decision 0074: one "•••" while the agent works and nothing waits on the person, unless the reply is being written.
+  const writing = (() => { const end = view.blocks.at(-1); return end?.kind.type === "agentContent" && ((end.kind.items as Item[] | undefined) ?? []).at(-1)?.text !== undefined; })();
+  if (view.busy && !pending && (clearStatus() ? !!state.optimistic || !writing : state.optimistic || !lastKind || lastKind === "userText") && workingDot && !hostAway()) elements.push(workingDot);
+  const failedTurn = museMode() && blocks.slice(Math.max(0, turnStart)).some(block => block.kind.type === "agentContent" && block.kind.failure);
   if (view.error && !view.busy && !failedTurn) elements.push(museMode() ? h("div", { className: "turn agent failure" }, runFailure(view.error))
     : h("div", { className: "turn agent failure", "data-testid": "run-error" }, h("p", {}, hostText(view.error))));
   if (spacer) elements.push(spacer);
@@ -3872,8 +3931,13 @@ function renderConversation(initial = false) {
   syncFilesChip();
   layoutSpacer();
   if (pendingScroll) { pendingScroll = false; if (appShell()) scrollToEnd(true); else anchorScroll(); }
-  else if (newPrompt && !initial) { if (appShell()) showAboveBox(newPrompt); else newPrompt.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" }); }
+  else if (newPrompt && !initial) {
+    // A new card waits on the person: the pin's job is done, and the card shows from its top.
+    unpinAnswer();
+    if (appShell()) showAboveBox(newPrompt); else newPrompt.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" });
+  }
   else if (follow) keepEnd();
+  if (!view.busy && answerPin && !answerPinTimer) answerPinTimer = setTimeout(unpinAnswer, 1_000);
   // L5: the reply is in (its last part was followed above), so the next height change follows the end again.
   if (!view.busy && replyFollow === view.summary.id && (viewRequested.get(view) ?? 0) > replyAccepted) replyFollow = null;
   // C7: messages held back while this chat was working go once it's free (on the change, so a redraw doesn't ask again and again).
@@ -4069,12 +4133,16 @@ function keepWaiting(event: Event, schedule: string) {
     .then(() => loadSchedules().then(() => { if (state.route.name === "chat") renderConversation(); }), error => { button.disabled = false; failed(error); });
 }
 /** Decision 0057: the Host's line when a follow-through is blocked or ends, in the reader's language; 0058 adds unlocking. */
-function followNote(note: FollowNote) {
+function followNoteText(note: FollowNote) {
   const host = note.host ?? "";
-  const text = note.kind === "blocked" ? t(followBlocked[note.reason as keyof typeof followBlocked] ?? "followBlockedLocked", { host })
+  return note.kind === "blocked" ? t(followBlocked[note.reason as keyof typeof followBlocked] ?? "followBlockedLocked", { host })
     : note.kind === "expired" ? t("followExpired") : note.kind === "failed" ? t("followFailed", { message: note.message ?? "" })
     : note.kind === "stopped" ? t("followStopped", { host }) : note.kind === "unlocked" ? t("followUnlocked", { host })
     : note.kind === "unlockFailed" ? t("followUnlockFailed", { host }) : t("followInterrupted");
+}
+function followNote(note: FollowNote) {
+  const host = note.host ?? "";
+  const text = followNoteText(note);
   const symbol = note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "expired" ? "clock" : note.kind === "stopped" ? "stop" : "warning";
   const settle = (next: NonNullable<ComputerUseStatus["unlock"]>) => (done: boolean) => { if (done) { macUnlock = next; scheduleView(0); } };
   return h("div", { className: `follow-note ${note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },
@@ -4155,7 +4223,8 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
     const text = item.text !== undefined ? h("div", { className: `markdown${actionable ? " message-text" : ""}`, "data-ref": item.ref ?? null,
       "data-search-source": actionable ? null : item.source ?? null }) : undefined;
     const element = text ? actionable ? h("div", { className: "message-part", "data-search-source": item.source! }, text, messageControls(item.source!, messageActionHost)) : text
-      : item.progress !== undefined ? h("div", { className: "progress-line", "data-testid": "progress" }, icon("spark", 14), h("span", {}, item.progress))
+      : item.progress !== undefined ? clearStatus() ? h("div", { className: "markdown", "data-testid": "progress" }, h("p", {}, item.progress))
+        : h("div", { className: "progress-line", "data-testid": "progress" }, icon("spark", 14), h("span", {}, item.progress))
       : item.downloadedText && museMode() ? downloadedTextCard(item.downloadedText)
       : item.followThrough ? followNote(item.followThrough)
       : item.skillNote ? skillNoteLine(item.skillNote)
@@ -4190,6 +4259,52 @@ function blockElement(block: Block, resolve: Resolve, pending: boolean, liveTrac
   return h("div");
 }
 
+const itemsOf = (block: Block) => (block.kind.items as Item[] | undefined) ?? [];
+/** Decision 0074: the chat by request. A request starts at the person's (or a scheduled run's) message, or where a follow-through's own step begins.
+ * It shows the person's message; once done, one steps row with all its steps, the permission, unlock and form cards answered in it and the unlock line
+ * written during it; its other content in order; and the cards for what goes on (follow-throughs, schedules, skills) after its last message. */
+function arrange(view: View): Block[] {
+  const blocks = view.blocks, out: Block[] = [];
+  const starts = blocks.flatMap((block, index) => block.kind.type === "userText" || block.kind.run !== undefined ? [index] : []);
+  // The view holds the chat's latest entries, so it can start partway through a request: that part is arranged as one too.
+  if (blocks.length && starts[0] !== 0) starts.unshift(0);
+  starts.forEach((from, n) => {
+    // A message just sent from here isn't in the view yet (marked busy here at once): the request that's working is that one, not the last shown.
+    const to = starts[n + 1] ?? blocks.length, part = blocks.slice(from, to), working = to === blocks.length && view.busy && !state.optimistic;
+    // The last thing the request did: a Host line after it came between requests.
+    const done = part.findLastIndex(block => ["thinking", "confirm", "toolStopped"].includes(block.kind.type)
+      || block.kind.type === "agentContent" && itemsOf(block).some(item => !item.followThrough && !item.skillNote));
+    const head = part[0]!.kind.type === "userText" ? part[0] : undefined;
+    const traces: Block[] = [], entries: Trace["entries"] = [], body: Block[] = [];
+    part.forEach((block, index) => {
+      if (block === head || block.kind.type === "run") return;
+      const kind = block.kind;
+      if (kind.type === "thinking") { traces.push(block); entries.push(...(kind.trace as Trace).entries); return; }
+      if (kind.type === "confirm" && !(kind as PromptKind).promptId && ["approval", "page", "form"].includes(String((kind as PromptKind).promptKind))) {
+        entries.push({ kind: "card", card: block }); return;
+      }
+      if (kind.type === "agentContent" && !kind.failure) {
+        const items = itemsOf(block), folded = items.filter(item => item.followThrough?.kind === "unlocked" && !item.followThrough.quiet && (working || index < done));
+        if (folded.length) {
+          entries.push(...folded.map(item => ({ kind: "note", note: item.followThrough })));
+          if (folded.length < items.length) body.push({ ...block, kind: { ...kind, items: items.filter(item => !folded.includes(item)) } });
+          return;
+        }
+      }
+      body.push(block);
+    });
+    if (head) out.push(head);
+    const first = traces[0];
+    if (first && !working && entries.some(entry => entry.invocation)) {
+      out.push({ id: `steps:${first.id}`, createdAt: first.createdAt, kind: { type: "thinking", steps: true, trace: { entries } } });
+    }
+    const cards = first ? [{ id: `cards:${first.id}`, createdAt: first.createdAt, kind: { type: "cards", traces } }] : [];
+    const said = body.findLastIndex(block => block.kind.type === "agentContent" && itemsOf(block).some(item => item.text !== undefined || item.progress !== undefined));
+    out.push(...body.slice(0, said + 1), ...cards, ...body.slice(said + 1));
+  });
+  return out;
+}
+
 function stepIcon(outcome: Invocation["outcome"]) {
   if ("running" in outcome) return loader(14);
   return h("span", { className: `step-status ${"failed" in outcome ? "error" : "ok"}` }, icon("failed" in outcome ? "close" : "check", 12));
@@ -4217,6 +4332,14 @@ function activity(block: Block, liveTrace = false) {
     working ? loader(16) : endedInFailure ? h("span", { className: "step-status error" }, icon("close", 12)) : null,
     h("span", { className: working ? "shimmer" : "" }, label), icon("chevron", 14));
   const details = expanded ? h("div", { className: "activity-steps" }, ...trace.entries.map(entry => {
+    if (entry.card) {
+      const kind = entry.card.kind as PromptKind, { symbol, title, answer } = answeredCard(kind);
+      return h("div", { className: "step", "data-testid": "activity-card" }, h("span", { className: "step-status card" }, icon(symbol, 12)),
+        h("div", { className: "step-body" }, h("div", { className: "step-title" }, title, h("span", { className: "step-answer" }, answer)),
+          kind.promptKind === "approval" && kind.prompt ? h("div", { className: "step-lines" }, hostText(kind.prompt)) : null));
+    }
+    if (entry.note) return h("div", { className: "step", "data-testid": "activity-note" }, h("span", { className: "step-status card" }, icon("lock", 12)),
+      h("div", { className: "step-body" }, h("div", { className: "step-title" }, followNoteText(entry.note))));
     if (entry.reasoning) return h("div", { className: "step reasoning" }, h("span", { className: "step-name" }, t("reasoning")),
       h("p", { "data-ref": entry.reasoning.ref ?? null }, entry.reasoning.ref && live.has(entry.reasoning.ref) ? live.get(entry.reasoning.ref)!.text.slice(0, live.get(entry.reasoning.ref)!.shown) : entry.reasoning.text));
     const invocation = entry.invocation!;

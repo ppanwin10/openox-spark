@@ -83,6 +83,9 @@ export const followThroughEnabled = () => museParityEnabled() && process.env.OPE
 /** Decision 0073: a follow-through waits 24 hours when no limit is given, checks less often after its first half hour, can wait again once it lapses, and
  * runs the step the person asked for without the "Run a command" card. */
 export const followThroughUntilDoneEnabled = () => followThroughEnabled() && process.env.OPENOX_FOLLOW_THROUGH_UNTIL_DONE === "1";
+/** Decision 0074: one status at a time: the line under the agent's name is the live status, the chat shows one "•••" while it works and one steps row per
+ * request once done, with answered cards and the in-request unlock line in the steps. */
+export const clearStatusEnabled = () => appShellEnabled() && process.env.OPENOX_CLEAR_STATUS === "1";
 export const agentPresenceEnabled = () => museParityEnabled() && process.env.OPENOX_AGENT_PRESENCE === "1";
 export const assistantVoiceEnabled = () => museParityEnabled() && process.env.OPENOX_ASSISTANT_VOICE === "1";
 export const learnedSkillsEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_LEARNED_SKILLS === "1";

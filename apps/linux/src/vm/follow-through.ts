@@ -2,7 +2,7 @@
 export type Blocker = "locked" | "bridge" | "screen" | "accessibility" | "off";
 export type FollowNotice = { kind: "blocked"; reason: Blocker } | { kind: "expired" } | { kind: "failed"; message: string } | { kind: "interrupted" } | { kind: "stopped" }
   /** Decision 0058: OpenOx unlocked the Mac with the saved password, or the saved password didn't work and was forgotten. */
-  | { kind: "unlocked" } | { kind: "unlockFailed" };
+  | { kind: "unlocked"; quiet?: 1 } | { kind: "unlockFailed" };
 /** Decision 0073: the final step the person's own message asked for. It runs without the "Run a command" card: in this app, right after exactly this
  * text, this key once. */
 export type AskedStep = { app: string; text: string; key: string };

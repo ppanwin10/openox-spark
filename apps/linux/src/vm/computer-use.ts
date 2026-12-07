@@ -1,5 +1,5 @@
 import { OxError, type FunctionCall, type PromptAnswer, type PromptRequest } from "@openox/agent/linux";
-import { computerPageEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
+import { clearStatusEnabled, computerPageEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
@@ -234,7 +234,7 @@ export const computerUseModule: VMFactory = context => {
       toldUnlocked.add(schedule);
       if (toldUnlocked.size > 200) toldUnlocked.delete(toldUnlocked.values().next().value!);
     }
-    await tell(chat, { kind: "unlocked" });
+    await tell(chat, { kind: "unlocked", ...follows.check(call.conversationId) && clearStatusEnabled() ? { quiet: 1 as const } : {} });
   };
   /** Decision 0058: the Mac is locked. With a saved password the Mac app unlocks it. Decision 0059: otherwise, in a chat the user can see,
    * the unlock card waits until it's unlocked (never in a quiet check). `asked`: the user asked for it (ox.computer.unlock), so the model says so. */

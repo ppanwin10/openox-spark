@@ -3561,3 +3561,16 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   font: 600 13px/16px var(--font-rounded); font-variant-numeric: tabular-nums; cursor: pointer; }
 .desktop-zoom button:hover { background: rgba(255, 255, 255, 0.14); }
 .desktop-zoom button:active { background: rgba(255, 255, 255, 0.22); }
+
+/* Decision 0074: one status at a time. The header line has no icon; the chat's "•••" is a reply bubble with three dots, like Muse. */
+:root[data-clear-status] .agent-presence-status svg { display: none; }
+.turn.agent.typing { display: flex; }
+.typing-dots { display: inline-flex; align-items: center; gap: 5px; height: 44px; box-sizing: border-box; padding: 0 16px; border-radius: 22px; background: light-dark(#E9EAEB, #1F1F20); }
+.typing-dots i { width: 7px; height: 7px; border-radius: 50%; background: light-dark(#8A8B8D, #9A9B9E); opacity: .45; animation: typing-dot 1.2s ease-in-out infinite; }
+.typing-dots i:nth-child(2) { animation-delay: .15s; }
+.typing-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes typing-dot { 0%, 60%, 100% { transform: translateY(0); opacity: .45; } 30% { transform: translateY(-3px); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .typing-dots i { animation: none; opacity: .7; } }
+.activity-steps .step-status.card { color: var(--text-secondary); background: none; }
+.activity-steps .step-answer { color: var(--text-secondary); font-size: 13px; }
+.activity-steps .step-lines { white-space: pre-line; color: var(--text-secondary); font-size: 13px; line-height: 18px; }

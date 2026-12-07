@@ -20,6 +20,8 @@ type Bridge = { commands: Command[]; messages: any[]; send(value: unknown): void
 type Chat = { id: number; script: string; results: string[]; prompts: Prompt[] };
 type Learning = { system: string; text: string; at: number };
 type Fixture = { host: Host; data: string; origin: string; requests: any[]; localCookie: string; flags: Set<string>; notices: any[]; learning: Learning[];
+  /** Scripts by the exact text of the person's message, so a chat reads as it would (no SCRIPT: in it). */
+  scripted: Map<string, object>;
   api(path: string, method?: string, body?: unknown): Promise<Response>; local(path: string, method?: string, body?: unknown): Promise<Response>;
   bridge(hello?: Record<string, unknown>, answer?: (command: Command) => Reply): Promise<Bridge>;
   chat(calls: Call[], options?: ChatOptions): Promise<Chat> };
@@ -163,7 +165,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     throw new Error(`Unplanned test request: ${url.href}`);
   }, { preconnect: native.preconnect });
   const data = await mkdtemp(join(tmpdir(), "ox-computer-use-"));
-  const requests: any[] = [], bridges: Bridge[] = [], flags = new Set<string>(), notices: any[] = [], learning: Learning[] = [];
+  const requests: any[] = [], bridges: Bridge[] = [], flags = new Set<string>(), notices: any[] = [], learning: Learning[] = [], scripted = new Map<string, object>();
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
     const body = await request.json() as { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
@@ -178,15 +180,35 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
       return new Response(chunk({ role: "assistant", ...call }, null) + chunk({}, "tool_calls") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
     }
     requests.push(body);
-    const index = body.messages.findLastIndex(message => message.role === "user" && plain(message.content).includes("SCRIPT:"));
-    const script = JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}") as
-      { nonce?: string; calls?: Call[]; waits?: Record<string, number>; when?: string; then?: Call[] };
+    const namedIn = (content: unknown) => [...scripted.keys()].find(key => plain(content).includes(key));
+    const index = body.messages.findLastIndex(message => message.role === "user" && (plain(message.content).includes("SCRIPT:") || !!namedIn(message.content)));
+    // A message with a SCRIPT: of its own runs that one.
+    const key = index < 0 || plain(body.messages[index]!.content).includes("SCRIPT:") ? undefined : namedIn(body.messages[index]!.content);
+    const named = key === undefined ? undefined : scripted.get(key);
+    const script = (named ?? JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}")) as
+      { nonce?: string; calls?: Call[]; waits?: Record<string, number>; when?: string; then?: Call[]; say?: string; drip?: number; fail?: string; think?: string };
     const results = body.messages.slice(index + 1).filter(message => message.role === "tool").map(message => plain(message.content));
     if (script.waits?.[results.length]) await Bun.sleep(script.waits[results.length]!);
     // A script can branch on a flag the test sets, as a real model would on what it sees.
     const next = (script.when && flags.has(script.when) ? script.then : script.calls)?.[results.length];
+    // `fail`: once its steps are done, the model refuses the request, as a provider does with an error.
+    if (!next && script.fail) return Response.json({ error: { message: script.fail, type: "invalid_request_error" } }, { status: 400 });
     const delta = next ? { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: next.name, arguments: JSON.stringify(next.arguments) } }] }
-      : { content: `RESULT ${script.nonce} ${JSON.stringify(results)}` };
+      : { content: script.say ?? `RESULT ${script.nonce} ${JSON.stringify(results)}` };
+    // `drip`: the reply comes word by word, this many milliseconds apart, as a model writes it.
+    if (!next && script.say && script.drip) {
+      const words = script.say.split(/(?<= )/), drip = script.drip;
+      return new Response(new ReadableStream({ async start(controller) {
+        // `think`: the model's reasoning comes first, as a thinking model's does.
+        if (script.think) controller.enqueue(new TextEncoder().encode(chunk({ role: "assistant", reasoning_content: script.think }, null)));
+        for (const [index, word] of words.entries()) {
+          controller.enqueue(new TextEncoder().encode(chunk(index ? { content: word } : { role: "assistant", content: word }, null)));
+          await Bun.sleep(drip);
+        }
+        controller.enqueue(new TextEncoder().encode(chunk({}, "stop") + "data: [DONE]\n\n"));
+        controller.close();
+      } }), { headers: { "content-type": "text/event-stream" } });
+    }
     return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, next ? "tool_calls" : "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined;
@@ -253,7 +275,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
       }
       throw new Error("The chat turn did not finish");
     };
-    await work({ host, data, origin, requests, localCookie, flags, notices, learning, api, local, bridge, chat });
+    await work({ host, data, origin, requests, localCookie, flags, notices, learning, scripted, api, local, bridge, chat });
   } finally {
     for (const item of bridges) await item.close().catch(() => {});
     server?.stop(true);
@@ -550,8 +572,8 @@ test("Computer use CU-09 the Mac's app policy: Block refuses with the reason, As
   });
 }, 60_000);
 
-type View = { summary: { title: string }; busy: boolean; blocks: { kind: { type: string; items?: { progress?: string }[]; promptKind?: string; page?: string; answer?: string } }[] };
-const progress = (view: View) => view.blocks.flatMap(block => block.kind.type === "agentContent" ? (block.kind.items ?? []).flatMap(item => item.progress ? [item.progress] : []) : []);
+type UseView = { summary: { title: string }; busy: boolean; blocks: { kind: { type: string; items?: { progress?: string }[]; promptKind?: string; page?: string; answer?: string } }[] };
+const progress = (view: UseView) => view.blocks.flatMap(block => block.kind.type === "agentContent" ? (block.kind.items ?? []).flatMap(item => item.progress ? [item.progress] : []) : []);
 
 test("Computer use CU-11 while a chat uses the Mac its bridge shows OpenOx is using it; Stop at the Mac returns stopped for the pending and later computer calls and the chat says so", async () => {
   await fixture({}, async ({ host, api, bridge, chat }) => {
@@ -563,7 +585,7 @@ test("Computer use CU-11 while a chat uses the Mac its bridge shows OpenOx is us
     });
     const agent = () => mac.messages.filter(message => message.type === "agent");
     const run = await chat([call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" }), call("act", { action: "press", key: "Enter" }), call("observe")]);
-    const view = (await (await api(`/api/conversations/${run.id}`)).json()) as View;
+    const view = (await (await api(`/api/conversations/${run.id}`)).json()) as UseView;
     for (const result of run.results.slice(1)) expect(parsed(result)).toEqual({ stopped: true });
     expect(mac.commands.map(command => command.op)).toEqual(["open_app", "act"]);
     expect(progress(view)).toEqual([`Stopped at ${hostName}.`]);
@@ -580,7 +602,7 @@ test("Computer use CU-11 while a chat uses the Mac its bridge shows OpenOx is us
       call("act", { action: "click", target: { element: "m3" } })], { answer: () => { mac.send({ type: "agent-stop" }); return undefined; } });
     expect(second.prompts.map(prompt => prompt.prompt)).toEqual(["Confirm in QA Mail\n\nClick \"Send\""]);
     for (const result of second.results.slice(2)) expect(parsed(result)).toEqual({ stopped: true });
-    const card = ((await (await api(`/api/conversations/${second.id}`)).json()) as View).blocks.find(block => block.kind.promptKind === "approval");
+    const card = ((await (await api(`/api/conversations/${second.id}`)).json()) as UseView).blocks.find(block => block.kind.promptKind === "approval");
     expect(card?.kind.answer).toBe("Cancelled");
     const third = await chat([call("open_app", { app: "QA Notes" })]);
     expect(parsed(third.results[0]!)).toEqual({ app: notes });
@@ -694,7 +716,7 @@ test("Computer use CU-14 computer use is turned on at the Mac; until then no com
     hold = true;
     const stopped = await chat([call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" }), call("observe")]);
     for (const result of stopped.results.slice(1)) expect(parsed(result)).toEqual({ stopped: true });
-    expect(progress((await (await api(`/api/conversations/${stopped.id}`)).json()) as View)).toEqual([`Computer use was turned off on ${hostName}.`]);
+    expect(progress((await (await api(`/api/conversations/${stopped.id}`)).json()) as UseView)).toEqual([`Computer use was turned off on ${hostName}.`]);
     const held = mac.commands.find(command => command.op === "act")!;
     await until(() => mac.messages.some(message => message.type === "cancel" && message.id === held.id), "the Mac to drop the step");
     const later = requests.length;
@@ -1089,6 +1111,8 @@ test("Follow-through FT-03/04/05/09 a check is quiet and only looks; when the co
     expect(acts(mac).at(-1)).toEqual({ action: "type", text: "Buy milk" });
     const view = await poll(() => viewOf(api, main), view => !view.busy && plain(view.messages.at(-1)?.content).startsWith("RESULT final "), "the reply");
     expect(userBubbles(view)).toBe(userBubbles(before.view));
+    // Decision 0074: without its gate the view doesn't mark where the step starts.
+    expect(view.blocks.some(block => block.kind.type === "run" || block.kind.run !== undefined)).toBe(false);
     const pushed = notices.slice(before.notices);
     expect(pushed).toHaveLength(1);
     expect(pushed[0].title("en")).toBe("Send the prompt to the Terminal agent");
@@ -2996,5 +3020,529 @@ test("Skills from history SK-11 (decision 0072) the Learned note with Undo and S
       if (shots) await page.screenshot({ path: join(shots, "skill-note-390-en-light-undone.png"), animations: "disabled" });
       await context.close();
     });
+  } finally { await browser.close(); }
+}, 180_000);
+
+// Decision 0074, one status at a time (ST): the header line is the live status; the chat keeps its messages and the cards that need the person.
+const traceRows = (view: View) => view.blocks.filter(block => block.kind.type === "thinking")
+  .map(block => block.kind.trace as { entries: { invocation?: { purpose: string; outcome: Record<string, unknown> } }[]; completedAt?: number });
+const runningSteps = (view: View) => traceRows(view).flatMap(trace => trace.entries.flatMap(entry => entry.invocation && "running" in entry.invocation.outcome ? [entry.invocation.purpose] : []));
+
+test("Status ST-02 (decision 0074) until the running request's message is written, the view ends where it starts (with the gate); never without it", async () => {
+  const { transcript } = await import("../../../../../packages/agent/src/adapters/linux/transcript");
+  const at = Date.now();
+  expect(transcript([], { steps: new Map(), runs: true, startedAt: at }).blocks.map(block => (block as { kind: unknown }).kind)).toEqual([{ type: "run", run: "start" }]);
+  expect(transcript([], { steps: new Map(), startedAt: at }).blocks).toEqual([]);
+  expect(transcript([], { steps: new Map(), runs: true }).blocks).toEqual([]);
+});
+
+test("Status ST-01 (decision 0074, no gate) a step during which the Host writes its unlock line and card ends like any other: none stays running after its result", async () => {
+  await fixture({ rich: true, follow: true, planning: true, unlock: true }, async ({ api, bridge, chat }) => {
+    let mac!: Bridge;
+    const screen = lockScreen(() => mac), desk = desktop();
+    mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));
+    const id = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+    // The Mac is locked: the step waits on the unlock card; saving the password lets the Host unlock it, write its line and answer the card.
+    const asking = chat([call("observe", { purpose: "Check if Terminal Copilot is ready", screenshot: false }), call("act", { purpose: "Type the note", action: "type", text: "Buy milk" })],
+      { conversation: id, answer: () => undefined });
+    await poll(() => viewOf(api, id), view => !!(view as View & { pendingPrompt?: unknown }).pendingPrompt, "the unlock card");
+    expect((await api("/api/computer/agent/unlock/password", "POST", { password: macPassword })).status).toBe(200);
+    await asking;
+    const view = await poll(() => viewOf(api, id), view => !view.busy, "the end of the request");
+    expect(said(view).map(item => (item.followThrough as { kind: string }).kind)).toEqual(["unlocked"]);
+    expect(runningSteps(view)).toEqual([]);
+    expect(traceRows(view).every(trace => typeof trace.completedAt === "number")).toBe(true);
+    expect(traceRows(view).flatMap(trace => trace.entries.flatMap(entry => entry.invocation ? [entry.invocation.purpose] : []))).toEqual(["Check if Terminal Copilot is ready", "Type the note"]);
+  });
+}, 60_000);
+
+type Page = import("../../../../../apps/linux/node_modules/playwright-core").Page;
+type Browser = import("../../../../../apps/linux/node_modules/playwright-core").Browser;
+const statusGates = (clear: boolean) => ({ OPENOX_AGENT_PRESENCE: "1", OPENOX_QUICK_ANSWERS: "1", OPENOX_CLEAR_STATUS: clear ? "1" : "0" });
+/** Runs `work` with extra gates the fixture doesn't set, restoring them after. */
+async function withGates(gates: Record<string, string>, work: () => Promise<void>) {
+  const prior = Object.fromEntries(Object.keys(gates).map(key => [key, process.env[key]]));
+  Object.assign(process.env, gates);
+  try { await work(); } finally { for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+}
+async function statusPage(browser: Browser, origin: string, localCookie: string, width: number, language: "en" | "zh-Hans", colorScheme: "light" | "dark") {
+  const [name, ...value] = localCookie.split("=");
+  const context = await browser.newContext({ viewport: { width, height: 844 }, serviceWorkers: "block", colorScheme, ...width < 600 ? { hasTouch: true, isMobile: true } : {} });
+  await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+  const page = await context.newPage();
+  await page.goto(origin); await page.evaluate(lang => localStorage.setItem("ox.language", lang), language); await page.reload();
+  const start = page.getByTestId("onboarding-start");
+  if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+  return { context, page };
+}
+const askChat52 = "Yes wait until it completed and then send the prompt", askTests = "Run the tests in Terminal and tell me how it goes", askPlain = "What's on my calendar tomorrow?";
+const statusReply52 = "I'm waiting for your Terminal Copilot to finish its current build task. As soon as it's ready, I'll send the prompt and let you know here.";
+const statusReplyTests = "The tests are running in Terminal. I'll tell you when they finish.";
+/** The scripts: chat 52's request (a locked Mac, then a follow-through), a Terminal command with a progress update and the Run a command card, a plain question. */
+function statusScripts(scripted: Map<string, object>) {
+  const prompt = "Investigate the screen-sharing flicker in my recording";
+  scripted.set(askChat52, {
+    calls: [call("observe", { purpose: "Check if Terminal Copilot is ready", screenshot: false }),
+      followThrough({ name: "Send the flicker investigation prompt to Terminal Copilot", deadline: undefined, condition: `${never()} The Copilot is idle`,
+        prompt: `Type "${prompt}" into Terminal and press Return`, asked: { app: "Terminal", text: prompt, key: "Enter" } })],
+    waits: { 0: 2_500, 1: 1_500 }, say: statusReply52 });
+  scripted.set(askTests, {
+    calls: [call("open_app", { purpose: "Open Terminal", app: "Terminal" }), call("observe", { purpose: "Look at Terminal", screenshot: false }),
+      { name: "execute", arguments: { purpose: "Tell you what's next", source: 'await ox.user.progress({ purpose: "Update", message: "Terminal is open. Starting the tests now." }); return "ok";' } },
+      call("act", { purpose: "Type the test command", action: "type", target: { element: "t1" }, text: "bun test" }),
+      call("act", { purpose: "Run the tests", action: "press", key: "Enter" })],
+    waits: { 3: 1_800 }, say: statusReplyTests });
+  scripted.set(askPlain, { calls: [], waits: { 0: 2_000 }, think: "They ask about tomorrow; the calendar is clear.", say: "Nothing yet, tomorrow is clear. Want me to keep it free for you or add something?", drip: 150 });
+}
+async function sendFromBox(page: Page, text: string) {
+  await page.getByTestId("composer-input").fill(text);
+  await page.getByTestId("send").click();
+}
+const headerLine = (page: Page) => page.getByTestId("agent-presence-status").innerText().catch(() => "");
+const typing = (page: Page) => page.locator('[data-testid="working"]').count();
+/** The transcript's rows in order, by kind, for the order checks. */
+const rowsOf = (page: Page) => page.evaluate(() => [...document.querySelectorAll('[data-testid="transcript"] > *')].map(element => {
+  const id = element.querySelector(':scope > [data-testid="follow-note"]') ? "follow-note"
+    : element.getAttribute("data-testid") ?? element.querySelector("[data-testid]")?.getAttribute("data-testid") ?? element.className;
+  return `${id}:${(element as HTMLElement).innerText.split("\n")[0]!.slice(0, 40)}`;
+}).filter(row => !row.startsWith("turn-spacer")));
+
+test("Status UI ST-01/02/03/04 (decision 0074) on a phone: Thinking and one •••; Waiting for you with the card; then one steps row per request with the answered cards and the unlock line in it, progress updates as messages, cards after the reply; no ••• while the reply is written", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const shots = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    await withGates(statusGates(true), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, fast: true, until: true }, async ({ host, origin, api, localCookie, scripted, bridge }) => {
+      let mac!: Bridge;
+      const screen = lockScreen(() => mac), desk = desktop();
+      mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));
+      statusScripts(scripted);
+      const { context, page } = await statusPage(browser, origin, localCookie, 390, "en", "light");
+      const main = ((await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+      await page.goto(`${origin}/#/c/${main}`); await page.reload();
+      const shot = async (file: string) => { if (shots) await page.screenshot({ path: join(shots, file), animations: "disabled" }); };
+      const idle = () => poll(() => viewOf(api, main), view => !view.busy, "the end of the request", 30_000);
+
+      // ST-02: thinking, then a step: the header says so, the chat has one •••, no step rows.
+      await sendFromBox(page, askChat52);
+      await poll(() => headerLine(page), line => line === "Thinking", "Thinking");
+      expect(await typing(page)).toBe(1);
+      expect(await page.locator('[data-testid="working"]').getAttribute("class")).toContain("typing");
+      expect(await page.getByTestId("activity").count()).toBe(0);
+      await shot("st-thinking-390.png");
+      // ST-03: the unlock card: Waiting for you, no •••.
+      const card = page.getByTestId("pending-unlock");
+      await card.waitFor({ timeout: 15_000 });
+      await poll(() => headerLine(page), line => line === "Waiting for you", "Waiting for you");
+      expect(await typing(page)).toBe(0);
+      expect(await page.getByTestId("activity").count()).toBe(0);
+      await shot("st-card-390.png");
+      await card.getByTestId("unlock-save").click();
+      const dialog = page.getByTestId("unlock-dialog");
+      await dialog.getByTestId("unlock-password").fill(macPassword);
+      await dialog.getByTestId("dialog-confirm").click();
+      await card.waitFor({ state: "detached", timeout: 15_000 });
+      // Still working: the Host's unlock line and the answered card aren't rows in the chat.
+      expect((await viewOf(api, main)).busy).toBe(true);
+      expect(await typing(page)).toBe(1);
+      expect(await page.getByTestId("follow-note").count()).toBe(0);
+      expect(await page.getByTestId("resolved-unlock").count()).toBe(0);
+      await idle();
+      await page.getByText(statusReply52).waitFor();
+      expect(await headerLine(page)).toBe("");
+      expect(await typing(page)).toBe(0);
+      expect((await rowsOf(page)).map(row => row.split(":")[0])).toEqual(["user-message", "activity", "agent-message", "schedule-card"]);
+      expect(await page.getByTestId("activity-toggle").innerText()).toBe("Activity · 2 steps");
+      expect(await page.getByTestId("follow-note").count()).toBe(0);
+      expect(await page.getByTestId("resolved-unlock").count()).toBe(0);
+      await shot("st-done-390.png");
+      // Its steps: the step, the Host's unlock line, the answered card, the follow-through.
+      await page.getByTestId("activity-toggle").click();
+      const steps = page.locator(".activity-steps > .step");
+      await steps.first().waitFor();
+      const listed = await steps.allInnerTexts();
+      expect(listed).toHaveLength(4);
+      expect(listed[0]).toContain("Check if Terminal Copilot is ready");
+      expect(listed[1]).toContain(`Unlocked ${hostName} with your saved password`);
+      expect(listed[2]).toContain(`Unlock ${hostName}`);
+      expect(listed[2]).toContain("Unlocked");
+      expect(listed[3]).toContain("Schedule create");
+      await shot("st-steps-390.png");
+      await page.getByTestId("activity-toggle").click();
+
+      // ST-04: a progress update is a message; the Run a command card; one steps row counting all five steps.
+      await sendFromBox(page, askTests);
+      const progress = page.getByTestId("progress");
+      await progress.waitFor({ timeout: 15_000 });
+      expect(await progress.getAttribute("class")).toContain("markdown");
+      expect(await typing(page)).toBe(1);
+      expect(await page.getByTestId("activity").count()).toBe(1);
+      await shot("st-progress-390.png");
+      await page.getByTestId("pending-approval").waitFor({ timeout: 15_000 });
+      await poll(() => headerLine(page), line => line === "Waiting for you", "Waiting for you");
+      expect(await typing(page)).toBe(0);
+      await shot("st-approval-390.png");
+      const pending = await poll(async () => ((await (await api(`/api/conversations/${main}`)).json()) as { pendingPrompt?: Prompt | null }).pendingPrompt, prompt => !!prompt, "the card");
+      expect((await api(`/api/conversations/${main}/respond`, "POST", { promptId: pending!.id, answer: "Approve once" })).status).toBe(200);
+      await idle();
+      await page.getByText(statusReplyTests).waitFor();
+      expect((await rowsOf(page)).map(row => row.split(":")[0]).slice(4)).toEqual(["user-message", "activity", "agent-message", "agent-message"]);
+      expect(await page.getByTestId("activity-toggle").last().innerText()).toBe("Activity · 5 steps");
+      expect(await page.getByTestId("resolved-approval").count()).toBe(0);
+      await page.getByTestId("activity-toggle").last().click();
+      expect((await page.locator(".activity-steps [data-testid=activity-card]").allInnerTexts()).join(" ")).toContain("Approved");
+      await page.getByTestId("activity-toggle").last().click();
+      await shot("st-done-tests-390.png");
+
+      // ST-02, a message sent from another device: until the Host has written it (it first gathers memory and skills, slowed here), the chat shows where
+      // the new request starts: the earlier requests keep their steps rows, with one ••• after them.
+      const profile = host.profile as unknown as { turnState: (...args: unknown[]) => Promise<unknown> };
+      const turnState = profile.turnState.bind(profile);
+      profile.turnState = async (...args: unknown[]) => { await Bun.sleep(2_000); return turnState(...args); };
+      scripted.set("Anything new in my inbox?", { calls: [scheduleCall("list")], say: "No new mail." });
+      const before = (await rowsOf(page)).map(row => row.split(":")[0]);
+      try {
+        // The Host answers once it has written the message, so the chat is looked at meanwhile.
+        const sent = api(`/api/conversations/${main}/messages`, "POST", { text: "Anything new in my inbox?", requestId: crypto.randomUUID() });
+        await poll(() => typing(page), count => count === 1, "one ••• for the other device's message", 1_500);
+        expect((await rowsOf(page)).map(row => row.split(":")[0])).toEqual([...before, "working"]);
+        const waiting = await viewOf(api, main);
+        expect(waiting.blocks.filter(block => block.kind.type === "userText")).toHaveLength(2);
+        expect(waiting.blocks.at(-1)!.kind).toEqual({ type: "run", run: "start" });
+        expect((await sent).status).toBe(202);
+      } finally { delete (profile as { turnState?: unknown }).turnState; }
+      await idle();
+      await page.getByText("No new mail.").waitFor();
+      expect(await page.getByTestId("activity").count()).toBe(3);
+
+      // ST-01 (the header) and ST-02 (writing): a plain question (the model thinks, then answers) says Thinking, not an old step; the request before keeps its
+      // steps row as it's sent; while the reply is written there's no •••; no steps row for it, as it took no steps.
+      await sendFromBox(page, askPlain);
+      expect(await typing(page)).toBe(1);
+      expect(await page.getByTestId("activity").count()).toBe(3);
+      await poll(() => headerLine(page), line => line === "Thinking", "Thinking for the next question");
+      expect(await typing(page)).toBe(1);
+      expect(await page.getByTestId("activity").count()).toBe(3);
+      await page.getByText("Nothing yet,", { exact: false }).waitFor({ timeout: 15_000 });
+      expect((await viewOf(api, main)).busy).toBe(true);
+      expect(await typing(page)).toBe(0);
+      await idle();
+      expect(traceRows(await viewOf(api, main)).at(-1)!.entries.some(entry => !entry.invocation)).toBe(true);
+      await poll(() => headerLine(page), line => line === "", "the header once it's done");
+      expect(await page.getByTestId("activity").count()).toBe(3);
+      expect((await viewOf(api, main)).blocks.some(block => block.kind.type === "run")).toBe(false);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await context.close();
+    }));
+  } finally { await browser.close(); }
+}, 240_000);
+
+test("Status UI ST-05/06 (decision 0074) a quiet check's lines stay lines, with their buttons; a follow-through's own step is a request of its own, with its own steps row", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const shots = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    await withGates(statusGates(true), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, until: true }, async ({ origin, api, local, localCookie, flags, scripted, bridge }) => {
+      let mac!: Bridge;
+      const screen = lockScreen(() => mac), desk = desktop();
+      mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));
+      // The step waits before its first reply, so the chat shows where it starts before it shows anything.
+      const final = encoded({ nonce: "final", calls: [call("open_app", { purpose: "Open QA Notes", app: "QA Notes" }), call("act", { purpose: "Type it", action: "type", text: "Done" })],
+        waits: { 0: 2_000 }, say: "Done is in your notes." });
+      scripted.set("Once the export finishes, write Done in my notes", { calls: [followThrough({ name: "Write Done when the export finishes", condition: `${encoded({ nonce: "check",
+        calls: [call("observe", { screenshot: false })], when: "done", then: [call("observe", { screenshot: false }), scheduleCall("complete")] })} The export finished`,
+        prompt: `${final} Write Done in QA Notes` })], say: "I'll write Done in your notes once the export finishes, and tell you here." });
+      const { context, page } = await statusPage(browser, origin, localCookie, 390, "en", "light");
+      const main = ((await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+      await page.goto(`${origin}/#/c/${main}`); await page.reload();
+      await sendFromBox(page, "Once the export finishes, write Done in my notes");
+      await poll(() => viewOf(api, main), view => !view.busy && plain(view.messages.at(-1)?.content).startsWith("I'll write Done"), "the reply");
+      const id = (((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules)[0]!.id;
+      // ST-05: a quiet check finds the Mac locked, no password saved: its line, with both buttons, after the request.
+      await runNow(api, id);
+      await page.getByTestId("follow-unlock-here").waitFor({ timeout: 15_000 });
+      expect((await rowsOf(page)).map(row => row.split(":")[0])).toEqual(["user-message", "activity", "agent-message", "schedule-card", "follow-note"]);
+      if (shots) await page.screenshot({ path: join(shots, "st-line-390.png"), animations: "disabled" });
+      // ST-05: while the person's next request works (a step, then a slow reply), saving the password lets the check run at once: it unlocks the Mac and
+      // its line arrives during the request; it stays a line (a quiet check's), not one of the request's steps.
+      scripted.set("Anything else on for today?", { calls: [scheduleCall("list")], waits: { 1: 3_000 }, say: "Nothing else today." });
+      await sendFromBox(page, "Anything else on for today?");
+      await poll(() => viewOf(api, main), view => view.busy && view.blocks.findLastIndex(block => block.kind.type === "thinking")
+        > view.blocks.findLastIndex(block => block.kind.type === "userText"), "the request's step", 15_000);
+      expect((await local("/api/computer/agent/unlock/password", "POST", { password: macPassword })).status).toBe(200);
+      await poll(() => viewOf(api, main), view => said(view).some(item => (item.followThrough as { kind: string }).kind === "unlocked"), "the check's unlock line", 15_000);
+      expect((await viewOf(api, main)).busy).toBe(true);
+      await page.getByText("Nothing else today.").waitFor({ timeout: 15_000 });
+      await poll(() => viewOf(api, main), view => !view.busy, "the end of the request", 15_000);
+      await page.waitForTimeout(400);
+      expect((await rowsOf(page)).map(row => row.split(":")[0]).slice(5)).toEqual(["user-message", "activity", "follow-note", "agent-message"]);
+      expect(await page.getByTestId("activity-toggle").last().innerText()).toBe("Activity · 1 step");
+      // ST-06: it finds the export done at the next check, and its step runs in the chat.
+      flags.add("done");
+      await runNow(api, id);
+      const started = await poll(() => viewOf(api, main), view => view.busy && view.blocks.at(-1)?.kind.type === "run", "the step's start", 30_000);
+      expect(started.blocks.at(-1)!.kind.run).toBe("continuation");
+      // While it starts, the earlier request's steps row stays, and the chat shows one •••.
+      await poll(() => typing(page), count => count === 1, "the ••• as the step starts", 1_800);
+      expect(await page.getByTestId("activity-toggle").first().innerText()).toBe("Activity · 1 step");
+      await poll(() => rowOf(api, id), row => row.state === "completed", "the follow-through's step", 30_000);
+      await poll(() => viewOf(api, main), view => !view.busy && plain(view.messages.at(-1)?.content).startsWith("Done is in"), "its reply");
+      const view = await viewOf(api, main);
+      expect(view.blocks.filter(block => block.kind.run === "continuation")).toHaveLength(1);
+      expect(said(view).map(item => [(item.followThrough as { kind: string }).kind, (item.followThrough as { quiet?: number }).quiet])).toEqual([["blocked", undefined], ["unlocked", 1]]);
+      expect(view.blocks.some(block => block.kind.type === "run")).toBe(false);
+      await page.getByText("Done is in your notes.").waitFor({ timeout: 15_000 });
+      await page.waitForTimeout(500);
+      // The quiet check's unlock line is between requests, so it stays a line; the step's own row and reply come after it.
+      const rows = (await rowsOf(page)).map(row => row.split(":")[0]);
+      expect(rows.slice(0, 5)).toEqual(["user-message", "activity", "agent-message", "schedule-card", "follow-note"]);
+      expect(rows.slice(5)).toEqual(["user-message", "activity", "follow-note", "agent-message", "activity", "agent-message"]);
+      expect(await page.getByTestId("activity-toggle").first().innerText()).toBe("Activity · 1 step");
+      expect(await page.getByTestId("activity-toggle").last().innerText()).toBe("Activity · 2 steps");
+      if (shots) await page.screenshot({ path: join(shots, "st-own-step-390.png"), animations: "disabled" });
+      await context.close();
+    }));
+  } finally { await browser.close(); }
+}, 180_000);
+
+test("Status UI ST-07 (decision 0074) a failed request keeps its failure message and a stopped one says Stopped, each after its steps row; an answered question with choices stays; an unlock line written before the gate stays a line between requests", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const shots = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    await withGates(statusGates(true), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, until: true }, async ({ host, origin, api, local, localCookie, scripted, bridge }) => {
+      let mac!: Bridge;
+      const screen = lockScreen(() => mac), desk = desktop();
+      mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));
+      screen.unlock();
+      const { context, page } = await statusPage(browser, origin, localCookie, 390, "en", "light");
+      const main = ((await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+      await page.goto(`${origin}/#/c/${main}`); await page.reload();
+      const shot = async (file: string) => { if (shots) await page.screenshot({ path: join(shots, file), animations: "disabled" }); };
+      const lastRequest = async () => { const rows = (await rowsOf(page)).map(row => row.split(":")[0]!); return rows.slice(rows.lastIndexOf("user-message")); };
+      const look = call("observe", { purpose: "Look at Terminal", screenshot: false });
+
+      // A request that fails after a step: its steps row, then the failure message.
+      scripted.set("Check Terminal for errors", { calls: [look], fail: "The model refused the request." });
+      await sendFromBox(page, "Check Terminal for errors");
+      await poll(() => viewOf(api, main), view => !view.busy && traceRows(view).length > 0, "the failure", 30_000);
+      await page.getByTestId("run-error").waitFor({ timeout: 10_000 });
+      expect(await lastRequest()).toEqual(["user-message", "activity", "agent-failure"]);
+      expect(await page.getByTestId("activity-toggle").last().innerText()).toBe("Activity · 1 step");
+      expect(await headerLine(page)).toBe("");
+      expect(await typing(page)).toBe(0);
+      await shot("st-failed-390.png");
+
+      // A request stopped while the agent thinks after its first step: its steps row, then Stopped.
+      scripted.set("Look at the build twice", { calls: [call("observe", { purpose: "Look at the build", screenshot: false }), call("observe", { purpose: "Look again", screenshot: false })],
+        waits: { 1: 10_000 }, say: "Done." });
+      await sendFromBox(page, "Look at the build twice");
+      await poll(() => viewOf(api, main), view => view.busy && traceRows(view).at(-1)?.entries.some(entry => entry.invocation?.purpose === "Look at the build"
+        && !("running" in entry.invocation.outcome)) === true, "the first step", 15_000);
+      expect((await api(`/api/conversations/${main}/stop`, "POST")).status).toBeLessThan(300);
+      await poll(() => viewOf(api, main), view => !view.busy, "the stop", 15_000);
+      await poll(lastRequest, rows => rows.join() === ["user-message", "activity", "agent-failure"].join(), "Stopped after the steps row", 5_000);
+      expect(await page.getByTestId("agent-failure").last().innerText()).toBe("Stopped.");
+      expect(await page.getByTestId("activity-toggle").last().innerText()).toBe("Activity · 1 step");
+      await shot("st-stopped-390.png");
+
+      // A question with choices: while it waits, Waiting for you and no •••; once answered, it stays in the chat, after the steps row.
+      scripted.set("Run my tests", { calls: [{ name: "execute", arguments: { purpose: "Ask which tests", source: 'return await ox.user.choose({ purpose: "Ask which tests", body: "Which tests should I run?", options: ["Unit tests", "All tests"] });' } }],
+        say: "Running all the tests now." });
+      await sendFromBox(page, "Run my tests");
+      const choice = page.getByTestId("pending-choice");
+      await choice.waitFor({ timeout: 15_000 });
+      await poll(() => headerLine(page), line => line === "Waiting for you", "Waiting for you");
+      expect(await typing(page)).toBe(0);
+      await choice.getByTestId("choice-option").filter({ hasText: "All tests" }).click();
+      await poll(() => viewOf(api, main), view => !view.busy && plain(view.messages.at(-1)?.content) === "Running all the tests now.", "the reply", 15_000);
+      await page.getByText("Running all the tests now.").waitFor();
+      expect(await lastRequest()).toEqual(["user-message", "activity", "resolved-choice", "agent-message"]);
+      expect(await page.getByTestId("resolved-choice").innerText()).toContain("All tests");
+      await shot("st-choice-390.png");
+
+      // A follow-through's check unlocks the Mac with the saved password while the gate is off (so its line isn't marked as a check's, like the lines in
+      // chats from before it): the line comes after the request that set it up, so it stays a line, not one of that request's steps.
+      const check = encoded({ nonce: "check", calls: [call("observe", { screenshot: false })] });
+      scripted.set("When the build finishes, tell me", { calls: [followThrough({ name: "Tell me when the build finishes", condition: `${check} The build finished`,
+        prompt: "Tell the person the build finished" })], say: "I'll tell you here when the build finishes." });
+      await sendFromBox(page, "When the build finishes, tell me");
+      await poll(() => viewOf(api, main), view => !view.busy && plain(view.messages.at(-1)?.content).startsWith("I'll tell you here"), "the reply", 15_000);
+      const id = (((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules)[0]!.id;
+      screen.lock();
+      expect((await local("/api/computer/agent/unlock/password", "POST", { password: macPassword })).status).toBe(200);
+      process.env.OPENOX_CLEAR_STATUS = "0";
+      try {
+        await runNow(api, id);
+        await poll(() => viewOf(api, main), view => said(view).some(item => (item.followThrough as { kind: string }).kind === "unlocked"), "the check's unlock line", 15_000);
+      } finally { process.env.OPENOX_CLEAR_STATUS = "1"; }
+      expect(said(await viewOf(api, main)).map(item => [(item.followThrough as { kind: string }).kind, (item.followThrough as { quiet?: number }).quiet])).toEqual([["unlocked", undefined]]);
+      await page.reload();
+      await page.getByText("I'll tell you here when the build finishes.").waitFor({ timeout: 10_000 });
+      await poll(lastRequest, rows => rows.length === 5, "the request and the line", 5_000);
+      expect(await lastRequest()).toEqual(["user-message", "activity", "agent-message", "schedule-card", "follow-note"]);
+      expect(await page.getByTestId("activity-toggle").last().innerText()).toBe("Activity · 1 step");
+      await shot("st-old-line-390.png");
+
+      // The view holds a chat's latest entries (600), so in a long chat it can start partway through a request: that part is arranged like any other,
+      // its follow-through card included. Here the view is made to start just after that request's message.
+      const profile = host.profile as unknown as { entries: (reference: unknown, limit?: number) => Promise<{ model?: unknown }[]> };
+      const entries = profile.entries.bind(profile);
+      profile.entries = async (reference: unknown, limit?: number) => {
+        const all = await entries(reference, limit), at = all.findLastIndex(entry => JSON.stringify(entry.model ?? []).includes("When the build finishes, tell me"));
+        return all.slice(at + 1);
+      };
+      try {
+        await page.reload();
+        await page.getByText("I'll tell you here when the build finishes.").waitFor({ timeout: 10_000 });
+        await page.waitForTimeout(300);
+        expect((await rowsOf(page)).map(row => row.split(":")[0])).toEqual(["activity", "agent-message", "schedule-card", "follow-note"]);
+      } finally { delete (profile as { entries?: unknown }).entries; }
+      await context.close();
+    }));
+  } finally { await browser.close(); }
+}, 180_000);
+
+test("Status UI ST-09 (decision 0074) with the gate off the chat is as before: the working row, step rows, the answered cards and the unlock line; the header no longer shows an ended step", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    await withGates(statusGates(false), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, fast: true, until: true }, async ({ origin, api, localCookie, scripted, bridge }) => {
+      let mac!: Bridge;
+      const screen = lockScreen(() => mac), desk = desktop();
+      mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));
+      statusScripts(scripted);
+      const { context, page } = await statusPage(browser, origin, localCookie, 390, "en", "light");
+      const main = ((await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+      await page.goto(`${origin}/#/c/${main}`); await page.reload();
+      await sendFromBox(page, askChat52);
+      await page.locator(".working").waitFor({ timeout: 10_000 });
+      const card = page.getByTestId("pending-unlock");
+      await card.waitFor({ timeout: 15_000 });
+      expect(await headerLine(page)).not.toBe("Waiting for you");
+      await card.getByTestId("unlock-save").click();
+      await page.getByTestId("unlock-dialog").getByTestId("unlock-password").fill(macPassword);
+      await page.getByTestId("unlock-dialog").getByTestId("dialog-confirm").click();
+      await poll(() => viewOf(api, main), view => !view.busy, "the end of the request", 30_000);
+      await page.getByText(statusReply52).waitFor();
+      expect(await page.getByTestId("resolved-unlock").count()).toBe(1);
+      expect(await page.getByTestId("follow-note").count()).toBe(1);
+      expect((await rowsOf(page)).map(row => row.split(":")[0])).toEqual(["user-message", "activity", "follow-note", "resolved-unlock", "activity", "schedule-card", "agent-message"]);
+      expect((await viewOf(api, main)).blocks.some(block => block.kind.run !== undefined)).toBe(false);
+      await sendFromBox(page, askTests);
+      await page.getByTestId("pending-approval").waitFor({ timeout: 15_000 });
+      expect(await page.locator(".progress-line").count()).toBe(1);
+      // The app shell on a phone, with or without the gate. A drag that starts on a waiting card is the person's: the list stays where they took it.
+      const away = () => page.evaluate(() => { const list = document.querySelector('[data-testid="transcript"]')!.parentElement!; return list.scrollHeight - list.clientHeight - list.scrollTop; });
+      const moveList = (by: number) => page.evaluate(by => { document.querySelector('[data-testid="transcript"]')!.parentElement!.scrollTop += by; }, by);
+      await poll(away, value => value <= 2, "the list at the newest message");
+      // The finger lands on the card, drags the list up, and lifts.
+      const touch = (type: string, dy: number) => page.evaluate(([type, dy]) => {
+        const card = document.querySelector('[data-testid="pending-approval"]')!, box = card.getBoundingClientRect();
+        const point = new Touch({ identifier: 7, target: card, clientX: box.left + 24, clientY: box.top + 12 + dy });
+        card.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: type === "touchend" ? [] : [point], changedTouches: [point] }));
+      }, [type, dy] as const);
+      await touch("touchstart", 0);
+      await moveList(-240);
+      await touch("touchmove", 190);
+      await touch("touchend", 190);
+      await page.waitForTimeout(400);
+      expect(await away()).toBeGreaterThan(150);
+      // Back at the newest message, a tap on Approve once keeps the list there until a second after the request ends. A report of a position the list had at
+      // its newest message a moment ago (WebKit's, on the iPhone; replayed here) goes back to the newest; any other move is the person's, and stays.
+      await moveList(100_000);
+      await poll(away, value => value <= 2, "the list back at the newest message");
+      await page.evaluate(() => { const list = document.querySelector('[data-testid="transcript"]')!.parentElement!, seen: number[] = [];
+        (window as unknown as { seen: number[] }).seen = seen; list.addEventListener("scroll", () => seen.push(list.scrollTop)); });
+      await page.getByTestId("pending-approval").getByRole("button", { name: "Approve once" }).tap();
+      await poll(() => viewOf(api, main), view => !view.busy, "the end of the request", 30_000);
+      await page.getByTestId("resolved-approval").waitFor({ timeout: 10_000 });
+      await poll(() => headerLine(page), line => line === "", "the page showing the request done");
+      const earlier = await page.evaluate(() => { const list = document.querySelector('[data-testid="transcript"]')!.parentElement!;
+        return (window as unknown as { seen: number[] }).seen.filter(top => top < list.scrollTop - 2).at(-1); });
+      expect(earlier).toBeNumber();
+      await page.evaluate(top => { document.querySelector('[data-testid="transcript"]')!.parentElement!.scrollTop = top; }, earlier!);
+      await poll(away, value => value <= 2, "the list put back at the newest message", 600);
+      await moveList(-150);
+      await page.waitForTimeout(300);
+      expect(await away()).toBeGreaterThan(100);
+      // ST-01: the next question's header reads Thinking, not the first request's ended step.
+      await sendFromBox(page, askPlain);
+      await poll(() => headerLine(page), line => line === "Thinking", "Thinking for the next question");
+      await poll(() => viewOf(api, main), view => !view.busy, "the end of the request", 30_000);
+      await poll(() => headerLine(page), line => line === "", "the page showing the request done");
+
+      // A second card that arrives while the list is pinned after the first one ends the pin, so it shows from its top: a report of an earlier position then
+      // stands like any move.
+      scripted.set("Run the tests twice", { calls: [call("open_app", { purpose: "Open Terminal", app: "Terminal" }), call("observe", { purpose: "Look at Terminal", screenshot: false }),
+        call("act", { purpose: "Type the test command", action: "type", target: { element: "t1" }, text: "bun test" }), call("act", { purpose: "Run the tests", action: "press", key: "Enter" }),
+        call("act", { purpose: "Type it again", action: "type", target: { element: "t1" }, text: "bun test" }), call("act", { purpose: "Run them again", action: "press", key: "Enter" })],
+        say: "Both runs are going." });
+      await sendFromBox(page, "Run the tests twice");
+      const firstCard = await poll(async () => ((await (await api(`/api/conversations/${main}`)).json()) as { pendingPrompt?: Prompt | null }).pendingPrompt, prompt => !!prompt, "the first card");
+      await page.getByTestId("pending-approval").waitFor({ timeout: 15_000 });
+      await poll(away, value => value <= 2, "the list at the first card");
+      await page.evaluate(() => { (window as unknown as { seen: number[] }).seen.length = 0; });
+      await page.getByTestId("pending-approval").getByRole("button", { name: "Approve once" }).tap();
+      await poll(async () => ((await (await api(`/api/conversations/${main}`)).json()) as { pendingPrompt?: Prompt | null }).pendingPrompt, prompt => !!prompt && prompt.id !== firstCard!.id, "the second card");
+      await page.getByTestId("pending-approval").waitFor({ timeout: 10_000 });
+      await page.waitForTimeout(700);
+      const before = await page.evaluate(() => { const list = document.querySelector('[data-testid="transcript"]')!.parentElement!;
+        return (window as unknown as { seen: number[] }).seen.filter(top => top < list.scrollTop - 2).at(-1); });
+      expect(before).toBeNumber();
+      await page.evaluate(top => { document.querySelector('[data-testid="transcript"]')!.parentElement!.scrollTop = top; }, before!);
+      await page.waitForTimeout(400);
+      expect(await away()).toBeGreaterThan(2);
+      const second = ((await (await api(`/api/conversations/${main}`)).json()) as { pendingPrompt?: Prompt | null }).pendingPrompt!;
+      expect((await api(`/api/conversations/${main}/respond`, "POST", { promptId: second.id, answer: "Approve once" })).status).toBe(200);
+      await poll(() => viewOf(api, main), view => !view.busy, "the end of the request", 30_000);
+      await context.close();
+    }));
+  } finally { await browser.close(); }
+}, 180_000);
+
+test("Status UI ST-10 (decision 0074) chat 52's request reads the same on a desktop and on a phone in Chinese, dark: the header, the card, one •••, then one steps row", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const shots = process.env.OPENOX_TEST_ARTIFACTS;
+  try {
+    for (const [width, language, scheme, words] of [[1280, "en", "light", { thinking: "Thinking", waiting: "Waiting for you", steps: "Activity · 2 steps" }],
+      [390, "zh-Hans", "dark", { thinking: "正在想", waiting: "等你操作", steps: "处理过程 · 2 个步骤" }]] as const) {
+      await withGates(statusGates(true), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, fast: true, until: true }, async ({ origin, api, localCookie, scripted, bridge }) => {
+        let mac!: Bridge;
+        const screen = lockScreen(() => mac), desk = desktop();
+        mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? desk(command));
+        statusScripts(scripted);
+        const { context, page } = await statusPage(browser, origin, localCookie, width, language, scheme);
+        const main = ((await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+        await page.goto(`${origin}/#/c/${main}`); await page.reload();
+        // On a desktop the Activity panel opens beside the chat; close it as a person would.
+        const close = page.getByTestId("muse-agent-close");
+        if (width >= 600 && await close.waitFor({ timeout: 3_000 }).then(() => true, () => false)) await close.click();
+        const shot = async (name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}-${width}-${language}-${scheme}.png`), animations: "disabled" }); };
+        await sendFromBox(page, askChat52);
+        await poll(() => headerLine(page), line => line === words.thinking, words.thinking);
+        expect(await typing(page)).toBe(1);
+        await shot("st-thinking");
+        const card = page.getByTestId("pending-unlock");
+        await card.waitFor({ timeout: 15_000 });
+        await poll(() => headerLine(page), line => line === words.waiting, words.waiting);
+        expect(await typing(page)).toBe(0);
+        await shot("st-card");
+        await card.getByTestId("unlock-save").click();
+        await page.getByTestId("unlock-dialog").getByTestId("unlock-password").fill(macPassword);
+        await page.getByTestId("unlock-dialog").getByTestId("dialog-confirm").click();
+        await poll(() => viewOf(api, main), view => !view.busy, "the end of the request", 30_000);
+        await page.getByText(statusReply52).waitFor();
+        expect(await page.getByTestId("activity-toggle").innerText()).toBe(words.steps);
+        expect((await rowsOf(page)).map(row => row.split(":")[0])).toEqual(["user-message", "activity", "agent-message", "schedule-card"]);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await shot("st-done");
+        await page.getByTestId("activity-toggle").click();
+        await page.locator(".activity-steps > .step").first().waitFor();
+        await shot("st-steps");
+        await context.close();
+      }));
+    }
   } finally { await browser.close(); }
 }, 180_000);

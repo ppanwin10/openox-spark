@@ -1557,3 +1557,48 @@ test("Agent presence AP-08 with rich answers on a phone the avatar opens the age
     await page.close();
   } finally { await browser.close(); await stopHost(host); }
 }, 150_000);
+
+test("Status ST-08 (decision 0074) a live page the agent shows stays where it opened, with the ••• after it while the agent works; once done, one steps row after the message, then the page and the reply", async () => {
+  const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1", OPENOX_MUSE_APP_SHELL: "1",
+    OPENOX_CLEAR_STATUS: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_BROWSER_TRUST: "1" });
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await chromium.launch({ headless: true });
+  const origin = `http://127.0.0.1:${host.port}`;
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "block" });
+    await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const pair = await (await api(host, "/api/devices/pairing", { method: "POST" })).json() as { code: string };
+    await page.goto(origin); await page.getByTestId("pair-code").fill(pair.code); await page.getByTestId("pair-name").fill("Status"); await page.getByTestId("pair-submit").click();
+    const start = page.getByTestId("onboarding-start");
+    if (await start.waitFor({ timeout: 5_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+    const id = (await (await api(host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;
+    await page.goto(`${origin}/#/c/${id}`);
+    const script = `const BASE = ${JSON.stringify(base)};\nawait ox.web.browser.navigate({ purpose: "Open the cart", url: BASE + "/cart" });
+await ox.web.browser.showPage({ purpose: "Show you the cart" });\nawait ox.web.browser.navigate({ purpose: "Open the slow page", url: BASE + "/slow" });\nreturn "shown";`;
+    expect((await api(host, `/api/conversations/${id}/messages`, { method: "POST", body: JSON.stringify({ text: `SCRIPT:${Buffer.from(script).toString("base64")}` }) })).status).toBe(202);
+    const after = (first: string, second: string) => page.evaluate(([one, two]) => {
+      const a = document.querySelector(one), b = document.querySelector(two);
+      return !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }, [first, second] as const);
+    // While the slow page loads: the page card where it opened, then one •••; no steps rows.
+    await page.getByTestId("page-card").waitFor({ timeout: 20_000 });
+    expect(((await (await api(host, `/api/conversations/${id}`)).json()) as View).busy).toBe(true);
+    expect(await page.locator('[data-testid="working"].typing').count()).toBe(1);
+    expect(await after('[data-testid="page-card"]', '[data-testid="working"]')).toBe(true);
+    expect(await page.getByTestId("activity").count()).toBe(0);
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "st-page-working-390.png"), animations: "disabled" });
+    for (const until = Date.now() + 30_000; Date.now() < until && ((await (await api(host, `/api/conversations/${id}`)).json()) as View).busy;) await Bun.sleep(100);
+    await page.getByText("RESULT", { exact: false }).waitFor({ timeout: 10_000 });
+    expect(await page.locator('[data-testid="working"]').count()).toBe(0);
+    expect(await page.getByTestId("page-card").count()).toBe(1);
+    expect(await page.getByTestId("activity").count()).toBe(1);
+    expect(await after('[data-testid="user-message"]', '[data-testid="activity"]')).toBe(true);
+    expect(await after('[data-testid="activity"]', '[data-testid="page-card"]')).toBe(true);
+    expect(await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="page-card"]')!, reply = [...document.querySelectorAll(".markdown")].find(element => element.textContent?.includes("RESULT"));
+      return !!reply && !!(card.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING);
+    })).toBe(true);
+    if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "st-page-done-390.png"), animations: "disabled" });
+    await page.close();
+  } finally { await browser.close(); await stopHost(host); }
+}, 120_000);

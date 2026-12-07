@@ -1,6 +1,6 @@
 import { recurrenceText } from "./capabilities";
 import { api, failed, formDialog, privateConnection } from "./client";
-import { h, icon } from "./dom";
+import { h, icon, type IconName } from "./dom";
 import { hostText, t } from "./i18n";
 
 export type Field = { name: string; label: string; secret?: boolean; optional?: boolean; multiline?: boolean };
@@ -50,13 +50,20 @@ async function respond(context: PromptContext, card: HTMLElement, body: Record<s
   return accepted;
 }
 
-function resolved(kind: PromptKind, testID: string) {
+/** An answered card in a few words: its icon, title and answer (decision 0074 lists it among a request's steps). */
+export function answeredCard(kind: PromptKind) {
   const answer = kind.answer === undefined ? t(kind.resolution === "Not recorded" ? "decisionNotRecorded" : "notAnswered")
     : kind.persistentScope === "site" && kind.answer === "Always approve" ? t("ppAllowedSite") : resolvedLabels[kind.answer]?.() ?? hostText(kind.answer);
+  const symbol: IconName = kind.promptKind === "form" ? "key" : kind.page === unlockPage ? "lock" : kind.page === desktopPage ? "monitor" : kind.promptKind === "page" ? "globe" : "shield";
+  return { symbol, title: hostText(kind.title || kind.prompt), answer };
+}
+
+function resolved(kind: PromptKind, testID: string) {
+  const { symbol, title, answer } = answeredCard(kind);
   const approvalReceipt = kind.promptKind === "approval" && (kind.answer !== undefined || (kind.publicWebApproval && kind.resolution === "Not recorded"));
   return h("div", { className: `request-card resolved${approvalReceipt ? " approval-receipt" : ""}`, "data-testid": testID },
-    h("div", { className: "request-head" }, icon(kind.promptKind === "form" ? "key" : kind.page === unlockPage ? "lock" : kind.page === desktopPage ? "monitor" : kind.promptKind === "page" ? "globe" : "shield", 18),
-      h("span", { className: "request-title" }, hostText(kind.title || kind.prompt)), h("span", { className: "request-result" }, answer)),
+    h("div", { className: "request-head" }, icon(symbol, 18),
+      h("span", { className: "request-title" }, title), h("span", { className: "request-result" }, answer)),
     approvalReceipt && kind.publicWebApproval && document.documentElement.hasAttribute("data-muse")
       ? h("p", { className: "request-note" }, hostText(kind.prompt)) : null);
 }

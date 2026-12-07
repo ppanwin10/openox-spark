@@ -28,6 +28,10 @@ export interface LiveTranscript {
   stopMarks?: boolean;
   steps: ReadonlyMap<string, Step[]>;
   prompt?: LivePrompt;
+  /** Decision 0074: mark the first block after a turn the Host continued by itself (a follow-through's own step) with `run: "continuation"`. */
+  runs?: boolean;
+  /** Decision 0074: when the running request started; until its message is written, the view ends with a `run` block so it shows where it starts. */
+  startedAt?: number;
 }
 export type TranscriptMessage = Exclude<Message, AssistantMessage> | (Omit<AssistantMessage, "usage"> & { usage?: AssistantMessage["usage"] });
 
@@ -99,27 +103,41 @@ export function visibleMessageParts(entry: EntryRecord, note?: { schedule?: stri
 }
 
 type Invocation = { id: string; name: string; purpose: string; args: JsonValue; outcome: JsonValue; preview?: JsonValue };
-type Trace = { id: string; createdAt: number; sealedAt?: number; entries: JsonValue[]; invocations: Map<string, Invocation>; nested: Map<string, Invocation[]> };
+/** `shown`: the trace as written into its block, once closed. */
+type Trace = { id: string; createdAt: number; sealedAt?: number; entries: JsonValue[]; invocations: Map<string, Invocation>; nested: Map<string, Invocation[]>;
+  shown?: { entries: JsonValue[]; completedAt?: number } };
+const runningIn = (trace: Trace) => [...trace.invocations.values(), ...[...trace.nested.values()].flat()]
+  .some(invocation => !!invocation.outcome && typeof invocation.outcome === "object" && "running" in invocation.outcome);
 
 class Blocks {
   readonly blocks: JsonValue[] = [];
   private trace?: Trace;
+  /** Every step by its tool call, with its trace: a line or card written during a step closes its trace before the result arrives. */
+  private calls = new Map<string, { invocation: Invocation; trace: Trace }>();
   private content?: { items: JsonValue[] };
   private live: LiveTranscript;
+  private runStart = false;
+  private runSeed = "";
+  private startSeen = false;
   private time = Date.now();
 
   constructor(live: LiveTranscript) { this.live = live; }
 
   private push(seed: string, kind: Record<string, JsonValue>) {
-    this.blocks.push({ id: stableID(seed), createdAt: date(this.time), kind });
+    this.blocks.push({ id: stableID(seed), createdAt: date(this.time), kind: this.marked(kind) });
+  }
+  /** The first block of a turn the Host continued by itself says so. */
+  private marked(kind: Record<string, JsonValue>) {
+    if (!this.runStart) return kind;
+    this.runStart = false;
+    return { ...kind, run: "continuation" };
   }
   private closeTrace() {
     if (!this.trace) return;
-    const running = [...this.trace.invocations.values(), ...[...this.trace.nested.values()].flat()]
-      .some(invocation => !!invocation.outcome && typeof invocation.outcome === "object" && "running" in invocation.outcome);
-    const entries = this.trace.entries;
-    this.blocks.push({ id: this.trace.id, createdAt: date(this.trace.createdAt), kind: { type: "thinking",
-      trace: { entries, ...(running ? {} : { completedAt: date(this.trace.sealedAt ?? this.time) }) } } });
+    const shown: { entries: JsonValue[]; completedAt?: number } = { entries: this.trace.entries,
+      ...(runningIn(this.trace) ? {} : { completedAt: date(this.trace.sealedAt ?? this.time) }) };
+    this.blocks.push({ id: this.trace.id, createdAt: date(this.trace.createdAt), kind: this.marked({ type: "thinking", trace: shown }) });
+    this.trace.shown = shown;
     this.trace = undefined;
   }
   private closeContent() { this.content = undefined; }
@@ -181,6 +199,9 @@ class Blocks {
   }
   user(message: UserMessage, seed: string, record: EntryRecord, note?: { schedule?: string; skill?: { name: string; argument: string }; continuation?: true }, source?: string) {
     this.closeTrace(); this.closeContent();
+    this.runStart = !!note?.continuation && !!this.live.runs;
+    this.runSeed = seed;
+    if (this.live.startedAt !== undefined && (!message.timestamp || message.timestamp >= this.live.startedAt)) this.startSeen = true;
     if (note?.continuation) return;
     const { text, files } = userInput(message, record);
     const input = record.data && typeof record.data === "object" && !Array.isArray(record.data) ? record.data.openoxInput : undefined;
@@ -212,6 +233,7 @@ class Blocks {
           args: { source: source.text }, outcome: { running: {} },
           ...(source.truncated ? { preview: { argumentsTruncated: true, resultTruncated: false, purposeTruncated: false } } : {}) };
         trace.invocations.set(part.id, invocation);
+        this.calls.set(part.id, { invocation, trace });
         trace.entries.push({ kind: "invocation", invocation });
         trace.sealedAt = sealedAt;
         const steps = this.live.steps.get(part.id);
@@ -222,8 +244,7 @@ class Blocks {
     if (message.stopReason === "aborted") this.item(`${seed}:aborted`, { text: "Stopped." }, true);
   }
   result(message: ToolResultMessage, source?: string, aborted = false) {
-    const trace = this.trace;
-    const invocation = trace?.invocations.get(message.toolCallId);
+    const call = this.calls.get(message.toolCallId), trace = call?.trace, invocation = call?.invocation;
     const steps = stepsOf(message.details).map((step): Step => step.status === "running" ? { ...step, status: "error",
       error: "The execution ended before this operation's outcome was recorded. Verify state before retrying." } : step);
     if (trace && invocation) {
@@ -231,6 +252,8 @@ class Blocks {
       invocation.outcome = message.isError ? { failed: { _0: output.text } } : { succeeded: { _0: output.text } };
       if (output.truncated) invocation.preview = { argumentsTruncated: false, resultTruncated: true, purposeTruncated: false };
       this.nested(message.toolCallId, steps, trace);
+      // Its trace closed while it ran: it ends once all its steps have.
+      if (trace.shown && trace.shown.completedAt === undefined && !runningIn(trace)) trace.shown.completedAt = date(trace.sealedAt ?? this.time);
     }
     this.requests(message.toolCallId, steps, false, aborted);
     if (aborted) {
@@ -267,7 +290,15 @@ class Blocks {
     this.closeContent();
   }
   stopped(seed: string) { this.closeTrace(); this.item(`${seed}:aborted`, { text: "Stopped." }, true); }
-  finish() { this.closeTrace(); return this.blocks; }
+  finish() {
+    this.closeTrace();
+    // A turn the Host continued that hasn't shown anything yet still starts here; so does a request whose message isn't written yet.
+    if (this.runStart) this.blocks.push({ id: stableID(`run:${this.runSeed}`), createdAt: date(this.time), kind: this.marked({ type: "run" }) });
+    else if (this.live.runs && this.live.startedAt !== undefined && !this.startSeen) {
+      this.blocks.push({ id: stableID(`run:started:${this.live.startedAt}`), createdAt: date(this.live.startedAt), kind: { type: "run", run: "start" } });
+    }
+    return this.blocks;
+  }
 }
 
 export const assistantSeed = (message: AssistantMessage) => `a:${message.timestamp}`;

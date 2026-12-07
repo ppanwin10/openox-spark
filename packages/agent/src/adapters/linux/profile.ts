@@ -117,6 +117,8 @@ export interface LinuxProfileOptions {
   skillsFromHistory?: boolean;
   /** Decision 0073: follow-throughs wait 24 hours when no limit is given, carry on once a wait lapses, and record the final step the person asked for. */
   followThroughUntilDone?: boolean;
+  /** Decision 0074: the chat's view marks where a follow-through's own step begins. */
+  clearStatus?: boolean;
   /** A line for the Host's log (category, text). */
   onLog?(category: string, line: string): void;
   renderPage?(url: string, code: string | undefined, signal: AbortSignal): Promise<{ url: string; title: string; text: string; result: unknown }>;
@@ -251,6 +253,8 @@ export class LinuxProfile {
   private historySkills?: HistorySkills;
   private continuations = new Map<number, string>();
   private followingUp = new Set<number>();
+  /** Decision 0074: when each chat's running request started. */
+  private readonly sendingSince = new Map<number, number>();
   private turnReads = new Map<number, number>();
   takeContinuation(id: number) { const remaining = this.continuations.get(id); this.continuations.delete(id); return remaining; }
   private sweeper?: ReturnType<typeof setInterval>;
@@ -2002,10 +2006,11 @@ export class LinuxProfile {
     this.continuations.delete(id);
     this.turnReads.delete(id);
     if (origin && "continuation" in origin) this.followingUp.add(id); else this.followingUp.delete(id);
+    this.sendingSince.set(id, Date.now());
     const run = this.run(id, text, attachments, requestID, origin, submission, planning);
     this.sending.set(id, run);
     const settle = () => {
-      if (this.sending.get(id) === run) this.sending.delete(id);
+      if (this.sending.get(id) === run) { this.sending.delete(id); this.sendingSince.delete(id); }
       const live = this.live(id);
       live.running = false;
       live.partial = undefined;
@@ -2227,7 +2232,9 @@ export class LinuxProfile {
     const entries = await this.entries(reference);
     const { blocks, messages } = transcript(entries, { partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
-      toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools, stopMarks: this.options.richAnswers }, await this.messageMarks(id), this.options.retainMovedReferences);
+      toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools, stopMarks: this.options.richAnswers, runs: this.options.clearStatus === true,
+      ...this.options.clearStatus === true && this.sending.has(id) ? { startedAt: this.sendingSince.get(id) } : {} },
+      await this.messageMarks(id), this.options.retainMovedReferences);
     const messageActions = this.options.messageActionsEpoch && !summary.temporary ? await this.messageActionsOwner().project(id, entries, this.options.messageActionsEpoch()) : undefined;
     return { summary, blocks, messages, busy: this.busy(id), pendingPrompt: this.pendingPrompt(id), follow: live.follow,
       error: live.error ?? (!this.busy(id) ? assistantError(messages.at(-1)) : undefined) ?? null,
