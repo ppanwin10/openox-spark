@@ -29,13 +29,19 @@ const replies: Record<string, string> = {
 type View = { busy: boolean; error?: string | null; messages: { role: string; content: unknown }[] };
 type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; mac?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean;
   /** The iPhone app's pickers (build 9): `window.__picks` holds what each pick returns; uploads go to the Host from the page, with progress events. */
-  nativeFiles?: boolean };
+  nativeFiles?: boolean;
+  /** `window.__frames`: how often the shown screen pictures were decoded or drawn elsewhere, and the lock check's copies decoded (at most at once, in all). */
+  watchFrames?: boolean;
+  /** `window.__hold`: while `on`, decoding a picture that isn't shown waits until `release()`. */
+  holdDecodes?: boolean };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> }; modelBase: string;
   api(path: string, method?: string, body?: unknown): Promise<Response>; open(width: number, options?: OpenOptions): Promise<Page>; say(id: number, text: string): Promise<void>;
   /** Decision 0064: what the Host sent the Mac app's bridge, and a message from the bridge to the Host. */
   bridgeMessages: Record<string, unknown>[]; bridgeSend(message: object): void;
   /** Decision 0070: what the synthetic bridge's screen shows: the desktop, a lock screen, or black (a secure screen saver). */
   bridgePicture(kind: "desktop" | "lock" | "black"): void;
+  /** Each picture as the page gets it (the Host passes the JPEG on as base64), and one frame of any bytes sent to each screen being captured. */
+  pictureData(kind: "desktop" | "lock" | "black"): string; bridgeFrame(jpeg: Uint8Array): void;
   /** Decision 0070: like the Mac app, the bridge sends a screen's picture only when it changes (instead of every 150 ms). */
   bridgeStill(on: boolean): void;
   /** Decision 0064: the Host stops answering (its server closes, as when OpenOx quits or the Mac sleeps), and comes back on the same address. */
@@ -225,6 +231,34 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
           haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, appZoom(on: boolean) { calls.zoom.push(on); } }),
           writable: false, configurable: false });
       });
+      if (options.holdDecodes) await context.addInitScript(() => {
+        const hold = { on: false, queued: [] as (() => void)[], release() { for (const run of hold.queued.splice(0)) run(); } };
+        Object.defineProperty(window, "__hold", { value: hold });
+        const decode = HTMLImageElement.prototype.decode;
+        HTMLImageElement.prototype.decode = function (this: HTMLImageElement) {
+          if (!hold.on || this.isConnected) return decode.call(this);
+          return new Promise<void>((resolve, reject) => { hold.queued.push(() => { decode.call(this).then(resolve, reject); }); });
+        };
+      });
+      if (options.watchFrames) await context.addInitScript(() => {
+        const frames = { shownTouched: 0, copies: 0, active: 0, most: 0, holding: false, held: [] as (() => void)[], release() { frames.holding = false; for (const run of frames.held.splice(0)) run(); } };
+        Object.defineProperty(window, "__frames", { value: frames });
+        const shown = (image: unknown) => image instanceof HTMLImageElement && image.isConnected && image.classList.contains("desktop-frame");
+        const decode = HTMLImageElement.prototype.decode;
+        HTMLImageElement.prototype.decode = function (this: HTMLImageElement) {
+          if (shown(this)) { frames.shownTouched++; return decode.call(this); }
+          // The screen's own next picture (decoded before it's shown) isn't the check's copy.
+          if (this.classList.contains("desktop-frame")) return decode.call(this);
+          frames.copies++; frames.active++; frames.most = Math.max(frames.most, frames.active);
+          const run = () => decode.call(this).finally(() => { frames.active--; });
+          return frames.holding ? new Promise<void>((resolve, reject) => { frames.held.push(() => { run().then(resolve, reject); }); }) : run();
+        };
+        const draw = CanvasRenderingContext2D.prototype.drawImage as (...args: unknown[]) => void;
+        CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, ...args: unknown[]) {
+          if (shown(args[0])) frames.shownTouched++;
+          return draw.apply(this, args);
+        } as typeof CanvasRenderingContext2D.prototype.drawImage;
+      });
       // A paired phone sees the Mac's screen on the Computer page; the Mac's own browser sees its local preview.
       const cookie = options.phone ? await (async () => {
         const { code } = await (await api("/api/devices/pairing", "POST")).json() as { code: string };
@@ -248,6 +282,8 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
     await work({ host, origin, browser, mac, ids: { main, sides, spaces }, modelBase: `http://127.0.0.1:${model.port}/v1`, api, open, say,
       bridgeMessages, bridgeSend: message => bridge.send(JSON.stringify(message)),
       bridgePicture: kind => { picture = kind === "lock" ? lockPicture : kind === "black" ? blackPicture : desktopPicture; },
+      pictureData: kind => Buffer.from(kind === "lock" ? lockPicture : kind === "black" ? blackPicture : desktopPicture).toString("base64"),
+      bridgeFrame: jpeg => { for (const { id } of capturing.displays ?? []) bridge.send(framed(id, jpeg)); },
       bridgeStill: on => { still = on; lastSent.clear(); },
       stopHost: () => { server?.stop(true); server = undefined; },
       startHost: async () => { server = await startServer(running, { hostname: "127.0.0.1", port }); await connectBridge(); } });
@@ -909,7 +945,8 @@ test("App shell AS-17 the Computer page's Screen sharing card has no page paddin
         });
         await page.locator('[data-testid="desktop-stage"][data-live="true"]').waitFor();
         await page.waitForTimeout(300);
-        const image = (await page.locator('[data-testid="desktop-stage"] img.desktop-frame').first().boundingBox())!;
+        // Each new picture takes the place of the image element once it's decoded, so its box is read in one step.
+        const image = await page.evaluate(() => { const rect = document.querySelector('[data-testid="desktop-stage"] img.desktop-frame')!.getBoundingClientRect(); return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }; });
         const cx = image.x + image.width / 2, cy = image.y + image.height / 2;
         const fingers = (spread: number) => [{ x: cx, y: cy - 20, id: 0 }, { x: cx, y: cy + 20 + spread, id: 1 }];
         await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: fingers(0) });
@@ -4730,6 +4767,109 @@ async function withMacUnlock(run: () => Promise<void>) {
 }
 const lockedStatus = (extra: object = {}) => ({ ...hello, type: "status", locked: true, ...extra });
 
+test("App shell SS-15 (owner's recording, 12-06) a new frame takes the shown picture's place only once it's decoded, so the screen is never blank between two (on the iPhone, WebKit painted an undecoded picture as nothing); frames that come meanwhile wait, the newest only, and the newest is the one left, also across a rearrangement, while a display that left and came back drops its old one; one that can't be decoded is skipped; one decoded after the Mac locked never shows, and doesn't hold back the frames after it", async () => {
+  await withMacUnlock(async () => {
+    await fixture(true, async ({ open, bridgeSend, bridgePicture, bridgeStill, bridgeFrame, pictureData }) => {
+      const page = await open(390, { hash: "#/computer", phone: true, holdDecodes: true });
+      await page.getByTestId("desktop-stage").waitFor();
+      await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+      type Hold = { on: boolean; queued: unknown[]; release(): void };
+      const src = (kind: "desktop" | "lock" | "black") => `data:image/jpeg;base64,${pictureData(kind)}`;
+      const shown = () => page.evaluate(() => [...document.querySelectorAll<HTMLImageElement>('[data-testid="desktop-stage"] img.desktop-frame')].map(image => image.getAttribute("src") ?? ""));
+      const showing = (expected: string) => page.waitForFunction(value => document.querySelector('[data-testid="desktop-stage"] img.desktop-frame')?.getAttribute("src") === value, expected, { timeout: 5_000 });
+      const hold = (on: boolean) => page.evaluate(value => { (window as unknown as { __hold: Hold }).__hold.on = value; }, on);
+      const queued = () => page.evaluate(() => (window as unknown as { __hold: Hold }).__hold.queued.length);
+      const release = () => page.evaluate(() => { const held = (window as unknown as { __hold: Hold }).__hold; held.on = false; held.release(); });
+      const watch = () => page.evaluate(() => {
+        const seen: string[] = (window as unknown as { __seen: string[] }).__seen = [];
+        new MutationObserver(records => { for (const record of records) for (const node of [record.target, ...record.addedNodes])
+          if (node instanceof HTMLImageElement && node.classList.contains("desktop-frame") && node.isConnected) seen.push(node.getAttribute("src") ?? ""); })
+          .observe(document.querySelector('[data-testid="desktop-stage"]')!, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
+      });
+      const seen = () => page.evaluate(() => (window as unknown as { __seen: string[] }).__seen);
+      expect(await shown()).toEqual([src("desktop")]);
+      // Its next picture can't be decoded yet: the last one stays, and of the frames that keep coming only one is decoded at a time. (The screen is still
+      // first, so no picture of the desktop is on its way when decoding stops.)
+      bridgeStill(true);
+      await page.waitForTimeout(500);
+      await hold(true);
+      bridgeStill(false);
+      bridgePicture("lock");
+      await page.waitForTimeout(900);
+      expect(await shown()).toEqual([src("desktop")]);
+      expect(await queued()).toBe(1);
+      // Then the screen goes still on another picture, sent once: decoded, the held one shows and the newest follows; it's the one left, and the lock
+      // screen frames in between were skipped.
+      bridgeStill(true);
+      bridgePicture("black");
+      await page.waitForTimeout(500);
+      expect(await queued()).toBe(1);
+      await watch();
+      await release();
+      await showing(src("black"));
+      await page.waitForTimeout(400);
+      expect(await seen()).toEqual([src("lock"), src("black")]);
+      expect(await page.locator('[data-testid="desktop-stage"] img.desktop-frame').count()).toBe(1);
+      // A frame the Mac sent that can't be decoded (its header and no picture) is skipped: the last picture stays.
+      bridgeFrame(new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0x84, 0x05, 0xa0, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9]));
+      await page.waitForTimeout(800);
+      expect(await shown()).toEqual([src("black")]);
+      expect(await page.evaluate(() => document.querySelector<HTMLImageElement>('[data-testid="desktop-stage"] img.desktop-frame')!.naturalWidth)).toBeGreaterThan(0);
+      // The displays are rearranged (here, renamed) while one picture is decoded and a newer one waits: the display keeps both, and the newest shows.
+      const page1 = new Uint8Array(await page.screenshot({ type: "jpeg", quality: 60 }));
+      await hold(true);
+      bridgePicture("lock");
+      await page.waitForFunction(() => (window as unknown as { __hold: Hold }).__hold.queued.length === 1, null, { timeout: 5_000 });
+      bridgeFrame(page1);
+      await page.waitForTimeout(300);
+      bridgeSend({ ...hello, type: "status", displays: displays.map(display => ({ ...display, name: `${display.name} (renamed)` })) });
+      await page.waitForTimeout(500);
+      await release();
+      await showing(`data:image/jpeg;base64,${Buffer.from(page1).toString("base64")}`);
+      // Its display leaves the arrangement and comes back (macOS reconfiguring its displays) while a picture of it is decoded: that picture is from
+      // before, so it's dropped, and the first one since stays.
+      const page3 = new Uint8Array(await page.screenshot({ type: "jpeg", quality: 50 }));
+      await hold(true);
+      bridgePicture("desktop");
+      await page.waitForFunction(() => (window as unknown as { __hold: Hold }).__hold.queued.length === 1, null, { timeout: 5_000 });
+      bridgeSend({ ...hello, type: "status", displays: [] });
+      await page.waitForTimeout(400);
+      bridgeSend({ ...hello, type: "status" });
+      await page.waitForTimeout(400);
+      bridgeFrame(page3);
+      await showing(`data:image/jpeg;base64,${Buffer.from(page3).toString("base64")}`);
+      await release();
+      await page.waitForTimeout(600);
+      expect(await shown()).toEqual([`data:image/jpeg;base64,${Buffer.from(page3).toString("base64")}`]);
+      bridgePicture("lock");
+      await showing(src("lock"));
+      // A picture of its desktop still being decoded as the Mac locks never shows: the screen is cleared, its lock screen comes, and the desktop's picture,
+      // decoded only then, is dropped.
+      bridgeStill(false);
+      await hold(true);
+      bridgePicture("desktop");
+      await page.waitForFunction(() => (window as unknown as { __hold: Hold }).__hold.queued.length > 0, null, { timeout: 5_000 });
+      await watch();
+      bridgeSend(lockedStatus());
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="desktop-stage"] img.desktop-frame')].every(image => !image.getAttribute("src")), null, { timeout: 700 });
+      bridgeStill(true);
+      bridgePicture("lock");
+      await page.getByTestId("desktop-bar-unlock").waitFor({ timeout: 5_000 });
+      await showing(src("lock"));
+      expect(await queued()).toBeGreaterThan(0);
+      // One more picture comes while the desktop's is still being decoded: it isn't lost behind it.
+      const page2 = new Uint8Array(await page.screenshot({ type: "jpeg", quality: 60 }));
+      bridgeFrame(page2);
+      await page.waitForTimeout(400);
+      await release();
+      await showing(`data:image/jpeg;base64,${Buffer.from(page2).toString("base64")}`);
+      await page.waitForTimeout(500);
+      expect((await seen()).filter(value => value === src("desktop"))).toEqual([]);
+      await page.context().close();
+    });
+  });
+}, 60_000);
+
 test("App shell LS-01/02/09 with the gate on, a locked Mac keeps its picture for the devices watching it, and one whose displays sleep is woken for them, at most every 20 s; with the gate off its picture stops and the panel shows, as before", async () => {
   await withMacUnlock(async () => {
     await fixture(true, async ({ open, bridgeMessages, bridgeSend, bridgePicture }) => {
@@ -4875,6 +5015,73 @@ test("App shell LS-03c like the Mac app, the lock screen is sent once (it doesn'
     });
   });
 }, 90_000);
+
+test("App shell LS-16 (owner's recording, 12-06) while a locked Mac's lock screen streams, the check for a lit or black picture reads its own copy of the newest frame, never the picture shown (on the iPhone that made WebKit paint it blank with every frame), one check at a time; 3 s of black still brings the panel, and the lock screen the picture", async () => {
+  await withMacUnlock(async () => {
+    await fixture(true, async ({ open, bridgeSend, bridgePicture, bridgeStill }) => {
+      const page = await open(390, { hash: "#/computer", phone: true, watchFrames: true });
+      await page.getByTestId("desktop-stage").waitFor();
+      await page.evaluate(() => document.querySelector('[data-testid="desktop-stage"]')!.scrollIntoView({ block: "center" }));
+      await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]')?.hasAttribute("data-live"), null, { timeout: 15_000 });
+      type Frames = { shownTouched: number; copies: number; active: number; most: number; holding: boolean; release(): void };
+      const frames = () => page.evaluate(() => { const { shownTouched, copies, active, most } = (window as unknown as { __frames: Frames }).__frames; return { shownTouched, copies, active, most }; });
+      // Locked, its lock screen keeps coming (a moving wallpaper sends a frame every 150 ms here): the picture shows, and stays untouched.
+      bridgeSend(lockedStatus());
+      bridgePicture("lock");
+      const unlock = page.getByTestId("desktop-bar-unlock");
+      await unlock.waitFor({ timeout: 5_000 });
+      await page.waitForFunction(() => document.querySelector('[data-testid="desktop-stage"]:not([data-locked])'), null, { timeout: 5_000 });
+      await page.waitForTimeout(2_000);
+      const lit = await frames();
+      expect(lit.shownTouched).toBe(0);
+      // At most every half second: a few in 2 s, not one per frame (13 came).
+      expect(lit.copies).toBeGreaterThanOrEqual(3);
+      expect(lit.copies).toBeLessThanOrEqual(6);
+      expect(lit.most).toBe(1);
+      expect(await page.getByTestId("desktop-lock").isVisible()).toBe(false);
+      expect(await page.locator('[data-testid="desktop-stage"] img.desktop-frame').first().getAttribute("src")).toBeTruthy();
+      // A check that takes long (its copy decoding slowly) holds the next ones back: one at a time.
+      await page.evaluate(() => { (window as unknown as { __frames: Frames }).__frames.holding = true; });
+      await page.waitForTimeout(1_500);
+      expect(await frames()).toMatchObject({ active: 1, most: 1 });
+      await page.evaluate(() => { (window as unknown as { __frames: Frames }).__frames.release(); });
+      await page.waitForTimeout(300);
+      // Black for 3 s: the copies say so, and the panel comes; the lock screen again brings the picture back.
+      bridgePicture("black");
+      await page.getByTestId("desktop-lock").waitFor({ timeout: 7_000 });
+      expect(await page.getByTestId("desktop-lock-body").innerText()).toMatch(/^Its screen is dark right now/);
+      // The screen goes still on its lock screen, sent once, within half a second of the last check: it's checked when its turn comes.
+      bridgeStill(true);
+      bridgePicture("lock");
+      await unlock.waitFor({ timeout: 5_000 });
+      expect(await page.getByTestId("desktop-lock").isVisible()).toBe(false);
+      // Black again, and the lock screen sent once while a check is still running: it's checked next.
+      bridgeStill(false);
+      bridgePicture("black");
+      await page.getByTestId("desktop-lock").waitFor({ timeout: 7_000 });
+      await page.evaluate(() => { (window as unknown as { __frames: Frames }).__frames.holding = true; });
+      await page.waitForFunction(() => (window as unknown as { __frames: Frames }).__frames.active === 1, null, { timeout: 3_000 });
+      bridgeStill(true);
+      bridgePicture("lock");
+      await page.waitForTimeout(400);
+      await page.evaluate(() => { (window as unknown as { __frames: Frames }).__frames.release(); });
+      await unlock.waitFor({ timeout: 5_000 });
+      expect(await page.getByTestId("desktop-lock").isVisible()).toBe(false);
+      bridgeStill(false);
+      const after = await frames();
+      expect(after.shownTouched).toBe(0);
+      expect(after.most).toBe(1);
+      // Unlocked, nothing is checked.
+      bridgePicture("desktop");
+      bridgeSend({ ...hello, type: "status" });
+      await unlock.waitFor({ state: "hidden", timeout: 5_000 });
+      const unlocked = await frames();
+      await page.waitForTimeout(1_000);
+      expect((await frames()).copies).toBe(unlocked.copies);
+      await page.context().close();
+    });
+  });
+}, 60_000);
 
 test("App shell LS-13 a Mac that locks and sleeps at once (its lid closed): the screen says it's paused, and no lock panel, Control or \"locked\" line comes while the Host is away", async () => {
   await withMacUnlock(async () => {

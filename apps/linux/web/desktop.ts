@@ -147,6 +147,15 @@ class DesktopView {
   // Frames in the first 800 ms after the lock may still be its desktop: the newest of each screen is held back, then shown (a still lock screen sends one).
   private readonly held = new Map<number, DesktopFrame>();
   private holdTimer?: ReturnType<typeof setTimeout>;
+  // The newest frame of each screen while it's locked, for the lit-or-black check, which reads these copies and never the pictures shown: on the iPhone,
+  // decoding a shown picture or drawing it elsewhere made WebKit paint it blank until it was decoded again, so a moving lock screen flashed black with every
+  // frame (the owner's recording of 12-06). Each check decodes a whole picture, so one runs at a time and at most every half second (enough for 3 s of
+  // black); frames that come meanwhile are checked next.
+  private readonly lockCopies = new Map<number, string>();
+  private checking = false;
+  private recheck = false;
+  private lastCheck = 0;
+  private checkTimer?: ReturnType<typeof setTimeout>;
   private readonly lockBar: HTMLElement;
   private readonly barUnlock: HTMLButtonElement;
   private readonly lockReveal: HTMLButtonElement & { reset(): void };
@@ -280,6 +289,7 @@ class DesktopView {
   close() {
     clearInterval(this.lockTimer);
     clearTimeout(this.holdTimer);
+    clearTimeout(this.checkTimer);
     const release = this.reader?.reset();
     if (release) this.send(release);
     this.controlView.hide();
@@ -397,6 +407,10 @@ class DesktopView {
         this.lockTimer = undefined;
         clearTimeout(this.holdTimer);
         this.held.clear();
+        this.lockCopies.clear();
+        this.recheck = false;
+        clearTimeout(this.checkTimer);
+        this.checkTimer = undefined;
         this.syncLock();
       } else {
         if (this.lockView === "none") {
@@ -404,6 +418,7 @@ class DesktopView {
           this.lockView = "waiting";
           this.lockedAt = Date.now();
           this.lockFrame = "none";
+          this.lockCopies.clear();
           this.controlView.letGo();
           this.screens.clear();
           clearInterval(this.lockTimer);
@@ -455,28 +470,44 @@ class DesktopView {
     this.lockInsecure.textContent = secure ? "" : t("desktopLockInsecure");
   }
 
-  /** Decision 0070: whether the frames just shown are the lock screen or black (a secure screen saver, a display still asleep), from tiny copies. */
+  /** Decision 0070: whether the newest frames are the lock screen or black (a secure screen saver, a display still asleep), from tiny copies of them. */
   private checkLock() {
+    if (this.checking) { this.recheck = true; return; }
+    const wait = this.lastCheck + 500 - Date.now();
+    if (wait > 0) {
+      this.checkTimer ??= setTimeout(() => { this.checkTimer = undefined; if (this.lockView !== "none" && !this.closed) this.checkLock(); }, wait);
+      return;
+    }
+    this.lastCheck = Date.now();
     // A check still running when the Mac unlocks, or locks again, says nothing about the new lock.
     const session = this.lockedAt;
-    const images = [...this.stage.querySelectorAll<HTMLImageElement>("img.desktop-frame")].filter(image => image.getAttribute("src"));
-    void Promise.all(images.map(image => image.decode().then(() => {
+    const screens = new Set(this.screens.displays.map(display => display.id ?? -1));
+    const copies = [...this.lockCopies].filter(([display]) => screens.has(display)).map(([, data]) => {
+      const copy = new Image();
+      copy.src = `data:image/jpeg;base64,${data}`;
+      return copy;
+    });
+    this.checking = true;
+    void Promise.all(copies.map(copy => copy.decode().then(() => {
       const canvas = document.createElement("canvas");
       canvas.width = 16; canvas.height = 10;
       const context = canvas.getContext("2d", { willReadFrequently: true });
       // Where its pixels can't be read, it can't be told from black: it shows, as the Mac sends it.
       if (!context) return true;
-      context.drawImage(image, 0, 0, 16, 10);
+      context.drawImage(copy, 0, 0, 16, 10);
       let pixels: Uint8ClampedArray;
       try { pixels = context.getImageData(0, 0, 16, 10).data; } catch { return true; }
       let light = 0;
       for (let index = 0; index < pixels.length; index += 4) light += 0.2126 * pixels[index]! + 0.7152 * pixels[index + 1]! + 0.0722 * pixels[index + 2]!;
       return light / (pixels.length / 4) > 8;
     }, () => false))).then(lit => {
-      if (this.lockView === "none" || this.lockedAt !== session) return;
-      if (lit.some(Boolean)) this.lockFrame = "lit";
-      else if (this.lockFrame !== "dark") { this.lockFrame = "dark"; this.darkSince = Date.now(); }
-      this.decideLock();
+      this.checking = false;
+      if (this.lockView !== "none" && this.lockedAt === session) {
+        if (lit.some(Boolean)) this.lockFrame = "lit";
+        else if (this.lockFrame !== "dark") { this.lockFrame = "dark"; this.darkSince = Date.now(); }
+        this.decideLock();
+      }
+      if (this.recheck) { this.recheck = false; if (this.lockView !== "none") this.checkLock(); }
     });
   }
 
@@ -484,7 +515,7 @@ class DesktopView {
   private showHeld() {
     if (this.closed || this.pausedNote || this.lockView === "none" || !this.held.size) { this.held.clear(); return; }
     const first = !this.screens.live;
-    for (const frame of this.held.values()) this.screens.show(frame);
+    for (const frame of this.held.values()) { this.screens.show(frame); this.lockCopies.set(frame.display ?? -1, frame.data); }
     this.held.clear();
     this.checkLock();
     if (first && this.current) this.render(this.current);
@@ -700,7 +731,7 @@ class DesktopView {
       }
       const first = !screens.live;
       screens.show(frame);
-      if (locked) this.checkLock();
+      if (locked) { this.lockCopies.set(frame.display ?? -1, frame.data); this.checkLock(); }
       if (first && !local && this.current) this.render(this.current);
     });
     events.addEventListener("end", event => {

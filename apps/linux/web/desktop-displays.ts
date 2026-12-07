@@ -3,8 +3,10 @@ import { h } from "./dom";
 import { framePoint } from "./stage-input";
 
 type Box = { x: number; y: number; width: number; height: number };
-/** `id` is absent for a bridge that reports no displays: its one image shows the main display. */
-type Shown = { id: number | undefined; name: string; box: Box; image: HTMLImageElement; frame: { width: number; height: number } };
+/** `id` is absent for a bridge that reports no displays: its one image shows the main display. `decoding` is its next picture while that's being decoded,
+ * and `waiting` the newest frame that came meanwhile. */
+type Shown = { id: number | undefined; name: string; box: Box; image: HTMLImageElement; frame: { width: number; height: number }; decoding?: HTMLImageElement;
+  waiting?: DesktopFrame };
 
 const narrow = matchMedia("(max-width: 599px)");
 
@@ -76,8 +78,9 @@ export class DesktopDisplays {
     if (arrangement === this.arrangement) return false;
     this.arrangement = arrangement;
     const before = new Map(this.shown.map(item => [item.id, item]));
-    this.shown = next.map(item => ({ ...item, image: before.get(item.id)?.image ?? h("img", { className: "desktop-frame", alt: "", draggable: "false" }),
-      frame: before.get(item.id)?.frame ?? { width: 0, height: 0 } }));
+    // A display that stays keeps its picture, and the one being decoded for it.
+    this.shown = next.map(item => { const old = before.get(item.id); return { ...item, image: old?.image ?? h("img", { className: "desktop-frame", alt: "", draggable: "false" }),
+      frame: old?.frame ?? { width: 0, height: 0 }, ...old?.decoding ? { decoding: old.decoding } : {}, ...old?.waiting ? { waiting: old.waiting } : {} }; });
     if (!this.shown.some(item => item.id === this.zoomed)) this.zoomed = undefined;
     this.element.replaceChildren(...this.shown.map(item => item.image));
     this.element.toggleAttribute("data-many", this.shown.length > 1);
@@ -85,16 +88,48 @@ export class DesktopDisplays {
     return true;
   }
 
+  /** The first picture shows at once. Each later one is decoded first and then takes the shown one's place, so the screen keeps a picture between two:
+   * on the iPhone, WebKit paints a new picture as nothing until it's decoded, and the screen flashed black whenever decoding fell behind the frames (the
+   * owner's recording of 12-06). Frames that come while one is decoded wait, the newest only. */
   show(frame: DesktopFrame) {
     const item = this.shown.find(entry => entry.id === frame.display);
     if (!item) return;
-    item.frame = { width: frame.width, height: frame.height };
-    item.image.src = `data:image/jpeg;base64,${frame.data}`;
     this.element.dataset.live = "true";
+    if (!item.image.getAttribute("src")) {
+      item.frame = { width: frame.width, height: frame.height };
+      item.image.src = `data:image/jpeg;base64,${frame.data}`;
+      return;
+    }
+    if (item.decoding) { item.waiting = frame; return; }
+    this.decodeNext(item, frame);
+  }
+
+  private decodeNext(item: Shown, frame: DesktopFrame) {
+    const next = h("img", { className: "desktop-frame", alt: "", draggable: "false" }) as HTMLImageElement;
+    next.src = `data:image/jpeg;base64,${frame.data}`;
+    item.decoding = next;
+    void next.decode().then(() => true, () => false).then(decoded => {
+      // Only a display still waiting for this very picture takes it: one cleared meanwhile, or gone from the arrangement (even if back since), has
+      // started again without it. A rearrangement that keeps the display keeps it waiting.
+      const current = this.shown.find(entry => entry.id === item.id);
+      if (!current || current.decoding !== next) return;
+      current.decoding = undefined;
+      const waiting = current.waiting;
+      current.waiting = undefined;
+      // A picture that can't be decoded is skipped; the last one stays.
+      if (decoded) {
+        const style = current.image.getAttribute("style");
+        if (style !== null) next.setAttribute("style", style);
+        current.image.replaceWith(next);
+        current.image = next;
+        current.frame = { width: frame.width, height: frame.height };
+      }
+      if (waiting) this.decodeNext(current, waiting);
+    });
   }
 
   clear() {
-    for (const item of this.shown) { item.frame = { width: 0, height: 0 }; item.image.removeAttribute("src"); }
+    for (const item of this.shown) { item.frame = { width: 0, height: 0 }; item.image.removeAttribute("src"); item.decoding = undefined; item.waiting = undefined; }
     delete this.element.dataset.live;
   }
 

@@ -855,7 +855,8 @@ test("Remote control RC-27 on a phone, two fingers pinch to zoom the screens wit
       const cdp = await context.newCDPSession(page);
       const touch = (type: "touchStart" | "touchMove" | "touchEnd", points: [number, number][]) =>
         cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
-      const image = async () => (await page.locator('[data-testid="control-view"] img.desktop-frame').boundingBox())!;
+      // Each new picture takes the place of the image element once it's decoded, so its box is read in one step.
+      const image = async () => page.evaluate(() => { const rect = document.querySelector('[data-testid="control-view"] img.desktop-frame')!.getBoundingClientRect(); return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }; });
       const inputs = () => link.messages.filter(message => message.type === "input").map(message => message.event);
       const quiet = async (mark: number) => { await Bun.sleep(300); return inputs().slice(mark).filter(event => event.type !== "modifiers"); };
       const shot = async (label: string) => { if (artifacts) await page.screenshot({ path: join(artifacts, `rc27-${label}.png`), animations: "disabled" }); };
