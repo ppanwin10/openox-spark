@@ -2925,7 +2925,7 @@ const zh: Strings = {
   whereThisIPhone: "在这台 iPhone 上",
   whereThisIPhoneName: "这台 iPhone",
   wherePhone: "打开 App 时才工作",
-  whereRunsTitle: "OpenOx 在哪里运行",
+  whereRunsTitle: "运行位置",
   whereInUse: "正在使用",
   whereSetUp: "设置电脑",
   whereSetUpBody: "你不在时也继续工作，准时执行定时工作，还能在网站和电脑上替你办事。",

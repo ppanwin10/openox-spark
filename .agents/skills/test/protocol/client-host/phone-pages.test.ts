@@ -140,7 +140,7 @@ test("Phone pages WR-29 (decision 0082): on This iPhone no page asks for what ne
       await page.getByTestId("muse-advanced-host").waitFor();
       expect(await page.getByTestId("notifications-row").count()).toBe(0);
       expect(await page.getByTestId("muse-advanced-repositories").count()).toBe(0);
-      await expect(page.getByTestId("muse-advanced-host").textContent()).resolves.toBe(language === "en" ? "Where OpenOx runs" : "OpenOx 在哪里运行");
+      await expect(page.getByTestId("muse-advanced-host").textContent()).resolves.toBe(language === "en" ? "Where OpenOx runs" : "运行位置");
       await shot(page, `wr29-${language}-general`);
       await page.getByTestId("muse-advanced-models").tap();
       await page.getByTestId("phone-model-row").waitFor();
