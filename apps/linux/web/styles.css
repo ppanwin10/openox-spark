@@ -3612,6 +3612,12 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-host-away] [data-testid^="pending-"] :is(button:not(.request-info), input[type="submit"]) { opacity: 0.45; }
 :root[data-host-away] [data-testid^="pending-"]::after { content: var(--conn-answer-later); display: block; margin-top: 10px; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
 :root[data-host-away] :is([data-testid="retry-reply"], [data-testid="message-react"], [data-testid="message-reply"]) { opacity: 0.4; }
+/* Decision 0083 (part 2b): This iPhone put away, opened to read: a neutral line, and what would change something greyed (a tap says why) */
+:root[data-app-shell] .connection-pill[data-tone="read-only"] > svg { color: var(--text-secondary); }
+:root[data-read-only] :is(.composer-mic, [data-testid="attach"], [data-testid="send"]) { opacity: 0.4; }
+:root[data-read-only] :is([data-testid^="pending-"] :is(button:not(.request-info), input[type="submit"]), [data-testid="phone-card"] button) { opacity: 0.45; }
+:root[data-read-only] :is([data-testid="retry-reply"], [data-testid="message-react"], [data-testid="message-reply"]) { opacity: 0.4; }
+:root[data-read-only] .composer-input { cursor: default; }
 :root[data-app-shell] .press-item:disabled, :root[data-app-shell] .press-emoji:disabled { opacity: 0.38; }
 :root[data-app-shell] .press-away-note { margin: 4px 16px 6px; padding-top: 8px; border-top: 0.5px solid light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.12)); font-size: 13px;
   line-height: 18px; color: var(--text-secondary); }

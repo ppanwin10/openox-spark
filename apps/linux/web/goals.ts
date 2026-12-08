@@ -174,7 +174,9 @@ export async function renderGoals(context: PageHost, id: string | null) {
     let completed = false;
     try { await work(); completed = true; }
     catch (failure) {
-      if (here()) {
+      // Decision 0083 (part 2b): a read-only copy says why as every page does (one note, with Hosts), not as a failure to reload.
+      if (failure instanceof APIError && failure.code === "read_only") failed(failure);
+      else if (here()) {
         issue = true;
         error.textContent = !(failure instanceof APIError) || failure.status === 408 || failure.status >= 500 ? t("goalActionUnknown") : describe(failure);
         error.hidden = false; reload.hidden = false;

@@ -487,7 +487,7 @@ struct HostsView: View {
                 Text(verbatim: subtitle(host)).font(.footnote).foregroundStyle(Theme.secondaryText)
             }
             Spacer()
-            if host.id == model.store.selectedID {
+            if host.id == model.store.selected?.id {
                 Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Theme.accent)
                     .accessibilityLabel(String(localized: "Current"))
             }

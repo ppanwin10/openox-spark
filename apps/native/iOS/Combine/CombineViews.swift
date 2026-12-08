@@ -454,6 +454,19 @@ struct PutAwaySection: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("hosts.put-away")
+                // Decision 0083 (part 2b): read it as it was; nothing in it changes.
+                Button {
+                    CombineCenter.shared.openPutAway()
+                } label: {
+                    HStack {
+                        Text(String(localized: "Open"))
+                        Spacer()
+                        if model.store.selected?.id == phone.id {
+                            Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Theme.accent).accessibilityLabel(String(localized: "Current"))
+                        }
+                    }
+                }
+                .accessibilityIdentifier("hosts.put-away.open")
                 Button(String(localized: "Use it again")) { act { await CombineCenter.shared.useAgain() } }.accessibilityIdentifier("hosts.put-away.use")
                 Button(String(localized: "Export")) {
                     act {

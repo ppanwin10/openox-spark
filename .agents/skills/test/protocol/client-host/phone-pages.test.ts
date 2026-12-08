@@ -16,7 +16,7 @@ const phoneGates = [...coreSource.slice(gatesAt, coreSource.indexOf("]", gatesAt
 type Calls = { connect: number; setUp: number; model: number; deleted: number; hosts: number; combine: string[] };
 /** `computers`: the app's paired computers (decision 0083, part 2); without it, the bridge is an app from before part 2. */
 type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; onboarded?: boolean; computers?: { id: string; name: string }[] };
-type Phone = { host: Host; origin: string; browser: Browser; api(path: string, method?: string, body?: unknown): Promise<Response>;
+type Phone = { host: Host; origin: string; browser: Browser; api(path: string, method?: string, body?: unknown, headers?: Record<string, string>): Promise<Response>;
   open(options?: OpenOptions): Promise<Page> };
 
 async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>) {
@@ -55,8 +55,9 @@ async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>) 
     server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
     const origin = `http://127.0.0.1:${server.port}`;
     const { token } = await host.devices.add("Fixture reader", "cli");
-    const api = (path: string, method = "GET", body?: unknown) => fetch(`${origin}${path}`, { method,
-      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const api = (path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) => fetch(`${origin}${path}`, { method,
+      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     await host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] });
     expect((await api("/api/settings/default-model", "PUT", { provider: "custom", modelId: "fixture" })).status).toBe(200);
     // This iPhone's own device, as the core opens it (pairing and the local workspace entry need a computer).
@@ -110,6 +111,13 @@ function watch(page: Page) {
   return { refused, errors };
 }
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { __native: Calls }).__native);
+/** A finger held on the page (a long press). */
+const holdAt = async (page: Page, x: number, y: number, hold: number) => {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  await page.waitForTimeout(hold);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+};
 const openSettings = async (page: Page) => {
   await page.getByTestId("app-menu-button").tap();
   await page.getByTestId("nav-settings").tap();
@@ -234,6 +242,188 @@ test("Phone pages WR-51/WR-63 (decision 0083, part 2): Where OpenOx runs offers 
     }
   });
 }, 90_000);
+
+test("Phone pages WR-67 (decision 0083, part 2b): This iPhone put away is read-only: each change is refused and nothing changes; reads, Export and the app's reminder actions work", async () => {
+  await fixture(true, async ({ host, api }) => {
+    const read = async (path: string, method = "GET", body?: unknown) => {
+      const response = await api(path, method, body, method === "POST" && path === "/api/goals" ? { "idempotency-key": crypto.randomUUID() } : {});
+      return { status: response.status, body: await response.json().catch(() => ({})) as any };
+    };
+    // This iPhone's data: a chat with a reply, a goal, memory and a skill of its own.
+    const chat = (await read("/api/conversations", "POST", {})).body.id as number;
+    expect((await read(`/api/conversations/${chat}/messages`, "POST", { text: "Hello from the iPhone", attachments: [], requestId: crypto.randomUUID() })).status).toBe(202);
+    for (let tries = 0; (await read(`/api/conversations/${chat}`)).body.busy !== false && tries < 100; tries++) await Bun.sleep(100);
+    expect((await read("/api/goals", "POST", { title: "Learn to sail", outcome: "Sail solo" })).status).toBe(201);
+    const review = (await read("/api/review")).body;
+    expect((await read("/api/review/memory", "PUT", { text: "# Memory\n\n- Likes tea\n", expectedSourceRevision: review.memory.revision })).status).toBe(200);
+    expect((await read("/api/skills", "POST", { name: "packing-list", description: "Use when packing for a trip.", instructions: "List what to pack." })).status).toBeLessThan(300);
+    const before = { chats: (await read("/api/conversations")).body, chat: (await read(`/api/conversations/${chat}`)).body, goals: (await read("/api/goals")).body,
+      memory: (await read("/api/review")).body.memory.text, skills: (await read("/api/skills")).body, model: (await read("/api/settings")).body.defaultModel };
+
+    host.setReadOnly({ kind: "backup", until: "2026-12-15T17:42:00.000Z" });
+    expect((await read("/api/session")).body.readOnly).toEqual({ kind: "backup", until: "2026-12-15T17:42:00.000Z" });
+    const goal = before.goals.goals[0];
+    const changes: [string, string, unknown][] = [
+      [`/api/conversations/${chat}/messages`, "POST", { text: "Another one", attachments: [], requestId: crypto.randomUUID() }],
+      ["/api/conversations", "POST", {}],
+      [`/api/conversations/${chat}`, "PATCH", { title: "Renamed" }],
+      [`/api/conversations/${chat}`, "DELETE", undefined],
+      ["/api/goals", "POST", { title: "Run a 10k", outcome: "Finish one" }],
+      [`/api/goals/${goal.id}`, "PATCH", { expectedRevision: goal.revision, notes: "Lessons on Tuesdays" }],
+      ["/api/review/memory", "PUT", { text: "# Memory\n\n- Likes coffee\n", expectedSourceRevision: review.memory.revision }],
+      ["/api/settings/default-model", "PUT", { provider: "custom", modelId: "fixture" }],
+      ["/api/skills/packing-list/enabled", "PUT", { enabled: false }],
+    ];
+    for (const [path, method, body] of changes) {
+      const answer = await read(path, method, body);
+      expect([path, method, answer.status, answer.body.code]).toEqual([path, method, 403, "read_only"]);
+      expect(answer.body.error).toBe("This iPhone's OpenOx is put away, so it can't be changed. Use it again to make changes.");
+    }
+    const upload = await api(`/api/conversations/${chat}/attachments?name=note.txt`, "POST", "A note");
+    expect([upload.status, ((await upload.json()) as { code?: string }).code]).toEqual([403, "read_only"]);
+    // Nothing changed, and every read still answers.
+    const after = { chats: (await read("/api/conversations")).body, chat: (await read(`/api/conversations/${chat}`)).body, goals: (await read("/api/goals")).body,
+      memory: (await read("/api/review")).body.memory.text, skills: (await read("/api/skills")).body, model: (await read("/api/settings")).body.defaultModel };
+    expect(after).toEqual(before);
+    expect(after.chat.messages.filter((message: { role: string }) => message.role === "user").length).toBe(1);
+    // Export, and the app's reminder actions, still go through.
+    const exported = await api("/api/data-controls/exports", "POST", {});
+    expect([exported.status, exported.headers.get("content-type")]).toEqual([200, "application/vnd.openox.content+zip"]);
+    await exported.arrayBuffer();
+    expect((await read("/api/combine/package/reminders", "POST", { action: "release", ids: [] })).status).toBe(200);
+
+    // The archive: no date, and still read-only.
+    host.setReadOnly({ kind: "archive" });
+    expect((await read("/api/session")).body.readOnly).toEqual({ kind: "archive" });
+    expect((await read("/api/goals", "POST", { title: "Run a 10k", outcome: "Finish one" })).body.code).toBe("read_only");
+    // Used again: changes work again.
+    host.setReadOnly(null);
+    expect((await read("/api/session")).body.readOnly).toBeUndefined();
+    expect((await read("/api/goals", "POST", { title: "Run a 10k", outcome: "Finish one" })).status).toBe(201);
+  });
+}, 60_000);
+
+test("Phone pages WR-68 (decision 0083, part 2b): This iPhone put away reads as it was, every page says it's read-only, and nothing sends, queues or changes", async () => {
+  await fixture(true, async ({ host, api, open }) => {
+    const { id } = await (await api("/api/conversations", "POST", {})).json() as { id: number };
+    expect((await api(`/api/conversations/${id}/messages`, "POST", { text: "Hello from the iPhone", attachments: [], requestId: crypto.randomUUID() })).status).toBe(202);
+    for (let tries = 0; tries < 100; tries++) {
+      const view = await (await api(`/api/conversations/${id}`)).json() as { busy: boolean; messages: { role: string }[] };
+      if (!view.busy && view.messages.at(-1)?.role === "assistant") break;
+      await Bun.sleep(100);
+    }
+    await host.profile.phoneCard(id, { type: "memory", text: "Allergic to peanuts" });
+    expect((await api("/api/goals", "POST", { title: "Learn to sail", outcome: "Sail solo" }, { "idempotency-key": "sail" })).status).toBe(201);
+    const messagesOf = async () => ((await (await api(`/api/conversations/${id}`)).json()) as { messages: unknown[] }).messages.length;
+    const goalOf = async () => ((await (await api("/api/goals")).json()) as { goals: { id: string; title: string }[] }).goals[0]!;
+    const goal = await goalOf();
+    const before = await messagesOf();
+    for (const [language, dark, kind] of [["en", false, "backup"], ["zh", true, "archive"]] as const) {
+      host.setReadOnly(kind === "backup" ? { kind, until: "2026-12-15T17:42:00.000Z" } : { kind });
+      const page = await open({ language, dark, hash: `#/c/${id}`, computers: [{ id: "studio", name: "Studio Mac" }] });
+      // A notice waiting in the chat (as CS-16 has one): a read-only copy marks nothing read, and says nothing about it.
+      let marked = 0;
+      await page.route(`**/api/notifications?conversationId=${id}`, route => route.fulfill({ json: { available: true, conversationId: id, ids: [crypto.randomUUID()],
+        unreadCount: 1, limit: 100 } }));
+      await page.route("**/api/notifications/read", route => { marked++; return route.fulfill({ status: 500, json: {} }); });
+      await page.reload();
+      const { errors } = watch(page), refused: string[] = [];
+      const onResponse = (response: PageResponse) => { if (response.status() === 403) refused.push(new URL(response.url()).pathname); };
+      page.on("response", onResponse);
+      const lines = { en: { backup: "Read-only · Backup", archive: "Read-only · Archived" }, zh: { backup: "只读 · 备份", archive: "只读 · 已归档" } };
+      const line = lines[language][kind];
+      const why = language === "en" ? "This is a read-only copy. To make changes, use it again from Hosts." : "这是只读副本。要修改，请在“主机”里重新使用。";
+      // The chat reads as it was, under the line.
+      const pill = page.getByTestId("read-only-pill");
+      await pill.waitFor();
+      await expect(pill.textContent()).resolves.toBe(line);
+      await page.locator("text=Hello from the iPhone >> visible=true").first().waitFor();
+      const box = page.getByTestId("composer-input");
+      await expect(box.getAttribute("placeholder")).resolves.toBe(language === "en" ? "Read-only" : "只读");
+      await expect(box.evaluate(element => (element as HTMLTextAreaElement).readOnly)).resolves.toBe(true);
+      for (let tries = 0; tries < 6; tries++) { await page.evaluate(() => window.dispatchEvent(new Event("focus"))); await page.waitForTimeout(250); }
+      expect([marked, await page.getByTestId("chat-notice-feedback").count()]).toEqual([0, 0]);
+      await shot(page, `wr68-${language}-${kind}-chat`);
+      // The message box, and a card's button: each says why, once, with Hosts.
+      await box.tap();
+      const toast = page.getByTestId("toast-info").filter({ hasText: why });
+      await toast.waitFor();
+      await shot(page, `wr68-${language}-${kind}-why`);
+      await page.getByTestId("phone-card").getByRole("button").first().tap();
+      await page.waitForTimeout(400);
+      expect(await page.getByTestId("toast-info").filter({ hasText: why }).count()).toBe(1);
+      // Enter in the box (no tap) doesn't send either: what's there stays, and nothing shows as sent.
+      await box.evaluate(element => {
+        (element as HTMLTextAreaElement).value = "Try this";
+        // Watched from now on: a message drawn as sent, even for a moment, puts its words into the page.
+        const seen = { sent: false };
+        Object.defineProperty(window, "__sent", { value: seen, configurable: true });
+        new MutationObserver(() => { if (document.body.textContent?.includes("Try this")) seen.sent = true; }).observe(document.body, { childList: true, subtree: true, characterData: true });
+      });
+      await box.press("Enter");
+      await page.waitForTimeout(500);
+      await expect(box.inputValue()).resolves.toBe("Try this");
+      expect(await page.evaluate(() => (window as unknown as { __sent: { sent: boolean } }).__sent.sent)).toBe(false);
+      await box.evaluate(element => { (element as HTMLTextAreaElement).value = ""; });
+      await toast.getByTestId("toast-action").tap();
+      expect((await calls(page)).hosts).toBe(1);
+      // The line opens the app's Hosts sheet too.
+      await pill.tap();
+      expect((await calls(page)).hosts).toBe(2);
+      // A long press on the reply keeps Copy and Select; reactions and Reply say why.
+      const reply = (await page.locator(".markdown", { hasText: "Done." }).first().boundingBox())!;
+      await holdAt(page, reply.x + Math.min(30, reply.width / 2), reply.y + reply.height / 2, 700);
+      await page.getByTestId("press-layer").waitFor();
+      const enabled = await page.getByTestId("press-menu").locator(".press-item").evaluateAll(items => items.map(item => [item.textContent, !(item as HTMLButtonElement).disabled]));
+      expect(enabled.filter(([, on]) => on).map(([label]) => label)).toEqual(language === "en" ? ["Copy", "Select"] : ["复制", "选择"]);
+      expect(await page.getByTestId("press-reactions").locator("button").evaluateAll(buttons => buttons.every(button => (button as HTMLButtonElement).disabled))).toBe(true);
+      await expect(page.getByTestId("press-away-note").innerText()).resolves.toBe(why);
+      await shot(page, `wr68-${language}-${kind}-press`);
+      await page.keyboard.press("Escape");
+      await page.getByTestId("press-layer").waitFor({ state: "detached" });
+      // Goals reads as it was, with the line.
+      await page.goto(`${new URL(page.url()).origin}/#/goals`);
+      await page.getByText("Learn to sail").first().waitFor();
+      await expect(page.getByTestId("read-only-pill").textContent()).resolves.toBe(line);
+      await shot(page, `wr68-${language}-${kind}-goals`);
+      // Starting a goal, or ticking one off, says why instead: no dialog opens and the goal stays as it was.
+      await page.getByTestId("goal-create-health").tap();
+      await page.getByTestId("toast-info").filter({ hasText: why }).waitFor();
+      expect(await page.locator("dialog[open]").count()).toBe(0);
+      await page.locator('[data-testid^="goal-complete-"]').first().tap();
+      await expect(page.locator('[data-testid^="goal-complete-"]').first().isChecked()).resolves.toBe(false);
+      await page.waitForTimeout(4_500);
+      await page.getByTestId(`goal-row-menu-${goal.id}`).tap();
+      await page.getByTestId("goal-rename").tap();
+      await page.getByTestId("dialog-input").fill("Learn to row");
+      await page.getByTestId("dialog-confirm").tap();
+      await page.getByTestId("toast-info").filter({ hasText: why }).waitFor();
+      expect((await goalOf()).title).toBe("Learn to sail");
+      // Where OpenOx runs: no Combine rows while put away.
+      await openSettings(page);
+      await page.getByTestId("settings-tab-general").tap();
+      await page.getByTestId("muse-advanced-host").tap();
+      await page.getByTestId("where-this-iphone").waitFor();
+      await page.waitForTimeout(600);
+      expect(await page.getByTestId("where-combine").count()).toBe(0);
+      // Nothing was sent, queued or changed, and the page asked for no change the core had to refuse.
+      expect(await messagesOf()).toBe(before);
+      expect(await page.evaluate(() => Object.keys(localStorage).filter(key => /queue/i.test(key) && (localStorage.getItem(key) ?? "[]") !== "[]"))).toEqual([]);
+      expect(refused).toEqual([]);
+      expect(errors).toEqual([]);
+      page.off("response", onResponse);
+      await page.close();
+      await page.context().close();
+    }
+    // In use again: no line, and the box sends.
+    host.setReadOnly(null);
+    const page = await open({ hash: `#/c/${id}` });
+    await page.locator("text=Hello from the iPhone >> visible=true").first().waitFor();
+    expect(await page.getByTestId("read-only-pill").count()).toBe(0);
+    await expect(page.getByTestId("composer-input").getAttribute("placeholder")).resolves.not.toBe("Read-only");
+    await page.context().close();
+  });
+}, 120_000);
 
 test("Phone pages WR-27a/b/d (decision 0082, 12b): the Computer tab on This iPhone is Set up a computer, which the line opens and calls nothing on the Host", async () => {
   await fixture(true, async ({ open }) => {

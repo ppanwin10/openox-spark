@@ -8,7 +8,7 @@ import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOf
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
 import { hostText, locale, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
-import { failedMethod, sheet, watchConnection } from "./client";
+import { failedMethod, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
 import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
@@ -951,6 +951,8 @@ function noticeProblem(id: number, failure: unknown, ids: string[] = [], uncerta
   if (state.route.name === "chat" && state.route.id === id) renderConversationHeader();
 }
 async function readRenderedNotices(id: number, ids: string[], view: View, root: HTMLElement, epoch: number, proactiveIds: string[] = []) {
+  // Decision 0083 (part 2b): a read-only This iPhone keeps what it had; nothing is marked read.
+  if (readOnly()) return;
   ids = ids.filter(value => !proactiveIds.includes(value) || visibleProactiveNotice(view, value, root));
   if (!ids.length || view.busy && !view.pendingPrompt) return;
   const current = () => attentionEpoch === epoch && visibleChat(id, root) && state.view === view;
@@ -1037,7 +1039,7 @@ async function loadView() {
       syncLive(view);
       const rendered = renderConversation();
       if (!view.summary.temporary && !state.conversations.some(item => item.id === id && item.title === view.summary.title && item.busy === view.busy)) scheduleList();
-      if (view.summary.unread && document.visibilityState === "visible") void api(`/api/conversations/${id}/read`, { method: "POST" }).then(scheduleList, () => {});
+      if (view.summary.unread && document.visibilityState === "visible" && !readOnly()) void api(`/api/conversations/${id}/read`, { method: "POST" }).then(scheduleList, () => {});
       if (rendered && root) await readRenderedNotices(id, ids, view, root, epoch, proactiveIds);
       if (state.view === view && shownId() === id) syncAutomaticAgentPanel();
     } catch (error) {
@@ -1199,7 +1201,8 @@ function paint(ref: string, entry: LiveText, settled = false) {
 
 const presenceTab = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("");
 const reportPresence = () => {
-  if (!state.paired) return;
+  // Decision 0083 (part 2b): no agent works in a read-only copy, so nobody needs to know it's being read.
+  if (!state.paired || readOnly()) return;
   void fetch("/api/presence", { method: "PUT", credentials: "same-origin", keepalive: true, headers: { "content-type": "application/json" },
     body: JSON.stringify({ tab: presenceTab, visible: document.visibilityState === "visible" }) }).catch(() => {});
 };
@@ -1276,6 +1279,7 @@ function heardBack(check: Check, error?: string) {
 /** C4: errors that are the connection's own stay quiet; the pill speaks for them. A failure while all looked well is checked first: if the Host answers, it was a
  * blip, and only a change someone asked for says it didn't go through. C10: a change asked for while the Host is away says once why it can't happen. */
 function quietConnectionError(error: unknown, unverified?: string) {
+  if (error instanceof APIError && error.code === "read_only") { sayReadOnly(); return true; }
   if (!appShell()) return false;
   if (error instanceof HostAwayError) { cantNow(); return true; }
   if (!isNetworkError(error)) return false;
@@ -1300,11 +1304,46 @@ for (const type of ["pointerdown", "click"] as const) document.addEventListener(
   event.stopImmediatePropagation();
   if (type === "click") cantNow(target.closest('[data-testid^="pending-"]') ? "connAnswerLater" : "connCantNow");
 }, { capture: true });
+/** Decision 0083 (part 2b): This iPhone put away can be read; what would change something says why, once, with Hosts (the app's sheet: Use it again,
+ * Export, Delete). The core refuses changes anyway. */
+const changesSomething = [needsHost, '[data-testid="composer-input"]', '[data-testid="send"]', '[data-testid="attach"]', '[data-testid="new-chat"]',
+  '[data-testid="topbar-new-chat"]', '[data-testid="app-new-chat"]', '[data-testid="phone-card"] button', '[data-testid^="goal-create-"]', '[data-testid="goal-ask"]',
+  '[data-testid^="goal-complete"]'].join(", ");
+function sayReadOnly() {
+  toast(t("readOnlyNow"), "info", undefined, { action: { label: t("readOnlyHosts"), run: () => nativeShell()?.showHosts() }, linger: 4_000, icon: "lock" });
+}
+for (const type of ["pointerdown", "click"] as const) document.addEventListener(type, event => {
+  if (!readOnly()) return;
+  const target = (event.target as Element | null)?.closest?.(changesSomething);
+  if (!target) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (type === "click") sayReadOnly();
+}, { capture: true });
+/** The line under the header while read-only: what this is; tapping it opens the app's Hosts sheet. */
+let readOnlyPill: HTMLButtonElement | null = null;
+function drawReadOnly(value: ReadOnly | null) {
+  const root = document.documentElement;
+  if (!value || !appShell()) {
+    if (readOnlyPill) { readOnlyPill.remove(); readOnlyPill = null; root.removeAttribute("data-conn-pill"); }
+    return;
+  }
+  const text = t(value.kind === "archive" ? "readOnlyArchive" : "readOnlyBackup");
+  readOnlyPill ??= h("button", { type: "button", className: "connection-pill read-only-pill", "data-testid": "read-only-pill", "data-tone": "read-only",
+    onclick: () => nativeShell()?.showHosts() });
+  if (readOnlyPill.dataset.text !== text) {
+    readOnlyPill.dataset.text = text;
+    readOnlyPill.replaceChildren(icon("lock", 15), h("span", {}, text), icon("chevron", 13));
+  }
+  if (!readOnlyPill.isConnected) document.body.append(readOnlyPill);
+  root.setAttribute("data-conn-pill", "1");
+}
 /** C11: the screen's paused line. */
 const screenNote = () => say(monitor.snapshot().cause === "asleep" ? "connScreenPausedAsleep" : "connScreenPaused", connectionEnv());
 monitor.subscribe(snapshot => drawConnection(snapshot));
 function drawConnection(snapshot = monitor.snapshot()) {
   const root = document.documentElement;
+  if (readOnly() && appShell() && state.paired) { connectionPill?.remove(); connectionPill = null; drawReadOnly(readOnly()); return; }
   if (!appShell() || !state.paired) {
     connectionPill?.remove(); connectionPill = null;
     root.removeAttribute("data-conn-pill");
@@ -2890,7 +2929,9 @@ function composerMotion() {
 
 function renderComposer(id: number | null) {
   const key = draftKey();
-  const textarea = h("textarea", { className: "composer-input", rows: 1, placeholder: t("messagePlaceholder"), "aria-label": t("messagePlaceholder"), "data-testid": "composer-input" });
+  // Decision 0083 (part 2b): read-only, the box says so and takes nothing.
+  const label = t(readOnly() ? "readOnlyComposer" : "messagePlaceholder");
+  const textarea = h("textarea", { className: "composer-input", rows: 1, placeholder: label, "aria-label": label, "data-testid": "composer-input", ...readOnly() ? { readOnly: true } : {} });
   textarea.value = state.drafts.get(key) ?? "";
   takeCarriedFiles(key);
   textarea.addEventListener("input", () => { const motion = composerMotion(); state.drafts.set(draftKey(), textarea.value); resizeComposer(); updateComposer(); updatePicker(); motion?.(); });
@@ -3583,6 +3624,7 @@ function moveComposerDown() {
 
 async function send(direct?: { skill: string; title: string }) {
   if (!composerRefs || state.sending) return;
+  if (readOnly()) { sayReadOnly(); return; }
   if (museMode() && state.unavailableChats.has(shownId() ?? PENDING)) return;
   const origin = state.route;
   const text = direct ? "" : composerRefs.textarea.value.trim();
@@ -5118,12 +5160,13 @@ async function start() {
       throw new LocalWorkspaceError(error);
     }
   }
-  const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; hostConsole?: boolean; nativeApps?: boolean }>("/api/session").catch(error => {
+  const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; hostConsole?: boolean; nativeApps?: boolean; readOnly?: ReadOnly }>("/api/session").catch(error => {
     if (local) throw new LocalWorkspaceError(error);
     throw error;
   });
   if (local && !session.paired) throw new LocalWorkspaceError("The browser did not retain its authorized session.");
   state.paired = session.paired;
+  setReadOnly(session.paired ? session.readOnly ?? null : null);
   localEntry = session.localEntry === true;
   pairAppHint = session.nativeApps === true;
   document.documentElement.toggleAttribute("data-reach-steps", session.nativeApps === true);
@@ -5148,6 +5191,7 @@ async function start() {
   automaticAgentPanel = !drawer && file === null && !settingsLocation() && wantsAutomaticAgentPanel();
   state.agent = automaticAgentPanel ? "activity" : null;
   renderShell();
+  if (readOnly()) drawConnection();
   if (museMode()) void loadPinnedSpaces();
   void loadPersonalState().catch(failed);
   if (drawer) openDrawer();
@@ -5172,7 +5216,8 @@ async function start() {
 window.addEventListener("hashchange", () => { closePressMenu(); route(); });
 // Round 5 (decision 0056): a long press on a message (a right-click on a desktop) lifts it, with the reactions above it and its actions below.
 pressMessages(document, { ...messageActionHost, on: () => appShell(), copy: text => void copyMuseMessage(text), select: selectMessageText,
-  away: () => hostAway() ? say("connNeedsHost", connectionEnv()) : null });
+  // Decision 0083 (part 2b): a read-only copy keeps Copy and Select; reactions and Reply say why.
+  away: () => hostAway() ? say("connNeedsHost", connectionEnv()) : readOnly() ? t("readOnlyNow") : null });
 /** "Select" in a message's long-press menu: its text, selectable, with Copy for the selection (or all of it). */
 function selectMessageText(text: string) {
   const content = h("div", { className: "select-text", tabIndex: 0, "data-testid": "select-text" }, text);

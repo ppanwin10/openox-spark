@@ -667,6 +667,8 @@ const phoneRefused = new Set(["computer", "pages", "devices", "pair", "local-con
   "service-imports", "repositories", "secrets", "passwords", "permissions", "connectors", "mcp-oauth", "folders", "schedules", "watches"]);
 /** What pages read to draw themselves, answered on This iPhone as a Host without these answers them (nothing here, or not available). */
 const phoneNone: Record<string, unknown> = { pages: { pages: [] }, services: { services: [] }, schedules: { schedules: [] }, watches: { available: false } };
+/** Decision 0083 (part 2b): what This iPhone put away still takes: its Export, and the app's reminder actions (hold, release, moved, return). */
+const readOnlyTakes = (method: string, parts: string[]) => method === "POST" && ["data-controls/exports", "combine/package/reminders"].includes(parts.join("/"));
 export async function handleAPI(host: Host, request: Request, url: URL) {
   const parts = url.pathname.slice(5).split("/").filter(Boolean).map(decodeURIComponent);
   const [group, ...rest] = parts;
@@ -679,6 +681,10 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       console.warn(`phone refused ${request.method} /api/${parts.join("/")}`);
       return problem(409, "This needs OpenOx on a computer.", "needs_computer");
     }
+    // Decision 0083 (part 2b): This iPhone put away (its backup or its archive) can be read, and nothing in it changes.
+    if (host.readOnly && request.method !== "GET" && request.method !== "HEAD" && !readOnlyTakes(request.method, parts)) {
+      return problem(403, "This iPhone's OpenOx is put away, so it can't be changed. Use it again to make changes.", "read_only");
+    }
     if (group === "push" && rest.join("/") === "worker.js" && request.method === "GET") return pushWorker();
     const device = await host.devices.authenticate(requestToken(request, host.browserCookieName));
     if (group === "session" && request.method === "GET") {
@@ -686,7 +692,8 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       const localEntry = !device && localHostEntryEnabled() && !!host.localWorkspaceOrigin && connectionOrigin(request) === host.localWorkspaceOrigin;
       const hostConsole = device?.id === localDeviceID && localHostEntryEnabled() && !!host.localConsoleLink;
       return json({ paired: !!device, device: device ?? null, host: { id: host.hostID, version: host.version, connectionId: host.settings.profile.id }, profile: device ? host.settings.profile : null,
-        ...(localEntry ? { localEntry } : {}), ...(hostConsole ? { hostConsole } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}) });
+        ...(localEntry ? { localEntry } : {}), ...(hostConsole ? { hostConsole } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}),
+        ...(host.readOnly ? { readOnly: host.readOnly } : {}) });
     }
     if (group === "local-entry") {
       const origin = host.localWorkspaceOrigin;

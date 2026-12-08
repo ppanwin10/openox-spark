@@ -842,6 +842,15 @@ final class CombineCenter {
 
     /// Use it again: in use, kept separate. The archive's reminders come back; so do the backup's once combining was undone. Otherwise the backup's
     /// reminders stay with the computer that has them, and Undo there is still watched (it gives them back).
+    /// Decision 0083 (part 2b): This iPhone put away, opened to read at Main chat. Its core is read-only (it stays put away), and the next launch opens a Host
+    /// in use, as before.
+    func openPutAway() {
+        guard let phone = model.store.thisIPhone, phone.putAway != nil else { return }
+        model.sheet = nil
+        model.store.read(phone.id)
+        Log.workspace.info("combine opened this iPhone to read kind=\(phone.putAway?.kind.rawValue ?? "", privacy: .public)")
+    }
+
     func useAgain() async {
         guard let phone = model.store.thisIPhone, let away = phone.putAway else { return }
         switch away.kind {
@@ -854,8 +863,15 @@ final class CombineCenter {
         case .backup:
             if let giveBack = away.giveBack, !giveBack.isEmpty { _ = try? await PhonePackage.reminders("return", giveBack) }
         }
+        let reading = model.store.readingID == phone.id
         model.store.update(phone.id) { $0.putAway = nil }
         Log.workspace.info("combine this iPhone in use again from=\(away.kind.rawValue, privacy: .public) returned=\(away.giveBack?.count ?? 0)")
+        // Decision 0083 (part 2b): open to read, it stays open, in use now: its page loads again where it was, without the read-only line (a link to
+        // #/main would only change the page's address).
+        if reading {
+            model.store.select(phone.id)
+            model.reload()
+        }
     }
 
     func delete() async {

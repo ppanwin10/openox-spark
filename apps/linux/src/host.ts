@@ -32,6 +32,8 @@ export type HostPower = { sleeping: boolean; since: string; reason?: "lid" | "id
 export type HostEvent = { type: "conversation"; id: number } | ({ type: "stream"; id: number } & StreamUpdate) | { type: "settings" } | { type: "devices" }
   | { type: "content"; epoch: number } | { type: "host"; power?: HostPower; readiness?: Readiness; closing?: true } | VMEvent;
 export interface HostOptions { data: string; hostID: string; version: string; quiet?: boolean; browserCookieName?: string }
+/** Decision 0083 (part 2b): This iPhone put away, as its backup (until a date) or its archive. */
+export type ReadOnly = { kind: "backup" | "archive"; until?: string };
 export type HostContentSnapshot = { profile: Awaited<ReturnType<LinuxProfile["contentSnapshot"]>>; vm: Awaited<ReturnType<Awaited<ReturnType<typeof createVM>>["contentSnapshot"]>> };
 
 const describe = (error: unknown) => error instanceof Error ? error.stack ?? error.message : String(error);
@@ -110,6 +112,12 @@ export class Host {
   computer: Computer | null = null;
   /** Set while the local console runs: a fresh one-use console link, opened only by the Host itself (decision 0042). */
   localConsoleLink: (() => string) | null = null;
+  /** Decision 0083 (part 2b): This iPhone put away can be read, and nothing in it changes. The app sets it (never saved); `handleAPI` refuses changes. */
+  readOnly: ReadOnly | null = null;
+  setReadOnly(value: ReadOnly | null) {
+    this.readOnly = value ? { kind: value.kind, ...value.until ? { until: value.until } : {} } : null;
+    this.logs.info("phone", value ? `read-only kind=${value.kind}` : "read-only off");
+  }
   /** Opens a link in the Host owner's desktop session (BROWSER, else the system opener). Tests replace it. */
   openURL = async (url: string) => {
     const command = process.env.BROWSER || (process.platform === "darwin" ? "/usr/bin/open" : "xdg-open");

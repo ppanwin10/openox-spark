@@ -16,6 +16,21 @@ export class APIError extends Error {
   constructor(status: number, message: string, code?: string) { super(message); this.status = status; this.code = code; }
 }
 
+/** Decision 0083 (part 2b): This iPhone put away (its backup or its archive) is read-only; its core refuses changes, and the page doesn't ask for them. */
+export type ReadOnly = { kind: "backup" | "archive"; until?: string };
+let readOnlyNow: ReadOnly | null = null;
+export const readOnly = () => readOnlyNow;
+export function setReadOnly(value: ReadOnly | null) {
+  readOnlyNow = value;
+  if (value) document.documentElement.dataset.readOnly = value.kind; else delete document.documentElement.dataset.readOnly;
+}
+/** A change asked for while read-only: refused here, as the core would refuse it. */
+export class ReadOnlyError extends APIError {
+  constructor() { super(403, "This iPhone's OpenOx is put away, so it can't be changed. Use it again to make changes.", "read_only"); this.name = "ReadOnlyError"; }
+}
+/** What a read-only This iPhone still takes from the page: Export. */
+const readOnlyTakes = (path: string, method: string) => method === "POST" && path === "/api/data-controls/exports";
+
 /** Decision 0064: the app shell's connection model. While the Host is away a change fails at once (C10), and an error that is the connection's own stays quiet:
  * the one status at the top stands for it (C4). `quiet` says whether it took the error over. */
 let hostAway = () => false;
@@ -69,6 +84,11 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
     }
     return structuredClone(kept) as T;
   }
+  if (method !== "GET" && method !== "HEAD" && readOnlyNow && !readOnlyTakes(path.split("?")[0]!, method)) {
+    const error = new ReadOnlyError();
+    failedMethods.set(error, method);
+    throw error;
+  }
   if (method !== "GET" && method !== "HEAD" && hostAway()) throw new HostAwayError();
   const keep = method === "GET" && appShellOn() && pageReads.test(path);
   const copied = method === "GET" && (pageReads.test(path) || copyReads.test(path)) && copy?.kept(path) === true;
@@ -113,6 +133,7 @@ export const buildNamed = () => !!loadedBuild;
 export const noteHostBuild = (response: Response) => noteBuild(response.headers.get("x-openox-web"));
 
 export async function uploadFile<T>(path: string, file: Blob, progress: (fraction: number) => void): Promise<T> {
+  if (readOnlyNow) throw new ReadOnlyError();
   // Decision 0082: on This iPhone, the file goes as bytes (see phoneBody).
   const body = onPhone() ? await file.arrayBuffer() : file;
   return new Promise((resolve, reject) => {
@@ -134,6 +155,7 @@ export async function uploadFile<T>(path: string, file: Blob, progress: (fractio
 
 /** The iPhone app uploads a file it picked from disk, as `uploadFile` does a page's file; progress comes as `openox-native-upload` events. */
 export async function nativeUpload<T>(id: string, path: string, progress: (fraction: number) => void): Promise<T> {
+  if (readOnlyNow) throw new ReadOnlyError();
   const native = nativeShell();
   if (!native?.upload) throw new TypeError("Failed to fetch");
   const listener = (event: Event) => {
@@ -201,7 +223,9 @@ export function placeToasts() {
 
 export function toast(message: string, kind: "info" | "error" = "info", detail?: string, extra?: { body?: string; action?: { label: string; run(): void };
   /** How long an info toast stays, when it has an action to reach (decision 0064). */
-  linger?: number }) {
+  linger?: number;
+  /** Decision 0083 (part 2b): an info toast that isn't a success (a lock for a read-only copy). */
+  icon?: "lock" }) {
   const region = placeToasts();
   const muse = document.documentElement.hasAttribute("data-muse");
   if (!muse && !region.matches(":popover-open")) region.showPopover();
@@ -217,7 +241,7 @@ export function toast(message: string, kind: "info" | "error" = "info", detail?:
       h("p", { "data-testid": "toast-technical-detail" }, detail)) : null,
     extra?.action ? h("button", { type: "button", className: "button secondary small toast-action", "data-testid": "toast-action",
       onclick: () => { dismissToast(element); extra.action!.run(); } }, extra.action.label) : null) : h("span", {}, message);
-  const element: HTMLElement = h("div", { className: `toast ${kind}`, "data-testid": `toast-${kind}`, "data-message": identity }, icon(kind === "error" ? "warning" : "check", 16), content);
+  const element: HTMLElement = h("div", { className: `toast ${kind}`, "data-testid": `toast-${kind}`, "data-message": identity }, icon(extra?.icon ?? (kind === "error" ? "warning" : "check"), 16), content);
   if (kind === "error") element.append(h("button", { type: "button", className: "toast-close", "aria-label": t("dismiss"), title: t("dismiss"), "data-testid": "toast-dismiss",
     onclick: () => dismissToast(element) }, icon("close", 14)));
   region.append(element);

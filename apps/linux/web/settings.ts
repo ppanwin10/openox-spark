@@ -1,5 +1,5 @@
 import { awayLine, richDescribe, explain, sentence } from "./explain";
-import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, nativeShell, openHostConsole, relativeTime, returnFocus, toast, type MenuItem, placeToasts } from "./client";
+import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, nativeShell, openHostConsole, readOnly, relativeTime, returnFocus, toast, type MenuItem, placeToasts } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { appShellOn, dragToClose, slideAway } from "./app-shell";
 import { hostText, languagePreference, locale, t } from "./i18n";
@@ -852,7 +852,8 @@ async function connections(target: HTMLElement, settings: Settings, live: () => 
  * Decision 0083 (part 2): and, for each computer it's paired with, Combine This iPhone into it. */
 async function phoneWhere(target: HTMLElement, live: () => boolean) {
   const native = nativeShell();
-  const computers = native?.combineTargets ? await native.combineTargets().catch(() => []) : [];
+  // Decision 0083 (part 2b): This iPhone put away can't be combined (Use it again first).
+  const computers = native?.combineTargets && !readOnly() ? await native.combineTargets().catch(() => []) : [];
   if (!live()) return;
   // Rows that open something: the title, what it does, and a chevron (the page's title already says where this is).
   const link = (title: string, description: string, open: () => void, testID: string) => h("button", { type: "button", className: "setting-row link-row", "data-testid": testID,

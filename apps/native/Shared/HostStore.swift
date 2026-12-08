@@ -5,6 +5,10 @@ import Observation
 final class HostStore {
     private(set) var hosts: [HostRecord] = []
     private(set) var selectedID: UUID?
+    /// Decision 0083 (part 2b): This iPhone put away, opened to read. Not remembered: after a relaunch the app opens a Host in use.
+    private(set) var readingID: UUID?
+    /// Decision 0083 (part 2b): This iPhone was put away or used again (its core is read-only while it's put away). Set by the iPhone app.
+    nonisolated(unsafe) static var putAwayChanged: ((HostRecord.PutAway?) -> Void)?
 
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let selectionKey = "selectedHost"
@@ -26,11 +30,21 @@ final class HostStore {
 
     /// Decision 0083 (part 2): the Hosts the person can open. This iPhone put away (the backup, or the archive) isn't one of them.
     var visible: [HostRecord] { hosts.filter { $0.putAway == nil } }
-    var selected: HostRecord? { visible.first { $0.id == selectedID } }
+    var selected: HostRecord? {
+        if let readingID, let reading = hosts.first(where: { $0.id == readingID && $0.putAway != nil }) { return reading }
+        return visible.first { $0.id == selectedID }
+    }
     var thisMac: HostRecord? { hosts.first { $0.kind == .thisMac } }
     var thisIPhone: HostRecord? { hosts.first { $0.kind == .thisIPhone } }
 
+    /// Opens This iPhone put away, to read; choosing any Host ends it.
+    func read(_ id: UUID) {
+        guard hosts.contains(where: { $0.id == id && $0.putAway != nil }) else { return }
+        readingID = id
+    }
+
     func select(_ id: UUID?) {
+        readingID = nil
         selectedID = id
         UserDefaults.standard.set(id?.uuidString, forKey: selectionKey)
     }
@@ -55,8 +69,10 @@ final class HostStore {
     /// Decision 0083 (part 2): what This iPhone is (put away or in use) and what was chosen for a computer. Putting the open Host away opens another.
     func update(_ id: UUID, _ change: (inout HostRecord) -> Void) {
         guard let index = hosts.firstIndex(where: { $0.id == id }) else { return }
+        let before = hosts[index].putAway
         change(&hosts[index])
         save()
+        if hosts[index].kind == .thisIPhone, hosts[index].putAway != before { Self.putAwayChanged?(hosts[index].putAway) }
         if selected == nil { select(visible.first?.id) }
     }
 

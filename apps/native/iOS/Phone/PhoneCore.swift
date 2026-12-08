@@ -42,6 +42,8 @@ final class PhoneCore {
 
     private var runtime: PhoneCoreRuntime?
     private var starting: Task<Void, Error>?
+    /// Decision 0083 (part 2b): This iPhone put away, as the core reads it ("" in use): set before its first request, and whenever it changes.
+    private var readOnly = ""
     /// The core has started (the model sheet reads what's chosen only then, so the first screen still starts nothing).
     var isOpen: Bool { runtime != nil }
     private var replies: [Int: (String, String) -> Void] = [:]
@@ -72,6 +74,7 @@ final class PhoneCore {
         environment["OX_PHONE_NAME"] = String(localized: "This iPhone")
         let token = PhoneKeychain.get("device-token") ?? ""
         let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0") + "-" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0")
+        let readOnly = await MainActor.run { PhoneCore.shared.readOnly }
         let opened: String = try await withCheckedThrowingContinuation { continuation in
             PhoneCoreRuntime.thread.async {
                 let runtime = PhoneCoreRuntime(environment: environment)
@@ -83,12 +86,17 @@ final class PhoneCore {
                 runtime.context.evaluateScript(source, withSourceURL: URL(string: "openox-local://core/phone-core.js"))
                 let evaluated = ProcessInfo.processInfo.systemUptime
                 guard let core = runtime.context.objectForKeyedSubscript("oxCore"), !core.isUndefined,
-                      let promise = core.invokeMethod("open", withArguments: [folder, "this-iphone", version, token]) else {
+                      let promise = core.invokeMethod("open", withArguments: [folder, "this-iphone", version, token, readOnly]) else {
                     continuation.resume(throwing: PhoneCoreError.failed("the core didn't load")); return
                 }
                 let resolve: @convention(block) (JSValue) -> Void = { value in
                     Log.workspace.info("phone core ready evaluate=\(Int((evaluated - began) * 1000))ms open=\(Int((ProcessInfo.processInfo.systemUptime - evaluated) * 1000))ms")
-                    DispatchQueue.main.async { PhoneCore.shared.runtime = runtime }
+                    DispatchQueue.main.async {
+                        PhoneCore.shared.runtime = runtime
+                        // Put away or used again while it opened: the core hears the latest.
+                        let latest = PhoneCore.shared.readOnly
+                        if latest != readOnly { PhoneCoreRuntime.thread.async { _ = runtime.context.objectForKeyedSubscript("oxCore").invokeMethod("readOnly", withArguments: [latest]) } }
+                    }
                     continuation.resume(returning: value.toString() ?? "{}")
                 }
                 let reject: @convention(block) (JSValue) -> Void = { error in continuation.resume(throwing: PhoneCoreError.failed(error.toString() ?? "?")) }
@@ -98,6 +106,23 @@ final class PhoneCore {
         if let reply = (try? JSONSerialization.jsonObject(with: Data(opened.utf8))) as? [String: Any], let issued = reply["token"] as? String, !issued.isEmpty {
             PhoneKeychain.set("device-token", issued)
         }
+    }
+
+    /// Decision 0083 (part 2b): while This iPhone is put away its core refuses every change but Export and the app's reminder actions, and its pages say
+    /// they're read-only. Called at launch and whenever This iPhone is put away or used again.
+    func setReadOnly(_ away: HostRecord.PutAway?) {
+        let json = away.map(Self.readOnlyJSON) ?? ""
+        guard json != readOnly else { return }
+        readOnly = json
+        Log.workspace.info("phone core read-only=\(away?.kind.rawValue ?? "off", privacy: .public)")
+        guard let runtime else { return }
+        PhoneCoreRuntime.thread.async { _ = runtime.context.objectForKeyedSubscript("oxCore").invokeMethod("readOnly", withArguments: [json]) }
+    }
+
+    private static func readOnlyJSON(_ away: HostRecord.PutAway) -> String {
+        var value: [String: String] = ["kind": away.kind.rawValue]
+        if away.kind == .backup, let until = away.until { value["until"] = ISO8601DateFormatter().string(from: until) }
+        return (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? ""
     }
 
     /// One request to the core: the head, then the body's parts, then the end (or an error).
