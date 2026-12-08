@@ -685,6 +685,8 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   /** Decision 0082: on This iPhone, Add a Host (scan), the "Set up a computer" guide, the model sheet, and Delete everything (after the page's confirm). */
   connectComputer?(): void; setUpComputer?(): void; chooseModel?(): void; deleteEverything?(): void;
   /** Decision 0083 (part 2): on This iPhone, the computers it's paired with, and joining one of them (the app shows the choice). */
-  combineTargets?(): Promise<{ id: string; name: string }[]>; combine?(id: string): Promise<boolean> };
+  combineTargets?(): Promise<{ id: string; name: string }[]>; combine?(id: string): Promise<boolean>;
+  /** Decision 0083 (part 3a): in the iPhone app with This iPhone, on a computer's page, Leave it (the app asks first, with Also remove). */
+  leave?(): void };
 /** Decision 0046: the native OpenOx app's bridge; null in a browser. */
 export const nativeShell = () => (window as Window & { openoxNative?: NativeShell }).openoxNative ?? null;

@@ -18,7 +18,9 @@ export type CombineCardItem = { import: string; device: string; deviceKind: stri
 type Receipt = { import: string; committedAt: number; undoUntil: number; added: Added; review: number; already: number };
 export type CombinedImport = { import: string; device: { name: string; kind: string }; state: "committed" | "undone" | "committing" | "undoing" | "cancelling";
   committedAt?: number; undoUntil?: number; undoneAt?: number; receipt?: Receipt; canUndo: boolean; stopped?: true };
-type UndoPlan = { import: string; removes: { kind: string; title: string }[]; stays: { kind: string; title: string; reason: string }[]; keys: string[] };
+type UndoPlan = { import: string; removes: { kind: string; title: string }[]; stays: { kind: string; title: string; reason: string }[]; keys: string[];
+  /** What stays because a later import brought it too (from which device). */
+  shared?: { kind: string; title: string; device?: string }[] };
 export interface CombineHost {
   /** Something changed: read again what's shown. */
   changed(): void;
@@ -114,7 +116,7 @@ function undoList(plan: UndoPlan, host: CombineHost) {
   ...count("soul") ? [t("combineUndoSoul")] : [], ...count("description") ? [t("combineUndoDescription")] : [],
   ...count("tabs") ? [t("combineUndoTabs")] : [], ...count("model") ? [t("combineUndoModel")] : []];
   const heading = (key: StringKey) => h("p", { className: "combine-undo-heading" }, t(key));
-  const shown = plan.stays.slice(0, 6);
+  const shown = plan.stays.slice(0, 6), shared = Array.isArray(plan.shared) ? plan.shared : [], sharedShown = shared.slice(0, 6);
   const keys = plan.keys.map(provider => {
     const remove = h("button", { type: "button", className: "button secondary small", "data-testid": `combine-undo-key-remove-${provider}`, onclick: () => {
       remove.disabled = true;
@@ -126,11 +128,15 @@ function undoList(plan: UndoPlan, host: CombineHost) {
   });
   return h("div", { className: "combine-undo", "data-testid": "combine-undo-list" },
     heading("combineUndoRemoves"),
-    h("p", { className: "combine-undo-text", "data-testid": "combine-undo-removes" }, removes.length ? sentence(joined(removes)) : t("combineUndoNothing")),
+    // Nothing goes: because it all changed since, or (then the lists below say why) because another device brought it too.
+    h("p", { className: "combine-undo-text", "data-testid": "combine-undo-removes" }, removes.length ? sentence(joined(removes)) : t(shared.length ? "combineUndoNone" : "combineUndoNothing")),
     ...shown.length ? [heading("combineUndoStays"), h("ul", { className: "combine-undo-list", "data-testid": "combine-undo-stays" }, ...shown.map(item =>
       h("li", {}, h("span", { className: "combine-undo-item" }, item.title || (stayKinds[item.kind] ? t(stayKinds[item.kind]!) : "")),
         h("span", { className: "combine-undo-why" }, stayReasons[item.reason] ? t(stayReasons[item.reason]!) : ""))),
     ...plan.stays.length > shown.length ? [h("li", { className: "combine-undo-more" }, t("combineUndoMore", { count: plan.stays.length - shown.length }))] : [])] : [],
+    ...sharedShown.length ? [heading("combineUndoShared"), h("ul", { className: "combine-undo-list", "data-testid": "combine-undo-shared" },
+      ...sharedShown.map(item => h("li", {}, h("span", { className: "combine-undo-item" }, item.title), h("span", { className: "combine-undo-why" }, item.device ?? ""))),
+      ...shared.length > sharedShown.length ? [h("li", { className: "combine-undo-more" }, t("combineUndoMore", { count: shared.length - sharedShown.length }))] : [])] : [],
     ...keys.length ? [heading("combineUndoKeys"), h("ul", { className: "combine-undo-list", "data-testid": "combine-undo-keys" }, ...keys)] : []);
 }
 

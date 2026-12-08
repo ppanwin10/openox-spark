@@ -2,7 +2,7 @@ import { awayLine, richDescribe, explain, sentence } from "./explain";
 import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, nativeShell, openHostConsole, readOnly, relativeTime, returnFocus, toast, type MenuItem, placeToasts } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { appShellOn, dragToClose, slideAway } from "./app-shell";
-import { hostText, languagePreference, locale, t } from "./i18n";
+import { hostText, languagePreference, locale, spacedLatin, t } from "./i18n";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
 import { webSearchSettings } from "./web-search";
@@ -922,16 +922,20 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
         }) : value.computer.enabled ? button(t("connRemoteOpen"), "connection-remote-open", () => { closeSettings(); location.hash = "#/desktop"; }) : null }) : null,
       value.agent ? agentRow(value.agent, () => { if (valid()) renderBody(); }) : null,
       value.agent?.unlock ? unlockRow(value.agent, () => { if (valid()) renderBody(); }) : null),
-    group(t("connOtherComputers"), document.documentElement.hasAttribute("data-native-app")
-      ? row({ title: t("connAppSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "native-hosts", () => nativeShell()?.showHosts()) })
-      : row({ title: t("connSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "host-switch", () => {
+    group(t("connOtherComputers"), ...document.documentElement.hasAttribute("data-native-app")
+      ? [row({ title: t("connAppSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "native-hosts", () => nativeShell()?.showHosts()) }),
+        // Decision 0083 (part 3a): the iPhone app with This iPhone can leave this computer; it asks first.
+        nativeShell()?.leave ? row({ title: spacedLatin(t("connLeaveTitle", { name: value.host.name })), description: spacedLatin(t("connLeaveBody", { name: value.host.name })),
+          testID: "native-leave-row",
+          control: button(t("connLeave"), "native-leave", () => nativeShell()?.leave?.()) }) : null]
+      : [row({ title: t("connSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "host-switch", () => {
         let destination = "";
         void formDialog({ title: t("hostSwitch"), message: t("hostSwitchBody"), testID: "host-switch-dialog", confirm: t("hostSwitch"),
           fields: [{ name: "address", label: t("outsideAddress"), kind: "url", testID: "host-switch-address" }],
           submit: async values => { destination = `${httpsOrigin(String(values.address))}/`; } }).then(confirmed => {
             if (confirmed && valid()) return host.openHost(destination, valid);
           }).catch(failed);
-      }) })),
+      }) })]),
     h("p", { className: "settings-footnote" }, t("connFooter", { host: value.host.name }), " ",
       h("button", { type: "button", className: "link-button", "data-testid": "connection-info", onclick: info }, t("learnMore"))));
 }

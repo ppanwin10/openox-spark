@@ -56,7 +56,8 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #if os(iOS)
         configuration.allowsInlineMediaPlayback = true
         #endif
-        configuration.userContentController.addUserScript(WKUserScript(source: Self.bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        configuration.userContentController.addUserScript(WKUserScript(source: Self.bridgeScript(leave: Self.offersLeave(host)), injectionTime: .atDocumentStart,
+                                                                       forMainFrameOnly: true))
         #if os(iOS)
         if host.kind == .thisIPhone { configuration.setURLSchemeHandler(PhoneScheme.shared, forURLScheme: PhoneCore.scheme) }
         #endif
@@ -366,6 +367,8 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         }
         #if os(iOS)
         if action == "haptic", let kind = body["kind"] as? String { Haptics.play(kind) }
+        // Decision 0083 (part 3a): a computer's Settings asks to leave it; the app asks first.
+        if action == "leave", !isPopup, Self.offersLeave(host) { model.sheet = .leave(host.id) }
         // Decision 0082: on This iPhone, the page can open Add a Host, the model sheet, and Delete everything (which it has confirmed).
         if host.kind == .thisIPhone, !isPopup {
             if action == "connect-computer" { model.sheet = .add(.scan) }
@@ -418,7 +421,16 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #endif
     }
 
-    private static var bridgeScript: String {
+    /// Decision 0083 (part 3a): a computer's page in a build with This iPhone can ask to leave it (`openoxNative.leave()`).
+    private static func offersLeave(_ host: HostRecord) -> Bool {
+        #if os(iOS)
+        LeaveComputer.offered(host)
+        #else
+        false
+        #endif
+    }
+
+    private static func bridgeScript(leave: Bool) -> String {
         #if os(iOS)
         let platform = "ios", platformScript = ""
         #else
@@ -439,6 +451,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             setUpComputer() { handler.postMessage({ action: "phone-setup" }); },
             deleteEverything() { handler.postMessage({ action: "phone-delete" }); },
             offlineCopy(exists) { handler.postMessage({ action: "offline-copy", exists: exists === true }); },
+            ...(\(leave) ? { leave() { handler.postMessage({ action: "leave" }); } } : {}),
             ...(window.webkit.messageHandlers.openoxNativeProbe ? { probe() { return window.webkit.messageHandlers.openoxNativeProbe.postMessage({}); } } : {}),
             ...(window.webkit.messageHandlers.openoxNativeFiles ? {
               pick(kind) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "pick", kind: String(kind) }); },

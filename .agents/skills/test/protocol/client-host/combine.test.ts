@@ -640,6 +640,183 @@ test("Combine WR-49b (decision 0083, part 2): a stop while items arrive: a stage
   } finally { await closeComputer(other); }
 }, 120_000);
 
+test("Combine WR-54 (decision 0083, part 3): an iPhone and an iPad combine in turn; the second sees what the first brought as already there, their Main chats stay apart, one waits for the other, undoing the first keeps what both brought, and undoing the second too takes it away", async () => {
+  const here = await openComputer();
+  const iphone = await startPhone("several-iphone"), ipad = await startPhone("several-ipad");
+  try {
+    // The computer has its own Main chat, so neither device's is a Move.
+    await say(here, (await read<{ id: number }>(here, "/api/conversations/main", "POST", {})).id, "Hello from the Mac");
+    // Each device: its own Main chat, and the same goal, memory line, to-do, reminder and skill.
+    const flights = new Date(Date.now() + 7_200_000).toISOString();
+    for (const [side, words] of [[iphone, "Hello from the iPhone"], [ipad, "Hello from the iPad"]] as const) {
+      const main = (await read<{ id: number }>(side, "/api/conversations/main", "POST", {})).id;
+      await say(side, main, words);
+      await setMemory(side, "# Memory\n\n- Likes tea\n");
+      await read(side, "/api/goals", "POST", { title: "Learn to sail", outcome: "Sail solo" }, 201, { "idempotency-key": "sail" });
+      await send(side, "/api/todos", "POST", { title: "Buy milk" }, { "idempotency-key": "milk" });
+      await send(side, "/api/todos", "POST", { title: "Book flights", dueAt: flights, timeZone: zone }, { "idempotency-key": "flights" });
+      await makeSkill(side, "packing-list", "Use when packing for a trip.", "List clothes, chargers and documents.");
+    }
+    const first = await combine(iphone, here, { manifest: await manifestOf(iphone, "Percy's iPhone", "iPhone") });
+    expect(first.receipt.import).toBe(first.started.import);
+    // The iPad: what the iPhone brought is already there; only its own Main chat is new.
+    const ipadManifest = await manifestOf(ipad, "Percy's iPad", "iPad");
+    const preview = await read<any>(here, "/api/combine/preview", "POST", { manifest: ipadManifest });
+    expect(preview).toMatchObject({ add: { chats: 1, goals: 0, todos: 0, skills: 0 }, already: { count: 5 } });
+    // While the iPad's is under way, another device waits.
+    const second = await combine(ipad, here, { manifest: ipadManifest, stopBeforeCommit: true });
+    const again = await read<any>(here, "/api/combine/preview", "POST", { manifest: await manifestOf(iphone, "Percy's iPhone", "iPhone") });
+    const busy = await send(here, "/api/combine/imports", "POST", { preview: again.preview, keys: [], name: "computer" });
+    expect([busy.status, ((await busy.json()) as { code?: string }).code]).toEqual([409, "combine_busy"]);
+    const committed = await read<any>(here, `/api/combine/imports/${second.started.import}/commit`, "POST", { upcoming: second.reminders });
+    expect(committed.import).toBe(second.started.import);
+    const todoOf = (manifest: any, title: string) => (manifest.items as any[]).find(item => item.kind === "todo" && item.title === title).id.slice("todo:".length);
+    // The iPad's reminder is the computer's now, like the iPhone's.
+    expect(committed.reminders.taken).toEqual([todoOf(ipadManifest, "Book flights")]);
+    // Their Main chats stay apart, each named for its device; the card says which kind of device the second was.
+    const mains = (await chats(here)).filter(chat => chat.from?.mainChat);
+    expect(mains.map(chat => chat.title).sort()).toEqual(["Main chat (from Percy's iPad)", "Main chat (from Percy's iPhone)"]);
+    expect(mains.find(chat => chat.title.includes("iPad"))?.from?.kind).toBe("iPad");
+    // Undo the iPhone's: its Main chat goes; the goal, the memory line and the to-do, which the iPad brought too, stay, and the list says why.
+    const plan = await read<any>(here, `/api/combine/imports/${first.started.import}/undo`, "POST", {});
+    expect(plan.removes.map((item: { title: string }) => item.title)).toEqual(["Main chat (from Percy's iPhone)"]);
+    expect(plan.shared.map((item: { kind: string; title: string }) => `${item.kind}:${item.title}`).sort())
+      .toEqual(["goal:Learn to sail", "memory:Likes tea", "reminder:Book flights", "skill:packing-list", "todo:Buy milk"]);
+    expect([...new Set(plan.shared.map((item: { device: string }) => item.device))]).toEqual(["Percy's iPad"]);
+    expect(plan.stays).toEqual([]);
+    const undone = await read<any>(here, `/api/combine/imports/${first.started.import}/undo`, "POST", { confirm: true });
+    // The reminder stays the computer's (for the iPad): the iPhone doesn't get it back.
+    expect(undone.reminders).toEqual({ return: [], keep: [todoOf(first.manifest, "Book flights")] });
+    expect((await chats(here)).filter(chat => chat.from?.mainChat).map(chat => chat.title)).toEqual(["Main chat (from Percy's iPad)"]);
+    expect((await read<{ goals: { title: string }[] }>(here, "/api/goals")).goals.filter(goal => goal.title === "Learn to sail").length).toBe(1);
+    // The memory line came as a suggestion (to review); it's still waiting.
+    expect((await suggestions(here)).filter(item => item.data.text === "Likes tea").map(item => item.status)).toEqual(["pending"]);
+    expect((await read<{ todos: { title: string }[] }>(here, "/api/todos")).todos.filter(todo => todo.title === "Buy milk").length).toBe(1);
+    // Undo the iPad's too: what both brought now came from the iPad alone, so it goes, and the iPad gets its own reminder back.
+    const last = await read<any>(here, `/api/combine/imports/${second.started.import}/undo`, "POST", {});
+    expect(last.removes.map((item: { kind: string; title: string }) => `${item.kind}:${item.title}`).sort())
+      .toEqual(["chat:Main chat (from Percy's iPad)", "goal:Learn to sail", "reminder:Book flights", "skill:packing-list", "suggestion:Likes tea", "todo:Buy milk"]);
+    expect(last.shared).toEqual([]);
+    const gone = await read<any>(here, `/api/combine/imports/${second.started.import}/undo`, "POST", { confirm: true });
+    expect(gone.reminders).toEqual({ return: [todoOf(ipadManifest, "Book flights")], keep: [] });
+    expect((await chats(here)).filter(chat => chat.from)).toEqual([]);
+    expect((await read<{ goals: { title: string }[] }>(here, "/api/goals")).goals.map(goal => goal.title)).not.toContain("Learn to sail");
+    expect((await suggestions(here)).filter(item => item.data.text === "Likes tea" && ["pending", "needs_review"].includes(item.status))).toEqual([]);
+    expect((await read<{ todos: { title: string }[] }>(here, "/api/todos")).todos.map(todo => todo.title)).toEqual([]);
+    expect((await skillsOf(here)).map(skill => skill.name)).not.toContain("packing-list");
+  } finally {
+    for (const side of [iphone, ipad]) { side.child.kill(); await side.child.exited; }
+    await closeComputer(here);
+  }
+}, 120_000);
+
+test("Combine WR-54b (decision 0083, part 3): an Undo that handed what both brought to the other import, cut off by a restart, finishes without handing it twice; that import's Undo then takes it away once", async () => {
+  const here = await openComputer();
+  const iphone = await startPhone("handed-iphone"), ipad = await startPhone("handed-ipad");
+  try {
+    await hello(here);
+    for (const side of [iphone, ipad]) {
+      await read(side, "/api/goals", "POST", { title: "Learn to sail", outcome: "Sail solo" }, 201, { "idempotency-key": "sail" });
+      await send(side, "/api/todos", "POST", { title: "Buy milk" }, { "idempotency-key": "milk" });
+    }
+    const first = await combine(iphone, here, { manifest: await manifestOf(iphone, "Percy's iPhone", "iPhone") });
+    const second = await combine(ipad, here, { manifest: await manifestOf(ipad, "Percy's iPad", "iPad") });
+    await read(here, `/api/combine/imports/${first.started.import}/undo`, "POST", { confirm: true });
+    // As if the Host stopped after handing them over, before the Undo was recorded as done: it's finished at start.
+    await closeComputer(here);
+    const paths = await combinePaths(here.data), stored = JSON.parse(await readFile(paths.imports, "utf8"));
+    stored.imports[first.started.import].state = "undoing";
+    await writeFile(paths.imports, JSON.stringify(stored));
+    const reopened = await openComputer(here.data);
+    try {
+      await until(() => read<any>(reopened, `/api/combine/imports/${first.started.import}`), value => value.state === "undone");
+      const ledger = JSON.parse(await readFile(paths.imports, "utf8")).imports[second.started.import].ledger as { kind: string; source?: string }[];
+      // Once each, under the iPad's own items.
+      expect(ledger.filter(entry => ["goal", "todo"].includes(entry.kind)).map(entry => `${entry.kind}:${entry.source}`).sort())
+        .toEqual((second.manifest.items as { kind: string; id: string }[]).filter(item => ["goal", "todo"].includes(item.kind)).map(item => `${item.kind}:${item.id}`).sort());
+      expect(await read<any>(reopened, `/api/combine/imports/${second.started.import}/undo`, "POST", { confirm: true })).toMatchObject({ state: "undone" });
+      expect((await read<{ goals: unknown[] }>(reopened, "/api/goals")).goals).toEqual([]);
+      expect((await read<{ todos: unknown[] }>(reopened, "/api/todos")).todos).toEqual([]);
+    } finally { await closeComputer(reopened); }
+  } finally {
+    for (const side of [iphone, ipad]) { side.child.kill(); await side.child.exited; }
+  }
+}, 120_000);
+
+test("Combine WR-54c (decision 0083, part 3): undone the other way round, the second device's Undo leaves what the first brought, and the first's then takes it away", async () => {
+  const here = await openComputer();
+  const iphone = await startPhone("reverse-iphone"), ipad = await startPhone("reverse-ipad");
+  try {
+    await hello(here);
+    for (const side of [iphone, ipad]) await read(side, "/api/goals", "POST", { title: "Learn to sail", outcome: "Sail solo" }, 201, { "idempotency-key": "sail" });
+    const first = await combine(iphone, here, { manifest: await manifestOf(iphone, "Percy's iPhone", "iPhone") });
+    const second = await combine(ipad, here, { manifest: await manifestOf(ipad, "Percy's iPad", "iPad") });
+    const sail = async () => (await read<{ goals: { title: string }[] }>(here, "/api/goals")).goals.filter(goal => goal.title === "Learn to sail").length;
+    expect(await read<any>(here, `/api/combine/imports/${second.started.import}/undo`, "POST", {})).toMatchObject({ removes: [], shared: [] });
+    await read(here, `/api/combine/imports/${second.started.import}/undo`, "POST", { confirm: true });
+    expect(await sail()).toBe(1);
+    // The iPad's import is undone: it keeps nothing here for itself.
+    expect(await read<any>(here, `/api/combine/imports/${first.started.import}/undo`, "POST", {})).toMatchObject({ removes: [{ kind: "goal", title: "Learn to sail" }], shared: [] });
+    await read(here, `/api/combine/imports/${first.started.import}/undo`, "POST", { confirm: true });
+    expect(await sail()).toBe(0);
+  } finally {
+    for (const side of [iphone, ipad]) { side.child.kill(); await side.child.exited; }
+    await closeComputer(here);
+  }
+}, 120_000);
+
+test("Combine WR-54d (decision 0083, part 3): the same phone combining again (after Use it again): the chats the first import brought, unchanged, came from both, so undoing the first keeps them and undoing the second takes them away", async () => {
+  const here = await openComputer();
+  const phone = await startPhone("again-iphone");
+  try {
+    await hello(here);
+    await say(phone, (await read<{ id: number }>(phone, "/api/conversations/main", "POST", {})).id, "Hello from the iPhone");
+    const chat = async (title: string, words: string) => {
+      const id = (await read<{ id: number }>(phone, "/api/conversations", "POST", {})).id;
+      await say(phone, id, words);
+      await read(phone, `/api/conversations/${id}`, "PATCH", { title });
+    };
+    await chat("Trip to Kyoto", "Plan the trip to Kyoto");
+    const first = await combine(phone, here, { manifest: await manifestOf(phone, "Percy's iPhone", "iPhone") });
+    // Used again on the phone, with a new chat; then combined again.
+    await chat("Dinner menu", "Here's the menu");
+    const second = await combine(phone, here, { manifest: await manifestOf(phone, "Percy's iPhone", "iPhone") });
+    expect(second.preview).toMatchObject({ add: { chats: 1 }, already: { count: 2 } });
+    const brought = async () => (await chats(here)).filter(item => item.from).map(item => item.title).sort();
+    const all = ["Dinner menu", "Main chat (from Percy's iPhone)", "Trip to Kyoto"];
+    expect(await brought()).toEqual(all);
+    const plan = await read<any>(here, `/api/combine/imports/${first.started.import}/undo`, "POST", {});
+    expect([plan.removes, plan.shared.map((item: { kind: string; title: string; device: string }) => `${item.kind}:${item.title}:${item.device}`).sort()])
+      .toEqual([[], ["chat:Main chat (from Percy's iPhone):Percy's iPhone", "chat:Trip to Kyoto:Percy's iPhone"]]);
+    await read(here, `/api/combine/imports/${first.started.import}/undo`, "POST", { confirm: true });
+    expect(await brought()).toEqual(all);
+    await read(here, `/api/combine/imports/${second.started.import}/undo`, "POST", { confirm: true });
+    expect(await brought()).toEqual([]);
+  } finally {
+    phone.child.kill(); await phone.child.exited;
+    await closeComputer(here);
+  }
+}, 120_000);
+
+test("Combine WR-54e (decision 0083, part 3): only a later import counts: an earlier one that found a memory line here before it was removed doesn't keep the one brought since", async () => {
+  const here = await openComputer();
+  const iphone = await startPhone("later-iphone"), ipad = await startPhone("later-ipad");
+  try {
+    await hello(here);
+    await setMemory(here, "# Memory\n\n- Likes tea\n");
+    await setMemory(ipad, "# Memory\n\n- Likes tea\n");
+    await combine(ipad, here, { manifest: await manifestOf(ipad, "Percy's iPad", "iPad") });
+    // Removed here; then the iPhone brings it, as a suggestion.
+    await setMemory(here, "# Memory\n");
+    await setMemory(iphone, "# Memory\n\n- Likes tea\n");
+    const later = await combine(iphone, here, { manifest: await manifestOf(iphone, "Percy's iPhone", "iPhone") });
+    expect(await read<any>(here, `/api/combine/imports/${later.started.import}/undo`, "POST", {})).toMatchObject({ removes: [{ kind: "suggestion", title: "Likes tea" }], shared: [] });
+  } finally {
+    for (const side of [iphone, ipad]) { side.child.kill(); await side.child.exited; }
+    await closeComputer(here);
+  }
+}, 120_000);
+
 test("Combine WR-58b/WR-42b (decision 0083): a commit cut off after its card, the name and the Tabs: nothing twice, and Undo still puts them back; Undo of a Move leaves a Main chat with the card", async () => {
   const empty = await openComputer();
   const fresh = await startPhone("phone-move-2");

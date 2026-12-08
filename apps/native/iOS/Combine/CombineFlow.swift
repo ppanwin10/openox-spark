@@ -10,6 +10,8 @@ import UIKit
 /// This iPhone's side: its core, in the app.
 enum PhonePackage {
     static var deviceName: String { UIDevice.current.name }
+    /// What the computer calls this device. On an iPad the app runs in iPhone compatibility mode, but `model` still says iPad.
+    static var deviceKind: String { UIDevice.current.model.hasPrefix("iPad") ? "iPad" : "iPhone" }
 
     static func call(_ method: String, _ path: String, json: Any? = nil) async throws -> Data {
         let (status, data) = try await PhoneCore.shared.request(method, path, json: json)
@@ -21,7 +23,7 @@ enum PhonePackage {
     }
 
     static func manifest() async throws -> [String: Any] {
-        let data = try await call("GET", "/api/combine/package?name=\(ComputerAPI.segment(deviceName))&kind=iPhone")
+        let data = try await call("GET", "/api/combine/package?name=\(ComputerAPI.segment(deviceName))&kind=\(deviceKind)")
         guard let manifest = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw PhoneCoreError.failed("the package") }
         return manifest
     }

@@ -413,6 +413,8 @@ struct HostsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var removing: HostRecord?
+    /// Decision 0083 (part 3a): in builds with This iPhone, a computer is left (Leave…) rather than removed.
+    @State private var leaving: HostRecord?
 
     var body: some View {
         NavigationStack {
@@ -426,11 +428,19 @@ struct HostsView: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("hosts.row.\(host.address)")
                         .contextMenu {
-                            Button(String(localized: "Remove from This App"), role: .destructive) { removing = host }
+                            if leaves(host) {
+                                Button(String(localized: "Leave…"), role: .destructive) { leaving = host }
+                            } else {
+                                Button(String(localized: "Remove from This App"), role: .destructive) { removing = host }
+                            }
                         }
                         #if os(iOS)
                         .swipeActions {
-                            Button(String(localized: "Remove"), role: .destructive) { removing = host }
+                            if leaves(host) {
+                                Button(String(localized: "Leave"), role: .destructive) { leaving = host }
+                            } else {
+                                Button(String(localized: "Remove"), role: .destructive) { removing = host }
+                            }
                         }
                         #endif
                     }
@@ -469,10 +479,19 @@ struct HostsView: View {
             #if os(iOS)
             // Decision 0083 (part 2): On this iPhone's Export, presented from this sheet's stack (a List row isn't a steady place to present from).
             .sheet(item: Binding(get: { CombineCenter.shared.exported }, set: { CombineCenter.shared.exported = $0 })) { DownloadSheet(file: $0) }
+            .sheet(item: $leaving) { LeaveView(host: $0) }
             #endif
         }
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 360)
+        #endif
+    }
+
+    private func leaves(_ host: HostRecord) -> Bool {
+        #if os(iOS)
+        LeaveComputer.offered(host)
+        #else
+        false
         #endif
     }
 

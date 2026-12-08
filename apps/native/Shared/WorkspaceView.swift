@@ -27,6 +27,7 @@ struct RootView: View {
             case .phoneModel: PhoneModelView()
             case .phoneSetup: SetUpComputerView { model.sheet = .add(.scan) }
             case .combine: if let flow = CombineCenter.shared.flow { CombineSheet(flow: flow) }
+            case .leave(let id): if let host = model.store.hosts.first(where: { $0.id == id }) { LeaveView(host: host) }
             #endif
             #if os(macOS)
             case .keepRunning: KeepRunningView()
@@ -283,10 +284,13 @@ struct MessageView<Actions: View>: View {
 struct BannerView: View {
     let banner: Banner
     @Environment(AppModel.self) private var model
+    /// More than two lines: a long one (such as Leave's "can't be reached") is shown in full, in a rounded box rather than a capsule.
+    @State private var tall = false
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(banner.text).font(.callout).foregroundStyle(Theme.text).lineLimit(2)
+            Text(banner.text).font(.callout).foregroundStyle(Theme.text).lineLimit(4)
+                .onGeometryChange(for: Bool.self) { $0.size.height > 52 } action: { tall = $0 }
             #if os(macOS)
             if let reveal = banner.reveal {
                 Button(String(localized: "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([reveal]) }
@@ -300,12 +304,16 @@ struct BannerView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Theme.outline))
+        .background(.regularMaterial, in: shape)
+        .overlay(shape.stroke(Theme.outline))
         .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+        // Kept off the screen's edges when it's wide (a short one is narrower anyway).
+        .padding(.horizontal, 12)
         .transition(.move(edge: .top).combined(with: .opacity))
         .accessibilityIdentifier("banner")
     }
+
+    private var shape: AnyShape { tall ? AnyShape(RoundedRectangle(cornerRadius: 22, style: .continuous)) : AnyShape(Capsule()) }
 }
 
 struct PopupSheet: View {

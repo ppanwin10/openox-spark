@@ -21,6 +21,16 @@
         }
       }
     },
+    "%@ can't be reached, so this iPhone is still listed there. Remove it on the Computer tab when it's back.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在连不上%@，所以那边仍列着这台 iPhone。等它恢复后，可以在“电脑”页把它移除。"
+          }
+        }
+      }
+    },
     "%@ didn't accept this key.": {
       "localizations": {
         "zh-Hans": {
@@ -437,6 +447,16 @@
         }
       }
     },
+    "Also remove this iPhone from %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同时从%@上移除这台 iPhone"
+          }
+        }
+      }
+    },
     "An earlier combine from this iPhone is still waiting on %@. It ends by itself within a day; then you can combine again.": {
       "localizations": {
         "zh-Hans": {
@@ -783,6 +803,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "与%@的合并还没完成"
+          }
+        }
+      }
+    },
+    "Combining with %@ isn't finished. Leaving cancels it, unless it has already finished there.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与%@的合并还没完成。断开连接会取消它，除非它在那边已经完成。"
           }
         }
       }
@@ -1373,6 +1403,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "你不在时也照常工作，只要电脑没有睡眠。"
+          }
+        }
+      }
+    },
+    "Leave": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "断开连接"
+          }
+        }
+      }
+    },
+    "Leave %@?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要断开与%@的连接吗？"
+          }
+        }
+      }
+    },
+    "Leave…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "断开连接…"
+          }
+        }
+      }
+    },
+    "Leaving…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在断开连接…"
           }
         }
       }
@@ -3283,6 +3353,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的助理 %1$@ 在 iPhone 和%2$@上的设置不一样（SOUL 或 Identity.md）。要保留哪一边的？"
+          }
+        }
+      }
+    },
+    "Your chats and data stay on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的对话和数据会继续保留在%@上。"
           }
         }
       }

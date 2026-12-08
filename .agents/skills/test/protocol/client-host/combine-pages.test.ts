@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { gates, read, say, startPhone, openComputer, closeComputer, setMemory, memoryText, combine, cleanUp, deviceName, at, zone, send, chats,
-  makeSkill, builtInModel, setSoul, type Phone, type Running } from "./fixtures/combine-sides";
+  makeSkill, builtInModel, setSoul, manifestOf, type Phone, type Running } from "./fixtures/combine-sides";
 
 // Decision 0083 (WR-55): the computer's pages once a phone's OpenOx joined it, in Chromium: the summary card in Main chat, "From iPhone" on the chats and goals it
 // brought, Suggested changes "From Percy's iPhone" with Save all, Data controls › Combined from other devices, and the Undo dialog. At 390 (English, light)
@@ -63,13 +63,21 @@ afterAll(async () => {
 });
 
 type Look = { width: number; zh?: boolean; dark?: boolean };
-async function open(running: Running, look: Look, hash: string) {
+/** The page inside the OpenOx app: its bridge, with Leave (part 3a: a build with This iPhone, on a computer's page) or without; calls are kept. */
+const app = (leave: boolean) => {
+  const calls: string[] = [];
+  Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() { calls.push("hosts"); },
+    ...leave ? { leave() { calls.push("leave"); } } : {} }) });
+  Object.defineProperty(window, "nativeCalls", { value: calls });
+};
+async function open(running: Running, look: Look, hash: string, native?: { leave: boolean }) {
   const session = await running.host.devices.openWorkspace(running.host.devices.createWorkspaceGrant().grant, undefined as never, "Fixture browser");
   const phoneSize = look.width < 600;
   const context = await browser.newContext({ viewport: { width: look.width, height: phoneSize ? 844 : 900 }, ...phoneSize ? { hasTouch: true, isMobile: true } : {},
     serviceWorkers: "block", locale: look.zh ? "zh-CN" : "en-US", colorScheme: look.dark ? "dark" : "light" });
   await context.addCookies([{ name: running.host.browserCookieName, value: session.token!, url: running.base }]);
   await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+  if (native) await context.addInitScript(app, native.leave);
   const page = await context.newPage();
   await page.route("**/*", route => new URL(route.request().url()).origin === running.base ? route.continue() : route.abort());
   await page.goto(`${running.base}/${hash}`);
@@ -362,4 +370,68 @@ test("Combine WR-55b (decision 0083, part 1b): when only the phone agent's SOUL 
       } finally { await page.context().close(); }
     }
   } finally { device.child.kill(); await device.child.exited; await closeComputer(here); }
+}, 120_000);
+
+test("Combine WR-54 (decision 0083, part 3): an iPhone and an iPad brought the same goal, memory line and to-do; undoing the iPhone's lists them as staying because the iPad's later combine brought them too", async () => {
+  const iphone = await startPhone("pages-several-iphone"), ipad = await startPhone("pages-several-ipad"), here = await openComputer();
+  try {
+    await say(here, (await read<{ id: number }>(here, "/api/conversations/main", "POST", {})).id, "Hello from the Mac");
+    for (const [side, words] of [[iphone, "Hello from the iPhone"], [ipad, "Hello from the iPad"]] as const) {
+      await say(side, (await read<{ id: number }>(side, "/api/conversations/main", "POST", {})).id, words);
+      await setMemory(side, "# Memory\n\n- Likes tea\n");
+      await read(side, "/api/goals", "POST", { title: "Learn to sail", outcome: "Sail solo" }, 201, { "idempotency-key": "sail" });
+      await send(side, "/api/todos", "POST", { title: "Buy milk" }, { "idempotency-key": "milk" });
+    }
+    const first = await combine(iphone, here, { manifest: await manifestOf(iphone, "Percy's iPhone", "iPhone") });
+    await combine(ipad, here, { manifest: await manifestOf(ipad, "Percy's iPad", "iPad") });
+    for (const look of [{ width: 390 }, { width: 1280, zh: true, dark: true }] as Look[]) {
+      const zh = !!look.zh, tag = zh ? "zh-1280-dark" : "en-390", page = await open(here, look, "#/settings/data");
+      try {
+        await press(page, "muse-data-combined", look);
+        await press(page, `combined-undo-${first.receipt.import}`, look);
+        const dialog = page.getByTestId("combine-undo-dialog");
+        await dialog.waitFor();
+        // At 390 its Main chat goes; then (deleted here since) nothing does, and the lists say why the rest stays.
+        expect(await text(page.getByTestId("combine-undo-removes"))).toBe(zh ? "没有。" : "1 chat");
+        expect(await texts(page, ".combine-undo-heading")).toEqual(zh ? ["将移除", "会保留，因为之后的合并也带来了它"]
+          : ["Will be removed", "Stays, because a later combine brought it too"]);
+        expect(await texts(page, '[data-testid="combine-undo-shared"] li')).toEqual(["Likes tea", "Learn to sail", "Buy milk"].map(title => `${title}\nPercy's iPad`));
+        expect(await page.getByTestId("combine-undo-stays").count()).toBe(0);
+        expect(await fits(page, '[data-testid="combine-undo-dialog"] form')).toBe(true);
+        await shot(page, `wr54-undo-shared-${tag}`);
+        await press(page, "dialog-cancel", look);
+        await dialog.waitFor({ state: "detached" });
+      } finally { await page.context().close(); }
+      if (!zh) await read(here, `/api/conversations/${(await chats(here)).find(chat => chat.title === "Main chat (from Percy's iPhone)")!.id}`, "DELETE");
+    }
+  } finally {
+    for (const side of [iphone, ipad]) { side.child.kill(); await side.child.exited; }
+    await closeComputer(here);
+  }
+}, 180_000);
+
+test("Combine WR-53b (decision 0083, part 3a): in the iPhone app with This iPhone, a computer's Host and connections offers Leave, which the app asks about; an app without it shows no row", async () => {
+  const here = await openComputer(undefined, { ...gates, OPENOX_NATIVE_APPS: "1" });
+  try {
+    const name = (await read<{ host: { name: string } }>(here, "/api/settings/connections")).host.name;
+    for (const [look, leave] of [[{ width: 390 }, true], [{ width: 1280, zh: true, dark: true }, true], [{ width: 390 }, false]] as [Look, boolean][]) {
+      const zh = !!look.zh, tag = `${zh ? "zh-1280-dark" : "en-390"}${leave ? "" : "-no-leave"}`, page = await open(here, look, "#/settings/connections", { leave });
+      try {
+        await page.getByTestId("connection-host").waitFor();
+        await page.getByTestId("native-hosts").waitFor();
+        expect(await page.getByTestId("native-leave-row").count()).toBe(leave ? 1 : 0);
+        if (leave) {
+          const row = page.getByTestId("native-leave-row");
+          expect(await text(row.locator(".setting-title"))).toBe(zh ? `断开与 ${name} 的连接` : `Leave ${name}`);
+          expect(await text(row.locator(".setting-description"))).toBe(zh ? `你的对话和数据会继续保留在 ${name} 上。` : `Your chats and data stay on ${name}.`);
+          expect(await text(page.getByTestId("native-leave"))).toBe(zh ? "断开连接…" : "Leave…");
+          await row.scrollIntoViewIfNeeded();
+          expect(await fits(page, '[data-testid="native-leave-row"]')).toBe(true);
+          await shot(page, `wr53b-leave-row-${tag}`);
+          await press(page, "native-leave", look);
+          expect(await page.evaluate(() => (window as Window & { nativeCalls?: string[] }).nativeCalls)).toEqual(["leave"]);
+        } else await shot(page, `wr53b-leave-row-${tag}`);
+      } finally { await page.context().close(); }
+    }
+  } finally { await closeComputer(here); }
 }, 120_000);

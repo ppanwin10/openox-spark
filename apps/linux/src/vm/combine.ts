@@ -60,7 +60,11 @@ type Plan = { mode: "combine" | "move"; chats: string[]; memory: string[]; goals
   /** Memory lines too long for a suggestion (the review's limit). */
   tooLong?: number;
   /** The device's reminders (its Todo IDs) that were still to come when it held them: only these are sent here. Unknown: those not yet due. */
-  upcoming?: string[] };
+  upcoming?: string[];
+  /** Part 3 (5.6's rule for every kind): what this import found already here, by its key here (a chat's conversation, a goal's or a to-do's ID, a memory
+   * line, a skill's name) and the device's own item. Undoing another import that brought it keeps it, and hands it to this one. */
+  also?: Also };
+type Also = Record<"chats" | "goals" | "todos" | "memory" | "skills", { here: string; source: string }[]>;
 type Receipt = { import: string; committedAt: number; undoUntil: number; added: { chats: number; goals: number; todos: number; reminders: number; keys: number; skills: number };
   review: number; already: number; card: { conversation: number; entry: number } | null;
   /** The device's reminders (its Todo IDs): taken here (the device stops them for good), or left with the device (this computer couldn't take them). */
@@ -167,26 +171,38 @@ export const combineModule: VMFactory = (context: VMContext) => {
   const planOf = async (manifest: Manifest) => {
     const here = await inventory();
     const mode: Plan["mode"] = here.empty ? "move" : "combine";
-    const earlier = new Set(Object.values(imports).filter(record => record.state === "committed" && record.device.host === manifest.device.host)
-      .flatMap(record => record.ledger.flatMap(entry => entry.kind === "chat" ? [`${entry.source}\u0000${entry.fingerprint}`] : [])));
-    const memory = new Set([...here.memory, ...here.reviewing].map(normalize)), goals = new Set(here.goals.map(goal => goalKey(goal.title, goal.outcome)));
-    const todos = new Set(here.todos.map(todo => todoKey(todo.title, todo.dueAt)));
+    // A chat an earlier import from this device brought, unchanged since on the device: where it is here.
+    const earlier = new Map(Object.values(imports).filter(record => record.state === "committed" && record.device.host === manifest.device.host)
+      .flatMap(record => record.ledger.flatMap((entry): [string, number][] => entry.kind === "chat" ? [[`${entry.source}\u0000${entry.fingerprint}`, entry.conversation]] : [])));
+    const memory = new Set([...here.memory, ...here.reviewing].map(normalize));
     const chats = manifest.items.filter((item): item is ChatItem => item.kind === "chat");
     const added = { chats: [] as ChatItem[], goals: [] as GoalItem[], todos: [] as TodoItem[], skills: [] as (SkillItem & { as?: string })[] }, review: MemoryItem[] = [],
       already: string[] = [], tooLong: string[] = [];
     // A skill with the same steps as one here (whatever its name) is kept once; one whose name is in use here comes under another.
-    const catalog = await skillCatalog(context), steps = new Set(catalog.map(skillFingerprint)), names = await takenNames(catalog);
-    for (const chat of chats) (earlier.has(`${chat.id}\u0000${chat.fingerprint}`) ? already : added.chats).push(chat as never);
+    const catalog = await skillCatalog(context), names = await takenNames(catalog);
+    const also: Also = { chats: [], goals: [], todos: [], memory: [], skills: [] };
+    for (const chat of chats) {
+      const conversation = earlier.get(`${chat.id}\u0000${chat.fingerprint}`);
+      if (conversation === undefined) added.chats.push(chat);
+      else { already.push(chat.id); also.chats.push({ here: String(conversation), source: chat.id }); }
+    }
     for (const item of manifest.items) {
       if (item.kind === "memory") {
-        if (memory.has(normalize(item.text))) already.push(item.id);
+        if (memory.has(normalize(item.text))) { already.push(item.id); also.memory.push({ here: normalize(item.text), source: item.id }); }
         else if (item.text.length > memorySuggestionLimit) tooLong.push(item.id);
         else review.push(item);
       }
-      else if (item.kind === "goal") (goals.has(goalKey(item.title, item.outcome)) ? already : added.goals).push((goals.has(goalKey(item.title, item.outcome)) ? item.id : item) as never);
-      else if (item.kind === "todo" && !item.completed) (todos.has(todoKey(item.title, item.dueAt)) ? already : added.todos).push((todos.has(todoKey(item.title, item.dueAt)) ? item.id : item) as never);
+      else if (item.kind === "goal") {
+        const same = here.goals.find(goal => goalKey(goal.title, goal.outcome) === goalKey(item.title, item.outcome));
+        if (same) { already.push(item.id); also.goals.push({ here: same.id, source: item.id }); } else added.goals.push(item);
+      }
+      else if (item.kind === "todo" && !item.completed) {
+        const same = here.todos.find(todo => todoKey(todo.title, todo.dueAt) === todoKey(item.title, item.dueAt));
+        if (same) { already.push(item.id); also.todos.push({ here: same.id, source: item.id }); } else added.todos.push(item);
+      }
       else if (item.kind === "skill") {
-        if (steps.has(item.fingerprint)) already.push(item.id);
+        const same = catalog.find(skill => skillFingerprint(skill) === item.fingerprint);
+        if (same) { already.push(item.id); also.skills.push({ here: same.name, source: item.id }); }
         else { const as = freeName(item.name, manifest.device.kind, names); added.skills.push({ ...item, ...as !== item.name ? { as } : {} }); names.add(as); }
       }
     }
@@ -204,7 +220,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
     const tabsDiffer = !!manifest.tabs && JSON.stringify(manifest.tabs) !== JSON.stringify(navigation?.tabs ?? null);
     // With Move, the device's default model comes, if it's a built-in provider's and this computer has (or is given) its key.
     const model = mode === "move" && manifest.defaultModel ? manifest.defaultModel : null;
-    return { mode, added, review, already, tooLong, reminders, identity, agentTakes, differs, keyed, tabsDiffer, model, here };
+    return { mode, added, review, already, also, tooLong, reminders, identity, agentTakes, differs, keyed, tabsDiffer, model, here };
   };
 
   const previewBody = (preview: Awaited<ReturnType<typeof planOf>>, manifest: Manifest, id: string, expiresAt: number) => ({
@@ -501,6 +517,18 @@ export const combineModule: VMFactory = (context: VMContext) => {
     const goals = new Map((await profile().goals.list()).map(goal => [goal.id, goal])), todos = new Map((await profile().todos.list()).map(todo => [todo.id, todo]));
     const memory = (await profile().memorySnapshot()).text ?? "";
     const work: (() => Promise<void>)[] = [];
+    // 5.6's rule for every kind (part 3): what a later import found already here, because this one brought it, came from both. It stays, and goes to that
+    // import's ledger under its device's own item, so undoing that one too takes it away (and gives that device its reminder back). Again after a restart,
+    // it isn't added twice. Only a later one: an earlier import that found the same line (or name) before, then gone, didn't find this one.
+    const others = Object.values(imports).filter(record => record.id !== found.id && record.state === "committed" && (record.committedAt ?? 0) > (found.committedAt ?? 0));
+    const shared: { kind: string; title: string; device: string }[] = [];
+    const share = (kind: keyof Also, key: string, entry: Extract<Ledger, { source: string }>, same: (other: Ledger) => boolean, title: { kind: string; title: string }) => {
+      const by = others.flatMap(record => (record.plan.also?.[kind] ?? []).filter(item => item.here === key).map(item => ({ record, source: item.source })))[0];
+      if (!by) return false;
+      shared.push({ ...title, device: by.record.device.name });
+      work.push(async () => { if (!by.record.ledger.some(same)) by.record.ledger.push({ ...entry, source: by.source }); });
+      return true;
+    };
     const removeChat = (conversation: number, title: string) => {
       removes.push({ kind: "chat", title });
       removedChats.add(conversation);
@@ -517,10 +545,14 @@ export const combineModule: VMFactory = (context: VMContext) => {
         if (!visible.has(entry.conversation)) continue;
         const summary = await profile().summary(entry.conversation);
         if (summary.lastActivity !== entry.lastActivity || summary.title !== entry.title) stays.push({ kind: "chat", title: summary.title, reason: summary.title !== entry.title ? "renamed" : "continued" });
+        else if (share("chats", String(entry.conversation), entry, other => other.kind === "chat" && other.conversation === entry.conversation,
+          { kind: "chat", title: summary.title })) continue;
         else removeChat(entry.conversation, summary.title);
       } else if (entry.kind === "memory") {
         const record = await profile().review.get(entry.candidate).catch(() => null);
         if (!record) continue;
+        if (["pending", "needs_review", "accepted"].includes(record.candidate.status) && share("memory", normalize(entry.text), entry,
+          other => other.kind === "memory" && other.candidate === entry.candidate, { kind: "memory", title: entry.text })) continue;
         if (["pending", "needs_review"].includes(record.candidate.status)) {
           removes.push({ kind: "suggestion", title: entry.text });
           work.push(async () => { await profile().review.delete(entry.candidate, record.candidate.revision).catch(() => {}); });
@@ -539,12 +571,18 @@ export const combineModule: VMFactory = (context: VMContext) => {
         const goal = goals.get(entry.goal);
         if (!goal) continue;
         if (goalState(goal) !== entry.state || notesEdited(goal, entry.notes)) stays.push({ kind: "goal", title: goal.title, reason: "edited" });
+        else if (share("goals", goal.id, entry, other => other.kind === "goal" && other.goal === goal.id, { kind: "goal", title: goal.title })) continue;
         else { removes.push({ kind: "goal", title: goal.title }); work.push(async () => { await profile().goals.delete(goal.id, goal.revision); }); }
       } else if (entry.kind === "todo") {
         const todo = todos.get(entry.todo), device = entry.source.slice("todo:".length), due = entry.due === true;
         if (!todo || todoState(todo) !== entry.state) {
           // Deleted here or changed here: it's the computer's, and the device doesn't get its reminder back.
           if (todo) stays.push({ kind: "todo", title: todo.title, reason: "edited" });
+          if (due) settled.push(device);
+          continue;
+        }
+        if (share("todos", todo.id, entry, other => other.kind === "todo" && other.todo === todo.id, { kind: due ? "reminder" : "todo", title: todo.title })) {
+          // It stays here for the other device, and goes off here: this device doesn't get its reminder back.
           if (due) settled.push(device);
           continue;
         }
@@ -592,6 +630,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
         const skill = await resolveSkill(context, entry.name).catch(() => undefined);
         if (skill?.owner.kind !== "profile") continue;
         if (skillFingerprint(skill) !== entry.fingerprint) stays.push({ kind: "skill", title: entry.name, reason: "edited" });
+        else if (share("skills", entry.name, entry, other => other.kind === "skill" && other.name === entry.name && !other.already,
+          { kind: "skill", title: entry.name })) continue;
         else {
           removes.push({ kind: "skill", title: entry.name });
           work.push(async () => {
@@ -612,7 +652,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
         } else stays.push({ kind: "tabs", title: "", reason: "edited" });
       } else if (entry.kind === "key") keysKept.push(entry.provider);
     }
-    return { removes, stays, keys: keysKept, work, removedChats, settled, decisions };
+    return { removes, stays, shared, keys: keysKept, work, removedChats, settled, decisions };
   };
 
   /** The card's undone mark, once. */
@@ -755,7 +795,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
         const name = fresh.agentTakes === "ask" ? body.name === "phone" ? "phone" : "computer" : fresh.agentTakes;
         const notChosen = [...offered].filter(provider => !chosen.includes(provider)).length;
         const plan: Plan = { ...preview.plan, mode: fresh.mode, chats: fresh.added.chats.map(chat => chat.id), memory: fresh.review.map(item => item.id),
-          goals: fresh.added.goals.map(goal => goal.id), todos: fresh.added.todos.map(todo => todo.id), already: fresh.already.length, tooLong: fresh.tooLong.length, name, keys: chosen,
+          goals: fresh.added.goals.map(goal => goal.id), todos: fresh.added.todos.map(todo => todo.id), already: fresh.already.length, also: fresh.also, tooLong: fresh.tooLong.length, name, keys: chosen,
           tabs: fresh.mode === "move" && !!preview.manifest.tabs, skills: fresh.added.skills.map(skill => skill.id), model: !!fresh.model,
           notMoved: [...notChosen ? [{ reason: "keys", count: notChosen }] : [], ...neverMoved(preview.manifest)],
           kept: [...fresh.mode === "combine" && fresh.tabsDiffer ? ["tabs"] : [], ...fresh.agentTakes === "ask" && name === "computer" ? ["agent"] : []] };
@@ -904,9 +944,9 @@ export const combineModule: VMFactory = (context: VMContext) => {
           const other = Object.values(imports).find(record => record.id !== id && ["staging", "committing"].includes(record.state));
           if (other && !resuming) throw new HTTPError(409, `${other.device.name} is combining with this computer. Undo when it's done.`, "combine_busy");
           const plan = await undoPlan(found);
-          if (body.confirm !== true && !resuming) return { import: id, removes: plan.removes, stays: plan.stays, keys: plan.keys };
+          if (body.confirm !== true && !resuming) return { import: id, removes: plan.removes, stays: plan.stays, shared: plan.shared, keys: plan.keys };
           const result = await rollBack(found, plan, "undone");
-          return { import: id, state: "undone", removed: result.removed, kept: plan.stays, reminders: result.reminders };
+          return { import: id, state: "undone", removed: result.removed, kept: plan.stays, shared: plan.shared, reminders: result.reminders };
         }));
       }
       throw new HTTPError(404, "Not found.");

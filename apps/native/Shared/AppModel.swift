@@ -21,6 +21,8 @@ enum AppSheet: Identifiable, Equatable {
     case phoneModel, phoneSetup
     /// Decision 0083 (part 2): This iPhone joining a computer (the flow is CombineCenter's).
     case combine
+    /// Decision 0083 (part 3a): leaving a computer, asked from its page (Settings › Host and connections).
+    case leave(UUID)
     #endif
     #if os(macOS)
     /// Decision 0080: "Keep OpenOx running?" when the Mac app first starts its Host.
@@ -35,6 +37,7 @@ enum AppSheet: Identifiable, Equatable {
         case .phoneModel: "phone-model"
         case .phoneSetup: "phone-setup"
         case .combine: "combine"
+        case .leave(let id): "leave-\(id.uuidString)"
         #endif
         #if os(macOS)
         case .keepRunning: "keep-running"
@@ -53,6 +56,8 @@ struct Banner: Identifiable, Equatable {
     let id = UUID()
     let text: String
     var reveal: URL?
+    /// About more than two lines' worth (a Chinese character counts as two): it stays up longer to be read.
+    var long: Bool { text.unicodeScalars.reduce(0) { $0 + ($1.value >= 0x2E80 ? 2 : 1) } > 64 }
 }
 
 @Observable
@@ -141,7 +146,7 @@ final class AppModel {
         let banner = Banner(text: text, reveal: reveal)
         self.banner = banner
         Task {
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(banner.long ? 10 : 6))
             if self.banner?.id == banner.id { self.banner = nil }
         }
     }
