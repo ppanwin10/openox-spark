@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { gates, read, say, startPhone, openComputer, closeComputer, setMemory, memoryText, combine, cleanUp, deviceName, at, zone, send, chats,
-  combinePaths, stagedChat, type Phone, type Running } from "./fixtures/combine-sides";
+  combinePaths, stagedChat, makeSkill, builtInModel, setSoul, type Phone, type Running } from "./fixtures/combine-sides";
 
 // Decision 0083 (WR-55): the computer's pages once a phone's OpenOx joined it, in Chromium: the summary card in Main chat, "From iPhone" on the chats and goals it
 // brought, Suggested changes "From Percy's iPhone" with Save all, Data controls › Combined from other devices, and the Undo dialog. At 390 (English, light)
@@ -38,6 +38,8 @@ beforeAll(async () => {
   await read(phone, "/api/settings/app-navigation", "PUT", { tabs: ["goals", "feed"], others: ["ideas", "computer", "connectors", "library"] });
   await read(phone, "/api/settings/providers/openai/key", "PUT", { key: "sk-phone-openai-1234567890" });
   await read(phone, "/api/settings/providers/google/key", "PUT", { key: "phone-google-1234567890" });
+  // Part 1b: one of the person's own skills.
+  await makeSkill(phone, "packing-list", "Use when packing for a trip.", "List clothes, chargers and documents.");
   // The computer: its own Main chat, memory (one line the phone has too), a goal the phone has too, its own name and an Anthropic key.
   await say(computer, (await read<{ id: number }>(computer, "/api/conversations/main", "POST", {})).id, "Hello from the Mac");
   await setMemory(computer, "# Memory\n\n- Likes jazz music\n- Works at Acme\n");
@@ -106,14 +108,15 @@ async function pages(look: Look, tag: string) {
     await card.scrollIntoViewIfNeeded();
     expect(await text(card.locator(".combine-card-title"))).toBe(zh ? `已合并来自 ${deviceName} 的内容 · ${day(receipt.committedAt, true)}`
       : `Combined from ${deviceName} · ${day(receipt.committedAt, false)}`);
-    expect(await text(page.getByTestId("combine-card-added"))).toBe(zh ? "已添加 3 个对话、1 个目标、1 个待办、1 个提醒和 1 个模型密钥。有 2 项已经有了。"
-      : "Added 3 chats, 1 goal, 1 to-do, 1 reminder and 1 model key. 2 things were already here.");
+    expect(await text(page.getByTestId("combine-card-added"))).toBe(zh ? "已添加 3 个对话、1 个目标、1 个待办、1 个提醒、1 个技能和 1 个模型密钥。有 2 项已经有了。"
+      : "Added 3 chats, 1 goal, 1 to-do, 1 reminder, 1 skill and 1 model key. 2 things were already here.");
     expect(await text(page.getByTestId("combine-card-review").locator("span"))).toBe(zh ? "2 条记忆需要确认" : "2 memories to review");
     expect(await page.getByTestId("combine-card-review-open").getAttribute("href")).toBe("#/memory/suggestions");
     // No website sign-ins line: the phone's core has no browser.
     expect(await texts(page, '[data-testid="combine-card-not-moved"] li')).toEqual(zh ? ["1 个你没选择复制的模型密钥", "密码、验证码、银行卡信息和通行密钥始终不会移动"]
       : ["1 model key you didn't choose to copy", "Passwords, codes, card details and passkeys never move"]);
-    expect(await text(page.getByTestId("combine-card-kept").locator(".combine-card-text"))).toBe(zh ? "助理名称和标签页" : "Your agent's name and Tabs");
+    // Part 1b: the computer's agent stayed as a whole (both were set up and differ; Max was kept), and its Tabs.
+    expect(await texts(page, '[data-testid="combine-card-kept"] li')).toEqual(zh ? ["助理：Max", "标签页"] : ["Your agent, Max", "Tabs"]);
     expect(await text(page.getByTestId("combine-card-undo"))).toBe(zh ? `撤销（${day(receipt.undoUntil, true)}前有效）` : `Undo (until ${day(receipt.undoUntil, false)})`);
     expect(await fits(page, '[data-testid="combine-card"]')).toBe(true);
     await shot(page, `wr55-card-${tag}`);
@@ -124,8 +127,8 @@ async function pages(look: Look, tag: string) {
     await dialog.waitFor();
     expect(await text(dialog.locator("h2"))).toBe(zh ? "撤销合并？" : "Undo combining?");
     expect(await text(dialog.locator("form > p.muted"))).toBe(zh ? `这会移除来自 ${deviceName} 的内容。` : `This removes what came from ${deviceName}.`);
-    expect(await text(page.getByTestId("combine-undo-removes"))).toBe(zh ? "2 个对话、2 条还在等你确认的建议、1 个目标、1 个待办和 1 个提醒"
-      : "2 chats, 2 suggestions still waiting, 1 goal, 1 to-do and 1 reminder");
+    expect(await text(page.getByTestId("combine-undo-removes"))).toBe(zh ? "2 个对话、2 条还在等你确认的建议、1 个目标、1 个待办、1 个提醒和 1 个技能"
+      : "2 chats, 2 suggestions still waiting, 1 goal, 1 to-do, 1 reminder and 1 skill");
     expect(await texts(page, '[data-testid="combine-undo-stays"] li')).toEqual([zh ? `${titles.kyoto}\n继续聊过` : `${titles.kyoto}\ncontinued`]);
     expect(await text(page.getByTestId("combine-undo-key-openai").locator("span"))).toBe("OpenAI");
     expect(await fits(page, '[data-testid="combine-undo-dialog"] form')).toBe(true);
@@ -164,8 +167,8 @@ async function pages(look: Look, tag: string) {
     await row.waitFor();
     expect(await text(row.locator(".setting-title"))).toBe(deviceName);
     expect(await text(row.locator(".setting-description").first())).toBe(zh
-      ? `${day(receipt.committedAt, true)} · 3 个对话、1 个目标、1 个待办、1 个提醒、1 个模型密钥和 2 条记忆需要确认`
-      : `${day(receipt.committedAt, false)} · 3 chats, 1 goal, 1 to-do, 1 reminder, 1 model key and 2 memories to review`);
+      ? `${day(receipt.committedAt, true)} · 3 个对话、1 个目标、1 个待办、1 个提醒、1 个技能、1 个模型密钥和 2 条记忆需要确认`
+      : `${day(receipt.committedAt, false)} · 3 chats, 1 goal, 1 to-do, 1 reminder, 1 skill, 1 model key and 2 memories to review`);
     expect(await text(page.getByTestId(`combined-undo-${receipt.import}`))).toBe(zh ? `撤销（${day(receipt.undoUntil, true)}前有效）` : `Undo (until ${day(receipt.undoUntil, false)})`);
     await shot(page, `wr55-data-controls-${tag}`);
   } finally { await page.context().close(); }
@@ -234,7 +237,7 @@ test("Combine WR-55 (decision 0083): Save all saves each line once; Undo from Da
     const dialog = page.getByTestId("combine-undo-dialog");
     await dialog.waitFor();
     // The saved lines are memories now: Undo takes them out of Memory, as they weren't changed since.
-    expect(await text(page.getByTestId("combine-undo-removes"))).toBe("2 个对话、2 条记忆、1 个目标、1 个待办和 1 个提醒");
+    expect(await text(page.getByTestId("combine-undo-removes"))).toBe("2 个对话、2 条记忆、1 个目标、1 个待办、1 个提醒和 1 个技能");
     // Main chat, read before: the person's own Undo doesn't make it unread.
     const main = (await chats(computer)).find(chat => chat.mainChat)!;
     await read(computer, `/api/conversations/${main.id}/read`, "POST");
@@ -297,4 +300,60 @@ test("Combine WR-55 (decision 0083): a commit that stopped shows in Data control
     expect((await read<{ state: string }>(computer, `/api/combine/imports/${halted.started.import}`)).state).toBe("cancelled");
     expect((await chats(computer)).filter(chat => chat.title === "Main chat (from Percy's iPhone)")).toEqual([]);
   } finally { await page.context().close(); }
+}, 120_000);
+
+test("Combine WR-55b (decision 0083, part 1b): a Move's card says the agent came from the phone; its Undo lists the skill, the agent it brought and the default model it set", async () => {
+  const modelId = await builtInModel(phone, "openai");
+  await read(phone, "/api/settings/default-model", "PUT", { provider: "openai", modelId });
+  for (const look of [{ width: 390 }, { width: 1280, zh: true, dark: true }] as Look[]) {
+    const zh = !!look.zh, tag = zh ? "zh-1280-dark" : "en-390", empty = await openComputer();
+    try {
+      const run = await combine(phone, empty, { keys: ["openai"] });
+      expect(run.preview.mode).toBe("move");
+      const page = await open(empty, look, "#/main");
+      try {
+        const card = page.getByTestId("combine-card");
+        await card.waitFor();
+        await card.scrollIntoViewIfNeeded();
+        expect(await text(page.getByTestId("combine-card-agent"))).toBe(zh ? `助理现在是 Ava，和 ${deviceName} 上一样。` : `Your agent is now Ava, as on ${deviceName}.`);
+        expect(await text(page.getByTestId("combine-card-added"))).toContain(zh ? "1 个技能" : "1 skill");
+        expect(await page.getByTestId("combine-card-kept").count()).toBe(0);
+        expect(await fits(page, '[data-testid="combine-card"]')).toBe(true);
+        await shot(page, `wr55b-move-card-${tag}`);
+        await press(page, "combine-card-undo", look);
+        await page.getByTestId("combine-undo-dialog").waitFor();
+        const removes = await text(page.getByTestId("combine-undo-removes"));
+        for (const part of zh ? ["1 个技能", "它带来的助理（Ava）", "它设置的默认模型"] : ["1 skill", "the agent it brought (Ava)", "the default model it set"]) expect(removes).toContain(part);
+        expect(await fits(page, '[data-testid="combine-undo-dialog"] form')).toBe(true);
+        await shot(page, `wr55b-move-undo-${tag}`);
+        await press(page, "dialog-cancel", look);
+      } finally { await page.context().close(); }
+    } finally { await closeComputer(empty); }
+  }
+}, 180_000);
+
+test("Combine WR-55b (decision 0083, part 1b): when only the phone agent's SOUL came, the card and the Undo list say just that", async () => {
+  const device = await startPhone("phone-pages-soul"), here = await openComputer();
+  try {
+    await say(here, (await read<{ id: number }>(here, "/api/conversations/main", "POST", {})).id, "Hello from the Mac");
+    // The computer's agent wasn't set up, so the phone's SOUL comes without a question; the phone has nothing else.
+    await setSoul(device, "Be brief and warm.");
+    await combine(device, here);
+    for (const look of [{ width: 390 }, { width: 1280, zh: true, dark: true }] as Look[]) {
+      const zh = !!look.zh, tag = zh ? "zh-1280-dark" : "en-390", page = await open(here, look, "#/main");
+      try {
+        const card = page.getByTestId("combine-card");
+        await card.waitFor();
+        await card.scrollIntoViewIfNeeded();
+        expect(await text(page.getByTestId("combine-card-agent"))).toBe(zh ? `助理的 SOUL 来自 ${deviceName}。` : `Your agent's SOUL came from ${deviceName}.`);
+        expect(await page.getByTestId("combine-card-added").count()).toBe(0);
+        await shot(page, `wr55b-soul-card-${tag}`);
+        await press(page, "combine-card-undo", look);
+        await page.getByTestId("combine-undo-dialog").waitFor();
+        expect(await text(page.getByTestId("combine-undo-removes"))).toBe(zh ? "它带来的 SOUL" : "The SOUL it brought");
+        await shot(page, `wr55b-soul-undo-${tag}`);
+        await press(page, "dialog-cancel", look);
+      } finally { await page.context().close(); }
+    }
+  } finally { device.child.kill(); await device.child.exited; await closeComputer(here); }
 }, 120_000);

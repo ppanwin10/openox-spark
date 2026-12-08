@@ -1,14 +1,35 @@
 // Decision 0083 (0068's round 13): This iPhone's side of joining a computer with data. The app reads the package here and sends it to the computer itself:
 // - GET  /api/combine/package               the manifest (version 1): the device, the counts, the items, the identity, Tabs, and providers with keys
 // - GET  /api/combine/package/chats/:id      one chat as a conversation package
+// - GET  /api/combine/package/skills/:name   one of the person's own skills as a .skill package (part 1b)
 // - POST /api/combine/package/keys           {providers} -> the keys of the providers the person chose, and only those
 // - POST /api/combine/package/reminders      {action: hold | release | moved | return, ids}: a reminder handed to a computer has one owner at a time (W17)
+import { defaultAgentName, defaultSoul } from "@openox/agent/linux";
 import { conversationPackageType, exportConversation } from "../conversation-package";
 import { HTTPError, json, payload } from "../http";
-import { combineVersion, fingerprintOf, memoryID, memoryLines, type DeviceKind, type ManifestItem, type Manifest } from "./combine-format";
+import { combineVersion, fingerprintOf, memoryID, memoryLines, normalize, skillFingerprint, type DeviceKind, type ManifestItem, type Manifest } from "./combine-format";
 import type { VMContext, VMFactory } from "./context";
+import { isLocalSkillName, profileSkillNames, resolveSkill } from "./skills-files";
+import { encodeSkillPackage } from "./skills-package";
 
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
+/** What the person set for the agent: a name of their own, a SOUL other than the one OpenOx starts with (written by them, or by the agent with their
+ * approval), a description. Only these ever replace what another device has. */
+export const nameSetUp = (name: string) => normalize(name) !== normalize(defaultAgentName);
+export const soulSetUp = (text: string | null | undefined): text is string => typeof text === "string" && text.trim() !== defaultSoul.trim();
+export const descriptionSetUp = (text: string | null | undefined): text is string => typeof text === "string" && !!text.trim();
+/** The agent's SOUL and description (Identity.md) as they are, each null when there's none. */
+export async function agentDocuments(context: VMContext) {
+  const profile = context.profile();
+  const soul = await profile.soulSnapshot().catch(() => ({ text: null, revision: "missing", exists: false }));
+  const document = await profile.identity.document().catch(() => ({ exists: false, text: null, revision: "missing" }));
+  return { soul: soul.exists ? soul.text : null, soulRevision: soul.revision, description: document.exists ? document.text : null, descriptionRevision: document.revision };
+}
+/** One of the person's own skills (the Profile's), never a bundled or a repository's one. */
+const ownSkill = async (context: VMContext, name: string) => {
+  const skill = isLocalSkillName(name) ? await resolveSkill(context, name).catch(() => undefined) : undefined;
+  return skill?.owner.kind === "profile" ? skill : undefined;
+};
 
 /** Builds the manifest from This iPhone's own data. */
 export async function packageManifest(context: VMContext, device: { name: string; kind: DeviceKind }): Promise<Manifest> {
@@ -40,11 +61,21 @@ export async function packageManifest(context: VMContext, device: { name: string
     items.push({ kind: "todo", id: `todo:${todo.id}`, fingerprint: fingerprintOf([todo.title, todo.notes ?? "", todo.dueAt, todo.completed]), title: todo.title,
       ...todo.notes ? { notes: todo.notes } : {}, dueAt: todo.dueAt, timeZone: todo.timeZone, completed: todo.completed });
   }
-  const identity = await profile.identity.get();
-  const navigation = context.settings().appNavigation;
+  // The person's own skills, with whether each is on. The steps go separately, as packages.
+  const disabled = context.disabledSkills?.() ?? new Set<string>();
+  for (const name of await profileSkillNames(profile)) {
+    const skill = await ownSkill(context, name);
+    if (skill) items.push({ kind: "skill", id: `skill:${name}`, fingerprint: skillFingerprint(skill), name, description: skill.description.slice(0, 8_000), enabled: !disabled.has(name) });
+  }
+  const identity = await profile.identity.get(), documents = await agentDocuments(context);
+  const navigation = context.settings().appNavigation, model = context.defaultModel();
   return {
     version: combineVersion, device: { host: context.hostID, name: device.name, kind: device.kind }, createdAt: new Date().toISOString(),
-    identity: { name: identity.name, custom: identity.updatedAt !== null || identity.avatarPath !== null },
+    identity: { name: identity.name, custom: nameSetUp(identity.name) || soulSetUp(documents.soul) || descriptionSetUp(documents.description),
+      soul: soulSetUp(documents.soul) ? documents.soul : null, description: descriptionSetUp(documents.description) ? documents.description : null },
+    // A built-in provider's model only: Apple's model (and any other custom endpoint) belongs to this device.
+    defaultModel: model && context.providers.builtIn(model.provider)
+      ? { provider: model.provider, modelId: model.modelId, ...model.thinkingLevel ? { thinkingLevel: model.thinkingLevel } : {} } : null,
     tabs: navigation ? [...navigation.tabs] : null, keys: await context.providers.keyedProviders(), items,
   };
 }
@@ -103,6 +134,11 @@ export const combinePackageModule: VMFactory = (context: VMContext) => {
           if (profile.busy(id)) throw new HTTPError(409, "This chat is still working.");
           const { archive } = await exportConversation({ profile, attachedServices: async () => [] }, id);
           return new Response(archive, { headers: { "content-type": conversationPackageType, "cache-control": "no-store" } });
+        }
+        if (request.method === "GET" && parts.length === 3 && parts[1] === "skills") {
+          const skill = await ownSkill(context, decodeURIComponent(parts[2]!));
+          if (!skill) throw new HTTPError(404, "That skill isn't in this package.");
+          return new Response(encodeSkillPackage(skill), { headers: { "content-type": "application/zip", "cache-control": "no-store" } });
         }
         if (request.method === "POST" && parts.length === 2 && parts[1] === "keys") {
           const body = await payload<{ providers?: unknown }>(request);

@@ -7,7 +7,7 @@ export { userInput, assistantError } from "./transcript";
 export { type PhoneCard, type PhoneCardAction } from "./transcript";
 export { combineCardKind, combineCardOf, type CombineCard, type CombineUndone } from "./transcript";
 export { phoneKinds, type PhoneKind } from "./phone-contracts";
-export { continuationPrompt, evidenceReply, isEvidenceModelMessage } from "./evidence";
+export { continuationPrompt, defaultSoul, evidenceReply, isEvidenceModelMessage } from "./evidence";
 export type { TranscriptMessage } from "./transcript";
 export type { AssistantMessage, Message, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 export { FileError, type FileInfo } from "@earendil-works/pi-durable/env";
@@ -42,7 +42,7 @@ export { discoveryPatchSchema, discoveryPromptSchema, feedPublishSchema, ideaPub
 export type { DiscoveryItem, DiscoveryKind, Generation, GenerationStatus, GenerationView } from "./discovery-contracts";
 export type { QuietGoalReport, QuietScope, QuietSourceAllowed, WorkspaceDiscoveryItem } from "./quiet-discovery";
 export { chatQuoteSchema, connectorUpdatesSchema, discoverySourceURL, type ConnectorUpdates } from "./discovery-signals";
-export { identityInput } from "./identity";
+export { defaultAgentName, identityInput } from "./identity";
 export { identityPatchSchema, soulPatchSchema } from "./identity-contracts";
 export type { AgentIdentity, SoulSnapshot } from "./identity-contracts";
 export type { ApprovalReceipt } from "./approval-history";

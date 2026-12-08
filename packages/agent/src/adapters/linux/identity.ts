@@ -14,7 +14,9 @@ import { validateArtwork, type ReadArtwork } from "./artwork";
 const schema = Type.Object({ name: Type.String({ minLength: 1, maxLength: 100 }), avatarFileId: Type.Union([Type.String(), Type.Null()]),
   revision: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }), updatedAt: Type.Union([Type.String({ format: "date-time" }), Type.Null()]) }, { additionalProperties: false });
 type State = Static<typeof schema>;
-const initial = (): State => ({ name: "OpenOx", avatarFileId: null, revision: 1, updatedAt: null });
+/** The name an agent starts with, before the person names it. */
+export const defaultAgentName = "OpenOx";
+const initial = (): State => ({ name: defaultAgentName, avatarFileId: null, revision: 1, updatedAt: null });
 const Identity = defineDoc<State>({ kind: "ox.identity", version: 1, scope: "session", initial, checkpointWhen: (_, __, info) => info.deltasSinceBase >= 31 });
 const context = BACKGROUND_CONTEXT;
 const documentKey = ".ox/Identity.md";

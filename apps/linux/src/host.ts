@@ -215,6 +215,9 @@ export class Host {
       chatNotice: (id, notice) => host.profile.postNotice(id, notice),
       ...(phoneHostEnabled() ? { deviceReminders: () => phoneReminders(host.profile, host.settings) } : {}),
       todosChanged: async () => { await host.vm?.todosChanged(); },
+      disabledSkills: () => host.vm?.disabledSkills() ?? new Set<string>(),
+      setSkillEnabled: async (name, enabled) => { await host.vm?.setSkillEnabled(name, enabled); },
+      forgetSkill: async name => { await host.vm?.forgetSkill(name); },
     };
     host.vm = await createVM(context, phoneHostEnabled() ? phoneFactories : factories);
     if (host.dataControls.pending) {

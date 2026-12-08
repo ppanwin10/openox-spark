@@ -152,6 +152,11 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
       },
     },
     disabledSkills: () => preferences.disabled(),
+    setSkillEnabled: async (name, enabled) => {
+      await preferences.setEnabled(name, enabled);
+      context.emit({ type: "skills" });
+    },
+    forgetSkill: async name => { await preferences.forget(name); },
     skillUsed: used,
     invokeSkill: async name => {
       const skill = await resolveSkill(context, name).catch(() => undefined);

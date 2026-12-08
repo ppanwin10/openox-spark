@@ -59,6 +59,10 @@ export interface VMContext {
   deviceReminders?(): Promise<"allowed" | "denied" | "unknown">;
   /** Decision 0083: Todos were added or removed outside the Todo routes (a device joined); the modules that keep timers for them read them again. */
   todosChanged?(): Promise<void>;
+  /** Decision 0083 (part 1b): the skills the person turned off here, and turning one on or off or forgetting its state (the skills module keeps them). */
+  disabledSkills?(): ReadonlySet<string>;
+  setSkillEnabled?(name: string, enabled: boolean): Promise<void>;
+  forgetSkill?(name: string): Promise<void>;
 }
 export interface VMModule {
   /** Decision 0083: Todos changed outside the Todo routes (see VMContext.todosChanged). */
@@ -82,6 +86,9 @@ export interface VMModule {
   conversationArchived?(conversationId: number, mainChat: () => Promise<number | null>): Promise<void>;
   skills?(): Promise<{ name: string; description: string }[]>;
   disabledSkills?(): ReadonlySet<string>;
+  /** Decision 0083 (part 1b): see VMContext.setSkillEnabled and forgetSkill. */
+  setSkillEnabled?(name: string, enabled: boolean): Promise<void>;
+  forgetSkill?(name: string): Promise<void>;
   skillUsed?(name: string): void;
   invokeSkill?(name: string): Promise<{ name: string; instructions: string; services: string[] } | undefined>;
   attachServices?(conversationId: number, domains: string[]): Promise<void>;

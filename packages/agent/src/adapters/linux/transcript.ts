@@ -94,12 +94,20 @@ export function phoneCardOf(entry: EntryRecord): PhoneCard | undefined {
 export const combineCardKind = "ox.combine.card";
 export type CombineCard = {
   import: string; device: string; deviceKind: string; at: number; undoUntil: number;
-  added: { chats: number; goals: number; todos: number; reminders: number; keys: number };
+  /** Part 1b adds the person's own skills (older cards have none). */
+  added: { chats: number; goals: number; todos: number; reminders: number; keys: number; skills?: number };
   review: number; already: number;
-  /** Why some things didn't move: "keys" (not chosen), "signins", "secrets", "tooLarge" (chats over the package's limits), "reviewFull" (memory lines). */
+  /** Why some things didn't move: "keys" (not chosen), "signins", "secrets", "chats" and "skills" (the device couldn't send them), "reviewFull" (memory
+   * lines), and the like. */
   notMoved: { reason: string; count?: number }[];
-  /** The computer's settings that stayed: "tabs", "name". */
+  /** What stayed as the computer had it: "tabs", "agent" (its name, SOUL and description; `agent` names it), "model" (the default model, with Move), and
+   * part 1's "name". */
   kept: string[];
+  /** The computer's agent, when it was kept. */
+  agent?: string;
+  /** The device's agent, when it came (by its name); or, when its name didn't, the parts that did ("soul", "description"). */
+  agentFrom?: string;
+  agentParts?: string[];
 };
 export type CombineUndone = { import: string; at: number; removed: number; kept: number };
 const count = (value: unknown) => Number.isInteger(value) && (value as number) >= 0;

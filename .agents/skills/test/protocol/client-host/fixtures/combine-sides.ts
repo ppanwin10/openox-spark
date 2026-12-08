@@ -98,16 +98,45 @@ export const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).to
 export const zone = "America/Los_Angeles";
 export const deviceName = "Percy's iPhone";
 export const manifestOf = (phone: Side, name = deviceName, kind = "iPhone") => read<any>(phone, `/api/combine/package?name=${encodeURIComponent(name)}&kind=${kind}`);
+/** One of the person's own skills, made as the Skills sheet makes it. */
+export const makeSkill = (side: Side, name: string, description: string, instructions: string) => read(side, "/api/skills", "POST", { name, description, instructions });
+export const skillsOf = async (side: Side) => (await read<{ skills: { name: string; enabled: boolean; deletable: boolean }[] }>(side, "/api/skills")).skills;
+/** The agent as the Identity page shows it: its name, its SOUL, and its description (Identity.md; null when there's none). */
+export const agentOf = async (side: Side) => {
+  const { agent, soul } = await read<{ agent: { name: string; avatarPath: string | null }; soul: { text: string | null } }>(side, "/api/identity");
+  const document = await read<{ exists: boolean; text: string | null }>(side, "/api/identity/document");
+  return { name: agent.name, soul: soul.text, description: document.exists ? document.text : null, picture: agent.avatarPath };
+};
+export const rename = async (side: Side, name: string) => {
+  const { agent } = await read<{ agent: { revision: number } }>(side, "/api/identity");
+  await read(side, "/api/identity", "PATCH", { expectedRevision: agent.revision, name });
+};
+export const setSoul = async (side: Side, text: string) => {
+  const { soul } = await read<{ soul: { revision: string } }>(side, "/api/identity");
+  await read(side, "/api/identity/soul", "PUT", { text, expectedSourceRevision: soul.revision });
+};
+export const setDescription = async (side: Side, text: string) => {
+  const document = await read<{ revision: string }>(side, "/api/identity/document");
+  await read(side, "/api/identity/document", "PUT", { text, expectedSourceRevision: document.revision });
+};
+/** A model of a built-in provider that has a key here, as the Models page lists it. */
+export const builtInModel = async (side: Side, provider: string) =>
+  (await read<{ providers: { id: string; models: { id: string }[] }[] }>(side, "/api/settings")).providers.find(entry => entry.id === provider)!.models[0]!.id;
+export const defaultModelOf = async (side: Side) => (await read<{ defaultModel: { provider: string; modelId: string } | null }>(side, "/api/settings")).defaultModel;
 
 /** The app's copy, as part 2's screens will drive it: preview, import, the chats and chosen keys staged, the reminders held, the commit, then moved. */
 export async function combine(phone: Phone, computer: Side, options: { keys?: string[]; name?: "computer" | "phone"; manifest?: any; stopBeforeCommit?: true } = {}) {
   const manifest = options.manifest ?? await manifestOf(phone);
   const preview = await read<any>(computer, "/api/combine/preview", "POST", { manifest });
-  const started = await read<{ import: string; chats: string[]; keys: string[]; mode: string }>(computer, "/api/combine/imports", "POST",
+  const started = await read<{ import: string; chats: string[]; keys: string[]; skills: string[]; mode: string }>(computer, "/api/combine/imports", "POST",
     { preview: preview.preview, keys: options.keys ?? [], name: options.name ?? "computer" }, 201);
   for (const chat of started.chats) {
     const bytes = new Uint8Array(await (await send(phone, `/api/combine/package/chats/${encodeURIComponent(chat)}`)).arrayBuffer());
     await read(computer, `/api/combine/imports/${started.import}/chats/${encodeURIComponent(chat)}`, "PUT", bytes);
+  }
+  for (const item of started.skills ?? []) {
+    const bytes = new Uint8Array(await (await send(phone, `/api/combine/package/skills/${encodeURIComponent(item.slice("skill:".length))}`)).arrayBuffer());
+    await read(computer, `/api/combine/imports/${started.import}/skills/${encodeURIComponent(item)}`, "PUT", bytes);
   }
   if (started.keys.length) {
     const { keys } = await read<{ keys: unknown[] }>(phone, "/api/combine/package/keys", "POST", { providers: started.keys });

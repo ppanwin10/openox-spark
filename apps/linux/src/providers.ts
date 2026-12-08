@@ -349,6 +349,8 @@ export class Providers {
   }
 
   hasKey(providerId: string) { return this.credentials.has(providerId); }
+  /** Decision 0083 (part 1b): one of OpenOx's own providers, not a custom endpoint (Apple's model on This iPhone is one) or a local machine. */
+  builtIn(providerId: string) { return this.builtins.has(providerId); }
   /** Decision 0083: the built-in providers with an API key here, by name (a custom provider's address belongs to its device). Never the keys. */
   async keyedProviders() {
     return (await this.credentials.list()).flatMap(({ providerId, type }) => {

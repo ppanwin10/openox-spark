@@ -85,6 +85,9 @@ export async function createVM(context: VMContext, factories: readonly VMFactory
       for (const module of modules) await module.requestSettled?.(id, outcome, requestID, request);
     },
     todosChanged: async () => { for (const module of modules) await module.todosChanged?.(); },
+    disabledSkills: () => new Set(modules.flatMap(module => [...module.disabledSkills?.() ?? []])),
+    setSkillEnabled: async (name: string, enabled: boolean) => { for (const module of modules) await module.setSkillEnabled?.(name, enabled); },
+    forgetSkill: async (name: string) => { for (const module of modules) await module.forgetSkill?.(name); },
     invokeSkill: async (name: string, conversationId: number) => {
       let skill: { name: string; instructions: string; services: string[] } | undefined;
       for (const module of modules) if (!skill) skill = await module.invokeSkill?.(name);

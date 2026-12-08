@@ -2,7 +2,9 @@
 // - The manifest (version 1) names the device and carries its small items in full (memory lines, goals, Todos), one entry each with a stable source ID and a
 //   fingerprint; chats are sent separately as conversation packages, and keys only for the providers the person chose.
 // - Kept once: a memory line the computer already has (ignoring case and spacing), a goal with the same title and outcome, a Todo with the same text and due
-//   time, a chat this device sent before unchanged.
+//   time, a chat this device sent before unchanged, a skill with the same steps (whatever its name).
+// - Part 1b: the person's own skills are items too, sent separately as .skill packages; the agent's SOUL and description come with its name; and the default
+//   model, if it's a built-in provider's. No device had sent a manifest before them, so the version stays 1.
 import { createHash } from "node:crypto";
 
 export const combineVersion = 1;
@@ -18,14 +20,20 @@ export type ChatItem = { kind: "chat"; id: string; fingerprint: string; title: s
 export type MemoryItem = { kind: "memory"; id: string; fingerprint: string; text: string };
 export type GoalItem = { kind: "goal"; id: string; fingerprint: string; title: string; outcome: string; notes?: string; category?: string };
 export type TodoItem = { kind: "todo"; id: string; fingerprint: string; title: string; notes?: string; dueAt: string | null; timeZone: string | null; completed: boolean };
-export type ManifestItem = ChatItem | MemoryItem | GoalItem | TodoItem;
+/** One of the person's own skills (made, imported or learned): `id` is `skill:{name}`; `enabled` is whether it's on. */
+export type SkillItem = { kind: "skill"; id: string; fingerprint: string; name: string; description: string; enabled: boolean };
+export type ManifestItem = ChatItem | MemoryItem | GoalItem | TodoItem | SkillItem;
+export type ModelChoiceItem = { provider: string; modelId: string; thinkingLevel?: string };
 export type Manifest = {
   version: number;
   /** The sending device: its own Host's ID (stable for its install), its name and its kind. */
   device: { host: string; name: string; kind: DeviceKind };
   createdAt: string;
-  /** The agent's name; `custom` when the person set it (the default is OpenOx's). */
-  identity: { name: string; custom: boolean };
+  /** The agent: its name, and `custom` when the person set it up (a name, a SOUL other than the default, a description). Part 1b adds its SOUL (null when
+   * there's none) and its description (Identity.md; null when there's none); they move with the name, as one agent. */
+  identity: { name: string; custom: boolean; soul?: string | null; description?: string | null };
+  /** The default model, only when it's a built-in provider's (never Apple's model or another custom one): it moves with Move. */
+  defaultModel?: ModelChoiceItem | null;
   /** Tabs, as the device arranged them (moved only with Move). */
   tabs: string[] | null;
   /** Providers with a key on the device; never the keys. */
@@ -42,6 +50,12 @@ export const fingerprintOf = (value: unknown) => sha256(JSON.stringify(value));
 export const memoryID = (text: string) => `memory:${sha256(normalize(text)).slice(0, 32)}`;
 export const goalKey = (title: string, outcome: string) => `${normalize(title)}\u0000${normalize(outcome)}`;
 export const todoKey = (title: string, dueAt: string | null) => `${normalize(title)}\u0000${dueAt === null ? "" : new Date(Date.parse(dueAt)).toISOString()}`;
+/** A skill's steps, as a hash: without its name (a copy kept under another name is the same skill) and without the counts learning keeps (they change with
+ * use). The description is spaced as SKILL.md writes it. */
+export const skillFingerprint = (skill: { description: string; instructions: string; services: string[]; resources: Record<string, string> }) =>
+  fingerprintOf([skill.description.split(/\s+/).filter(Boolean).join(" "), skill.instructions.trim(), [...skill.services].sort(),
+    Object.entries(skill.resources).filter(([path]) => path !== "references/learned.json").sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]);
+const skillName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export class ManifestError extends Error {}
 const fail = (message: string): never => { throw new ManifestError(message); };
@@ -60,14 +74,21 @@ export function readManifest(value: unknown): Manifest {
   if (typeof raw.version !== "number" || !Number.isInteger(raw.version)) fail("The manifest has no version");
   if ((raw.version as number) > combineVersion) throw new NewerVersion();
   if (raw.version !== combineVersion) fail("This manifest's version isn't supported");
-  only(raw, ["version", "device", "createdAt", "identity", "tabs", "keys", "items"]);
+  only(raw, ["version", "device", "createdAt", "identity", "tabs", "keys", "items", "defaultModel"]);
   const device = raw.device as Record<string, unknown> | undefined;
   if (!device || typeof device !== "object") fail("The manifest names no device");
   only(device!, ["host", "name", "kind"]);
   const kind = ["iPhone", "iPad", "Mac"].includes(device!.kind as string) ? device!.kind as DeviceKind : fail("The device's kind is invalid");
   const identity = raw.identity as Record<string, unknown> | undefined;
   if (!identity || typeof identity !== "object") fail("The manifest has no identity");
-  only(identity!, ["name", "custom"]);
+  only(identity!, ["name", "custom", "soul", "description"]);
+  const document = (value: unknown, field: string) => value === undefined ? undefined : value === null ? null : text(value, 8_000, field, true);
+  const soul = document(identity!.soul, "The agent's SOUL"), description = document(identity!.description, "The agent's description");
+  const model = raw.defaultModel as Record<string, unknown> | null | undefined;
+  if (model !== undefined && model !== null && (typeof model !== "object" || Array.isArray(model))) fail("The default model is invalid");
+  if (model) only(model, ["provider", "modelId", "thinkingLevel"]);
+  const defaultModel = model ? { provider: text(model.provider, 80, "The default model's provider"), modelId: text(model.modelId, 200, "The default model"),
+    ...model.thinkingLevel !== undefined ? { thinkingLevel: text(model.thinkingLevel, 20, "The default model's reasoning") } : {} } : model;
   const tabs = raw.tabs === null ? null : Array.isArray(raw.tabs) && raw.tabs.length <= 32 && raw.tabs.every(tab => typeof tab === "string" && tab.length <= 80) ? raw.tabs as string[]
     : fail("The manifest's Tabs are invalid");
   const keys = Array.isArray(raw.keys) && raw.keys.length <= 32 ? raw.keys.map(entry => {
@@ -100,6 +121,12 @@ export function readManifest(value: unknown): Manifest {
       const category = item.category === undefined ? undefined : item.category === "health" ? "health" : fail("A goal's category is invalid");
       parsed = { kind: "goal", id: id(item.id, "goal"), fingerprint: hex(item.fingerprint), title: text(item.title, 200, "A goal's title"),
         outcome: text(item.outcome, 2_000, "A goal's outcome"), ...notes !== undefined ? { notes } : {}, ...category !== undefined ? { category } : {} };
+    } else if (item.kind === "skill") {
+      only(item, ["kind", "id", "fingerprint", "name", "description", "enabled"]);
+      const name = typeof item.name === "string" && item.name.length <= 100 && skillName.test(item.name) ? item.name : fail("A skill's name is invalid");
+      if (item.id !== `skill:${name}`) fail("A skill's id is invalid");
+      parsed = { kind: "skill", id: id(item.id, "skill"), fingerprint: hex(item.fingerprint), name, description: text(item.description, 8_000, "A skill's description"),
+        enabled: typeof item.enabled === "boolean" ? item.enabled : fail("A skill's state is invalid") };
     } else if (item.kind === "todo") {
       only(item, ["kind", "id", "fingerprint", "title", "notes", "dueAt", "timeZone", "completed"]);
       const notes = optionalText(item.notes, 10_000, "A Todo's notes");
@@ -113,7 +140,8 @@ export function readManifest(value: unknown): Manifest {
   });
   return { version: combineVersion, device: { host: text(device!.host, 120, "The device's host"), name: text(device!.name, 100, "The device's name"), kind },
     createdAt: time(raw.createdAt, "The manifest's time") ?? fail("The manifest has no time"),
-    identity: { name: text(identity!.name, 100, "The agent's name"), custom: identity!.custom === true }, tabs, keys, items };
+    identity: { name: text(identity!.name, 100, "The agent's name"), custom: identity!.custom === true, ...soul !== undefined ? { soul } : {},
+      ...description !== undefined ? { description } : {} }, ...defaultModel !== undefined ? { defaultModel } : {}, tabs, keys, items };
 }
 
 export class NewerVersion extends Error {}

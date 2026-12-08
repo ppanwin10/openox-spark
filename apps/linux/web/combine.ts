@@ -4,15 +4,17 @@
 // - Undo: first a list (what goes; what stays because it changed since; the copied keys, which stay, each with Remove), then one unit.
 // - Settings › Data controls › Combined from other devices; "From iPhone" on the chats and goals an import added, for 7 days; and the reasons in
 //   Suggested changes. All only with the gate on (`data-combine`).
+// - Part 1b: the person's own skills it brought, the agent (the computer's, kept, or the device's, which came), and the default model when it couldn't come.
 import { api, ask, failed, toast } from "./client";
 import { h, icon } from "./dom";
 import { locale, spacedLatin, t, type StringKey } from "./i18n";
 import { memoryHash } from "./review";
 export { combineOn, fromLabel, goalLabels, importedTitle, reasonText, type ImportedFrom } from "./combine-labels";
 
-type Added = { chats: number; goals: number; todos: number; reminders: number; keys: number };
+type Added = { chats: number; goals: number; todos: number; reminders: number; keys: number; skills?: number };
 export type CombineCardItem = { import: string; device: string; deviceKind: string; at: number; undoUntil: number; added: Added; review: number; already: number;
-  notMoved: { reason: string; count?: number }[]; kept: string[]; entry: number; undone: boolean; undoneAt?: number };
+  notMoved: { reason: string; count?: number }[]; kept: string[]; agent?: string; agentFrom?: string; agentParts?: string[]; entry: number; undone: boolean;
+  undoneAt?: number };
 type Receipt = { import: string; committedAt: number; undoUntil: number; added: Added; review: number; already: number };
 export type CombinedImport = { import: string; device: { name: string; kind: string }; state: "committed" | "undone" | "committing" | "undoing" | "cancelling";
   committedAt?: number; undoUntil?: number; undoneAt?: number; receipt?: Receipt; canUndo: boolean; stopped?: true };
@@ -30,15 +32,18 @@ const joined = (parts: string[]) => spacedLatin(new Intl.ListFormat(zh() ? "zh-C
 // Chinese keeps a space around Latin names and numbers, but not inside a date (12月7日), so the date goes in after the spacing.
 const dated = (key: StringKey, values: Record<string, string>, date: string) => spacedLatin(t(key, { ...values, date: "\u0001" })).replace("\u0001", date);
 const counted = (count: number, one: StringKey, many: StringKey) => t(count === 1 ? one : many, { count });
+/** A list shown on its own starts with a capital ("The SOUL it brought"). */
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const kinds: Record<string, [StringKey, StringKey]> = {
   chats: ["combineChatsOne", "combineChats"], goals: ["combineGoalsOne", "combineGoals"], todos: ["combineTodosOne", "combineTodos"],
   reminders: ["combineRemindersOne", "combineReminders"], keys: ["combineKeysOne", "combineKeys"], memories: ["combineMemoriesOne", "combineMemories"],
-  suggestions: ["combineSuggestionsOne", "combineSuggestions"],
+  suggestions: ["combineSuggestionsOne", "combineSuggestions"], skills: ["combineSkillsOne", "combineSkills"],
 };
 const countOf = (kind: string, count: number) => counted(count, ...kinds[kind]!);
 /** What an import added, in words: reminders are to-dos with a time, so they're counted apart from the other to-dos. */
 const addedParts = (added: Added) => {
-  const counts: [string, number][] = [["chats", added.chats], ["goals", added.goals], ["todos", added.todos - added.reminders], ["reminders", added.reminders], ["keys", added.keys]];
+  const counts: [string, number][] = [["chats", added.chats], ["goals", added.goals], ["todos", added.todos - added.reminders], ["reminders", added.reminders],
+    ["skills", added.skills ?? 0], ["keys", added.keys]];
   return counts.filter(([, count]) => count > 0).map(([kind, count]) => countOf(kind, count));
 };
 
@@ -48,6 +53,7 @@ function notMovedText(item: { reason: string; count?: number }) {
   if (item.reason === "secrets") return t("combineNotMovedSecrets");
   if (item.reason === "reviewFull") return counted(item.count ?? 1, "combineNotMovedFullOne", "combineNotMovedFull");
   if (item.reason === "chats") return counted(item.count ?? 1, "combineNotMovedChatsOne", "combineNotMovedChats");
+  if (item.reason === "skills") return counted(item.count ?? 1, "combineNotMovedSkillsOne", "combineNotMovedSkills");
   if (item.reason === "keysFailed") return counted(item.count ?? 1, "combineNotMovedKeysFailedOne", "combineNotMovedKeysFailed");
   if (item.reason === "memoryLong") return counted(item.count ?? 1, "combineNotMovedLongOne", "combineNotMovedLong");
   if (item.reason === "goalsFull") return counted(item.count ?? 1, "combineNotMovedGoalsOne", "combineNotMovedGoals");
@@ -67,19 +73,28 @@ export function combineCardItem(card: CombineCardItem, host: CombineHost): HTMLE
   if (card.undone) return root(h("p", { className: "combine-card-text", "data-testid": "combine-card-undone" },
     t("combineUndoneOn", { date: shortDate(card.undoneAt ?? card.at) })));
   const parts = addedParts(card.added);
+  // "Nothing new" only when nothing came at all: an agent's part (its name, SOUL or description) that came is said on its own line.
+  const agentCame = !!card.agentFrom || !!card.agentParts?.length;
+  const addedText = [parts.length ? spacedLatin(t("combineAdded", { list: joined(parts) })) : agentCame ? null : t("combineNothingAdded"),
+    card.already ? counted(card.already, "combineAlreadyOne", "combineAlready") : null].filter(Boolean).join(zh() ? "" : " ");
   const notMoved = card.notMoved.flatMap(item => { const text = notMovedText(item); return text ? [h("li", { "data-reason": item.reason }, text)] : []; });
-  // The agent's name first ("Your agent's name and Tabs").
-  const kept = (["name", "tabs"] as const).filter(item => card.kept.includes(item)).map(item => t(item === "name" ? "combineKeptName" : "combineKeptTabs"));
+  // What stayed as the computer had it, one a line, the agent first: "Your agent, Max", "Tabs", "Default model" (part 1's cards say "Your agent's name").
+  const keptText: Record<string, () => string> = { agent: () => spacedLatin(t("combineKeptAgent", { name: card.agent ?? "" })), name: () => t("combineKeptName"),
+    tabs: () => t("combineKeptTabs"), model: () => t("defaultModel") };
+  const kept = ["agent", "name", "tabs", "model"].filter(item => card.kept.includes(item) && (item !== "agent" || card.agent)).map(item => h("li", { "data-kept": item }, keptText[item]!()));
   return root(
-    h("p", { className: "combine-card-text", "data-testid": "combine-card-added" }, parts.length ? spacedLatin(t("combineAdded", { list: joined(parts) })) : t("combineNothingAdded"),
-      card.already ? `${zh() ? "" : " "}${counted(card.already, "combineAlreadyOne", "combineAlready")}` : ""),
+    addedText ? h("p", { className: "combine-card-text", "data-testid": "combine-card-added" }, addedText) : null,
+    card.agentFrom ? h("p", { className: "combine-card-text", "data-testid": "combine-card-agent" },
+      spacedLatin(t("combineAgentFrom", { name: card.agentFrom, device: card.device })))
+    : card.agentParts?.length ? h("p", { className: "combine-card-text", "data-testid": "combine-card-agent" },
+      spacedLatin(t("combineAgentPartsFrom", { parts: joined(card.agentParts.map(part => part === "soul" ? "SOUL" : "Identity.md")), device: card.device }))) : null,
     card.review ? h("div", { className: "combine-card-review", "data-testid": "combine-card-review" },
       h("span", {}, counted(card.review, "combineReviewOne", "combineReview")),
       h("a", { className: "button secondary small", href: memoryHash("suggestions"), "data-testid": "combine-card-review-open" }, t("combineReviewOpen"))) : null,
     notMoved.length ? h("div", { className: "combine-card-section", "data-testid": "combine-card-not-moved" },
       h("p", { className: "combine-card-heading" }, t("combineNotMoved")), h("ul", { className: "combine-card-list" }, ...notMoved)) : null,
     kept.length ? h("div", { className: "combine-card-section", "data-testid": "combine-card-kept" },
-      h("p", { className: "combine-card-heading" }, t("combineKept")), h("p", { className: "combine-card-text" }, joined(kept))) : null,
+      h("p", { className: "combine-card-heading" }, t("combineKept")), h("ul", { className: "combine-card-list" }, ...kept)) : null,
     card.undoUntil > Date.now() ? h("div", { className: "button-row combine-card-actions" },
       h("button", { type: "button", className: "button secondary small", "data-testid": "combine-card-undo",
         onclick: (event: Event) => void undoCombine(card.import, card.device, host, event.currentTarget as HTMLButtonElement) },
@@ -87,14 +102,17 @@ export function combineCardItem(card: CombineCardItem, host: CombineHost): HTMLE
 }
 
 const stayReasons: Record<string, StringKey> = { continued: "combineStayContinued", renamed: "combineStayRenamed", edited: "combineStayEdited" };
-const stayKinds: Record<string, StringKey> = { name: "combineKeptName", tabs: "combineKeptTabs" };
+const stayKinds: Record<string, StringKey> = { name: "combineKeptName", tabs: "combineKeptTabs", model: "defaultModel" };
 
 /** What Undo would do, for its dialog. */
 function undoList(plan: UndoPlan, host: CombineHost) {
   const count = (kind: string) => plan.removes.filter(item => item.kind === kind).length;
-  const removes = [...(["chat", "memory", "suggestion", "goal", "todo", "reminder"] as const).flatMap(kind =>
+  const agent = plan.removes.find(item => item.kind === "agent");
+  const removes = [...(["chat", "memory", "suggestion", "goal", "todo", "reminder", "skill"] as const).flatMap(kind =>
     count(kind) ? [countOf(kind === "memory" ? "memories" : `${kind}s`, count(kind))] : []),
-  ...count("name") ? [t("combineUndoName")] : [], ...count("tabs") ? [t("combineUndoTabs")] : []];
+  ...agent ? [t("combineUndoAgent", { name: agent.title })] : [], ...count("name") ? [t("combineUndoName")] : [],
+  ...count("soul") ? [t("combineUndoSoul")] : [], ...count("description") ? [t("combineUndoDescription")] : [],
+  ...count("tabs") ? [t("combineUndoTabs")] : [], ...count("model") ? [t("combineUndoModel")] : []];
   const heading = (key: StringKey) => h("p", { className: "combine-undo-heading" }, t(key));
   const shown = plan.stays.slice(0, 6);
   const keys = plan.keys.map(provider => {
@@ -108,7 +126,7 @@ function undoList(plan: UndoPlan, host: CombineHost) {
   });
   return h("div", { className: "combine-undo", "data-testid": "combine-undo-list" },
     heading("combineUndoRemoves"),
-    h("p", { className: "combine-undo-text", "data-testid": "combine-undo-removes" }, removes.length ? joined(removes) : t("combineUndoNothing")),
+    h("p", { className: "combine-undo-text", "data-testid": "combine-undo-removes" }, removes.length ? sentence(joined(removes)) : t("combineUndoNothing")),
     ...shown.length ? [heading("combineUndoStays"), h("ul", { className: "combine-undo-list", "data-testid": "combine-undo-stays" }, ...shown.map(item =>
       h("li", {}, h("span", { className: "combine-undo-item" }, item.title || (stayKinds[item.kind] ? t(stayKinds[item.kind]!) : "")),
         h("span", { className: "combine-undo-why" }, stayReasons[item.reason] ? t(stayReasons[item.reason]!) : ""))),

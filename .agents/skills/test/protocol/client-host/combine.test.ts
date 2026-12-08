@@ -3,8 +3,10 @@ import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readConversationPackage } from "../../../../../apps/linux/src/conversation-package";
 import { gates, combinePaths, stagedChat, send, read, until, startPhone, openComputer, closeComputer, say, chats, setMemory, memoryText, suggestions, handed, at, zone,
-  deviceName, manifestOf, combine, cleanUp, type Phone, type Running, type Side } from "./fixtures/combine-sides";
-import { memoryID } from "../../../../../apps/linux/src/vm/combine-format";
+  deviceName, manifestOf, combine, cleanUp, makeSkill, skillsOf, agentOf, rename, setSoul, setDescription, builtInModel, defaultModelOf,
+  type Phone, type Running, type Side } from "./fixtures/combine-sides";
+import { memoryID, skillFingerprint } from "../../../../../apps/linux/src/vm/combine-format";
+import { decodeSkillPackage, encodeSkillPackage } from "../../../../../apps/linux/src/vm/skills-package";
 
 // Decision 0083 (0068's round 13, part 1): a device with its own data joins a computer. This iPhone's core runs in its own process (the gates are process-wide);
 // the computer runs here; the test plays the app, which reads the phone's package and sends it to the computer itself.
@@ -116,6 +118,8 @@ test("Combine WR-40/WR-41 (decision 0083): the preview's sections, a staged copy
   // W13: added, to review, already there, run here; a key per provider (the computer's own Anthropic key stays); the name question; Tabs differ.
   expect(preview).toMatchObject({ mode: "combine", add: { chats: 4, goals: 1, todos: 2 }, review: { memories: 2 }, already: { count: 2 }, run: { reminders: 1 },
     name: { device: "Ava", computer: "Max" }, tabs: { differ: true } });
+  // Part 1b: both agents were set up and differ (their names; SOUL is the default on both and neither has a description), so the person chooses.
+  expect(preview.agent).toMatchObject({ takes: "ask", differs: ["name"] });
   expect(preview.review.items.map((item: any) => item.text).sort()).toEqual(["I'm allergic to peanuts", "My sister is called Mei"]);
   expect(preview.keys.length).toBe(2);
   expect(preview.keys).toEqual(expect.arrayContaining([{ provider: "openai", label: expect.any(String), here: false }, { provider: "anthropic", label: expect.any(String), here: true }]));
@@ -166,7 +170,8 @@ test("Combine WR-58 (decision 0083): chats arrive as they were, the phone's Main
     undoUntil: firstReceipt.undoUntil, undone: false });
   // Every key offered was chosen (the computer's own Anthropic key stays, so that one wasn't offered): no "keys" line.
   expect(card.notMoved.map((item: any) => item.reason)).toEqual(["secrets"]);
-  expect(card.kept.sort()).toEqual(["name", "tabs"]);
+  expect(card.kept.sort()).toEqual(["agent", "tabs"]);
+  expect(card.agent).toBe("Max");
   // The computer's own name, Tabs and key stay; the chosen key is there.
   expect((await read<{ agent: { name: string } }>(computer, "/api/identity")).agent.name).toBe("Max");
   expect(computer.host.settings.appNavigation?.tabs ?? null).not.toEqual(["goals", "feed"]);
@@ -562,7 +567,7 @@ test("Combine WR-58b/WR-42b (decision 0083): a commit cut off after its card, th
     record.state = "committing";
     delete record.receipt;
     record.ledger = record.ledger.filter((entry: { kind: string }) => !["card", "identity", "tabs"].includes(entry.kind));
-    record.journal.identityBefore = "OpenOx";
+    record.journal.agentBefore = { name: "OpenOx" };
     record.journal.tabsBefore = null;
     await writeFile(paths.imports, JSON.stringify(stored));
     await mkdir(paths.staging(run.started.import), { recursive: true });
@@ -768,3 +773,364 @@ test("Combine WR-44e (decision 0083): removing a Todo can leave its queued remin
     expect([of(queued[0]!.id)?.cancelledAt ?? null, typeof of(queued[1]!.id)?.cancelledAt]).toEqual([null, "string"]);
   } finally { await closeComputer(other); }
 }, 60_000);
+
+// Part 1b: what part 1 didn't carry: the person's own skills, the agent's identity as one unit (name, SOUL, description), and the default model with Move.
+const stopPhone = async (device: Phone) => { device.child.kill(); await device.child.exited; };
+const undoPlanOf = (side: Side, id: string) => read<any>(side, `/api/combine/imports/${id}/undo`, "POST", {});
+const undoAll = (side: Side, id: string) => read<any>(side, `/api/combine/imports/${id}/undo`, "POST", { confirm: true });
+
+test("Combine WR-58g (decision 0083, part 1b): the phone's package lists its own skills with fingerprints, its agent's SOUL and description, and a built-in default model", async () => {
+  const device = await startPhone("phone-1b-package");
+  const here = await openComputer();
+  try {
+    // Nothing set up yet: not custom, no description; the fixture's model is the phone's own provider (as Apple's model is), so no default model.
+    const plainManifest = await manifestOf(device);
+    expect(plainManifest.identity).toMatchObject({ name: "OpenOx", custom: false, description: null });
+    expect(plainManifest.defaultModel).toBeNull();
+    expect((plainManifest.items as any[]).filter(item => item.kind === "skill")).toEqual([]);
+    await makeSkill(device, "packing-list", "Use when packing for a trip.", "List clothes, chargers and documents.");
+    await read(device, "/api/skills/packing-list/enabled", "PUT", { enabled: false });
+    // A SOUL or a description alone makes the agent set up.
+    await setDescription(device, "A travel buddy.");
+    expect((await manifestOf(device)).identity).toMatchObject({ name: "OpenOx", custom: true, description: "A travel buddy." });
+    await setSoul(device, "Be brief and warm.");
+    await read(device, "/api/settings/providers/openai/key", "PUT", { key: "sk-phone-openai-key-1b" });
+    const modelId = await builtInModel(device, "openai");
+    await read(device, "/api/settings/default-model", "PUT", { provider: "openai", modelId });
+    const manifest = await manifestOf(device);
+    expect(manifest.identity).toEqual({ name: "OpenOx", custom: true, soul: "Be brief and warm.", description: "A travel buddy." });
+    expect(manifest.defaultModel).toEqual({ provider: "openai", modelId });
+    const item = (manifest.items as any[]).find(entry => entry.kind === "skill");
+    expect(item).toEqual({ kind: "skill", id: "skill:packing-list", fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/), name: "packing-list",
+      description: "Use when packing for a trip.", enabled: false });
+    // The package reads back to the same fingerprint. Learning's counts and the name aren't part of it; the steps are.
+    const bytes = new Uint8Array(await (await send(device, "/api/combine/package/skills/packing-list")).arrayBuffer());
+    const skill = decodeSkillPackage(bytes);
+    expect(skill.instructions).toBe("List clothes, chargers and documents.");
+    expect(skillFingerprint(skill)).toBe(item.fingerprint);
+    const copied = { ...skill, name: "packing-list-from-iphone", resources: { "references/learned.json": "{\"uses\":3}" } };
+    expect(skillFingerprint(copied)).toBe(item.fingerprint);
+    expect(skillFingerprint({ ...skill, instructions: `${skill.instructions} And a hat.` })).not.toBe(item.fingerprint);
+    expect((await send(device, "/api/combine/package/skills/no-such-skill")).status).toBe(404);
+    expect((await send(device, "/api/combine/package/skills/Not%20A%20Name")).status).toBe(404);
+    // Only the person's own: a bundled skill isn't theirs to move.
+    expect((await send(device, "/api/combine/package/skills/import-memory")).status).toBe(404);
+    // A skill item that doesn't name itself, or says nothing of its state, is refused.
+    // (A name the item id allows but a skill can't have: capitals and an underscore.)
+    for (const change of [{ id: "skill:other" }, { name: "Packing_List", id: "skill:Packing_List" }, { enabled: "yes" }]) {
+      const bad = structuredClone(manifest);
+      Object.assign(bad.items.find((entry: any) => entry.kind === "skill"), change);
+      expect((await send(here, "/api/combine/preview", "POST", { manifest: bad })).status).toBe(400);
+    }
+    // The computer stages a skill only if it's the one the preview listed.
+    await hello(here);
+    const run = await combine(device, here, { stopBeforeCommit: true, manifest });
+    expect(run.started.skills).toEqual(["skill:packing-list"]);
+    const path = `/api/combine/imports/${run.started.import}/skills/${encodeURIComponent("skill:packing-list")}`;
+    await rm(join((await combinePaths(here.data)).staging(run.started.import), `${Buffer.from("skill:packing-list").toString("base64url")}.skill`), { force: true });
+    expect((await read<any>(here, `/api/combine/imports/${run.started.import}`)).missing).toEqual({ chats: [], keys: [], skills: ["skill:packing-list"] });
+    expect((await send(here, path, "PUT", encodeSkillPackage({ ...skill, instructions: "Something else." }))).status).toBe(400);
+    expect((await send(here, path, "PUT", encodeSkillPackage({ ...skill, name: "another-name" }))).status).toBe(400);
+    expect((await send(here, path, "PUT", new TextEncoder().encode("not a package"))).status).toBe(400);
+    expect((await send(here, `/api/combine/imports/${run.started.import}/skills/${encodeURIComponent("skill:other")}`, "PUT", bytes)).status).toBe(404);
+    expect((await send(here, `/api/combine/imports/${run.started.import}/commit`, "POST", {})).status).toBe(409);
+    await read(here, path, "PUT", bytes);
+    expect((await read<any>(here, `/api/combine/imports/${run.started.import}`)).missing.skills).toEqual([]);
+    // A skill the device can't send is skipped, and the card lists it.
+    await read(here, `/api/combine/imports/${run.started.import}/skip`, "POST", { skills: ["skill:packing-list"] });
+    const receipt = await read<any>(here, `/api/combine/imports/${run.started.import}/commit`, "POST", {});
+    expect(receipt.added.skills).toBe(0);
+    expect((await cardsOf(here, run.started.import))[0].notMoved).toEqual(expect.arrayContaining([{ reason: "skills", count: 1 }]));
+    expect((await skillsOf(here)).some(entry => entry.name === "packing-list")).toBe(false);
+  } finally { await stopPhone(device); await closeComputer(here); }
+}, 120_000);
+
+test("Combine WR-58c (decision 0083, part 1b): the phone's own skills: a new one keeps its state, the same one is kept once, one with a name in use here is saved as {name}-from-iphone; Undo removes the unchanged", async () => {
+  const device = await startPhone("phone-1b-skills");
+  const here = await openComputer();
+  try {
+    await hello(here);
+    await makeSkill(here, "weekly-review", "Use for the weekly review.", "Look at the week's goals and Todos.");
+    await makeSkill(here, "trip-planner", "Use when planning a trip.", "Book trains first.");
+    await makeSkill(device, "weekly-review", "Use for the weekly review.", "Look at the week's goals and Todos.");
+    await makeSkill(device, "trip-planner", "Use when planning a trip.", "Book flights first, then hotels.");
+    await makeSkill(device, "packing-list", "Use when packing for a trip.", "List clothes, chargers and documents.");
+    await read(device, "/api/skills/packing-list/enabled", "PUT", { enabled: false });
+    const run = await combine(device, here);
+    expect(run.preview.add.skills).toBe(2);
+    expect(run.preview.add.items.filter((entry: any) => entry.kind === "skill")).toEqual([
+      { kind: "skill", id: "skill:packing-list", title: "packing-list" },
+      { kind: "skill", id: "skill:trip-planner", title: "trip-planner", as: "trip-planner-from-iphone" }]);
+    // Only weekly-review is already here (the phone has no chats).
+    expect(run.preview.already.count).toBe(1);
+    expect(run.receipt.added.skills).toBe(2);
+    const rows = await skillsOf(here);
+    expect(rows.filter(entry => entry.name === "weekly-review").length).toBe(1);
+    expect(rows.find(entry => entry.name === "packing-list")).toMatchObject({ enabled: false, deletable: true });
+    expect((await read<any>(here, "/api/skills/trip-planner")).instructions).toBe("Book trains first.");
+    const copy = await read<any>(here, "/api/skills/trip-planner-from-iphone");
+    expect([copy.instructions, copy.description, copy.enabled]).toEqual(["Book flights first, then hotels.", "Use when planning a trip.", true]);
+    expect((await cardsOf(here, run.started.import))[0].added.skills).toBe(2);
+    // From the same device again: they're all here already.
+    const again = await read<any>(here, "/api/combine/preview", "POST", { manifest: await manifestOf(device) });
+    expect([again.add.skills, again.add.items.filter((entry: any) => entry.kind === "skill")]).toEqual([0, []]);
+    // Undo, after the copy of trip-planner was edited here: it stays, listed; packing-list goes, and its off state with it.
+    await read(here, "/api/skills/trip-planner-from-iphone", "PUT", { description: copy.description, instructions: "Book flights first, then hotels. Check visas.", revision: copy.revision });
+    const prepared = await undoPlanOf(here, run.started.import);
+    expect(prepared.removes.filter((entry: any) => entry.kind === "skill")).toEqual([{ kind: "skill", title: "packing-list" }]);
+    expect(prepared.stays).toEqual(expect.arrayContaining([{ kind: "skill", title: "trip-planner-from-iphone", reason: "edited" }]));
+    // The skills' states are kept by name in skills.json, beside the imports: Undo forgets the removed one's, so no later skill of that name starts off.
+    const states = async () => JSON.parse(await readFile(join((await combinePaths(here.data)).imports, "..", "skills.json"), "utf8")) as { disabled: string[] };
+    expect((await states()).disabled).toContain("packing-list");
+    await undoAll(here, run.started.import);
+    expect((await states()).disabled).not.toContain("packing-list");
+    const after = await skillsOf(here);
+    expect(after.map(entry => entry.name).filter(name => ["packing-list", "trip-planner", "trip-planner-from-iphone", "weekly-review"].includes(name)).sort())
+      .toEqual(["trip-planner", "trip-planner-from-iphone", "weekly-review"]);
+    await makeSkill(here, "packing-list", "Use when packing.", "Socks.");
+    expect((await skillsOf(here)).find(entry => entry.name === "packing-list")).toMatchObject({ enabled: true });
+  } finally { await stopPhone(device); await closeComputer(here); }
+}, 120_000);
+
+test("Combine WR-58h (decision 0083, part 1b): a skill made here between the preview and the commit is kept once; a commit cut off after writing a skill makes it once at start", async () => {
+  const device = await startPhone("phone-1b-skill-restart");
+  const here = await openComputer();
+  try {
+    await hello(here);
+    await makeSkill(here, "trip-planner", "Use when planning a trip.", "Book trains first.");
+    await makeSkill(device, "trip-planner", "Use when planning a trip.", "Book flights first, then hotels.");
+    await makeSkill(device, "packing-list", "Use when packing for a trip.", "List clothes, chargers and documents.");
+    // packing-list is made here, with the same steps, after the preview: it isn't added again, and Undo leaves it (it's the computer's).
+    const run = await combine(device, here, { stopBeforeCommit: true });
+    expect(run.started.skills.sort()).toEqual(["skill:packing-list", "skill:trip-planner"]);
+    await makeSkill(here, "packing-list", "Use when packing for a trip.", "List clothes, chargers and documents.");
+    const receipt = await read<any>(here, `/api/combine/imports/${run.started.import}/commit`, "POST", {});
+    expect(receipt.added.skills).toBe(1);
+    expect((await skillsOf(here)).filter(entry => entry.name.startsWith("packing-list")).map(entry => entry.name)).toEqual(["packing-list"]);
+    // Cut off after trip-planner's copy was written but before it was recorded: at start it's recorded, never written a second time.
+    await closeComputer(here);
+    const paths = await combinePaths(here.data), stored = JSON.parse(await readFile(paths.imports, "utf8"));
+    const record = stored.imports[run.started.import];
+    record.state = "committing";
+    delete record.receipt;
+    record.ledger = record.ledger.filter((entry: { kind: string; source?: string }) => !(entry.kind === "skill" && entry.source === "skill:trip-planner"));
+    record.journal.adoptingSkill = { source: "skill:trip-planner", name: "trip-planner-from-iphone" };
+    await writeFile(paths.imports, JSON.stringify(stored));
+    await mkdir(paths.staging(run.started.import), { recursive: true });
+    await writeFile(join(paths.staging(run.started.import), "manifest.json"), JSON.stringify(run.manifest));
+    const bytes = new Uint8Array(await (await send(device, "/api/combine/package/skills/trip-planner")).arrayBuffer());
+    await writeFile(join(paths.staging(run.started.import), `${Buffer.from("skill:trip-planner").toString("base64url")}.skill`), bytes);
+    const reopened = await openComputer(here.data);
+    try {
+      const state = await until(() => read<any>(reopened, `/api/combine/imports/${run.started.import}`), value => value.state === "committed");
+      expect(state.receipt.added.skills).toBe(1);
+      expect((await skillsOf(reopened)).filter(entry => entry.name.startsWith("trip-planner")).map(entry => entry.name).sort()).toEqual(["trip-planner", "trip-planner-from-iphone"]);
+      const prepared = await undoPlanOf(reopened, run.started.import);
+      expect(prepared.removes.filter((entry: any) => entry.kind === "skill")).toEqual([{ kind: "skill", title: "trip-planner-from-iphone" }]);
+      await undoAll(reopened, run.started.import);
+      expect((await skillsOf(reopened)).filter(entry => ["packing-list", "trip-planner", "trip-planner-from-iphone"].includes(entry.name)).map(entry => entry.name).sort())
+        .toEqual(["packing-list", "trip-planner"]);
+    } finally { await closeComputer(reopened); }
+  } finally { await stopPhone(device); }
+}, 120_000);
+
+test("Combine WR-58d (decision 0083, part 1b): Combine and the agent: the phone's comes when only it was set up; when both were and differ the preview asks; the computer's picture stays", async () => {
+  const device = await startPhone("phone-1b-agent");
+  const here = await openComputer();
+  try {
+    await hello(here);
+    const plain = await agentOf(here);
+    await rename(device, "Ava");
+    await setSoul(device, "Be brief and warm.");
+    await setDescription(device, "A travel buddy.");
+    // (a) Only the phone's agent was set up: it comes, with no question, and the card says so. Undo puts the computer's back.
+    const first = await combine(device, here);
+    expect(first.preview.name).toBeNull();
+    expect(first.preview.agent).toMatchObject({ takes: "phone", device: { name: "Ava" }, computer: { name: "OpenOx" } });
+    expect(await agentOf(here)).toMatchObject({ name: "Ava", soul: "Be brief and warm.", description: "A travel buddy." });
+    const card = (await cardsOf(here, first.started.import))[0];
+    expect([card.agentFrom, card.kept]).toEqual(["Ava", []]);
+    expect((await undoPlanOf(here, first.started.import)).removes).toEqual(expect.arrayContaining([{ kind: "agent", title: "Ava" }]));
+    await undoAll(here, first.started.import);
+    const undone = await agentOf(here);
+    expect([undone.name, undone.soul, undone.description ?? ""]).toEqual([plain.name, plain.soul, ""]);
+    // (b) Both set up and different: the preview asks. Keeping the computer's changes nothing, and the card lists it.
+    await rename(here, "Max");
+    await setSoul(here, "Formal and precise.");
+    await read(here, "/api/files/content?path=artifacts/max.svg", "PUT", new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"></svg>'), 201);
+    const { agent } = await read<{ agent: { revision: number } }>(here, "/api/identity");
+    await read(here, "/api/identity", "PATCH", { expectedRevision: agent.revision, avatarPath: "artifacts/max.svg" });
+    const kept = await combine(device, here, { name: "computer" });
+    expect(kept.preview.name).toEqual({ device: "Ava", computer: "Max" });
+    expect(kept.preview.agent).toMatchObject({ takes: "ask", differs: ["name", "soul", "description"] });
+    expect(await agentOf(here)).toEqual({ name: "Max", soul: "Formal and precise.", description: "", picture: "artifacts/max.svg" });
+    const keptCard = (await cardsOf(here, kept.started.import))[0];
+    expect([keptCard.kept, keptCard.agent, keptCard.agentFrom]).toEqual([["agent"], "Max", undefined]);
+    await undoAll(here, kept.started.import);
+    // (c) Choosing the phone's: its name, SOUL and description come; the computer's picture stays (a phone can't have one).
+    const taken = await combine(device, here, { name: "phone" });
+    expect(await agentOf(here)).toEqual({ name: "Ava", soul: "Be brief and warm.", description: "A travel buddy.", picture: "artifacts/max.svg" });
+    expect((await cardsOf(here, taken.started.import))[0].agentFrom).toBe("Ava");
+    await undoAll(here, taken.started.import);
+    expect(await agentOf(here)).toEqual({ name: "Max", soul: "Formal and precise.", description: "", picture: "artifacts/max.svg" });
+    // (d) A phone agent with only its name set, chosen over a computer's with a SOUL and a description: only the name comes. OpenOx's default SOUL and a
+    // missing description never replace what the person wrote here.
+    await setDescription(here, "A butler.");
+    const other = await startPhone("phone-1b-agent-2");
+    try {
+      await rename(other, "Zoe");
+      expect((await manifestOf(other)).identity).toEqual({ name: "Zoe", custom: true, soul: null, description: null });
+      const zoe = await combine(other, here, { name: "phone" });
+      expect(zoe.preview.agent).toMatchObject({ takes: "ask", differs: ["name"] });
+      expect(await agentOf(here)).toEqual({ name: "Zoe", soul: "Formal and precise.", description: "A butler.", picture: "artifacts/max.svg" });
+      await undoAll(here, zoe.started.import);
+      expect(await agentOf(here)).toMatchObject({ name: "Max", soul: "Formal and precise.", description: "A butler." });
+    } finally { await stopPhone(other); }
+  } finally { await stopPhone(device); await closeComputer(here); }
+}, 120_000);
+
+test("Combine WR-58e (decision 0083, part 1b): Move brings the phone's agent; Undo puts back the name and description, and keeps a SOUL edited since", async () => {
+  const device = await startPhone("phone-1b-move");
+  const empty = await openComputer();
+  try {
+    await say(device, (await read<{ id: number }>(device, "/api/conversations/main", "POST", {})).id, "Hello, new Mac mini");
+    await rename(device, "Ava");
+    await setSoul(device, "Be brief and warm.");
+    await setDescription(device, "A travel buddy.");
+    const before = await agentOf(empty);
+    const run = await combine(device, empty);
+    expect([run.preview.mode, run.preview.agent.takes]).toEqual(["move", "phone"]);
+    expect(await agentOf(empty)).toMatchObject({ name: "Ava", soul: "Be brief and warm.", description: "A travel buddy." });
+    await setSoul(empty, "Be brief, warm and funny.");
+    const prepared = await undoPlanOf(empty, run.started.import);
+    expect(prepared.removes).toEqual(expect.arrayContaining([{ kind: "agent", title: "Ava" }]));
+    expect(prepared.stays).toEqual(expect.arrayContaining([{ kind: "soul", title: "SOUL", reason: "edited" }]));
+    await undoAll(empty, run.started.import);
+    const after = await agentOf(empty);
+    expect([after.name, after.soul, after.description ?? ""]).toEqual([before.name, "Be brief, warm and funny.", ""]);
+  } finally { await stopPhone(device); await closeComputer(empty); }
+}, 120_000);
+
+test("Combine WR-58f (decision 0083, part 1b): Move brings the phone's default model when the computer has its provider's key; otherwise the computer's stays, listed", async () => {
+  const device = await startPhone("phone-1b-model");
+  const first = await openComputer(), second = await openComputer(), third = await openComputer();
+  try {
+    await say(device, (await read<{ id: number }>(device, "/api/conversations/main", "POST", {})).id, "Hello, new Mac mini");
+    await read(device, "/api/settings/providers/openai/key", "PUT", { key: "sk-phone-openai-key-1b" });
+    const modelId = await builtInModel(device, "openai");
+    await read(device, "/api/settings/default-model", "PUT", { provider: "openai", modelId });
+    const computerModel = await defaultModelOf(first);
+    // (a) The key copied: the phone's model becomes the computer's, and Undo puts the computer's back.
+    const run = await combine(device, first, { keys: ["openai"] });
+    expect(run.preview.model).toEqual({ provider: "openai", modelId, key: "choose" });
+    expect(run.preview.stays).toEqual(["deviceSettings"]);
+    expect(await defaultModelOf(first)).toMatchObject({ provider: "openai", modelId });
+    expect((await cardsOf(first, run.started.import))[0].kept).toEqual([]);
+    // The copied key is removed first (from the Undo dialog): the saved model is still the one the import set, so Undo puts the computer's back.
+    expect((await send(first, "/api/settings/providers/openai/key", "DELETE")).ok).toBe(true);
+    expect((await undoPlanOf(first, run.started.import)).removes).toEqual(expect.arrayContaining([{ kind: "model", title: `openai/${modelId}` }]));
+    await undoAll(first, run.started.import);
+    expect(await defaultModelOf(first)).toEqual(computerModel);
+    expect(first.host.settings.defaultModel).toEqual(computerModel!);
+    // (b) No key here and none copied: the computer's stays, and the card lists it.
+    const other = await combine(device, second);
+    expect(await defaultModelOf(second)).toEqual(computerModel);
+    expect((await cardsOf(second, other.started.import))[0].kept).toEqual(["model"]);
+    // Combine never changes it, and the preview says the model stays.
+    const combined = await read<any>(first, "/api/combine/preview", "POST", { manifest: await manifestOf(device) });
+    await hello(first);
+    const preview = await read<any>(first, "/api/combine/preview", "POST", { manifest: await manifestOf(device) });
+    expect([combined.mode, preview.mode, preview.model, preview.stays]).toEqual(["move", "combine", null, ["model", "deviceSettings"]]);
+    // (c) The computer's saved model can't be used (its provider's key isn't here, and the import doesn't copy it): Undo puts back that saved choice, not
+    // the one in effect.
+    const saved = { provider: "anthropic", modelId: "claude-saved-here" };
+    await third.host.updateSettings({ defaultModel: saved });
+    const moved = await combine(device, third, { keys: ["openai"] });
+    expect(third.host.settings.defaultModel).toMatchObject({ provider: "openai", modelId });
+    await undoAll(third, moved.started.import);
+    expect(third.host.settings.defaultModel).toEqual(saved);
+  } finally { await stopPhone(device); await closeComputer(first); await closeComputer(second); await closeComputer(third); }
+}, 120_000);
+
+test("Combine WR-58i (decision 0083, part 1b): a computer whose agent was set up isn't empty, and OpenOx's default SOUL from a phone never replaces one the person wrote", async () => {
+  const device = await startPhone("phone-1b-soul");
+  const here = await openComputer();
+  try {
+    // No chats, memory, goals or Todos here, but the person gave the agent a picture, or wrote a SOUL: not empty, so it's a Combine and the question is asked.
+    expect(await read<any>(here, "/api/combine")).toMatchObject({ empty: true });
+    await read(here, "/api/files/content?path=artifacts/face.svg", "PUT", new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"></svg>'), 201);
+    const pictured = (await read<{ agent: { revision: number } }>(here, "/api/identity")).agent;
+    await read(here, "/api/identity", "PATCH", { expectedRevision: pictured.revision, avatarPath: "artifacts/face.svg" });
+    expect(await read<any>(here, "/api/combine")).toMatchObject({ empty: false });
+    const unpictured = (await read<{ agent: { revision: number } }>(here, "/api/identity")).agent;
+    await read(here, "/api/identity", "PATCH", { expectedRevision: unpictured.revision, avatarPath: null });
+    expect(await read<any>(here, "/api/combine")).toMatchObject({ empty: true });
+    await setSoul(here, "Formal and precise.");
+    expect(await read<any>(here, "/api/combine")).toMatchObject({ empty: false });
+    await rename(device, "Ava");
+    const run = await combine(device, here, { name: "phone" });
+    expect([run.preview.mode, run.preview.agent.takes, run.preview.agent.differs]).toEqual(["combine", "ask", ["name"]]);
+    expect(await agentOf(here)).toMatchObject({ name: "Ava", soul: "Formal and precise." });
+    expect((await cardsOf(here, run.started.import))[0].agentFrom).toBe("Ava");
+    await undoAll(here, run.started.import);
+    expect(await agentOf(here)).toMatchObject({ name: "OpenOx", soul: "Formal and precise." });
+    // Only the phone's SOUL set (its name is OpenOx's again), over a computer's agent named Max: the SOUL comes, the name stays, the card says what came,
+    // and Undo lists it.
+    await rename(here, "Max");
+    await rename(device, "OpenOx");
+    await setSoul(device, "Be brief and warm.");
+    const soul = await combine(device, here, { name: "phone" });
+    expect([soul.preview.agent.takes, soul.preview.agent.differs, soul.preview.name]).toEqual(["ask", ["soul"], null]);
+    expect(await agentOf(here)).toMatchObject({ name: "Max", soul: "Be brief and warm." });
+    const card = (await cardsOf(here, soul.started.import))[0];
+    expect([card.agentFrom, card.agentParts]).toEqual([undefined, ["soul"]]);
+    expect((await undoPlanOf(here, soul.started.import)).removes).toEqual(expect.arrayContaining([{ kind: "soul", title: "SOUL" }]));
+    await undoAll(here, soul.started.import);
+    expect(await agentOf(here)).toMatchObject({ name: "Max", soul: "Formal and precise." });
+  } finally { await stopPhone(device); await closeComputer(here); }
+}, 120_000);
+
+test("Combine WR-58j (decision 0083, part 1b): a skill folder here that doesn't load keeps its name; a skill half written before a restart is written again; one turned off here before comes on", async () => {
+  const device = await startPhone("phone-1b-skill-folders");
+  const here = await openComputer();
+  try {
+    await hello(here);
+    // A folder that doesn't load (its SKILL.md was spoiled), and a skill turned off here whose folder went without its setting.
+    await here.host.profile.writeFile("skills/notes-helper/SKILL.md", "not a skill");
+    await makeSkill(here, "meal-ideas", "Use for dinner ideas.", "Suggest three dinners.");
+    await read(here, "/api/skills/meal-ideas/enabled", "PUT", { enabled: false });
+    await here.host.profile.removeFile("skills/meal-ideas");
+    for (const [name, steps] of [["notes-helper", "Keep notes short."], ["meal-ideas", "Suggest three dinners from what's in the fridge."], ["trip-planner", "Book flights first."]]) {
+      await makeSkill(device, name!, `Use for ${name}.`, steps!);
+    }
+    const run = await combine(device, here);
+    expect(run.preview.add.items.filter((entry: any) => entry.kind === "skill").map((entry: any) => [entry.title, entry.as ?? null]))
+      .toEqual([["meal-ideas", null], ["notes-helper", "notes-helper-from-iphone"], ["trip-planner", null]]);
+    expect(run.receipt.added.skills).toBe(3);
+    const rows = await skillsOf(here);
+    expect(rows.find(entry => entry.name === "notes-helper-from-iphone")).toMatchObject({ enabled: true });
+    expect(rows.find(entry => entry.name === "meal-ideas")).toMatchObject({ enabled: true });
+    // trip-planner half written when the Host stopped (its other files come before SKILL.md): at start it's written again under the same name.
+    await here.host.profile.removeFile("skills/trip-planner");
+    await here.host.profile.writeFile("skills/trip-planner/references/notes.md", "half");
+    await closeComputer(here);
+    const paths = await combinePaths(here.data), stored = JSON.parse(await readFile(paths.imports, "utf8"));
+    const record = stored.imports[run.started.import];
+    record.state = "committing";
+    delete record.receipt;
+    record.ledger = record.ledger.filter((entry: { kind: string; source?: string }) => !(entry.kind === "skill" && entry.source === "skill:trip-planner"));
+    record.journal.adoptingSkill = { source: "skill:trip-planner", name: "trip-planner" };
+    await writeFile(paths.imports, JSON.stringify(stored));
+    await mkdir(paths.staging(run.started.import), { recursive: true });
+    await writeFile(join(paths.staging(run.started.import), "manifest.json"), JSON.stringify(run.manifest));
+    const bytes = new Uint8Array(await (await send(device, "/api/combine/package/skills/trip-planner")).arrayBuffer());
+    await writeFile(join(paths.staging(run.started.import), `${Buffer.from("skill:trip-planner").toString("base64url")}.skill`), bytes);
+    const reopened = await openComputer(here.data);
+    try {
+      const state = await until(() => read<any>(reopened, `/api/combine/imports/${run.started.import}`), value => value.state === "committed");
+      expect(state.receipt.added.skills).toBe(3);
+      expect((await skillsOf(reopened)).filter(entry => entry.name.startsWith("trip-planner")).map(entry => entry.name)).toEqual(["trip-planner"]);
+      expect((await read<any>(reopened, "/api/skills/trip-planner")).instructions).toBe("Book flights first.");
+    } finally { await closeComputer(reopened); }
+  } finally { await stopPhone(device); }
+}, 120_000);
