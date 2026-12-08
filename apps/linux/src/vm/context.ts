@@ -57,8 +57,12 @@ export interface VMContext {
   chatNotice?(id: number, notice: Record<string, string | number>): Promise<void>;
   /** Decision 0082 (12b): on This iPhone, hands the app the pending reminders to schedule as local notifications; says whether notifications are allowed. */
   deviceReminders?(): Promise<"allowed" | "denied" | "unknown">;
+  /** Decision 0083: Todos were added or removed outside the Todo routes (a device joined); the modules that keep timers for them read them again. */
+  todosChanged?(): Promise<void>;
 }
 export interface VMModule {
+  /** Decision 0083: Todos changed outside the Todo routes (see VMContext.todosChanged). */
+  todosChanged?(): Promise<void>;
   /** Decision 0082 (12b): a request in a chat has ended (after its reply is kept). */
   requestSettled?(conversationId: number, outcome: string, requestID: string | undefined, request: string | undefined): Promise<void>;
   quietConnectorProofs?(): Promise<ReadonlyMap<string, string>>;

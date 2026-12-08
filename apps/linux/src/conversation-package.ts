@@ -66,7 +66,9 @@ function outcomeOf(message: AssistantMessage): Outcome {
   return { type: "completed", at };
 }
 
-export async function exportConversation(host: Host, id: number) {
+/** What a conversation's package is read from: a Host, or This iPhone's core when it joins a computer (decision 0083). */
+export type PackageSource = Pick<Host, "profile" | "attachedServices">;
+export async function exportConversation(host: PackageSource, id: number) {
   const { summary, messages, scheduled } = await host.profile.exportSource(id);
   const artifacts = new Map<string, { name: string; data: Uint8Array }>();
   const taken = new Set<string>();

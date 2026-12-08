@@ -84,6 +84,7 @@ export async function createVM(context: VMContext, factories: readonly VMFactory
     requestSettled: async (id: number, outcome: string, requestID: string | undefined, request: string | undefined) => {
       for (const module of modules) await module.requestSettled?.(id, outcome, requestID, request);
     },
+    todosChanged: async () => { for (const module of modules) await module.todosChanged?.(); },
     invokeSkill: async (name: string, conversationId: number) => {
       let skill: { name: string; instructions: string; services: string[] } | undefined;
       for (const module of modules) if (!skill) skill = await module.invokeSkill?.(name);

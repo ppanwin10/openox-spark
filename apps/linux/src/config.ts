@@ -31,6 +31,9 @@ export interface HostSettings {
   phoneCapabilityShown?: string[];
   /** Decision 0082 (12b): on This iPhone, Todos set by Remind me instead, whose notification asks for the check again. */
   phoneRunReminders?: string[];
+  /** Decision 0083: on This iPhone, Todos whose reminders are being handed to a computer (held back), and those it now runs (moved). */
+  phoneHeldReminders?: string[];
+  phoneMovedReminders?: string[];
 }
 export type AppRule = "allow" | "ask" | "block";
 export interface AppPolicy { mode: "all" | "allowlist"; rules: Record<string, AppRule> }
@@ -139,6 +142,8 @@ export const alwaysOnEnabled = () => appShellEnabled() && process.env.OPENOX_ALW
 export const offlineCopyEnabled = () => appShellEnabled() && process.env.OPENOX_OFFLINE_COPY === "1";
 /** Decision 0082: this Host is the core inside the iPhone app (This iPhone): no browser, computer, folders, connectors, devices or work that runs by itself. */
 export const phoneHostEnabled = () => process.env.OPENOX_PHONE_HOST === "1";
+/** Decision 0083: joining a computer with data (0068's round 13): the phone's package and the computer's preview, staged copy, commit and Undo. */
+export const combineEnabled = () => personalAgentEnabled() && process.env.OPENOX_COMBINE === "1";
 
 export function defaultDataDirectory() {
   return process.env.OPENOX_HOST_DATA ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "openox-host");
@@ -199,7 +204,7 @@ export async function loadSettings(paths: HostPaths): Promise<HostSettings> {
   if (stored.macUnlock !== undefined && stored.macUnlock !== "manual") delete stored.macUnlock;
   if (stored.appNavigation !== undefined && !appNavigationOf(stored.appNavigation)) delete stored.appNavigation;
   if (stored.keepAwakeOnPower !== undefined && typeof stored.keepAwakeOnPower !== "boolean") delete stored.keepAwakeOnPower;
-  for (const key of ["phoneCapabilityShown", "phoneRunReminders"] as const) {
+  for (const key of ["phoneCapabilityShown", "phoneRunReminders", "phoneHeldReminders", "phoneMovedReminders"] as const) {
     if (stored[key] !== undefined && (!Array.isArray(stored[key]) || !stored[key]!.every(value => typeof value === "string" && value.length <= 100))) delete stored[key];
   }
   if (stored.defaultReminderTime !== undefined && stored.defaultReminderTime !== null

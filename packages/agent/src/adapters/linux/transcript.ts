@@ -87,6 +87,32 @@ export function phoneCardOf(entry: EntryRecord): PhoneCard | undefined {
     && (card.type !== "answer" || Number.isInteger(card.of) && ["remind", "dismiss", "confirm", "run"].includes(card.action as string))
     && (card.notifications === undefined || card.notifications === "off") ? card as unknown as PhoneCard : undefined;
 }
+/**
+ * Decision 0083: the card a combine adds to the computer's Main chat (a Host card, not the agent's message): what came in from a device, what needs review,
+ * what didn't move, and Undo until its date. A later entry of the same kind says the import was undone.
+ */
+export const combineCardKind = "ox.combine.card";
+export type CombineCard = {
+  import: string; device: string; deviceKind: string; at: number; undoUntil: number;
+  added: { chats: number; goals: number; todos: number; reminders: number; keys: number };
+  review: number; already: number;
+  /** Why some things didn't move: "keys" (not chosen), "signins", "secrets", "tooLarge" (chats over the package's limits), "reviewFull" (memory lines). */
+  notMoved: { reason: string; count?: number }[];
+  /** The computer's settings that stayed: "tabs", "name". */
+  kept: string[];
+};
+export type CombineUndone = { import: string; at: number; removed: number; kept: number };
+const count = (value: unknown) => Number.isInteger(value) && (value as number) >= 0;
+export function combineCardOf(entry: EntryRecord): { card?: CombineCard; undone?: CombineUndone } | undefined {
+  const data = entry.kind === combineCardKind && entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) ? entry.data as Record<string, unknown> : undefined;
+  if (!data) return undefined;
+  const card = data.card as CombineCard | undefined, undone = data.undone as CombineUndone | undefined;
+  if (card && typeof card === "object" && typeof card.import === "string" && typeof card.device === "string" && typeof card.at === "number" && typeof card.undoUntil === "number"
+    && card.added && ["chats", "goals", "todos", "reminders", "keys"].every(name => count((card.added as Record<string, unknown>)[name])) && count(card.review) && count(card.already)
+    && Array.isArray(card.notMoved) && Array.isArray(card.kept)) return { card };
+  if (undone && typeof undone === "object" && typeof undone.import === "string" && typeof undone.at === "number") return { undone };
+  return undefined;
+}
 const attachment = /^\[Attachment: (.+)\]$/;
 
 const date = (milliseconds: number) => milliseconds / 1000 - referenceSeconds;
@@ -349,6 +375,17 @@ class Blocks {
       answer: answer ? { action: answer.action!, ...answer.dueAt ? { dueAt: answer.dueAt } : {}, ...answer.notifications ? { notifications: answer.notifications } : {} } : null } });
     this.closeContent();
   }
+  /** Decision 0083: a combine's summary card, marked undone once its import is undone. */
+  combineCard(record: EntryRecord, undone: ReadonlyMap<string, number>) {
+    this.showWaiting();
+    const card = combineCardOf(record)?.card;
+    if (!card) return;
+    this.closeTrace(); this.closeContent();
+    this.at(card.at);
+    const at = undone.get(card.import);
+    this.item(`combine:${record.id}`, { combineCard: { ...card, entry: record.id as number, undone: at !== undefined, ...at !== undefined ? { undoneAt: at } : {} } });
+    this.closeContent();
+  }
   stopped(seed: string) { this.closeTrace(); this.item(`${seed}:aborted`, { text: "Stopped." }, true); }
   /** Decision 0075: a kept stop shows "Stopped.", once: not again when the cut reply or step already says it was stopped. */
   stopMark(record: EntryRecord) {
@@ -395,7 +432,9 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
     const card = phoneCardOf(entry);
     return card?.type === "answer" && card.action !== "run" ? [[card.of!, card] as const] : [];
   }));
+  const combinedUndone = new Map(entries.flatMap(entry => { const undone = combineCardOf(entry)?.undone; return undone ? [[undone.import, undone.at] as const] : []; }));
   for (const entry of entries) {
+    if (entry.kind === combineCardKind) { builder.combineCard(entry, combinedUndone); continue; }
     if (entry.kind === followNoticeKind) { builder.notice(entry); continue; }
     if (entry.kind === stopMarkKind) { builder.stopMark(entry); continue; }
     if (entry.kind === skillNoteKind) { builder.skillNote(entry, undone); continue; }

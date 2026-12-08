@@ -74,18 +74,19 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
   const update = async () => {
     if (closed || context.contentBlocked?.()) return;
     clearTimeout(timer);
+    const settings = context.settings(), away = new Set([...settings.phoneHeldReminders ?? [], ...settings.phoneMovedReminders ?? []]);
     const queued = await store().queueDue((todo, id) => {
       if (todo.dueAt === null) throw new OxError("unavailable", "This Todo reminder has no deadline.");
       return { id, tag: `todo-${todo.id}`, targetUrl: planning && todo.conversationId !== undefined ? `/#/c/${todo.conversationId}` : `/#/todos/${todo.id}`, urgency: "normal",
         title: { en: "Reminder", "zh-Hans": "提醒" }, body: { en: todo.title, "zh-Hans": todo.title }, occurredAt: todo.dueAt };
-    });
+    }, todo => away.has(todo.id));
     for (const { todo, notice } of queued) {
       context.logs.info("todos", `reminder queued id=${todo.id}`);
       context.notify({ id: notice.id, tag: notice.tag, url: notice.targetUrl, urgency: notice.urgency,
         title: language => notice.title[language], body: language => notice.body[language] });
     }
     if (queued.length) changed();
-    const pending = (await store().list()).flatMap(todo => todo.reminder === "pending" && todo.dueAt !== null ? [Date.parse(todo.dueAt)] : []);
+    const pending = (await store().list()).flatMap(todo => todo.reminder === "pending" && todo.dueAt !== null && !away.has(todo.id) ? [Date.parse(todo.dueAt)] : []);
     // Decision 0082 (12b): This iPhone's app schedules the pending reminders as local notifications (the Host's timer doesn't run while it's suspended).
     if (context.deviceReminders) void context.deviceReminders().catch(error => context.logs.warning("todos", describe(error)));
     failure = null;
@@ -244,6 +245,8 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
       }),
     },
     start: enabled ? async () => { closed = false; await refresh(); } : undefined,
+    // Decision 0083: Todos added elsewhere (a device that joined this computer): their reminders are armed now.
+    todosChanged: enabled ? async () => { if (!closed) await refresh(); } : undefined,
     close: async () => { closed = true; clearTimeout(timer); await chain; },
   };
 };

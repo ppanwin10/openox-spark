@@ -69,6 +69,7 @@ import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./co
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
+import { combineCardItem, combineCardKey, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
 import { appHeader, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
@@ -83,7 +84,9 @@ import type { MessageActionsView, MessageRef, MessageSource, MessageTarget, Subm
 
 type Summary = { id: number; title: string; model: ModelChoice | null; createdAt: number; lastActivity: number | null; unread: boolean; favorite: boolean; busy: boolean; temporary?: boolean; background?: boolean; recallOff?: boolean;
   /** Decision 0062. */
-  archived?: boolean };
+  archived?: boolean;
+  /** Decision 0083: the device an import brought it from, while the import can be undone. */
+  from?: ImportedFrom };
 type Kind = { type: string; [key: string]: unknown };
 type Block = { id: string; createdAt: number; kind: Kind };
 type Prompt = { id: string; prompt: string; options: string[]; handedOff?: true };
@@ -97,7 +100,7 @@ type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRo
 type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number };
 type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem;
   /** Decision 0082 (12b): This iPhone's card after a reply. */
-  phoneCard?: PhoneCardItem };
+  phoneCard?: PhoneCardItem; combineCard?: CombineCardItem };
 /** Decision 0072: a skill learned or updated from this chat. */
 type SkillNoteItem = { change: "learned" | "updated"; name: string; title: string; entry: number; undone: boolean };
 type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string }; card?: Block; note?: FollowNote }[]; completedAt?: number };
@@ -654,6 +657,7 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-proactive", proactiveMode());
   document.documentElement.toggleAttribute("data-rich-pages", museMode() && state.settings?.features?.richPages === true);
   document.documentElement.toggleAttribute("data-clear-status", clearStatus());
+  document.documentElement.toggleAttribute("data-combine", museMode() && state.settings?.features?.combine === true);
   void loadReadiness();
   document.documentElement.toggleAttribute("data-native-app", museMode() && state.settings?.features?.nativeApps === true && !!nativeShell());
   if (document.documentElement.hasAttribute("data-app-shell") !== appShell()) {
@@ -2029,6 +2033,11 @@ function groupLabel(time: number) {
   return time >= today ? t("today") : time >= today - day ? t("yesterday") : time >= today - 7 * day ? t("previous7") : time >= today - 30 * day ? t("previous30") : t("older");
 }
 
+/** A chat's title as shown: an import's "Main chat (from iPhone)" is in this device's language (decision 0083). */
+const chatTitle = (item: { title: string; from?: ImportedFrom }) => importedTitle(item.title, item.from) || t("untitled");
+/** Decision 0083: "From iPhone" on a chat an import added, while it can be undone (the imported Main chat's title says it already). */
+const chatFrom = (item: Summary) => combineOn() && item.from && !item.from.mainChat && item.from.until > Date.now() ? fromLabel(item.from) : "";
+
 function renderSidebarList() {
   const list = sidebar?.querySelector<HTMLElement>(".conversation-list");
   if (!list) return;
@@ -2036,7 +2045,7 @@ function renderSidebarList() {
   const current = state.route.name === "chat" ? state.route.id : null;
   const groups = new Map<string, Summary[]>();
   const query = state.search.trim().toLocaleLowerCase();
-  const shown = query ? state.conversations.filter(item => (item.title || t("untitled")).toLocaleLowerCase().includes(query)) : state.conversations;
+  const shown = query ? state.conversations.filter(item => chatTitle(item).toLocaleLowerCase().includes(query)) : state.conversations;
   if (museMode()) {
     const counts = new Map((state.personal?.available ? state.personal.conversationCounts ?? [] : []).map(row => [row.id, row.unreadCount]));
     const indicator = (id: number, unread: boolean) => counts.has(id) ? h("span", { className: "muse-chat-notice-count",
@@ -2059,7 +2068,7 @@ function renderSidebarList() {
     let at: Element | null = list.firstElementChild;
     for (const item of sides) {
       const key = `conversation-${item.id}`, badge = counts.has(item.id) ? `n${counts.get(item.id)}` : item.unread ? "u" : "";
-      const signature = [item.title || t("untitled"), item.id === current, item.busy, badge, shell && item.favorite].join("\u0000");
+      const from = chatFrom(item), signature = [chatTitle(item), item.id === current, item.busy, badge, shell && item.favorite, from].join("\u0000");
       let entry = existing.get(key);
       existing.delete(key);
       if (!entry) {
@@ -2067,7 +2076,7 @@ function renderSidebarList() {
           onclick: () => closeDrawer() }, h("span", { className: "row-title" }));
         // Decision 0062 (N11): with a mouse, the row's ⋯ shows on hover.
         const more: HTMLButtonElement | null = shell ? h("button", { type: "button", className: "app-row-more", "aria-haspopup": "menu", title: t("moreOptions"),
-          "aria-label": t("appRowOptions", { name: item.title || t("untitled") }), "data-testid": `chat-more-${item.id}`,
+          "aria-label": t("appRowOptions", { name: chatTitle(item) }), "data-testid": `chat-more-${item.id}`,
           onclick: () => shellHost.chatMenu(item.id, link, more!) }, icon("more", 18)) : null;
         entry = more ? h("div", { className: "app-row-wrap chat-row-wrap", "data-chat": String(item.id) }, link, more) : link;
       }
@@ -2077,14 +2086,15 @@ function renderSidebarList() {
         row.className = `conversation-row${item.id === current ? " active" : ""}`;
         if (item.id === current) row.setAttribute("aria-current", "page"); else row.removeAttribute("aria-current");
         const title = row.querySelector(".row-title")!;
-        if (title.textContent !== (item.title || t("untitled"))) title.textContent = item.title || t("untitled");
+        if (title.textContent !== chatTitle(item)) title.textContent = chatTitle(item);
         const spinner = row.querySelector(":scope > .ox-loader");
         if (item.busy && !spinner) title.after(loader(12)); else if (!item.busy) spinner?.remove();
-        for (const old of row.querySelectorAll(":scope > .muse-chat-notice-count, :scope > .dot, :scope > .chat-pin")) old.remove();
+        for (const old of row.querySelectorAll(":scope > .muse-chat-notice-count, :scope > .dot, :scope > .chat-pin, :scope > .chat-from")) old.remove();
+        if (from) row.append(h("span", { className: "chat-from", "data-testid": `chat-from-${item.id}` }, from));
         if (shell && item.favorite) row.append(h("span", { className: "chat-pin", role: "img", "aria-label": t("appPinned"), "data-testid": `chat-pinned-${item.id}` }, icon("pin", 14)));
         const mark = indicator(item.id, item.unread);
         if (mark) row.append(mark);
-        entry.querySelector<HTMLElement>(":scope > .app-row-more")?.setAttribute("aria-label", t("appRowOptions", { name: item.title || t("untitled") }));
+        entry.querySelector<HTMLElement>(":scope > .app-row-more")?.setAttribute("aria-label", t("appRowOptions", { name: chatTitle(item) }));
       }
       if (entry !== at) list.insertBefore(entry, at); else at = at.nextElementSibling;
     }
@@ -2112,7 +2122,7 @@ function renderSidebarList() {
   list.replaceChildren(...(shown.length ? [...groups].flatMap(([label, items]) => [h("div", { className: "section-label" }, label),
     ...items.map(item => h("a", { href: `#/c/${item.id}`, className: `conversation-row${item.id === current ? " active" : ""}`, "data-testid": `conversation-${item.id}`,
       "aria-current": item.id === current ? "page" : null, onclick: () => closeDrawer() },
-      h("span", { className: "row-title" }, item.title || t("untitled")),
+      h("span", { className: "row-title" }, chatTitle(item)),
       item.busy ? h("span", { className: "row-loader", role: "img", "aria-label": t("working") }, loader(12))
         : item.unread ? h("span", { className: "dot unread", role: "img", "aria-label": "unread" }) : null))])
     : [h("p", { className: "empty-list", "data-testid": "conversation-search-empty" }, query ? t("noMatches") : t("noConversations"))]));
@@ -2567,7 +2577,7 @@ const shellHost: ShellHost = {
   chatMenu: (id, row, anchor) => {
     const chat = state.conversations.find(item => item.id === id);
     if (!chat || id === state.mainChatID) return;
-    openChatMenu(row, chat.title || t("untitled"), [
+    openChatMenu(row, chatTitle(chat), [
       { label: t("rename"), glyph: "pencil", icon: icon("pencil", 20), testID: "chat-rename", run: () => void renameChat(id) },
       { label: t(chat.favorite ? "appUnpin" : "appPin"), glyph: "pin", icon: icon("pin", 20), testID: "chat-pin", run: () => void pinChat(id, !chat.favorite) },
       { label: t("appArchive"), glyph: "archive", icon: icon("archive", 20), testID: "chat-archive", run: () => void archiveChat(id) },
@@ -2727,7 +2737,7 @@ function renderConversationHeader() {
     header.replaceChildren(h("header", { className: "topbar chat-bar muse-chat-header" },
       h("div", { className: "topbar-start" }, ...sidebarButtons()),
       h("span", { className: "muse-chat-title" }, unavailable ? t("chatUnavailable") : state.route.name === "chat" && state.route.main ? t("museMainChat")
-        : view?.summary.title || (searchAnchor?.id === id ? state.conversations.find(chat => chat.id === id)?.title || t("untitled") : t("museNewSide"))),
+        : view?.summary.title ? chatTitle(view.summary) : searchAnchor?.id === id ? chatTitle(state.conversations.find(chat => chat.id === id) ?? { title: "" }) : t("museNewSide")),
       h("div", { className: "topbar-actions" }, unavailable ? null : picker, more, contextRoute() ? h("button", { type: "button", className: "icon-button",
         "aria-label": t("spaceBackWorkbench"), "data-testid": "space-context-close", onclick: () => { const background = contextRoute(); if (background) go(routeHash(background)); } }, icon("close")) : null)));
     if (searchAnchor?.id === id) header.append(h("div", { className: "muse-search-anchor-bar", role: "status", "data-testid": "search-anchor-status" }, t(searchAnchor.back ? "mrSource" : "searchAnchor"),
@@ -2806,7 +2816,7 @@ function conversationMenu(id: number, anchor: HTMLElement) {
     })()] : []),
     { label: t("delete"), icon: "trash", destructive: true, testID: "menu-delete", run: async () => {
       if (museMode() && shownId() === id) main?.querySelector<HTMLElement>('[data-testid="conversation-menu"]')?.focus({ preventScroll: true });
-      const name = view?.summary.title || state.conversations.find(item => item.id === id)?.title || t("untitled");
+      const name = view?.summary.title ? chatTitle(view.summary) : chatTitle(state.conversations.find(item => item.id === id) ?? { title: "" });
       if (museMode()) {
         if (!await formDialog({ title: t(id === state.mainChatID ? "deleteMainTitle" : "deleteTitle"),
           message: `${name}\n\n${t("deleteBody")}${id === state.mainChatID ? `\n\n${t("deleteMainScope")}` : ""}`,
@@ -4297,6 +4307,7 @@ function itemKey(item: Item) {
   if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}:${unlockOffered(item.followThrough) ? "choose" : ""}:${renewable(item.followThrough) ? "renew" : ""}`;
   if (item.skillNote) return `skill:${item.skillNote.entry}:${item.skillNote.undone}`;
   if (item.phoneCard) return phoneCardKey(item.phoneCard);
+  if (item.combineCard) return `${combineCardKey(item.combineCard)}:${combineOn()}`;
   return `page:${JSON.stringify(item.page)}:${item.page ? isPageOpen(item.page.id) : false}`;
 }
 
@@ -4480,6 +4491,12 @@ const phoneCards: PhoneCardHost = {
   },
 };
 
+/** Decision 0083: the summary card of a device that joined this computer; Undo reads the chat and the list again. */
+const combineCards: CombineHost = {
+  changed: () => { void loadView(); void loadConversations().catch(() => {}); },
+  providerName: id => state.settings?.providers.find(provider => provider.id === id)?.name ?? id,
+};
+
 /** Decision 0072: a quiet line where a skill was learned or updated from this chat, with Undo. */
 function skillNoteLine(note: SkillNoteItem) {
   const id = shownId();
@@ -4550,6 +4567,8 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
       : item.followThrough ? followNote(item.followThrough)
       : item.skillNote ? skillNoteLine(item.skillNote)
       : item.phoneCard ? phoneCardItem(item.phoneCard, phoneCards)
+      // With the gate off the card isn't shown (the chat keeps it).
+      : item.combineCard ? combineOn() ? combineCardItem(item.combineCard, combineCards) : h("div", { hidden: true, "data-testid": "combine-card-off" })
       : item.page ? pageItem(item.page, promptContext(pending)) : h("div");
     element.dataset.key = key;
     // Rich pages, like Muse: on phones a tap on the message shows its actions (desktop shows them on hover).
@@ -4595,7 +4614,7 @@ function arrange(view: View): Block[] {
     const to = starts[n + 1] ?? blocks.length, part = blocks.slice(from, to), working = to === blocks.length && view.busy && !state.optimistic;
     // The last thing the request did: a Host line after it came between requests.
     const done = part.findLastIndex(block => ["thinking", "confirm", "toolStopped"].includes(block.kind.type)
-      || block.kind.type === "agentContent" && itemsOf(block).some(item => !item.followThrough && !item.skillNote && !item.phoneCard));
+      || block.kind.type === "agentContent" && itemsOf(block).some(item => !item.followThrough && !item.skillNote && !item.phoneCard && !item.combineCard));
     const head = part[0]!.kind.type === "userText" ? part[0] : undefined;
     const traces: Block[] = [], entries: Trace["entries"] = [], body: Block[] = [];
     part.forEach((block, index) => {
@@ -4706,7 +4725,7 @@ let filesUploading = false;
 
 async function renderFiles(path: string) {
   const crumbs = path ? path.split("/") : [];
-  const titles = new Map(state.conversations.map(item => [String(item.id), item.title || t("untitled")]));
+  const titles = new Map(state.conversations.map(item => [String(item.id), chatTitle(item)]));
   const label = (segment: string, index: number) => index === 0 && segment === "conversations" ? t("conversationFiles")
     : crumbs[0] === "conversations" && index === 1 ? titles.get(segment) ?? segment : segment;
   const list = h("div", { className: "file-list", "data-testid": "file-list" });

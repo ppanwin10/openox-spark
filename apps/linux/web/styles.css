@@ -431,6 +431,34 @@ textarea.field { resize: vertical; }
 .phone-line { display: grid; grid-template-columns: auto 1fr; align-items: start; gap: 6px; margin: 2px 0 6px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
 .phone-line svg { flex: none; margin-top: 2px; color: var(--accent); }
 .phone-line-set-up { border: 0; background: none; padding: 2px 4px; margin: -2px 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; }
+/* Decision 0083: a device that joined this computer: its summary card in Main chat, Undo's list, Data controls' list and the "From iPhone" labels. */
+.combine-card { display: grid; gap: 4px; margin: 2px 0 6px; padding: 14px 16px 16px; border-radius: 20px; background: var(--surface); }
+.combine-card p { margin: 0; }
+.combine-card-title { display: flex; align-items: center; gap: 8px; font-size: 15px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.combine-card-title svg { flex: none; color: var(--accent); }
+.combine-card.undone .combine-card-title svg { color: var(--text-secondary); }
+.combine-card-text { color: var(--text-secondary); font-size: 15px; line-height: 21px; overflow-wrap: anywhere; }
+.combine-card-review { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 15px; line-height: 21px; }
+.combine-card-review .button { flex: none; }
+.combine-card-section { display: grid; gap: 2px; margin-top: 10px; }
+.combine-card-heading { color: var(--text-secondary); font-size: 13px; line-height: 18px; font-weight: 600; }
+.combine-card-list { margin: 0; padding-left: 18px; color: var(--text-secondary); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.combine-card-actions { margin-top: 12px; }
+.combine-undo { display: grid; gap: 4px; }
+.combine-undo-heading { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; font-weight: 600; }
+.combine-undo-heading:not(:first-child) { margin-top: 12px; }
+.combine-undo-text { margin: 0; font-size: 15px; line-height: 21px; overflow-wrap: anywhere; }
+.combine-undo-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.combine-undo-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; font-size: 15px; line-height: 21px; }
+.combine-undo-item { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combine-undo-why, .combine-undo-removed, .combine-undo-more { flex: none; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.combine-undo-list .button { flex: none; }
+.chat-from, .goal-from { padding: 1px 7px; border-radius: 999px; background: var(--surface-secondary); color: var(--text-secondary); font-size: 11px; line-height: 16px; font-weight: 500; white-space: nowrap; }
+.chat-from { flex: none; margin-left: 6px; }
+.goal-open > .goal-from { justify-self: start; font-size: 11px; }
+.combined-list .combined-row { flex-direction: column; align-items: flex-start; gap: 10px; }
+.combined-list .combined-row .button.secondary, :root[data-muse] .muse-settings .combined-list .combined-row .button.secondary { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+.review-bulk { display: flex; justify-content: flex-end; margin: 4px 0 8px; }
 /* Decision 0082 (12b): the Computer tab on This iPhone, "Set up a computer". */
 .phone-setup-lead { margin: 0; color: var(--text-secondary); font-size: 15px; line-height: 22px; }
 .phone-setup-heading { margin: 4px 0 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; font-weight: 600; }

@@ -19,7 +19,8 @@ const scope = {
     "browser-cookies-history-cache", "diagnostic-logs", "external-mounts-other-profiles", "independent-exports-backups", "third-party-data-OS-snapshots-forensic-erasure"],
 };
 const limits = { archive: 128 * 1_048_576, entry: 32 * 1_048_576, entries: 256, journal: 4 * 1_048_576, receipts: 500, confirmations: 2, confirmationTTL: 2 * 60_000 };
-const vmContentPaths = ["vm/state/schedules.json", "vm/state/attachments.json", "vm/state/conversation-titles.json"];
+// Decision 0083: what other devices brought when they joined this computer (vm/combine.ts) is content too.
+const vmContentPaths = ["vm/state/schedules.json", "vm/state/attachments.json", "vm/state/conversation-titles.json", "vm/state/combine-imports.json"];
 const retainedVMNames = new Set(["secrets.json", "services.json", "skills.json", "action-policies.json", "repositories.json", ...vmContentPaths.map(path => path.split("/").at(-1)!)]);
 const uuid = Type.String({ format: "uuid" }), hash = Type.String({ pattern: "^[0-9a-f]{64}$" }), count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const counts = Type.Record(Type.String(), count);

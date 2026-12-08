@@ -25,8 +25,10 @@ export type DeviceReminder = { id: string; title: string; at: string; url: strin
 /** What This iPhone's app reads to schedule local notifications: the pending reminders still to come, soonest first (it schedules the first 64). */
 export async function deviceReminderList(profile: LinuxProfile, settings: HostSettings, now = Date.now()): Promise<DeviceReminder[]> {
   const runs = new Set(settings.phoneRunReminders ?? []);
+  // Decision 0083: reminders being handed to a computer, or handed over, aren't this iPhone's to fire.
+  const away = new Set([...settings.phoneHeldReminders ?? [], ...settings.phoneMovedReminders ?? []]);
   return (await profile.todos.list())
-    .filter(todo => !todo.completed && todo.reminder === "pending" && todo.dueAt !== null && Date.parse(todo.dueAt) > now)
+    .filter(todo => !todo.completed && todo.reminder === "pending" && todo.dueAt !== null && Date.parse(todo.dueAt) > now && !away.has(todo.id))
     .sort((a, b) => Date.parse(a.dueAt!) - Date.parse(b.dueAt!))
     .map(todo => ({ id: todo.id, title: todo.title, at: new Date(Date.parse(todo.dueAt!)).toISOString(),
       url: runs.has(todo.id) && todo.conversationId !== undefined ? `#/reminder/${todo.id}` : todo.conversationId !== undefined ? `#/c/${todo.conversationId}` : `#/todos/${todo.id}` }));

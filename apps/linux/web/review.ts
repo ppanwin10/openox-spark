@@ -2,6 +2,7 @@ import type { ReviewCandidate, ReviewSource } from "@openox/agent/linux";
 import { api, APIError, ask, failed, formDialog, menu, sheet, toast } from "./client";
 import { keepFocus, skillsContent, type PageHost } from "./capabilities";
 import { h, icon, loader } from "./dom";
+import { combineOn, reasonText } from "./combine-labels";
 import { hostText, locale, t, type StringKey } from "./i18n";
 
 type Settings = { revision: number; suggestionsEnabled: boolean };
@@ -177,7 +178,7 @@ export async function renderReview(context: PageHost, id: string | null, tab: Me
       frame(h("a", { href: memoryHash("suggestions"), className: "personal-back", "data-testid": "review-back" }, icon("back", 16), t("memorySuggestedChanges")),
         h("article", { className: "group personal-detail review-detail", "data-testid": "review-detail", "data-review": id },
           h("span", { className: "tag subtle", "data-testid": "review-status" }, t(statuses[candidate.status])),
-          h("h2", {}, titleOf(candidate)), note(candidate.reason),
+          h("h2", {}, titleOf(candidate)), note(reasonText(candidate.reason, candidate.origin.kind === "manual")),
           candidate.origin.kind === "agent" && candidate.origin.conversationId !== null
             ? h("a", { href: `#/c/${candidate.origin.conversationId}`, className: "personal-back", "data-testid": "review-origin" }, t("reviewOriginAgent"))
             : note(t("reviewOriginManual")),
@@ -235,6 +236,20 @@ export async function renderReview(context: PageHost, id: string | null, tab: Me
       onchange: (event: Event) => { kind = (event.currentTarget as HTMLSelectElement).value as typeof kind; refresh(); } },
       h("option", { value: "all" }, t("todoAllFilter")), h("option", { value: "memory" }, t("memory")), h("option", { value: "skill" }, t("skills")));
     picker.value = kind;
+    // Decision 0083: Save all, for the memory suggestions shown (the lines a device brought when it joined, or any waiting), each as Accept would.
+    const waiting = shown.filter(candidate => candidate.data.type === "memory" && ["pending", "needs_review"].includes(candidate.status));
+    const acceptAll = combineOn() && waiting.length > 1 ? h("div", { className: "review-bulk" }, h("button", { type: "button", className: "button secondary", "data-testid": "review-accept-all",
+      onclick: async (event: Event) => {
+        const button = event.currentTarget as HTMLButtonElement;
+        if (await ask({ title: t("reviewAcceptAllTitle", { count: waiting.length }), message: t("reviewAcceptAllBody"), confirm: t("reviewAcceptAll"),
+          testID: "review-accept-all-dialog", opener: button }) !== "confirm") return;
+        button.disabled = true;
+        try {
+          const result = await api<{ accepted: number; failed: number }>("/api/review/accept-all", { method: "POST", json: { ids: waiting.map(candidate => candidate.id) } });
+          toast(result.failed ? t("reviewAcceptedSome", { accepted: result.accepted, failed: result.failed }) : t("reviewAcceptedAll", { count: result.accepted }));
+          refresh();
+        } catch (error) { failed(error); } finally { button.disabled = false; }
+      } }, icon("check", 16), t("reviewAcceptAll"))) : null;
     frame(intro, tabs,
       h("div", { className: "group review-policy-card" }, h("div", { className: "row review-policy" },
         h("div", { className: "row-text" }, h("strong", {}, t("reviewAssistantSubmissions")),
@@ -242,10 +257,12 @@ export async function renderReview(context: PageHost, id: string | null, tab: Me
       h("div", { className: "review-filters" }, h("div", { className: "personal-tabs", role: "group", "aria-label": t("reviewFilterStatus") },
         ...(["pending", "all"] as const).map(value => h("button", { type: "button", className: "personal-tab", "aria-pressed": String(filter === value),
           "data-testid": `review-filter-${value}`, onclick: () => { filter = value; refresh(); } }, t(value === "pending" ? "reviewPending" : "todoAllFilter")))), picker),
+      acceptAll ?? document.createComment("accept-all"),
       shown.length ? h("div", { className: "group" }, ...shown.map(candidate => h("a", { href: `#/review/${candidate.id}`, className: "row notification-row",
         "data-testid": `review-open-${candidate.id}`, "data-review": candidate.id }, icon(candidate.data.type === "memory" ? "book" : "spark", 20),
         h("div", { className: "row-text" }, h("span", { className: "row-name" }, titleOf(candidate)),
-          h("span", { className: "muted small clamp" }, candidate.reason), h("span", { className: "faint small" }, `${t(statuses[candidate.status])} · ${when(candidate.createdAt)}`)),
+          h("span", { className: "muted small clamp", "data-testid": `review-reason-${candidate.id}` }, reasonText(candidate.reason, candidate.origin.kind === "manual")),
+          h("span", { className: "faint small" }, `${t(statuses[candidate.status])} · ${when(candidate.createdAt)}`)),
         icon("chevron", 16))))
         : h("div", { className: "personal-empty", "data-testid": "review-empty" }, h("h2", {}, t("reviewEmpty")), note(t("reviewDraftNote"))),
       note(t("reviewManualScope")), note(t("reviewLimit", { count: state.candidates.length, limit: state.limit })));

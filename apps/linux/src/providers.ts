@@ -349,6 +349,13 @@ export class Providers {
   }
 
   hasKey(providerId: string) { return this.credentials.has(providerId); }
+  /** Decision 0083: the built-in providers with an API key here, by name (a custom provider's address belongs to its device). Never the keys. */
+  async keyedProviders() {
+    return (await this.credentials.list()).flatMap(({ providerId, type }) => {
+      const provider = type === "api_key" ? this.builtins.get(providerId) : undefined;
+      return provider ? [{ provider: providerId, label: provider.name }] : [];
+    });
+  }
   /** A provider whose models can't call tools (saved with `tools: false`). */
   plain(providerId: string) { return this.machines.get(providerId)?.tools === false; }
   usesADC(providerId: string) { return providerId === vertexProviderID && this.credentials.adcFile !== undefined; }

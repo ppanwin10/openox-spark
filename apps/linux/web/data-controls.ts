@@ -5,6 +5,7 @@ import { h, icon, loader } from "./dom";
 import { hostText, spacedLatin, t, type StringKey } from "./i18n";
 import type { Settings } from "./settings";
 import { memoryHash } from "./review";
+import { combinedList, type CombineHost } from "./combine";
 import type { ReviewCandidate } from "@openox/agent/linux";
 
 type Intent = { kind: "import" | "reset"; requestId: string };
@@ -53,7 +54,7 @@ async function deleteEverything() {
 
 export function mountDataControls(target: HTMLElement, settings: Settings, live: () => boolean, nav?: { title(text: string | null): void }, chats?: ArchivedChats) {
   const recoveryKey = `ox.data-controls.request.${settings.host.id}.${settings.profile.id}`;
-  let intent: Intent | undefined, mode: "root" | "use" | "import" | "export" | "reset" | "proof" | "archived" = "root", disposed = false, busy = false, view = 0;
+  let intent: Intent | undefined, mode: "root" | "use" | "import" | "export" | "reset" | "proof" | "archived" | "combined" = "root", disposed = false, busy = false, view = 0;
   let stageId: string | undefined;
   const controllers = new Set<AbortController>();
   const active = () => !disposed && live() && target.isConnected;
@@ -162,6 +163,8 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
           h("span", { className: "setting-title" }, t("dcTraining")), training), h("p", { className: "data-root-note" }, k("dcTrainingBody", "dcTrainingPlain"))),
         h("div", { className: "settings-card data-actions", "data-testid": "data-actions-card" },
           chats ? action(t("appArchivedChats"), "muse-data-archived", () => void archived()) : null,
+          // Decision 0083: what other devices brought when they joined this computer, with Undo.
+          settings.features?.combine ? action(t("combineListTitle"), "muse-data-combined", () => void combined()) : null,
           action(t("dcImport"), "muse-data-import", importView), action(t("dcExport"), "muse-data-export", exportView)),
         ...settings.features?.offlineCopy === true ? [deviceCopy(settings.host.id)] : [],
         // Decision 0082: on This iPhone, Delete everything (the app deletes the core's data, its keys and device, and shows its first screen).
@@ -207,6 +210,25 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
       showError(message, failure);
       frame("archived", subhead(t("appArchivedChats")), message, button(t("museRetry"), "data-retry", () => void archived()));
     }
+  }
+
+  async function combined() {
+    frame("combined", subhead(t("combineListTitle")), h("div", { className: "data-loading", role: "status" }, loader(20), t("personalLoading")));
+    const version = view, message = error(), abort = controller();
+    let shown = -1;
+    // After an Undo the list is read again, unless the page has moved on since it was drawn.
+    const host: CombineHost = { changed: () => { if (active() && view === shown) void combined(); },
+      providerName: id => settings.providers.find(provider => provider.id === id)?.name ?? id };
+    try {
+      const list = await combinedList(host, abort.signal);
+      if (!active() || view !== version) return;
+      frame("combined", subhead(t("combineListTitle")), message, list);
+      shown = view;
+    } catch (failure) {
+      if (!active() || view !== version) return;
+      showError(message, failure);
+      frame("combined", subhead(t("combineListTitle")), message, button(t("museRetry"), "data-retry", () => void combined()));
+    } finally { controllers.delete(abort); }
   }
 
   function use() {

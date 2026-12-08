@@ -311,7 +311,8 @@ export function deferRefreshWhileDialogOpen(refresh: () => void, signal?: AbortS
   return true;
 }
 
-export function ask(options: { title: string; message?: string; input?: { value: string; label: string; type?: string }; confirm?: string; cancel?: string; destructive?: boolean;
+export function ask(options: { title: string; message?: string; /** More than a line of text (Combine's Undo lists what goes and what stays). */ body?: Node;
+  input?: { value: string; label: string; type?: string }; confirm?: string; cancel?: string; destructive?: boolean;
   actions?: { label: string; value: string; destructive?: boolean }[]; testID?: string; opener?: HTMLElement }) {
   return new Promise<string | null>(resolve => {
     const field = options.input ? h("input", { className: "field", value: options.input.value, "aria-label": options.input.label, type: options.input.type ?? "text",
@@ -331,6 +332,7 @@ export function ask(options: { title: string; message?: string; input?: { value:
     const form = h("form", { method: "dialog", onsubmit: (event: Event) => { event.preventDefault(); finish(field ? field.value : "confirm"); } },
       h("h2", {}, options.title),
       options.message ? h("p", { className: "muted" }, options.message) : null,
+      options.body ?? null,
       field ? h("label", { className: "stack" }, h("span", { className: "label" }, options.input!.label), field) : null,
       actions.length ? h("div", { className: "dialog-actions vertical" }, ...actions,
         h("button", { type: "button", className: "button secondary wide", "data-testid": "dialog-cancel", onclick: () => finish(null) }, t("cancel")))

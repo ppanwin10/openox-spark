@@ -1,10 +1,11 @@
-export { LinuxProfile, type ConversationSummary, type LinuxProfileOptions, type ModelChoice, type PendingPrompt, type RunOutcome, type StoredFile, type StreamUpdate } from "./profile";
+export { LinuxProfile, type ConversationSummary, type LinuxProfileOptions, type ModelChoice, type PendingPrompt, type RunOutcome, type StoredFile, type StreamUpdate, type ImportedFrom } from "./profile";
 export { checkedCall, directToolSource, goalTaskFunctions, linuxFunctions, OxError, scriptContracts } from "./functions";
 export { documentText, officeDocument, officePDF, type DocumentText } from "./documents";
 export type { FollowIntent, PageCard, Step } from "./transcript";
 export * from "./vm";
 export { userInput, assistantError } from "./transcript";
 export { type PhoneCard, type PhoneCardAction } from "./transcript";
+export { combineCardKind, combineCardOf, type CombineCard, type CombineUndone } from "./transcript";
 export { phoneKinds, type PhoneKind } from "./phone-contracts";
 export { continuationPrompt, evidenceReply, isEvidenceModelMessage } from "./evidence";
 export type { TranscriptMessage } from "./transcript";

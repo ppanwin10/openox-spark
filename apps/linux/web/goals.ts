@@ -2,6 +2,7 @@ import { richDescribe } from "./explain";
 import type { Goal, Todo } from "@openox/agent/linux";
 import { api, APIError, ask, clearInfoToasts, closeMenu, failed, formDialog, getContentEpoch, menu, returnFocus, sheet, toast, type MenuItem } from "./client";
 import { h, icon } from "./dom";
+import { fromLabel, goalLabels } from "./combine-labels";
 import { scheduleCard, type PageHost, type ScheduleRow } from "./capabilities";
 import { hostText, locale, t } from "./i18n";
 import { openTaskDialog, taskNext, type ReminderTodo, type ScheduledTask } from "./scheduled-tasks";
@@ -203,8 +204,10 @@ export async function renderGoals(context: PageHost, id: string | null) {
   let keepSnapshot = false, retired = false;
   try {
     const planning = document.documentElement.hasAttribute("data-proactive"), rich = document.documentElement.hasAttribute("data-rich-pages");
-    const [state, tasks, scopeReads] = await Promise.all([api<{ available: boolean; goals: Goal[] }>("/api/goals"), api<{ todos: Todo[] }>("/api/todos"),
-      Promise.allSettled([planning || rich ? api<{ schedules: ScheduleRow[] }>("/api/schedules") : Promise.resolve(undefined)])]);
+    const [state, tasks, scopeReads, labels] = await Promise.all([api<{ available: boolean; goals: Goal[] }>("/api/goals"), api<{ todos: Todo[] }>("/api/todos"),
+      Promise.allSettled([planning || rich ? api<{ schedules: ScheduleRow[] }>("/api/schedules") : Promise.resolve(undefined)]), goalLabels()]);
+    // Decision 0083: "From iPhone" under a goal an import added, while the import can be undone.
+    const from = (goal: Goal) => { const label = labels.get(goal.id); return label ? h("small", { className: "goal-from", "data-testid": `goal-from-${goal.id}` }, fromLabel(label)) : null; };
     if (!here()) return;
     if (state.available !== true || !Array.isArray(state.goals) || !Array.isArray(tasks.todos)) throw new Error(t("goalUnavailable"));
     const todos = new Map(tasks.todos.map(todo => [todo.id, todo]));
@@ -340,7 +343,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
       };
       const row = (goal: Goal) => h("div", { className: "muse-goal-row rich-goal-row", "data-testid": `goal-row-${goal.id}` }, complete(goal),
         h("button", { type: "button", className: "goal-open", "data-testid": `goal-open-${goal.id}`, onclick: () => openGoal(goal) },
-          h("strong", {}, goal.title), prefs.subtitles ? h("span", { className: "goal-row-status" }, status(goal)) : null), rowMenu(goal));
+          h("strong", {}, goal.title), from(goal), prefs.subtitles ? h("span", { className: "goal-row-status" }, status(goal)) : null), rowMenu(goal));
       const order = (goals: Goal[]) => prefs.sort ? [...goals].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) : goals;
       const tracking = order(state.goals.filter(goal => !goal.completed)), completed = order(state.goals.filter(goal => goal.completed));
       const shown = expandedGoals ? tracking : tracking.slice(0, 10);
@@ -369,7 +372,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
         ]) }, icon("more"));
       const list = (goals: Goal[]) => goals.map(goal => h("div", { className: "muse-goal-row" }, complete(goal),
         h("button", { type: "button", className: "goal-open", "data-testid": `goal-open-${goal.id}`, onclick: () => { location.hash = goalHash(goal.id); } },
-          h("strong", {}, goal.title), h("span", {}, goal.outcome), goal.todoIds.length ? h("small", {}, progress(goal)) : null,
+          h("strong", {}, goal.title), from(goal), h("span", {}, goal.outcome), goal.todoIds.length ? h("small", {}, progress(goal)) : null,
           planning ? h("small", { "data-testid": `goal-follow-state-${goal.id}` }, t(scopeError ? "pfGoalScopeUnavailable" : following(goal) ? "pfGoalFollowing" : "pfGoalNotFollowing")) : null)));
       const tracking = state.goals.filter(goal => !goal.completed), completed = state.goals.filter(goal => goal.completed);
       content.replaceChildren(h("header", { className: "muse-goals-title" }, h("h1", {}, t("museGoals")), more),

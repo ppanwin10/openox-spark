@@ -34,7 +34,7 @@ import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PhoneCard, type SkillNote, type Step } from "./transcript";
+import { assistantError, assistantSeed, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PhoneCard, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, HistorySkills, type AttachedSkill } from "./history-skills";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { InboxStore } from "./inbox";
@@ -177,7 +177,16 @@ export interface ConversationSummary {
   recallOff?: true;
   /** Decision 0062: archived; the app shell lists it under Data controls › Archived chats instead of Side chats. */
   archived?: true;
+  /** Decision 0083: brought by a device that joined this computer; labelled "From {device}" until `until`. */
+  from?: { device: string; kind: string; until: number; mainChat?: true };
 }
+/** Decision 0083: where an imported chat came from, kept in its metadata (the source lets an interrupted commit find a chat it already made). */
+export type ImportedFrom = { import: string; source: string; device: string; kind: string; until: number; mainChat?: true };
+const importedFrom = (value: unknown): ImportedFrom | undefined => {
+  const from = value as ImportedFrom | undefined;
+  return from && typeof from === "object" && typeof from.import === "string" && typeof from.source === "string" && typeof from.device === "string"
+    && typeof from.kind === "string" && typeof from.until === "number" ? from : undefined;
+};
 export interface PendingPrompt { id: string; prompt: string; options: string[]; allowsCustomAnswer: boolean; requiresApp: boolean; secure?: boolean;
   /** Decision 0076: the card waits on its own: the chat isn't held, and its work may be something else. */ handedOff?: true }
 export interface RunOutcome { outcome: "completed" | "failed" | "cancelled"; text?: string; error?: string; /** Decision 0075: the run was cut short by a stop (not refused or replayed). */ stopped?: true }
@@ -1650,7 +1659,23 @@ export class LinuxProfile {
       ...(typeof item.metadata.backgroundGoal === "string" || item.metadata.discoveryRun === true ? { background: true as const } : {}),
       ...(item.metadata.recallOff === true ? { recallOff: true as const } : {}),
       ...(item.metadata.archived === true ? { archived: true as const } : {}),
-      ...(item.metadata.mainChat === true ? { mainChat: true as const } : {}) };
+      ...(item.metadata.mainChat === true ? { mainChat: true as const } : {}),
+      ...((from = importedFrom(item.metadata.importedFrom)) => from && from.until > Date.now()
+        ? { from: { device: from.device, kind: from.kind, until: from.until, ...from.mainChat ? { mainChat: true as const } : {} } } : {})() };
+  }
+
+  /** Decision 0083: the chat a combine made from a device's chat, if any (an interrupted commit looks before making it again). */
+  async importedChat(importId: string, source: string) {
+    for (let cursor: Cursor | undefined, guard = 0; guard < 500; guard++) {
+      const page = await this.runtime.harness.commit(tx => tx.scanConversations({}, 100, cursor), context);
+      for (const row of page.items) {
+        const from = importedFrom((await this.runtime.harness.snapshot(ConversationApplicationMetadata, row.id as ConversationId, context))?.fields.importedFrom);
+        if (from?.import === importId && from.source === source) return row.id as number;
+      }
+      if (!page.next) return null;
+      cursor = page.next;
+    }
+    return null;
   }
 
   busy(id: number) { return this.held.has(id) || this.running(id); }
@@ -1860,8 +1885,10 @@ export class LinuxProfile {
     for (const request of settled.keys()) this.resolvedRequests.delete(`${id}:${request}`);
   }
 
-  async adopt(options: { choice?: ModelChoice; title: string; files: { name: string; data: Uint8Array }[]; messages(folder: string): { model: Message[]; schedule?: string }[] }) {
-    const id = await this.create(options.choice);
+  async adopt(options: { choice?: ModelChoice; title: string; files: { name: string; data: Uint8Array }[]; messages(folder: string): { model: Message[]; schedule?: string }[];
+    /** Decision 0083: a device's chat joining this computer: its source, and its flags (Main chat only with Move, into an empty computer). */
+    mainChat?: true; importedFrom?: ImportedFrom; archived?: true; recallOff?: true }) {
+    const id = await this.create(options.choice, options.mainChat ? { mainChat: true } : {});
     try {
       const folder = `conversations/${id}`;
       for (const file of options.files) await this.writeFile(`${folder}/${file.name}`, file.data);
@@ -1875,6 +1902,12 @@ export class LinuxProfile {
         }
         if (scheduled.length) storeMarks((await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields, scheduled);
         (await tx.doc(ConversationPresentation, id as ConversationId)).title = Array.from(options.title).slice(0, 200).join("").trim();
+        if (options.importedFrom || options.archived || options.recallOff) {
+          const fields = (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields;
+          if (options.importedFrom) fields.importedFrom = { ...options.importedFrom };
+          if (options.archived && !options.mainChat) fields.archived = true;
+          if (options.recallOff) fields.recallOff = true;
+        }
       }, context);
     } catch (error) {
       await this.remove(id).catch(() => {});
@@ -2065,6 +2098,38 @@ export class LinuxProfile {
     await conversation.commit(async tx => { entry = (await tx.appendEntry(id as ConversationId, { kind: phoneCardKind, data: { card: { ...card, at: Date.now() } } })).id as number; }, context);
     this.changed(id);
     return entry;
+  }
+
+  /** Decision 0083: a combine's summary card in Main chat, or the note that it was undone; a Host card, appended in a commit. Returns its entry. */
+  async combineCard(id: number, data: { card: Record<string, unknown> } | { undone: Record<string, unknown> }) {
+    const conversation = await this.handle(id);
+    // Undo is the person's own doing: a chat they had read stays read.
+    const read = "undone" in data && !(await this.summary(id)).unread;
+    let entry = 0;
+    await conversation.commit(async tx => { entry = (await tx.appendEntry(id as ConversationId, { kind: combineCardKind, data: structuredClone(data) as never })).id as number; }, context);
+    if (read) await this.markRead(id);
+    this.changed(id);
+    return entry;
+  }
+
+  /** Decision 0083: the summary card an import already added to a chat, or its undone mark (a step cut off by a restart finds it rather than adding a second). */
+  async combineCardEntry(id: number, importId: string, kind: "card" | "undone" = "card") {
+    const found = (await this.entries(this.reference(id), 2_000)).find(record => combineCardOf(record)?.[kind]?.import === importId);
+    return found ? found.id as number : null;
+  }
+
+  /** Decision 0083: which of these chats are still there (not removed, or kept hidden for a chat forked from it), in one read of the catalog. */
+  async existing(ids: Iterable<number>) {
+    const wanted = new Set(ids);
+    return new Set((await this.catalog()).flatMap(row => row.visible && wanted.has(row.id) ? [row.id] : []));
+  }
+
+  /** Decision 0083: with Move into an empty computer, its empty Main chat gives way to the device's. Refused if it has anything in it. */
+  async retireMainChat() {
+    const main = await this.mainConversation();
+    if (main.id === null) return;
+    if ((await this.summary(main.id)).lastActivity !== null) throw new OxError("conflict", "This computer's Main chat isn't empty.");
+    await this.remove(main.id);
   }
 
   /** Decision 0082 (12b): This iPhone's cards in a chat, each with the entries that answered it, oldest first. */

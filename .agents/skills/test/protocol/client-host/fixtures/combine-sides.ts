@@ -1,0 +1,133 @@
+// Decision 0083: the two sides of a Combine for the tests: This iPhone's core in its own process (the gates are process-wide) and a computer here, with a
+// scripted model, and the app's part (it reads the phone's package and sends it to the computer itself, as part 2's screens will).
+import { expect } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Host } from "../../../../../../apps/linux/src/host";
+import { ROOT } from "../../../../../../.agents/lib.ts";
+
+const saved = { ...process.env };
+export const gates = { OPENOX_COMBINE: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_EVIDENCE_ONLY: "1", OPENOX_ASSISTANT_VOICE: "1",
+  OPENOX_RICH_ANSWERS: "1", OPENOX_MUSE_APP_SHELL: "1" };
+const chunk = (delta: unknown, finish: string | null = null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
+  choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+const stream = (...parts: string[]) => new Response(parts.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+export const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture-model" }] });
+  const body = await request.json() as { tools?: { function: { name: string } }[] };
+  if (body.tools?.length === 1 && body.tools[0]!.function.name === "ox_evidence_route") {
+    return stream(chunk({ role: "assistant", tool_calls: [{ index: 0, id: "route", type: "function", function: { name: "ox_evidence_route", arguments: JSON.stringify({ kind: "direct", language: "en" }) } }] }),
+      chunk({}, "tool_calls"));
+  }
+  return stream(chunk({ role: "assistant", content: "Done." }), chunk({}, "stop"));
+} });
+
+export type Side = { base: string; token: string };
+export const folders: string[] = [];
+export const folder = async (prefix: string) => { const path = await mkdtemp(join(tmpdir(), prefix)); folders.push(path); return path; };
+/** Where a computer keeps its imports (content, in its Profile's state) and what's staged for them (in its scratch folder). */
+export const combinePaths = async (data: string) => {
+  for await (const path of new Bun.Glob("profiles/*/vm/state/combine-imports.json").scan({ cwd: data })) {
+    const vm = join(data, path, "..", "..");
+    return { imports: join(data, path), stagingRoot: join(vm, "combine-staging"), staging: (id: string) => join(vm, "combine-staging", id) };
+  }
+  throw new Error("No imports here");
+};
+/** A staged chat's file name. */
+export const stagedChat = (item: string) => `${Buffer.from(item).toString("base64url")}.conversation`;
+export type Phone = Side & { child: ReturnType<typeof Bun.spawn>; data: string };
+export type Running = Side & { host: Host; data: string; server: { stop(force?: boolean): void } };
+export const send = (side: Side, path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) => fetch(`${side.base}${path}`, { method,
+  headers: { authorization: `Bearer ${side.token}`, ...body === undefined || body instanceof Uint8Array ? {} : { "content-type": "application/json" }, ...headers },
+  ...body === undefined ? {} : { body: body instanceof Uint8Array ? body as unknown as BodyInit : JSON.stringify(body) } });
+export const read = async <T = any>(side: Side, path: string, method = "GET", body?: unknown, status?: number, headers: Record<string, string> = {}): Promise<T> => {
+  const response = await send(side, path, method, body, headers);
+  const text = await response.text();
+  if (status !== undefined) expect([path, response.status]).toEqual([path, status]);
+  else if (!response.ok) throw new Error(`${method} ${path} ${response.status}: ${text}`);
+  return text ? JSON.parse(text) as T : undefined as T;
+};
+export async function until<T>(get: () => Promise<T>, check: (value: T) => boolean, timeout = 15_000) {
+  for (const end = Date.now() + timeout; ; await Bun.sleep(100)) { const value = await get(); if (check(value)) return value; if (Date.now() > end) throw new Error(`Timed out at ${JSON.stringify(value)?.slice(0, 400)}`); }
+}
+export async function startPhone(hostID: string): Promise<Phone> {
+  const data = await folder("openox-combine-phone-");
+  const child = Bun.spawn([process.execPath, join(ROOT, ".agents/skills/test/protocol/client-host/fixtures/combine-phone.ts")],
+    { env: { ...process.env, OX_DATA: data, OX_HOST_ID: hostID }, stdout: "pipe", stderr: "inherit" });
+  const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
+  let line = "";
+  while (!line.includes("\n")) { const { value, done } = await reader.read(); if (done) throw new Error("The phone fixture ended"); line += new TextDecoder().decode(value); }
+  const { port, token } = JSON.parse(line.split("\n")[0]!) as { port: number; token: string };
+  const phone = { child, data, base: `http://127.0.0.1:${port}`, token };
+  await read(phone, "/api/settings/providers/custom", "PUT", { name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture-model"] });
+  await read(phone, "/api/settings/default-model", "PUT", { provider: "custom", modelId: "fixture-model" });
+  return phone;
+}
+export async function openComputer(data?: string, env: Record<string, string> = gates): Promise<Running> {
+  const at_ = data ?? await folder("openox-combine-computer-");
+  for (const key of Object.keys(gates)) delete process.env[key];
+  Object.assign(process.env, env);
+  const { Host } = await import("../../../../../../apps/linux/src/host");
+  const { startServer } = await import("../../../../../../apps/linux/src/server");
+  const host = await Host.open({ data: at_, hostID: `computer-${at_.slice(-6)}`, version: "fixture", quiet: true });
+  const server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
+  const token = (await host.devices.add("Fixture app", "cli")).token;
+  const running = { host, server, data: at_, base: `http://127.0.0.1:${server.port}`, token };
+  if (!data) {
+    await host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture-model"] });
+    await read(running, "/api/settings/default-model", "PUT", { provider: "custom", modelId: "fixture-model" });
+  }
+  return running;
+}
+export const closeComputer = async (running: Running) => { running.server.stop(true); await running.host.close(); };
+export const say = async (side: Side, id: number, text: string, attachments: string[] = []) => {
+  await read(side, `/api/conversations/${id}/messages`, "POST", { text, attachments, requestId: crypto.randomUUID() }, 202);
+  await until(() => read<{ busy: boolean; messages: { role: string }[] }>(side, `/api/conversations/${id}`), view => !view.busy && view.messages.at(-1)?.role === "assistant");
+};
+export const chats = async (side: Side) => (await read<{ items: { id: number; title: string; mainChat?: true; favorite: boolean; archived?: true; lastActivity: number | null; unread: boolean;
+  from?: { device: string; kind: string; until: number; mainChat?: true } }[] }>(side, "/api/conversations")).items;
+export const setMemory = async (side: Side, text: string) => {
+  const { memory } = await read<{ memory: { revision: string } }>(side, "/api/review");
+  await read(side, "/api/review/memory", "PUT", { text, expectedSourceRevision: memory.revision });
+};
+export const memoryText = async (side: Side) => (await read<{ memory: { text: string } }>(side, "/api/review")).memory.text;
+export const suggestions = async (side: Side) => (await read<{ candidates: { id: string; status: string; reason: string; data: { type: string; text?: string } }[] }>(side, "/api/review")).candidates;
+export const handed = async (phone: Phone) => JSON.parse(await readFile(join(phone.data, "handed.json"), "utf8").catch(() => "[]")) as { id: string; title: string }[];
+export const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+export const zone = "America/Los_Angeles";
+export const deviceName = "Percy's iPhone";
+export const manifestOf = (phone: Side, name = deviceName, kind = "iPhone") => read<any>(phone, `/api/combine/package?name=${encodeURIComponent(name)}&kind=${kind}`);
+
+/** The app's copy, as part 2's screens will drive it: preview, import, the chats and chosen keys staged, the reminders held, the commit, then moved. */
+export async function combine(phone: Phone, computer: Side, options: { keys?: string[]; name?: "computer" | "phone"; manifest?: any; stopBeforeCommit?: true } = {}) {
+  const manifest = options.manifest ?? await manifestOf(phone);
+  const preview = await read<any>(computer, "/api/combine/preview", "POST", { manifest });
+  const started = await read<{ import: string; chats: string[]; keys: string[]; mode: string }>(computer, "/api/combine/imports", "POST",
+    { preview: preview.preview, keys: options.keys ?? [], name: options.name ?? "computer" }, 201);
+  for (const chat of started.chats) {
+    const bytes = new Uint8Array(await (await send(phone, `/api/combine/package/chats/${encodeURIComponent(chat)}`)).arrayBuffer());
+    await read(computer, `/api/combine/imports/${started.import}/chats/${encodeURIComponent(chat)}`, "PUT", bytes);
+  }
+  if (started.keys.length) {
+    const { keys } = await read<{ keys: unknown[] }>(phone, "/api/combine/package/keys", "POST", { providers: started.keys });
+    await read(computer, `/api/combine/imports/${started.import}/keys`, "PUT", { keys });
+  }
+  const reminders = (manifest.items as any[]).filter(item => item.kind === "todo" && !item.completed && item.dueAt).map(item => (item.id as string).slice("todo:".length));
+  if (options.stopBeforeCommit) return { manifest, preview, started, reminders, receipt: undefined };
+  // The reminders the phone held before they were due are the ones the computer sends; after the receipt, the ones it took stop here for good, and any it
+  // couldn't take come back.
+  const held = await read<{ upcoming: string[] }>(phone, "/api/combine/package/reminders", "POST", { action: "hold", ids: reminders });
+  const receipt = await read<any>(computer, `/api/combine/imports/${started.import}/commit`, "POST", { upcoming: held.upcoming });
+  if (receipt.reminders.taken.length) await read(phone, "/api/combine/package/reminders", "POST", { action: "moved", ids: receipt.reminders.taken });
+  if (receipt.reminders.left.length) await read(phone, "/api/combine/package/reminders", "POST", { action: "release", ids: receipt.reminders.left });
+  return { manifest, preview, started, reminders, receipt, held };
+}
+
+/** After the last test: the model, the folders and the environment as they were. */
+export async function cleanUp() {
+  model.stop(true);
+  for (const path of folders) await rm(path, { recursive: true, force: true });
+  for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+  Object.assign(process.env, saved);
+}

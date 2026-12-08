@@ -77,7 +77,8 @@ export class TodoStore {
     return state.records[id]!;
   }
 
-  async create(value: unknown, key: string, origin?: { conversationId: number }) {
+  /** `reminderUsed`: the Todo's reminder already went off elsewhere (decision 0083: a device that joined this computer alerted it before handing it over). */
+  async create(value: unknown, key: string, origin?: { conversationId: number }, options: { reminderUsed?: boolean } = {}) {
     if (!/^[A-Za-z0-9._:-]{1,160}$/.test(key)) throw invalid("Provide a stable Idempotency-Key of 1-160 ASCII letters, numbers, dots, colons, underscores or hyphens.");
     const input = todoInput(todoDraftSchema, value);
     const title = input.title.trim();
@@ -98,7 +99,9 @@ export class TodoStore {
       }
       if (Object.keys(state.records).length >= 500 || Object.keys(state.requests).length >= 5_000) throw new OxError("limit_exceeded", "This preview's Todo or creation-receipt limit was reached.", "Keep the Profile intact and review retention before creating more Todos.");
       const id = crypto.randomUUID(), now = new Date().toISOString();
-      const todo: Todo = { id, ...draft, completed: false, revision: 1, reminder: draft.dueAt === null ? null : "pending", reminderQueuedAt: null, createdAt: now, updatedAt: now };
+      const used = draft.dueAt !== null && options.reminderUsed === true;
+      const todo: Todo = { id, ...draft, completed: false, revision: 1, reminder: draft.dueAt === null ? null : used ? "queued" : "pending", reminderQueuedAt: used ? now : null,
+        createdAt: now, updatedAt: now };
       state.records[id] = { todo, reminderId: todo.reminder ? crypto.randomUUID() : null };
       state.requests[request] = { fingerprint, id };
       return { todo: Value.Clone(todo), replayed: false };
@@ -131,21 +134,24 @@ export class TodoStore {
     }, context);
   }
 
-  async delete(id: string, expectedRevision: number) {
+  /** `keepNotice`: a reminder already queued still goes out (decision 0083: Undo removes a Todo whose reminder was the computer's to send). */
+  async delete(id: string, expectedRevision: number, options: { keepNotice?: boolean } = {}) {
     await this.harness.commit(async tx => {
       const state = validate(await tx.doc(Todos)), record = this.owned(state, id);
       if (record.todo.revision !== expectedRevision) throw conflict();
-      cancelNotice(await tx.doc(InboxState), record.reminderId, new Date().toISOString());
+      if (!options.keepNotice) cancelNotice(await tx.doc(InboxState), record.reminderId, new Date().toISOString());
       delete state.records[id];
     }, context);
     return { deleted: true as const };
   }
 
-  async queueDue(make: (todo: Todo, noticeId: string) => InboxDraft) {
+  /** Queues the reminders that are due; `skip` leaves some pending (decision 0083: on a phone, those held for or handed to a computer). */
+  async queueDue(make: (todo: Todo, noticeId: string) => InboxDraft, skip?: (todo: Todo) => boolean) {
     const now = new Date().toISOString();
     return this.harness.commit(async tx => {
       const state = validate(await tx.doc(Todos));
-      const due = Object.values(state.records).filter(record => !record.todo.completed && record.todo.reminder === "pending" && record.todo.dueAt !== null && record.todo.dueAt <= now);
+      const due = Object.values(state.records).filter(record => !record.todo.completed && record.todo.reminder === "pending" && record.todo.dueAt !== null && record.todo.dueAt <= now
+        && !skip?.(record.todo));
       if (!due.length) return [];
       const inbox = await tx.doc(InboxState);
       return due.map(record => {

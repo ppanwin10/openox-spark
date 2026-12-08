@@ -1,0 +1,300 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { ROOT } from "../../../../lib.ts";
+import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
+import { gates, read, say, startPhone, openComputer, closeComputer, setMemory, memoryText, combine, cleanUp, deviceName, at, zone, send, chats,
+  combinePaths, stagedChat, type Phone, type Running } from "./fixtures/combine-sides";
+
+// Decision 0083 (WR-55): the computer's pages once a phone's OpenOx joined it, in Chromium: the summary card in Main chat, "From iPhone" on the chats and goals it
+// brought, Suggested changes "From Percy's iPhone" with Save all, Data controls › Combined from other devices, and the Undo dialog. At 390 (English, light)
+// and 1280 (Chinese, dark); then the same data with the gate off shows none of it; then Save all and Undo. The import is a real one, from the phone's core.
+const shots = process.env.OPENOX_TEST_ARTIFACTS;
+const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
+let phone: Phone, computer: Running, browser: Browser, receipt: { import: string; committedAt: number; undoUntil: number };
+const titles = { kyoto: "Trip to Kyoto", menu: "Dinner menu" };
+const day = (milliseconds: number, zh: boolean) => new Intl.DateTimeFormat(zh ? "zh-CN" : "en-US", { month: "short", day: "numeric" }).format(new Date(milliseconds));
+
+beforeAll(async () => {
+  computer = await openComputer();
+  phone = await startPhone("phone-pages");
+  // The phone: Main chat, a pinned chat, a chat with a file; memory; goals; Todos (one with a reminder); its own name; Tabs; OpenAI and Google keys.
+  const main = (await read<{ id: number }>(phone, "/api/conversations/main", "POST", {})).id;
+  await say(phone, main, "Hello from the phone");
+  for (const [key, words] of [["kyoto", "Plan the trip to Kyoto"], ["menu", "Here's the menu"]] as const) {
+    const id = (await read<{ id: number }>(phone, "/api/conversations", "POST", {})).id;
+    const attachments = key === "menu" ? [(await read<{ path: string }>(phone, `/api/conversations/${id}/attachments?name=menu.txt`, "POST", new TextEncoder().encode("Soup, bread"))).path] : [];
+    await say(phone, id, words, attachments);
+    await read(phone, `/api/conversations/${id}`, "PATCH", { title: titles[key], ...key === "kyoto" ? { favorite: true } : {} });
+  }
+  await setMemory(phone, "# Memory\n\n- I'm allergic to peanuts\n- My sister is called Mei\n- likes   JAZZ music\n");
+  for (const [title, outcome] of [["Run a 10k", "Finish under an hour"], ["Learn piano", "Play one song"]]) {
+    await read(phone, "/api/goals", "POST", { title, outcome }, 201, { "idempotency-key": `goal-${title.replace(/\W/g, "")}` });
+  }
+  await send(phone, "/api/todos", "POST", { title: "Pay the rent", dueAt: at(24), timeZone: zone }, { "idempotency-key": "rent" });
+  await send(phone, "/api/todos", "POST", { title: "Buy milk" }, { "idempotency-key": "milk" });
+  const identity = (await read<{ agent: { revision: number } }>(phone, "/api/identity")).agent;
+  await read(phone, "/api/identity", "PATCH", { expectedRevision: identity.revision, name: "Ava" });
+  await read(phone, "/api/settings/app-navigation", "PUT", { tabs: ["goals", "feed"], others: ["ideas", "computer", "connectors", "library"] });
+  await read(phone, "/api/settings/providers/openai/key", "PUT", { key: "sk-phone-openai-1234567890" });
+  await read(phone, "/api/settings/providers/google/key", "PUT", { key: "phone-google-1234567890" });
+  // The computer: its own Main chat, memory (one line the phone has too), a goal the phone has too, its own name and an Anthropic key.
+  await say(computer, (await read<{ id: number }>(computer, "/api/conversations/main", "POST", {})).id, "Hello from the Mac");
+  await setMemory(computer, "# Memory\n\n- Likes jazz music\n- Works at Acme\n");
+  await read(computer, "/api/goals", "POST", { title: "Learn piano", outcome: "Play one song" }, 201, { "idempotency-key": "goal-piano" });
+  const mine = (await read<{ agent: { revision: number } }>(computer, "/api/identity")).agent;
+  await read(computer, "/api/identity", "PATCH", { expectedRevision: mine.revision, name: "Max" });
+  await read(computer, "/api/settings/providers/anthropic/key", "PUT", { key: "sk-ant-computer-0987654321" });
+  // Combine, copying the OpenAI key only; the computer keeps its name. Then the Kyoto chat goes on here, so Undo keeps it.
+  receipt = (await combine(phone, computer, { keys: ["openai"] })).receipt;
+  await say(computer, (await chats(computer)).find(chat => chat.title === titles.kyoto)!.id, "Add a day in Nara");
+  const engines = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  browser = await engines.chromium.launch({ headless: true });
+}, 180_000);
+
+afterAll(async () => {
+  await browser?.close();
+  phone?.child.kill();
+  await phone?.child.exited;
+  if (computer) await closeComputer(computer).catch(() => {});
+  await cleanUp();
+});
+
+type Look = { width: number; zh?: boolean; dark?: boolean };
+async function open(running: Running, look: Look, hash: string) {
+  const session = await running.host.devices.openWorkspace(running.host.devices.createWorkspaceGrant().grant, undefined as never, "Fixture browser");
+  const phoneSize = look.width < 600;
+  const context = await browser.newContext({ viewport: { width: look.width, height: phoneSize ? 844 : 900 }, ...phoneSize ? { hasTouch: true, isMobile: true } : {},
+    serviceWorkers: "block", locale: look.zh ? "zh-CN" : "en-US", colorScheme: look.dark ? "dark" : "light" });
+  await context.addCookies([{ name: running.host.browserCookieName, value: session.token!, url: running.base }]);
+  await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+  const page = await context.newPage();
+  await page.route("**/*", route => new URL(route.request().url()).origin === running.base ? route.continue() : route.abort());
+  await page.goto(`${running.base}/${hash}`);
+  return page;
+}
+const shot = async (page: Page, name: string) => {
+  if (!shots) return;
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: join(shots, `${name}.png`), animations: "disabled" });
+};
+const go = async (page: Page, hash: string) => { await page.evaluate(value => { location.hash = value; }, hash); };
+const press = async (page: Page, testID: string, look: Look) => { const target = page.getByTestId(testID); if (look.width < 600) await target.tap(); else await target.click(); };
+// What's shown, with the no-break space and hyphen the copy uses read as plain ones.
+const plain = (value: string) => value.replace(/\u00a0/g, " ").replace(/\u2011/g, "-");
+const text = async (locator: { innerText(): Promise<string> }) => plain(await locator.innerText());
+const texts = async (page: Page, selector: string) => (await page.locator(selector).evaluateAll(list => list.map(element => (element as HTMLElement).innerText.trim()))).map(plain);
+const fits = (page: Page, selector: string) => page.locator(selector).first().evaluate(element => element.scrollWidth <= element.clientWidth + 1);
+async function sidebar(page: Page, look: Look) {
+  if (look.width < 600) {
+    await page.getByTestId("app-menu-button").tap();
+    await page.waitForFunction(() => document.querySelector(".shell")?.getAttribute("data-drawer") === "open");
+    await page.waitForTimeout(550);
+  }
+}
+const sideRow = (page: Page, title: string) => page.locator(".conversation-row", { has: page.locator(".row-title", { hasText: title }) });
+const goalID = async (title: string, side: Running = computer) => (await read<{ goals: { id: string; title: string }[] }>(side, "/api/goals")).goals.find(goal => goal.title === title)!.id;
+const waiting = async (side: Running = computer) => (await read<{ candidates: { id: string; status: string; data: { type: string } }[] }>(side, "/api/review")).candidates
+  .filter(candidate => candidate.data.type === "memory" && ["pending", "needs_review"].includes(candidate.status));
+
+/** The card, the Undo dialog (cancelled), the labels, Suggested changes and Data controls, in one language and size. */
+async function pages(look: Look, tag: string) {
+  const zh = !!look.zh, page = await open(computer, look, "#/main");
+  try {
+    const card = page.getByTestId("combine-card");
+    await card.waitFor();
+    await card.scrollIntoViewIfNeeded();
+    expect(await text(card.locator(".combine-card-title"))).toBe(zh ? `已合并来自 ${deviceName} 的内容 · ${day(receipt.committedAt, true)}`
+      : `Combined from ${deviceName} · ${day(receipt.committedAt, false)}`);
+    expect(await text(page.getByTestId("combine-card-added"))).toBe(zh ? "已添加 3 个对话、1 个目标、1 个待办、1 个提醒和 1 个模型密钥。有 2 项已经有了。"
+      : "Added 3 chats, 1 goal, 1 to-do, 1 reminder and 1 model key. 2 things were already here.");
+    expect(await text(page.getByTestId("combine-card-review").locator("span"))).toBe(zh ? "2 条记忆需要确认" : "2 memories to review");
+    expect(await page.getByTestId("combine-card-review-open").getAttribute("href")).toBe("#/memory/suggestions");
+    // No website sign-ins line: the phone's core has no browser.
+    expect(await texts(page, '[data-testid="combine-card-not-moved"] li')).toEqual(zh ? ["1 个你没选择复制的模型密钥", "密码、验证码、银行卡信息和通行密钥始终不会移动"]
+      : ["1 model key you didn't choose to copy", "Passwords, codes, card details and passkeys never move"]);
+    expect(await text(page.getByTestId("combine-card-kept").locator(".combine-card-text"))).toBe(zh ? "助理名称和标签页" : "Your agent's name and Tabs");
+    expect(await text(page.getByTestId("combine-card-undo"))).toBe(zh ? `撤销（${day(receipt.undoUntil, true)}前有效）` : `Undo (until ${day(receipt.undoUntil, false)})`);
+    expect(await fits(page, '[data-testid="combine-card"]')).toBe(true);
+    await shot(page, `wr55-card-${tag}`);
+
+    // Undo lists first: what goes, what stays because it went on here, and the copied key, which stays. Cancelled here.
+    await press(page, "combine-card-undo", look);
+    const dialog = page.getByTestId("combine-undo-dialog");
+    await dialog.waitFor();
+    expect(await text(dialog.locator("h2"))).toBe(zh ? "撤销合并？" : "Undo combining?");
+    expect(await text(dialog.locator("form > p.muted"))).toBe(zh ? `这会移除来自 ${deviceName} 的内容。` : `This removes what came from ${deviceName}.`);
+    expect(await text(page.getByTestId("combine-undo-removes"))).toBe(zh ? "2 个对话、2 条还在等你确认的建议、1 个目标、1 个待办和 1 个提醒"
+      : "2 chats, 2 suggestions still waiting, 1 goal, 1 to-do and 1 reminder");
+    expect(await texts(page, '[data-testid="combine-undo-stays"] li')).toEqual([zh ? `${titles.kyoto}\n继续聊过` : `${titles.kyoto}\ncontinued`]);
+    expect(await text(page.getByTestId("combine-undo-key-openai").locator("span"))).toBe("OpenAI");
+    expect(await fits(page, '[data-testid="combine-undo-dialog"] form')).toBe(true);
+    await shot(page, `wr55-undo-${tag}`);
+    await press(page, "dialog-cancel", look);
+    await dialog.waitFor({ state: "detached" });
+
+    // The chats it brought say where from; its Main chat says it in its title (and not again).
+    await sidebar(page, look);
+    const mainTitle = zh ? `主对话（来自 ${deviceName}）` : `Main chat (from ${deviceName})`;
+    await sideRow(page, mainTitle).waitFor();
+    expect(await sideRow(page, mainTitle).locator(".chat-from").count()).toBe(0);
+    for (const title of [titles.kyoto, titles.menu]) expect(await text(sideRow(page, title).locator(".chat-from"))).toBe(zh ? "来自 iPhone" : "From iPhone");
+    expect(await fits(page, ".conversation-list")).toBe(true);
+    await shot(page, `wr55-sidebar-${tag}`);
+
+    // Goals: the one it added says where from; the one the computer had doesn't.
+    await go(page, "#/goals");
+    const run = await goalID("Run a 10k"), piano = await goalID("Learn piano");
+    await page.getByTestId(`goal-from-${run}`).waitFor();
+    expect(await text(page.getByTestId(`goal-from-${run}`))).toBe(zh ? "来自 iPhone" : "From iPhone");
+    expect(await page.getByTestId(`goal-from-${piano}`).count()).toBe(0);
+    await shot(page, `wr55-goals-${tag}`);
+
+    // Suggested changes: each line from the phone, in this device's words, and Save all.
+    await go(page, "#/memory/suggestions");
+    await page.getByTestId("review-accept-all").waitFor();
+    for (const candidate of await waiting()) expect(await text(page.getByTestId(`review-reason-${candidate.id}`))).toBe(zh ? `来自 ${deviceName}` : `From ${deviceName}`);
+    expect(await text(page.getByTestId("review-accept-all"))).toBe(zh ? "全部保存到记忆" : "Save all to memory");
+    await shot(page, `wr55-suggestions-${tag}`);
+
+    // Data controls › Combined from other devices.
+    await go(page, "#/settings/data");
+    await press(page, "muse-data-combined", look);
+    const row = page.getByTestId(`combined-${receipt.import}`);
+    await row.waitFor();
+    expect(await text(row.locator(".setting-title"))).toBe(deviceName);
+    expect(await text(row.locator(".setting-description").first())).toBe(zh
+      ? `${day(receipt.committedAt, true)} · 3 个对话、1 个目标、1 个待办、1 个提醒、1 个模型密钥和 2 条记忆需要确认`
+      : `${day(receipt.committedAt, false)} · 3 chats, 1 goal, 1 to-do, 1 reminder, 1 model key and 2 memories to review`);
+    expect(await text(page.getByTestId(`combined-undo-${receipt.import}`))).toBe(zh ? `撤销（${day(receipt.undoUntil, true)}前有效）` : `Undo (until ${day(receipt.undoUntil, false)})`);
+    await shot(page, `wr55-data-controls-${tag}`);
+  } finally { await page.context().close(); }
+}
+
+test("Combine WR-55 (decision 0083): a phone joined this computer: the card, the Undo list, the labels, Suggested changes and Data controls at 390, English, light", async () => {
+  await pages({ width: 390 }, "en-390");
+}, 120_000);
+
+test("Combine WR-55 (decision 0083): the same at 1280, Chinese, dark", async () => {
+  await pages({ width: 1280, zh: true, dark: true }, "zh-1280-dark");
+}, 120_000);
+
+test("Combine WR-55 (decision 0083): with the gate off, the same computer shows none of it", async () => {
+  await closeComputer(computer);
+  const off = await openComputer(computer.data, { ...gates, OPENOX_COMBINE: "0" });
+  const look = { width: 390 }, page = await open(off, look, "#/main");
+  try {
+    await page.getByText("Hello from the Mac").waitFor();
+    // The chat keeps the card's entry; it isn't shown.
+    await page.getByTestId("combine-card-off").waitFor({ state: "attached" });
+    expect(await page.getByTestId("combine-card").count()).toBe(0);
+    await sidebar(page, look);
+    await sideRow(page, titles.kyoto).waitFor();
+    expect(await page.locator(".chat-from").count()).toBe(0);
+    await sideRow(page, `Main chat (from ${deviceName})`).waitFor();
+    await go(page, "#/goals");
+    await page.getByTestId(`goal-open-${await goalID("Run a 10k", off)}`).waitFor();
+    expect(await page.locator(".goal-from").count()).toBe(0);
+    await go(page, "#/memory/suggestions");
+    const first = (await waiting(off))[0]!;
+    await page.getByTestId(`review-reason-${first.id}`).waitFor();
+    expect(await text(page.getByTestId(`review-reason-${first.id}`))).toBe(`From ${deviceName}`);
+    expect(await page.getByTestId("review-accept-all").count()).toBe(0);
+    await go(page, "#/settings/data");
+    await page.getByTestId("muse-data-import").waitFor();
+    expect(await page.getByTestId("muse-data-combined").count()).toBe(0);
+    await shot(page, "wr55-gate-off-data-controls");
+    expect((await send(off, "/api/combine/labels")).status).toBe(404);
+    expect((await send(off, "/api/combine/imports")).status).toBe(404);
+    expect((await send(off, "/api/review/accept-all", "POST", {})).ok).toBe(false);
+  } finally {
+    await page.context().close();
+    await closeComputer(off);
+    computer = await openComputer(computer.data);
+  }
+}, 120_000);
+
+test("Combine WR-55 (decision 0083): Save all saves each line once; Undo from Data controls removes the rest as one unit, keeps the chat that went on and lets the copied key go", async () => {
+  const look = { width: 1280, zh: true, dark: true }, page = await open(computer, look, "#/memory/suggestions");
+  try {
+    await press(page, "review-accept-all", look);
+    const confirm = page.getByTestId("review-accept-all-dialog");
+    await confirm.waitFor();
+    expect(await text(confirm.locator("h2"))).toBe("把这 2 条都保存到记忆？");
+    await press(page, "dialog-confirm", look);
+    await page.getByText("已保存 2\u00a0条到记忆。").waitFor();
+    await page.getByTestId("review-accept-all").waitFor({ state: "detached" });
+    expect(await waiting()).toEqual([]);
+    const saved = await memoryText(computer);
+    for (const line of ["I'm allergic to peanuts", "My sister is called Mei"]) expect(saved.split("\n").filter(text => text.includes(line)).length).toBe(1);
+
+    await go(page, "#/settings/data");
+    await press(page, "muse-data-combined", look);
+    await press(page, `combined-undo-${receipt.import}`, look);
+    const dialog = page.getByTestId("combine-undo-dialog");
+    await dialog.waitFor();
+    // The saved lines are memories now: Undo takes them out of Memory, as they weren't changed since.
+    expect(await text(page.getByTestId("combine-undo-removes"))).toBe("2 个对话、2 条记忆、1 个目标、1 个待办和 1 个提醒");
+    // Main chat, read before: the person's own Undo doesn't make it unread.
+    const main = (await chats(computer)).find(chat => chat.mainChat)!;
+    await read(computer, `/api/conversations/${main.id}/read`, "POST");
+    expect((await chats(computer)).find(chat => chat.id === main.id)!.unread).toBe(false);
+    await press(page, "combine-undo-key-remove-openai", look);
+    await page.getByTestId("combine-undo-key-openai").getByText("已移除").waitFor();
+    await shot(page, "wr55-undo-key-removed-zh-1280-dark");
+    await press(page, "dialog-confirm", look);
+    await page.getByText("已撤销。之后改过的 1\u00a0项会保留。").waitFor();
+    await page.getByTestId(`combined-state-${receipt.import}`).waitFor();
+    expect(await text(page.getByTestId(`combined-state-${receipt.import}`))).toMatch(/^已于.+撤销。$/);
+    expect(await page.getByTestId(`combined-undo-${receipt.import}`).count()).toBe(0);
+    await shot(page, "wr55-data-controls-undone-zh-1280-dark");
+    // The chat that went on stays; the rest of what it brought is gone; the key it copied is removed; the computer's own key stays.
+    const left = await chats(computer);
+    expect(left.find(chat => chat.id === main.id)!.unread).toBe(false);
+    expect(left.some(chat => chat.title === titles.kyoto)).toBe(true);
+    expect(left.some(chat => chat.title === titles.menu || chat.title === `Main chat (from ${deviceName})`)).toBe(false);
+    const providers = (await read<{ providers: { id: string; configured: boolean }[] }>(computer, "/api/settings")).providers;
+    expect(providers.find(provider => provider.id === "openai")?.configured).toBe(false);
+    expect(providers.find(provider => provider.id === "anthropic")?.configured).toBe(true);
+    const after = await memoryText(computer);
+    expect(after.includes("I'm allergic to peanuts") || after.includes("My sister is called Mei")).toBe(false);
+    expect(after).toContain("Works at Acme");
+    expect((await read<{ goals: { title: string }[] }>(computer, "/api/goals")).goals.map(goal => goal.title)).toEqual(["Learn piano"]);
+  } finally { await page.context().close(); }
+  // The card says it was undone, without Undo, in English at 390 too.
+  const english = await open(computer, { width: 390 }, "#/main");
+  try {
+    const card = english.locator('[data-testid="combine-card"][data-state="undone"]');
+    await card.waitFor();
+    await card.scrollIntoViewIfNeeded();
+    expect(await text(english.getByTestId("combine-card-undone"))).toMatch(/^Undone on [A-Z][a-z]{2} \d{1,2}\.$/);
+    expect(await english.getByTestId("combine-card-undo").count()).toBe(0);
+    await shot(english, "wr55-card-undone-en-390");
+  } finally { await english.context().close(); }
+}, 120_000);
+
+test("Combine WR-55 (decision 0083): a commit that stopped shows in Data controls with Try again and Cancel; Cancel takes back what it added", async () => {
+  // The second chat's staged copy is damaged: the first chat is made, then the commit stops.
+  const halted = await combine(phone, computer, { stopBeforeCommit: true });
+  await writeFile(join((await combinePaths(computer.data)).staging(halted.started.import), stagedChat(halted.started.chats[1]!)), "damaged");
+  expect((await send(computer, `/api/combine/imports/${halted.started.import}/commit`, "POST", {})).ok).toBe(false);
+  const look = { width: 390 }, page = await open(computer, look, "#/settings/data");
+  try {
+    await press(page, "muse-data-combined", look);
+    const row = page.getByTestId(`combined-${halted.started.import}`);
+    await row.waitFor();
+    expect(await text(page.getByTestId(`combined-state-${halted.started.import}`))).toBe("Combining didn't finish");
+    expect(await text(page.getByTestId(`combined-retry-${halted.started.import}`))).toBe("Try again");
+    await shot(page, "wr55-stopped-en-390");
+    await press(page, `combined-cancel-${halted.started.import}`, look);
+    const dialog = page.getByTestId("combine-stopped-cancel-dialog");
+    await dialog.waitFor();
+    expect(await text(dialog.locator("h2"))).toBe("Cancel combining?");
+    await shot(page, "wr55-stopped-cancel-en-390");
+    await press(page, "dialog-confirm", look);
+    await page.getByText("Combining cancelled.").waitFor();
+    await row.waitFor({ state: "detached" });
+    expect((await read<{ state: string }>(computer, `/api/combine/imports/${halted.started.import}`)).state).toBe("cancelled");
+    expect((await chats(computer)).filter(chat => chat.title === "Main chat (from Percy's iPhone)")).toEqual([]);
+  } finally { await page.context().close(); }
+}, 120_000);

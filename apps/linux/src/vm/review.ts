@@ -1,6 +1,6 @@
 import { FileError, OxError, contentRevision, reviewAcceptSchema, reviewConflict, reviewDraftSchema, reviewInput, reviewMemorySchema,
   reviewRevisionSchema, reviewSettingsSchema, type FunctionCall, type ReviewCandidate, type ReviewSource } from "@openox/agent/linux";
-import { memoryRememberEnabled, personalAgentEnabled } from "../config";
+import { combineEnabled, memoryRememberEnabled, personalAgentEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMContext, VMFactory, VMRoute } from "./context";
 import { canonicalSkillName, draftSkill, parseSkill, serializeSkill } from "./skills-files";
@@ -186,6 +186,22 @@ export const reviewModule: VMFactory = (context: VMContext) => {
         await context.profile().writeFile("MEMORY.md", input.text, current.text);
         context.emit({ type: "settings" }); changed();
         return json(await context.profile().memorySnapshot());
+      });
+      // Decision 0083: Accept all, for the memory lines a device brought when it joined this computer (or every waiting memory suggestion): each is accepted
+      // as Accept would, one at a time against MEMORY.md as it is then; one that can't be is left waiting.
+      if (combineEnabled() && parts.length === 1 && parts[0] === "accept-all" && request.method === "POST") return await serial(async () => {
+        const body = await payload<{ ids?: unknown }>(request);
+        const only = Array.isArray(body.ids) ? new Set(body.ids.filter((value): value is string => typeof value === "string")) : null;
+        const waiting = (await store().list()).candidates.filter(candidate => candidate.data.type === "memory" && ["pending", "needs_review"].includes(candidate.status)
+          && (!only || only.has(candidate.id)));
+        let accepted = 0, failed = 0;
+        for (const candidate of waiting) {
+          try {
+            await accept(candidate.id, { expectedRevision: candidate.revision, expectedSourceRevision: (await source(candidate)).revision });
+            accepted++;
+          } catch (error) { failed++; context.logs.warning("review", `accept all: ${describe(error)}`); }
+        }
+        return json({ accepted, failed });
       });
       const id = parts[0] ?? "";
       if (parts.length === 1 && request.method === "GET") {
