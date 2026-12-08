@@ -73,6 +73,11 @@ export function localTimeInstants(text: string, zone: string) {
   return instants(local, zone);
 }
 
+/** The instant of a local wall time (as `wall` gives it) in a zone: the first of two, or the first that exists after a gap. */
+export function localInstant(local: number, zone: string) {
+  return instant(local, zone);
+}
+
 function instant(local: number, zone: string) {
   const matches = instants(local, zone);
   if (matches.length) return Math.min(...matches);

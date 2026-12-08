@@ -1101,6 +1101,16 @@
         }
       }
     },
+    "Reminder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提醒"
+          }
+        }
+      }
+    },
     "Reminders, schedules and background work pause until you start it again. Your chats and data stay on this Mac.": {
       "localizations": {
         "zh-Hans": {
@@ -1977,6 +1987,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "所有设备都能用"
+          }
+        }
+      }
+    },
+    "Works while the app is open": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 App 时才工作"
           }
         }
       }

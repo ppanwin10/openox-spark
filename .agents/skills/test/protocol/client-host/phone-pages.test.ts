@@ -34,11 +34,13 @@ async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>) 
     choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
-    const body = await request.json() as { tools?: { function: { name: string } }[] };
+    const body = await request.json() as { tools?: { function: { name: string } }[]; messages?: { role: string; content: unknown }[] };
     // Sourced work (OPENOX_EVIDENCE_ONLY): a capable model first says what kind of request it is.
     if (body.tools?.length === 1 && body.tools[0]!.function.name === "ox_evidence_route") return new Response(chunk({ role: "assistant", tool_calls: [{ index: 0,
       id: "route-1", type: "function", function: { name: "ox_evidence_route", arguments: JSON.stringify({ kind: "direct", language: "en" }) } }] }) + chunk({}, "tool_calls")
       + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    // "Answer slowly": the chat stays busy for a moment.
+    if (JSON.stringify(body.messages?.findLast(message => message.role === "user")?.content ?? "").includes("Answer slowly")) await Bun.sleep(2_500);
     return new Response(chunk({ role: "assistant", content: "Done." }) + chunk({}, "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
   const engines = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
@@ -117,8 +119,8 @@ test("Phone pages WR-29 (decision 0082): on This iPhone no page asks for what ne
       const page = await open({ language, dark: language === "zh" });
       const seen = watch(page);
       await page.getByTestId("app-tabbar").waitFor();
-      // The tab bar: no Computer; "+": no services; the sidebar: the line, no Connectors.
-      expect(await page.getByTestId("app-tab-computer").count()).toBe(0);
+      // The tab bar: Computer is "Set up a computer" (12b); "+": no services; the sidebar: the line, no Connectors.
+      expect(await page.getByTestId("app-tab-computer").count()).toBe(1);
       await page.getByTestId("attach").tap();
       await page.getByTestId("plus-model").waitFor();
       expect({ services: await page.getByTestId("plus-services").count(), photos: await page.getByTestId("plus-photos").count() }).toEqual({ services: 0, photos: 1 });
@@ -166,26 +168,158 @@ test("Phone pages WR-31 (decision 0082): Settings › Where OpenOx runs shows Th
   await fixture(true, async ({ open }) => {
     for (const language of ["en", "zh"] as const) {
       const page = await open({ language, dark: language === "zh" });
-      // The line under the agent's name opens the same page.
-      await page.getByTestId("app-menu-button").tap();
-      await page.getByTestId("app-sidebar-where").tap();
+      await openSettings(page);
+      await page.getByTestId("settings-tab-general").tap();
+      await page.getByTestId("muse-advanced-host").tap();
       await page.getByTestId("where-this-iphone").waitFor();
       await expect(page.getByTestId("where-this-iphone").textContent()).resolves.toBe(language === "en" ? "This iPhoneOn this iPhone · Works while the app is open"
         : "这台 iPhone在这台 iPhone 上 · 打开 App 时才工作");
       await expect(page.getByTestId("where-this-iphone-tick").getAttribute("aria-label")).resolves.toBe(language === "en" ? "In use" : "正在使用");
       await shot(page, `wr31-${language}-where`);
-      await page.getByTestId("where-set-up").tap();
       await page.getByTestId("where-connect").tap();
       await page.getByTestId("native-hosts").tap();
-      expect(await calls(page)).toMatchObject({ setUp: 1, connect: 1, hosts: 1 });
-      // Opened from the line, its ✕ closes Settings back to the chat.
-      await page.getByTestId("settings-close").tap();
+      expect(await calls(page)).toMatchObject({ setUp: 0, connect: 1, hosts: 1 });
+      // WR-27b (12b): Set up a computer closes Settings and opens the Computer tab's page.
+      await page.getByTestId("where-set-up").tap();
+      await page.getByTestId("phone-setup").waitFor();
       await page.getByTestId("where-this-iphone").waitFor({ state: "detached" });
-      expect(new URL(page.url()).hash).toBe("#/main");
+      expect(new URL(page.url()).hash).toBe("#/computer");
       await page.context().close();
     }
   });
 }, 60_000);
+
+test("Phone pages WR-27a/b/d (decision 0082, 12b): the Computer tab on This iPhone is Set up a computer, which the line opens and calls nothing on the Host", async () => {
+  await fixture(true, async ({ open }) => {
+    for (const [language, dark] of [["en", false], ["zh", true], ["en", true], ["zh", false]] as const) {
+      const page = await open({ language, dark });
+      const asked: string[] = [];
+      page.on("request", request => { const path = new URL(request.url()).pathname; if (/^\/api\/(computer|devices)/.test(path)) asked.push(path); });
+      await page.getByTestId("app-tab-computer").tap();
+      await page.getByTestId("phone-setup").waitFor();
+      expect(new URL(page.url()).hash).toBe("#/computer");
+      const text = await page.getByTestId("phone-setup").innerText();
+      for (const words of language === "en"
+        ? ["Set up a computer", "OpenOx is running on this iPhone. It works while the app is open.", "What a computer adds", "Keeps working while you're away",
+          "Works from all your devices", "How to connect one", "Get OpenOx on your computer", "Scan its code with this iPhone", "The Mac app can't be downloaded publicly yet."]
+        : ["设置电脑", "OpenOx 现在运行在这台 iPhone 上，只在打开 App 时工作。", "电脑能多做什么", "你不在时也继续工作", "所有设备都能用", "怎么连接", "在电脑上安装 OpenOx",
+          "用这台 iPhone 扫描它显示的二维码", "Mac App 暂时还不能公开下载。"]) expect(text).toContain(words);
+      for (const missing of ["computer-overview", "computer-screen", "computer-devices", "computer-connection", "computer-agent"]) expect(await page.getByTestId(missing).count()).toBe(0);
+      await shot(page, `wr27-${language}-${dark ? "dark" : "light"}-setup`);
+      await page.getByTestId("phone-setup-scan").tap();
+      expect((await calls(page)).connect).toBe(1);
+      // I'll do it later: Main chat.
+      await page.getByTestId("phone-setup-later").tap();
+      await page.waitForFunction(() => location.hash === "#/main");
+      // The line under the agent's name opens it too.
+      await page.getByTestId("app-menu-button").tap();
+      await page.getByTestId("app-sidebar-where").tap();
+      await page.getByTestId("phone-setup").waitFor();
+      expect(new URL(page.url()).hash).toBe("#/computer");
+      expect(asked).toEqual([]);
+      await page.context().close();
+    }
+  });
+}, 120_000);
+
+test("Phone pages WR-25h (decision 0082, 12b): This iPhone's cards after a reply, in English and Chinese, light and dark, and what their buttons do", async () => {
+  await fixture(true, async ({ host, api, open }) => {
+    const future = new Date(Date.now() + 3 * 86_400_000).toISOString(), zone = "America/Los_Angeles";
+    const chat = async () => {
+      const { id } = await (await api("/api/conversations", "POST", {})).json() as { id: number };
+      expect((await api(`/api/conversations/${id}/messages`, "POST", { text: "Check the price of gold every morning", attachments: [], requestId: crypto.randomUUID() })).status).toBe(202);
+      for (let tries = 0; tries < 100; tries++) {
+        const view = await (await api(`/api/conversations/${id}`)).json() as { busy: boolean; messages: { role: string }[] };
+        if (!view.busy && view.messages.at(-1)?.role === "assistant") break;
+        await Bun.sleep(100);
+      }
+      const add = (card: Parameters<Host["profile"]["phoneCard"]>[1]) => host.profile.phoneCard(id, card);
+      await add({ type: "capability", kind: "scheduled", remindAt: future, timeZone: zone, reminder: "Check the price of gold" });
+      await add({ type: "capability", kind: "website", url: "https://example.com/book" });
+      await add({ type: "capability", kind: "folders" });
+      await add({ type: "line", kind: "computer" });
+      await add({ type: "memory", text: "Allergic to peanuts" });
+      await add({ type: "reminder", text: "Pay the rent", dueAt: future, timeZone: zone });
+      return id;
+    };
+    const fresh = await chat(), pressed = await chat();
+    for (const [language, dark] of [["en", false], ["zh", true], ["en", true], ["zh", false]] as const) {
+      const page = await open({ language, dark, hash: `#/c/${fresh}` });
+      await page.getByTestId("phone-card").first().waitFor();
+      const cards = page.getByTestId("phone-card");
+      expect(await cards.count()).toBe(5);
+      expect(await cards.evaluateAll(list => list.map(card => `${card.getAttribute("data-type")}:${card.getAttribute("data-kind") ?? ""}`)))
+        .toEqual(["capability:scheduled", "capability:website", "capability:folders", "memory:", "reminder:"]);
+      // After the reply, in the order the Host added them.
+      const after = await page.evaluate(() => {
+        const reply = [...document.querySelectorAll(".markdown")].find(element => element.textContent?.includes("Done."));
+        const card = document.querySelector('[data-testid="phone-card"]');
+        return !!reply && !!card && !!(reply.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING);
+      });
+      expect(after).toBe(true);
+      const scheduled = cards.nth(0);
+      await expect(scheduled.innerText()).resolves.toContain(language === "en" ? "This needs a computer that stays on" : "这件事需要一台一直开着的电脑");
+      await expect(scheduled.getByTestId("phone-card-remind").textContent()).resolves.toBe(language === "en" ? "Remind me instead" : "改为提醒我");
+      await expect(cards.nth(1).getByTestId("phone-card-website").getAttribute("href")).resolves.toBe("https://example.com/book");
+      await expect(cards.nth(1).getByTestId("phone-card-website").getAttribute("target")).resolves.toBe("_blank");
+      expect(await cards.nth(2).getByTestId("phone-card-files").count()).toBe(1);
+      await expect(page.getByTestId("phone-line").textContent()).resolves.toContain(language === "en" ? "I can't do this on this iPhone alone" : "只靠这台 iPhone 做不了");
+      await expect(cards.nth(3).getByTestId("phone-card-fact").textContent()).resolves.toBe("Allergic to peanuts");
+      await expect(cards.nth(4).getByTestId("phone-card-time").textContent()).resolves.not.toBe("");
+      await page.evaluate(() => document.querySelector('[data-testid="phone-card"]')?.scrollIntoView({ block: "center" }));
+      await shot(page, `wr25h-${language}-${dark ? "dark" : "light"}-cards`);
+      await page.getByTestId("phone-card").nth(4).scrollIntoViewIfNeeded();
+      await shot(page, `wr25h-${language}-${dark ? "dark" : "light"}-cards-end`);
+      await page.context().close();
+    }
+    // The buttons, on the other chat.
+    const page = await open({ hash: `#/c/${pressed}` });
+    await page.getByTestId("phone-card").first().waitFor();
+    const cards = page.getByTestId("phone-card");
+    await cards.nth(0).getByTestId("phone-card-remind").tap();
+    await page.waitForFunction(() => document.querySelector('[data-testid="phone-card"] [data-testid="phone-card-done"]')?.textContent?.includes("Reminder set for"));
+    const todos = (await (await api("/api/todos")).json() as { todos: { id: string; title: string; dueAt: string; conversationId?: number }[] }).todos;
+    expect(todos.filter(todo => todo.title === "Check the price of gold").map(todo => [Date.parse(todo.dueAt), todo.conversationId])).toEqual([[Date.parse(future), pressed]]);
+    // A tap on its notification opens #/reminder/<todo>: the check is asked for in the chat, which opens. The chat is still working: a note says the
+    // check comes when it's done.
+    const [gold] = todos.filter(todo => todo.title === "Check the price of gold") as unknown as { id: string }[];
+    expect((await api(`/api/conversations/${pressed}/messages`, "POST", { text: "Answer slowly please", attachments: [], requestId: crypto.randomUUID() })).status).toBe(202);
+    for (let i = 0; i < 50 && !(await (await api(`/api/conversations/${pressed}`)).json() as { busy: boolean }).busy; i++) await Bun.sleep(50);
+    await page.evaluate(id => { location.hash = `#/reminder/${id}`; }, (gold as unknown as { id: string }).id);
+    await page.waitForFunction(id => location.hash === `#/c/${id}`, pressed);
+    await page.getByText("This chat is still working. I'll check as soon as it's done.").waitFor();
+    await shot(page, "wr25g-en-light-check-waits");
+    await page.waitForFunction(() => [...document.querySelectorAll(".bubble, [data-testid='user-message'], .user-text")].some(element => element.textContent?.includes("Check the price of gold"))
+      || document.body.innerText.split("Check the price of gold").length > 2);
+    // ✕ on the website's card: gone, after a reload too.
+    await cards.nth(1).getByTestId("phone-card-close").tap();
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="phone-card"]').length === 4);
+    // Add files opens the file picker (in the app, the iPhone's own).
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByTestId("phone-card-files").tap();
+    await chooser;
+    await page.locator('[data-testid="phone-card"][data-type="memory"] [data-testid="phone-card-confirm"]').tap();
+    await page.waitForFunction(() => document.querySelector('[data-testid="phone-card"][data-type="memory"] [data-testid="phone-card-done"]')?.textContent === "Remembered");
+    expect((await host.profile.memorySnapshot()).text).toContain("- Allergic to peanuts");
+    await page.locator('[data-testid="phone-card"][data-type="reminder"] [data-testid="phone-card-dismiss"]').tap();
+    await page.waitForFunction(() => document.querySelector('[data-testid="phone-card"][data-type="reminder"] [data-testid="phone-card-done"]')?.textContent === "Not set");
+    await page.reload();
+    await page.getByTestId("phone-card").first().waitFor();
+    expect(await page.getByTestId("phone-card").count()).toBe(4);
+    await shot(page, "wr25h-en-light-answered");
+    await page.evaluate(() => document.querySelector('[data-testid="phone-card"]')?.scrollIntoView({ block: "center" }));
+    await shot(page, "wr25h-en-light-answered-top");
+    // Set up a computer: the Computer tab's page.
+    await page.getByTestId("phone-card-set-up").first().tap();
+    await page.getByTestId("phone-setup").waitFor();
+    await page.context().close();
+    const zh = await open({ language: "zh", dark: true, hash: `#/c/${pressed}` });
+    await zh.getByTestId("phone-card").first().waitFor();
+    await zh.getByTestId("phone-card").nth(3).scrollIntoViewIfNeeded();
+    await shot(zh, "wr25h-zh-dark-answered");
+    await zh.context().close();
+  });
+}, 180_000);
 
 test("Phone pages WR-28 (decision 0082): Delete everything on this iPhone asks first, and only Delete everything hands over to the app", async () => {
   await fixture(true, async ({ open }) => {

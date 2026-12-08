@@ -470,7 +470,7 @@ struct HostsView: View {
 
     private func row(_ host: HostRecord) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: host.kind == .thisMac ? "laptopcomputer" : "server.rack")
+            Image(systemName: host.kind == .thisMac ? "laptopcomputer" : host.kind == .thisIPhone ? "iphone" : "server.rack")
                 .font(.system(size: 18))
                 .foregroundStyle(Theme.secondaryText)
                 .frame(width: 28)
@@ -492,6 +492,8 @@ struct HostsView: View {
         #if os(macOS)
         if host.kind == .thisMac { return model.localHost.statusText }
         #endif
+        // This iPhone's address is the app's own scheme, which means nothing to the person (decision 0082).
+        if host.kind == .thisIPhone { return String(localized: "Works while the app is open") }
         return host.address
     }
 }

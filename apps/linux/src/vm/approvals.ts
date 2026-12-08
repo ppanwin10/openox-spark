@@ -671,6 +671,8 @@ export const approvalsModule: VMFactory = async context => {
   return {
     start: async () => { release ??= approvals.onChanged(() => context.emit({ type: "services" })); },
     beforeFunction: async call => {
+      // Decision 0082 (12b): This iPhone's card when a request needs a computer only shows the person something; a public lookup may still say so.
+      if (call.name === "ox.phone.needsComputer") return;
       const lookup = !call.page && approvals.publicLookup(call.conversationId);
       if (!lookup) return;
       if (call.name === "ox.web.search" && lookup.kind === "search" && call.args.sessions === undefined && call.args.cursors === undefined

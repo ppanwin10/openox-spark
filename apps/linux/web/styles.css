@@ -415,6 +415,32 @@ textarea.field { resize: vertical; }
 .skill-note-undo { border: 0; background: none; padding: 2px 4px; margin: -2px 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; }
 .skill-note-undo:disabled { opacity: .5; cursor: default; }
 .skill-note.undone svg { color: var(--text-secondary); }
+/* Decision 0082 (12b): This iPhone's cards after a reply (a request that needs a computer; a fact or reminder to confirm), and its line. */
+.phone-card { position: relative; display: grid; gap: 4px; margin: 2px 0 6px; padding: 14px 16px 16px; border-radius: 20px; background: var(--surface); }
+.phone-card p { margin: 0; }
+.phone-card-title { display: flex; align-items: center; gap: 8px; padding-right: 32px; font-size: 15px; line-height: 20px; font-weight: 600; }
+.phone-card-title svg { flex: none; color: var(--accent); }
+.phone-card-text { color: var(--text-secondary); font-size: 15px; line-height: 21px; }
+.phone-card-detail { font-size: 15px; line-height: 21px; overflow-wrap: anywhere; }
+.phone-card-actions { margin-top: 10px; }
+.phone-card-close { position: absolute; top: 6px; right: 6px; width: 36px; height: 36px; color: var(--text-secondary); }
+.phone-card-done { display: grid; gap: 4px; margin-top: 6px; }
+.phone-card-done p { display: flex; align-items: flex-start; gap: 6px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.phone-card-done svg { flex: none; margin-top: 2px; color: var(--accent); }
+.phone-card-done .phone-card-off { display: block; padding-left: 20px; }
+.phone-line { display: grid; grid-template-columns: auto 1fr; align-items: start; gap: 6px; margin: 2px 0 6px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.phone-line svg { flex: none; margin-top: 2px; color: var(--accent); }
+.phone-line-set-up { border: 0; background: none; padding: 2px 4px; margin: -2px 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; }
+/* Decision 0082 (12b): the Computer tab on This iPhone, "Set up a computer". */
+.phone-setup-lead { margin: 0; color: var(--text-secondary); font-size: 15px; line-height: 22px; }
+.phone-setup-heading { margin: 4px 0 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; font-weight: 600; }
+.phone-setup-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.phone-setup-row { display: flex; align-items: center; gap: 12px; font-size: 15px; line-height: 21px; }
+.phone-setup-glyph, .phone-setup-number { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--surface-secondary); color: var(--accent); }
+.phone-setup-number { font-size: 13px; font-weight: 600; color: var(--text); }
+.phone-setup-note { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.phone-setup-actions { display: grid; gap: 8px; margin-top: 6px; }
+.phone-setup-actions .button { width: 100%; justify-content: center; }
 .reply-actions { display: flex; gap: 2px; margin: -18px 0 0 -6px; }
 .icon-button.action { width: 32px; height: 32px; color: var(--text-secondary); }
 @media (hover: hover) { .icon-button.action:hover { color: var(--text); } }

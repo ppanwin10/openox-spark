@@ -2,6 +2,7 @@ import AVFoundation
 import PhotosUI
 import SwiftUI
 import UIKit
+import UserNotifications
 import Vision
 import VisionKit
 
@@ -44,6 +45,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         application.shortcutItems = QuickAction.allCases.map(\.item)
+        // Decision 0082 (12b): This iPhone's reminders; set before launch ends, so a tap that launched the app is delivered.
+        if PhoneCore.enabled {
+            PhoneReminders.shared.opens = { target in
+                guard let host = AppModel.shared.store.thisIPhone, let url = URL(string: PhoneCore.origin.absoluteString + "/" + target) else { return }
+                AppModel.shared.open(url, in: host)
+            }
+            UNUserNotificationCenter.current().delegate = PhoneReminders.shared
+        }
         return true
     }
 

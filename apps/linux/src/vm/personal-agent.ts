@@ -86,6 +86,8 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
     }
     if (queued.length) changed();
     const pending = (await store().list()).flatMap(todo => todo.reminder === "pending" && todo.dueAt !== null ? [Date.parse(todo.dueAt)] : []);
+    // Decision 0082 (12b): This iPhone's app schedules the pending reminders as local notifications (the Host's timer doesn't run while it's suspended).
+    if (context.deviceReminders) void context.deviceReminders().catch(error => context.logs.warning("todos", describe(error)));
     failure = null;
     if (pending.length && !closed) {
       const next = Math.min(...pending);

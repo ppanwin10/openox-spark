@@ -143,6 +143,8 @@ test("Phone host (decision 0082): with the gate off, a Host isn't This iPhone an
     expect({ connectors: settings.features?.connectors, secureStore: settings.features?.secureStore }).toEqual({ connectors: true, secureStore: true });
     const folders = await fetch(`http://127.0.0.1:${port}/api/folders`, { headers });
     expect((await folders.json() as { code?: string }).code).not.toBe("needs_computer");
+    // Decision 0082 (12b): no phone cards or reminder checks on a computer.
+    expect((await fetch(`http://127.0.0.1:${port}/api/phone/cards/1/1`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: "{\"action\":\"dismiss\"}" })).status).toBe(404);
   } finally { child.kill(); await child.exited; await rm(off, { recursive: true, force: true }); }
 }, 60_000);
 

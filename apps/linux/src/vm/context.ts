@@ -55,8 +55,12 @@ export interface VMContext {
   continueChat?(id: number, text: string, options: { title: string }): ReturnType<LinuxProfile["send"]>;
   /** Decision 0057: a message from the Host in a chat (a follow-through is blocked or ended); shown, not part of the model's context. */
   chatNotice?(id: number, notice: Record<string, string | number>): Promise<void>;
+  /** Decision 0082 (12b): on This iPhone, hands the app the pending reminders to schedule as local notifications; says whether notifications are allowed. */
+  deviceReminders?(): Promise<"allowed" | "denied" | "unknown">;
 }
 export interface VMModule {
+  /** Decision 0082 (12b): a request in a chat has ended (after its reply is kept). */
+  requestSettled?(conversationId: number, outcome: string, requestID: string | undefined, request: string | undefined): Promise<void>;
   quietConnectorProofs?(): Promise<ReadonlyMap<string, string>>;
   pollQuietConnectors?(signal: AbortSignal): Promise<void>;
   finishDiscoveryTurn?(id: number, submission: string, answer: string): Promise<void>;

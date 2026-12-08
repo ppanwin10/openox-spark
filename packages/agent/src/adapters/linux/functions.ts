@@ -15,6 +15,7 @@ import { browserJobContracts } from "./browser-job-contracts";
 import { computerUseContracts, fastComputerUseContracts } from "./computer-use-contracts";
 import { fileContracts } from "./file-contracts";
 import { searchContracts } from "./search-contracts";
+import { phoneContracts } from "./phone-contracts";
 
 type Contract = { description: string; inputSchema: TSchema; outputSchema: TSchema };
 export const directFunctions = [
@@ -30,10 +31,14 @@ export const planningDirectFunctions = [
 export const browserJobFunctions = ["ox.web.browser.interact", "ox.web.browser.readText", "ox.web.browser.signIn", "ox.web.browser.humanCheck", "ox.web.browser.waitForUserInteraction",
   "ox.web.browser.extensions.install", "ox.web.browser.extensions.list", "ox.web.browser.extensions.remove"] as const;
 export const computerUseFunctions = ["ox.computer.observe", "ox.computer.act", "ox.computer.open_app", "ox.computer.unlock"] as const;
+/** Decision 0082 (12b): This iPhone's own tools. */
+export const phoneFunctions = ["ox.phone.needsComputer"] as const;
+/** Decision 0082 (12b): reminders on This iPhone, where the proactive agent (and its planning tools) isn't on. */
+export const phoneTodoFunctions = ["ox.todo.list", "ox.todo.create", "ox.todo.update"] as const;
 export const goalTaskFunctions = ["ox.web.fetch", "ox.web.search", "ox.goal.update", "ox.schedule.report"] as const;
 export const directToolName = (name: string) => name.replaceAll(".", "_");
 export function directToolSource(tool: string, args: unknown, readSources = false, options: { engine?: boolean } = {}) {
-  const name = [...directFunctions, ...planningDirectFunctions, ...browserJobFunctions, ...computerUseFunctions].find(name => directToolName(name) === tool);
+  const name = [...directFunctions, ...planningDirectFunctions, ...browserJobFunctions, ...computerUseFunctions, ...phoneFunctions].find(name => directToolName(name) === tool);
   if (!name) return undefined;
   const json = JSON.stringify(args), input = readSources ? `JSON.parse(${JSON.stringify(json)})` : json;
   if (name === "ox.shop.search" && readSources) return `const input = ${input};
@@ -103,7 +108,7 @@ export function directToolGuidance(names: readonly string[]) {
 const secretAdd = contracts["ox.secret.add"], serviceCreate = contracts["ox.service.create"];
 const scheduleCreate = contracts["ox.schedule.create"];
 const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema };
-const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...fileContracts, ...searchContracts,
+const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...fileContracts, ...searchContracts, ...phoneContracts,
   "ox.schedule.create": { ...scheduleCreate,
     description: `${scheduleCreate.description} With conversational planning enabled, an explicit continuing public-research delegation may include goalId. This creates a scoped daily follow-through with the current selected model pinned and explicit user time zone. This tool presents the exact standing-confirmation UI before enabling work: call it for a clear continuing request instead of asking for a preliminary conversational confirmation. Approval/denial remains mandatory. Use frequency:daily with a stated clock/zone, or frequency:interval and intervalSeconds:86400 for one check per day without an invented clock time. Saving a Goal alone starts no work. Other schedules retain their original semantics.`,
     inputSchema: { ...scheduleCreate.inputSchema, properties: { ...scheduleCreate.inputSchema.properties, goalId: { type: "string", format: "uuid" } } },
@@ -263,7 +268,8 @@ export function scriptContracts(names: readonly string[], options: ContractOptio
   const supported = new Set(names);
   return Object.fromEntries(Object.keys(catalog).filter(name => (!name.startsWith("ox.todo.") && !Object.hasOwn(reviewContracts, name) && !Object.hasOwn(watchContracts, name)
     && !Object.hasOwn(goalContracts, name) && !Object.hasOwn(libraryContracts, name) && !Object.hasOwn(discoveryContracts, name) && !Object.hasOwn(identityContracts, name)
-    && !Object.hasOwn(networkContracts, name) && !Object.hasOwn(browserJobContracts, name) && !Object.hasOwn(computerUseContracts, name) && !Object.hasOwn(fileContracts, name) && !Object.hasOwn(searchContracts, name)) || supported.has(name))
+    && !Object.hasOwn(networkContracts, name) && !Object.hasOwn(browserJobContracts, name) && !Object.hasOwn(computerUseContracts, name) && !Object.hasOwn(fileContracts, name) && !Object.hasOwn(searchContracts, name)
+    && !Object.hasOwn(phoneContracts, name)) || supported.has(name))
     .sort().map(name => [name, supported.has(name) ? contractFor(name, supported, options) : null]));
 }
 

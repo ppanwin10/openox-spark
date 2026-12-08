@@ -75,6 +75,8 @@ final class PhoneCore {
                 let runtime = PhoneCoreRuntime(environment: environment)
                 runtime.onLog = { level, text in if level != "info" { Log.workspace.warning("phone core \(level, privacy: .public): \(text.prefix(600), privacy: .public)") } }
                 runtime.onReply = { id, kind, payload in DispatchQueue.main.async { PhoneCore.shared.replies[id]?(kind, payload) } }
+                // Decision 0082 (12b): its reminders become local notifications.
+                runtime.onReminders = { PhoneReminders.shared.set($0, done: $1) }
                 let began = ProcessInfo.processInfo.systemUptime
                 runtime.context.evaluateScript(source, withSourceURL: URL(string: "openox-local://core/phone-core.js"))
                 let evaluated = ProcessInfo.processInfo.systemUptime
@@ -157,6 +159,7 @@ final class PhoneCore {
         replies.removeAll()
         try? FileManager.default.removeItem(at: Self.data)
         PhoneKeychain.deleteAll()
+        PhoneReminders.shared.removeAll()
         for host in model.store.hosts where host.kind == .thisIPhone { await model.remove(host) }
         Log.workspace.info("phone core deleted")
     }

@@ -38,6 +38,7 @@
 		758C3171CF851F99CCA76649 /* OfflineShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 003DC046DBF651934C6D13A9 /* OfflineShell.swift */; };
 		75E53F926728AF7E5B8CFE4E /* ComputerUse.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4ED17CA982215EB961591A5 /* ComputerUse.swift */; };
 		771044F7961CF249860C5D05 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = DCD90BCD8E16A2D32B358D23 /* InfoPlist.xcstrings */; };
+		7ACB70C5FD4D009CE46DCF07 /* PhoneReminders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BCC8AF0E574696F0A4EA227 /* PhoneReminders.swift */; };
 		7CAC1004231D7F0ACA903634 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 1EA59280AEB29A14EE24AA07 /* PrivacyInfo.xcprivacy */; };
 		7EEF76D6B219D49997485E3F /* HostRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3302D15A733428F430F41C5 /* HostRecord.swift */; };
 		889D8F759D20FB543781C94C /* HostConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC48D0B0C9A5EA299BA729AE /* HostConnection.swift */; };
@@ -74,6 +75,7 @@
 		285A2075DB91794D087342FD /* HostViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostViews.swift; sourceTree = "<group>"; };
 		2B71B5543D93F7185AD52B25 /* WorkspaceWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceWebView.swift; sourceTree = "<group>"; };
 		2B744853601EBD8B43200F96 /* Shared.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Shared.xcassets; sourceTree = "<group>"; };
+		2BCC8AF0E574696F0A4EA227 /* PhoneReminders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneReminders.swift; sourceTree = "<group>"; };
 		2C03A479D57384A0B56FA3F4 /* DebugAutomation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugAutomation.swift; sourceTree = "<group>"; };
 		32CC65554B2AF192D69E59B0 /* AppleModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleModel.swift; sourceTree = "<group>"; };
 		39B457FD2A912340FF0D68BA /* Dialogs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dialogs.swift; sourceTree = "<group>"; };
@@ -118,6 +120,7 @@
 				733C4F0DCD00DA1DFB1DCE4E /* PhoneCoreFiles.swift */,
 				F92E386A856E4B9CE52F6E93 /* PhoneCoreRuntime.swift */,
 				47AB71665EFD1DC5A23A62E4 /* PhoneKeychain.swift */,
+				2BCC8AF0E574696F0A4EA227 /* PhoneReminders.swift */,
 				EB8BF70A3D9B728B87CA457D /* PhoneStart.swift */,
 			);
 			path = Phone;
@@ -409,6 +412,7 @@
 				4B3FE313485CBE73A00BBA12 /* PhoneCoreFiles.swift in Sources */,
 				7225D9F875B5B7D2728A9C86 /* PhoneCoreRuntime.swift in Sources */,
 				172649C617245793F14BC95F /* PhoneKeychain.swift in Sources */,
+				7ACB70C5FD4D009CE46DCF07 /* PhoneReminders.swift in Sources */,
 				8F165226E8CDB227D50905CB /* PhoneStart.swift in Sources */,
 				377B911F45039F4342A8A5A5 /* Theme.swift in Sources */,
 				D1E97B59D8878F54E9466D7C /* WorkspaceView.swift in Sources */,
@@ -456,7 +460,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 16;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = "$(OX_NATIVE_TEAM)";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -527,7 +531,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 16;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = "$(OX_NATIVE_TEAM)";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -575,7 +579,7 @@
 				CODE_SIGN_IDENTITY = "$(OX_NATIVE_MAC_IDENTITY)";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 17;
 				ENABLE_HARDENED_RUNTIME = NO;
 				INFOPLIST_FILE = macOS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -594,7 +598,7 @@
 				CODE_SIGN_IDENTITY = "$(OX_NATIVE_MAC_IDENTITY)";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 17;
 				ENABLE_HARDENED_RUNTIME = NO;
 				INFOPLIST_FILE = macOS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (

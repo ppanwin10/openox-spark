@@ -66,6 +66,27 @@ export function skillNoteOf(entry: EntryRecord): SkillNote | undefined {
     && (note.of === undefined || Number.isInteger(note.of)) && (note.savedAt === undefined || typeof note.savedAt === "string")
     && (note.hash === undefined || typeof note.hash === "string") && typeof note.at === "number" ? note as unknown as SkillNote : undefined;
 }
+/**
+ * Decision 0082 (12b): a card on This iPhone after a reply (a request that needs a computer, or a fact or a reminder for the person to confirm), and later
+ * entries with what the person did with it (`of`). Shown in the chat, not part of the model's context.
+ */
+export const phoneCardKind = "ox.phone.card";
+export type PhoneCardAction = "remind" | "dismiss" | "confirm" | "run";
+export type PhoneCard = {
+  type: "capability" | "line" | "memory" | "reminder" | "answer";
+  kind?: string; url?: string; remindAt?: string; timeZone?: string; reminder?: string; text?: string; dueAt?: string;
+  of?: number; action?: PhoneCardAction; todo?: string; notifications?: "off"; at: number;
+};
+const optionalText = (value: unknown) => value === undefined || typeof value === "string";
+export function phoneCardOf(entry: EntryRecord): PhoneCard | undefined {
+  const data = entry.kind === phoneCardKind && entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) ? (entry.data as Record<string, unknown>).card : undefined;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+  const card = data as Record<string, unknown>;
+  const fields = ["kind", "url", "remindAt", "timeZone", "reminder", "text", "dueAt", "todo"].every(name => optionalText(card[name]));
+  return ["capability", "line", "memory", "reminder", "answer"].includes(card.type as string) && fields && typeof card.at === "number"
+    && (card.type !== "answer" || Number.isInteger(card.of) && ["remind", "dismiss", "confirm", "run"].includes(card.action as string))
+    && (card.notifications === undefined || card.notifications === "off") ? card as unknown as PhoneCard : undefined;
+}
 const attachment = /^\[Attachment: (.+)\]$/;
 
 const date = (milliseconds: number) => milliseconds / 1000 - referenceSeconds;
@@ -315,6 +336,19 @@ class Blocks {
     this.item(`skill:${record.id}`, { skillNote: { change: note.change, name: note.name, title: note.title, entry: record.id as number, undone: undone.has(record.id as number) } });
     this.closeContent();
   }
+  /** Decision 0082 (12b): This iPhone's card after a reply, with what the person did with it. */
+  phoneCard(record: EntryRecord, answers: ReadonlyMap<number, PhoneCard>) {
+    this.showWaiting();
+    const card = phoneCardOf(record);
+    if (!card || card.type === "answer") return;
+    this.closeTrace(); this.closeContent();
+    this.at(card.at);
+    const answer = answers.get(record.id as number);
+    const { at: _at, of: _of, action: _action, todo: _todo, notifications: _notifications, ...fields } = card;
+    this.item(`phone:${record.id}`, { phoneCard: { ...fields, entry: record.id as number,
+      answer: answer ? { action: answer.action!, ...answer.dueAt ? { dueAt: answer.dueAt } : {}, ...answer.notifications ? { notifications: answer.notifications } : {} } : null } });
+    this.closeContent();
+  }
   stopped(seed: string) { this.closeTrace(); this.item(`${seed}:aborted`, { text: "Stopped." }, true); }
   /** Decision 0075: a kept stop shows "Stopped.", once: not again when the cut reply or step already says it was stopped. */
   stopMark(record: EntryRecord) {
@@ -357,10 +391,15 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
   let publicMode = false;
   const unique = (seed: string) => { let value = seed; for (let copy = 1; seeds.has(value); copy++) value = `${seed}#${copy}`; seeds.add(value); return value; };
   const undone = new Set(entries.flatMap(entry => { const note = skillNoteOf(entry); return note?.change === "undone" && note.of !== undefined ? [note.of] : []; }));
+  const answered = new Map(entries.flatMap(entry => {
+    const card = phoneCardOf(entry);
+    return card?.type === "answer" && card.action !== "run" ? [[card.of!, card] as const] : [];
+  }));
   for (const entry of entries) {
     if (entry.kind === followNoticeKind) { builder.notice(entry); continue; }
     if (entry.kind === stopMarkKind) { builder.stopMark(entry); continue; }
     if (entry.kind === skillNoteKind) { builder.skillNote(entry, undone); continue; }
+    if (entry.kind === phoneCardKind) { builder.phoneCard(entry, answered); continue; }
     if (!displayed(entry)) continue;
     entry.model!.forEach((message, index) => {
       builder.at(message.timestamp);

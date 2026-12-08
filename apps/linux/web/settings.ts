@@ -859,7 +859,8 @@ function phoneWhere(target: HTMLElement) {
       row({ title: t("whereThisIPhoneName"), description: `${t("whereThisIPhone")} · ${t("wherePhone")}`, testID: "where-this-iphone",
         control: h("span", { className: "where-tick", "data-testid": "where-this-iphone-tick", role: "img", "aria-label": t("whereInUse") }, icon("check", 16)) })),
     group(null,
-      native?.setUpComputer ? link(t("whereSetUp"), t("whereSetUpBody"), () => native.setUpComputer!(), "where-set-up") : null,
+      // Decision 0082 (12b): the Computer tab's "Set up a computer".
+      link(t("whereSetUp"), t("whereSetUpBody"), () => { closeSettings(); location.hash = "#/computer"; }, "where-set-up"),
       native?.connectComputer ? link(t("whereConnect"), t("whereConnectBody"), () => native.connectComputer!(), "where-connect") : null,
       native ? link(t("connAppSwitchTitle"), t("connSwitchBody"), () => native.showHosts(), "native-hosts") : null));
 }

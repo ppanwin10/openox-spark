@@ -68,6 +68,7 @@ import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFr
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
+import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
 import { appHeader, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
@@ -94,7 +95,9 @@ type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRo
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
 type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number };
-type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem };
+type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem;
+  /** Decision 0082 (12b): This iPhone's card after a reply. */
+  phoneCard?: PhoneCardItem };
 /** Decision 0072: a skill learned or updated from this chat. */
 type SkillNoteItem = { change: "learned" | "updated"; name: string; title: string; entry: number; undone: boolean };
 type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string }; card?: Block; note?: FollowNote }[]; completedAt?: number };
@@ -172,6 +175,8 @@ async function loadReadiness() {
 const desktopAvailable = () => museMode() && state.settings?.features?.remoteControl === true;
 /** Decision 0054: with OPENOX_COMPUTER_PAGE the Computer page takes the Desktop page's place in the navigation. */
 const computerPageAvailable = () => museMode() && state.settings?.features?.computerPage === true;
+/** Decision 0082 (12b): on This iPhone the Computer tab is "Set up a computer", with none of a computer's sections. */
+const phoneComputer = () => museMode() && state.settings?.features?.phone === true;
 let desktopControlRequested = false;
 const chatAttention = () => museMode() && state.settings?.features?.chatAttention === true;
 type NoticeProblem = { message: string; uncertain: boolean; ids: string[]; checking?: boolean };
@@ -494,7 +499,7 @@ function parseRoute(): Route {
   if (museMode() && ["", "main", "home", "settings"].includes(name ?? "")) return { name: "chat", id: state.mainChatID, main: true };
   if (name === "goals" && museMode()) return { name, id: rest[0] || null };
   if (name === "desktop" && museMode() && !rest.length) return computerPageAvailable() ? { name: "computer" } : { name };
-  if (name === "computer" && computerPageAvailable() && (!rest.length || rest.join("/") === "pair")) return { name, ...rest.length ? { pair: true as const } : {} };
+  if (name === "computer" && (computerPageAvailable() || phoneComputer()) && (!rest.length || rest.join("/") === "pair")) return { name, ...rest.length ? { pair: true as const } : {} };
   // Decision 0063: the app shell's Connectors page (Main chat when the Host doesn't offer connectors).
   if (name === "connectors" && !rest.length && appShell()) return { name };
   if ((name === "feed" || name === "ideas") && museMode()) {
@@ -2200,6 +2205,13 @@ function renderMain() {
 
 /** #/desktop and #/computer/pair land on #/computer; the pairing dialog opens over the page. */
 function showComputerPage(pair: boolean) {
+  if (phoneComputer()) {
+    state.route = { name: "computer" };
+    if (location.hash !== "#/computer") history.replaceState(null, "", "#/computer");
+    const native = nativeShell();
+    renderPhoneSetup(pageHost.main, { ...native?.connectComputer ? { scan: () => { haptic("selection"); native.connectComputer!(); } } : {}, later: () => go("#/main") });
+    return;
+  }
   if (!computerPageAvailable() || !state.settings?.features) { go("#/main", true); return; }
   state.route = { name: "computer" };
   if (location.hash !== "#/computer") history.replaceState(null, "", "#/computer");
@@ -2505,9 +2517,8 @@ function refreshAppShell(force = false) {
 const shellHost: ShellHost = {
   agentName: () => museAgentName(museHost),
   whereLine: () => {
-    // Decision 0082: on This iPhone, the line opens Settings › Where OpenOx runs.
-    // Opened as the sidebar's Settings is (a history entry), so its ✕ goes back to the page.
-    if (state.settings?.features?.phone) return phoneLine(() => { haptic("selection"); if (!wide.matches) closeDrawer(); go("#/settings/connections"); });
+    // Decision 0082 (12b): on This iPhone, the line opens the Computer tab, "Set up a computer".
+    if (state.settings?.features?.phone) return phoneLine(() => { haptic("selection"); if (!wide.matches) closeDrawer(); go("#/computer"); });
     const ready = alwaysOn() ? readiness() : null;
     return ready ? whereLine(ready, monitor.snapshot(), () => {
       if (!computerPageAvailable()) return;
@@ -2521,7 +2532,7 @@ const shellHost: ShellHost = {
       ...features?.feed ? [{ key: "feed" as const, href: "#/feed" }] : [],
       ...features?.ideas ? [{ key: "ideas" as const, href: "#/ideas" }] : [],
       ...features?.goals ? [{ key: "goals" as const, href: "#/goals" }] : [],
-      ...computerPageAvailable() ? [{ key: "computer" as const, href: "#/computer" }] : desktopAvailable() ? [{ key: "computer" as const, href: "#/desktop", label: t("museDesktop") }] : [],
+      ...computerPageAvailable() || phoneComputer() ? [{ key: "computer" as const, href: "#/computer" }] : desktopAvailable() ? [{ key: "computer" as const, href: "#/desktop", label: t("museDesktop") }] : [],
       // Decision 0063: Connectors is a page, before Library as in Muse.
       ...connectorsPageAvailable() ? [{ key: "connectors" as const, href: "#/connectors" }] : [],
       { key: "library" as const, href: features?.library ? "#/library/spaces" : "#/files" },
@@ -4285,6 +4296,7 @@ function itemKey(item: Item) {
   if (item.downloadedText) return `download:${item.downloadedText}`;
   if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}:${unlockOffered(item.followThrough) ? "choose" : ""}:${renewable(item.followThrough) ? "renew" : ""}`;
   if (item.skillNote) return `skill:${item.skillNote.entry}:${item.skillNote.undone}`;
+  if (item.phoneCard) return phoneCardKey(item.phoneCard);
   return `page:${JSON.stringify(item.page)}:${item.page ? isPageOpen(item.page.id) : false}`;
 }
 
@@ -4457,6 +4469,17 @@ function followNote(note: FollowNote) {
         onclick: (event: Event) => keepWaiting(event, note.schedule!) }, t("followKeepWaiting"))) : null);
 }
 
+/** Decision 0082 (12b): what This iPhone's cards do: Set up a computer opens the Computer tab; Add files opens the iPhone's own picker. */
+const phoneCards: PhoneCardHost = {
+  conversation: () => shownId(),
+  reload: () => void loadView(),
+  setUp: () => { haptic("selection"); go("#/computer"); },
+  addFiles: () => {
+    if (nativeShell()?.pick) void attachNative("files", () => {});
+    else document.querySelector<HTMLInputElement>('[data-testid="attach-input"]')?.click();
+  },
+};
+
 /** Decision 0072: a quiet line where a skill was learned or updated from this chat, with Undo. */
 function skillNoteLine(note: SkillNoteItem) {
   const id = shownId();
@@ -4526,6 +4549,7 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
       : item.downloadedText && museMode() ? downloadedTextCard(item.downloadedText)
       : item.followThrough ? followNote(item.followThrough)
       : item.skillNote ? skillNoteLine(item.skillNote)
+      : item.phoneCard ? phoneCardItem(item.phoneCard, phoneCards)
       : item.page ? pageItem(item.page, promptContext(pending)) : h("div");
     element.dataset.key = key;
     // Rich pages, like Muse: on phones a tap on the message shows its actions (desktop shows them on hover).
@@ -4571,7 +4595,7 @@ function arrange(view: View): Block[] {
     const to = starts[n + 1] ?? blocks.length, part = blocks.slice(from, to), working = to === blocks.length && view.busy && !state.optimistic;
     // The last thing the request did: a Host line after it came between requests.
     const done = part.findLastIndex(block => ["thinking", "confirm", "toolStopped"].includes(block.kind.type)
-      || block.kind.type === "agentContent" && itemsOf(block).some(item => !item.followThrough && !item.skillNote));
+      || block.kind.type === "agentContent" && itemsOf(block).some(item => !item.followThrough && !item.skillNote && !item.phoneCard));
     const head = part[0]!.kind.type === "userText" ? part[0] : undefined;
     const traces: Block[] = [], entries: Trace["entries"] = [], body: Block[] = [];
     part.forEach((block, index) => {
@@ -4937,6 +4961,18 @@ function canonicalHash() {
   return !!pairing;
 }
 
+/** Decision 0082 (12b): a tap on a Remind me instead notification opens #/reminder/<todo>: its check is asked for once in its chat, which opens. */
+function openPhoneReminder() {
+  const match = /^#\/reminder\/([0-9a-f-]{36})$/i.exec(location.hash);
+  if (!match || !state.paired || !state.settings?.features?.phone) return false;
+  history.replaceState(null, "", "#/main");
+  // A chat still working gets the check when it's done (the Host waits for it); the note says so.
+  void api<{ conversation: number; sent: boolean; waiting?: boolean }>(`/api/phone/reminders/${match[1]}/run`, { method: "POST", json: {} })
+    .then(result => { go(`#/c/${result.conversation}`); if (result.waiting) toast(t("phoneReminderWaiting")); },
+      () => { toast(t("phoneReminderGone"), "error"); go("#/main", true); });
+  return true;
+}
+
 function openMuseInbox() {
   const match = /^#\/inbox(?:\/([^/]+))?\/?$/.exec(location.hash);
   if (!museMode() || !state.paired || !match) return false;
@@ -4961,6 +4997,7 @@ function route() {
   const linked = canonicalHash();
   if (localWorkspaceGrant) { void start().catch(startFailed); return; }
   if (openMuseInbox()) return;
+  if (openPhoneReminder()) return;
   const target = settingsLocation();
   if (target) {
     if (!state.paired) return;
@@ -5106,6 +5143,7 @@ async function start() {
   watchDrops();
   watchNotificationClicks(hash => go(hash));
   openMuseInbox();
+  openPhoneReminder();
   void syncPush().catch(() => {});
   if (!document.querySelector("dialog[open]") && state.settings) firstRunPresentation = firstRun(updateComposer,
     state.settings.features?.phone ? { workspace: state.settings.profile.name, host: t("whereThisIPhoneName"), phone: true }

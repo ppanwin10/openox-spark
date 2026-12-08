@@ -32,9 +32,9 @@ import { sqliteDatabase } from "./database";
 import { digest, diskPath, diskProfileFiles } from "./files";
 import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
-import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
+import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, displayed, followNoticeKind, isPublicReadOrDownload, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type SkillNote, type Step } from "./transcript";
+import { assistantError, assistantSeed, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PhoneCard, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, HistorySkills, type AttachedSkill } from "./history-skills";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { InboxStore } from "./inbox";
@@ -96,7 +96,10 @@ const oxCause = (error: unknown): OxError | undefined => error instanceof OxErro
 export interface ModelChoice { provider: string; modelId: string; thinkingLevel?: ModelThinkingLevel }
 /** Decision 0082: what the agent on This iPhone is told about where it runs. */
 export const phoneGuidance = "You run on the person's iPhone (This iPhone), and only while the app is open: you stop when they leave it. Here there's no Browser, no computer use or screen sharing, "
-  + "no folders, no connectors and no work that runs by itself later. When a request needs one of those, answer what you can, then say plainly that it needs OpenOx on a computer that stays on.";
+  + "no folders, no connectors and no work that runs by itself later. When a request needs one of those, answer what you can, then call ox_phone_needsComputer once with its kind "
+  + "(for scheduled work also remindAt, timeZone and reminder; for a website its url). It shows the person a card or a line, so don't repeat what it says. "
+  + "To set a reminder, call ox_todo_create with a title, dueAt (with its offset) and the IANA timeZone: the person approves it, and it arrives on this iPhone as a "
+  + "notification even with the app closed. If you can't call tools, never say you saved, remembered, scheduled or set a reminder for anything: say the person can confirm it below.";
 
 export interface LinuxProfileOptions {
   publicLookup?(conversationId: number): LookupScope | undefined;
@@ -349,7 +352,9 @@ export class LinuxProfile {
     this.names = supportedFunctions(Object.keys(options.functions?.handlers ?? {}));
     this.supported = new Set(this.names);
     this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true });
-    this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions]
+    this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions,
+      // Decision 0082 (12b): This iPhone sets reminders (local notifications) without the proactive agent's planning.
+      ...(options.phone ? [...phoneFunctions, ...options.planning ? [] : phoneTodoFunctions] : [])]
       .filter(name => this.supported.has(name) && (!["ox.web.search", "ox.shop.search"].includes(name) || this.supported.has("ox.web.fetch"))
         && (name !== "ox.memory.propose" || this.supported.has("ox.memory.remember"))) : [];
     this.limitations = options.functions ? options.functions.limitations ?? "" : defaultLimitations;
@@ -2051,6 +2056,27 @@ export class LinuxProfile {
     const record = entries.find(item => item.id === entry), note = record && skillNoteOf(record);
     if (!note || note.change === "undone") throw new OxError("not_found", "That note isn't in this chat.");
     return history.undo(id, note as SkillNote, entry);
+  }
+
+  /** Decision 0082 (12b): a card on This iPhone after a reply, or what the person did with one; appended in a commit, not a submission. Returns its entry. */
+  async phoneCard(id: number, card: Omit<PhoneCard, "at">) {
+    const conversation = await this.handle(id);
+    let entry = 0;
+    await conversation.commit(async tx => { entry = (await tx.appendEntry(id as ConversationId, { kind: phoneCardKind, data: { card: { ...card, at: Date.now() } } })).id as number; }, context);
+    this.changed(id);
+    return entry;
+  }
+
+  /** Decision 0082 (12b): This iPhone's cards in a chat, each with the entries that answered it, oldest first. */
+  async phoneCards(id: number) {
+    const cards = (await this.entries(this.reference(id), 2_000)).flatMap(record => { const card = phoneCardOf(record); return card ? [{ entry: record.id as number, card }] : []; });
+    return cards.filter(item => item.card.type !== "answer").map(item => ({ ...item, answers: cards.filter(answer => answer.card.type === "answer" && answer.card.of === item.entry).map(answer => answer.card) }));
+  }
+
+  /** Decision 0082 (12b): the chat's last messages as the person and the agent see them, for This iPhone's proposals. */
+  async recentTexts(id: number, limit = 6) {
+    const parts = (await this.entries(this.reference(id), 100)).flatMap(record => visibleMessageParts(record)).map(part => ({ role: part.role, text: part.text }));
+    return parts.slice(-limit);
   }
 
   /** Decision 0072: the proactive run's look at the person's requests of the last day. */

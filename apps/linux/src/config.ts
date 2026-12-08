@@ -27,6 +27,10 @@ export interface HostSettings {
   appNavigation?: AppNavigation;
   /** Decision 0064: the Mac app keeps the Mac from idle sleep while it's on power. */
   keepAwakeOnPower?: boolean;
+  /** Decision 0082 (12b): on This iPhone, the kinds of request that have shown their "needs a computer" card (later ones get a line). */
+  phoneCapabilityShown?: string[];
+  /** Decision 0082 (12b): on This iPhone, Todos set by Remind me instead, whose notification asks for the check again. */
+  phoneRunReminders?: string[];
 }
 export type AppRule = "allow" | "ask" | "block";
 export interface AppPolicy { mode: "all" | "allowlist"; rules: Record<string, AppRule> }
@@ -195,6 +199,9 @@ export async function loadSettings(paths: HostPaths): Promise<HostSettings> {
   if (stored.macUnlock !== undefined && stored.macUnlock !== "manual") delete stored.macUnlock;
   if (stored.appNavigation !== undefined && !appNavigationOf(stored.appNavigation)) delete stored.appNavigation;
   if (stored.keepAwakeOnPower !== undefined && typeof stored.keepAwakeOnPower !== "boolean") delete stored.keepAwakeOnPower;
+  for (const key of ["phoneCapabilityShown", "phoneRunReminders"] as const) {
+    if (stored[key] !== undefined && (!Array.isArray(stored[key]) || !stored[key]!.every(value => typeof value === "string" && value.length <= 100))) delete stored[key];
+  }
   if (stored.defaultReminderTime !== undefined && stored.defaultReminderTime !== null
     && (typeof stored.defaultReminderTime !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(stored.defaultReminderTime))) {
     throw new Error("The saved default reminder time is invalid. Repair it before starting this Host.");

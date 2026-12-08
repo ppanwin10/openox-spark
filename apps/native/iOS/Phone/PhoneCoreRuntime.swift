@@ -44,6 +44,9 @@ nonisolated final class PhoneCoreThread: Thread, @unchecked Sendable {
     var isCurrent: Bool { Thread.current === self }
 }
 
+/// A reference to the runtime that doesn't keep it alive, to hand to another thread.
+private struct WeakRuntime: @unchecked Sendable { weak var value: PhoneCoreRuntime? }
+
 nonisolated final class PhoneCoreRuntime: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     static var thread: PhoneCoreThread { PhoneCoreThread.shared }
     let context: JSContext
@@ -59,6 +62,9 @@ nonisolated final class PhoneCoreRuntime: NSObject, URLSessionDataDelegate, @unc
     /// The core's answers to requests: (id, "head" | "data" | "end" | "error", payload), on the core's thread.
     var onReply: ((Int, String, String) -> Void)?
     var onLog: ((String, String) -> Void)?
+    /// Decision 0082 (12b): the core's pending reminders (JSON, soonest first) for the app to schedule as local notifications; then whether notifications
+    /// are allowed ("allowed", "denied" or "unknown"), from any thread.
+    var onReminders: ((String, @escaping @Sendable (String) -> Void) -> Void)?
     private let started = ProcessInfo.processInfo.systemUptime
     /// After `close()`: answers that arrive late (a lookup, Apple's model) don't wake the closed core, and it starts no new request.
     private var closed = false
@@ -97,6 +103,20 @@ nonisolated final class PhoneCoreRuntime: NSObject, URLSessionDataDelegate, @unc
         keychain.setObject({ (name: String) -> Any in PhoneKeychain.get(name) ?? NSNull() } as @convention(block) (String) -> Any, forKeyedSubscript: "get" as NSString)
         keychain.setObject({ (name: String, value: String) in PhoneKeychain.set(name, value) } as @convention(block) (String, String) -> Void, forKeyedSubscript: "set" as NSString)
         context.setObject(keychain, forKeyedSubscript: "__oxKeychain" as NSString)
+        // `set(json, id)`; the answer comes back on the core's thread as `__oxRemindersDone(id, status)`.
+        let reminders = JSValue(newObjectIn: context)!
+        reminders.setObject({ [weak self] (json: String, id: Int) in
+            let runtime = WeakRuntime(value: self)
+            let answer: @Sendable (String) -> Void = { status in
+                Self.thread.async {
+                    guard let core = runtime.value, !core.closed else { return }
+                    core.context.objectForKeyedSubscript("__oxRemindersDone").call(withArguments: [id, status])
+                }
+            }
+            guard let self, !self.closed, let onReminders = self.onReminders else { answer("unknown"); return }
+            onReminders(json, answer)
+        } as @convention(block) (String, Int) -> Void, forKeyedSubscript: "set" as NSString)
+        context.setObject(reminders, forKeyedSubscript: "__oxReminders" as NSString)
         session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: Self.operationQueue)
     }
 

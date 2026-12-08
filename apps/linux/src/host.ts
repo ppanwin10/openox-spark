@@ -13,6 +13,7 @@ import type { VMContext, VMEvent } from "./vm/context";
 import { createVM } from "./vm/index";
 import { PageCalls } from "./page-calls";
 import { factories, phoneFactories } from "./vm/modules";
+import { phoneReminders } from "./vm/phone";
 import { NoBrowser } from "./vm/browser/none";
 import { allowTestOrigins } from "./vm/net";
 import type { LocalConnection } from "./connections";
@@ -212,6 +213,7 @@ export class Host {
       computer: () => host.computer,
       continueChat: (id, text, follow) => host.submitTask(false, id, text, [], { continuation: true }, crypto.randomUUID(), undefined, undefined, undefined, { trusted: true, title: follow.title }),
       chatNotice: (id, notice) => host.profile.postNotice(id, notice),
+      ...(phoneHostEnabled() ? { deviceReminders: () => phoneReminders(host.profile, host.settings) } : {}),
     };
     host.vm = await createVM(context, phoneHostEnabled() ? phoneFactories : factories);
     if (host.dataControls.pending) {
@@ -383,6 +385,8 @@ export class Host {
   }
 
   finished(id: number, outcome: RunOutcome, requestID?: string, request?: string) {
+    // Decision 0082 (12b): This iPhone's cards after the reply, and its proposals for models without tools.
+    void this.vm?.requestSettled(id, outcome.outcome, requestID, request).catch(error => this.logs.warning("phone", describe(error)));
     if (this.vm?.goalTask(id) || this.vm?.quietRun(id)) return;
     if (outcome.outcome !== "completed") return;
     const body = preview(outcome.text ?? ""), named = requestID ? this.followTitles.get(requestID) : undefined;

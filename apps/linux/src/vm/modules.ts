@@ -21,9 +21,11 @@ import { libraryModule } from "./library";
 import { discoveryModule } from "./discovery";
 import { identityModule } from "./identity";
 import { directNetworkModule } from "./direct-network";
+import { phoneModule } from "./phone";
 
 /** Decision 0082: what the core inside the iPhone app runs without: a browser and the services that use it, folders, research screens, direct network
  * access, the computer, and work that runs by itself (schedules, watches). */
 export const phoneExcluded: readonly VMFactory[] = [browserModule, servicesModule, foldersModule, researchScreenModule, directNetworkModule, computerUseModule, schedulesModule, watchesModule];
 export const factories: VMFactory[] = [approvalsModule, webModule, browserModule, servicesModule, skillsModule, schedulesModule, conversationsModule, modelsModule, mediaModule, fileToolsModule, foldersModule, researchScreenModule, webSearchModule, personalAgentModule, reviewModule, watchesModule, goalsModule, libraryModule, discoveryModule, identityModule, directNetworkModule, computerUseModule];
-export const phoneFactories: VMFactory[] = factories.filter(factory => !phoneExcluded.includes(factory));
+/** Decision 0082 (12b): This iPhone's own module (its cards, reminders and proposals) is only in the phone's set. */
+export const phoneFactories: VMFactory[] = [...factories.filter(factory => !phoneExcluded.includes(factory)), phoneModule];

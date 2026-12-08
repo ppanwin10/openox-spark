@@ -355,6 +355,11 @@ export class Providers {
   adcInfo() { return this.credentials.adcInfo(); }
   setADC(value: unknown) { return this.credentials.setADC(value); }
   async key(providerId: string) { const credential = await this.credentials.read(providerId); return credential?.type === "api_key" ? credential.key : undefined; }
+  /** Decision 0082 (12b): where a model without tools answers, for This iPhone's structured proposal call. */
+  async plainEndpoint(providerId: string) {
+    const machine = this.machines.get(providerId);
+    return machine?.tools === false ? { baseUrl: machine.baseUrl.replace(/\/+$/, ""), key: await this.key(providerId) } : undefined;
+  }
 
   rows() {
     return this.catalog().filter(provider => provider.configured).map(provider => ({
