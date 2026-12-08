@@ -25,7 +25,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
   /** Decision 0062: the app shell's Tabs and the rest, kept on the Host (null before the first one). */
   appNavigation?: { tabs: string[]; others: string[] } | null;
-  features?: { folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean } };
+  features?: { /** Decision 0082: This iPhone's own core. */ phone?: boolean; folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
 export const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
@@ -72,10 +72,14 @@ export const museSettingsTabs: SettingsTab[] = ["general", "services", "secrets"
 export const richSettingsTabs: SettingsTab[] = ["browser", "skills", "folders", "websearch", "shopping", "voiceinput"];
 const richSettings = () => host?.settings()?.features?.richPages === true && host?.settings()?.features?.permissions === true;
 // Like Muse: Skills open from the agent's Identity, Search and Shopping from Browser, and Folders sit in Connectors.
-const museTabs = (): SettingsTab[] => richSettings() ? ["general", "browser", ...museSettingsTabs.slice(1).flatMap(tab => tab === "help" ? ["voice", tab] as SettingsTab[] : [tab])] : museSettingsTabs;
+const museTabsAll = (): SettingsTab[] => richSettings() ? ["general", "browser", ...museSettingsTabs.slice(1).flatMap(tab => tab === "help" ? ["voice", tab] as SettingsTab[] : [tab])] : museSettingsTabs;
+/** Decision 0082: on This iPhone, what needs a computer isn't listed (connectors, the secure store, site permissions, devices, the Browser, folders, and
+ * read-aloud voices, which come from the computer's media service). */
+const phoneHidden = new Set<SettingsTab>(["services", "secrets", "permissions", "security", "browser", "folders", "voice"]);
+const museTabs = (): SettingsTab[] => host?.settings()?.features?.phone ? museTabsAll().filter(tab => !phoneHidden.has(tab)) : museTabsAll();
 const tabs: Record<SettingsTab, { icon: IconName; label: () => string }> = {
   general: { icon: "gear", label: () => t("settingsGeneral") },
-  connections: { icon: "host", label: () => t("hostConnections") },
+  connections: { icon: "host", label: () => t(host?.settings()?.features?.phone ? "whereRunsTitle" : "hostConnections") },
   models: { icon: "spark", label: () => t("models") },
   profile: { icon: "user", label: () => t("settingsProfile") },
   security: { icon: "shield", label: () => t("settingsSecurity") },
@@ -306,7 +310,8 @@ function render() {
       muse ? h("button", { type: "button", className: "icon-button phone-only", "aria-label": t("close"), "data-testid": "muse-settings-list-close",
         onclick: () => host.close() }, icon("close")) : null),
     h("div", { className: "settings-tabs" }, ...(muse ? museTabs() : primaryTabs).map(tabButton)),
-    muse ? h("button", { type: "button", className: "settings-tab muse-settings-logout", "data-testid": "muse-settings-logout", onclick: async () => {
+    // Decision 0082: This iPhone has no sign-in to leave (Data controls deletes everything instead).
+    muse && host.settings()?.features?.phone ? null : muse ? h("button", { type: "button", className: "settings-tab muse-settings-logout", "data-testid": "muse-settings-logout", onclick: async () => {
       if (await ask({ title: t("signOutTitle"), message: t("signOutBody"), confirm: t("signOut"), destructive: true }) === "confirm") await host.signOut().catch(failed);
     } }, icon("logout", 18), h("span", {}, t("museLogOut"))) : h("div", { className: "settings-tabs settings-links" }, ...capabilityTabs.map(tabButton),
       h("a", { href: host.automationsAvailable?.() ? "#/activity" : "#/schedules", className: "settings-tab settings-link", "data-testid": "settings-link-schedules" },
@@ -450,6 +455,7 @@ function general(target: HTMLElement) {
 }
 
 function museGeneral(target: HTMLElement, settings: Settings, live: () => boolean) {
+  const phone = settings.features?.phone === true;
   const theme = (stored("ox.theme") as Theme | null) ?? "system";
   const mode = h("div", { className: "muse-mode-picker", role: "group", "aria-label": t("appearance") },
     ...(["light", "dark", "system"] as const).map(value => h("button", { type: "button", "data-testid": `muse-theme-${value}`,
@@ -469,13 +475,14 @@ function museGeneral(target: HTMLElement, settings: Settings, live: () => boolea
     typeof settings.quietDiscovery === "boolean" ? group(null, row({ title: t("quietDiscovery"), description: t("quietDiscoveryScope"),
       control: button(t(settings.quietDiscovery ? "quietPause" : "quietEnable"), "setting-quiet-discovery", () => void saved_(
         api("/api/settings/quiet-discovery", { method: "PUT", json: { enabled: !settings.quietDiscovery } }), live)) })) : null,
-    richSettings() ? group(null, drill(t("notificationsThisDevice"), "", () => openNotifications(), "notifications-row")) : null,
-    group(t("museAdvanced"), drill(t("models"), settings.defaultModel?.modelId ?? "", () => host.show("models"), "muse-advanced-models"),
-      drill(t("hostConnections"), "", () => host.show("connections"), "muse-advanced-host"),
+    // Decision 0082: on This iPhone, browser notifications and repositories need a computer.
+    richSettings() && !phone ? group(null, drill(t("notificationsThisDevice"), "", () => openNotifications(), "notifications-row")) : null,
+    group(t("museAdvanced"), drill(t("models"), phone ? phoneModelLabel(settings) : settings.defaultModel?.modelId ?? "", () => host.show("models"), "muse-advanced-models"),
+      drill(t(phone ? "whereRunsTitle" : "hostConnections"), "", () => host.show("connections"), "muse-advanced-host"),
       drill(t("settingsProfile"), "", () => host.show("profile"), "muse-advanced-profile"),
-      drill(t("repositories"), "", () => host.show("repositories"), "muse-advanced-repositories"),
+      phone ? null : drill(t("repositories"), "", () => host.show("repositories"), "muse-advanced-repositories"),
       drill(t("settingsAbout"), "", () => host.show("about"), "muse-advanced-about")),
-    h("p", { className: "settings-intro" }, t("generalSettingsScope")));
+    h("p", { className: "settings-intro" }, t(phone ? "generalSettingsScopePhone" : "generalSettingsScope")));
 }
 
 async function museDevices(target: HTMLElement, _settings: Settings, live: () => boolean) {
@@ -784,6 +791,8 @@ function outsideDialog(value: Connections["outside"]) {
 }
 
 async function connections(target: HTMLElement, settings: Settings, live: () => boolean) {
+  // Decision 0082: on This iPhone, where OpenOx runs, in place of a computer's connections.
+  if (settings.features?.phone) { phoneWhere(target); return; }
   const [value, computer, agent] = await Promise.all([api<Connections>("/api/settings/connections"),
     settings.features?.remoteControl === true && richSettings() ? api<DesktopStatus>("/api/computer").catch(() => null) : null,
     settings.features?.computerUse === true && richSettings() ? api<ComputerUseStatus>("/api/computer/agent").catch(() => null) : null]);
@@ -839,6 +848,22 @@ async function connections(target: HTMLElement, settings: Settings, live: () => 
 }
 
 /** Settings design (owner request 2026-12-01): three plain groups; every action sits in its row; status is a value; details live in one info sheet. */
+/** Decision 0082: Settings › Where OpenOx runs on This iPhone: the line, This iPhone ticked, and a computer to set up or connect. */
+function phoneWhere(target: HTMLElement) {
+  const native = nativeShell();
+  // Rows that open something: the title, what it does, and a chevron (the page's title already says where this is).
+  const link = (title: string, description: string, open: () => void, testID: string) => h("button", { type: "button", className: "setting-row link-row", "data-testid": testID,
+    onclick: open }, h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, title), h("div", { className: "setting-description" }, description)), icon("chevron", 16));
+  swap(target,
+    group(null,
+      row({ title: t("whereThisIPhoneName"), description: `${t("whereThisIPhone")} · ${t("wherePhone")}`, testID: "where-this-iphone",
+        control: h("span", { className: "where-tick", "data-testid": "where-this-iphone-tick", role: "img", "aria-label": t("whereInUse") }, icon("check", 16)) })),
+    group(null,
+      native?.setUpComputer ? link(t("whereSetUp"), t("whereSetUpBody"), () => native.setUpComputer!(), "where-set-up") : null,
+      native?.connectComputer ? link(t("whereConnect"), t("whereConnectBody"), () => native.connectComputer!(), "where-connect") : null,
+      native ? link(t("connAppSwitchTitle"), t("connSwitchBody"), () => native.showHosts(), "native-hosts") : null));
+}
+
 function museConnections(target: HTMLElement, settings: Settings, live: () => boolean, value: Connections) {
   const valid = () => live() && !!dialog?.open && host.settings()?.profile.id === settings.profile.id && host.settings()?.contentEpoch === settings.contentEpoch;
   const status = h("span", {}, t("connConnected"));
@@ -1021,6 +1046,14 @@ function machineRows(machine: ServedMachine, settings: Settings, live: () => boo
 
 const saved_ = (work: Promise<unknown>, live = () => true) => saved(work, false, live).catch(error => { if (live()) failed(error); });
 
+/** Decision 0082: This iPhone's model, as Settings and the model sheet name it. */
+function phoneModelLabel(settings: Settings) {
+  const choice = settings.defaultModel;
+  if (!choice) return t("phoneModelNone");
+  const provider = settings.providers.find(item => item.id === choice.provider);
+  return provider?.custom && provider.models.length === 1 ? provider.name : `${provider?.name ?? choice.provider} · ${choice.modelId}`;
+}
+
 async function models(target: HTMLElement, settings: Settings, live: () => boolean) {
   const guarded = museSettings();
   const valid = () => !guarded || body === target && !!dialog?.open && current === "models" && host.settings()?.profile.id === settings.profile.id && host.settings()?.contentEpoch === settings.contentEpoch;
@@ -1056,6 +1089,14 @@ async function models(target: HTMLElement, settings: Settings, live: () => boole
     : h("div", { className: "setting-actions" }, h("button", { type: "button", className: "button secondary small", "data-testid": "machine-pair", onclick: () => void pairDialog(valid) },
       icon("plus", 16), h("span", {}, t("pairMachine"))));
   const layout = (...groups: (Node | null)[]) => rich ? [start, ...groups, scope()] : [scope(), ...groups];
+  // Decision 0082: on This iPhone, the app's sheet chooses the model (it has Apple's on-device model); no model servers or media features to show.
+  if (settings.features?.phone) {
+    const native = nativeShell();
+    swap(target, group(null, row({ title: t("phoneModelTitle"), description: phoneModelLabel(settings), testID: "phone-model-row",
+      control: native?.chooseModel ? button(t("phoneModelChange"), "phone-model-change", () => native.chooseModel!()) : null })),
+    configured ? defaults : null, rich ? providersRich() : providers);
+    return;
+  }
   if (!target.querySelector(".settings-group")) swap(target, ...layout(defaults, group(t("localMachines"), row({ title: "…", muted: true }), pair), providers));
   const served = await api<Served>("/api/settings/models");
   if (!live()) return;
@@ -1159,6 +1200,8 @@ const policyTitle = (policy: string | null) => policy === "ask" ? t("policyAsk")
 const policyOptions = (): [string, string][] => [["", t("policyDefault")], ["ask", t("policyAsk")], ["allow", t("policyAllow")], ["block", t("policyBlock")]];
 
 async function loadSummaries() {
+  // Decision 0082: This iPhone lists none of these.
+  if (host?.settings()?.features?.phone) { summaries = {}; return; }
   const [permissions, services, repositories] = await Promise.all([api<{ default: string | null }>("/api/permissions").catch(() => null),
     api<{ services: ServiceRow[] }>("/api/services").catch(() => null), api<{ repositories: RepositoryRow[] }>("/api/repositories").catch(() => null)]);
   summaries = {

@@ -1,6 +1,46 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ answered %lld. Try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 返回了 %2$lld，请重试。"
+          }
+        }
+      }
+    },
+    "%@ didn't accept this key.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 不接受这个密钥。"
+          }
+        }
+      }
+    },
+    "%@ has no models here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 在这里没有可用的模型。"
+          }
+        }
+      }
+    },
+    "API key": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API 密钥"
+          }
+        }
+      }
+    },
     "Actual Size": {
       "localizations": {
         "zh-Hans": {
@@ -71,6 +111,16 @@
         }
       }
     },
+    "Apple's on-device model": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 设备端模型"
+          }
+        }
+      }
+    },
     "Away from home, use Tailscale instead: set it up on your computer and this %@.": {
       "localizations": {
         "zh-Hans": {
@@ -107,6 +157,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "取消"
+          }
+        }
+      }
+    },
+    "Chat right away. Works while the app is open.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "马上就能聊天。只在打开 App 时工作。"
+          }
+        }
+      }
+    },
+    "Check": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查"
           }
         }
       }
@@ -177,6 +247,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "从照片中选择二维码"
+          }
+        }
+      }
+    },
+    "Choose a model for this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为这台 iPhone 选一个模型"
           }
         }
       }
@@ -261,6 +341,16 @@
         }
       }
     },
+    "Connect to your computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接你的电脑"
+          }
+        }
+      }
+    },
     "Continue": {
       "localizations": {
         "zh-Hans": {
@@ -297,6 +387,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前"
+          }
+        }
+      }
+    },
+    "Does tasks on websites and on your computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在网站和电脑上替你办事"
           }
         }
       }
@@ -371,6 +471,16 @@
         }
       }
     },
+    "Get OpenOx on your computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上安装 OpenOx"
+          }
+        }
+      }
+    },
     "Get Tailscale": {
       "localizations": {
         "zh-Hans": {
@@ -417,6 +527,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "主机"
+          }
+        }
+      }
+    },
+    "I'll do it later": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以后再说"
           }
         }
       }
@@ -541,12 +661,42 @@
         }
       }
     },
+    "Keeps working while you're away": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你不在时也继续工作"
+          }
+        }
+      }
+    },
+    "Keeps working while you're away, as long as your computer is awake.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你不在时也照常工作，只要电脑没有睡眠。"
+          }
+        }
+      }
+    },
     "Let this Mac sleep": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "允许这台 Mac 睡眠"
+          }
+        }
+      }
+    },
+    "Longer, stronger answers. The key stays in this iPhone's Keychain; your messages go to that provider.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回答更完整、更强。密钥只存在这台 iPhone 的钥匙串里；你的消息会发给这家服务商。"
           }
         }
       }
@@ -587,6 +737,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "这张图片里没有找到二维码。"
+          }
+        }
+      }
+    },
+    "No computer set up yet? See how": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑上还没装 OpenOx？看看怎么设置"
+          }
+        }
+      }
+    },
+    "Not available on this iPhone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 不支持。"
           }
         }
       }
@@ -701,6 +871,16 @@
         }
       }
     },
+    "Open it and choose Keep OpenOx running": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开它，选择“让 OpenOx 一直运行”"
+          }
+        }
+      }
+    },
     "Open the console from the Host menu while the Host on this Mac is running.": {
       "localizations": {
         "zh-Hans": {
@@ -721,6 +901,26 @@
         }
       }
     },
+    "OpenOx couldn't start on this iPhone: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenOx 无法在这台 iPhone 上启动：%@"
+          }
+        }
+      }
+    },
+    "OpenOx is running on this iPhone. It works while the app is open.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenOx 现在运行在这台 iPhone 上，只在打开 App 时工作。"
+          }
+        }
+      }
+    },
     "OpenOx is using this Mac": {
       "localizations": {
         "zh-Hans": {
@@ -731,12 +931,32 @@
         }
       }
     },
+    "OpenOx isn't running on this iPhone yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenOx 还没有在这台 iPhone 上运行。"
+          }
+        }
+      }
+    },
     "OpenOx needs a network connection to reach your computer.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "OpenOx 需要联网才能访问你的电脑。"
+          }
+        }
+      }
+    },
+    "OpenOx on this iPhone isn't part of this build.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个版本还不能在 iPhone 上运行 OpenOx。"
           }
         }
       }
@@ -831,12 +1051,42 @@
         }
       }
     },
+    "Private and free, and works offline. Best for short chats.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "私密、免费，离线也能用。适合简短的对话。"
+          }
+        }
+      }
+    },
+    "Provider": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务商"
+          }
+        }
+      }
+    },
     "QR Code from a Picture": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "从图片读取二维码"
+          }
+        }
+      }
+    },
+    "Recommended": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推荐"
           }
         }
       }
@@ -931,12 +1181,32 @@
         }
       }
     },
+    "Runs scheduled work and reminders on time": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "准时执行定时工作和提醒"
+          }
+        }
+      }
+    },
     "Runs your agent on this Mac, even when the window is closed.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "在这台 Mac 上运行你的助理，关闭窗口后也不会停止。"
+          }
+        }
+      }
+    },
+    "Save": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存"
           }
         }
       }
@@ -957,6 +1227,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "扫描二维码"
+          }
+        }
+      }
+    },
+    "Scan its code with this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用这台 iPhone 扫描它显示的二维码"
+          }
+        }
+      }
+    },
+    "Scan the code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫描二维码"
+          }
+        }
+      }
+    },
+    "Set up a computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置电脑"
           }
         }
       }
@@ -1011,6 +1311,16 @@
         }
       }
     },
+    "Start": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始"
+          }
+        }
+      }
+    },
     "Start Host on This Mac": {
       "localizations": {
         "zh-Hans": {
@@ -1041,6 +1351,16 @@
         }
       }
     },
+    "Start on this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 iPhone 上开始"
+          }
+        }
+      }
+    },
     "Start the Host": {
       "localizations": {
         "zh-Hans": {
@@ -1057,6 +1377,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "在这台 Mac 上启动主机"
+          }
+        }
+      }
+    },
+    "Starting OpenOx on this iPhone…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在这台 iPhone 上启动 OpenOx…"
           }
         }
       }
@@ -1087,6 +1417,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "还是连不上？请唤醒电脑，并确认 OpenOx 正在运行。"
+          }
+        }
+      }
+    },
+    "Still downloading. Try again later.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还在下载，请稍后再试。"
           }
         }
       }
@@ -1301,6 +1641,16 @@
         }
       }
     },
+    "The Mac app can't be downloaded publicly yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac App 暂时还不能公开下载。"
+          }
+        }
+      }
+    },
     "The camera scanner isn't available on this device. Paste the link or choose a picture of the code instead.": {
       "localizations": {
         "zh-Hans": {
@@ -1317,6 +1667,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "下载未完成。%@"
+          }
+        }
+      }
+    },
+    "The key works.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密钥可以使用。"
           }
         }
       }
@@ -1461,6 +1821,26 @@
         }
       }
     },
+    "This iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone"
+          }
+        }
+      }
+    },
+    "This iPhone can't run Apple's model. Add a key, or connect to your computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 无法运行 Apple 的模型。请添加密钥，或连接你的电脑。"
+          }
+        }
+      }
+    },
     "This isn't an OpenOx invitation. Show the pairing QR code from your Host's console or from Settings › Devices.": {
       "localizations": {
         "zh-Hans": {
@@ -1507,6 +1887,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭飞行模式，并连接 Wi-Fi 或蜂窝数据。"
+          }
+        }
+      }
+    },
+    "Turn on Apple Intelligence in Settings to use it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在“设置”中打开 Apple 智能后即可使用。"
           }
         }
       }
@@ -1571,12 +1961,42 @@
         }
       }
     },
+    "What a computer adds": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑能多做什么"
+          }
+        }
+      }
+    },
+    "Works from all your devices": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有设备都能用"
+          }
+        }
+      }
+    },
     "You can change this anytime on the Computer tab.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "之后随时可以在“电脑”页更改。"
+          }
+        }
+      }
+    },
+    "You can change this later in Settings › Models.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之后可以在“设置 › 模型”中更改。"
           }
         }
       }
@@ -1601,12 +2021,32 @@
         }
       }
     },
+    "Your own API key": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你自己的 API 密钥"
+          }
+        }
+      }
+    },
     "Your own agent, on your own computer. It works 24/7 while that computer stays on.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "属于你自己的助理，就在你的电脑上。电脑一直开着，它就能全天候工作。"
+          }
+        }
+      }
+    },
+    "Your own agent. Start on this iPhone, or keep it running on your computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "属于你自己的助理。可以先在这台 iPhone 上用，也可以让它在你的电脑上全天候运行。"
           }
         }
       }

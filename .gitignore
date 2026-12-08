@@ -26,3 +26,6 @@ hars/*
 docs/LOC.html
 apps/cli/dist/
 packages/services/dist/
+
+# Decision 0082: This iPhone's core and web build, made by `bun apps/linux/phone/build.ts`.
+apps/linux/phone/dist/

@@ -111,13 +111,24 @@ const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max
 export interface ModelInfo { id: string; name: string; contextWindow: number; maxTokens: number; reasoning: boolean; input: string[]; api: string }
 export interface ProviderInfo { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[]; adc?: VertexADCInfo }
 
+/** Decision 0082: on This iPhone, provider keys are kept in the Keychain (this device only) through the app, never in a file. */
+type PhoneKeychain = { get(name: string): string | null; set(name: string, value: string): void };
+const phoneKeychain = () => (globalThis as { __oxKeychain?: PhoneKeychain }).__oxKeychain;
+
 class FileCredentials implements CredentialStore {
   private path: string;
   readonly adcFile: string | undefined;
   private values: Record<string, Credential> = {};
   private tail: Promise<unknown> = Promise.resolve();
   constructor(path: string, adcFile?: string) { this.path = path; this.adcFile = adcFile; }
-  async load() { this.values = await readJSON<Record<string, Credential>>(this.path, {}); }
+  async load() {
+    const keychain = phoneKeychain();
+    this.values = keychain ? JSON.parse(keychain.get("credentials") ?? "{}") as Record<string, Credential> : await readJSON<Record<string, Credential>>(this.path, {});
+  }
+  private async write(values: Record<string, Credential>) {
+    const keychain = phoneKeychain();
+    if (keychain) keychain.set("credentials", JSON.stringify(values)); else await writeJSON(this.path, values);
+  }
   async read(providerId: string) {
     if (providerId === vertexProviderID) {
       const info = this.adcInfo();
@@ -132,7 +143,7 @@ class FileCredentials implements CredentialStore {
       if (updated === undefined) return this.read(providerId);
       if (providerId === vertexProviderID && !this.adcBinding(updated)) throw new OxError("invalid_argument", "Configure the explicit Host ADC connection in Models settings.");
       const next = { ...this.values, [providerId]: updated };
-      await writeJSON(this.path, next);
+      await this.write(next);
       this.values = next;
       return structuredClone(updated);
     });
@@ -143,7 +154,7 @@ class FileCredentials implements CredentialStore {
     const next = this.tail.then(async () => {
       if (!(providerId in this.values)) return;
       const { [providerId]: _, ...rest } = this.values;
-      await writeJSON(this.path, rest);
+      await this.write(rest);
       this.values = rest;
     });
     this.tail = next.catch(() => {});
@@ -338,6 +349,8 @@ export class Providers {
   }
 
   hasKey(providerId: string) { return this.credentials.has(providerId); }
+  /** A provider whose models can't call tools (saved with `tools: false`). */
+  plain(providerId: string) { return this.machines.get(providerId)?.tools === false; }
   usesADC(providerId: string) { return providerId === vertexProviderID && this.credentials.adcFile !== undefined; }
   adcInfo() { return this.credentials.adcInfo(); }
   setADC(value: unknown) { return this.credentials.setADC(value); }
@@ -345,10 +358,10 @@ export class Providers {
 
   rows() {
     return this.catalog().filter(provider => provider.configured).map(provider => ({
-      id: provider.id, displayName: provider.name, regions: ["global"], supportsTools: true, reasoningPolicy: provider.models.some(model => model.reasoning) ? "levels" : "none",
+      id: provider.id, displayName: provider.name, regions: ["global"], supportsTools: !this.plain(provider.id), reasoningPolicy: provider.models.some(model => model.reasoning) ? "levels" : "none",
       credentialID: provider.id, endpoint: provider.baseUrl,
       models: provider.models.map(model => ({ id: model.id, providerModelID: model.id, displayName: model.name, maxTokens: model.maxTokens, maxContext: model.contextWindow,
-        supportsTools: true, reasoning: model.reasoning, reasoningEfforts: model.reasoning ? ["minimal", "low", "medium", "high"] : [],
+        supportsTools: !this.plain(provider.id), reasoning: model.reasoning, reasoningEfforts: model.reasoning ? ["minimal", "low", "medium", "high"] : [],
         inputModalities: model.input, outputModalities: ["text"], wireProtocol: model.api })),
     }));
   }

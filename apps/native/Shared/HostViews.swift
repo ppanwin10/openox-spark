@@ -30,8 +30,15 @@ struct WelcomeView: View {
     var body: some View {
         GeometryReader { proxy in
             ScrollView {
-                content
-                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                Group {
+                    #if os(iOS)
+                    // Decision 0082: with This iPhone, the first screen offers starting here or connecting a computer.
+                    if PhoneCore.enabled { PhoneWelcomeView() } else { content }
+                    #else
+                    content
+                    #endif
+                }
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
         }

@@ -94,6 +94,10 @@ export function siteScoped(args: unknown) {
 const oxCause = (error: unknown): OxError | undefined => error instanceof OxError ? error : error instanceof Error ? oxCause(error.cause) : undefined;
 
 export interface ModelChoice { provider: string; modelId: string; thinkingLevel?: ModelThinkingLevel }
+/** Decision 0082: what the agent on This iPhone is told about where it runs. */
+export const phoneGuidance = "You run on the person's iPhone (This iPhone), and only while the app is open: you stop when they leave it. Here there's no Browser, no computer use or screen sharing, "
+  + "no folders, no connectors and no work that runs by itself later. When a request needs one of those, answer what you can, then say plainly that it needs OpenOx on a computer that stays on.";
+
 export interface LinuxProfileOptions {
   publicLookup?(conversationId: number): LookupScope | undefined;
   directory: string;
@@ -112,6 +116,8 @@ export interface LinuxProfileOptions {
   identityEnabled?: boolean;
   directTools?: boolean;
   evidenceOnly?: boolean;
+  /** A provider whose models can't call tools: their turns are plain chat, never routed (decision 0082). */
+  plainModel?: (provider: string) => boolean;
   researchPages?: boolean;
   priceSummary?: boolean;
   sourceLabels?: boolean;
@@ -141,6 +147,8 @@ export interface LinuxProfileOptions {
   fastComputerUse?: boolean;
   /** Decision 0072: procedures learned from the person's requests become their skills, attached to later requests that fit, with a note and Undo in the chat. */
   skillsFromHistory?: boolean;
+  /** Decision 0082: the core inside the iPhone app. No `execute` (scripts need WebAssembly, which JavaScriptCore in an app lacks), and the agent is told where it runs. */
+  phone?: boolean;
   /** Decision 0073: follow-throughs wait 24 hours when no limit is given, carry on once a wait lapses, and record the final step the person asked for. */
   followThroughUntilDone?: boolean;
   /** Decision 0074: the chat's view marks where a follow-through's own step begins. */
@@ -208,6 +216,30 @@ function withTransientImages(messages: readonly Message[], images: TransientImag
     return found.length ? { ...message, content: [...message.content, ...found.map(({ data, mimeType }) => ({ type: "image" as const, data, mimeType }))] } : message;
   });
   return pending.size < images.length ? { messages: next } : undefined;
+}
+/**
+ * Decision 0082: a model that can't call tools gets a plain chat request, with no tools or tool choice and without earlier steps' calls and results (their
+ * words stay). It wraps the sourced-work workflow, so such a turn is never routed.
+ */
+function withPlainModels<T extends Models>(models: T, plain: ((provider: string) => boolean) | undefined): T {
+  if (!plain) return models;
+  return new Proxy(models, { get(target, key) {
+    const value = Reflect.get(target, key, target);
+    if (typeof value !== "function") return value;
+    if (key !== "streamSimple") return value.bind(target);
+    return (model: Parameters<Models["streamSimple"]>[0], input: Parameters<Models["streamSimple"]>[1], options?: Parameters<Models["streamSimple"]>[2]) => {
+      if (!plain(model.provider)) return target.streamSimple(model, input, options);
+      const messages = input.messages.flatMap((message): Message[] => {
+        if (message.role === "system") { const { toolsAdded: _added, toolsRemoved: _removed, ...rest } = message; return [rest]; }
+        if (message.role === "toolResult") return [];
+        if (message.role !== "assistant") return [message];
+        const content = message.content.filter(part => part.type !== "toolCall");
+        return content.length ? [{ ...message, content }] : [];
+      });
+      const { toolChoice: _choice, ...rest } = options ?? {};
+      return target.streamSimple(model, { ...input, messages, tools: [] }, rest);
+    };
+  } });
 }
 function withoutTools(messages: readonly Message[], names: readonly string[]) {
   const hidden = new Set(names.map(directToolName));
@@ -737,7 +769,8 @@ export class LinuxProfile {
     const backend = diskProfileFiles(this.content, this.state, this.options.identityEnabled);
     this.readArtwork = backend.read;
     this.runtime = await openProfileRuntime({ database: sqliteDatabase(database), profileID: this.id,
-      models: this.options.evidenceOnly || this.options.publicLookup ? withEvidenceWorkflow(this.options.models, !this.options.evidenceOnly, this.options.onePassChecks === true, this.options.fewerTurns === true, this.options.clearTools === true) : this.options.models,
+      models: withPlainModels(this.options.evidenceOnly || this.options.publicLookup ? withEvidenceWorkflow(this.options.models, !this.options.evidenceOnly, this.options.onePassChecks === true, this.options.fewerTurns === true, this.options.clearTools === true) : this.options.models,
+        this.options.plainModel),
       fileStorage: { kind: "physical", backend, publicFiles: true,
         retainMovedReferences: this.options.retainMovedReferences === true }, mounts: this.options.functions?.mounts ?? [],
       settings: { retry: { enabled: true, maxRetries: 2 }, toolExecution: "parallel", progress: { partialIntervalMs: 50 },
@@ -893,6 +926,7 @@ export class LinuxProfile {
         return this.turnSections(state as unknown as PlanningTurnState | undefined)[key];
       })),
       section("cwd", ({ conversationId }) => this.cwd(conversationId)),
+      ...(this.options.phone ? [section("phone", () => phoneGuidance)] : []),
     ];
     const execute = this.executeTool();
     const native = (name: string, toolName = directToolName(name)) => {
@@ -1104,7 +1138,7 @@ export class LinuxProfile {
         } while (cursor);
         return { decline: true as const };
       } })];
-    return defineExtension({ name: "ox-linux", sections, tools: [...this.directNames.map(name => native(name)), execute, ...evidence, ...react],
+    return defineExtension({ name: "ox-linux", sections, tools: [...this.directNames.map(name => native(name)), ...(this.options.phone ? [] : [execute]), ...evidence, ...react],
       ...(this.options.evidenceOnly || this.options.planning || this.options.publicLookup ? { hooks: [hook(GenerationTask, {
         beforeRequest: (request, api) => {
           const lookup = this.options.publicLookup?.(api.conversationId);
@@ -1128,7 +1162,7 @@ export class LinuxProfile {
           await this.haltModelRequest(api.conversationId, requestContext.abortSignal);
           throw error;
         }
-        if (!this.evidenceBound(api.conversationId)) return;
+        if (!this.evidenceBound(api.conversationId) || this.options.plainModel?.(request.model.provider)) return;
         const route = await this.evidence.route(api.conversationId);
         if (route && route.kind !== "public") return;
         const payload = evidenceToolPayload(request.model.api, request.payload);
@@ -1233,7 +1267,8 @@ export class LinuxProfile {
         // doesn't have, and a call still gets the refusal that points to interact and readText.
         const contracts = this.options.clearTools && this.options.browserJobs && this.live(api.conversationId).evidenceMode === "act"
           ? { ...this.contracts, "ox.web.browser.executeScript": null } : this.contracts;
-        const outcome = await runScript(source, contracts, dispatch, toolContext.abortSignal, limits);
+        // Decision 0082: on This iPhone only the Host's own scripts get here (it offers no execute tool), and they run in the core's realm.
+        const outcome = await runScript(source, contracts, dispatch, toolContext.abortSignal, limits, this.options.phone === true);
         await flushing;
         return { output: [{ type: "text" as const, text: outcome.text }, ...execution.attachments.map(attachmentContent)], isError: outcome.isError,
           details: { purpose, steps } as unknown as JsonValue };
@@ -1269,7 +1304,9 @@ export class LinuxProfile {
         callClock.pause();
         try { return await work(); } finally { callClock.resume(); }
       },
-      evaluate: (source, scriptArgs) => evaluateScript(source, scriptArgs, this.contracts, dispatch, clock, signal),
+      // Decision 0082: a skill's own script needs the sandbox a computer has; This iPhone doesn't run it.
+      evaluate: (source, scriptArgs) => this.options.phone ? Promise.reject(new OxError("needs_computer", "Skill scripts need OpenOx on a computer.",
+        "Do what the skill describes without its script, or tell the person it needs OpenOx on a computer.")) : evaluateScript(source, scriptArgs, this.contracts, dispatch, clock, signal),
     };
     if (this.options.functions?.beforeFunction) await this.options.functions.beforeFunction(call);
     if (fn === "ox.user.progress") { step.message = String(input.message); this.changed(id); return null; }

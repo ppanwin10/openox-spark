@@ -1,4 +1,4 @@
-import { api, APIError, ask, download, relativeTime, toast } from "./client";
+import { api, APIError, ask, download, nativeShell, relativeTime, toast } from "./client";
 import { copyInfo, wipeCopy } from "./offline-copy";
 import { richDescribe } from "./explain";
 import { h, icon, loader } from "./dom";
@@ -43,6 +43,12 @@ function deviceCopy(host: string) {
   return h("section", { className: "settings-card setting-row data-device-copy", "data-testid": "data-device-copy" },
     h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, t("dataCopyTitle")),
       h("div", { className: "setting-description" }, spacedLatin(t("dataCopyBody", { host }))), meta), clear);
+}
+
+/** Decision 0082: everything on This iPhone goes, once the person confirms; the app does the deleting. */
+async function deleteEverything() {
+  const answer = await ask({ title: t("dcPhoneDeleteTitle"), message: t("dcPhoneDeleteConfirm"), confirm: t("dcPhoneDeleteAction"), destructive: true, testID: "phone-delete-confirm" });
+  if (answer === "confirm") nativeShell()?.deleteEverything?.();
 }
 
 export function mountDataControls(target: HTMLElement, settings: Settings, live: () => boolean, nav?: { title(text: string | null): void }, chats?: ArchivedChats) {
@@ -146,7 +152,7 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
       if (intent && showProof) { await proof(intent); return; }
       const privacy = h("section", { className: "settings-card data-privacy", "data-testid": "muse-data-privacy" },
         icon("shield", 24), h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, t("dcPrivacy")),
-          h("div", { className: "setting-description" }, k("dcPrivacyBody", "dcPrivacyBodyPlain")), h("button", { type: "button", className: "data-learn-more", "data-testid": "muse-data-learn-more", onclick: use }, t("dcLearnMore"))));
+          h("div", { className: "setting-description" }, settings.features?.phone ? t("dcPrivacyBodyPhone") : k("dcPrivacyBody", "dcPrivacyBodyPlain")), h("button", { type: "button", className: "data-learn-more", "data-testid": "muse-data-learn-more", onclick: use }, t("dcLearnMore"))));
       const training = h("input", { type: "checkbox", role: "switch", className: "switch", disabled: true, "aria-label": t("dcTraining"), "aria-checked": "false",
         "data-testid": "muse-data-training", title: k("dcTrainingBody", "dcTrainingPlain") });
       const action = (title: string, id: string, run: () => void) => h("button", { type: "button", className: "setting-row link-row", "data-testid": id,
@@ -158,8 +164,11 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
           chats ? action(t("appArchivedChats"), "muse-data-archived", () => void archived()) : null,
           action(t("dcImport"), "muse-data-import", importView), action(t("dcExport"), "muse-data-export", exportView)),
         ...settings.features?.offlineCopy === true ? [deviceCopy(settings.host.id)] : [],
-        h("section", { className: "data-danger" }, h("button", { type: "button", className: "settings-card setting-row data-reset", "data-testid": "muse-data-reset",
-          disabled: state.resetPending, onclick: () => void resetView() }, t("dcReset")), h("p", { className: "data-root-note" }, k("dcResetBody", "dcResetBodyPlain"))));
+        // Decision 0082: on This iPhone, Delete everything (the app deletes the core's data, its keys and device, and shows its first screen).
+        settings.features?.phone && nativeShell()?.deleteEverything ? h("section", { className: "data-danger" }, h("button", { type: "button", className: "settings-card setting-row data-reset",
+          "data-testid": "phone-delete-everything", onclick: () => void deleteEverything() }, t("dcPhoneDelete")), h("p", { className: "data-root-note" }, t("dcPhoneDeleteBody")))
+          : h("section", { className: "data-danger" }, h("button", { type: "button", className: "settings-card setting-row data-reset", "data-testid": "muse-data-reset",
+            disabled: state.resetPending, onclick: () => void resetView() }, t("dcReset")), h("p", { className: "data-root-note" }, k("dcResetBody", "dcResetBodyPlain"))));
       if (intent) target.querySelector(".muse-data-page")!.append(button(t("dcVerify"), "data-verify-pending", () => void proof(intent!)));
     } catch (failure) {
       if (!active() || view !== version) return;
@@ -201,6 +210,13 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
   }
 
   function use() {
+    // Decision 0082: This iPhone keeps everything in the app, and keys in its Keychain.
+    if (settings.features?.phone) {
+      frame("use", subhead(t("dcContentUse")), h("div", { "data-testid": "data-use-details" },
+        list(t("dcStaysPhoneTitle"), t("dcStaysPhoneBody")), list(t("dcSentTitle"), t("dcSentPhoneBody")),
+        list(t("dcNotSentTitle"), t("dcNotSentBody")), list(t("dcKeysPhoneTitle"), t("dcKeysPhoneBody"))));
+      return;
+    }
     if (rich) {
       frame("use", subhead(t("dcContentUse")), h("div", { "data-testid": "data-use-details" },
         list(t("dcStaysTitle"), t("dcStaysBody", { host: settings.host.id })), list(t("dcSentTitle"), t("dcSentBody")),

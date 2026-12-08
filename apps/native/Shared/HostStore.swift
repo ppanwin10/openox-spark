@@ -26,6 +26,7 @@ final class HostStore {
 
     var selected: HostRecord? { hosts.first { $0.id == selectedID } }
     var thisMac: HostRecord? { hosts.first { $0.kind == .thisMac } }
+    var thisIPhone: HostRecord? { hosts.first { $0.kind == .thisIPhone } }
 
     func select(_ id: UUID?) {
         selectedID = id
@@ -44,7 +45,7 @@ final class HostStore {
         }
         let record = HostRecord(id: UUID(), name: name, origin: origin, kind: kind, connectionID: connectionID,
                                 caFingerprint: caFingerprint, addedAt: .now)
-        if kind == .thisMac { hosts.insert(record, at: 0) } else { hosts.append(record) }
+        if kind == .thisMac || kind == .thisIPhone { hosts.insert(record, at: 0) } else { hosts.append(record) }
         save()
         return record
     }

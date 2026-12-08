@@ -1,0 +1,15 @@
+const env = () => (globalThis as unknown as { process: { env: Record<string, string> } }).process.env;
+export const homedir = () => env().HOME ?? "/";
+export const tmpdir = () => env().TMPDIR ?? "/tmp";
+export const hostname = () => env().OX_PHONE_NAME ?? "iPhone";
+export const platform = () => "ios";
+export const type = () => "Darwin";
+export const release = () => "26.0";
+export const arch = () => "arm64";
+export const cpus = () => [{ model: "Apple", speed: 0 }];
+export const totalmem = () => 0;
+export const freemem = () => 0;
+export const networkInterfaces = () => ({});
+export const userInfo = () => ({ username: "mobile", uid: 501, gid: 20, shell: null, homedir: homedir() });
+export const EOL = "\n";
+export default { homedir, tmpdir, hostname, platform, type, release, arch, cpus, totalmem, freemem, networkInterfaces, userInfo, EOL };

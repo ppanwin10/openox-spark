@@ -13,7 +13,7 @@ import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, uploa
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
-  type SettingsHost, type SettingsTab } from "./settings";
+  type SettingsHost, type SettingsTab, type Provider } from "./settings";
 import { answeredCard, approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
 import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./browser-panel";
@@ -67,7 +67,7 @@ import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
 import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
-import { askingReadiness, heardReadiness, onReadiness, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
+import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
 import { appHeader, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
@@ -540,11 +540,30 @@ function choiceKey(choice: ModelChoice | null) { return choice ? JSON.stringify(
 function modelName(choice: ModelChoice | null) {
   if (!choice) return t("noModels");
   const provider = state.settings?.providers.find(item => item.id === choice.provider);
+  if (state.settings?.features?.phone && ownName(provider)) return provider!.name;
   return provider?.models.find(model => model.id === choice.modelId)?.name ?? choice.modelId;
 }
+/** Decision 0082: on This iPhone, an endpoint with one model is named for itself (Apple's on-device model, not its ID). */
+const ownName = (provider: Provider | undefined) => !!provider?.custom && provider.models.length === 1;
+/** The address the iPhone app answers with Apple's on-device model (AppleModel.swift). */
+const appleModelURL = "http://apple-model.invalid/v1";
+/** The chat's model in "+": on This iPhone, Apple's on-device model says what it's good for. */
+function modelDetail(choice: ModelChoice | null) {
+  const provider = choice ? state.settings?.providers.find(item => item.id === choice.provider) : undefined;
+  return state.settings?.features?.phone && provider?.custom && provider.baseUrl === appleModelURL ? `${modelName(choice)} · ${t("appleShortChats")}` : modelName(choice);
+}
+/** Decision 0082: on This iPhone, adding a model is the app's sheet, which has Apple's on-device model. */
+const phoneModelSheet = (event?: Event) => {
+  const native = state.settings?.features?.phone ? nativeShell() : null;
+  if (!native?.chooseModel) return false;
+  event?.preventDefault();
+  native.chooseModel();
+  return true;
+};
 function modelSelect(current: ModelChoice | null, disabled: boolean | "busy" | "unavailable", onchange: (choice: ModelChoice) => void, testID: string) {
   const configured = state.settings?.providers.filter(provider => provider.configured && provider.models.length) ?? [];
-  if (!configured.length) return h("a", { href: "#/settings/models", className: "model-chip", "data-testid": testID }, h("span", { className: "model-name" }, t("addModel")));
+  if (!configured.length) return h("a", { href: "#/settings/models", className: "model-chip", "data-testid": testID, onclick: (event: Event) => { phoneModelSheet(event); } },
+    h("span", { className: "model-name" }, t("addModel")));
   // Decision 0061 (M4, T3): on a phone, choosing a model is a sheet. While a reply runs (the Host can't change it then) it still opens, says why, and greys the rows out.
   if (phoneKit()) {
     return h("button", { type: "button", className: "model-chip", "aria-haspopup": "dialog", "aria-label": `${t("model")}: ${modelName(current)}`, "data-testid": testID,
@@ -578,7 +597,7 @@ function modelSheet(current: ModelChoice | null, disabled: boolean | "busy" | "u
     groups: [
       ...current && !listed(current.provider, current.modelId) ? [{ rows: [{ label: current.modelId, testID: "model-option-current", checked: true, disabled: true, run() {} }] }] : [],
       ...configured.map(provider => ({ ...configured.length > 1 ? { label: provider.name } : {}, rows: provider.models.map(model => ({
-        label: model.name, testID: `model-option-${provider.id}-${model.id}`, checked: chosen(provider.id, model.id), disabled: !!disabled, keepsTyping: true,
+        label: state.settings?.features?.phone && ownName(provider) ? provider.name : model.name, testID: `model-option-${provider.id}-${model.id}`, checked: chosen(provider.id, model.id), disabled: !!disabled, keepsTyping: true,
         run: () => { if (!chosen(provider.id, model.id)) onchange({ provider: provider.id, modelId: model.id }); } })) }))] });
 }
 /** The open chat's model, whether it can change now, and changing it (a new chat's model is kept until it's sent). */
@@ -597,8 +616,8 @@ function chatModel() {
 /** Decision 0062 (P1): "+" › Model, naming the current model (or Add a model when there's none). */
 function modelChoice(run: () => void) {
   const configured = state.settings?.providers.some(provider => provider.configured && provider.models.length) ?? false;
-  return configured ? { label: t("model"), icon: "model" as const, testID: "plus-model", detail: modelName(chatModel().current), run }
-    : { label: t("addModel"), icon: "model" as const, testID: "plus-model", run: () => go("#/settings/models") };
+  return configured ? { label: t("model"), icon: "model" as const, testID: "plus-model", detail: modelDetail(chatModel().current), run }
+    : { label: t("addModel"), icon: "model" as const, testID: "plus-model", run: () => { if (!phoneModelSheet()) go("#/settings/models"); } };
 }
 /** Decision 0062 (P1): with a mouse, "+" › Model lists the models with the current one ticked; while a reply runs it says why instead. */
 function modelMenu(anchor: HTMLElement) {
@@ -2486,6 +2505,9 @@ function refreshAppShell(force = false) {
 const shellHost: ShellHost = {
   agentName: () => museAgentName(museHost),
   whereLine: () => {
+    // Decision 0082: on This iPhone, the line opens Settings › Where OpenOx runs.
+    // Opened as the sidebar's Settings is (a history entry), so its ✕ goes back to the page.
+    if (state.settings?.features?.phone) return phoneLine(() => { haptic("selection"); if (!wide.matches) closeDrawer(); go("#/settings/connections"); });
     const ready = alwaysOn() ? readiness() : null;
     return ready ? whereLine(ready, monitor.snapshot(), () => {
       if (!computerPageAvailable()) return;
@@ -2627,8 +2649,8 @@ function emptyState() {
   if (ready && state.temporaryDraft) return h("div", { className: "empty-state temporary", "data-testid": "empty-state" }, h("h2", {}, t("temporaryTitle")),
     h("p", { className: "muted" }, t("temporaryBody")));
   return h("div", { className: "empty-state", "data-testid": "empty-state" }, h("h2", {}, t("emptyTitle")),
-    ready ? null : h("p", { className: "muted" }, t("noProviders")),
-    ready ? null : h("a", { href: "#/settings/models", className: "button primary", "data-testid": "add-model" }, t("addModel")));
+    ready ? null : h("p", { className: "muted" }, t(state.settings?.features?.phone ? "noProvidersPhone" : "noProviders")),
+    ready ? null : h("a", { href: "#/settings/models", className: "button primary", "data-testid": "add-model", onclick: (event: Event) => { phoneModelSheet(event); } }, t("addModel")));
 }
 
 function renderChat() {
@@ -2890,7 +2912,8 @@ function renderComposer(id: number | null) {
         { label: t("photos"), icon: "image", testID: "plus-photos", run: () => choose("photos", images) }],
       rows: [{ label: t("plusAddFiles"), icon: "clip", testID: "plus-files", run: () => choose("files", picker) },
         { label: t("plusAddVideos"), icon: "playCircle", testID: "plus-videos", run: () => choose("videos", videos) },
-        { label: t("services"), icon: "plug", testID: "plus-services", disabled: keepingFiles(), run: () => { refocus = false; startMention(); } },
+        // Decision 0082: services (connectors and sites) need a computer, so This iPhone doesn't offer them.
+        ...state.settings?.features?.phone ? [] : [{ label: t("services"), icon: "plug" as const, testID: "plus-services", disabled: keepingFiles(), run: () => { refocus = false; startMention(); } }],
         // Decision 0062 (P1): the model, with the current one named; its sheet hands the keyboard back as "+" would have.
         { ...modelChoice(() => { refocus = false; const { current, disabled, change } = chatModel(); modelSheet(current, disabled, change, "plus-model", wasTyping ? textarea : null); }),
           disabled: keepingFiles() }] })
@@ -2898,7 +2921,7 @@ function renderComposer(id: number | null) {
         ...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "attach-camera", run: () => camera.click() }] : []),
         { label: t("photos"), icon: "image", testID: "attach-photos", run: () => photos.click() },
         { label: t("files"), icon: "clip", testID: "attach-files", run: () => picker.click() },
-        ...keepingFiles() ? [] : [{ label: t("services"), icon: "plug" as const, testID: "attach-services", run: () => startMention() },
+        ...keepingFiles() ? [] : [...state.settings?.features?.phone ? [] : [{ label: t("services"), icon: "plug" as const, testID: "attach-services", run: () => startMention() }],
           ...appShell() ? [(({ detail, ...choice }) => ({ ...choice, label: detail ? `${choice.label} · ${detail}` : choice.label, testID: "attach-model", separatorBefore: true }))(
             modelChoice(() => modelMenu(attachButton)))] : []],
       ], { className: "attach-menu", focus: document.activeElement !== textarea }) }, icon("plus", 22));
@@ -5085,7 +5108,8 @@ async function start() {
   openMuseInbox();
   void syncPush().catch(() => {});
   if (!document.querySelector("dialog[open]") && state.settings) firstRunPresentation = firstRun(updateComposer,
-    { workspace: state.settings.profile.name, host: state.settings.host.id });
+    state.settings.features?.phone ? { workspace: state.settings.profile.name, host: t("whereThisIPhoneName"), phone: true }
+      : { workspace: state.settings.profile.name, host: state.settings.host.id });
 }
 
 window.addEventListener("hashchange", () => { closePressMenu(); route(); });

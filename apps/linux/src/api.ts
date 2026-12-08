@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
-import { appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
+import { phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { machineURL } from "./host";
@@ -188,7 +188,9 @@ function events(host: Host, request: Request, device: DeviceInfo, url: URL) {
 async function settings(host: Host) {
   return { host: { id: host.hostID, version: host.version, ...appShellEnabled() ? { platform: process.platform } : {} }, profile: host.settings.profile, storage: join(host.paths.profiles, host.settings.profile.id, "files"), contentEpoch: host.contentEpoch,
     ...(quietDiscoveryAvailable() ? { quietDiscovery: quietDiscoveryEnabled(host.settings) } : {}),
-    ...(museParityEnabled() ? { features: { museParity: true, ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), ...(alwaysOnEnabled() ? { alwaysOn: true } : {}), ...(offlineCopyEnabled() ? { offlineCopy: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, secureStore: true, dataControls: true, connectors: true, permissions: true,
+    ...(museParityEnabled() ? { features: { museParity: true, ...(phoneHostEnabled() ? { phone: true } : {}), ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), ...(alwaysOnEnabled() ? { alwaysOn: true } : {}), ...(offlineCopyEnabled() ? { offlineCopy: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, dataControls: true, permissions: true,
+      // Decision 0082: connectors and saved passwords need a computer.
+      ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     defaultModel: host.defaultModel() ?? null, providers: host.providers.catalog(), custom: host.settings.custom ?? null,
@@ -536,9 +538,10 @@ async function settingsRoute(host: Host, request: Request, parts: string[]) {
     return json(await settings(host));
   }
   if (parts[0] === "providers" && parts[1] === customProviderID && method === "PUT") {
-    const body = await payload<{ baseUrl?: unknown; models?: unknown; name?: unknown; key?: unknown; images?: unknown }>(request);
+    const body = await payload<{ baseUrl?: unknown; models?: unknown; name?: unknown; key?: unknown; images?: unknown; tools?: unknown }>(request);
     const models = Array.isArray(body.models) ? body.models.map(String) : String(body.models ?? "").split(/[\n,]/);
-    await host.setCustomProvider({ baseUrl: String(body.baseUrl ?? ""), models, name: typeof body.name === "string" ? body.name : undefined, images: body.images === true },
+    await host.setCustomProvider({ baseUrl: String(body.baseUrl ?? ""), models, name: typeof body.name === "string" ? body.name : undefined, images: body.images === true,
+      ...(body.tools === false ? { tools: false } : {}) },
       typeof body.key === "string" ? body.key.trim() : undefined);
     if (typeof body.key === "string" && body.key.trim()) await host.providers.setKey(customProviderID, body.key);
     return json(await settings(host));
@@ -656,11 +659,24 @@ async function canvas(host: Host, request: Request, parts: string[], device: Dev
 }
 
 const lastLocalEntry = new WeakMap<Host, number>(), lastLocalConsole = new WeakMap<Host, number>();
+/** Decision 0082: the APIs of what needs a computer: the computer itself, browser pages and data, services, connectors, passwords and permissions for sites,
+ * folders, devices and pairing, and work that runs by itself. */
+const phoneRefused = new Set(["computer", "pages", "devices", "pair", "local-console", "local-entry", "local-workspace", "browser-extensions", "browser-data", "services",
+  "service-imports", "repositories", "secrets", "passwords", "permissions", "connectors", "mcp-oauth", "folders", "schedules", "watches"]);
+/** What pages read to draw themselves, answered on This iPhone as a Host without these answers them (nothing here, or not available). */
+const phoneNone: Record<string, unknown> = { pages: { pages: [] }, services: { services: [] }, schedules: { schedules: [] }, watches: { available: false } };
 export async function handleAPI(host: Host, request: Request, url: URL) {
   const parts = url.pathname.slice(5).split("/").filter(Boolean).map(decodeURIComponent);
   const [group, ...rest] = parts;
   try {
     if (group === "health" && request.method === "GET") return json({ ok: true });
+    // Decision 0082: what This iPhone's core doesn't have is refused with the reason, not a bare 404.
+    if (phoneHostEnabled() && phoneRefused.has(group ?? "")) {
+      if (request.method === "GET" && !rest.length && phoneNone[group!] !== undefined) return json(phoneNone[group!]);
+      // A page that asks for one of these on the phone shouldn't have; the warning names it.
+      console.warn(`phone refused ${request.method} /api/${parts.join("/")}`);
+      return problem(409, "This needs OpenOx on a computer.", "needs_computer");
+    }
     if (group === "push" && rest.join("/") === "worker.js" && request.method === "GET") return pushWorker();
     const device = await host.devices.authenticate(requestToken(request, host.browserCookieName));
     if (group === "session" && request.method === "GET") {

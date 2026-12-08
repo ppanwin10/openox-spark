@@ -57,6 +57,9 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         configuration.allowsInlineMediaPlayback = true
         #endif
         configuration.userContentController.addUserScript(WKUserScript(source: Self.bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        #if os(iOS)
+        if host.kind == .thisIPhone { configuration.setURLSchemeHandler(PhoneScheme.shared, forURLScheme: PhoneCore.scheme) }
+        #endif
         let view = WKWebView(frame: .zero, configuration: configuration)
         #if DEBUG && os(macOS)
         view.keepRenderingForAutomation()
@@ -145,7 +148,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         destinations.removeAll()
     }
 
-    private func owns(_ url: URL) -> Bool { HostAddress.sameOrigin(url, host.origin) }
+    private func owns(_ url: URL) -> Bool { host.owns(url) }
 
     private func owns(_ origin: WKSecurityOrigin) -> Bool {
         var components = URLComponents()
@@ -213,7 +216,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { navigationFailed(navigation, error) }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard !isPopup, !offline, let url = webView.url, owns(url) else { return }
+        guard !isPopup, !offline, host.kind != .thisIPhone, let url = webView.url, owns(url) else { return }
         // Decision 0081: after a live load, the Host's one-file page is kept up to date for opening without it.
         OfflineShell.refresh(host)
     }
@@ -358,6 +361,13 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         }
         #if os(iOS)
         if action == "haptic", let kind = body["kind"] as? String { Haptics.play(kind) }
+        // Decision 0082: on This iPhone, the page can open Add a Host, the model sheet, and Delete everything (which it has confirmed).
+        if host.kind == .thisIPhone, !isPopup {
+            if action == "connect-computer" { model.sheet = .add(.scan) }
+            if action == "phone-model" { model.sheet = .phoneModel }
+            if action == "phone-setup" { model.sheet = .phoneSetup }
+            if action == "phone-delete" { Task { await PhoneCore.shared.deleteEverything(model: model) } }
+        }
         #else
         if action == "app-zoom", !isPopup { setAppZoom(body["on"] as? Bool == true) }
         #endif
@@ -419,6 +429,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             haptic(kind) { handler.postMessage({ action: "haptic", kind: String(kind) }); },
             edgeToEdge(on) { handler.postMessage({ action: "edge-to-edge", on: on === true }); },\(appZoomScript)
             retry() { handler.postMessage({ action: "retry" }); },
+            connectComputer() { handler.postMessage({ action: "connect-computer" }); },
+            chooseModel() { handler.postMessage({ action: "phone-model" }); },
+            setUpComputer() { handler.postMessage({ action: "phone-setup" }); },
+            deleteEverything() { handler.postMessage({ action: "phone-delete" }); },
             offlineCopy(exists) { handler.postMessage({ action: "offline-copy", exists: exists === true }); },
             ...(window.webkit.messageHandlers.openoxNativeProbe ? { probe() { return window.webkit.messageHandlers.openoxNativeProbe.postMessage({}); } } : {}),
             ...(window.webkit.messageHandlers.openoxNativeFiles ? {

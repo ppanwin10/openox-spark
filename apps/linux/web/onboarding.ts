@@ -53,6 +53,9 @@ export const releases: Release[] = [
 
 const rows: [IconName, StringKey, StringKey][] = [["globe", "onboardingConnect", "onboardingConnectBody"], ["host", "onboardingYours", "onboardingYoursBody"],
   ["cube", "onboardingModel", "onboardingModelBody"]];
+// Decision 0082: on This iPhone, the same three things in the phone's terms.
+const phoneRows: [IconName, StringKey, StringKey][] = [["phone", "onboardingPhoneRuns", "onboardingPhoneRunsBody"],
+  ["host", "onboardingPhoneYours", "onboardingPhoneYoursBody"], ["cube", "onboardingModelPlain", "onboardingPhoneModelBody"]];
 
 const stored = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const store = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch {} };
@@ -72,7 +75,7 @@ export function openWhatsNew(shown: Release[] = releases, done?: () => void) {
   return view;
 }
 
-function openOnboarding(done: (() => void) | undefined, context: { workspace: string; host: string }) {
+function openOnboarding(done: (() => void) | undefined, context: { workspace: string; host: string; phone?: boolean }) {
   // Rich pages (decision 0041): the same disclosures in plain words.
   const plain = document.documentElement.hasAttribute("data-rich-pages");
   const k = (key: StringKey) => (plain ? `${key}Plain` : key) as StringKey;
@@ -81,15 +84,17 @@ function openOnboarding(done: (() => void) | undefined, context: { workspace: st
   const view = sheet({ testID: "onboarding", className: "onboarding-sheet", label: t(k("onboardingTitle")), onClose: () => { store("ox.onboarded", "1"); markSeen(); done?.(); } });
   view.dialog.append(h("div", { className: "onboarding" },
     h("h2", { className: "onboarding-title" }, t(k("onboardingTitle"))),
-    h("p", { className: "onboarding-context", "data-testid": "onboarding-workspace" }, t("workspaceContext", context)),
-    h("ul", { className: "onboarding-rows" }, ...rows.map(([name, title, body]) => h("li", { className: "onboarding-row" },
-      h("span", { className: "onboarding-icon" }, icon(name, 24)), h("div", { className: "onboarding-text" }, h("strong", {}, t(k(title))), h("span", {}, t(app && body === "onboardingConnectBody" ? "onboardingConnectBodyApp" : k(body))))))),
+    h("p", { className: "onboarding-context", "data-testid": "onboarding-workspace" }, t("workspaceContext", { workspace: context.workspace, host: context.host })),
+    h("ul", { className: "onboarding-rows" }, ...(context.phone ? phoneRows.map(([name, title, body]) => h("li", { className: "onboarding-row" },
+      h("span", { className: "onboarding-icon" }, icon(name, 24)), h("div", { className: "onboarding-text" }, h("strong", {}, t(title)), h("span", {}, t(body)))))
+      : rows.map(([name, title, body]) => h("li", { className: "onboarding-row" },
+        h("span", { className: "onboarding-icon" }, icon(name, 24)), h("div", { className: "onboarding-text" }, h("strong", {}, t(k(title))), h("span", {}, t(app && body === "onboardingConnectBody" ? "onboardingConnectBodyApp" : k(body)))))))),
     h("p", { className: "onboarding-note" }, t(k("onboardingNote"))),
     h("button", { type: "button", className: "button primary onboarding-start", "data-testid": "onboarding-start", onclick: () => view.close() }, t("getStarted"))));
   return view;
 }
 
-export function firstRun(done: (() => void) | undefined, context: { workspace: string; host: string }) {
+export function firstRun(done: (() => void) | undefined, context: { workspace: string; host: string; phone?: boolean }) {
   if (stored("ox.onboarded") !== "1") return openOnboarding(done, context);
   const seen = releases.findIndex(release => release.id === stored("ox.whatsNew"));
   const unseen = seen < 0 ? releases : releases.slice(0, seen);

@@ -56,6 +56,14 @@ export function whereLine(ready: Readiness, connection: Pick<Snapshot, "phase" |
     state ? h("span", { className: "where-state", "data-testid": "app-sidebar-where-state" }, ` · ${state}`) : null);
 }
 
+/** Decision 0082: on This iPhone, the line under the agent's name says where OpenOx runs, always. */
+export function phoneLine(open: () => void) {
+  return h("button", { type: "button", className: "app-sidebar-where", "data-testid": "app-sidebar-where", "data-state": "phone", onclick: open },
+    h("span", { className: "where-icon", "aria-hidden": "true" }, icon("phone", 13)),
+    h("span", { className: "where-on" }, h("span", { className: "where-computer", "data-testid": "app-sidebar-where-computer" }, t("whereThisIPhone"))),
+    h("span", { className: "where-state", "data-testid": "app-sidebar-where-state" }, ` · ${t("wherePhone")}`));
+}
+
 /** W4: where scheduled work runs; with "Make it always on" when the computer isn't. */
 export function runsOn(ready: Readiness | null = current): { text: string; fix: boolean } | null {
   if (!ready) return null;

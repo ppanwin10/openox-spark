@@ -16,6 +16,10 @@ enum AddMode: String, Identifiable, Sendable {
 enum AppSheet: Identifiable, Equatable {
     case add(AddMode)
     case hosts
+    #if os(iOS)
+    /// Decision 0082: choosing a model for This iPhone, and the "Set up a computer" guide.
+    case phoneModel, phoneSetup
+    #endif
     #if os(macOS)
     /// Decision 0080: "Keep OpenOx running?" when the Mac app first starts its Host.
     case keepRunning
@@ -25,6 +29,10 @@ enum AppSheet: Identifiable, Equatable {
         switch self {
         case .add(let mode): "add-\(mode.rawValue)"
         case .hosts: "hosts"
+        #if os(iOS)
+        case .phoneModel: "phone-model"
+        case .phoneSetup: "phone-setup"
+        #endif
         #if os(macOS)
         case .keepRunning: "keep-running"
         #endif

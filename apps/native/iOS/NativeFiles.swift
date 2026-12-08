@@ -50,7 +50,7 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
         components.host = security.host
         if security.port != 0 { components.port = security.port }
         // Only the Host's own page, in the main frame, may ask.
-        guard message.frameInfo.isMainFrame, let origin = components.url, HostAddress.sameOrigin(origin, host.origin),
+        guard message.frameInfo.isMainFrame, let origin = components.url, host.owns(origin),
               let body = message.body as? [String: Any] else { replyHandler(nil, "refused"); return }
         Task { @MainActor in
             switch body["action"] as? String {
@@ -306,8 +306,9 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
     /// POSTs the file from disk to `path` on the page's Host, with the page's cookies and headers: `{ status, body }`, or `{ status: 0, error }`.
     private func upload(id: String, path: String, headers: [String: String]) async -> [String: Any] {
         if picked[id] == nil { _ = restoreKept() }
-        guard let file = picked[id], let webView, let url = URL(string: path, relativeTo: host.origin)?.absoluteURL, HostAddress.sameOrigin(url, host.origin)
+        guard let file = picked[id], let webView, let url = URL(string: path, relativeTo: host.origin)?.absoluteURL, host.owns(url)
         else { return ["status": 0, "error": "That file is no longer available. Choose it again."] }
+        if host.kind == .thisIPhone { return await uploadToPhone(id: id, file: file, path: url.path() + (url.query().map { "?\($0)" } ?? ""), headers: headers) }
         var sent = false
         uploading.insert(id)
         // A kept file stays until it's sent (decision 0081), so a failed attempt can be made again; any other pick is used once.
@@ -338,6 +339,24 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
             return ["status": status, "body": String(decoding: data, as: UTF8.self)]
         } catch {
             Log.workspace.warning("native upload failed host=\(self.host.address, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+            return ["status": 0, "error": error.localizedDescription]
+        }
+    }
+
+    /// Decision 0082: on This iPhone, the file goes to the core in the app (as bytes: the page's scheme would drop a file body).
+    private func uploadToPhone(id: String, file: Picked, path: String, headers: [String: String]) async -> [String: Any] {
+        var sent = false
+        uploading.insert(id)
+        defer { uploading.remove(id); if sent || !kept.contains(id) { discard(id) } }
+        guard let data = try? Data(contentsOf: file.url, options: .mappedIfSafe) else { return ["status": 0, "error": "That file is no longer available. Choose it again."] }
+        do {
+            let (status, body) = try await PhoneCore.shared.request("POST", path, body: data, contentType: file.type,
+                                                                     headers: headers.filter { $0.key.lowercased().hasPrefix("x-openox-") })
+            sent = (200..<300).contains(status)
+            report(id: id, sent: Int64(data.count), total: Int64(data.count))
+            return ["status": status, "body": String(decoding: body, as: UTF8.self)]
+        } catch {
+            Log.workspace.warning("phone upload failed error=\(error.localizedDescription, privacy: .public)")
             return ["status": 0, "error": error.localizedDescription]
         }
     }

@@ -4,7 +4,8 @@ import { dirname, join } from "node:path";
 import type { ModelChoice } from "@openox/agent/linux";
 import type { OutsideConnection } from "./connections";
 
-export interface CustomProvider { baseUrl: string; models: string[]; name?: string; images?: boolean; contextWindow?: number }
+/** `tools: false`: the endpoint's models can't call tools, so their turns are plain chat (Apple's on-device model on This iPhone, decision 0082). */
+export interface CustomProvider { baseUrl: string; models: string[]; name?: string; images?: boolean; contextWindow?: number; tools?: boolean }
 export interface LocalMachine extends CustomProvider { id: string }
 export interface HostSettings {
   profile: { id: string; name: string };
@@ -132,6 +133,8 @@ export const appShellEnabled = () => richAnswersEnabled() && process.env.OPENOX_
 export const alwaysOnEnabled = () => appShellEnabled() && process.env.OPENOX_ALWAYS_ON === "1";
 /** Decision 0081: each device keeps an encrypted copy of what it has read, opens it when the Host can't be reached, and keeps queued messages (with files) across restarts. */
 export const offlineCopyEnabled = () => appShellEnabled() && process.env.OPENOX_OFFLINE_COPY === "1";
+/** Decision 0082: this Host is the core inside the iPhone app (This iPhone): no browser, computer, folders, connectors, devices or work that runs by itself. */
+export const phoneHostEnabled = () => process.env.OPENOX_PHONE_HOST === "1";
 
 export function defaultDataDirectory() {
   return process.env.OPENOX_HOST_DATA ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "openox-host");

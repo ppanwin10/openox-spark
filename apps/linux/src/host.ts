@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunOutcome, type StreamUpdate } from "@openox/agent/linux";
-import { type AppNavigation, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, localMachines, machinePrefix, withSendTimes, withoutMachine } from "./providers";
 import { MediaClient } from "./media";
@@ -12,7 +12,8 @@ import { BrowserManager } from "./vm/browser/manager";
 import type { VMContext, VMEvent } from "./vm/context";
 import { createVM } from "./vm/index";
 import { PageCalls } from "./page-calls";
-import { factories } from "./vm/modules";
+import { factories, phoneFactories } from "./vm/modules";
+import { NoBrowser } from "./vm/browser/none";
 import { allowTestOrigins } from "./vm/net";
 import type { LocalConnection } from "./connections";
 import { Computer, type Readiness } from "./computer";
@@ -176,7 +177,7 @@ export class Host {
       logs.warning("data-controls", "Confirmed content-operation storage is unavailable; content consumers and workers remain gated.");
       return host;
     }
-    host.browser = new BrowserManager({ userDataDir: join(root, "browser"), ownedRecovery: personalAgentEnabled(),
+    host.browser = phoneHostEnabled() ? new NoBrowser({ onChange: () => host.emit({ type: "pages" }), onWarning: message => logs.warning("browser", message) }) as unknown as BrowserManager : new BrowserManager({ userDataDir: join(root, "browser"), ownedRecovery: personalAgentEnabled(),
       ...(browserJobsEnabled() ? { extensions: () => new BrowserExtensions(join(root, "browser-extensions")).paths() } : {}),
       onChange: () => host.emit({ type: "pages" }), onWarning: message => logs.warning("browser", message) });
     await host.browser.prepare();
@@ -212,7 +213,7 @@ export class Host {
       continueChat: (id, text, follow) => host.submitTask(false, id, text, [], { continuation: true }, crypto.randomUUID(), undefined, undefined, undefined, { trusted: true, title: follow.title }),
       chatNotice: (id, notice) => host.profile.postNotice(id, notice),
     };
-    host.vm = await createVM(context, factories);
+    host.vm = await createVM(context, phoneHostEnabled() ? phoneFactories : factories);
     if (host.dataControls.pending) {
       host.contentPhase = "holding";
       try { await host.dataControls.recover(); }
@@ -229,7 +230,7 @@ export class Host {
       directTools: museParityEnabled(),
       evidenceOnly: evidenceOnlyEnabled(), researchPages: researchPagesEnabled(), priceSummary: priceSummaryEnabled(), sourceLabels: sourceLabelsEnabled(), readableQuotes: readableQuotesEnabled(), onePassChecks: onePassChecksEnabled(), lightLongChats: lightLongChatsLimit(), fewerTurns: fewerTurnsEnabled(), clearTools: clearToolsEnabled(), evidenceGoalChecks: evidenceGoalChecksEnabled(), renderedReads: renderedReadsEnabled(),
       agentInterpretation: agentInterpretationEnabled(), continuation: continuationEnabled(), browserJobs: browserJobsEnabled(), assistantVoice: assistantVoiceEnabled(), richAnswers: richAnswersEnabled(), quickAnswers: quickAnswersEnabled(), checkedSpaces: checkedSpacesEnabled(),
-      followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
+      phone: phoneHostEnabled(), plainModel: provider => host.providers.plain(provider), followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
       ...(learnedSkillsEnabled() ? { learnedSkills: true, renderPage: (url: string, code: string | undefined, signal: AbortSignal) => host.renderPage(url, code, signal) } : {}),
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => quietDiscoveryEnabled(host.settings) } } : {}),
@@ -585,7 +586,8 @@ export class Host {
       const previous = localMachines(this.settings).find(entry => entry.id === id);
       if (previous && previous.baseUrl !== baseUrl && !key) await this.providers.setKey(id, null).catch(() => {});
       const contextWindow = await servedContext(baseUrl, models, key || await this.providers.key(id));
-      machine = { baseUrl, models, ...(value.name?.trim() ? { name: value.name.trim().slice(0, 60) } : {}), ...(value.images ? { images: true } : {}), ...(contextWindow ? { contextWindow } : {}) };
+      machine = { baseUrl, models, ...(value.name?.trim() ? { name: value.name.trim().slice(0, 60) } : {}), ...(value.images ? { images: true } : {}), ...(contextWindow ? { contextWindow } : {}),
+        ...(value.tools === false ? { tools: false } : {}) };
     }
     const change: Partial<HostSettings> = !machine ? withoutMachine(this.settings, id) : id === customProviderID ? { custom: machine }
       : { machines: (this.settings.machines ?? []).some(entry => entry.id === id) ? this.settings.machines!.map(entry => entry.id === id ? { id, ...machine! } : entry) : [...this.settings.machines ?? [], { id, ...machine }] };

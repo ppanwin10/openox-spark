@@ -8,7 +8,13 @@ import VisionKit
 @main
 struct OpenOxApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel.shared
+    @State private var model: AppModel
+
+    init() {
+        // Before anything (the model, WebKit) starts JavaScriptCore.
+        PhoneCore.runLikeAnIPhone()
+        _model = State(initialValue: AppModel.shared)
+    }
 
     var body: some Scene {
         WindowGroup {

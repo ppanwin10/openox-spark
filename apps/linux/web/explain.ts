@@ -4,7 +4,7 @@ import { hostText, locale, spacedLatin, t, type StringKey } from "./i18n";
 /** Clear errors (owner request 2026-12-01): every failure reads as what happened in plain words, plus one way forward.
  * The original text is kept for "Technical details", never shown as the main message. */
 export type Cause = "offline" | "restarting" | "modelMissing" | "keyRejected" | "rateLimited" | "modelOffline" | "nothingNew"
-  | "speechMissing" | "changed" | "denied" | "notFound" | "input" | "generic";
+  | "speechMissing" | "changed" | "denied" | "notFound" | "input" | "needsComputer" | "generic";
 export type Fix = "retry" | "models" | "reload";
 export interface Explained { cause: Cause; title: string; body: string; fix?: Fix; detail: string }
 
@@ -22,6 +22,7 @@ const patterns: [RegExp, Cause][] = [
 const codes: Record<string, Cause> = {
   model_missing: "modelMissing", model_unavailable: "modelMissing", provider_auth: "keyRejected", provider_limit: "rateLimited",
   model_server_offline: "modelOffline", speech_unavailable: "speechMissing", conflict: "changed", permission_denied: "denied", not_found: "notFound",
+  needs_computer: "needsComputer",
 };
 const copy: Record<Cause, [StringKey, StringKey, Fix?]> = {
   offline: ["errOfflineTitle", "errOfflineBody", "retry"],
@@ -36,6 +37,7 @@ const copy: Record<Cause, [StringKey, StringKey, Fix?]> = {
   denied: ["errDeniedTitle", "errDeniedBody"],
   notFound: ["errNotFoundTitle", "errNotFoundBody", "reload"],
   input: ["errGenericTitle", "errGenericBody"],
+  needsComputer: ["errNeedsComputerTitle", "errNeedsComputerBody"],
   generic: ["errGenericTitle", "errGenericBody", "retry"],
 };
 

@@ -1,7 +1,8 @@
 import Foundation
 
 struct HostRecord: Codable, Identifiable, Hashable, Sendable {
-    enum Kind: String, Codable, Sendable { case thisMac, remote }
+    /// Decision 0082: `thisIPhone` is the Host inside the iPhone app, on the app's own scheme.
+    enum Kind: String, Codable, Sendable { case thisMac, remote, thisIPhone }
 
     let id: UUID
     var name: String
@@ -17,6 +18,12 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
     }
 
     var home: URL { origin.appending(path: "/") }
+
+    /// This iPhone's pages are on the app's own scheme; a computer's, on its origin.
+    func owns(_ url: URL) -> Bool {
+        if kind == .thisIPhone { return url.scheme?.lowercased() == "openox-local" && url.host(percentEncoded: false) == "app" }
+        return HostAddress.sameOrigin(url, origin)
+    }
 }
 
 nonisolated enum HostAddress {

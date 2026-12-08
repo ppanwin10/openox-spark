@@ -20,6 +20,10 @@ struct RootView: View {
             switch sheet {
             case .add(let mode): AddHostView(mode: mode)
             case .hosts: HostsView()
+            #if os(iOS)
+            case .phoneModel: PhoneModelView()
+            case .phoneSetup: SetUpComputerView { model.sheet = .add(.scan) }
+            #endif
             #if os(macOS)
             case .keepRunning: KeepRunningView()
             #endif
@@ -139,6 +143,20 @@ struct WorkspaceView: View {
 
     private func prepare() async {
         phase = .checking(nil)
+        #if os(iOS)
+        if host.kind == .thisIPhone {
+            phase = .checking(String(localized: "Starting OpenOx on this iPhone…"))
+            do {
+                try await PhoneCore.shared.start()
+                guard !Task.isCancelled else { return }
+                phase = .ready(model.takeNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: host.home))
+            } catch {
+                guard !Task.isCancelled else { return }
+                phase = .failed(error.localizedDescription)
+            }
+            return
+        }
+        #endif
         #if os(macOS)
         if host.kind == .thisMac {
             if let pending = model.takeNavigation(for: host) {

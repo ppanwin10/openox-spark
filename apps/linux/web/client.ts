@@ -44,6 +44,16 @@ let copy: CopyHooks | undefined;
 export function useCopy(hooks: CopyHooks) { copy = hooks; }
 const copyReads = /^\/api\/conversations(?:\/main|\/\d+)?$/;
 
+/** Decision 0082: the page is This iPhone's, served by the app on its own scheme. */
+export const onPhone = () => location.protocol === "openox-local:";
+/** WebKit drops a Blob, File or FormData request body sent to an app's own scheme, so on This iPhone it goes as bytes (FormData with its multipart type). */
+async function phoneBody(body: BodyInit | null | undefined, headers: Record<string, string>) {
+  if (!onPhone()) return body;
+  if (body instanceof FormData) { const encoded = new Response(body); headers["content-type"] = encoded.headers.get("content-type") ?? "multipart/form-data"; return await encoded.arrayBuffer(); }
+  if (body instanceof Blob) { if (body.type && !headers["content-type"]) headers["content-type"] = body.type; return await body.arrayBuffer(); }
+  return body;
+}
+
 export async function api<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, ...rest } = init, method = (init.method ?? "GET").toUpperCase();
   if (copy?.offline()) {
@@ -62,12 +72,12 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
   if (method !== "GET" && method !== "HEAD" && hostAway()) throw new HostAwayError();
   const keep = method === "GET" && appShellOn() && pageReads.test(path);
   const copied = method === "GET" && (pageReads.test(path) || copyReads.test(path)) && copy?.kept(path) === true;
-  const response = await fetch(path, { ...rest, credentials: "same-origin",
-    headers: { ...(contentEpoch === undefined ? {} : { "x-openox-content-epoch": String(contentEpoch) }),
-      ...(document.documentElement.hasAttribute("data-proactive") && init.method === "POST" && /^\/api\/conversations\/\d+\/(?:messages|rerun)$/.test(path)
-        ? { "x-openox-time-zone": Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
-      ...(json === undefined ? {} : { "content-type": "application/json" }), ...rest.headers },
-    body: json === undefined ? rest.body : JSON.stringify(json) }).catch((error: unknown) => {
+  const headers: Record<string, string> = { ...(contentEpoch === undefined ? {} : { "x-openox-content-epoch": String(contentEpoch) }),
+    ...(document.documentElement.hasAttribute("data-proactive") && init.method === "POST" && /^\/api\/conversations\/\d+\/(?:messages|rerun)$/.test(path)
+      ? { "x-openox-time-zone": Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
+    ...(json === undefined ? {} : { "content-type": "application/json" }), ...rest.headers as Record<string, string> | undefined };
+  const sent = json === undefined ? await phoneBody(rest.body, headers) : JSON.stringify(json);
+  const response = await fetch(path, { ...rest, credentials: "same-origin", headers, body: sent }).catch((error: unknown) => {
     if ((keep && lastReads.has(path) || copied) && isNetworkError(error)) return null;
     if (typeof error === "object" && error) failedMethods.set(error, method);
     throw error;
@@ -102,7 +112,9 @@ export const hostUpdate = () => newerBuild;
 export const buildNamed = () => !!loadedBuild;
 export const noteHostBuild = (response: Response) => noteBuild(response.headers.get("x-openox-web"));
 
-export function uploadFile<T>(path: string, file: Blob, progress: (fraction: number) => void): Promise<T> {
+export async function uploadFile<T>(path: string, file: Blob, progress: (fraction: number) => void): Promise<T> {
+  // Decision 0082: on This iPhone, the file goes as bytes (see phoneBody).
+  const body = onPhone() ? await file.arrayBuffer() : file;
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open("POST", path);
@@ -115,7 +127,8 @@ export function uploadFile<T>(path: string, file: Blob, progress: (fraction: num
       else resolve(body as T);
     });
     request.addEventListener("loadend", () => reject(new TypeError("Failed to fetch")));
-    request.send(file);
+    if (body !== file && file.type) request.setRequestHeader("content-type", file.type);
+    request.send(body);
   });
 }
 
@@ -642,6 +655,8 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   /** Decision 0081 (build 12): the app checks the Host now and opens the live workspace if it answers; and whether this Host has a copy on the device. */
   retry?(): void; offlineCopy?(exists: boolean): void;
   /** Decision 0081 (build 12): a pick kept for a waiting message across restarts (true, or why not), and what's kept. */
-  keep?(id: string): Promise<true | string>; kept?(): Promise<(NativeFile & { at?: number })[]> };
+  keep?(id: string): Promise<true | string>; kept?(): Promise<(NativeFile & { at?: number })[]>;
+  /** Decision 0082: on This iPhone, Add a Host (scan), the "Set up a computer" guide, the model sheet, and Delete everything (after the page's confirm). */
+  connectComputer?(): void; setUpComputer?(): void; chooseModel?(): void; deleteEverything?(): void };
 /** Decision 0046: the native OpenOx app's bridge; null in a browser. */
 export const nativeShell = () => (window as Window & { openoxNative?: NativeShell }).openoxNative ?? null;

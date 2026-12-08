@@ -44,6 +44,31 @@ const bridge = (call: ScriptCall, clock: ExecutionClock) => ({
   },
 });
 
+type RealmResult = { ok: true; value: unknown; output: { type: "text"; text: string }[] }
+  | { ok: false; error: { kind: "script" | "aborted"; name?: string; message: string; stack?: string }; output: { type: "text"; text: string }[] };
+/**
+ * Decision 0082: This iPhone's core has no worker threads or WebAssembly sandbox, so there the Host's own scripts (a direct tool's generated source; the
+ * model's code is never run there, since the phone offers no `execute` tool) run in the core's realm, with the same `ox` bridge, output and limits.
+ */
+async function ownRealm(code: string, global: ReturnType<typeof bridge>, signal: AbortSignal): Promise<RealmResult> {
+  const output: { type: "text"; text: string }[] = [];
+  const print = (...values: unknown[]) => { output.push({ type: "text", text: values.map(value => typeof value === "string" ? value : JSON.stringify(value)).join(" ") }); };
+  const console = { log: print, info: print, warn: print, error: print, debug: print };
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...args: unknown[]) => Promise<unknown>;
+  let stop: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => { stop = () => reject(new Error("aborted")); if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true }); });
+  try {
+    const run = new AsyncFunction(global.name, "console", code);
+    const value = await Promise.race([run((...args: unknown[]) => global.execute(args, { signal }), console), aborted]);
+    return { ok: true, value, output };
+  } catch (error) {
+    if (signal.aborted) return { ok: false, error: { kind: "aborted", message: "aborted" }, output };
+    // The error itself, not its stack: JavaScriptCore's stack has only frames (no "Name: message"), and they're the core's minified code.
+    const failure = error instanceof Error ? error : new Error(String(error));
+    return { ok: false, error: { kind: "script", name: failure.name, message: failure.message }, output };
+  } finally { if (stop) signal.removeEventListener("abort", stop); }
+}
+
 export async function evaluateScript(source: string, input: unknown, contracts: Record<string, unknown>, call: ScriptCall, clock: ExecutionClock, signal: AbortSignal) {
   const sandbox = new CodemodeSandbox({ timeoutMs: Infinity, memoryLimitBytes: 128 * 1024 * 1024, globals: [bridge(call, clock)] });
   try {
@@ -57,7 +82,7 @@ export async function evaluateScript(source: string, input: unknown, contracts: 
   } finally { await sandbox.close(); }
 }
 
-export async function runScript(source: string, contracts: Record<string, unknown>, call: ScriptCall, signal: AbortSignal | undefined, limits: ScriptLimits) {
+export async function runScript(source: string, contracts: Record<string, unknown>, call: ScriptCall, signal: AbortSignal | undefined, limits: ScriptLimits, inRealm = false) {
   const controller = new AbortController();
   const stop = () => controller.abort();
   signal?.addEventListener("abort", stop, { once: true });
@@ -78,9 +103,10 @@ export async function runScript(source: string, contracts: Record<string, unknow
     const now = Date.now();
     if (now - started - waited - (since === undefined ? 0 : now - since) > limits.activeMs) { timedOut = true; controller.abort(); }
   }, 250);
-  const sandbox = new CodemodeSandbox({ timeoutMs: Infinity, memoryLimitBytes: 256 * 1024 * 1024, globals: [bridge(call, clock)] });
+  const sandbox = inRealm ? undefined : new CodemodeSandbox({ timeoutMs: Infinity, memoryLimitBytes: 256 * 1024 * 1024, globals: [bridge(call, clock)] });
   try {
-    const result = await sandbox.execute(prelude(contracts) + source, { signal: controller.signal });
+    const result = sandbox ? await sandbox.execute(prelude(contracts) + source, { signal: controller.signal })
+      : await ownRealm(prelude(contracts) + source, bridge(call, clock), controller.signal);
     const lines = result.output.flatMap(item => item.type === "text" ? [item.text] : []);
     if (result.ok && result.value !== undefined) lines.push(typeof result.value === "string" ? result.value : JSON.stringify(result.value, null, 2));
     if (!result.ok) {
@@ -96,6 +122,6 @@ export async function runScript(source: string, contracts: Record<string, unknow
   } finally {
     clearInterval(watchdog);
     signal?.removeEventListener("abort", stop);
-    await sandbox.close();
+    await sandbox?.close();
   }
 }
