@@ -104,6 +104,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             self.files = files
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeFiles.handlerName, contentWorld: .page)
             view.configuration.userContentController.addScriptMessageHandler(files, contentWorld: .page, name: NativeFiles.handlerName)
+            // Decision 0083 (part 2): only This iPhone's page lists the computers it can join.
+            view.configuration.userContentController.removeScriptMessageHandler(forName: NativeCombine.handlerName, contentWorld: .page)
+            if host.kind == .thisIPhone {
+                view.configuration.userContentController.addScriptMessageHandler(NativeCombine(host: host), contentWorld: .page, name: NativeCombine.handlerName)
+            }
             #endif
         }
         #if DEBUG
@@ -415,10 +420,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
 
     private static var bridgeScript: String {
         #if os(iOS)
-        let platform = "ios", appZoomScript = ""
+        let platform = "ios", platformScript = ""
         #else
         let platform = "macos"
-        let appZoomScript = "\n            appZoom(on) { handler.postMessage({ action: \"app-zoom\", on: on === true }); },"
+        let platformScript = "\n            appZoom(on) { handler.postMessage({ action: \"app-zoom\", on: on === true }); },"
         #endif
         return """
         (() => {
@@ -427,7 +432,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
           const shell = Object.freeze({ platform: "\(platform)", version: "\(version)", showHosts() { handler.postMessage({ action: "hosts" }); },
             fullControl(on) { handler.postMessage({ action: "full-control", on: on === true }); },
             haptic(kind) { handler.postMessage({ action: "haptic", kind: String(kind) }); },
-            edgeToEdge(on) { handler.postMessage({ action: "edge-to-edge", on: on === true }); },\(appZoomScript)
+            edgeToEdge(on) { handler.postMessage({ action: "edge-to-edge", on: on === true }); },\(platformScript)
             retry() { handler.postMessage({ action: "retry" }); },
             connectComputer() { handler.postMessage({ action: "connect-computer" }); },
             chooseModel() { handler.postMessage({ action: "phone-model" }); },
@@ -440,7 +445,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
               upload(id, path, headers) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "upload", id: String(id), path: String(path), headers: headers || {} }); },
               discard(id) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "discard", id: String(id) }); },
               keep(id) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "keep", id: String(id) }); },
-              kept() { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "kept" }); } } : {}) });
+              kept() { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "kept" }); } } : {}),
+            ...(window.webkit.messageHandlers.openoxNativeCombine ? {
+              combineTargets() { return window.webkit.messageHandlers.openoxNativeCombine.postMessage({ action: "list" }); },
+              combine(id) { return window.webkit.messageHandlers.openoxNativeCombine.postMessage({ action: "start", id: String(id) }); } } : {}) });
           Object.defineProperty(window, "\(bridgeName)", { value: shell, writable: false, configurable: false });
         })();
         """

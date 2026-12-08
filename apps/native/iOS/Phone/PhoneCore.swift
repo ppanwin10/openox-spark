@@ -27,7 +27,9 @@ final class PhoneCore {
                         "OPENOX_AGENT_INTERPRETATION", "OPENOX_AGENT_PRESENCE", "OPENOX_ASSISTANT_VOICE", "OPENOX_CLEAR_STATUS", "OPENOX_CLEAR_TOOLS", "OPENOX_DATE_HINTS",
                         "OPENOX_EVIDENCE_ONLY", "OPENOX_IMPLICIT_PLANNING", "OPENOX_IMPLICIT_PUBLIC_READS", "OPENOX_LIGHT_LONG_CHATS", "OPENOX_MEMORY_REMEMBER",
                         "OPENOX_NONBLOCKING_HANDOFFS", "OPENOX_ONE_PASS_CHECKS", "OPENOX_PRICE_SUMMARY", "OPENOX_QUICK_ANSWERS", "OPENOX_READABLE_QUOTES",
-                        "OPENOX_SHOPPING", "OPENOX_SOURCE_LABELS", "OPENOX_GOAL_SOFT_BUDGET", "OPENOX_CHECKED_SPACES"]
+                        "OPENOX_SHOPPING", "OPENOX_SOURCE_LABELS", "OPENOX_GOAL_SOFT_BUDGET", "OPENOX_CHECKED_SPACES",
+                        // Decision 0083 (part 2): its package, which the app sends to a computer it joins.
+                        "OPENOX_COMBINE"]
 
     /// An app's own JavaScriptCore never gets a JIT on an iPhone, so in the Simulator the core runs without one too. With the Simulator's JIT, the core
     /// crashed in JavaScriptCore (a long string's part was gone when it was read), and it would hide how fast the core runs on a phone. Call at launch,

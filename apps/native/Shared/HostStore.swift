@@ -21,10 +21,12 @@ final class HostStore {
         file = directory.appending(path: "hosts.json")
         if let data = try? Data(contentsOf: file), let saved = try? Self.decoder.decode([HostRecord].self, from: data) { hosts = saved }
         let remembered = UserDefaults.standard.string(forKey: selectionKey).flatMap(UUID.init(uuidString:))
-        selectedID = hosts.contains { $0.id == remembered } ? remembered : hosts.first?.id
+        selectedID = visible.contains { $0.id == remembered } ? remembered : visible.first?.id
     }
 
-    var selected: HostRecord? { hosts.first { $0.id == selectedID } }
+    /// Decision 0083 (part 2): the Hosts the person can open. This iPhone put away (the backup, or the archive) isn't one of them.
+    var visible: [HostRecord] { hosts.filter { $0.putAway == nil } }
+    var selected: HostRecord? { visible.first { $0.id == selectedID } }
     var thisMac: HostRecord? { hosts.first { $0.kind == .thisMac } }
     var thisIPhone: HostRecord? { hosts.first { $0.kind == .thisIPhone } }
 
@@ -50,6 +52,14 @@ final class HostStore {
         return record
     }
 
+    /// Decision 0083 (part 2): what This iPhone is (put away or in use) and what was chosen for a computer. Putting the open Host away opens another.
+    func update(_ id: UUID, _ change: (inout HostRecord) -> Void) {
+        guard let index = hosts.firstIndex(where: { $0.id == id }) else { return }
+        change(&hosts[index])
+        save()
+        if selected == nil { select(visible.first?.id) }
+    }
+
     func rename(_ id: UUID, to name: String) {
         guard let index = hosts.firstIndex(where: { $0.id == id }), hosts[index].name != name else { return }
         hosts[index].name = name
@@ -58,7 +68,7 @@ final class HostStore {
 
     func remove(_ id: UUID) {
         hosts.removeAll { $0.id == id }
-        if selectedID == id { select(hosts.first?.id) }
+        if selectedID == id { select(visible.first?.id) }
         save()
     }
 

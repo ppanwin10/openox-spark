@@ -16,7 +16,7 @@
 // - GET    /api/combine/labels                    the goals an import added, for their "From iPhone" label while it can be undone (chats carry theirs)
 // The imports are content (Data controls exports them and Reset clears them): vm/state/combine-imports.json. What's staged, with the device's manifest, is
 // in vm/combine-staging/<import> (outside what Data controls reads, so a large chat can't hold it up) until the commit, Cancel, 24 hours or Reset.
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { OxError, type ImportedFrom, type ModelChoice } from "@openox/agent/linux";
 import { appNavigationOf, readJSON, writeJSON, type AppNavigation } from "../config";
@@ -108,6 +108,17 @@ export const combineModule: VMFactory = (context: VMContext) => {
   const busyWith = async <T>(work: () => Promise<T>) => { working++; try { return await work(); } finally { working--; } };
   const chatFile = (id: string, item: string) => join(staging(id), `${Buffer.from(item).toString("base64url")}.conversation`);
   const skillFile = (id: string, item: string) => join(staging(id), `${Buffer.from(item).toString("base64url")}.skill`);
+  /** A staged item is written whole or not at all (part 2: a computer can stop while a device sends): under its own name only once it's all there. */
+  const stage = async (file: string, data: Uint8Array) => {
+    const part = `${file}.${crypto.randomUUID()}.part`;
+    try {
+      await writeFile(part, data, { mode: 0o600 });
+      await rename(part, file);
+    } catch (error) {
+      await rm(part, { force: true });
+      throw error;
+    }
+  };
   /** A skill's name that's free here: its own, else "{name}-from-iphone" (the device's kind), then "-2", "-3". */
   const freeName = (name: string, kind: string, taken: ReadonlySet<string>) => {
     if (!taken.has(name)) return name;
@@ -142,10 +153,12 @@ export const combineModule: VMFactory = (context: VMContext) => {
       && candidate.data.type === "memory").map(candidate => candidate.data.type === "memory" ? candidate.data.text : "");
     const used = chats.filter(chat => chat.lastActivity !== null);
     // 0068's 5.4: empty also means the agent is the one OpenOx starts with, so Move never replaces an agent the person set up here.
-    const agent = await agentHere();
-    return { chats, used, memory, goals, todos, reviewing, agent, empty: !used.length && !memory.length && !goals.length && !todos.length && !agent.setUp };
+    const agent = await agentHere(), skills = (await profileSkillNames(profile())).length;
+    return { chats, used, memory, goals, todos, reviewing, agent, skills, empty: !used.length && !memory.length && !goals.length && !todos.length && !agent.setUp };
   };
-  const counts = (value: Awaited<ReturnType<typeof inventory>>) => ({ chats: value.used.length, memories: value.memory.length, goals: value.goals.length, todos: value.todos.length });
+  // For the device's choice screen (part 2): what this computer has, beside what the device has.
+  const counts = (value: Awaited<ReturnType<typeof inventory>>) => ({ chats: value.used.length, memories: value.memory.length, goals: value.goals.length, todos: value.todos.length,
+    skills: value.skills });
   // An Undo or Cancel not yet finished holds new imports back too: they'd find its items still here.
   const busy = async (host?: string) => Object.values(await load()).find(record => ["staging", "committing", "undoing", "cancelling"].includes(record.state)
     && (host === undefined || record.device.host !== host));
@@ -213,7 +226,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
 
   const record = async (id: string) => {
     const found = (await load())[id];
-    if (!found) throw new HTTPError(404, "That import isn't on this computer.");
+    // Its own code: a device tells "not on this computer" (gone, as after a Reset) from a computer without combining, whose 404 has none.
+    if (!found) throw new HTTPError(404, "That import isn't on this computer.", "combine_unknown");
     return found;
   };
   const mine = (found: ImportRecord, owner?: string) => { if (owner !== undefined && found.caller !== owner) throw new HTTPError(403, "Another device started this import."); };
@@ -223,6 +237,28 @@ export const combineModule: VMFactory = (context: VMContext) => {
     return { chats: found.plan.chats.filter(item => !skipped.chats.has(item) && !staged.has(`${Buffer.from(item).toString("base64url")}.conversation`)),
       keys: found.plan.keys.filter(provider => !skipped.keys.has(provider) && !keys.get(found.id)?.has(provider)),
       skills: (found.plan.skills ?? []).filter(item => !skipped.skills.has(item) && !staged.has(`${Buffer.from(item).toString("base64url")}.skill`)) };
+  };
+  /** What arrived, read once more before a commit starts: an item that doesn't read back (spoiled on the disk, or from before staged items were written
+   * whole) is dropped, so it's missing again and the device sends it again. */
+  const dropSpoiled = async (found: ImportRecord) => {
+    const skipped = { chats: new Set(found.plan.skip?.chats ?? []), skills: new Set(found.plan.skip?.skills ?? []) };
+    const listed = found.plan.skills?.length ? (await manifestOf(found)).items : [];
+    let dropped = 0;
+    const check = async (file: string, read: (data: Uint8Array) => void) => {
+      const data = await readFile(file).catch(() => undefined);
+      if (!data) return;
+      try { read(new Uint8Array(data)); } catch { await rm(file, { force: true }); dropped++; }
+    };
+    for (const item of found.plan.chats) if (!skipped.chats.has(item)) await check(chatFile(found.id, item), data => { readConversationPackage(data); });
+    for (const item of found.plan.skills ?? []) {
+      if (skipped.skills.has(item)) continue;
+      const entry = listed.find((value): value is SkillItem => value.kind === "skill" && value.id === item);
+      await check(skillFile(found.id, item), data => {
+        const skill = decodeSkillPackage(data);
+        if (!entry || skill.name !== entry.name || skillFingerprint(skill) !== entry.fingerprint) throw new Error("Not the skill the preview listed");
+      });
+    }
+    if (dropped) context.logs.warning("combine", `staged items dropped import=${found.id} count=${dropped}`);
   };
   const stateOf = async (found: ImportRecord) => ({ import: found.id, state: found.state, device: found.device, mode: found.plan.mode,
     ...found.state === "staging" ? { missing: await missing(found) } : {}, ...found.receipt ? { receipt: found.receipt } : {},
@@ -747,7 +783,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
           if (!found.plan.chats.includes(item)) throw new HTTPError(404, "That chat isn't part of this import.");
           readConversationPackage(data);
           await mkdir(staging(id), { recursive: true, mode: 0o700 });
-          await writeFile(chatFile(id, item), data, { mode: 0o600 });
+          await stage(chatFile(id, item), data);
           found.touchedAt = Date.now();
           await save();
           return { staged: item };
@@ -767,7 +803,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
           // Only the skill the preview listed: its name and its steps.
           if (!listed || skill.name !== listed.name || skillFingerprint(skill) !== listed.fingerprint) throw new HTTPError(400, "This isn't the skill the preview listed.");
           await mkdir(staging(id), { recursive: true, mode: 0o700 });
-          await writeFile(skillFile(id, item), data, { mode: 0o600 });
+          await stage(skillFile(id, item), data);
           found.touchedAt = Date.now();
           await save();
           return { staged: item };
@@ -813,10 +849,12 @@ export const combineModule: VMFactory = (context: VMContext) => {
         const body = await payload<{ upcoming?: unknown }>(request);
         return json(await serial(async () => {
         const found = await record(id);
-        if (found.state !== "committing") mine(found, owner);
+        // What became of it answers any paired device (the one that started it may have been paired again since); only a staging import is its own.
         if (found.state === "committed" && found.receipt) return found.receipt;
         if (found.state !== "staging" && found.state !== "committing") throw new HTTPError(409, found.state === "expired" ? "Start again" : "This import can't be committed.", "combine_state");
+        if (found.state === "staging") mine(found, owner);
         if (found.state === "staging") {
+          await dropSpoiled(found);
           const left = await missing(found);
           if (left.chats.length || left.keys.length || left.skills.length) {
             throw new HTTPError(409, `Not everything has arrived yet: ${left.chats.length} chats, ${left.skills.length} skills, ${left.keys.length} keys.`, "combine_missing");
@@ -840,7 +878,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
           return { import: id, state: found.state, removed: result.removed, kept: plan.stays, reminders: result.reminders };
         }
         if (found.state === "staging") {
-          mine(found, owner);
+          // Any paired device can cancel it too, so a device paired again (or gone) doesn't hold the computer for a day.
           found.state = "cancelled";
           keys.delete(id);
           await rm(staging(id), { recursive: true, force: true });

@@ -19,6 +19,8 @@ enum AppSheet: Identifiable, Equatable {
     #if os(iOS)
     /// Decision 0082: choosing a model for This iPhone, and the "Set up a computer" guide.
     case phoneModel, phoneSetup
+    /// Decision 0083 (part 2): This iPhone joining a computer (the flow is CombineCenter's).
+    case combine
     #endif
     #if os(macOS)
     /// Decision 0080: "Keep OpenOx running?" when the Mac app first starts its Host.
@@ -32,6 +34,7 @@ enum AppSheet: Identifiable, Equatable {
         #if os(iOS)
         case .phoneModel: "phone-model"
         case .phoneSetup: "phone-setup"
+        case .combine: "combine"
         #endif
         #if os(macOS)
         case .keepRunning: "keep-running"
@@ -115,6 +118,10 @@ final class AppModel {
         let record = store.upsert(origin: invitation.origin, name: session.host.id, kind: .remote,
                                   connectionID: session.host.connectionId, caFingerprint: invitation.caFingerprint)
         open(invitation.pairingURL, in: record)
+        #if os(iOS)
+        // Decision 0083 (part 2): once it's paired, This iPhone's data is offered to it.
+        CombineCenter.shared.watchPairing(record)
+        #endif
         return record
     }
 

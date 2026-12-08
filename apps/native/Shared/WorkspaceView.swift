@@ -4,6 +4,9 @@ import WebKit
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    #endif
 
     var body: some View {
         @Bindable var model = model
@@ -23,6 +26,7 @@ struct RootView: View {
             #if os(iOS)
             case .phoneModel: PhoneModelView()
             case .phoneSetup: SetUpComputerView { model.sheet = .add(.scan) }
+            case .combine: if let flow = CombineCenter.shared.flow { CombineSheet(flow: flow) }
             #endif
             #if os(macOS)
             case .keepRunning: KeepRunningView()
@@ -32,6 +36,9 @@ struct RootView: View {
         .sheet(item: $model.popup) { PopupSheet(popup: $0) }
         #if os(iOS)
         .sheet(item: $model.download) { DownloadSheet(file: $0) }
+        // Decision 0083 (part 2): a copy that didn't finish, a pairing still watched, the backup's end and Undo on the computer, at launch and on return.
+        .task { await CombineCenter.shared.activated() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await CombineCenter.shared.activated() } } }
         #endif
     }
 }

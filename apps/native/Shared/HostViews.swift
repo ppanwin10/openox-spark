@@ -418,7 +418,7 @@ struct HostsView: View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(model.store.hosts) { host in
+                    ForEach(model.store.visible) { host in
                         Button {
                             model.store.select(host.id)
                             dismiss()
@@ -441,6 +441,10 @@ struct HostsView: View {
                     Button { model.sheet = .add(.scan) } label: { Label(String(localized: "Add a Host"), systemImage: "plus") }
                         .accessibilityIdentifier("hosts.add")
                 }
+                #if os(iOS)
+                // Decision 0083 (part 2): This iPhone put away (the backup, or the archive).
+                PutAwaySection()
+                #endif
             }
             .navigationTitle(String(localized: "Hosts"))
             #if os(iOS)
@@ -462,6 +466,10 @@ struct HostsView: View {
             } message: {
                 Text(String(localized: "This signs this app out of \(removing?.name ?? ""). The device stays paired on the Host until you remove it there."))
             }
+            #if os(iOS)
+            // Decision 0083 (part 2): On this iPhone's Export, presented from this sheet's stack (a List row isn't a steady place to present from).
+            .sheet(item: Binding(get: { CombineCenter.shared.exported }, set: { CombineCenter.shared.exported = $0 })) { DownloadSheet(file: $0) }
+            #endif
         }
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 360)

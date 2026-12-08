@@ -70,7 +70,8 @@ export async function packageManifest(context: VMContext, device: { name: string
   const identity = await profile.identity.get(), documents = await agentDocuments(context);
   const navigation = context.settings().appNavigation, model = context.defaultModel();
   return {
-    version: combineVersion, device: { host: context.hostID, name: device.name, kind: device.kind }, createdAt: new Date().toISOString(),
+    // The device is its install: every iPhone's core has the same Host ID, and its Profile's ID tells them apart (part 2).
+    version: combineVersion, device: { host: `${context.hostID}:${context.settings().profile.id}`, name: device.name, kind: device.kind }, createdAt: new Date().toISOString(),
     identity: { name: identity.name, custom: nameSetUp(identity.name) || soulSetUp(documents.soul) || descriptionSetUp(documents.description),
       soul: soulSetUp(documents.soul) ? documents.soul : null, description: descriptionSetUp(documents.description) ? documents.description : null },
     // A built-in provider's model only: Apple's model (and any other custom endpoint) belongs to this device.

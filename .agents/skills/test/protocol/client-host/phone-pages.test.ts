@@ -13,9 +13,11 @@ const shots = process.env.OPENOX_TEST_ARTIFACTS;
 const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
 const coreSource = await readFile(join(ROOT, "apps/native/iOS/Phone/PhoneCore.swift"), "utf8"), gatesAt = coreSource.indexOf("static let gates = ");
 const phoneGates = [...coreSource.slice(gatesAt, coreSource.indexOf("]", gatesAt)).matchAll(/"([A-Z_]+)"/g)].map(match => match[1]!);
-type Calls = { connect: number; setUp: number; model: number; deleted: number; hosts: number };
+type Calls = { connect: number; setUp: number; model: number; deleted: number; hosts: number; combine: string[] };
+/** `computers`: the app's paired computers (decision 0083, part 2); without it, the bridge is an app from before part 2. */
+type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; onboarded?: boolean; computers?: { id: string; name: string }[] };
 type Phone = { host: Host; origin: string; browser: Browser; api(path: string, method?: string, body?: unknown): Promise<Response>;
-  open(options?: { language?: "en" | "zh"; dark?: boolean; hash?: string; onboarded?: boolean }): Promise<Page> };
+  open(options?: OpenOptions): Promise<Page> };
 
 async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>) {
   const env: Record<string, string> = { ...Object.fromEntries(phoneGates.map(key => [key, "1"])), OPENOX_PHONE_HOST: phone ? "1" : "0", OPENOX_PAIR_PAGE: "0",
@@ -60,17 +62,18 @@ async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>) 
     // This iPhone's own device, as the core opens it (pairing and the local workspace entry need a computer).
     const session = await host.devices.openWorkspace(host.devices.createWorkspaceGrant().grant, undefined as never, "This iPhone");
     const cookie = `${host.browserCookieName}=${session.token}`;
-    const open = async (options: { language?: "en" | "zh"; dark?: boolean; hash?: string; onboarded?: boolean } = {}) => {
+    const open = async (options: OpenOptions = {}) => {
       const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "block",
         locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light" });
       // The iPhone app's bridge on This iPhone: records each call.
-      await context.addInitScript(() => {
-        const calls = { connect: 0, setUp: 0, model: 0, deleted: 0, hosts: 0 };
+      await context.addInitScript((computers?: { id: string; name: string }[]) => {
+        const calls = { connect: 0, setUp: 0, model: 0, deleted: 0, hosts: 0, combine: [] as string[] };
         Object.defineProperty(window, "__native", { value: calls });
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() { calls.hosts++; }, haptic() {}, edgeToEdge() {},
-          connectComputer() { calls.connect++; }, setUpComputer() { calls.setUp++; }, chooseModel() { calls.model++; }, deleteEverything() { calls.deleted++; } }),
+          connectComputer() { calls.connect++; }, setUpComputer() { calls.setUp++; }, chooseModel() { calls.model++; }, deleteEverything() { calls.deleted++; },
+          ...computers ? { combineTargets: async () => computers, combine: async (id: string) => { calls.combine.push(id); return true; } } : {} }),
           writable: false, configurable: false });
-      });
+      }, options.computers);
       const [name, ...value] = cookie.split("=");
       await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
       if (options.onboarded !== false) await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
@@ -188,6 +191,49 @@ test("Phone pages WR-31 (decision 0082): Settings › Where OpenOx runs shows Th
     }
   });
 }, 60_000);
+
+test("Phone pages WR-51/WR-63 (decision 0083, part 2): Where OpenOx runs offers Combine This iPhone into each paired computer, and the core has its package", async () => {
+  await fixture(true, async ({ open, api }) => {
+    // WR-63: the phone core runs with the app's gates, so its package routes answer.
+    expect(phoneGates).toContain("OPENOX_COMBINE");
+    const manifest = await api("/api/combine/package?name=Percy%27s%20iPhone&kind=iPhone");
+    expect(manifest.status).toBe(200);
+    expect(await manifest.json()).toMatchObject({ version: 1, device: { name: "Percy's iPhone", kind: "iPhone" } });
+    const computers = [{ id: "3F2C7A9E-0000-4000-8000-000000000001", name: "Percy's MacBook Pro" }, { id: "3F2C7A9E-0000-4000-8000-000000000002", name: "Studio" }];
+    for (const language of ["en", "zh"] as const) {
+      const page = await open({ language, dark: language === "zh", computers });
+      await openSettings(page);
+      await page.getByTestId("settings-tab-general").tap();
+      await page.getByTestId("muse-advanced-host").tap();
+      await page.getByTestId("where-this-iphone").waitFor();
+      // One row per computer, after Connect to a computer and before Switch.
+      const rows = page.getByTestId("where-combine");
+      await expect(rows.allTextContents()).resolves.toEqual(language === "en"
+        ? ["Combine This iPhone into Percy's MacBook ProAdd this iPhone's chats, memory and plans to it. You'll see what happens first.",
+          "Combine This iPhone into StudioAdd this iPhone's chats, memory and plans to it. You'll see what happens first."]
+        : ["把这台 iPhone 合并到Percy's MacBook Pro把这台 iPhone 上的对话、记忆和计划加到那台电脑上。开始前会先告诉你具体会怎样。",
+          "把这台 iPhone 合并到Studio把这台 iPhone 上的对话、记忆和计划加到那台电脑上。开始前会先告诉你具体会怎样。"]);
+      expect(await page.locator(".setting-row").evaluateAll(found => found.map(row => row.getAttribute("data-testid")))).toEqual(
+        ["where-this-iphone", "where-set-up", "where-connect", "where-combine", "where-combine", "native-hosts"]);
+      await shot(page, `wr51-${language}-where`);
+      // A tap closes Settings (the app's sheet takes over) and asks the app to join that computer.
+      await rows.nth(1).tap();
+      await page.getByTestId("where-this-iphone").waitFor({ state: "detached" });
+      expect((await calls(page)).combine).toEqual([computers[1]!.id]);
+      await page.context().close();
+    }
+    // No computer paired, and an app from before part 2: no Combine row.
+    for (const options of [{ computers: [] }, {}]) {
+      const page = await open(options);
+      await openSettings(page);
+      await page.getByTestId("settings-tab-general").tap();
+      await page.getByTestId("muse-advanced-host").tap();
+      await page.getByTestId("where-connect").waitFor();
+      expect(await page.getByTestId("where-combine").count()).toBe(0);
+      await page.context().close();
+    }
+  });
+}, 90_000);
 
 test("Phone pages WR-27a/b/d (decision 0082, 12b): the Computer tab on This iPhone is Set up a computer, which the line opens and calls nothing on the Host", async () => {
   await fixture(true, async ({ open }) => {

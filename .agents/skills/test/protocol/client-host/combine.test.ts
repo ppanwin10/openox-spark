@@ -73,7 +73,9 @@ afterAll(async () => {
 
 test("Combine WR-57 (decision 0083): the phone's package lists its data without keys, a chat reads back with its file, keys only by choice, and reminders hold", async () => {
   const manifest = await manifestOf(phone);
-  expect(manifest).toMatchObject({ version: 1, device: { host: "phone-one", name: deviceName, kind: "iPhone" }, identity: { name: "Ava", custom: true }, tabs: ["goals", "feed"] });
+  // The device is its install: every iPhone's core has the same Host ID, so its Profile's ID tells them apart (part 2).
+  const profile = (await read<{ profile: { id: string } }>(phone, "/api/settings")).profile.id;
+  expect(manifest).toMatchObject({ version: 1, device: { host: `phone-one:${profile}`, name: deviceName, kind: "iPhone" }, identity: { name: "Ava", custom: true }, tabs: ["goals", "feed"] });
   const kinds = (kind: string) => (manifest.items as any[]).filter(item => item.kind === kind);
   expect(kinds("chat").length).toBe(4);
   expect(kinds("chat").find(chat => chat.mainChat)).toBeDefined();
@@ -112,7 +114,7 @@ test("Combine WR-57 (decision 0083): the phone's package lists its data without 
 test("Combine WR-40/WR-41 (decision 0083): the preview's sections, a staged copy nothing sees before the commit, repeats ignored and one receipt", async () => {
   const available = await read<any>(computer, "/api/combine");
   expect(available).toMatchObject({ available: true, version: 1, empty: false, busy: null, name: "Max" });
-  expect(available.counts).toMatchObject({ chats: 1, memories: 2, goals: 1 });
+  expect(available.counts).toMatchObject({ chats: 1, memories: 2, goals: 1, skills: 0 });
   const manifest = await manifestOf(phone);
   const preview = await read<any>(computer, "/api/combine/preview", "POST", { manifest });
   // W13: added, to review, already there, run here; a key per provider (the computer's own Anthropic key stays); the name question; Tabs differ.
@@ -291,7 +293,14 @@ test("Combine WR-46 (decision 0083): one device at a time, a newer format, the g
   } finally { ipad.child.kill(); await ipad.child.exited; }
   // The gate off: no combining on this computer.
   const off = await openComputer(undefined, { ...gates, OPENOX_COMBINE: "0" });
-  try { expect((await send(off, "/api/combine")).status).toBe(404); } finally { await closeComputer(off); Object.assign(process.env, gates); }
+  // An import that isn't on a computer is told apart from a computer without combining (part 2: only the first means it's gone).
+  const unknown = await send(computer, `/api/combine/imports/${crypto.randomUUID()}`);
+  expect([unknown.status, ((await unknown.json()) as { code?: string }).code]).toEqual([404, "combine_unknown"]);
+  try {
+    expect((await send(off, "/api/combine")).status).toBe(404);
+    const plain = await send(off, `/api/combine/imports/${crypto.randomUUID()}`);
+    expect([plain.status, ((await plain.json()) as { code?: string }).code]).toEqual([404, undefined]);
+  } finally { await closeComputer(off); Object.assign(process.env, gates); }
 }, 120_000);
 
 test("Combine WR-42 (decision 0083): Undo lists what stays because it changed, removes the rest as one unit, keeps copied keys, and ends after 7 days", async () => {
@@ -430,12 +439,19 @@ test("Combine WR-41c (decision 0083): what a full store can't take is left out a
     const left = (manifest.items as any[]).find(item => item.id === `todo:${run.receipt.reminders.left[0]}`).title;
     expect((await handed(roomy)).map(item => item.title)).toEqual([left]);
     expect((await cardsOf(full, run.started.import))[0].notMoved).toEqual(expect.arrayContaining([{ reason: "todosFull", count: 1 }]));
-    // A commit that stops partway (the second chat's staged copy is damaged): it says why and holds other devices back; Cancel takes back the chat it made.
+    // A commit that stops partway (storing the second chat fails, as a full disk would): it says why and holds other devices back; Cancel takes back the
+    // chat it made. (A staged copy that doesn't read back is caught before the commit starts: WR-49b.)
     await hello(stuck);
     const halted = await combine(roomy, stuck, { manifest, stopBeforeCommit: true });
     expect(halted.started.chats.length).toBe(2);
-    await writeFile(join((await combinePaths(stuck.data)).staging(halted.started.import), stagedChat(halted.started.chats[1]!)), "damaged");
-    expect((await send(stuck, `/api/combine/imports/${halted.started.import}/commit`, "POST")).ok).toBe(false);
+    const store = stuck.host.profile as unknown as { adopt(...args: unknown[]): Promise<unknown> }, adopt = store.adopt, own = Object.hasOwn(store, "adopt");
+    let adopted = 0;
+    store.adopt = async function (this: unknown, ...args: unknown[]) {
+      if (++adopted === 2) throw new Error("No space left on the disk");
+      return await adopt.apply(this, args);
+    };
+    try { expect((await send(stuck, `/api/combine/imports/${halted.started.import}/commit`, "POST")).ok).toBe(false); }
+    finally { if (own) store.adopt = adopt; else delete (store as { adopt?: unknown }).adopt; }
     const state = await read<any>(stuck, `/api/combine/imports/${halted.started.import}`);
     expect(state.state).toBe("committing");
     expect(state.problem).toBeTruthy();
@@ -546,6 +562,81 @@ test("Combine WR-41d (decision 0083): a chat the device can't send, or a key it 
     expect(receipt.added).toMatchObject({ chats: rest.length, keys: 0 });
     expect((await cardsOf(other, started.import))[0].notMoved).toEqual(expect.arrayContaining([{ reason: "chats", count: 1 }, { reason: "keysFailed", count: 1 }]));
     expect(await other.host.providers.key("openai")).toBeFalsy();
+  } finally { await closeComputer(other); }
+}, 120_000);
+
+test("Combine WR-66b (decision 0083, part 2): two installs with the same Host ID are two devices: another phone's import is busy, not this one's own", async () => {
+  const other = await openComputer(), twin = await startPhone("phone-one");
+  try {
+    await hello(other);
+    const first = await manifestOf(phone), second = await manifestOf(twin, "Percy's other iPhone");
+    expect(first.device.host).not.toBe(second.device.host);
+    const preview = await read<any>(other, "/api/combine/preview", "POST", { manifest: first });
+    await read(other, "/api/combine/imports", "POST", { preview: preview.preview, keys: [], name: "computer" }, 201);
+    const theirs = await read<any>(other, "/api/combine/preview", "POST", { manifest: second });
+    const refused = await send(other, "/api/combine/imports", "POST", { preview: theirs.preview, keys: [], name: "computer" });
+    expect([refused.status, ((await refused.json()) as { code?: string }).code]).toEqual([409, "combine_busy"]);
+    expect((await read<any>(other, "/api/combine")).busy).toMatchObject({ host: first.device.host, device: deviceName });
+  } finally { twin.child.kill(); await twin.child.exited; await closeComputer(other); }
+}, 120_000);
+
+test("Combine WR-49c (decision 0083, part 2): paired again, the phone is a new device: it reads its commit's receipt and can cancel a staging import, but not send to it", async () => {
+  const other = await openComputer();
+  try {
+    await hello(other);
+    // A commit whose answer was lost, then the phone paired again (a new device on the computer).
+    const first = await combine(phone, other, {});
+    const again = { base: other.base, token: (await other.host.devices.add("The same iPhone, paired again", "browser")).token };
+    expect(await read<any>(again, `/api/combine/imports/${first.started.import}/commit`, "POST", {})).toMatchObject({ import: first.started.import });
+    // A finished one answers its state to any device, before whose it is.
+    const undone = await read<any>(other, `/api/combine/imports/${first.started.import}/undo`, "POST", { confirm: true });
+    expect(undone.state).toBe("undone");
+    const late = await send(again, `/api/combine/imports/${first.started.import}/commit`, "POST", {});
+    expect([late.status, ((await late.json()) as { code?: string }).code]).toEqual([409, "combine_state"]);
+    // A staging import: the new device can't send items to it or commit it, and can cancel it, so the computer isn't held for a day.
+    const halted = await combine(phone, other, { stopBeforeCommit: true });
+    const chat = halted.started.chats[0]!;
+    const bytes = new Uint8Array(await (await send(phone, `/api/combine/package/chats/${encodeURIComponent(chat)}`)).arrayBuffer());
+    expect((await send(again, `/api/combine/imports/${halted.started.import}/chats/${encodeURIComponent(chat)}`, "PUT", bytes)).status).toBe(403);
+    expect((await send(again, `/api/combine/imports/${halted.started.import}/commit`, "POST", {})).status).toBe(403);
+    expect(await read<any>(again, `/api/combine/imports/${halted.started.import}`, "DELETE")).toMatchObject({ state: "cancelled" });
+    expect((await read<any>(other, "/api/combine")).busy).toBeNull();
+  } finally { await closeComputer(other); }
+}, 120_000);
+
+test("Combine WR-49b (decision 0083, part 2): a stop while items arrive: a staged chat left spoiled and keys lost in a restart are asked for again, then it commits once", async () => {
+  let other = await openComputer();
+  try {
+    await hello(other);
+    const preview = await read<any>(other, "/api/combine/preview", "POST", { manifest: await manifestOf(phone) });
+    const started = await read<{ import: string; chats: string[]; keys: string[] }>(other, "/api/combine/imports", "POST", { preview: preview.preview, keys: ["openai"], name: "computer" }, 201);
+    const chatBytes = async (chat: string) => new Uint8Array(await (await send(phone, `/api/combine/package/chats/${encodeURIComponent(chat)}`)).arrayBuffer());
+    for (const chat of started.chats) await read(other, `/api/combine/imports/${started.import}/chats/${encodeURIComponent(chat)}`, "PUT", await chatBytes(chat));
+    const { keys } = await read<{ keys: { provider: string; key: string }[] }>(phone, "/api/combine/package/keys", "POST", { providers: ["openai"] });
+    await read(other, `/api/combine/imports/${started.import}/keys`, "PUT", { keys });
+    // The computer stops: one staged chat is left as a half-written file would be, and the keys held for the commit are gone with the restart.
+    const spoiled = started.chats.find(chat => chat.endsWith(`:${phoneChats.pinned}`))!;
+    await writeFile(join((await combinePaths(other.data)).staging(started.import), stagedChat(spoiled)), new Uint8Array([80, 75, 3, 4, 0, 0]));
+    await closeComputer(other);
+    // The same device after the restart (its sign-in stays).
+    const device = other.token;
+    other = { ...await openComputer(other.data), token: device };
+    // The commit asks for both again, at once, and leaves everything else staged.
+    const refused = await send(other, `/api/combine/imports/${started.import}/commit`, "POST", {});
+    expect([refused.status, ((await refused.json()) as { code?: string }).code]).toEqual([409, "combine_missing"]);
+    expect(await read<any>(other, `/api/combine/imports/${started.import}`)).toMatchObject({ state: "staging", missing: { chats: [spoiled], keys: ["openai"], skills: [] } });
+    await read(other, `/api/combine/imports/${started.import}/chats/${encodeURIComponent(spoiled)}`, "PUT", await chatBytes(spoiled));
+    await read(other, `/api/combine/imports/${started.import}/keys`, "PUT", { keys });
+    const receipt = await read<any>(other, `/api/combine/imports/${started.import}/commit`, "POST", {});
+    expect(receipt.added).toMatchObject({ chats: started.chats.length, keys: 1 });
+    expect(await other.host.providers.key("openai")).toBe(phoneKey);
+    // Each chat once, and the spoiled one with its words.
+    const brought = (await chats(other)).filter(chat => chat.from);
+    expect(brought.length).toBe(started.chats.length);
+    const views = await Promise.all(brought.map(chat => read<any>(other, `/api/conversations/${chat.id}`)));
+    expect(views.filter(view => JSON.stringify(view).includes("Plan the trip to Kyoto")).length).toBe(1);
+    // What was staged is gone after the commit.
+    expect((await readdir((await combinePaths(other.data)).stagingRoot).catch(() => [])).length).toBe(0);
   } finally { await closeComputer(other); }
 }, 120_000);
 
@@ -871,6 +962,8 @@ test("Combine WR-58c (decision 0083, part 1b): the phone's own skills: a new one
     const copy = await read<any>(here, "/api/skills/trip-planner-from-iphone");
     expect([copy.instructions, copy.description, copy.enabled]).toEqual(["Book flights first, then hotels.", "Use when planning a trip.", true]);
     expect((await cardsOf(here, run.started.import))[0].added.skills).toBe(2);
+    // Part 2 (WR-63): the computer's counts, for the choice screen, include its skills.
+    expect((await read<any>(here, "/api/combine")).counts.skills).toBe(4);
     // From the same device again: they're all here already.
     const again = await read<any>(here, "/api/combine/preview", "POST", { manifest: await manifestOf(device) });
     expect([again.add.skills, again.add.items.filter((entry: any) => entry.kind === "skill")]).toEqual([0, []]);

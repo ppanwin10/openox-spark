@@ -24,8 +24,14 @@ struct PhoneWelcomeView: View {
                 .multilineTextAlignment(.center)
                 .padding(.top, 6)
             VStack(spacing: 12) {
-                choice(symbol: "iphone", title: String(localized: "Start on this iPhone"), detail: String(localized: "Chat right away. Works while the app is open."),
-                       id: "welcome.phone") { model.sheet = .phoneModel }
+                // Decision 0083 (part 2): This iPhone put away (the computer it joined was removed from the app): Use it again, Export or Delete, in Hosts.
+                if model.store.thisIPhone?.putAway != nil {
+                    choice(symbol: "iphone", title: String(localized: "OpenOx on this iPhone"),
+                           detail: String(localized: "Put away when it joined a computer. Use it again, export it or delete it."), id: "welcome.put-away") { model.sheet = .hosts }
+                } else {
+                    choice(symbol: "iphone", title: String(localized: "Start on this iPhone"), detail: String(localized: "Chat right away. Works while the app is open."),
+                           id: "welcome.phone") { model.sheet = .phoneModel }
+                }
                 choice(symbol: "desktopcomputer", title: String(localized: "Connect to your computer"),
                        detail: String(localized: "Keeps working while you're away, as long as your computer is awake."), id: "welcome.computer") { model.sheet = .add(.scan) }
             }
@@ -267,6 +273,12 @@ struct PhoneModelView: View {
             } else if choice == .test, let testProvider {
                 _ = try await put("/api/settings/providers/custom", ["name": "Test provider", "baseUrl": testProvider, "models": ["fixture-model"]])
                 _ = try await put("/api/settings/default-model", ["provider": "custom", "modelId": "fixture-model"])
+                #if DEBUG
+                // A test build's stand-in key for a built-in provider (`-OXPhoneTestKey openai=sk-…`), so a journey has a key to copy (decision 0083).
+                if let pair = UserDefaults.standard.string(forKey: "OXPhoneTestKey")?.split(separator: "=", maxSplits: 1), pair.count == 2 {
+                    _ = try await put("/api/settings/providers/\(pair[0])/key", ["key": String(pair[1])])
+                }
+                #endif
             } else {
                 let settings = try await put("/api/settings/providers/\(provider.id)/key", ["key": key.trimmingCharacters(in: .whitespacesAndNewlines)])
                 let catalog = settings["providers"] as? [[String: Any]] ?? []

@@ -48,7 +48,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // Decision 0082 (12b): This iPhone's reminders; set before launch ends, so a tap that launched the app is delivered.
         if PhoneCore.enabled {
             PhoneReminders.shared.opens = { target in
-                guard let host = AppModel.shared.store.thisIPhone, let url = URL(string: PhoneCore.origin.absoluteString + "/" + target) else { return }
+                // Not while This iPhone is put away (decision 0083): its reminders have moved, or are held.
+                guard let host = AppModel.shared.store.thisIPhone, host.putAway == nil,
+                      let url = URL(string: PhoneCore.origin.absoluteString + "/" + target) else { return }
                 AppModel.shared.open(url, in: host)
             }
             UNUserNotificationCenter.current().delegate = PhoneReminders.shared

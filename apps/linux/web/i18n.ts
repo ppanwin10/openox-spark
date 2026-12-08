@@ -324,6 +324,9 @@ const en = {
   whereSetUpBody: "Keeps working while you're away, runs scheduled work on time, and does tasks on websites and on your computer.",
   whereConnect: "Connect to a computer",
   whereConnectBody: "Scan the code your computer shows.",
+  // Decision 0083 (part 2): one row per computer this iPhone is paired with.
+  whereCombine: "Combine This iPhone into {computer}",
+  whereCombineBody: "Add this iPhone's chats, memory and plans to it. You'll see what happens first.",
   appleShortChats: "Best for short chats",
   // Decision 0082 (12b): This iPhone's cards after a reply, and the Computer tab's Set up a computer.
   phoneNeedTitle: "This needs a computer that stays on",
@@ -3068,6 +3071,8 @@ const zh: Strings = {
   whereSetUpBody: "你不在时也继续工作，准时执行定时工作，还能在网站和电脑上替你办事。",
   whereConnect: "连接电脑",
   whereConnectBody: "扫描电脑上显示的二维码。",
+  whereCombine: "把这台 iPhone 合并到{computer}",
+  whereCombineBody: "把这台 iPhone 上的对话、记忆和计划加到那台电脑上。开始前会先告诉你具体会怎样。",
   appleShortChats: "适合简短对话",
   phoneNeedTitle: "这件事需要一台一直开着的电脑",
   phoneNeedScheduled: "在这台 iPhone 上，OpenOx 只在打开 App 时工作，没法到点自己去做。",

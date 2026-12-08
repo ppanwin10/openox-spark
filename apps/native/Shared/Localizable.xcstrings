@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ and %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@和 %@"
+          }
+        }
+      }
+    },
     "%@ answered %lld. Try again.": {
       "localizations": {
         "zh-Hans": {
@@ -21,12 +31,308 @@
         }
       }
     },
+    "%@ has its own chats and memory too. What should happen?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上也有自己的对话和记忆。要怎么处理？"
+          }
+        }
+      }
+    },
     "%@ has no models here.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "%@ 在这里没有可用的模型。"
+          }
+        }
+      }
+    },
+    "%@ is new, so everything can move: chats, memory, plans and your agent's name. Then it keeps working while you're away.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上还是空的，可以把全部内容搬过去：对话、记忆、计划，还有助理的名字。之后你不在时它也会继续工作。"
+          }
+        }
+      }
+    },
+    "%@ isn't in this app any more, so this iPhone can't tell whether it finished. Pair with it again to finish, or turn this iPhone's reminders back on.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个 App 里已经没有%@了，所以这台 iPhone 无法确定合并是否完成。可以重新配对来完成，或者在这台 iPhone 上重新打开提醒。"
+          }
+        }
+      }
+    },
+    "%@ on %@ already.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@上已经有 %1$@。"
+          }
+        }
+      }
+    },
+    "%@ stopped waiting for the rest, so nothing was added. You can start again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@没等到剩下的内容，已经停止，没有添加任何东西。你可以重新开始。"
+          }
+        }
+      }
+    },
+    "%@'s Tabs stay.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上的标签页保持不变。"
+          }
+        }
+      }
+    },
+    "%@, as %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@（改名为 %2$@）"
+          }
+        }
+      }
+    },
+    "%@, removed from this iPhone so nothing goes off twice.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@，会从这台 iPhone 上移除，不会重复提醒。"
+          }
+        }
+      }
+    },
+    "%@. You'll choose which to keep in Memory › Suggested changes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@。你可以在“记忆 › 建议更改”里决定保留哪些。"
+          }
+        }
+      }
+    },
+    "%lld chats": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld chat"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld chats"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个对话"
+          }
+        }
+      }
+    },
+    "%lld goals": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld goal"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld goals"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个目标"
+          }
+        }
+      }
+    },
+    "%lld items": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld item"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld items"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 项"
+          }
+        }
+      }
+    },
+    "%lld memories": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld memory"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld memories"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条记忆"
+          }
+        }
+      }
+    },
+    "%lld reminders": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld reminder"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld reminders"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个提醒"
+          }
+        }
+      }
+    },
+    "%lld skills": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld skill"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld skills"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个技能"
+          }
+        }
+      }
+    },
+    "%lld to-dos": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld to‑do"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld to‑dos"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个待办"
+          }
+        }
+      }
+    },
+    ", ": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "、"
           }
         }
       }
@@ -57,6 +363,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "添加主机"
+          }
+        }
+      }
+    },
+    "Add this iPhone's chats, memory and plans to %@. Nothing is deleted, and you can undo it for 7 days.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把这台 iPhone 上的对话、记忆和计划加到%@上。不会删除任何内容，7 天内可以撤销。"
           }
         }
       }
@@ -101,6 +417,36 @@
         }
       }
     },
+    "Already there": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已经有了"
+          }
+        }
+      }
+    },
+    "Also copy my %@ key to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同时把我的 %1$@ 密钥复制到%2$@"
+          }
+        }
+      }
+    },
+    "An earlier combine from this iPhone is still waiting on %@. It ends by itself within a day; then you can combine again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 之前发起的合并还在%@上等待。它会在一天内自动结束，之后就可以重新合并。"
+          }
+        }
+      }
+    },
     "Another app is using the Host's port on this Mac. Quit that app, then try again. Nothing was stopped.": {
       "localizations": {
         "zh-Hans": {
@@ -127,6 +473,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "不在家时，请改用 Tailscale：在电脑和这台 %@ 上都设置好。"
+          }
+        }
+      }
+    },
+    "Back": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返回"
+          }
+        }
+      }
+    },
+    "Backup from before combining": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并前的备份"
           }
         }
       }
@@ -167,6 +533,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "马上就能聊天。只在打开 App 时工作。"
+          }
+        }
+      }
+    },
+    "Chats": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话"
           }
         }
       }
@@ -291,6 +667,156 @@
         }
       }
     },
+    "Combine": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并"
+          }
+        }
+      }
+    },
+    "Combine (recommended)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并（推荐）"
+          }
+        }
+      }
+    },
+    "Combining didn't finish": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并还没完成"
+          }
+        }
+      }
+    },
+    "Combining didn't go through": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能合并"
+          }
+        }
+      }
+    },
+    "Combining isn't available on %@ yet": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@还不支持合并"
+          }
+        }
+      }
+    },
+    "Combining stopped": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并已停止"
+          }
+        }
+      }
+    },
+    "Combining was cancelled on %@, so nothing was added.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上的合并已取消，没有添加任何内容。"
+          }
+        }
+      }
+    },
+    "Combining was undone on %@. This iPhone keeps its own OpenOx.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上的合并已撤销。这台 iPhone 会保留自己的 OpenOx。"
+          }
+        }
+      }
+    },
+    "Combining was undone on %@. This iPhone's own OpenOx can be used again, kept separate, with its reminders.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上的合并已撤销。这台 iPhone 自己的 OpenOx 可以重新使用，和电脑分开，提醒也会恢复。"
+          }
+        }
+      }
+    },
+    "Combining will be cancelled when %@ is back.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等%@恢复连接后，合并会被取消。"
+          }
+        }
+      }
+    },
+    "Combining with %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与%@合并"
+          }
+        }
+      }
+    },
+    "Combining with %@ didn't finish": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与%@的合并还没完成"
+          }
+        }
+      }
+    },
+    "Combining…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在合并…"
+          }
+        }
+      }
+    },
+    "Combining… chats %lld of %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在合并对话…（%1$lld/%2$lld）"
+          }
+        }
+      }
+    },
+    "Combining… skills %lld of %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在合并技能…（%1$lld/%2$lld）"
+          }
+        }
+      }
+    },
     "Come back here and click Try Again.": {
       "localizations": {
         "zh-Hans": {
@@ -361,12 +887,42 @@
         }
       }
     },
+    "Continue sends only what's missing. Cancel removes what was sent to %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“继续”只发送还缺的内容；“取消”会移除已经发到%@上的内容。"
+          }
+        }
+      }
+    },
     "Controlled from %@": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "%@ 正在控制"
+          }
+        }
+      }
+    },
+    "Copy your %@ key to move your default model, %@, too.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制你的 %1$@ 密钥后，默认模型 %2$@ 也能一起搬过去。"
+          }
+        }
+      }
+    },
+    "Copying keys…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在复制密钥…"
           }
         }
       }
@@ -391,6 +947,36 @@
         }
       }
     },
+    "Delete": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除"
+          }
+        }
+      }
+    },
+    "Delete this iPhone's OpenOx?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要删除这台 iPhone 上的 OpenOx 吗？"
+          }
+        }
+      }
+    },
+    "Delete…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除…"
+          }
+        }
+      }
+    },
     "Does tasks on websites and on your computer": {
       "localizations": {
         "zh-Hans": {
@@ -407,6 +993,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "完成"
+          }
+        }
+      }
+    },
+    "Done. %@ now has this iPhone's OpenOx.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成了。这台 iPhone 上的 OpenOx 已经在%@上了。"
           }
         }
       }
@@ -471,6 +1067,36 @@
         }
       }
     },
+    "Everything on %@ is shared by the devices paired with it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上的所有内容，由与它配对的设备共用。"
+          }
+        }
+      }
+    },
+    "Export": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出"
+          }
+        }
+      }
+    },
+    "Finishing…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "即将完成…"
+          }
+        }
+      }
+    },
     "Get OpenOx on your computer": {
       "localizations": {
         "zh-Hans": {
@@ -487,6 +1113,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "获取 Tailscale"
+          }
+        }
+      }
+    },
+    "Getting ready…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在准备…"
+          }
+        }
+      }
+    },
+    "Goals": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标"
           }
         }
       }
@@ -611,12 +1257,42 @@
         }
       }
     },
+    "It stays on this iPhone, read-only, until you delete it. Its reminders turn off.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它会以只读方式留在这台 iPhone 上，直到你删除。它的提醒会关闭。"
+          }
+        }
+      }
+    },
+    "Its chats, memory, files, settings and keys on this iPhone are deleted and can't be brought back. Export first to keep a copy.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 上它的对话、记忆、文件、设置和密钥都会被删除，无法恢复。想保留一份，请先导出。"
+          }
+        }
+      }
+    },
     "Join the same Wi-Fi as your computer": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "连接到和电脑相同的 Wi-Fi"
+          }
+        }
+      }
+    },
+    "Keep %@'s": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留%@上的"
           }
         }
       }
@@ -637,6 +1313,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "让 OpenOx 一直运行吗？"
+          }
+        }
+      }
+    },
+    "Keep both, and switch between This iPhone and %@ in Hosts. Nothing moves.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "两边都保留，在“主机”里切换“这台 iPhone”和%@。不会移动任何内容。"
+          }
+        }
+      }
+    },
+    "Keep separate": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分开使用"
           }
         }
       }
@@ -711,6 +1407,16 @@
         }
       }
     },
+    "Main chat (from %@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主对话（来自 %@）"
+          }
+        }
+      }
+    },
     "Make sure your computer is awake and OpenOx is running on it.": {
       "localizations": {
         "zh-Hans": {
@@ -727,6 +1433,56 @@
           "stringUnit": {
             "state": "translated",
             "value": "管理主机…"
+          }
+        }
+      }
+    },
+    "Memories": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "记忆"
+          }
+        }
+      }
+    },
+    "Move": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搬过去"
+          }
+        }
+      }
+    },
+    "Move this iPhone's OpenOx to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把这台 iPhone 上的 OpenOx 搬到%@上"
+          }
+        }
+      }
+    },
+    "Moving to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搬到%@上"
+          }
+        }
+      }
+    },
+    "Never moves": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不会移动"
           }
         }
       }
@@ -781,6 +1537,16 @@
         }
       }
     },
+    "Nothing new: it's all there already.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有新内容，都已经在那里了。"
+          }
+        }
+      }
+    },
     "OK": {
       "localizations": {
         "zh-Hans": {
@@ -801,12 +1567,32 @@
         }
       }
     },
+    "On this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 iPhone 上"
+          }
+        }
+      }
+    },
     "On your computer, open OpenOx and choose Pair a new device, then scan its code here. At home your iPhone connects over the same Wi-Fi; anywhere else, through Tailscale.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "在电脑上打开 OpenOx，选择「配对新设备」，然后在这里扫描它显示的二维码。在家时 iPhone 通过同一个 Wi-Fi 连接；在其他地方则通过 Tailscale。"
+          }
+        }
+      }
+    },
+    "Open": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开"
           }
         }
       }
@@ -951,6 +1737,16 @@
         }
       }
     },
+    "OpenOx on this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 上的 OpenOx"
+          }
+        }
+      }
+    },
     "OpenOx on this iPhone isn't part of this build.": {
       "localizations": {
         "zh-Hans": {
@@ -971,6 +1767,16 @@
         }
       }
     },
+    "Pair again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新配对"
+          }
+        }
+      }
+    },
     "Pairing code, like ABCD-EFGH": {
       "localizations": {
         "zh-Hans": {
@@ -987,6 +1793,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "配对码由 8 位字母和数字组成，例如 ABCD-EFGH。"
+          }
+        }
+      }
+    },
+    "Passwords, codes, card details and passkeys.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密码、验证码、银行卡信息和通行密钥。"
           }
         }
       }
@@ -1017,6 +1833,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "改为粘贴链接"
+          }
+        }
+      }
+    },
+    "Paused — %@ isn't answering (it may be asleep). It will continue when it's back.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停：%@没有响应（可能在睡眠），恢复后会继续。"
+          }
+        }
+      }
+    },
+    "Paused — open OpenOx to continue.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停：打开 OpenOx 即可继续。"
+          }
+        }
+      }
+    },
+    "Paused — this iPhone is offline. It will continue when it's back online.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停：这台 iPhone 没有网络，联网后会继续。"
+          }
+        }
+      }
+    },
+    "Paused — turn on Tailscale on this iPhone. It will continue when it's connected.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停：请在这台 iPhone 上打开 Tailscale，连上后会继续。"
           }
         }
       }
@@ -1071,12 +1927,62 @@
         }
       }
     },
+    "Put away": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起来"
+          }
+        }
+      }
+    },
+    "Put away when it joined a computer. Use it again, export it or delete it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入电脑时已收起。可以重新使用、导出或删除。"
+          }
+        }
+      }
+    },
+    "Put this iPhone's OpenOx away. It stays on this iPhone, read-only, until you export or delete it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把这台 iPhone 上的 OpenOx 收起来。它会以只读方式留在这台 iPhone 上，直到你导出或删除。"
+          }
+        }
+      }
+    },
+    "Put this iPhone's OpenOx away?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要把这台 iPhone 上的 OpenOx 收起来吗？"
+          }
+        }
+      }
+    },
     "QR Code from a Picture": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "从图片读取二维码"
+          }
+        }
+      }
+    },
+    "Read-only, with its reminders off": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读，提醒已关闭"
           }
         }
       }
@@ -1261,12 +2167,42 @@
         }
       }
     },
+    "See what will happen": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看具体会怎样"
+          }
+        }
+      }
+    },
+    "Sent encrypted, and kept in the computer's secure store.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加密传送，保存在电脑的安全存储中。"
+          }
+        }
+      }
+    },
     "Set up a computer": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "设置电脑"
+          }
+        }
+      }
+    },
+    "Settings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置"
           }
         }
       }
@@ -1287,6 +2223,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "在访达中显示"
+          }
+        }
+      }
+    },
+    "Show them": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看全部"
           }
         }
       }
@@ -1321,6 +2267,16 @@
         }
       }
     },
+    "Skills": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "技能"
+          }
+        }
+      }
+    },
     "Start": {
       "localizations": {
         "zh-Hans": {
@@ -1347,6 +2303,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "在电脑上启动 OpenOx"
+          }
+        }
+      }
+    },
+    "Start again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新开始"
           }
         }
       }
@@ -1417,6 +2383,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在启动…"
+          }
+        }
+      }
+    },
+    "Stays on this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留在这台 iPhone 上"
           }
         }
       }
@@ -1671,6 +2647,16 @@
         }
       }
     },
+    "The choice of model; the theme, haptics and language.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型选择，以及主题、触感反馈和语言。"
+          }
+        }
+      }
+    },
     "The download didn't finish. %@": {
       "localizations": {
         "zh-Hans": {
@@ -1681,12 +2667,32 @@
         }
       }
     },
+    "The export didn't finish. %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出没有完成。%@"
+          }
+        }
+      }
+    },
     "The key works.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "密钥可以使用。"
+          }
+        }
+      }
+    },
+    "The theme, haptics and language.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主题、触感反馈和语言。"
           }
         }
       }
@@ -1841,12 +2847,82 @@
         }
       }
     },
+    "This iPhone (archived)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone（已归档）"
+          }
+        }
+      }
+    },
     "This iPhone can't run Apple's model. Add a key, or connect to your computer.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "这台 iPhone 无法运行 Apple 的模型。请添加密钥，或连接你的电脑。"
+          }
+        }
+      }
+    },
+    "This iPhone was paired with %@ again, so this combine can't go on. Start again to combine.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 已重新与%@配对，所以这次合并无法继续。请重新开始合并。"
+          }
+        }
+      }
+    },
+    "This iPhone's OpenOx is put away. It's in Hosts, under On this iPhone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 上的 OpenOx 已收起，可以在“主机”的“在这台 iPhone 上”里找到。"
+          }
+        }
+      }
+    },
+    "This iPhone's own OpenOx from before it joined a computer. It's deleted after 7 days.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 加入电脑前自己的 OpenOx，7 天后会被删除。"
+          }
+        }
+      }
+    },
+    "This iPhone's own OpenOx from before it joined a computer. It's kept until you delete it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 加入电脑前自己的 OpenOx。会一直保留，直到你删除。"
+          }
+        }
+      }
+    },
+    "This iPhone's own OpenOx, archived. Its reminders are off. It's kept until you delete it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 自己的 OpenOx，已归档，提醒已关闭。会一直保留，直到你删除。"
+          }
+        }
+      }
+    },
+    "This iPhone's own copy is kept for 7 days, in Hosts under On this iPhone. You can undo combining on %@ until then.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 自己的副本会保留 7 天，在“主机”的“在这台 iPhone 上”里。在那之前，你可以在%@上撤销合并。"
           }
         }
       }
@@ -1877,6 +2953,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "这会打开："
+          }
+        }
+      }
+    },
+    "To review": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要你确认"
+          }
+        }
+      }
+    },
+    "To-dos": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待办"
           }
         }
       }
@@ -1931,6 +3027,66 @@
         }
       }
     },
+    "Turn reminders back on": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新打开提醒"
+          }
+        }
+      }
+    },
+    "Until %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留到 %@"
+          }
+        }
+      }
+    },
+    "Untitled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未命名"
+          }
+        }
+      }
+    },
+    "Update OpenOx on %@ to combine with this iPhone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先更新%@上的 OpenOx，才能和这台 iPhone 合并。"
+          }
+        }
+      }
+    },
+    "Use OpenOx on this iPhone again?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要重新在这台 iPhone 上使用 OpenOx 吗？"
+          }
+        }
+      }
+    },
+    "Use it again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新使用"
+          }
+        }
+      }
+    },
     "Use the Host's https:// address. Plain http:// works only for this device's own Host.": {
       "localizations": {
         "zh-Hans": {
@@ -1951,12 +3107,42 @@
         }
       }
     },
+    "Use the computer's only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只用电脑上的"
+          }
+        }
+      }
+    },
+    "Use the iPhone's": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 iPhone 上的"
+          }
+        }
+      }
+    },
     "Uses the Host data already on this Mac.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "将使用这台 Mac 上已有的主机数据。"
+          }
+        }
+      }
+    },
+    "Waiting for another device to finish combining with %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等另一台设备与%@合并完成。"
           }
         }
       }
@@ -1981,6 +3167,36 @@
         }
       }
     },
+    "What you set for it on your iPhone comes with it; nothing on %@ is cleared.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你在 iPhone 上为它设置的内容会一起带过去，%@上的内容不会被清除。"
+          }
+        }
+      }
+    },
+    "Will be added": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将添加"
+          }
+        }
+      }
+    },
+    "Will run on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将在%@上运行"
+          }
+        }
+      }
+    },
     "Works from all your devices": {
       "localizations": {
         "zh-Hans": {
@@ -1997,6 +3213,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开 App 时才工作"
+          }
+        }
+      }
+    },
+    "You already use OpenOx on this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 上已经有你的 OpenOx 了"
           }
         }
       }
@@ -2021,6 +3247,46 @@
         }
       }
     },
+    "You can keep both and switch between them.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你可以两边都保留，并在它们之间切换。"
+          }
+        }
+      }
+    },
+    "Your Tabs move too.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的标签页也会一起搬过去。"
+          }
+        }
+      }
+    },
+    "Your agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的助理"
+          }
+        }
+      }
+    },
+    "Your agent %@ is set up differently on your iPhone and on %@ (its SOUL or Identity.md). Which should it keep?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的助理 %1$@ 在 iPhone 和%2$@上的设置不一样（SOUL 或 Identity.md）。要保留哪一边的？"
+          }
+        }
+      }
+    },
     "Your computer didn't answer. OpenOx may be closed, or the computer may be asleep.": {
       "localizations": {
         "zh-Hans": {
@@ -2037,6 +3303,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的电脑通过你自己的 Tailscale 私人网络共享，这台 %@ 只有在 Tailscale 已连接时才能访问它。"
+          }
+        }
+      }
+    },
+    "Your default model, %@, moves too.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认模型 %@ 也会一起搬过去。"
+          }
+        }
+      }
+    },
+    "Your iPhone's agent is %@; %@'s is %@. Which should it keep?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你 iPhone 上的助理是 %1$@，%2$@上的是 %3$@。要保留哪一个？"
           }
         }
       }

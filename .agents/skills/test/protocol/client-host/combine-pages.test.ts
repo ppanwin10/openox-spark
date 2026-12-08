@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { gates, read, say, startPhone, openComputer, closeComputer, setMemory, memoryText, combine, cleanUp, deviceName, at, zone, send, chats,
-  combinePaths, stagedChat, makeSkill, builtInModel, setSoul, type Phone, type Running } from "./fixtures/combine-sides";
+  makeSkill, builtInModel, setSoul, type Phone, type Running } from "./fixtures/combine-sides";
 
 // Decision 0083 (WR-55): the computer's pages once a phone's OpenOx joined it, in Chromium: the summary card in Main chat, "From iPhone" on the chats and goals it
 // brought, Suggested changes "From Percy's iPhone" with Save all, Data controls › Combined from other devices, and the Undo dialog. At 390 (English, light)
@@ -277,10 +277,16 @@ test("Combine WR-55 (decision 0083): Save all saves each line once; Undo from Da
 }, 120_000);
 
 test("Combine WR-55 (decision 0083): a commit that stopped shows in Data controls with Try again and Cancel; Cancel takes back what it added", async () => {
-  // The second chat's staged copy is damaged: the first chat is made, then the commit stops.
+  // Storing the second chat fails (as a full disk would): the first chat is made, then the commit stops.
   const halted = await combine(phone, computer, { stopBeforeCommit: true });
-  await writeFile(join((await combinePaths(computer.data)).staging(halted.started.import), stagedChat(halted.started.chats[1]!)), "damaged");
-  expect((await send(computer, `/api/combine/imports/${halted.started.import}/commit`, "POST", {})).ok).toBe(false);
+  const store = computer.host.profile as unknown as { adopt(...args: unknown[]): Promise<unknown> }, adopt = store.adopt, own = Object.hasOwn(store, "adopt");
+  let adopted = 0;
+  store.adopt = async function (this: unknown, ...args: unknown[]) {
+    if (++adopted === 2) throw new Error("No space left on the disk");
+    return await adopt.apply(this, args);
+  };
+  try { expect((await send(computer, `/api/combine/imports/${halted.started.import}/commit`, "POST", {})).ok).toBe(false); }
+  finally { if (own) store.adopt = adopt; else delete (store as { adopt?: unknown }).adopt; }
   const look = { width: 390 }, page = await open(computer, look, "#/settings/data");
   try {
     await press(page, "muse-data-combined", look);

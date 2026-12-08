@@ -277,9 +277,16 @@ enum WebsiteData {
         return store
     }
 
-    static func cookies(for host: HostRecord) async -> [HTTPCookie] {
+    /// `load`: also when no page has used this Host's store since launch. Such a store answers empty until WebKit has loaded it, and reading its records
+    /// loads it (decision 0083: joining a computer from This iPhone's Settings, or continuing after a relaunch). The other callers keep what they had.
+    static func cookies(for host: HostRecord, load: Bool = false) async -> [HTTPCookie] {
         let name = host.origin.host(percentEncoded: false)?.lowercased() ?? ""
-        let all = await store(for: host.id).httpCookieStore.allCookies()
+        let store = store(for: host.id)
+        var all = await store.httpCookieStore.allCookies()
+        if load, all.isEmpty {
+            _ = await store.dataRecords(ofTypes: [WKWebsiteDataTypeCookies])
+            all = await store.httpCookieStore.allCookies()
+        }
         return all.filter { $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased() == name }
     }
 

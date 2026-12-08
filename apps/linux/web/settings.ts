@@ -792,7 +792,7 @@ function outsideDialog(value: Connections["outside"]) {
 
 async function connections(target: HTMLElement, settings: Settings, live: () => boolean) {
   // Decision 0082: on This iPhone, where OpenOx runs, in place of a computer's connections.
-  if (settings.features?.phone) { phoneWhere(target); return; }
+  if (settings.features?.phone) { await phoneWhere(target, live); return; }
   const [value, computer, agent] = await Promise.all([api<Connections>("/api/settings/connections"),
     settings.features?.remoteControl === true && richSettings() ? api<DesktopStatus>("/api/computer").catch(() => null) : null,
     settings.features?.computerUse === true && richSettings() ? api<ComputerUseStatus>("/api/computer/agent").catch(() => null) : null]);
@@ -848,9 +848,12 @@ async function connections(target: HTMLElement, settings: Settings, live: () => 
 }
 
 /** Settings design (owner request 2026-12-01): three plain groups; every action sits in its row; status is a value; details live in one info sheet. */
-/** Decision 0082: Settings › Where OpenOx runs on This iPhone: the line, This iPhone ticked, and a computer to set up or connect. */
-function phoneWhere(target: HTMLElement) {
+/** Decision 0082: Settings › Where OpenOx runs on This iPhone: the line, This iPhone ticked, and a computer to set up or connect.
+ * Decision 0083 (part 2): and, for each computer it's paired with, Combine This iPhone into it. */
+async function phoneWhere(target: HTMLElement, live: () => boolean) {
   const native = nativeShell();
+  const computers = native?.combineTargets ? await native.combineTargets().catch(() => []) : [];
+  if (!live()) return;
   // Rows that open something: the title, what it does, and a chevron (the page's title already says where this is).
   const link = (title: string, description: string, open: () => void, testID: string) => h("button", { type: "button", className: "setting-row link-row", "data-testid": testID,
     onclick: open }, h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, title), h("div", { className: "setting-description" }, description)), icon("chevron", 16));
@@ -862,6 +865,10 @@ function phoneWhere(target: HTMLElement) {
       // Decision 0082 (12b): the Computer tab's "Set up a computer".
       link(t("whereSetUp"), t("whereSetUpBody"), () => { closeSettings(); location.hash = "#/computer"; }, "where-set-up"),
       native?.connectComputer ? link(t("whereConnect"), t("whereConnectBody"), () => native.connectComputer!(), "where-connect") : null,
+      ...computers.map(computer => link(t("whereCombine", { computer: computer.name }), t("whereCombineBody"), () => {
+        closeSettings();
+        void native!.combine?.(computer.id);
+      }, "where-combine")),
       native ? link(t("connAppSwitchTitle"), t("connSwitchBody"), () => native.showHosts(), "native-hosts") : null));
 }
 
