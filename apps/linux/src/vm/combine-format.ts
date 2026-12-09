@@ -12,11 +12,15 @@ export const undoDays = 7;
 /** The review's limit for a memory line: a longer one can't be a suggestion, so it's listed as not moved. */
 export const memorySuggestionLimit = 1_000;
 export const previewMinutes = 10;
+/** Part 3b: what a computer's copy may bring onto This iPhone, in its chats' files (1 GB; the rest stay on the computer). */
+export const copyCapBytes = () => { const set = Number(process.env.OPENOX_COMBINE_COPY_CAP); return Number.isFinite(set) && set > 0 ? set : 1_073_741_824; };
 export const stagingHours = 24;
 
 export type DeviceKind = "iPhone" | "iPad" | "Mac";
 export type ChatItem = { kind: "chat"; id: string; fingerprint: string; title: string; lastActivity: number | null; mainChat?: true; favorite?: true; archived?: true;
-  recallOff?: true };
+  recallOff?: true;
+  /** Part 3b, in a computer's package for Keep a copy only: its files' size, and the device and chat it came from when a combine brought it. */
+  bytes?: number; from?: { device: string; source: string } };
 export type MemoryItem = { kind: "memory"; id: string; fingerprint: string; text: string };
 export type GoalItem = { kind: "goal"; id: string; fingerprint: string; title: string; outcome: string; notes?: string; category?: string };
 export type TodoItem = { kind: "todo"; id: string; fingerprint: string; title: string; notes?: string; dueAt: string | null; timeZone: string | null; completed: boolean };
@@ -104,11 +108,16 @@ export function readManifest(value: unknown): Manifest {
     if (!item || typeof item !== "object") fail("An item is invalid");
     let parsed: ManifestItem;
     if (item.kind === "chat") {
-      only(item, ["kind", "id", "fingerprint", "title", "lastActivity", "mainChat", "favorite", "archived", "recallOff"]);
+      only(item, ["kind", "id", "fingerprint", "title", "lastActivity", "mainChat", "favorite", "archived", "recallOff", "bytes", "from"]);
+      const from = item.from as Record<string, unknown> | undefined;
+      if (from !== undefined && (!from || typeof from !== "object" || Array.isArray(from))) fail("A chat's origin is invalid");
+      if (from) only(from, ["device", "source"]);
       parsed = { kind: "chat", id: id(item.id, "chat"), fingerprint: hex(item.fingerprint), title: text(item.title, 300, "A chat's title", true),
         lastActivity: item.lastActivity === null ? null : typeof item.lastActivity === "number" && Number.isFinite(item.lastActivity) ? item.lastActivity : fail("A chat's time is invalid"),
         ...flag(item.mainChat, "mainChat") ? { mainChat: true as const } : {}, ...flag(item.favorite, "favorite") ? { favorite: true as const } : {},
-        ...flag(item.archived, "archived") ? { archived: true as const } : {}, ...flag(item.recallOff, "recallOff") ? { recallOff: true as const } : {} };
+        ...flag(item.archived, "archived") ? { archived: true as const } : {}, ...flag(item.recallOff, "recallOff") ? { recallOff: true as const } : {},
+        ...item.bytes === undefined ? {} : { bytes: Number.isSafeInteger(item.bytes) && (item.bytes as number) >= 0 ? item.bytes as number : fail("A chat's size is invalid") },
+        ...from ? { from: { device: text(from.device, 200, "A chat's origin"), source: id(from.source, "chat") } } : {} };
     } else if (item.kind === "memory") {
       only(item, ["kind", "id", "fingerprint", "text"]);
       // Memory as a whole holds 512 KiB, so one line can't be longer.

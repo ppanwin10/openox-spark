@@ -153,6 +153,26 @@ export async function combine(phone: Phone, computer: Side, options: { keys?: st
   return { manifest, preview, started, reminders, receipt, held };
 }
 
+/** Part 3b: Keep a copy, as the iPhone app does it: the computer's package (with ?copy=1) read from the computer, taken in by This iPhone's core, and committed
+ * with no reminders to send (the computer keeps running its own). */
+export async function keepCopy(computer: Side, phone: Side, options: { computerName?: string; name?: "computer" | "phone"; stopBeforeCommit?: true } = {}) {
+  const manifest = await read<any>(computer, `/api/combine/package?name=${encodeURIComponent(options.computerName ?? "Studio Mac")}&kind=Mac&copy=1`);
+  const preview = await read<any>(phone, "/api/combine/preview", "POST", { manifest });
+  const started = await read<{ import: string; chats: string[]; keys: string[]; skills: string[]; mode: string }>(phone, "/api/combine/imports", "POST",
+    { preview: preview.preview, keys: [], name: options.name ?? "computer" }, 201);
+  for (const chat of started.chats) {
+    const bytes = new Uint8Array(await (await send(computer, `/api/combine/package/chats/${encodeURIComponent(chat)}`)).arrayBuffer());
+    await read(phone, `/api/combine/imports/${started.import}/chats/${encodeURIComponent(chat)}`, "PUT", bytes);
+  }
+  for (const item of started.skills ?? []) {
+    const bytes = new Uint8Array(await (await send(computer, `/api/combine/package/skills/${encodeURIComponent(item.slice("skill:".length))}`)).arrayBuffer());
+    await read(phone, `/api/combine/imports/${started.import}/skills/${encodeURIComponent(item)}`, "PUT", bytes);
+  }
+  if (options.stopBeforeCommit) return { manifest, preview, started, receipt: undefined };
+  const receipt = await read<any>(phone, `/api/combine/imports/${started.import}/commit`, "POST", { upcoming: [] });
+  return { manifest, preview, started, receipt };
+}
+
 /** After the last test: the model, the folders and the environment as they were. */
 export async function cleanUp() {
   model.stop(true);

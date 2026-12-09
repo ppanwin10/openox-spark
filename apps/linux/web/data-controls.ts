@@ -218,7 +218,7 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
     let shown = -1;
     // After an Undo the list is read again, unless the page has moved on since it was drawn.
     const host: CombineHost = { changed: () => { if (active() && view === shown) void combined(); },
-      providerName: id => settings.providers.find(provider => provider.id === id)?.name ?? id };
+      providerName: id => settings.providers.find(provider => provider.id === id)?.name ?? id, phone: settings.features?.phone === true };
     try {
       const list = await combinedList(host, abort.signal);
       if (!active() || view !== version) return;

@@ -180,7 +180,29 @@ struct CombineChoiceView: View {
 }
 
 /// A screen's actions, pinned under its content, so a phone shows them without scrolling.
-private struct CombineActions<Content: View>: View {
+/** A sheet's title at the top of its Form, as a section's header: in a row, the card's rounded corners cut the first letters of a title that wraps (a long
+ computer name). */
+struct FormTitle<Below: View>: View {
+    let text: String
+    @ViewBuilder var below: () -> Below
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(text).font(.title2.weight(.bold)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+            below()
+        }
+        .textCase(nil)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Where a first row's title sat: a Form's first section starts about this far down.
+        .listRowInsets(EdgeInsets(top: 36, leading: 0, bottom: 4, trailing: 0))
+    }
+}
+
+extension FormTitle where Below == EmptyView {
+    init(text: String) { self.init(text: text) { EmptyView() } }
+}
+
+struct CombineActions<Content: View>: View {
     private let content: Content
     init(@ViewBuilder content: () -> Content) { self.content = content() }
 
@@ -266,11 +288,7 @@ struct CombinePreviewView: View {
 
     var body: some View {
         Form {
-            Section {
-                Text(move ? String(localized: "Moving to \(flow.computerName)") : String(localized: "Combining with \(flow.computerName)"))
-                    .font(.title2.weight(.bold)).foregroundStyle(Theme.text).textCase(nil).listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-            }
+            Section {} header: { FormTitle(text: move ? String(localized: "Moving to \(flow.computerName)") : String(localized: "Combining with \(flow.computerName)")) }
             Section(String(localized: "Will be added")) {
                 let items = add["items"] as? [[String: Any]] ?? []
                 Text(addedLine).foregroundStyle(Theme.text).accessibilityIdentifier("combine.preview.added")
@@ -343,7 +361,7 @@ struct CombinePreviewView: View {
     }
 
     /// As the computer's card writes its counts: "1 goal, 2 to-dos and 1 skill", with no serial comma; in Chinese "1 个目标、2 个待办和 1 个技能".
-    private static func list(_ parts: [String]) -> String {
+    static func list(_ parts: [String]) -> String {
         guard parts.count > 1, let last = parts.last else { return parts.first ?? "" }
         let head = parts.dropLast().joined(separator: String(localized: ", ", comment: "Between counts in a list, as in: 2 chats, 1 goal and 1 skill"))
         return String(localized: "\(head) and \(last)", comment: "The last of a list of counts, as in: 2 chats, 1 goal and 1 skill")

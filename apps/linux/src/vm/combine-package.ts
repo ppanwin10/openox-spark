@@ -4,8 +4,12 @@
 // - GET  /api/combine/package/skills/:name   one of the person's own skills as a .skill package (part 1b)
 // - POST /api/combine/package/keys           {providers} -> the keys of the providers the person chose, and only those
 // - POST /api/combine/package/reminders      {action: hold | release | moved | return, ids}: a reminder handed to a computer has one owner at a time (W17)
+// Part 3b: a computer gives its package too, for Keep a copy (?copy=1 adds each chat's files' size and, for a chat a combine brought that hasn't changed here
+// since, the device and chat it came from). A computer never gives its keys, and has no reminders to hold: those two are This iPhone's only.
 import { defaultAgentName, defaultSoul } from "@openox/agent/linux";
 import { conversationPackageType, exportConversation } from "../conversation-package";
+import { join } from "node:path";
+import { phoneHostEnabled, readJSON } from "../config";
 import { HTTPError, json, payload } from "../http";
 import { combineVersion, fingerprintOf, memoryID, memoryLines, normalize, skillFingerprint, type DeviceKind, type ManifestItem, type Manifest } from "./combine-format";
 import type { VMContext, VMFactory } from "./context";
@@ -31,17 +35,41 @@ const ownSkill = async (context: VMContext, name: string) => {
   return skill?.owner.kind === "profile" ? skill : undefined;
 };
 
-/** Builds the manifest from This iPhone's own data. */
-export async function packageManifest(context: VMContext, device: { name: string; kind: DeviceKind }): Promise<Manifest> {
+/** The size of what's under a folder of the Profile's files (a chat's: conversations/{id}). */
+const folderBytes = async (profile: ReturnType<VMContext["profile"]>, path: string, depth = 0): Promise<number> => {
+  if (depth > 8) return 0;
+  let total = 0;
+  for (const entry of await profile.listFiles(path).catch(() => [])) total += entry.kind === "directory" ? await folderBytes(profile, entry.path, depth + 1) : entry.size;
+  return total;
+};
+
+/** Builds the manifest from this Host's own data: This iPhone's for Combine, or (part 3b, `copy`) a computer's for Keep a copy. */
+export async function packageManifest(context: VMContext, device: { name: string; kind: DeviceKind }, copy = false): Promise<Manifest> {
   const profile = context.profile(), items: ManifestItem[] = [];
+  // The chats a combine brought (from its import's ledger): the device and its own chat, and the chat as it came, so one that went on here isn't taken for it.
+  type Brought = { device: string; source: string; title: string; lastActivity: number | null; adopted?: string };
+  type Stored = { state: string; device: { host: string };
+    ledger: ({ kind: string; source?: string; conversation?: number; title?: string; lastActivity?: number | null; adopted?: string })[] };
+  const brought = new Map<number, Brought>();
+  if (copy) for (const record of Object.values((await readJSON<{ imports?: Record<string, Stored> }>(join(context.paths.state, "combine-imports.json"), {})).imports ?? {})) {
+    if (record.state !== "committed") continue;
+    for (const entry of record.ledger) if (entry.kind === "chat" && typeof entry.conversation === "number" && entry.source) {
+      brought.set(entry.conversation, { device: record.device.host, source: entry.source, title: entry.title ?? "", lastActivity: entry.lastActivity ?? null,
+        ...entry.adopted ? { adopted: entry.adopted } : {} });
+    }
+  }
   for (let cursor: Parameters<ReturnType<VMContext["profile"]>["list"]>[1] | undefined, guard = 0; guard < 200; guard++) {
     const page = await profile.list(100, cursor);
     for (const chat of page.items) {
       // Temporary chats and background checks aren't the person's to move; a chat with no message has nothing in it.
       if (chat.temporary || chat.background || chat.lastActivity === null) continue;
+      // Unchanged here since it came: as its import recorded it, or (past the import's Undo window) by the digest kept instead.
+      const came = brought.get(chat.id), unchanged = !!came && (came.adopted !== undefined ? came.adopted === fingerprintOf([chat.title, chat.lastActivity])
+        : came.title === chat.title && came.lastActivity === chat.lastActivity), from = unchanged ? came : undefined;
       items.push({ kind: "chat", id: `chat:${chat.createdAt}:${chat.id}`, fingerprint: fingerprintOf([chat.title, chat.lastActivity]), title: chat.title,
         lastActivity: chat.lastActivity, ...chat.mainChat ? { mainChat: true as const } : {}, ...chat.favorite ? { favorite: true as const } : {},
-        ...chat.archived ? { archived: true as const } : {}, ...chat.recallOff ? { recallOff: true as const } : {} });
+        ...chat.archived ? { archived: true as const } : {}, ...chat.recallOff ? { recallOff: true as const } : {},
+        ...copy ? { bytes: await folderBytes(profile, `conversations/${chat.id}`) } : {}, ...from ? { from: { device: from.device, source: from.source } } : {} });
     }
     cursor = page.next;
     if (!cursor) break;
@@ -77,7 +105,7 @@ export async function packageManifest(context: VMContext, device: { name: string
     // A built-in provider's model only: Apple's model (and any other custom endpoint) belongs to this device.
     defaultModel: model && context.providers.builtIn(model.provider)
       ? { provider: model.provider, modelId: model.modelId, ...model.thinkingLevel ? { thinkingLevel: model.thinkingLevel } : {} } : null,
-    tabs: navigation ? [...navigation.tabs] : null, keys: await context.providers.keyedProviders(), items,
+    tabs: navigation ? [...navigation.tabs] : null, keys: phoneHostEnabled() ? await context.providers.keyedProviders() : [], items,
   };
 }
 
@@ -128,7 +156,7 @@ export const combinePackageModule: VMFactory = (context: VMContext) => {
     routes: {
       combine: async (request, url, parts) => {
         if (parts[0] !== "package") throw new HTTPError(404, "Not found.");
-        if (request.method === "GET" && parts.length === 1) return json(await packageManifest(context, deviceOf(url)));
+        if (request.method === "GET" && parts.length === 1) return json(await packageManifest(context, deviceOf(url), url.searchParams.get("copy") === "1"));
         if (request.method === "GET" && parts.length === 3 && parts[1] === "chats") {
           const id = chatID(decodeURIComponent(parts[2]!));
           const profile = context.profile();
@@ -141,6 +169,8 @@ export const combinePackageModule: VMFactory = (context: VMContext) => {
           if (!skill) throw new HTTPError(404, "That skill isn't in this package.");
           return new Response(encodeSkillPackage(skill), { headers: { "content-type": "application/zip", "cache-control": "no-store" } });
         }
+        // A computer's keys stay on it, and it holds no reminders for a device: those are This iPhone's only.
+        if (request.method === "POST" && !phoneHostEnabled()) throw new HTTPError(404, "Not found.");
         if (request.method === "POST" && parts.length === 2 && parts[1] === "keys") {
           const body = await payload<{ providers?: unknown }>(request);
           const wanted = Array.isArray(body.providers) ? body.providers.filter((value): value is string => typeof value === "string").slice(0, 32) : [];

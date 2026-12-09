@@ -31,9 +31,14 @@ import type { VMContext } from "./context";
  * access, the computer, and work that runs by itself (schedules, watches). */
 export const phoneExcluded: readonly VMFactory[] = [browserModule, servicesModule, foldersModule, researchScreenModule, directNetworkModule, computerUseModule, schedulesModule, watchesModule];
 export const factories: VMFactory[] = [approvalsModule, webModule, browserModule, servicesModule, skillsModule, schedulesModule, conversationsModule, modelsModule, mediaModule, fileToolsModule, foldersModule, researchScreenModule, webSearchModule, personalAgentModule, reviewModule, watchesModule, goalsModule, libraryModule, discoveryModule, identityModule, directNetworkModule, computerUseModule];
-/** Decision 0083: joining a computer with data, with OPENOX_COMBINE: the computer's side on computers, the package on This iPhone; nothing with it off. */
-const gated = (factory: VMFactory): VMFactory => (context: VMContext) => combineEnabled() ? factory(context) : {};
-const computerCombine = gated(combineModule);
-factories.push(computerCombine);
+/** Decision 0083: joining a computer with data, with OPENOX_COMBINE; nothing with it off. Every Host takes an import in (a device joining a computer; part
+ * 3b, a computer's copy kept on This iPhone) and gives its package (This iPhone's when it joins; a computer's for Keep a copy), under one route. */
+const combineSides: VMFactory = async (context: VMContext) => {
+  if (!combineEnabled()) return {};
+  const take = await combineModule(context), give = await combinePackageModule(context);
+  const taking = take.routes!.combine!, giving = give.routes!.combine!;
+  return { ...take, routes: { ...take.routes, combine: (request, url, parts, owner) => parts[0] === "package" ? giving(request, url, parts, owner) : taking(request, url, parts, owner) } };
+};
+factories.push(combineSides);
 /** Decision 0082 (12b): This iPhone's own module (its cards, reminders and proposals) is only in the phone's set. */
-export const phoneFactories: VMFactory[] = [...factories.filter(factory => !phoneExcluded.includes(factory) && factory !== computerCombine), phoneModule, gated(combinePackageModule)];
+export const phoneFactories: VMFactory[] = [...factories.filter(factory => !phoneExcluded.includes(factory)), phoneModule];

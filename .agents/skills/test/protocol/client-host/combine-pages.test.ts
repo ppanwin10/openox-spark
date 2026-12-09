@@ -73,7 +73,9 @@ const app = (leave: boolean) => {
 async function open(running: Running, look: Look, hash: string, native?: { leave: boolean }) {
   const session = await running.host.devices.openWorkspace(running.host.devices.createWorkspaceGrant().grant, undefined as never, "Fixture browser");
   const phoneSize = look.width < 600;
+  // The page's dates in the same time zone as the expected ones (day()), whatever the hour.
   const context = await browser.newContext({ viewport: { width: look.width, height: phoneSize ? 844 : 900 }, ...phoneSize ? { hasTouch: true, isMobile: true } : {},
+    timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
     serviceWorkers: "block", locale: look.zh ? "zh-CN" : "en-US", colorScheme: look.dark ? "dark" : "light" });
   await context.addCookies([{ name: running.host.browserCookieName, value: session.token!, url: running.base }]);
   await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);

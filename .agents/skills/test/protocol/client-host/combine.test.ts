@@ -105,10 +105,12 @@ test("Combine WR-57 (decision 0083): the phone's package lists its data without 
   await read(phone, "/api/combine/package/reminders", "POST", { action: "release", ids: [rent] });
   expect((await handed(phone)).some(item => item.id === rent)).toBe(true);
   expect((await send(phone, "/api/combine/package/reminders", "POST", { action: "explode", ids: [rent] })).status).toBe(400);
-  // Each side has only its own half.
-  expect((await send(computer, "/api/combine/package")).status).toBe(404);
-  expect((await send(phone, "/api/combine")).status).toBe(404);
-  expect((await send(phone, "/api/combine/preview", "POST", { manifest })).status).toBe(404);
+  // Part 3b: each side has both halves (a computer gives its package for Keep a copy; This iPhone takes a copy in), but a computer never gives its keys or
+  // holds reminders for a device.
+  expect((await send(computer, "/api/combine/package")).status).toBe(200);
+  expect((await send(computer, "/api/combine/package/keys", "POST", { providers: ["anthropic"] })).status).toBe(404);
+  expect((await send(computer, "/api/combine/package/reminders", "POST", { action: "hold", ids: [rent] })).status).toBe(404);
+  expect((await send(phone, "/api/combine")).status).toBe(200);
 }, 60_000);
 
 test("Combine WR-40/WR-41 (decision 0083): the preview's sections, a staged copy nothing sees before the commit, repeats ignored and one receipt", async () => {

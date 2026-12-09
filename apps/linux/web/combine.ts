@@ -25,6 +25,8 @@ export interface CombineHost {
   /** Something changed: read again what's shown. */
   changed(): void;
   providerName(id: string): string;
+  /** Part 3b: This iPhone, which takes in copies kept from computers. */
+  phone?: boolean;
 }
 
 const zh = () => locale === "zh-Hans";
@@ -52,6 +54,9 @@ const addedParts = (added: Added) => {
 function notMovedText(item: { reason: string; count?: number }) {
   if (item.reason === "keys") return counted(item.count ?? 1, "combineNotMovedKeysOne", "combineNotMovedKeys");
   if (item.reason === "signins") return t("combineNotMovedSignins");
+  // Part 3b, a copy kept on This iPhone: what needs a computer stays on it, and chats whose files went over the cap.
+  if (item.reason === "computerOnly") return t("combineNotMovedComputerOnly");
+  if (item.reason === "files") return counted(item.count ?? 1, "combineNotMovedFilesOne", "combineNotMovedFiles");
   if (item.reason === "secrets") return t("combineNotMovedSecrets");
   if (item.reason === "reviewFull") return counted(item.count ?? 1, "combineNotMovedFullOne", "combineNotMovedFull");
   if (item.reason === "chats") return counted(item.count ?? 1, "combineNotMovedChatsOne", "combineNotMovedChats");
@@ -174,8 +179,9 @@ async function finishStopped(item: CombinedImport, action: "retry" | "cancel", h
 export async function combinedList(host: CombineHost, signal?: AbortSignal): Promise<HTMLElement> {
   const result = await api<{ imports: CombinedImport[] }>("/api/combine/imports", { signal });
   if (!Array.isArray(result.imports)) throw new Error(t("personalDataInvalid"));
-  const intro = h("p", { className: "data-note" }, t("combineListNote"));
-  if (!result.imports.length) return h("div", {}, intro, h("p", { className: "data-note combined-empty", "data-testid": "combined-empty" }, t("combineListEmpty")));
+  const intro = h("p", { className: "data-note" }, t(host.phone ? "combineListNotePhone" : "combineListNote"));
+  if (!result.imports.length) return h("div", {}, intro, h("p", { className: "data-note combined-empty", "data-testid": "combined-empty" },
+    t(host.phone ? "combineListEmptyPhone" : "combineListEmpty")));
   return h("div", {}, intro, h("div", { className: "settings-card combined-list", "data-testid": "combined-list" }, ...result.imports.map(item => {
     const receipt = item.receipt, parts = receipt ? [...addedParts(receipt.added), ...receipt.review ? [counted(receipt.review, "combineReviewOne", "combineReview")] : []] : [];
     const state = item.state === "undone" ? t("combineUndoneOn", { date: shortDate(item.undoneAt ?? Date.now()) }) : item.state === "committing"

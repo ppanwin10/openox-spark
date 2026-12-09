@@ -21,12 +21,32 @@
         }
       }
     },
+    "%@ can't be reached, so a copy can't be made now.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在连不上%@，暂时无法保留副本。"
+          }
+        }
+      }
+    },
     "%@ can't be reached, so this iPhone is still listed there. Remove it on the Computer tab when it's back.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "现在连不上%@，所以那边仍列着这台 iPhone。等它恢复后，可以在“电脑”页把它移除。"
+          }
+        }
+      }
+    },
+    "%@ changed since you looked. This is the copy now.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你看过之后%@上有了变化，下面是更新后的内容。"
           }
         }
       }
@@ -81,12 +101,32 @@
         }
       }
     },
+    "%@ no longer lets this iPhone in, so a copy can't be made.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@已不再允许这台 iPhone 访问，无法保留副本。"
+          }
+        }
+      }
+    },
     "%@ on %@ already.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "%2$@上已经有 %1$@。"
+          }
+        }
+      }
+    },
+    "%@ on this iPhone already.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 上已经有 %@。"
           }
         }
       }
@@ -101,12 +141,52 @@
         }
       }
     },
+    "%@ won't go off on this iPhone; %@ keeps its own.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@在这台 iPhone 上不会响起；%2$@上的提醒照常。"
+          }
+        }
+      }
+    },
+    "%@'s Tabs come too.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上的标签页也会一起带过来。"
+          }
+        }
+      }
+    },
     "%@'s Tabs stay.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "%@上的标签页保持不变。"
+          }
+        }
+      }
+    },
+    "%@'s default model, %@, comes too.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@上的默认模型 %2$@ 也会一起带过来。"
+          }
+        }
+      }
+    },
+    "%@'s default model, %@, needs a key this iPhone doesn't have, so this iPhone keeps its own.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@上的默认模型 %2$@ 需要这台 iPhone 上没有的密钥，所以这台 iPhone 继续用自己的默认模型。"
           }
         }
       }
@@ -127,6 +207,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@，会从这台 iPhone 上移除，不会重复提醒。"
+          }
+        }
+      }
+    },
+    "%@, whose files would take the copy over 1 GB.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@：算上其中的文件，副本会超过 1 GB。"
           }
         }
       }
@@ -427,6 +517,16 @@
         }
       }
     },
+    "Already here": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已经有了"
+          }
+        }
+      }
+    },
     "Already there": {
       "localizations": {
         "zh-Hans": {
@@ -563,6 +663,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "对话"
+          }
+        }
+      }
+    },
+    "Chats, memory, goals, to-dos and skills. You'll see them before anything's copied.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话、记忆、目标、待办和技能。复制前会先给你看清单。"
           }
         }
       }
@@ -917,6 +1027,16 @@
         }
       }
     },
+    "Continue copies only what's missing. Cancel removes what was copied.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“继续”只复制还缺的内容；“取消”会移除已经复制过来的内容。"
+          }
+        }
+      }
+    },
     "Continue sends only what's missing. Cancel removes what was sent to %@.": {
       "localizations": {
         "zh-Hans": {
@@ -953,6 +1073,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在复制密钥…"
+          }
+        }
+      }
+    },
+    "Copying… %lld of %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在复制…（%1$lld/%2$lld）"
           }
         }
       }
@@ -1307,6 +1437,16 @@
         }
       }
     },
+    "Its model keys. This iPhone uses its own.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型密钥：这台 iPhone 继续用自己的。"
+          }
+        }
+      }
+    },
     "Join the same Wi-Fi as your computer": {
       "localizations": {
         "zh-Hans": {
@@ -1347,6 +1487,56 @@
         }
       }
     },
+    "Keep a copy and leave": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留副本并断开连接"
+          }
+        }
+      }
+    },
+    "Keep a copy of %@ on this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 iPhone 上保留%@的副本"
+          }
+        }
+      }
+    },
+    "Keep a copy on this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 iPhone 上保留一份副本"
+          }
+        }
+      }
+    },
+    "Keep a copy on this iPhone (about %@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 iPhone 上保留一份副本（约 %@）"
+          }
+        }
+      }
+    },
+    "Keep a copy on this iPhone (under 1 MB)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 iPhone 上保留一份副本（不到 1 MB）"
+          }
+        }
+      }
+    },
     "Keep both, and switch between This iPhone and %@ in Hosts. Nothing moves.": {
       "localizations": {
         "zh-Hans": {
@@ -1373,6 +1563,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "接电源时让这台 Mac 保持唤醒"
+          }
+        }
+      }
+    },
+    "Keep this iPhone's": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留这台 iPhone 上的"
+          }
+        }
+      }
+    },
+    "Keeping a copy of %@ didn't finish": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@的副本还没复制完"
+          }
+        }
+      }
+    },
+    "Keeping a copy of %@…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在保留%@的副本…"
           }
         }
       }
@@ -1613,6 +1833,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有新内容，都已经在那里了。"
+          }
+        }
+      }
+    },
+    "Nothing new: this iPhone has it all already.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有新内容，这台 iPhone 上都已经有了。"
           }
         }
       }
@@ -2087,6 +2317,16 @@
         }
       }
     },
+    "Reminders": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提醒"
+          }
+        }
+      }
+    },
     "Reminders, schedules and background work pause until you start it again. Your chats and data stay on this Mac.": {
       "localizations": {
         "zh-Hans": {
@@ -2233,6 +2473,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "扫描二维码"
+          }
+        }
+      }
+    },
+    "Scheduled work, connectors, website sign-ins, browser data and shared folders.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务、连接器、网站登录状态、浏览器数据和已共享的文件夹。"
           }
         }
       }
@@ -2407,6 +2657,16 @@
         }
       }
     },
+    "Start on this iPhone first, then keep a copy.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先“在这台 iPhone 上开始”，再保留副本。"
+          }
+        }
+      }
+    },
     "Start the Host": {
       "localizations": {
         "zh-Hans": {
@@ -2453,6 +2713,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在启动…"
+          }
+        }
+      }
+    },
+    "Stays on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留在%@上"
           }
         }
       }
@@ -2727,6 +2997,36 @@
         }
       }
     },
+    "The copy didn't finish": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "副本没有复制完"
+          }
+        }
+      }
+    },
+    "The copy had stopped. Start it again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制已经停止，请重新开始。"
+          }
+        }
+      }
+    },
+    "The copy of %@ didn't finish. Continue or cancel it first (Leave %@).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@的副本还没复制完。请先在“断开与%2$@的连接”里继续或取消。"
+          }
+        }
+      }
+    },
     "The download didn't finish. %@": {
       "localizations": {
         "zh-Hans": {
@@ -2763,6 +3063,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "主题、触感反馈和语言。"
+          }
+        }
+      }
+    },
+    "There's nothing on %@ to copy.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上没有可以复制的内容。"
           }
         }
       }
@@ -2937,6 +3247,16 @@
         }
       }
     },
+    "This iPhone has a copy of %@. You can undo it in Settings › Data controls for 7 days.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 上已保留%@的副本。7 天内可以在“设置 › 数据管理”里撤销。"
+          }
+        }
+      }
+    },
     "This iPhone was paired with %@ again, so this combine can't go on. Start again to combine.": {
       "localizations": {
         "zh-Hans": {
@@ -2953,6 +3273,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台 iPhone 上的 OpenOx 已收起，可以在“主机”的“在这台 iPhone 上”里找到。"
+          }
+        }
+      }
+    },
+    "This iPhone's Tabs stay.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 上的标签页保持不变。"
+          }
+        }
+      }
+    },
+    "This iPhone's agent is %@; %@'s is %@. Which should this iPhone keep?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 上的助理是 %1$@，%2$@上的是 %3$@。这台 iPhone 要保留哪一个？"
           }
         }
       }
@@ -3057,6 +3397,16 @@
         }
       }
     },
+    "Try again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
+          }
+        }
+      }
+    },
     "Turn off Airplane Mode and connect to Wi-Fi or cellular data.": {
       "localizations": {
         "zh-Hans": {
@@ -3137,6 +3487,36 @@
         }
       }
     },
+    "Update OpenOx on %@ to keep a copy.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先更新%@上的 OpenOx，才能保留副本。"
+          }
+        }
+      }
+    },
+    "Update OpenOx on this iPhone to keep a copy.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先更新这台 iPhone 上的 OpenOx，才能保留副本。"
+          }
+        }
+      }
+    },
+    "Use %@'s": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用%@上的"
+          }
+        }
+      }
+    },
     "Use OpenOx on this iPhone again?": {
       "localizations": {
         "zh-Hans": {
@@ -3197,6 +3577,16 @@
         }
       }
     },
+    "Use this iPhone's own OpenOx again first (Hosts › On this iPhone).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先重新使用这台 iPhone 自己的 OpenOx（“主机 › 在这台 iPhone 上”）。"
+          }
+        }
+      }
+    },
     "Uses the Host data already on this Mac.": {
       "localizations": {
         "zh-Hans": {
@@ -3207,12 +3597,32 @@
         }
       }
     },
+    "Waiting for a chat to finish on %@…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等%@上的一个对话完成…"
+          }
+        }
+      }
+    },
     "Waiting for another device to finish combining with %@.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "正在等另一台设备与%@合并完成。"
+          }
+        }
+      }
+    },
+    "Waiting for “%@” to finish on %@…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等%2$@上的“%1$@”完成…"
           }
         }
       }
@@ -3243,6 +3653,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "你在 iPhone 上为它设置的内容会一起带过去，%@上的内容不会被清除。"
+          }
+        }
+      }
+    },
+    "What's set for it on %@ comes with it; nothing on this iPhone is cleared.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上为它设置的内容会一起带过来，这台 iPhone 上的内容不会被清除。"
           }
         }
       }
@@ -3343,6 +3763,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的助理"
+          }
+        }
+      }
+    },
+    "Your agent %@ is set up differently on this iPhone and on %@ (its SOUL or Identity.md). Which should this iPhone keep?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的助理 %1$@ 在这台 iPhone 和%2$@上的设置不一样（SOUL 或 Identity.md）。这台 iPhone 要保留哪一边的？"
           }
         }
       }

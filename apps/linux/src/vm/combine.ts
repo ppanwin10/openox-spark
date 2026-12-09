@@ -19,11 +19,11 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { OxError, type ImportedFrom, type ModelChoice } from "@openox/agent/linux";
-import { appNavigationOf, readJSON, writeJSON, type AppNavigation } from "../config";
+import { appNavigationOf, phoneHostEnabled, readJSON, writeJSON, type AppNavigation } from "../config";
 import { conversationPackageLimits, packageMessages, packageTitle, readConversationPackage } from "../conversation-package";
 import { HTTPError, bodyBytes, json, payload } from "../http";
-import { NewerVersion, ManifestError, combineVersion, fingerprintOf, goalKey, memoryLines, memorySuggestionLimit, normalize, previewMinutes, readManifest, skillFingerprint, stagingHours,
-  todoKey, undoDays, type ChatItem, type GoalItem, type Manifest, type MemoryItem, type SkillItem, type TodoItem } from "./combine-format";
+import { NewerVersion, ManifestError, combineVersion, copyCapBytes, fingerprintOf, goalKey, memoryLines, memorySuggestionLimit, normalize, previewMinutes, readManifest,
+  skillFingerprint, stagingHours, todoKey, undoDays, type ChatItem, type GoalItem, type Manifest, type MemoryItem, type SkillItem, type TodoItem } from "./combine-format";
 import { agentDocuments, descriptionSetUp, nameSetUp, soulSetUp } from "./combine-package";
 import type { VMContext, VMFactory } from "./context";
 import { contentState, resetSource, syncContentState } from "./content-state";
@@ -39,7 +39,7 @@ const describe = (error: unknown) => error instanceof Error ? error.message : St
 // Undoing and cancelling are recorded before anything is removed, so a restart in between finishes the removal rather than the commit.
 type State = "staging" | "committing" | "committed" | "cancelled" | "undone" | "expired" | "undoing" | "cancelling";
 type Ledger =
-  | { kind: "chat"; source: string; fingerprint: string; conversation: number; title: string; lastActivity: number | null; main?: true }
+  | { kind: "chat"; source: string; fingerprint: string; conversation: number; title: string; lastActivity: number | null; main?: true; adopted?: string }
   | { kind: "memory"; source: string; candidate: string; text: string }
   | { kind: "goal"; source: string; goal: string; revision: number; state: string; notes: { lines: number; hash: string } }
   | { kind: "todo"; source: string; todo: string; revision: number; reminder: boolean; state: string; due?: true }
@@ -59,6 +59,8 @@ type Plan = { mode: "combine" | "move"; chats: string[]; memory: string[]; goals
   skip?: { chats: string[]; keys: string[]; skills?: string[] };
   /** Memory lines too long for a suggestion (the review's limit). */
   tooLong?: number;
+  /** Part 3b: chats a computer's copy leaves on it, over This iPhone's cap for their files. */
+  tooBig?: number;
   /** The device's reminders (its Todo IDs) that were still to come when it held them: only these are sent here. Unknown: those not yet due. */
   upcoming?: string[];
   /** Part 3 (5.6's rule for every kind): what this import found already here, by its key here (a chat's conversation, a goal's or a to-do's ID, a memory
@@ -167,6 +169,18 @@ export const combineModule: VMFactory = (context: VMContext) => {
   const busy = async (host?: string) => Object.values(await load()).find(record => ["staging", "committing", "undoing", "cancelling"].includes(record.state)
     && (host === undefined || record.device.host !== host));
 
+  /** This Host's own chats, by their package IDs (as its own package names them). */
+  const ownChats = async () => {
+    const ids = new Set<string>();
+    for (let cursor: Parameters<ReturnType<typeof profile>["list"]>[1] | undefined, guard = 0; guard < 200; guard++) {
+      const page = await profile().list(100, cursor);
+      for (const chat of page.items) ids.add(`chat:${chat.createdAt}:${chat.id}`);
+      cursor = page.next;
+      if (!cursor) break;
+    }
+    return ids;
+  };
+
   /** Works out what happens to each item (0068's 5.5 and 5.6), against this computer as it is now. */
   const planOf = async (manifest: Manifest) => {
     const here = await inventory();
@@ -181,7 +195,22 @@ export const combineModule: VMFactory = (context: VMContext) => {
     // A skill with the same steps as one here (whatever its name) is kept once; one whose name is in use here comes under another.
     const catalog = await skillCatalog(context), names = await takenNames(catalog);
     const also: Also = { chats: [], goals: [], todos: [], memory: [], skills: [] };
+    // Part 3b: a computer's copy coming back to the device a combine brought a chat from leaves that chat out while it's still here.
+    const self = `${context.hostID}:${context.settings().profile.id}`, own = chats.some(chat => chat.from?.device === self) ? await ownChats() : new Set<string>();
+    const back = (chat: ChatItem) => chat.from?.device === self && own.has(chat.from.source);
+    // On This iPhone, a copy's chats come within the cap for their files, newest first; the rest stay on the computer.
+    const over = new Set<string>(), tooBig: string[] = [];
+    if (phoneHostEnabled()) {
+      let used = 0;
+      for (const chat of [...chats].sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))) {
+        if (chat.bytes === undefined || back(chat) || earlier.has(`${chat.id}\u0000${chat.fingerprint}`)) continue;
+        if (used + chat.bytes > copyCapBytes()) over.add(chat.id);
+        else used += chat.bytes;
+      }
+    }
     for (const chat of chats) {
+      if (back(chat)) { already.push(chat.id); continue; }
+      if (over.has(chat.id)) { tooBig.push(chat.id); continue; }
       const conversation = earlier.get(`${chat.id}\u0000${chat.fingerprint}`);
       if (conversation === undefined) added.chats.push(chat);
       else { already.push(chat.id); also.chats.push({ here: String(conversation), source: chat.id }); }
@@ -220,7 +249,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
     const tabsDiffer = !!manifest.tabs && JSON.stringify(manifest.tabs) !== JSON.stringify(navigation?.tabs ?? null);
     // With Move, the device's default model comes, if it's a built-in provider's and this computer has (or is given) its key.
     const model = mode === "move" && manifest.defaultModel ? manifest.defaultModel : null;
-    return { mode, added, review, already, also, tooLong, reminders, identity, agentTakes, differs, keyed, tabsDiffer, model, here };
+    return { mode, added, review, already, also, tooLong, tooBig, reminders, identity, agentTakes, differs, keyed, tabsDiffer, model, here };
   };
 
   const previewBody = (preview: Awaited<ReturnType<typeof planOf>>, manifest: Manifest, id: string, expiresAt: number) => ({
@@ -230,6 +259,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
         ...preview.added.goals.map(goal => ({ kind: "goal", id: goal.id, title: goal.title })), ...preview.added.todos.map(todo => ({ kind: "todo", id: todo.id, title: todo.title })),
         ...preview.added.skills.map(skill => ({ kind: "skill", id: skill.id, title: skill.name, ...skill.as ? { as: skill.as } : {} }))] },
     review: { memories: preview.review.length, items: preview.review.map(item => ({ id: item.id, text: item.text })), tooLong: preview.tooLong.length },
+    ...preview.tooBig.length ? { tooBig: { chats: preview.tooBig.length } } : {},
     already: { count: preview.already.length },
     run: { reminders: preview.reminders.length },
     stays: [...preview.model ? [] : ["model"], "deviceSettings"], never: ["passwords", "codes", "cards", "passkeys", ...manifest.device.kind === "Mac" ? ["signins"] : []],
@@ -475,7 +505,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
         const skipped = (prefix: string) => found.journal.skipped.filter(source => source.startsWith(prefix)).length;
         const counted = (reason: string, count: number) => count ? [{ reason, count }] : [];
         const notMoved = [...counted("chats", skip.chats.size), ...counted("skills", skip.skills.size), ...plan.notMoved, ...counted("keysFailed", skipped("key:")),
-          ...counted("reviewFull", skipped("memory:")), ...counted("memoryLong", plan.tooLong ?? 0), ...counted("goalsFull", skipped("goal:")), ...counted("todosFull", skipped("todo:"))];
+          ...counted("reviewFull", skipped("memory:")), ...counted("memoryLong", plan.tooLong ?? 0), ...counted("goalsFull", skipped("goal:")), ...counted("todosFull", skipped("todo:")),
+          ...counted("files", plan.tooBig ?? 0)];
         // What stayed as the computer had it (its agent, by name), and what of the device's agent came: by its name, or the parts without it.
         const kept = [...plan.kept, ...found.journal.skipped.includes("model") ? ["model"] : []];
         const came = found.ledger.find((entry): entry is Extract<Ledger, { kind: "identity" }> => entry.kind === "identity");
@@ -505,7 +536,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
   };
 
   /** What never moves, for the summary: website sign-ins only where the device has a browser (a computer; This iPhone's core has none), and secrets always. */
-  const neverMoved = (manifest: Manifest) => [...manifest.device.kind === "Mac" ? [{ reason: "signins" }] : [], { reason: "secrets" }];
+  const neverMoved = (manifest: Manifest) => [...phoneHostEnabled() ? [{ reason: "computerOnly" }] : manifest.device.kind === "Mac" ? [{ reason: "signins" }] : [],
+    { reason: "secrets" }];
 
   /** What Undo removes, and what stays because it changed since (0068's 5.9). */
   const undoPlan = async (found: ImportRecord) => {
@@ -714,14 +746,16 @@ export const combineModule: VMFactory = (context: VMContext) => {
         context.logs.info("combine", `staging dropped import=${found.id}`);
       }
     }
-    // Finished imports keep what the list and later imports need: a committed one past its Undo, only its chats' sources (so they aren't brought twice).
+    // Finished imports keep what the list and later imports need: a committed one past its Undo, only its chats' sources (so they aren't brought twice)
+    // and a digest of each as it came here, not its title (part 3b: a copy for the device that brought it can still tell it hasn't changed since).
     const finished = (found: ImportRecord) => ["cancelled", "expired", "undone"].includes(found.state) || found.state === "committed" && (found.undoUntil ?? 0) <= Date.now();
     for (const found of Object.values(imports).filter(finished)) {
       // An undone card keeps its mark (a restart may have come before it), before the card's record goes.
       const card = found.ledger.find((entry): entry is Extract<Ledger, { kind: "card" }> => entry.kind === "card");
       if (found.state === "undone" && card) await markUndone(found, card);
       const ledger = found.state === "committed" ? found.ledger.flatMap((entry): Ledger[] => entry.kind === "chat"
-        ? [{ kind: "chat", source: entry.source, fingerprint: entry.fingerprint, conversation: entry.conversation, title: "", lastActivity: null }] : []) : [];
+        ? [{ kind: "chat", source: entry.source, fingerprint: entry.fingerprint, conversation: entry.conversation, title: "", lastActivity: null,
+          ...entry.adopted ? { adopted: entry.adopted } : entry.lastActivity !== null ? { adopted: fingerprintOf([entry.title, entry.lastActivity]) } : {} }] : []) : [];
       if (JSON.stringify(ledger) !== JSON.stringify(found.ledger)
         || found.plan.chats.length + found.plan.memory.length + found.plan.goals.length + found.plan.todos.length + (found.plan.skills?.length ?? 0)) {
         found.ledger = ledger;
@@ -795,7 +829,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
         const name = fresh.agentTakes === "ask" ? body.name === "phone" ? "phone" : "computer" : fresh.agentTakes;
         const notChosen = [...offered].filter(provider => !chosen.includes(provider)).length;
         const plan: Plan = { ...preview.plan, mode: fresh.mode, chats: fresh.added.chats.map(chat => chat.id), memory: fresh.review.map(item => item.id),
-          goals: fresh.added.goals.map(goal => goal.id), todos: fresh.added.todos.map(todo => todo.id), already: fresh.already.length, also: fresh.also, tooLong: fresh.tooLong.length, name, keys: chosen,
+          goals: fresh.added.goals.map(goal => goal.id), todos: fresh.added.todos.map(todo => todo.id), already: fresh.already.length, also: fresh.also, tooLong: fresh.tooLong.length,
+          ...fresh.tooBig.length ? { tooBig: fresh.tooBig.length } : {}, name, keys: chosen,
           tabs: fresh.mode === "move" && !!preview.manifest.tabs, skills: fresh.added.skills.map(skill => skill.id), model: !!fresh.model,
           notMoved: [...notChosen ? [{ reason: "keys", count: notChosen }] : [], ...neverMoved(preview.manifest)],
           kept: [...fresh.mode === "combine" && fresh.tabsDiffer ? ["tabs"] : [], ...fresh.agentTakes === "ask" && name === "computer" ? ["agent"] : []] };
