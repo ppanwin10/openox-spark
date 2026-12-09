@@ -31,6 +31,7 @@ const assertions: StorageConformanceAssertions = {
   },
 };
 
+/** Runs one upstream case on a fresh native-bound cache fixture, without opening a Harness. */
 export async function storageCheck(index: number) {
   const cases = createStorageConformance({ assertions, async withStorage(use) {
     const db = nativeDatabase((op, sql, params) => native("sql", { op, sql, params }));
