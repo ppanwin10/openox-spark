@@ -126,6 +126,23 @@ test("Phone host WR-24 (decision 0082): a provider key is kept in the Keychain, 
   expect(keychain.get("credentials") ?? "").not.toContain(key);
 }, 30_000);
 
+test("Phone host (decision 0082): after Data controls' export, a new chat answers once (the source checks don't keep the closed session)", async () => {
+  const ask = async (words: string) => {
+    const { id } = await (await api("/api/conversations", "POST", {})).json() as { id: number };
+    const before = requests.length;
+    expect((await api(`/api/conversations/${id}/messages`, "POST", { text: words, attachments: [], requestId: crypto.randomUUID() })).status).toBe(202);
+    await until(async () => await (await api(`/api/conversations/${id}`)).json() as { busy: boolean; messages: { role: string }[] },
+      view => !view.busy && view.messages.some(message => message.role === "assistant"), 8_000);
+    return requests.length - before;
+  };
+  await ask("Hello before the export");
+  const exported = await fetch(`${base}/api/data-controls/exports`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}" });
+  expect(exported.status).toBe(200);
+  await exported.arrayBuffer();
+  // Before, each model request failed its source check on the closed session and was sent again, endlessly.
+  expect(await ask("Hello after the export")).toBeLessThanOrEqual(4);
+}, 60_000);
+
 test("Phone host (decision 0082): with the gate off, a Host isn't This iPhone and refuses nothing for it", async () => {
   const off = await mkdtemp(join(tmpdir(), "openox-phone-off-"));
   const environment = { ...saved, OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1" } as Record<string, string>;

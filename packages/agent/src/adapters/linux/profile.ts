@@ -735,6 +735,8 @@ export class LinuxProfile {
     if (!this.contentSuspended) return;
     this.todoStore = undefined; this.inboxStore = undefined; this.reviewStore = undefined; this.watchStore = undefined;
     this.goalStore = undefined; this.libraryStore = undefined; this.discoveryStore = undefined; this.identityStore = undefined; this.approvalHistoryStore = undefined;
+    // The source checks read the runtime they were made with; the old one is closed now.
+    this.evidenceStore = undefined;
     this.lives.clear(); this.projections.clear(); this.resolvedRequests.clear();
     await this.start();
     this.contentSuspended = false;
