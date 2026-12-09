@@ -207,7 +207,7 @@ async function readPackage(root: string, provenance: Provenance) {
   if (info.isSymbolicLink() || !info.isFile() || info.size > 512_000) throw new Error("repository.json is invalid or too large");
   let raw: unknown;
   try { raw = JSON.parse(await readFile(path, "utf8")); } catch { throw new Error("repository.json is invalid"); }
-  const validated = validateRepositoryPackage(raw);
+  const validated = validateRepositoryPackage(raw, provenance === "bundled" ? "built-in" : "external");
   if ("error" in validated) throw new Error(`repository.json: ${validated.error}`);
   if (!validated.name.trim()) throw new Error("repository.json metadata is invalid");
   if (provenance !== "bundled" && validated.services.some(service => repositoryServiceKind(service) === "ios")) throw new Error("External repositories cannot provide native iOS services");
