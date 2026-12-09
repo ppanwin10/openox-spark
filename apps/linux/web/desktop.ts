@@ -4,7 +4,7 @@ import type { PageHost } from "./capabilities";
 import { callout, cardChip, cardHead, setChip } from "./computer-card";
 import { DesktopDisplays } from "./desktop-displays";
 import { h, icon } from "./dom";
-import { hostText, t } from "./i18n";
+import { hostText, spacedLatin, t, type StringKey } from "./i18n";
 import { explain, sentence } from "./explain";
 import { appShellOn } from "./overlay-kit";
 import { haptic } from "./overlay-kit";
@@ -37,13 +37,18 @@ let awayNote: string | null = null;
 export function desktopAway(note: string | null) { awayNote = note; view?.away(note); }
 /** control: open straight into control, as from the Browsers tab's Desktop card. section: the Computer page's screen sharing (decision 0054),
  * which shows the title and what OpenOx is doing on the Mac itself. */
-export function renderDesktop(context: PageHost, control = false, section?: HTMLElement) {
+/** Decision 0088: the Computer page's screen, where the page is from the device's point of view: the agent's name for the lines under it, and its Activity. */
+export type SimpleScreen = { agent(): string; openActivity(): void };
+export function renderDesktop(context: PageHost, control = false, section?: HTMLElement, simple?: SimpleScreen) {
   closeDesktopView();
-  view = new DesktopView(context, control && !awayNote, section);
+  view = new DesktopView(context, control && !awayNote, section, simple);
   // Opened while the Host can't be reached, it starts paused (and loads once it's back).
   if (awayNote) view.away(awayNote);
   else void view.start();
 }
+
+/** Decision 0088: the agent's name came in; the line under the screen says it. */
+export function refreshDesktopAgent() { view?.refreshAgent(); }
 
 /** Turns remote control on or off from the Host computer itself, after a confirmation; on, it asks the Mac app for the macOS permissions it lacks. */
 export async function setRemoteControl(enabled: boolean): Promise<DesktopStatus | null> {
@@ -104,6 +109,13 @@ export async function setComputerUse(enabled: boolean): Promise<ComputerUseStatu
   } catch (error) { failed(error); return null; }
 }
 
+/** Decision 0088: on a paired device the simple page says "the computer" and what to do there, never the Host's name. */
+const plainLines: Partial<Record<StringKey, StringKey>> = { desktopOffRemote: "computerSharingOff", desktopNoBridge: "computerNoApp",
+  desktopNoScreen: "computerNoScreenPermission", desktopNoAccessibility: "computerNoControlPermission", desktopAsleep: "computerScreenAsleep",
+  desktopConnecting: "computerConnectingScreen", desktopLocked: "computerLockedNow", desktopLockedScreen: "computerLockedScreenNow", desktopLockTitle: "computerLockTitleNow",
+  desktopStopped: "computerStoppedThere", desktopTurnedOff: "computerTurnedOffThere", desktopScreen: "computerTheScreen" };
+const coarsePointer = () => matchMedia("(pointer: coarse)").matches;
+
 class DesktopView {
   private readonly context: PageHost;
   private readonly page: HTMLElement;
@@ -122,6 +134,15 @@ class DesktopView {
   private readonly controlView: ControlView;
   // The Computer page's Screen sharing card (decision 0054): a header chip, a one-line lead and callouts for what needs the person.
   private readonly cards: boolean;
+  // Decision 0088: the simple page's screen on a paired device: a tap opens control, a hint says so, and the agent's task sits under it.
+  private readonly simple?: SimpleScreen;
+  private readonly section?: HTMLElement;
+  private readonly tapHint: HTMLElement;
+  private readonly agentNow: HTMLElement;
+  private tap?: { id: number; x: number; y: number; at: number; extra: boolean };
+  private actionsHome?: HTMLElement | null;
+  private agentShown = "";
+  private readonly pointers = new Set<number>();
   private readonly chip: HTMLElement;
   private readonly lead: HTMLElement;
   private readonly notes: HTMLElement;
@@ -188,10 +209,14 @@ class DesktopView {
   private readonly onResize = () => { clearTimeout(this.resizing); this.resizing = setTimeout(() => { if (this.events && this.resized()) this.connect(true); }, 400); };
   private requested?: { width: number; height: number };
 
-  constructor(context: PageHost, control: boolean, section?: HTMLElement) {
+  constructor(context: PageHost, control: boolean, section?: HTMLElement, simple?: SimpleScreen) {
     this.context = context;
     this.wantControl = control;
     this.cards = !!section;
+    this.simple = section ? simple : undefined;
+    this.section = section;
+    this.tapHint = h("button", { type: "button", className: "desktop-tap-hint", hidden: true, "data-testid": "desktop-tap-hint" });
+    this.agentNow = h("p", { className: "desktop-agent-now", role: "status", hidden: true, "data-testid": "computer-agent-now" });
     this.chip = cardChip("computer-screen-chip");
     this.lead = h("p", { className: "computer-card-lead", "data-testid": "computer-screen-lead" });
     this.notes = h("div", { className: "computer-card-notes", "data-testid": "computer-screen-notes" });
@@ -240,9 +265,11 @@ class DesktopView {
     this.page = h("div", { className: "muse-desktop-page", "data-testid": "desktop-page", "data-mode": "watch" },
       section ? null : h("header", { className: "muse-desktop-head" }, h("h1", {}, t("museDesktop")), this.host),
       section ? this.lead : null, section ? this.notes : null,
-      this.status, section ? null : this.agent, section ? null : this.actions, this.preview, this.strip, this.stage, this.bar);
+      this.status, section ? null : this.agent, section ? null : this.actions, this.preview, this.strip,
+      this.simple ? h("div", { className: "desktop-stage-wrap" }, this.stage, this.tapHint) : this.stage, this.simple ? this.agentNow : null, this.bar);
     if (section) section.replaceChildren(cardHead("computer-screen", "monitor", t("computerScreenSharing"), this.chip, this.actions), this.page);
     else context.main.replaceChildren(this.page);
+    this.actionsHome = this.actions.parentElement;
     // Zooming asks for sharper frames once it settles (a reconnect without a gap).
     const zoom: Zoom = { scale: () => this.screens.magnification, zoomBy: (factor, x, y) => { this.screens.zoomBy(factor, x, y); this.markZoom(); },
       panBy: (dx, dy) => this.screens.panBy(dx, dy), settle: () => { this.screens.settle(); this.markZoom(); this.onResize(); }, reset: () => this.zoomReset() };
@@ -253,6 +280,7 @@ class DesktopView {
       // The drawn pointer stays on its place of the Mac's screen through zooms, moves of the view and new sizes.
       this.screens.onLayout = () => this.reader?.redraw();
     }
+    if (this.simple) this.bindTap();
     bindPointer(this.stage, { point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), frameHeight: () => this.screens.frameHeight,
       send: input => this.send(input), beforeInput: () => this.controlView.flush(), controlling: () => this.control, zoom,
       reader: () => this.reader && this.control && this.controlView.open ? this.reader : undefined });
@@ -271,6 +299,7 @@ class DesktopView {
     this.stage.toggleAttribute("data-paused", !!note);
     if (!note) {
       this.paused.hidden = true;
+      this.renderTap();
       if (was) void this.start();
       return;
     }
@@ -284,6 +313,7 @@ class DesktopView {
     this.paused.hidden = false;
     this.status.textContent = note;
     this.status.hidden = false;
+    this.renderTap();
   }
 
   close() {
@@ -321,6 +351,100 @@ class DesktopView {
 
   private watchable(status: DesktopStatus) { return status.enabled && status.bridge && status.screen; }
 
+  /** Decision 0088: the simple page on a paired device (not the Host computer itself). */
+  private client() { return !!this.simple && this.current?.local === false; }
+
+  /** A line about the computer: its name, or on the simple page of a paired device, "the computer". */
+  private say(key: StringKey, name: string) {
+    const plain = this.client() ? key === "desktopLockedScreen" && !coarsePointer() ? "computerLockedScreenNowMouse" : plainLines[key] : undefined;
+    return plain ? t(plain) : t(key, { name });
+  }
+
+  /** A tap, a click, or Enter or Space opens control: only while the screen shows (not the lock panel, where control could send nothing), can be
+   * controlled and isn't being controlled. */
+  private tappable() {
+    return this.client() && !this.control && !this.stage.hidden && this.lock.hidden && !this.pausedNote && this.current?.accessibility === true && !this.unlocking;
+  }
+
+  private bindTap() {
+    // A tap is one pointer, put down and lifted within 600 ms and 10 px; a second finger (a pinch) or a drag isn't.
+    this.stage.addEventListener("pointerdown", event => {
+      this.pointers.add(event.pointerId);
+      if (this.pointers.size > 1) { if (this.tap) this.tap.extra = true; return; }
+      this.tap = { id: event.pointerId, x: event.clientX, y: event.clientY, at: event.timeStamp, extra: false };
+    });
+    const lifted = (event: PointerEvent) => {
+      this.pointers.delete(event.pointerId);
+      const tap = this.tap;
+      if (!tap || tap.id !== event.pointerId) return;
+      this.tap = undefined;
+      if (event.type !== "pointerup" || tap.extra || event.timeStamp - tap.at > 600 || Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 10) return;
+      if (event.button > 0 || !this.tappable()) return;
+      this.openControl();
+    };
+    this.stage.addEventListener("pointerup", lifted);
+    this.stage.addEventListener("pointercancel", lifted);
+    // Enter or Space on the screen or on its Tap to control button; a click on the button (a tap there, VoiceOver's activation) opens it too.
+    const byKey = (event: KeyboardEvent) => {
+      if ((event.key !== "Enter" && event.key !== " ") || event.repeat || event.metaKey || event.ctrlKey || event.altKey || !this.tappable()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.holdKey(event.key);
+      this.openControl();
+    };
+    this.stage.addEventListener("keydown", byKey);
+    this.tapHint.addEventListener("keydown", byKey);
+    this.tapHint.addEventListener("click", () => { if (this.tappable()) this.openControl(); });
+  }
+
+  /** The key that opened control is held while full-screen control takes the focus: its repeats and its key-up are dropped, never the computer's. */
+  private holdKey(key: string) {
+    const drop = (event: KeyboardEvent) => {
+      if (event.key !== key) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.type === "keyup") done();
+    };
+    const done = () => { removeEventListener("keydown", drop, true); removeEventListener("keyup", drop, true); removeEventListener("blur", done); };
+    addEventListener("keydown", drop, true);
+    addEventListener("keyup", drop, true);
+    addEventListener("blur", done);
+  }
+
+  /** After the event that asked for it has gone by, so none of it reaches the computer. */
+  private openControl() {
+    haptic("selection");
+    setTimeout(() => { if (this.tappable()) this.setControl(true); }, 0);
+  }
+
+  /** "Tap to control" on the screen ("Click" with a mouse): the button that opens control, beside a tap anywhere on the screen. */
+  private renderTap() {
+    if (!this.simple) return;
+    const tappable = this.tappable();
+    this.tapHint.hidden = !tappable;
+    this.stage.parentElement?.toggleAttribute("data-tappable", tappable);
+    this.tapHint.textContent = t(coarsePointer() ? "computerTapToControl" : "computerClickToControl");
+    // No Control button on a paired device: the screen is the control. The bar stays for Unlock from here, but not while the computer can't be reached.
+    if (this.client()) { this.controlButton.hidden = true; this.syncBar(); }
+  }
+
+  private syncBar() { this.bar.hidden = this.stage.hidden || this.barUnlock.hidden || !!this.pausedNote; }
+
+  refreshAgent() { if (this.client() && this.current) this.renderAgentNow(this.current.agent?.state === "stopped" ? null : this.current.agent); }
+
+  /** Decision 0088: "{agent} is using it now for “{chat}”." with See activity, under a paired device's screen. */
+  private renderAgentNow(agent: DesktopStatus["agent"] | null) {
+    const chat = agent ? agent.mainChat ? t("museMainChat") : agent.chat || t("untitled") : "";
+    // Drawn again only when what it says changes: the Host's updates come every step, and the button must stay put under a finger or the focus.
+    const key = agent ? JSON.stringify([agent.state, chat, this.simple!.agent()]) : "";
+    if (key === this.agentShown) return;
+    this.agentShown = key;
+    this.agentNow.hidden = !agent;
+    if (!agent) { this.agentNow.replaceChildren(); return; }
+    this.agentNow.replaceChildren(h("span", {}, spacedLatin(t(agent.state === "paused" ? "computerAgentPausedNow" : "computerAgentUsing", { agent: this.simple!.agent(), chat }))), " ",
+      h("button", { type: "button", className: "link-button", "data-testid": "computer-agent-now-activity", onclick: () => this.simple!.openActivity() }, t("computerSeeActivity")));
+  }
+
   private retryButton() {
     return h("button", { type: "button", className: `button secondary${this.cards ? " small" : ""}`, "data-testid": "desktop-retry", onclick: () => void this.start() }, t("museRetry"));
   }
@@ -331,10 +455,16 @@ class DesktopView {
     if (status.local) this.previewScreens.update(status);
     else if (this.screens.update(status)) { this.renderStrip(); this.controlView.refresh(); this.markZoom(); }
     const agent = status.agent?.state === "stopped" ? null : status.agent;
+    if (this.simple) {
+      this.section!.dataset.view = status.local ? "host" : "client";
+      this.renderAgentNow(status.local ? null : agent);
+      if (status.local) { if (this.actionsHome && this.actions.parentElement !== this.actionsHome) this.actionsHome.append(this.actions); }
+      else if (this.status.nextElementSibling !== this.actions) this.status.after(this.actions);
+    }
     this.agent.hidden = !agent;
     if (agent) this.agent.textContent = t(agent.state === "paused" ? "desktopAgentPaused" : "desktopAgentWorking", { chat: agent.mainChat ? t("museMainChat") : agent.chat || t("untitled") });
     this.host.textContent = name;
-    this.stage.setAttribute("aria-label", t("desktopScreen", { name }));
+    this.stage.setAttribute("aria-label", this.say("desktopScreen", name));
     this.page.dataset.state = ended ? `ended-${ended}` : status.local ? "local" : !status.enabled ? "off" : !status.bridge ? "no-bridge" : !status.screen ? "no-screen" : status.locked ? "locked" : "ready";
     const showStage = !ended && !status.local && this.watchable(status);
     this.stage.hidden = !showStage;
@@ -344,17 +474,19 @@ class DesktopView {
     this.strip.hidden = !showStage || this.screens.displays.length < 2;
     if (!status.local) this.preview.hidden = true;
     if (!showStage) this.setControl(false);
+    this.renderTap();
     if (this.cards) this.renderCard(status, ended);
     if (ended) {
-      this.status.textContent = t(ended === "stopped" ? "desktopStopped" : ended === "off" ? "desktopTurnedOff" : ended === "revoked" ? "desktopRevoked" : "desktopNoBridge", { name });
+      this.status.textContent = this.say(ended === "stopped" ? "desktopStopped" : ended === "off" ? "desktopTurnedOff" : ended === "revoked" ? "desktopRevoked" : "desktopNoBridge", name);
       this.actions.replaceChildren(ended === "revoked" ? h("span") : this.retryButton());
       return;
     }
     if (status.local) { this.renderLocal(status); return; }
-    if (!status.enabled) { this.status.textContent = t("desktopOffRemote", { name }); this.actions.replaceChildren(this.retryButton()); return; }
-    if (!status.bridge) { this.status.textContent = t("desktopNoBridge", { name }); this.actions.replaceChildren(this.retryButton()); return; }
-    if (!status.screen) { this.status.textContent = t("desktopNoScreen", { name }); this.actions.replaceChildren(this.retryButton()); return; }
-    if (this.cards) {
+    if (!status.enabled) { this.status.textContent = this.say("desktopOffRemote", name); this.actions.replaceChildren(this.retryButton()); return; }
+    if (!status.bridge) { this.status.textContent = this.say("desktopNoBridge", name); this.actions.replaceChildren(this.retryButton()); return; }
+    if (!status.screen) { this.status.textContent = this.say("desktopNoScreen", name); this.actions.replaceChildren(this.retryButton()); return; }
+    if (this.client()) this.actions.replaceChildren();
+    else if (this.cards) {
       this.actions.replaceChildren();
       this.notes.replaceChildren(...status.accessibility ? [] : [callout(t("desktopNoAccessibility", { name }), "desktop-no-accessibility")]);
     } else this.actions.replaceChildren(...status.accessibility ? [] : [h("p", { className: "muted", "data-testid": "desktop-no-accessibility" }, t("desktopNoAccessibility", { name }))]);
@@ -362,22 +494,24 @@ class DesktopView {
     if (!status.accessibility) this.setControl(false);
     else if (this.wantControl) { this.wantControl = false; this.setControl(true); }
     const asleep = status.displays !== undefined && status.displays.length === 0;
-    this.status.textContent = status.locked ? this.lockedLine(status) : asleep ? t("desktopAsleep", { name }) : !this.screens.live ? t("desktopConnecting", { name })
-      : t(this.control ? "desktopInControl" : "desktopWatching", { name });
-    // The lock panel says it all (decision 0059).
-    this.status.hidden = !this.lock.hidden;
+    this.status.textContent = status.locked ? this.lockedLine(status) : asleep ? this.say("desktopAsleep", name) : !this.screens.live ? this.say("desktopConnecting", name)
+      : this.client() && !status.accessibility ? this.say("desktopNoAccessibility", name) : t(this.control ? "desktopInControl" : "desktopWatching", { name });
+    // The lock panel says it all (decision 0059). Decision 0088: a paired device's simple page says nothing while the screen just shows.
+    this.status.hidden = !this.lock.hidden || this.client() && !status.locked && !asleep && this.screens.live && status.accessibility;
+    this.renderTap();
   }
 
   /** Decision 0070: with its lock screen showing (or about to), the line says how to type at it; otherwise 0059's line. */
   private lockedLine(status: DesktopStatus) {
-    if (this.lockView !== "waiting" && this.lockView !== "picture") return t("desktopLocked", { name: status.name });
-    return t(status.accessibility ? "desktopLockedScreen" : "desktopLockTitle", { name: status.name });
+    if (this.lockView !== "waiting" && this.lockView !== "picture") return this.say("desktopLocked", status.name);
+    return this.say(status.accessibility ? "desktopLockedScreen" : "desktopLockTitle", status.name);
   }
 
   /** Decision 0070: in control, the bar over the lock screen; watching, Unlock from here beside Control (the line above says how to type at it). */
   private syncLock() {
     this.lockBar.hidden = !this.control || this.lockView !== "picture";
     this.barUnlock.hidden = this.control || (this.lockView !== "waiting" && this.lockView !== "picture") || !this.current?.accessibility;
+    if (this.client()) this.syncBar();
   }
 
   /** Decision 0070: a Mac's own lock screen is shown, and typed at, only in the app shell and on a private connection, as its password is (0059). */
@@ -462,7 +596,7 @@ class DesktopView {
     // With the app shell, a page that can't send the password (no field) brings the whole panel, so its explanation can be read.
     if (opening && this.cards) for (const delay of [0, 400])
       setTimeout(() => { if (!this.lock.hidden) (appShellOn() && this.lockForm.hidden ? this.lock : this.lockForm).scrollIntoView({ block: "nearest" }); }, delay);
-    this.lockTitle.textContent = t("desktopLockTitle", { name: status.name });
+    this.lockTitle.textContent = this.say("desktopLockTitle", status.name);
     const secure = privateConnection();
     this.lockBody.textContent = t(this.ownLockScreen() ? "desktopLockBodyDark" : appShellOn() ? "desktopLockBodyNotPrivate" : secure ? "desktopLockBody" : "desktopLockBodyInsecure");
     this.lockForm.hidden = !secure;
@@ -777,6 +911,7 @@ class DesktopView {
     this.controlButton.classList.toggle("secondary", control);
     if (this.current && !this.current.local && this.screens.live)
       this.status.textContent = this.lockView !== "none" ? this.lockedLine(this.current) : t(control ? "desktopInControl" : "desktopWatching", { name: this.current.name });
+    this.renderTap();
     if (control) { this.controlView.show(); if (this.reader && this.controlView.way === "trackpad") this.reader.centre(); }
     // With the gate on, releases already queued still go (a tap's up, a modifier let go); everything else is dropped.
     else this.outbox = this.reader ? this.outbox.filter(releases) : [];

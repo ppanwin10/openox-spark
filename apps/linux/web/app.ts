@@ -2299,6 +2299,8 @@ function showComputerPage(pair: boolean) {
   const env = connectionEnv();
   renderComputerPage(pageHost, { features: state.settings.features, control: desktopControlRequested, pair,
     openActivity: () => museHost.openAgent("activity", true),
+    // Decision 0088: the simple page names the agent as the header does, and says "Mac" only for a Mac Host.
+    agent: () => museAgentKnown(museHost) || !museHost.identityAvailable() ? museAgentName(museHost) : null, machine: env.machine,
     signedOut: () => { closeComputerPage(); state.paired = false; events?.close(); renderPairing(); },
     // Decision 0064: the Connection card first while the Host can't be reached (C3); the last interruption and Keep awake once it's back (C12, C13).
     ...appShell() ? { connection: {

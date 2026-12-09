@@ -1725,6 +1725,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .muse-desktop-page[data-mode="control"] .desktop-stage { box-shadow: 0 0 0 2px var(--accent); }
 .desktop-stage:focus-visible { box-shadow: 0 0 0 2px var(--text-tertiary); }
 .desktop-frame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+/* No frame yet, or the last one cleared as the computer locked: nothing shows, not a broken image's icon and outline. */
+.desktop-frame:not([src]) { visibility: hidden; }
 /* Decision 0059: a locked Mac's screen shows a lock panel instead of black, with a field to unlock it from here. */
 .desktop-stage[data-locked] { cursor: default; touch-action: auto; user-select: auto; -webkit-user-select: auto; }
 .desktop-lock { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
@@ -3590,6 +3592,49 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .computer-power:empty { display: none; }
 .computer-power .computer-keep-awake { gap: 12px; padding: 14px 0 0; border-top: 1px solid var(--outline); }
 .computer-power .computer-last-away { font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+/* Decision 0088: the Computer page from where it's opened. On a paired device the screen comes first, without a card around it, and a tap on it opens
+   control; what needs the person sits under it; details wait under a closed Advanced. */
+.computer-content-simple { gap: 14px; }
+.computer-content-simple > h1 { margin-bottom: 0; }
+.computer-subtitle { margin: -8px 0 2px; font-size: 15px; line-height: 22px; color: var(--text-secondary); text-wrap: pretty; }
+.computer-subtitle[hidden] { display: none; }
+.computer-screen[data-view="client"] { padding: 0; border-radius: 0; background: none; gap: 10px; }
+.computer-screen[data-view="client"] > .computer-card-head, .computer-screen[data-view="client"] .computer-card-lead,
+.computer-screen[data-view="client"] .computer-card-notes { display: none; }
+.computer-screen[data-view="client"] .desktop-status { margin: 0; font-size: 15px; line-height: 22px; color: var(--text); text-wrap: pretty; }
+.computer-screen[data-view="client"] .computer-card-action { margin-left: 0; }
+.desktop-stage-wrap { position: relative; min-width: 0; }
+.desktop-stage-wrap[data-tappable] > .desktop-stage { cursor: pointer; }
+.desktop-tap-hint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); max-width: calc(100% - 24px); min-height: 30px; padding: 6px 12px; border: 0;
+  border-radius: 999px; background: rgb(0 0 0 / 0.6); color: #FFFFFF; font: inherit; font-size: 13px; line-height: 18px; font-weight: 600; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; cursor: pointer; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.desktop-tap-hint:focus-visible { outline: 3px solid var(--accent, #0A84FF); outline-offset: 2px; }
+.desktop-tap-hint[hidden] { display: none; }
+.desktop-agent-now { margin: 0; font-size: 15px; line-height: 22px; color: var(--text-secondary); text-wrap: pretty; }
+.desktop-agent-now[hidden] { display: none; }
+.computer-status-simple { display: grid; gap: 10px; }
+.computer-status-simple[hidden] { display: none; }
+.computer-away-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin: 0; padding: 12px 14px; border-radius: 16px; background: var(--surface);
+  font-size: 15px; line-height: 22px; color: var(--text); }
+.computer-away-line[hidden] { display: none; }
+.computer-away-icon { display: inline-grid; place-items: center; color: light-dark(#1F8A4C, #4CC37E); }
+.computer-away-line[data-tone="attention"] .computer-away-icon { color: light-dark(#B25E00, #F2A541); }
+.computer-advanced { display: grid; gap: 12px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--outline); }
+.computer-advanced[hidden] { display: none; }
+.computer-advanced-toggle { justify-self: start; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 2px; border: 0; background: none;
+  color: var(--text-secondary); font: inherit; font-size: 15px; line-height: 22px; font-weight: 600; cursor: pointer; }
+.computer-advanced-toggle svg { transition: transform 160ms ease; }
+.computer-advanced[data-open] .computer-advanced-toggle svg { transform: rotate(90deg); }
+.computer-advanced-body { display: grid; gap: 16px; }
+.computer-advanced-body[hidden] { display: none; }
+.computer-about { display: grid; gap: 2px; }
+.computer-about-title { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--text-secondary); }
+.computer-about-name { font-size: 17px; line-height: 22px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.computer-about + .computer-access { padding-top: 14px; border-top: 1px solid var(--outline); }
+@media (prefers-reduced-motion: reduce) { .computer-advanced-toggle svg { transition: none; } }
+/* On the Host, Keep awake (while the Always-on card doesn't have it) is a card of its own after it. */
+.computer-content-simple > .computer-power { padding: 16px 20px; border-radius: 24px; background: var(--surface); }
+.computer-content-simple > .computer-power .computer-keep-awake { padding-top: 0; border-top: 0; }
 /* C6: "Offline" in the header, grey and still */
 .agent-presence-status[data-away] { color: var(--text-secondary); }
 .agent-presence-status[data-away] > svg { display: none; }

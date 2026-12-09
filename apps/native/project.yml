@@ -60,7 +60,7 @@ targets:
     settings:
       base:
         INFOPLIST_FILE: macOS/Info.plist
-        CURRENT_PROJECT_VERSION: "24"
+        CURRENT_PROJECT_VERSION: "25"
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: $(OX_NATIVE_MAC_IDENTITY)
         PROVISIONING_PROFILE_SPECIFIER: ""

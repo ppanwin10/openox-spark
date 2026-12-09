@@ -3,10 +3,10 @@ import { api, ask, failed, relativeTime, toast } from "./client";
 import type { Power } from "./connection";
 import { keepFocus, type PageHost } from "./capabilities";
 import { callout, cardChip, cardHead, setChip } from "./computer-card";
-import { closeDesktopView, renderDesktop, setComputerUse, type ComputerUseStatus } from "./desktop";
+import { closeDesktopView, refreshDesktopAgent, renderDesktop, setComputerUse, type ComputerUseStatus } from "./desktop";
 import { h, icon } from "./dom";
 import { explain, sentence } from "./explain";
-import { hostText, t } from "./i18n";
+import { hostText, spacedLatin, t } from "./i18n";
 import { appShellOn } from "./overlay-kit";
 import { openTailscaleGuide, phoneRoute, type PhoneSetup } from "./phone-guide";
 import { named, pairingDialog, type Device, type Settings } from "./settings";
@@ -29,7 +29,9 @@ export type ComputerConnection = {
   later(): string;
 };
 export type ComputerPageOptions = { features: NonNullable<Settings["features"]>; control: boolean; pair: boolean; openActivity(): void; signedOut(): void;
-  connection?: ComputerConnection };
+  connection?: ComputerConnection;
+  /** Decision 0088: the agent's name, as the header shows it, and whether the Host is a Mac. */
+  agent?: () => string | null; machine?: "mac" | "computer" };
 type PowerStatus = { bridge: boolean; local?: boolean; power?: Power | null; keepAwake?: boolean; readiness?: Readiness };
 
 /** Decision 0054: the Computer page, the same on every device, in four section cards: this computer (its status and the address phones use),
@@ -59,26 +61,116 @@ class ComputerPage {
   private readonly alwaysOn = h("div", { className: "computer-always-on-slot", hidden: true });
   private setup: PhoneSetup | undefined;
   private powerStatus: PowerStatus | null = null;
+  // Decision 0088: the simple page, arranged once it's known whether this is the Host computer (here) or a paired device.
+  private readonly simple: boolean;
+  private readonly content: HTMLElement;
+  private readonly title = h("h1", {}, t("museComputer"));
+  private readonly subtitle = h("p", { className: "computer-subtitle", "data-testid": "computer-subtitle", hidden: true });
+  private readonly screen: HTMLElement | null;
+  private readonly lastAway = h("div", { className: "computer-power", "data-testid": "computer-last-away-slot" });
+  private readonly awayLine = h("p", { className: "computer-away-line", "data-testid": "computer-away-line", hidden: true });
+  private readonly agentNotice = h("div", { className: "computer-agent-notice-slot" });
+  private readonly statusSection = h("section", { className: "computer-status-simple", "aria-label": t("museComputer"), "data-testid": "computer-status", hidden: true },
+    this.awayLine, this.agentNotice);
+  private readonly advancedBody = h("div", { className: "computer-advanced-body", id: "computer-advanced-body", hidden: true, "data-testid": "computer-advanced-body" });
+  private readonly advancedToggle = h("button", { type: "button", className: "computer-advanced-toggle", "aria-expanded": "false", "aria-controls": "computer-advanced-body",
+    "data-testid": "computer-advanced-toggle", onclick: () => this.setAdvanced(this.advancedBody.hidden !== false) }, h("span", {}, t("computerAdvanced")), icon("chevron", 16)) as HTMLButtonElement;
+  private readonly advanced = h("section", { className: "computer-advanced", "aria-label": t("computerAdvanced"), hidden: true, "data-testid": "computer-advanced" },
+    this.advancedToggle, this.advancedBody);
+  private here: boolean | null = null;
+  private agentStatus: AgentStatus | null = null;
+  private readonly onIdentity = () => { refreshDesktopAgent(); if (this.here !== null) { this.renderSubtitle(); this.renderNotice(); this.renderAwayLine(); } };
   private closed = false;
-  private readonly ticking = setInterval(() => { if (document.visibilityState === "visible") this.refresh(["devices"]); }, 30_000);
+  private readonly ticking = setInterval(() => { if (document.visibilityState === "visible") this.refresh(this.simple && this.here === null ? ["status", "agent"] : ["devices"]); }, 30_000);
 
   constructor(context: PageHost, options: ComputerPageOptions) {
     this.options = options;
-    const screen = options.features.remoteControl
+    this.simple = options.features.simpleComputerPage === true;
+    const screen = this.screen = options.features.remoteControl
       ? h("section", { className: "computer-card computer-screen", "aria-labelledby": "computer-screen-title", "data-testid": "computer-screen" }) : null;
     this.agent = options.features.computerUse ? h("section", { className: "computer-card computer-agent", "aria-labelledby": "computer-agent-title", "data-testid": "computer-agent" },
       cardHead("computer-agent", "spark", t("connAgentTitle"), null, null)) : null;
-    this.element = h("div", { className: "computer-page", "data-testid": "computer-page" },
-      h("div", { className: "computer-content" }, h("h1", {}, t("museComputer")), options.connection ? this.connection : null, this.status, this.alwaysOn, screen, this.agent, this.devices));
+    // Decision 0088: until it's known whether this is the Host, only the screen shows (and the Connection card while the Host can't be reached).
+    this.content = this.simple ? h("div", { className: "computer-content computer-content-simple" }, this.title, this.subtitle, options.connection ? this.connection : null, screen)
+      : h("div", { className: "computer-content" }, this.title, options.connection ? this.connection : null, this.status, this.alwaysOn, screen, this.agent, this.devices);
+    this.element = h("div", { className: "computer-page", "data-testid": "computer-page", ...this.simple ? { "data-simple": "true" } : {} }, this.content);
     context.main.replaceChildren(this.element);
-    if (screen) renderDesktop(context, options.control, screen);
+    if (screen) renderDesktop(context, options.control, screen, this.simple ? { agent: () => this.agentName(), openActivity: () => this.options.openActivity() } : undefined);
+    if (this.simple) addEventListener("ox-agent-identity", this.onIdentity);
     if (options.pair) this.pair();
     this.refresh();
   }
 
+  /** The agent's name once it's known (the header's); until then lines that need it say the app's name, and the line under the title waits. */
+  private agentName() { return this.options.agent?.() || t("appName"); }
+
+  /** Decision 0088: the Host computer itself keeps what's changed there in front; a paired device has the screen, then only what the person needs. */
+  private arrange(here: boolean) {
+    if (!this.simple || this.here === here) return;
+    this.here = here;
+    const connection = this.options.connection ? this.connection : null;
+    this.content.replaceChildren(...[this.title, this.subtitle, connection, this.screen,
+      ...here ? [this.agent, this.alwaysOn, this.options.connection ? this.powerInfo : null] : [this.statusSection], this.advanced].filter((node): node is HTMLElement => !!node));
+    this.advancedBody.replaceChildren(...[this.status, here ? null : this.alwaysOn, this.devices].filter((node): node is HTMLElement => !!node));
+    this.statusSection.hidden = here;
+    this.advanced.hidden = false;
+    this.renderSubtitle();
+    this.renderNotice();
+    this.renderAwayLine();
+    // What sits where changed: the parts draw again in their new places.
+    this.shown.delete(this.status);
+    this.shown.delete(this.powerInfo);
+    this.shown.delete(this.lastAway);
+    if (this.agentStatus && here) this.keepFocus(() => this.renderAgent(this.agentStatus!));
+    this.renderPower();
+  }
+
+  private renderSubtitle() {
+    if (this.options.agent && !this.options.agent()) { this.subtitle.hidden = true; return; }
+    const agent = this.agentName();
+    this.subtitle.textContent = spacedLatin(this.here ? t(this.options.machine === "computer" ? "computerSubtitleHost" : "computerSubtitleMac", { agent })
+      : t(matchMedia("(pointer: coarse)").matches ? "computerSubtitleRemote" : "computerSubtitleRemoteMouse", { agent }));
+    this.subtitle.hidden = false;
+  }
+
+  /** Opens or closes Advanced; How to fix opens it at the part it names. */
+  private setAdvanced(open: boolean, at?: HTMLElement) {
+    this.advancedBody.hidden = !open;
+    this.advancedToggle.setAttribute("aria-expanded", String(open));
+    this.advanced.toggleAttribute("data-open", open);
+    if (open && at) setTimeout(() => at.scrollIntoView({ block: "start", behavior: "smooth" }), 0);
+  }
+
+  /** A paired device's page says the agent can't use the computer only while that's so, with what to do there; the switch is the Host's (0049). */
+  private renderNotice() {
+    const agent = this.agentStatus;
+    if (!this.simple || this.here !== false || !agent) { this.agentNotice.replaceChildren(); this.syncStatus(); return; }
+    const key = !agent.enabled ? "computerAgentOffThere" : !agent.bridge ? "computerAgentNoAppThere" : !agent.accessibility ? "computerAgentNoAccessThere"
+      : !agent.screen ? "computerAgentNoScreenThere" : null;
+    this.agentNotice.replaceChildren(...key ? [callout(spacedLatin(t(key, { agent: this.agentName() })), "computer-agent-notice")] : []);
+    this.syncStatus();
+  }
+
+  /** 0080's readiness in one line on a paired device: kept working while away, or what stops it with How to fix (Advanced, at the checklist). */
+  private renderAwayLine() {
+    const ready = readiness() ?? this.powerStatus?.readiness ?? null;
+    const label = this.simple && this.here === false && !this.options.connection?.away() ? ready?.label : undefined;
+    const key = label === "alwaysOn" ? "computerAwayOn" : label === "pauses" ? "computerAwayPauses" : label === "wontRestart" ? "computerAwayStops" : null;
+    this.awayLine.hidden = !key;
+    this.awayLine.dataset.tone = label === "alwaysOn" ? "on" : "attention";
+    this.awayLine.replaceChildren(...key ? [h("span", { className: "computer-away-icon", "aria-hidden": "true" }, icon(label === "alwaysOn" ? "check" : "warning", 16)),
+      h("span", {}, spacedLatin(t(key, { agent: this.agentName() }))),
+      ...label === "alwaysOn" ? [] : [h("button", { type: "button", className: "link-button", "data-testid": "computer-away-fix", onclick: () => this.setAdvanced(true, this.alwaysOn) },
+        t("computerHowToFix"))]] : []);
+    this.syncStatus();
+  }
+
+  private syncStatus() { this.statusSection.hidden = this.here !== false || (this.awayLine.hidden && !this.agentNotice.childElementCount); }
+
   close() {
     this.closed = true;
     clearInterval(this.ticking);
+    removeEventListener("ox-agent-identity", this.onIdentity);
     closeDesktopView();
   }
 
@@ -105,7 +197,11 @@ class ComputerPage {
     try {
       if (part === "agent") {
         const agent = await api<AgentStatus>("/api/computer/agent");
-        if (current()) this.keepFocus(() => this.renderAgent(agent));
+        if (!current()) return;
+        this.agentStatus = agent;
+        if (this.simple) this.arrange(agent.local === true);
+        if (!this.simple || this.here) this.keepFocus(() => this.renderAgent(agent));
+        this.renderNotice();
         return;
       }
       const [connections, listed] = await Promise.all([part === "status" ? api<Connections>("/api/settings/connections") : null, api<Listed>("/api/devices")]);
@@ -147,7 +243,12 @@ class ComputerPage {
     const ready = status?.readiness ? readiness() ?? status.readiness : null;
     const offer = !ready?.rows.some(row => row.id === "awake") && connection.keepAwake && status && status.keepAwake !== undefined && (status.bridge || status.keepAwake) ? connection.keepAwake : null;
     this.renderAlwaysOn(ready, status?.local === true, connection.away());
-    this.draw(this.powerInfo, [line, offer, status?.keepAwake, connection.away()], () => {
+    if (this.simple) {
+      this.renderAwayLine();
+      this.draw(this.lastAway, [line], () => [line ? h("p", { className: "computer-card-detail computer-last-away", "data-testid": "computer-last-away" }, line) : null]);
+    }
+    const shownLine = this.simple ? null : line;
+    this.draw(this.powerInfo, [shownLine, offer, status?.keepAwake, connection.away()], () => {
       const toggle = offer ? h("input", { type: "checkbox", className: "switch", role: "switch", checked: status!.keepAwake === true, disabled: connection.away(),
         "aria-label": offer.label, "data-testid": "computer-keep-awake" }) as HTMLInputElement : null;
       toggle?.addEventListener("change", () => {
@@ -157,7 +258,7 @@ class ComputerPage {
           .then(next => { this.powerStatus = next; this.renderPower(); }, error => { toggle.checked = !on; failed(error); })
           .finally(() => { toggle.disabled = false; });
       });
-      return [line ? h("p", { className: "computer-card-detail computer-last-away", "data-testid": "computer-last-away" }, line) : null,
+      return [shownLine ? h("p", { className: "computer-card-detail computer-last-away", "data-testid": "computer-last-away" }, shownLine) : null,
         offer ? h("div", { className: "setting-row computer-keep-awake", "data-testid": "computer-keep-awake-row" },
           h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, offer.label), h("div", { className: "setting-description" }, offer.note)),
           h("div", { className: "setting-control" }, toggle)) : null];
@@ -168,7 +269,7 @@ class ComputerPage {
     // An empty slot would still take a row (and a gap) in the page's grid.
     this.alwaysOn.hidden = !ready;
     this.draw(this.alwaysOn, [ready, local, away], () => ready ? [alwaysOnCard(ready, {
-      local, away,
+      local, away, plain: this.simple,
       keepAwake: async on => {
         try { this.powerStatus = await api<PowerStatus>("/api/computer/keep-awake", { method: "PUT", json: { on } }); if (this.powerStatus.readiness) setReadiness(this.powerStatus.readiness); this.renderPower(); }
         catch (error) { failed(error); throw error; }
@@ -199,6 +300,8 @@ class ComputerPage {
   }
 
   private showFailure(error: unknown) {
+    // Decision 0088: until the simple page is arranged, its computer card isn't on the page; the failure and Try again show under the screen.
+    if (this.simple && this.here === null && !this.status.isConnected) this.content.append(this.status);
     this.status.replaceChildren(cardHead("computer-overview", "laptop", t("museComputer"), null,
       h("div", { className: "computer-card-action" }, h("button", { type: "button", className: "button secondary small", "data-testid": "computer-retry", onclick: () => this.refresh() }, t("museRetry")))),
       h("p", { className: "form-error", role: "alert", "data-testid": "computer-error" },
@@ -211,6 +314,27 @@ class ComputerPage {
     const address = setup ? setup.address : connections.outside?.url ?? connections.local?.url ?? null;
     const route = setup ? address ? phoneRoute(address) : "none" : null;
     const copy = () => void navigator.clipboard.writeText(address!).then(() => toast(t("copied")), failed);
+    const access = (label: string) => h("div", { className: "computer-access", "data-testid": "computer-access" },
+      h("span", { className: "computer-access-label" }, label),
+      h("div", { className: "computer-access-value" },
+        address ? h("p", { className: "computer-address", "data-testid": "computer-address" }, h("code", {}, new URL(address).host),
+          h("button", { type: "button", className: "button secondary small", "data-testid": "computer-address-copy", onclick: copy }, t("copy"))) : null,
+        route === "tailnet" ? h("p", { className: "computer-access-hint", "data-testid": "computer-anywhere" }, t("computerAnywhere")) : null,
+        route === "home" || route === "none" ? h("p", { className: "computer-access-hint", "data-testid": "computer-tailscale" }, h("span", {}, t("connTailscaleNeeded")),
+          h("button", { type: "button", className: "link-button", "data-testid": "computer-tailscale-how", onclick: () => void openTailscaleGuide(setup) }, t("connHow"))) : null));
+    // Decision 0088: under Advanced, the computer's name, where things are kept and its address, worded from where the page is.
+    if (this.simple) {
+      this.arrange(here);
+      this.draw(this.status, [name, here, address, route, "simple"], () => [
+        h("div", { className: "computer-about", "data-testid": "computer-about" },
+          h("div", { className: "computer-about-title" }, t(here ? this.options.machine === "computer" ? "computerThisComputerTitle" : "computerThisMacTitle" : "computerNameTitle")),
+          h("div", { className: "computer-about-name", "data-testid": "computer-host" }, name),
+          h("p", { className: "computer-card-lead", "data-testid": "computer-state" }, t(here ? "computerHereLead" : "computerKeptOnIt"))),
+        access(t(here ? "computerAddressPhones" : "computerAddressThisDevice")),
+        this.options.connection ? this.lastAway : null,
+        !here && this.options.connection ? this.powerInfo : null]);
+      return;
+    }
     this.draw(this.status, [name, here, address, route], () => {
       const chip = cardChip("computer-overview-chip");
       setChip(chip, t(here ? "computerRunning" : "computerConnected"), "on");

@@ -77,15 +77,17 @@ export type AlwaysOnActions = {
   /** In the Mac app on the Host computer: Open at Login can be changed here. */
   local: boolean;
   away: boolean;
+  /** Decision 0088: on the simple page a paired device's words point at the computer, not "this computer". */
+  plain?: boolean;
   keepAwake(on: boolean): Promise<void>;
   loginItem(on: boolean): Promise<void>;
   loginSettings(): Promise<void>;
   tailscale(): void;
 };
 
-function why(ready: Readiness): string | null {
+function why(ready: Readiness, there = false): string | null {
   const reason = ready.reason;
-  if (ready.label === "notChecked") return t("alwaysOnNotChecked");
+  if (ready.label === "notChecked") return t(there ? "alwaysOnNotCheckedThere" : "alwaysOnNotChecked");
   if (ready.label === "pauses") return reason === "battery" ? t("alwaysOnBattery") : reason === "keepAwakeOff" ? t("alwaysOnKeepAwakeOff")
     : reason === "keepAwakeNotHeld" ? t("alwaysOnKeepAwakeNotHeld") : t("alwaysOnLidClosed");
   if (ready.label === "wontRestart") return reason === "approval" ? t("alwaysOnApproval") : reason === "autoStart" ? t("alwaysOnAutoStartOff") : t("alwaysOnLoginOff");
@@ -101,7 +103,7 @@ export function alwaysOnCard(ready: Readiness, actions: AlwaysOnActions) {
   if (actions.away) setChip(chip, t("connPresenceOffline"), "off");
   else setChip(chip, t(ready.label === "alwaysOn" ? "alwaysOnLabel" : ready.label === "pauses" ? "alwaysOnPausesLabel" : ready.label === "wontRestart" ? "alwaysOnRestartLabel" : "alwaysOnUncheckedLabel"),
     ready.label === "alwaysOn" ? "on" : ready.label === "notChecked" ? "off" : "attention");
-  const line = why(ready);
+  const line = why(ready, actions.plain === true && !actions.local);
   const toggle = (label: string, on: boolean, testID: string, run: (on: boolean) => Promise<void>) => {
     const input = h("input", { type: "checkbox", className: "switch", role: "switch", checked: on, disabled: actions.away, "aria-label": label, "data-testid": testID }) as HTMLInputElement;
     input.addEventListener("change", () => {

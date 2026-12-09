@@ -51,6 +51,8 @@ export const fastComputerUseEnabled = () => computerUseEnabled() && process.env.
 export const macUnlockEnabled = () => computerUseEnabled() && process.env.OPENOX_MAC_UNLOCK === "1";
 /** Decision 0054: one Computer page for the Host's status, screen sharing, computer use and devices; it replaces the Desktop entry and the Mac app's console window. */
 export const computerPageEnabled = () => process.env.OPENOX_COMPUTER_PAGE === "1";
+/** Decision 0088: the Computer page from where it's opened: the screen first with a tap to control, plain words, and details under a closed Advanced. */
+export const simpleComputerPageEnabled = () => computerPageEnabled() && process.env.OPENOX_SIMPLE_COMPUTER_PAGE === "1";
 /** Decision 0060: open pages learn the Host's web build and reload into a newer one at a safe moment. */
 export const clientRefreshEnabled = () => process.env.OPENOX_CLIENT_REFRESH === "1";
 /** Decision 0042: the Host machine has its own fixed, non-revocable entry. */
