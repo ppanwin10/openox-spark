@@ -1406,3 +1406,70 @@ test("Combine WR-58j (decision 0083, part 1b): a skill folder here that doesn't 
     } finally { await closeComputer(reopened); }
   } finally { await stopPhone(device); }
 }, 120_000);
+
+test("Combine WR-75 (decision 0085): the chat from while the computer was away joins it as it is, never as a Move: its card, the memory to review, the reminder handed over once, no keys, Tabs, model or agent; Undo removes the chat for good", async () => {
+  const away = await startPhone("phone-one", { computer: "Percy's MacBook", machine: "mac", cause: "asleep", since: at(-2) });
+  // An empty computer (a Move, for any other device), whose agent is OpenOx's own.
+  const target = await openComputer();
+  try {
+    // The away chat as the app makes it: titled, two messages and their replies; the agent named as the computer's was last seen.
+    const chat = (await read<{ id: number }>(away, "/api/conversations", "POST", {})).id;
+    await read(away, `/api/conversations/${chat}`, "PATCH", { title: "While your Mac was asleep · Dec 8" });
+    await say(away, chat, "What should I cook tonight?");
+    await say(away, chat, "Remind me to buy tomatoes");
+    await rename(away, "Juniper");
+    // What its agent noted, the reminder it set, a key and Tabs on this iPhone.
+    await setMemory(away, "# Memory\n\n- Likes spicy food\n");
+    await send(away, "/api/todos", "POST", { title: "Buy tomatoes", dueAt: at(5), timeZone: zone }, { "idempotency-key": "tomatoes" });
+    await read(away, "/api/settings/providers/openai/key", "PUT", { key: "sk-phone-away-1234567890" });
+    await read(away, "/api/settings/app-navigation", "PUT", { tabs: ["goals", "feed"], others: ["ideas", "computer", "connectors", "library"] });
+    // A built-in provider's model chosen on this iPhone (the away chat's): it stays the phone's.
+    await read(away, "/api/settings/default-model", "PUT", { provider: "openai", modelId: await builtInModel(away, "openai") });
+    await until(() => handed(away), list => list.some(item => item.title === "Buy tomatoes"));
+    // A computer takes chats from while it was away; This iPhone's core isn't a computer.
+    expect((await read<any>(target, "/api/combine")).away).toBe(true);
+    expect((await read<any>(away, "/api/combine")).away).toBeUndefined();
+    // The package is marked away (asleep, since when), with no keys, Tabs or model: the computer keeps its own.
+    // (Values are read before matching: Bun's matchers write an expect.any() into what they're given.)
+    const manifest = await manifestOf(away), since = manifest.away?.since;
+    expect(Number.isFinite(Date.parse(since))).toBe(true);
+    expect(manifest.away).toEqual({ asleep: true, since });
+    expect([manifest.keys, manifest.tabs, manifest.defaultModel]).toEqual([[], null, null]);
+    // A malformed mark is refused.
+    for (const wrong of [{ asleep: "yes", since }, { asleep: true, since: "soon" }, { asleep: true, since, more: 1 }]) {
+      expect((await send(target, "/api/combine/preview", "POST", { manifest: { ...manifest, away: wrong } })).status).toBe(400);
+    }
+    // Should an away package list keys or Tabs, the computer offers none of them.
+    const padded = await read<any>(target, "/api/combine/preview", "POST", { manifest: { ...manifest, keys: [{ provider: "openai", label: "OpenAI" }], tabs: ["goals", "feed"] } });
+    expect([padded.keys, padded.tabs]).toEqual([[], { differ: false }]);
+    const run = await combine(away, target), conversation = run.receipt.away?.conversation;
+    expect(typeof conversation).toBe("number");
+    expect(run.preview).toMatchObject({ mode: "combine", away: true, keys: [], agent: { takes: "computer" }, name: null, tabs: { differ: false }, model: null });
+    expect(run.receipt).toMatchObject({ added: { chats: 1, todos: 1, reminders: 1, keys: 0 }, review: 1, away: { conversation } });
+    // The chat keeps its title; the memory is a suggestion; the reminder is the computer's now, and the phone no longer schedules it.
+    const came = (await chats(target)).find(item => item.id === conversation)!;
+    expect(came.title).toBe("While your Mac was asleep · Dec 8");
+    expect((await suggestions(target)).map(item => item.data.text)).toContain("Likes spicy food");
+    expect(run.receipt.reminders.taken.length).toBe(1);
+    expect((await handed(away)).some(item => item.title === "Buy tomatoes")).toBe(false);
+    expect((await read<{ todos: { title: string; dueAt: string | null }[] }>(target, "/api/todos")).todos.some(todo => todo.title === "Buy tomatoes" && todo.dueAt)).toBe(true);
+    // The computer's agent, Tabs, model and keys stay.
+    expect((await agentOf(target)).name).toBe("OpenOx");
+    expect(target.host.settings.appNavigation?.tabs ?? null).not.toEqual(["goals", "feed"]);
+    expect(target.host.providers.hasKey("openai")).toBe(false);
+    // Its card: the messages (each one and each reply), the chat to open, what else came; nothing about passwords (an away chat never had any).
+    const [card] = await cardsOf(target, run.started.import);
+    expect(card).toMatchObject({ away: { asleep: true, messages: 4, conversation: came.id }, added: { chats: 1, todos: 1, reminders: 1 }, review: 1, notMoved: [], kept: [] });
+    // Data controls lists it as an away import.
+    const listed = (await read<{ imports: any[] }>(target, "/api/combine/imports")).imports.find(item => item.import === run.started.import);
+    expect(listed.receipt.away).toEqual({ conversation: came.id, left: 0 });
+    // Undo: the chat, the suggestion and the reminder go (the iPhone kept none of them).
+    const plan = await read<any>(target, `/api/combine/imports/${run.started.import}/undo`, "POST", {});
+    expect(plan.removes.map((item: any) => item.kind).sort()).toEqual(["chat", "reminder", "suggestion"]);
+    await read(target, `/api/combine/imports/${run.started.import}/undo`, "POST", { confirm: true });
+    expect((await chats(target)).some(item => item.id === came.id)).toBe(false);
+  } finally {
+    await stopPhone(away);
+    await closeComputer(target);
+  }
+}, 90_000);

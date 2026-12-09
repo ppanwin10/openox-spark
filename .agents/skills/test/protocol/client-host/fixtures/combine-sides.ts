@@ -51,10 +51,11 @@ export const read = async <T = any>(side: Side, path: string, method = "GET", bo
 export async function until<T>(get: () => Promise<T>, check: (value: T) => boolean, timeout = 15_000) {
   for (const end = Date.now() + timeout; ; await Bun.sleep(100)) { const value = await get(); if (check(value)) return value; if (Date.now() > end) throw new Error(`Timed out at ${JSON.stringify(value)?.slice(0, 400)}`); }
 }
-export async function startPhone(hostID: string): Promise<Phone> {
+/** `away` (decision 0085): an away space's core, standing in for that computer. */
+export async function startPhone(hostID: string, away?: { computer: string; machine: "mac" | "computer"; cause: "asleep" | "away"; since: string }): Promise<Phone> {
   const data = await folder("openox-combine-phone-");
   const child = Bun.spawn([process.execPath, join(ROOT, ".agents/skills/test/protocol/client-host/fixtures/combine-phone.ts")],
-    { env: { ...process.env, OX_DATA: data, OX_HOST_ID: hostID }, stdout: "pipe", stderr: "inherit" });
+    { env: { ...process.env, OX_DATA: data, OX_HOST_ID: hostID, ...away ? { OX_AWAY: JSON.stringify(away) } : {} }, stdout: "pipe", stderr: "inherit" });
   const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
   let line = "";
   while (!line.includes("\n")) { const { value, done } = await reader.read(); if (done) throw new Error("The phone fixture ended"); line += new TextDecoder().decode(value); }

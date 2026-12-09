@@ -7,14 +7,14 @@ import OSLog
 import SwiftUI
 import UIKit
 
-/// This iPhone's side: its core, in the app.
+/// This iPhone's side: its core, in the app. Decision 0085: or an away space's core (`core`), whose chat goes to its computer once it's back.
 enum PhonePackage {
     static var deviceName: String { UIDevice.current.name }
     /// What the computer calls this device. On an iPad the app runs in iPhone compatibility mode, but `model` still says iPad.
     static var deviceKind: String { UIDevice.current.model.hasPrefix("iPad") ? "iPad" : "iPhone" }
 
-    static func call(_ method: String, _ path: String, json: Any? = nil) async throws -> Data {
-        let (status, data) = try await PhoneCore.shared.request(method, path, json: json)
+    static func call(_ method: String, _ path: String, json: Any? = nil, core: PhoneCore? = nil) async throws -> Data {
+        let (status, data) = try await (core ?? PhoneCore.shared).request(method, path, json: json)
         guard (200..<300).contains(status) else {
             let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             throw ComputerAPI.Failure(status: status, code: answer?["code"] as? String, message: answer?["error"] as? String ?? "HTTP \(status)", reach: nil)
@@ -22,14 +22,18 @@ enum PhonePackage {
         return data
     }
 
-    static func manifest() async throws -> [String: Any] {
-        let data = try await call("GET", "/api/combine/package?name=\(ComputerAPI.segment(deviceName))&kind=\(deviceKind)")
+    static func manifest(core: PhoneCore? = nil) async throws -> [String: Any] {
+        let data = try await call("GET", "/api/combine/package?name=\(ComputerAPI.segment(deviceName))&kind=\(deviceKind)", core: core)
         guard let manifest = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw PhoneCoreError.failed("the package") }
         return manifest
     }
 
-    static func chat(_ item: String) async throws -> Data { try await call("GET", "/api/combine/package/chats/\(ComputerAPI.segment(item))") }
-    static func skill(_ name: String) async throws -> Data { try await call("GET", "/api/combine/package/skills/\(ComputerAPI.segment(name))") }
+    static func chat(_ item: String, core: PhoneCore? = nil) async throws -> Data {
+        try await call("GET", "/api/combine/package/chats/\(ComputerAPI.segment(item))", core: core)
+    }
+    static func skill(_ name: String, core: PhoneCore? = nil) async throws -> Data {
+        try await call("GET", "/api/combine/package/skills/\(ComputerAPI.segment(name))", core: core)
+    }
 
     static func keys(_ providers: [String]) async throws -> [[String: Any]] {
         let data = try await call("POST", "/api/combine/package/keys", json: ["providers": providers])
@@ -37,8 +41,8 @@ enum PhonePackage {
     }
 
     @discardableResult
-    static func reminders(_ action: String, _ ids: [String]) async throws -> [String: Any] {
-        let data = try await call("POST", "/api/combine/package/reminders", json: ["action": action, "ids": ids])
+    static func reminders(_ action: String, _ ids: [String], core: PhoneCore? = nil) async throws -> [String: Any] {
+        let data = try await call("POST", "/api/combine/package/reminders", json: ["action": action, "ids": ids], core: core)
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
 

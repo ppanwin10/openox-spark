@@ -58,6 +58,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                       let url = URL(string: PhoneCore.origin.absoluteString + "/" + target) else { return }
                 AppModel.shared.open(url, in: host)
             }
+            // Decision 0085: an away chat's reminder opens that chat, over its computer's workspace.
+            if AwayCenter.enabled { PhoneReminders.shared.opensAway = { space, target in AwayCenter.shared.openReminder(space: space, target: target) } }
             UNUserNotificationCenter.current().delegate = PhoneReminders.shared
         }
         return true

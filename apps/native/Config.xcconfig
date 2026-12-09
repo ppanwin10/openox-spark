@@ -1,6 +1,8 @@
 OX_NATIVE_BUNDLE_ID = com.openox.agent
 // Decision 0082: This iPhone (a Host inside the iPhone app); YES only for internal builds.
 OX_PHONE_HOST = NO
+// Decision 0085: keep chatting on this iPhone while a computer is away (needs OX_PHONE_HOST). Off unless a build sets it.
+OX_PHONE_FALLBACK = NO
 OX_NATIVE_TEAM =
 OX_NATIVE_MAC_IDENTITY = -
 #include? "Local.xcconfig"

@@ -8,14 +8,30 @@ import OSLog
 import UserNotifications
 
 nonisolated final class PhoneReminders: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
-    static let shared = PhoneReminders()
+    static let shared = PhoneReminders(prefix: prefix, limit: limit)
     static let prefix = "ox-reminder-"
     static let limit = 64
+    /// Decision 0085: an away space's reminders, a list of their own (by the space's id), which go off on this iPhone until its computer takes them.
+    static let awayPrefix = "ox-away-"
+    private static let awayLock = NSLock()
+    nonisolated(unsafe) private static var aways: [UUID: PhoneReminders] = [:]
+    static func away(_ id: UUID) -> PhoneReminders {
+        awayLock.lock(); defer { awayLock.unlock() }
+        if let list = aways[id] { return list }
+        let list = PhoneReminders(prefix: "\(awayPrefix)\(id.uuidString.lowercased())-", limit: 16)
+        aways[id] = list
+        return list
+    }
+    /// This list's notifications' identifiers start with it; at most this many are scheduled.
+    let prefix: String
+    let limit: Int
 
     struct Reminder: Decodable, Equatable { let id: String; let title: String; let at: String; let url: String }
 
     /// Opens This iPhone's workspace at a hash ("#/c/12"); set by the app, called on the main actor.
     nonisolated(unsafe) var opens: ((String) -> Void)?
+    /// Decision 0085: opens an away space's chat at a hash; set by the app on `shared` (the delegate), called on the main actor.
+    nonisolated(unsafe) var opensAway: ((UUID, String) -> Void)?
     private let lock = NSLock()
     private var status = "unknown"
     /// The list scheduled while notifications were allowed, and the latest one the core sent.
@@ -24,7 +40,9 @@ nonisolated final class PhoneReminders: NSObject, UNUserNotificationCenterDelega
     /// Schedulings run one after another, in the order the core sent them.
     private var chain: Task<Void, Never>?
 
-    override init() {
+    private init(prefix: String, limit: Int) {
+        self.prefix = prefix
+        self.limit = limit
         super.init()
         // By name: the constant is the main actor's, and this runs wherever `shared` is first used.
         NotificationCenter.default.addObserver(forName: Notification.Name("UIApplicationDidBecomeActiveNotification"), object: nil, queue: nil) { [weak self] _ in
@@ -78,8 +96,8 @@ nonisolated final class PhoneReminders: NSObject, UNUserNotificationCenterDelega
         return UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
     }
 
-    /// The reminders to schedule: those still to come with a readable time, soonest first, at most 64.
-    static func wanted(_ json: String, now: Date = Date()) -> [(Reminder, Date)] {
+    /// The reminders to schedule: those still to come with a readable time, soonest first, at most 64 (an away space's list, 16).
+    static func wanted(_ json: String, now: Date = Date(), limit: Int = limit) -> [(Reminder, Date)] {
         let list = (try? JSONDecoder().decode([Reminder].self, from: Data(json.utf8))) ?? []
         return Array(list.compactMap { item in date(item.at).flatMap { $0 > now ? (item, $0) : nil } }.sorted { $0.1 < $1.1 }.prefix(limit))
     }
@@ -87,22 +105,22 @@ nonisolated final class PhoneReminders: NSObject, UNUserNotificationCenterDelega
     func schedule(_ json: String) async {
         let center = UNUserNotificationCenter.current()
         let list = (try? JSONDecoder().decode([Reminder].self, from: Data(json.utf8))) ?? []
-        let wanted = Self.wanted(json)
+        let wanted = Self.wanted(json, limit: limit)
         var settings = await center.notificationSettings()
         if settings.authorizationStatus == .notDetermined, !wanted.isEmpty {
             _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
             settings = await center.notificationSettings()
         }
         record(settings.authorizationStatus)
-        let pending = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix(Self.prefix) }
-        let identifiers = Set(wanted.map { Self.prefix + $0.0.id })
+        let pending = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix(prefix) }
+        let identifiers = Set(wanted.map { prefix + $0.0.id })
         // Gone from the list, or no longer among the earliest 64: unscheduled. A changed one is replaced (same identifier).
         center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier).filter { !identifiers.contains($0) })
         guard [.authorized, .provisional].contains(settings.authorizationStatus) else { lock.withLock { scheduled = nil }; return }
         let existing = Dictionary(pending.map { ($0.identifier, $0) }, uniquingKeysWith: { first, _ in first })
         var added = 0, failed = 0
         for (item, date) in wanted {
-            let identifier = Self.prefix + item.id
+            let identifier = prefix + item.id
             if let request = existing[identifier], request.content.body == item.title, request.content.userInfo["url"] as? String == item.url,
                let next = (request.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate(), abs(next.timeIntervalSince(date)) < 1 { continue }
             let content = UNMutableNotificationContent()
@@ -116,7 +134,7 @@ nonisolated final class PhoneReminders: NSObject, UNUserNotificationCenterDelega
         }
         // One that couldn't be added is tried again with the next list (or the same one sent again).
         lock.withLock { scheduled = failed == 0 ? json : nil }
-        Log.workspace.info("reminders scheduled=\(wanted.count) of=\(list.count) added=\(added)")
+        Log.workspace.info("reminders scheduled=\(wanted.count) of=\(list.count) added=\(added) list=\(self.prefix == Self.prefix ? "this-iphone" : "away", privacy: .public)")
     }
 
     private func record(_ value: UNAuthorizationStatus) {
@@ -126,16 +144,17 @@ nonisolated final class PhoneReminders: NSObject, UNUserNotificationCenterDelega
 
     func refreshStatus() async { record(await UNUserNotificationCenter.current().notificationSettings().authorizationStatus) }
 
-    /// Data controls › Delete everything: no reminder of This iPhone's is left scheduled or shown.
+    /// Data controls › Delete everything: no reminder of This iPhone's is left scheduled or shown. Decision 0085: an away space gone, none of its.
     func removeAll() {
+        let prefix = prefix
         lock.lock(); scheduled = nil; latest = nil; lock.unlock()
         UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
-            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: requests.map(\.identifier).filter { $0.hasPrefix(Self.prefix) })
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: requests.map(\.identifier).filter { $0.hasPrefix(prefix) })
         }
         UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: notifications.map(\.request.identifier).filter { $0.hasPrefix(Self.prefix) })
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: notifications.map(\.request.identifier).filter { $0.hasPrefix(prefix) })
         }
-        Log.workspace.info("reminders removed")
+        Log.workspace.info("reminders removed list=\(prefix == Self.prefix ? "this-iphone" : "away", privacy: .public)")
     }
 
     // MARK: UNUserNotificationCenterDelegate
@@ -145,16 +164,20 @@ nonisolated final class PhoneReminders: NSObject, UNUserNotificationCenterDelega
     /// While the app is open, a reminder still shows as a banner.
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler(notification.request.identifier.hasPrefix(Self.prefix) ? [.banner, .list, .sound] : [])
+        let identifier = notification.request.identifier
+        completionHandler(identifier.hasPrefix(Self.prefix) || identifier.hasPrefix(Self.awayPrefix) ? [.banner, .list, .sound] : [])
     }
 
     /// A tap opens This iPhone's workspace where the reminder points: its chat, Todos, or (Remind me instead) the check it asks for. Both on the main thread.
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
         let request = response.notification.request
-        let target = request.identifier.hasPrefix(Self.prefix) ? (request.content.userInfo["url"] as? String).flatMap { $0.hasPrefix("#/") ? $0 : nil } : nil
+        let mine = request.identifier.hasPrefix(Self.prefix) || request.identifier.hasPrefix(Self.awayPrefix)
+        let target = mine ? (request.content.userInfo["url"] as? String).flatMap { $0.hasPrefix("#/") ? $0 : nil } : nil
+        // Decision 0085: "ox-away-<space id>-<reminder>" is an away space's: it opens that chat.
+        let space = request.identifier.hasPrefix(Self.awayPrefix) ? UUID(uuidString: String(request.identifier.dropFirst(Self.awayPrefix.count).prefix(36))) : nil
         let finish = Completion(call: completionHandler)
         DispatchQueue.main.async {
-            if let target { self.opens?(target) }
+            if let target { if let space { self.opensAway?(space, target) } else { self.opens?(target) } }
             finish.call()
         }
     }

@@ -34,6 +34,8 @@ export type HostEvent = { type: "conversation"; id: number } | ({ type: "stream"
 export interface HostOptions { data: string; hostID: string; version: string; quiet?: boolean; browserCookieName?: string }
 /** Decision 0083 (part 2b): This iPhone put away, as its backup (until a date) or its archive. */
 export type ReadOnly = { kind: "backup" | "archive"; until?: string };
+/** Decision 0085: an away space, the phone core standing in for a computer that can't be reached: its name as its page shows it, whether it's a Mac, and why. */
+export type Away = { computer: string; machine: "mac" | "computer"; cause: "asleep" | "away"; since: string };
 export type HostContentSnapshot = { profile: Awaited<ReturnType<LinuxProfile["contentSnapshot"]>>; vm: Awaited<ReturnType<Awaited<ReturnType<typeof createVM>>["contentSnapshot"]>> };
 
 const describe = (error: unknown) => error instanceof Error ? error.stack ?? error.message : String(error);
@@ -117,6 +119,18 @@ export class Host {
   setReadOnly(value: ReadOnly | null) {
     this.readOnly = value ? { kind: value.kind, ...value.until ? { until: value.until } : {} } : null;
     this.logs.info("phone", value ? `read-only kind=${value.kind}` : "read-only off");
+  }
+  /** Decision 0085: set by the app on an away space's core (never saved); its pages and its agent say which computer it stands in for. */
+  away: Away | null = null;
+  setAway(value: Away | null) {
+    const since = value && Number.isFinite(Date.parse(value.since)) ? new Date(Date.parse(value.since)).toISOString() : new Date().toISOString();
+    // One line: the name goes into what the agent is told.
+    const next: Away | null = value ? { computer: String(value.computer).replace(/\s+/g, " ").trim().slice(0, 80) || "your computer", machine: value.machine === "mac" ? "mac" : "computer",
+      cause: value.cause === "asleep" ? "asleep" : "away", since } : null;
+    if (JSON.stringify(next) === JSON.stringify(this.away)) return;
+    this.away = next;
+    this.logs.info("phone", next ? `away cause=${next.cause}` : "away off");
+    this.emit({ type: "settings" });
   }
   /** Opens a link in the Host owner's desktop session (BROWSER, else the system opener). Tests replace it. */
   openURL = async (url: string) => {
@@ -221,7 +235,7 @@ export class Host {
       computer: () => host.computer,
       continueChat: (id, text, follow) => host.submitTask(false, id, text, [], { continuation: true }, crypto.randomUUID(), undefined, undefined, undefined, { trusted: true, title: follow.title }),
       chatNotice: (id, notice) => host.profile.postNotice(id, notice),
-      ...(phoneHostEnabled() ? { deviceReminders: () => phoneReminders(host.profile, host.settings) } : {}),
+      ...(phoneHostEnabled() ? { deviceReminders: () => phoneReminders(host.profile, host.settings), away: () => host.away } : {}),
       todosChanged: async () => { await host.vm?.todosChanged(); },
       disabledSkills: () => host.vm?.disabledSkills() ?? new Set<string>(),
       setSkillEnabled: async (name, enabled) => { await host.vm?.setSkillEnabled(name, enabled); },
@@ -244,7 +258,7 @@ export class Host {
       directTools: museParityEnabled(),
       evidenceOnly: evidenceOnlyEnabled(), researchPages: researchPagesEnabled(), priceSummary: priceSummaryEnabled(), sourceLabels: sourceLabelsEnabled(), readableQuotes: readableQuotesEnabled(), onePassChecks: onePassChecksEnabled(), lightLongChats: lightLongChatsLimit(), fewerTurns: fewerTurnsEnabled(), clearTools: clearToolsEnabled(), evidenceGoalChecks: evidenceGoalChecksEnabled(), renderedReads: renderedReadsEnabled(),
       agentInterpretation: agentInterpretationEnabled(), continuation: continuationEnabled(), browserJobs: browserJobsEnabled(), assistantVoice: assistantVoiceEnabled(), richAnswers: richAnswersEnabled(), quickAnswers: quickAnswersEnabled(), checkedSpaces: checkedSpacesEnabled(),
-      phone: phoneHostEnabled(), plainModel: provider => host.providers.plain(provider), followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
+      phone: phoneHostEnabled(), ...(phoneHostEnabled() ? { away: () => host.away } : {}), plainModel: provider => host.providers.plain(provider), followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
       ...(learnedSkillsEnabled() ? { learnedSkills: true, renderPage: (url: string, code: string | undefined, signal: AbortSignal) => host.renderPage(url, code, signal) } : {}),
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => quietDiscoveryEnabled(host.settings) } } : {}),

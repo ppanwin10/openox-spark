@@ -13,9 +13,11 @@ const shots = process.env.OPENOX_TEST_ARTIFACTS;
 const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
 const coreSource = await readFile(join(ROOT, "apps/native/iOS/Phone/PhoneCore.swift"), "utf8"), gatesAt = coreSource.indexOf("static let gates = ");
 const phoneGates = [...coreSource.slice(gatesAt, coreSource.indexOf("]", gatesAt)).matchAll(/"([A-Z_]+)"/g)].map(match => match[1]!);
-type Calls = { connect: number; setUp: number; model: number; deleted: number; hosts: number; combine: string[] };
+type Calls = { connect: number; setUp: number; model: number; deleted: number; hosts: number; combine: string[]; away: string[] };
 /** `computers`: the app's paired computers (decision 0083, part 2); without it, the bridge is an app from before part 2. */
-type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; onboarded?: boolean; computers?: { id: string; name: string }[] };
+type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; onboarded?: boolean; computers?: { id: string; name: string }[];
+  /** Decision 0085: an app with the away chat (on its away page, only Wait and Back are asked of it). */
+  away?: boolean };
 type Phone = { host: Host; origin: string; browser: Browser; api(path: string, method?: string, body?: unknown, headers?: Record<string, string>): Promise<Response>;
   open(options?: OpenOptions): Promise<Page> };
 
@@ -67,14 +69,18 @@ async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>) 
       const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "block",
         locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light" });
       // The iPhone app's bridge on This iPhone: records each call.
-      await context.addInitScript((computers?: { id: string; name: string }[]) => {
-        const calls = { connect: 0, setUp: 0, model: 0, deleted: 0, hosts: 0, combine: [] as string[] };
+      await context.addInitScript(({ computers, away }: { computers?: { id: string; name: string }[]; away: boolean }) => {
+        const calls = { connect: 0, setUp: 0, model: 0, deleted: 0, hosts: 0, combine: [] as string[], away: [] as string[] };
+        const state = { computer: "Percy's MacBook", on: true, model: true, active: false, waiting: false, offered: true, chat: true };
+        const answer = (kind: string) => () => { calls.away.push(kind); return Promise.resolve({ ...state }); };
         Object.defineProperty(window, "__native", { value: calls });
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() { calls.hosts++; }, haptic() {}, edgeToEdge() {},
           connectComputer() { calls.connect++; }, setUpComputer() { calls.setUp++; }, chooseModel() { calls.model++; }, deleteEverything() { calls.deleted++; },
-          ...computers ? { combineTargets: async () => computers, combine: async (id: string) => { calls.combine.push(id); return true; } } : {} }),
+          ...computers ? { combineTargets: async () => computers, combine: async (id: string) => { calls.combine.push(id); return true; } } : {},
+          ...away ? { away: Object.freeze({ report: answer("report"), set: answer("set"), chat: async () => { calls.away.push("chat"); return { ok: true }; }, open: answer("open"),
+            wait: answer("wait"), resume: answer("resume"), dismissOffer: answer("dismissOffer"), chooseModel: answer("chooseModel"), back: answer("back") }) } : {} }),
           writable: false, configurable: false });
-      }, options.computers);
+      }, { computers: options.computers, away: options.away === true });
       const [name, ...value] = cookie.split("=");
       await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
       if (options.onboarded !== false) await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
@@ -623,3 +629,92 @@ test("Phone pages (decision 0082): with the gate off, the same pages are a compu
     await page.context().close();
   });
 }, 60_000);
+
+test("Phone pages WR-71 (decision 0085): the away chat's page is one chat: the line under the header, Back, the banner with Wait, no tab bar, \"+\" or first-run sheet; it answers, and its cards say the computer can do it once it's back", async () => {
+  await fixture(true, async ({ host, api, open }) => {
+    const since = new Date(Date.now() - 20 * 60_000).toISOString();
+    host.setAway({ computer: "Percy's MacBook", machine: "mac", cause: "asleep", since });
+    try {
+      // As the app makes it: a titled chat with the first message, and a card or two from its replies.
+      const { id } = await (await api("/api/conversations", "POST", {})).json() as { id: number };
+      expect((await api(`/api/conversations/${id}`, "PATCH", { title: "While your Mac was asleep · Dec 8" })).status).toBe(200);
+      expect((await api(`/api/conversations/${id}/messages`, "POST", { text: "What should I cook tonight?", attachments: [], requestId: crypto.randomUUID() })).status).toBe(202);
+      for (let tries = 0; tries < 100; tries++) {
+        const view = await (await api(`/api/conversations/${id}`)).json() as { busy: boolean; messages: { role: string }[] };
+        if (!view.busy && view.messages.at(-1)?.role === "assistant") break;
+        await Bun.sleep(100);
+      }
+      await host.profile.phoneCard(id, { type: "capability", kind: "website", url: "https://example.com/book" });
+      await host.profile.phoneCard(id, { type: "capability", kind: "folders" });
+      await host.profile.phoneCard(id, { type: "line", kind: "computer" });
+      for (const [language, dark] of [["en", false], ["zh", true]] as const) {
+        const zh = language === "zh", tag = zh ? "zh-dark" : "en-light";
+        // Never onboarded here: the computer's own workspace introduced OpenOx.
+        const page = await open({ language, dark, away: true, onboarded: false, hash: `#/c/${id}` });
+        const { errors, refused } = watch(page);
+        await page.getByTestId("away-line").waitFor();
+        // Where it runs, and why on a second line (as the offline copy's pill says when it was saved).
+        expect(await page.locator('[data-testid="away-line"] .connection-pill-lines > span').first().textContent()).toBe(zh ? "暂时在这台 iPhone 上" : "On this iPhone for now");
+        expect(await page.getByTestId("away-line-why").textContent()).toBe(zh ? "Percy's MacBook 正在睡眠" : "Percy's MacBook is asleep");
+        // Each line whole on a phone; with a name too long for it, the name is shortened and what's happening stays.
+        const fit = await page.evaluate(() => {
+          const line = document.querySelector('[data-testid="away-line"]')!, name = line.querySelector<HTMLElement>(".away-line-name")!;
+          return name.scrollWidth <= name.clientWidth && line.getBoundingClientRect().right <= innerWidth;
+        });
+        expect(fit).toBe(true);
+        await page.getByTestId("phone-card").first().waitFor();
+        expect(await page.locator("dialog[open]").count()).toBe(0);
+        // One chat: no tab bar or sidebar; ‹ goes back to the computer's page.
+        expect(await page.evaluate(() => document.documentElement.hasAttribute("data-no-tabbar"))).toBe(true);
+        const back = page.getByTestId("app-menu-button");
+        expect(await back.getAttribute("aria-label")).toBe(zh ? "返回 Percy's MacBook" : "Back to Percy's MacBook");
+        // No files: they wait for the computer.
+        expect(await page.getByTestId("attach").isVisible()).toBe(false);
+        const banner = page.getByTestId("away-banner");
+        expect(await banner.getByTestId("away-banner-text").innerText()).toBe(zh ? "Mac 恢复后，这段对话会加到 Mac 上" : "Added to your Mac when it's back");
+        expect(await banner.getByTestId("away-wait").innerText()).toBe(zh ? "等 Mac 恢复" : "Wait for your Mac");
+        // Its cards: the computer can do it once it's back; nothing to set up, and no files from this iPhone.
+        const cards = page.getByTestId("phone-card");
+        expect(await cards.count()).toBe(2);
+        expect(await cards.nth(0).locator(".phone-card-title").innerText()).toBe(zh ? "Percy's MacBook 恢复后就能做" : "Percy's MacBook can do this when it's back");
+        expect(await page.getByTestId("phone-card-set-up").count()).toBe(0);
+        expect(await page.getByTestId("phone-card-files").count()).toBe(0);
+        expect(await cards.nth(0).getByTestId("phone-card-website").getAttribute("href")).toBe("https://example.com/book");
+        expect(await page.getByTestId("phone-line").innerText()).toBe(zh ? "Percy's MacBook 恢复后就能做这件事。" : "Percy's MacBook can do this once it's back.");
+        expect(await page.getByTestId("phone-line-set-up").count()).toBe(0);
+        await shot(page, `wr71-away-page-${tag}`);
+        // It answers here.
+        await page.getByTestId("composer-input").fill(zh ? "那做番茄炒蛋吧" : "Then tomato and eggs");
+        await page.getByTestId("send").tap();
+        await page.waitForFunction(count => document.querySelectorAll(".markdown").length > count, await page.locator(".markdown").count(), { timeout: 15_000 });
+        // Wait and ‹ are the app's.
+        await page.getByTestId("away-wait").tap();
+        await back.tap();
+        await page.waitForFunction(() => (window as unknown as { __native: Calls }).__native.away.length >= 2);
+        expect((await calls(page)).away).toEqual(["wait", "back"]);
+        if (!zh) {
+          // A name too long for the line: it's shortened, and "is asleep" stays whole.
+          host.setAway({ computer: "Percy's MacBook Pro in the upstairs study", machine: "mac", cause: "asleep", since });
+          await page.waitForFunction(() => document.querySelector('[data-testid="away-line-why"]')?.textContent?.includes("upstairs study"));
+          const ends = await page.evaluate(() => {
+            const line = document.querySelector('[data-testid="away-line"]')!, name = line.querySelector<HTMLElement>(".away-line-name")!;
+            const last = line.querySelector(".away-line-text > .away-line-part:last-child")!;
+            return { shortened: name.scrollWidth > name.clientWidth, whole: last.textContent, inside: last.getBoundingClientRect().right <= line.getBoundingClientRect().right };
+          });
+          expect(ends).toEqual({ shortened: true, whole: " is asleep", inside: true });
+          await shot(page, `wr71-away-line-long-${tag}`);
+          host.setAway({ computer: "Percy's MacBook", machine: "mac", cause: "asleep", since });
+        }
+        expect(errors).toEqual([]);
+        expect(refused).toEqual([]);
+        await page.context().close();
+      }
+    } finally { host.setAway(null); }
+    // The same core as This iPhone again: its tabs, its sidebar, no line.
+    const page = await open({ hash: "#/main" });
+    await page.getByTestId("app-tabbar").waitFor();
+    expect(await page.getByTestId("away-line").count()).toBe(0);
+    expect(await page.getByTestId("app-menu-button").getAttribute("aria-label")).toBe("Open sidebar");
+    await page.context().close();
+  });
+}, 120_000);

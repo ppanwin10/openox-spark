@@ -1,5 +1,6 @@
 // Decision 0083 (0068's round 13): a computer's side of a device joining it with its own data. Not on This iPhone.
-// - GET    /api/combine                          available, the format version, whether this computer is empty (Move), its counts, who is combining now
+// - GET    /api/combine                          available, the format version, whether this computer is empty (Move), its counts, who is combining now; `away`:
+//                                                it takes the iPhone app's chats from while it was away (decision 0085)
 // - POST   /api/combine/preview                  {manifest, device?} -> the preview (10 minutes): will be added, to review, already there, will run here,
 //                                                stays on the device, never moves; the keys offered; the name question; the Tabs
 // - POST   /api/combine/imports                  {preview, keys, name} -> an import, staging; one import at a time (409 naming the other device)
@@ -39,7 +40,8 @@ const describe = (error: unknown) => error instanceof Error ? error.message : St
 // Undoing and cancelling are recorded before anything is removed, so a restart in between finishes the removal rather than the commit.
 type State = "staging" | "committing" | "committed" | "cancelled" | "undone" | "expired" | "undoing" | "cancelling";
 type Ledger =
-  | { kind: "chat"; source: string; fingerprint: string; conversation: number; title: string; lastActivity: number | null; main?: true; adopted?: string }
+  // `messages`: an away chat's (decision 0085), for its card.
+  | { kind: "chat"; source: string; fingerprint: string; conversation: number; title: string; lastActivity: number | null; main?: true; adopted?: string; messages?: number }
   | { kind: "memory"; source: string; candidate: string; text: string }
   | { kind: "goal"; source: string; goal: string; revision: number; state: string; notes: { lines: number; hash: string } }
   | { kind: "todo"; source: string; todo: string; revision: number; reminder: boolean; state: string; due?: true }
@@ -70,7 +72,10 @@ type Also = Record<"chats" | "goals" | "todos" | "memory" | "skills", { here: st
 type Receipt = { import: string; committedAt: number; undoUntil: number; added: { chats: number; goals: number; todos: number; reminders: number; keys: number; skills: number };
   review: number; already: number; card: { conversation: number; entry: number } | null;
   /** The device's reminders (its Todo IDs): taken here (the device stops them for good), or left with the device (this computer couldn't take them). */
-  reminders: { taken: string[]; left: string[] } };
+  reminders: { taken: string[]; left: string[] };
+  /** Decision 0085: an away space's import: the chat it brought (the app opens it), and how many of its items this computer couldn't take (a full store; the
+   * card lists them, and the iPhone keeps nothing once it's here). */
+  away?: { conversation: number | null; left: number } };
 type ImportRecord = {
   id: string; caller: string; device: Manifest["device"]; state: State; createdAt: number; touchedAt: number; committedAt?: number; undoUntil?: number; undoneAt?: number;
   plan: Plan; ledger: Ledger[]; receipt?: Receipt;
@@ -184,7 +189,9 @@ export const combineModule: VMFactory = (context: VMContext) => {
   /** Works out what happens to each item (0068's 5.5 and 5.6), against this computer as it is now. */
   const planOf = async (manifest: Manifest) => {
     const here = await inventory();
-    const mode: Plan["mode"] = here.empty ? "move" : "combine";
+    // Decision 0085: the chat from while this computer was away joins it as it is; it never replaces anything here (never Move), whatever this computer has.
+    const away = manifest.away !== undefined;
+    const mode: Plan["mode"] = here.empty && !away ? "move" : "combine";
     // A chat an earlier import from this device brought, unchanged since on the device: where it is here.
     const earlier = new Map(Object.values(imports).filter(record => record.state === "committed" && record.device.host === manifest.device.host)
       .flatMap(record => record.ledger.flatMap((entry): [string, number][] => entry.kind === "chat" ? [[`${entry.source}\u0000${entry.fingerprint}`, entry.conversation]] : [])));
@@ -243,10 +250,11 @@ export const combineModule: VMFactory = (context: VMContext) => {
     const differs = [...nameSetUp(device.name) && normalize(device.name) !== normalize(identity.name) ? ["name"] : [],
       ...soulSetUp(device.soul) && device.soul.trim() !== (identity.soul ?? "").trim() ? ["soul"] : [],
       ...descriptionSetUp(device.description) && device.description.trim() !== (identity.description ?? "").trim() ? ["description"] : []];
-    const agentTakes: "phone" | "computer" | "ask" = !differs.length ? "computer" : mode === "move" || !identity.setUp ? "phone" : "ask";
-    const keyed = manifest.keys.map(key => ({ ...key, here: context.providers.hasKey(key.provider) }));
+    // An away space's agent stood in for this one: this computer's stays, and no keys or Tabs come from it.
+    const agentTakes: "phone" | "computer" | "ask" = away || !differs.length ? "computer" : mode === "move" || !identity.setUp ? "phone" : "ask";
+    const keyed = away ? [] : manifest.keys.map(key => ({ ...key, here: context.providers.hasKey(key.provider) }));
     const navigation = context.settings().appNavigation;
-    const tabsDiffer = !!manifest.tabs && JSON.stringify(manifest.tabs) !== JSON.stringify(navigation?.tabs ?? null);
+    const tabsDiffer = !away && !!manifest.tabs && JSON.stringify(manifest.tabs) !== JSON.stringify(navigation?.tabs ?? null);
     // With Move, the device's default model comes, if it's a built-in provider's and this computer has (or is given) its key.
     const model = mode === "move" && manifest.defaultModel ? manifest.defaultModel : null;
     return { mode, added, review, already, also, tooLong, tooBig, reminders, identity, agentTakes, differs, keyed, tabsDiffer, model, here };
@@ -268,6 +276,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
     agent: { takes: preview.agentTakes, differs: preview.differs, device: { name: manifest.identity.name }, computer: { name: preview.identity.name } },
     model: preview.model ? { provider: preview.model.provider, modelId: preview.model.modelId, key: context.providers.hasKey(preview.model.provider) ? "here" : "choose" } : null,
     tabs: preview.mode === "move" ? { moves: !!manifest.tabs } : { differ: preview.tabsDiffer },
+    ...manifest.away ? { away: true } : {},
   });
 
   const record = async (id: string) => {
@@ -357,8 +366,10 @@ export const combineModule: VMFactory = (context: VMContext) => {
         if (chat.favorite) await profile().setFavorite(conversation, true).catch(() => {});
       }
       const summary = await profile().summary(conversation);
+      // An away chat's messages (each of the person's and each reply), for its card.
+      const messages = manifest.away ? readConversationPackage(new Uint8Array(await readFile(chatFile(found.id, source)))).turns.length : undefined;
       found.ledger.push({ kind: "chat", source, fingerprint: chat.fingerprint, conversation, title: summary.title, lastActivity: summary.lastActivity,
-        ...summary.mainChat ? { main: true as const } : {} });
+        ...summary.mainChat ? { main: true as const } : {}, ...messages !== undefined ? { messages } : {} });
       delete found.journal.adopting;
       await persist();
     }
@@ -498,6 +509,9 @@ export const combineModule: VMFactory = (context: VMContext) => {
       todos: found.ledger.filter(entry => entry.kind === "todo").length, reminders: found.ledger.filter(entry => entry.kind === "todo" && entry.reminder).length,
       keys: found.ledger.filter(entry => entry.kind === "key").length, skills: found.ledger.filter(entry => entry.kind === "skill" && !entry.already).length };
     const review = found.ledger.filter(entry => entry.kind === "memory").length;
+    // Decision 0085: an away import's chat, which its card and the app open (the newest, should a space have had two).
+    const awayChats = manifest.away ? found.ledger.filter((entry): entry is Extract<Ledger, { kind: "chat" }> => entry.kind === "chat") : [];
+    const awayChat = [...awayChats].sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))[0]?.conversation ?? null;
     let card = found.ledger.find((entry): entry is Extract<Ledger, { kind: "card" }> => entry.kind === "card") ?? null;
     if (!card) {
       const main = await profile().mainConversation({ ...context.defaultModel() ? { createWith: context.defaultModel()! } : {} });
@@ -513,7 +527,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
         const renamed = !!came && normalize(came.before) !== normalize(came.after);
         const data = { import: found.id, device: found.device.name, deviceKind: found.device.kind, at: found.committedAt, undoUntil: until, added, review, already: plan.already,
           notMoved, kept, ...kept.includes("agent") ? { agent: (await profile().identity.get()).name } : {},
-          ...renamed ? { agentFrom: came.after } : came ? { agentParts: [...came.soul ? ["soul"] : [], ...came.description ? ["description"] : []] } : {} };
+          ...renamed ? { agentFrom: came.after } : came ? { agentParts: [...came.soul ? ["soul"] : [], ...came.description ? ["description"] : []] } : {},
+          ...manifest.away ? { away: { asleep: manifest.away.asleep, messages: awayChats.reduce((total, entry) => total + (entry.messages ?? 0), 0), conversation: awayChat } } : {} };
         // A card added before a restart, but not yet recorded, is the one: never a second.
         const entry = await profile().combineCardEntry(main.id, found.id) ?? await profile().combineCard(main.id, { card: data });
         card = { kind: "card", conversation: main.id, entry, card: data };
@@ -525,12 +540,13 @@ export const combineModule: VMFactory = (context: VMContext) => {
     const device = (item: TodoItem) => item.id.slice("todo:".length);
     found.receipt = { import: found.id, committedAt: found.committedAt, undoUntil: until, added, review, already: plan.already,
       card: card ? { conversation: card.conversation, entry: card.entry } : null,
-      reminders: { taken: reminding.filter(item => !found.journal.skipped.includes(item.id)).map(device), left: reminding.filter(item => found.journal.skipped.includes(item.id)).map(device) } };
+      reminders: { taken: reminding.filter(item => !found.journal.skipped.includes(item.id)).map(device), left: reminding.filter(item => found.journal.skipped.includes(item.id)).map(device) },
+      ...manifest.away ? { away: { conversation: awayChat, left: found.journal.skipped.length + skip.chats.size + skip.skills.size + (plan.tooLong ?? 0) } } : {} };
     found.state = "committed";
     await save();
     await rm(staging(found.id), { recursive: true, force: true });
     context.logs.info("combine", `committed import=${found.id} chats=${added.chats} review=${review} goals=${added.goals} todos=${added.todos} keys=${added.keys}`
-      + ` skills=${added.skills} left=${found.journal.skipped.length + skip.chats.size + skip.skills.size}`);
+      + ` skills=${added.skills} left=${found.journal.skipped.length + skip.chats.size + skip.skills.size}${manifest.away ? " away=1" : ""}`);
     context.emit({ type: "settings" });
     return found.receipt;
   };
@@ -776,7 +792,9 @@ export const combineModule: VMFactory = (context: VMContext) => {
       if (!parts.length && request.method === "GET") return json(await serial(async () => {
         const here = await inventory(), other = await busy(), identity = await profile().identity.get();
         return { available: true, version: combineVersion, empty: here.empty, counts: counts(here), name: identity.name,
-          busy: other ? { device: other.device.name, host: other.device.host, import: other.id, since: other.createdAt } : null };
+          busy: other ? { device: other.device.name, host: other.device.host, import: other.id, since: other.createdAt } : null,
+          // Decision 0085: a computer takes the iPhone app's chat from while it was away (This iPhone's own core isn't one).
+          ...phoneHostEnabled() ? {} : { away: true } };
       }));
       if (parts.length === 1 && parts[0] === "preview" && request.method === "POST") return json(await serial(async () => {
         const body = await payload<{ manifest?: unknown }>(request, manifestBytes);
@@ -832,7 +850,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
           goals: fresh.added.goals.map(goal => goal.id), todos: fresh.added.todos.map(todo => todo.id), already: fresh.already.length, also: fresh.also, tooLong: fresh.tooLong.length,
           ...fresh.tooBig.length ? { tooBig: fresh.tooBig.length } : {}, name, keys: chosen,
           tabs: fresh.mode === "move" && !!preview.manifest.tabs, skills: fresh.added.skills.map(skill => skill.id), model: !!fresh.model,
-          notMoved: [...notChosen ? [{ reason: "keys", count: notChosen }] : [], ...neverMoved(preview.manifest)],
+          // An away space never held a password or a sign-in: nothing to say about what never moves.
+          notMoved: [...notChosen ? [{ reason: "keys", count: notChosen }] : [], ...preview.manifest.away ? [] : neverMoved(preview.manifest)],
           kept: [...fresh.mode === "combine" && fresh.tabsDiffer ? ["tabs"] : [], ...fresh.agentTakes === "ask" && name === "computer" ? ["agent"] : []] };
         const id = crypto.randomUUID(), now = Date.now();
         imports[id] = { id, caller: owner ?? "", device: preview.manifest.device, state: "staging", createdAt: now, touchedAt: now, plan, journal: { skipped: [] }, ledger: [] };

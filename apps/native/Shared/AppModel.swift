@@ -23,6 +23,8 @@ enum AppSheet: Identifiable, Equatable {
     case combine
     /// Decision 0083 (part 3a): leaving a computer, asked from its page (Settings › Host and connections).
     case leave(UUID)
+    /// Decision 0085: choosing a model for the away chat, asked from a computer's page.
+    case awayModel(UUID)
     #endif
     #if os(macOS)
     /// Decision 0080: "Keep OpenOx running?" when the Mac app first starts its Host.
@@ -38,6 +40,7 @@ enum AppSheet: Identifiable, Equatable {
         case .phoneSetup: "phone-setup"
         case .combine: "combine"
         case .leave(let id): "leave-\(id.uuidString)"
+        case .awayModel(let id): "away-model-\(id.uuidString)"
         #endif
         #if os(macOS)
         case .keepRunning: "keep-running"
@@ -131,6 +134,10 @@ final class AppModel {
     }
 
     func remove(_ host: HostRecord) async {
+        #if os(iOS)
+        // Decision 0085: its away space goes with it.
+        await AwayCenter.shared.forget(host)
+        #endif
         let data = WebsiteData.store(for: host.id)
         await data.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
         store.remove(host.id)

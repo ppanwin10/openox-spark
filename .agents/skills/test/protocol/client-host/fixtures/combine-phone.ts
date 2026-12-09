@@ -19,6 +19,8 @@ scope.__oxReminders = { set: (json: string, id?: number) => {
 const { Host } = await import(join(ROOT, "apps/linux/src/host.ts"));
 const { startServer } = await import(join(ROOT, "apps/linux/src/server.ts"));
 const host = await Host.open({ data, hostID: process.env.OX_HOST_ID ?? "phone-fixture", version: "fixture", quiet: true });
+// Decision 0085: an away space's core (OX_AWAY: the computer it stands in for, as the app tells it).
+if (process.env.OX_AWAY) host.setAway(JSON.parse(process.env.OX_AWAY));
 const server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
 const { token } = await host.devices.add("Fixture app", "cli");
 console.log(JSON.stringify({ port: server.port, token }));

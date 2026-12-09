@@ -35,7 +35,10 @@ type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; heig
   /** `window.__frames`: how often the shown screen pictures were decoded or drawn elsewhere, and the lock check's copies decoded (at most at once, in all). */
   watchFrames?: boolean;
   /** `window.__hold`: while `on`, decoding a picture that isn't shown waits until `release()`. */
-  holdDecodes?: boolean };
+  holdDecodes?: boolean;
+  /** Decision 0085 (with `native`): the app's away chat, as a stand-in keeping the app's state (`window.__away`: its state, each call, and `set()` to change it as
+   * the app would, which tells the page as the app does). */
+  away?: boolean };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> }; modelBase: string;
   api(path: string, method?: string, body?: unknown): Promise<Response>; open(width: number, options?: OpenOptions): Promise<Page>; say(id: number, text: string): Promise<void>;
   /** Decision 0064: what the Host sent the Mac app's bridge, and a message from the bridge to the Host. */
@@ -197,8 +200,42 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         reducedMotion: options.reducedMotion ? "reduce" : "no-preference" });
       if (process.env.OX_ENGINE) context.on("page", page => { page.on("pageerror", error => console.error("PAGEERROR", error.message)); page.on("console", message => { if (message.type() === "error") console.error("CONSOLE-ERROR", message.text()); }); });
       // The iPhone app's bridge (build 7): record what the page asks of it.
-      if (options.native) await context.addInitScript(files => {
+      if (options.native) await context.addInitScript(({ files, withAway }) => {
         const calls = { haptics: [] as string[], edge: [] as boolean[], picks: [] as string[], uploads: [] as string[], discards: [] as string[] };
+        const awayBridge = withAway ? (() => {
+          const state = { computer: "Percy's MacBook", on: false, model: true, active: false, waiting: false, offered: false, chat: false };
+          // What the app knows besides: the page's last phase, and whether this iPhone is offline with a model that needs the internet.
+          // `chatStops`: a message that waited for the chat's last reply doesn't go (Wait was tapped meanwhile); `chatFails`: it didn't go for another reason.
+          const flags: Record<string, unknown> = { phase: "connected", offlineModel: false, chatStops: false, chatFails: false };
+          const log: unknown[][] = [];
+          const now = () => { state.active = state.on && state.model && !state.waiting && flags.phase === "unreachable" && flags.offlineModel !== true; return Promise.resolve({ ...state }); };
+          Object.defineProperty(window, "__away", { value: { state, flags, calls: log, set(patch: Record<string, unknown>) {
+            for (const [key, value] of Object.entries(patch)) { if (key in flags) flags[key] = value; else (state as Record<string, unknown>)[key] = value; }
+            dispatchEvent(new Event("openox-away"));
+          } } });
+          return { away: Object.freeze({
+            report(report: { phase: string; cause: string | null; machine: string; agent: string }) {
+              log.push(["report", report.phase, report.cause, report.machine, report.agent]);
+              flags.phase = report.phase;
+              // Back: Wait lasted until now.
+              if (report.phase === "connected" || report.phase === "back") state.waiting = false;
+              return now();
+            },
+            set(on: boolean) { log.push(["set", on]); state.on = on; state.offered = true; return now(); },
+            chat(text: string) {
+              log.push(["chat", text]);
+              if (flags.chatStops === true) { state.waiting = true; return Promise.resolve({ ok: false, stopped: true }); }
+              if (flags.chatFails === true) return Promise.resolve({ ok: false });
+              state.chat = true;
+              return Promise.resolve({ ok: true });
+            },
+            open() { log.push(["open"]); return now(); },
+            wait() { log.push(["wait"]); state.waiting = true; return now(); },
+            resume() { log.push(["resume"]); state.waiting = false; return now(); },
+            dismissOffer() { log.push(["dismissOffer"]); state.offered = true; return now(); },
+            chooseModel() { log.push(["chooseModel"]); return now(); },
+            back() { log.push(["back"]); return now(); } }) };
+        })() : {};
         Object.defineProperty(window, "__native", { value: calls });
         const queue = (window as unknown as { __picks: ({ id: string; name: string; size: number; type: string; text?: string }[] | null)[] }).__picks = [];
         const known = new Map<string, string>();
@@ -223,8 +260,8 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         // Decision 0064 (build 11): the app's own check of why the Host can't be reached; `window.__probe` holds what it finds.
         const probe = () => Promise.resolve((window as unknown as { __probe?: string }).__probe ? { kind: (window as unknown as { __probe: string }).__probe } : null);
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() { (calls as { hosts?: number }).hosts = ((calls as { hosts?: number }).hosts ?? 0) + 1; }, fullControl() {},
-          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, probe, ...picker }), writable: false, configurable: false });
-      }, options.nativeFiles === true);
+          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, probe, ...picker, ...awayBridge }), writable: false, configurable: false });
+      }, { files: options.nativeFiles === true, withAway: options.away === true });
       // Decision 0063: the Mac app's bridge, which also takes the app shell's request not to zoom the app.
       if (options.mac) await context.addInitScript(() => {
         const calls = { haptics: [] as string[], edge: [] as boolean[], zoom: [] as boolean[] };
@@ -6415,3 +6452,256 @@ test("App shell OC-07d (decision 0081) a file just kept in another tab's message
     expect(await count(page)).toBe(1);
   });
 }, 120_000);
+
+// Decision 0085 (round 14 of 0068): the phone's agent while the computer is away, on a computer's page in the iPhone app with the away chat. The app's side is a
+// stand-in here (`away: true`); the app itself is the Simulator journey's.
+test("App shell WR-71b (decision 0085): the computer's page tells the app its agent's name once it has read it, never the default's before", async () => {
+  await offlineFixture(true, async ({ api, open, ids }) => {
+    const identity = await (await api("/api/identity")).json() as { agent: { revision: number } };
+    expect((await api("/api/identity", "PATCH", { expectedRevision: identity.agent.revision, name: "Juniper" })).status).toBe(200);
+    const page = await open(390, { native: true, away: true, hash: `#/c/${ids.sides[0]}` });
+    await page.getByTestId("composer-input").waitFor();
+    const reports = async () => (await page.evaluate(() => (window as unknown as { __away: { calls: unknown[][] } }).__away.calls)).filter(call => call[0] === "report");
+    // Loaded again with the identity held back: the page reports its connection without a name, then the name once it has read it.
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/identity", async route => { await held; await route.continue().catch(() => {}); });
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    await until(async () => (await reports()).some(call => call[1] === "connected"), "the page reported its connection");
+    await page.waitForTimeout(500);
+    expect([...new Set((await reports()).map(call => call[4]))]).toEqual([""]);
+    release();
+    await until(async () => (await reports()).some(call => call[4] === "Juniper"), "the agent's name once read");
+    expect((await reports()).some(call => call[4] === "OpenOx")).toBe(false);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell WR-76b (decision 0085): without a Computer tab, the pill's sheet has the offer, and follows the app's answer while it's open", async () => {
+  await offlineFixture(true, async ({ open, ids, stopHost, startHost }) => {
+    process.env.OPENOX_COMPUTER_PAGE = "0";
+    try {
+      const page = await open(390, { native: true, away: true, hash: `#/c/${ids.sides[0]}` });
+      await page.getByTestId("composer-input").waitFor();
+      await page.waitForTimeout(1_500);
+      stopHost();
+      await page.getByTestId("connection-pill").waitFor({ timeout: 25_000 });
+      await page.getByTestId("connection-pill").tap();
+      await page.getByTestId("connection-sheet").waitFor();
+      await page.getByTestId("away-offer").waitFor();
+      // Answered in the app meanwhile (turned on in Settings, say): the open sheet says so at once.
+      await page.evaluate(() => (window as unknown as { __away: { set(patch: object): void } }).__away.set({ on: true, offered: true }));
+      await page.waitForFunction(() => !document.querySelector('[data-testid="away-offer"]'), undefined, { timeout: 1_500 });
+      expect(await page.getByTestId("connection-sheet").count()).toBe(1);
+      await startHost();
+      await page.context().close();
+    } finally { process.env.OPENOX_COMPUTER_PAGE = "1"; }
+  });
+}, 120_000);
+
+test("App shell WR-70/71/73/74/76/77 (decision 0085): a computer's page in the iPhone app reports its connection; asleep with the switch on, a banner above the message box sends text to the chat on this iPhone while files and Wait queue; the Connection card offers the switch, a model or chatting here again; Settings has the switch", async () => {
+  await offlineFixture(true, async ({ api, open, ids, bridgeSend, stopHost, startHost }) => {
+    type Away = { calls: unknown[][]; state: Record<string, unknown> };
+    // The agent has a name of its own: the app hears that name, never the default's said before the page read it.
+    const identity = await (await api("/api/identity")).json() as { agent: { revision: number } };
+    expect((await api("/api/identity", "PATCH", { expectedRevision: identity.agent.revision, name: "Juniper" })).status).toBe(200);
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    for (const look of [{ language: "en" as const, dark: false }, { language: "zh" as const, dark: true }]) {
+      const zh = look.language === "zh", tag = zh ? "zh-dark" : "en-light", chat = ids.sides[zh ? 1 : 0]!;
+      const page = await open(390, { ...look, native: true, away: true, hash: "#/settings/connections" });
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      const calls = async (kind: string) => (await page.evaluate(() => (window as unknown as { __away: Away }).__away.calls)).filter(call => call[0] === kind);
+      const setAway = (patch: Record<string, unknown>) => page.evaluate(value => (window as unknown as { __away: { set(patch: object): void } }).__away.set(value), patch);
+      const called = (kind: string, count: number) => until(async () => (await calls(kind)).length === count, `${count} ${kind}`);
+      const toChat = async () => {
+        await page.evaluate(hash => { location.hash = hash; }, `#/c/${chat}`);
+        await page.waitForFunction(() => !document.querySelector("dialog[open]"));
+        await page.getByTestId("composer-input").waitFor();
+      };
+      // WR-76: Settings › Host and connections has the switch, off at first.
+      const row = page.getByTestId("away-row");
+      await row.waitFor();
+      expect(await row.locator(".setting-title").innerText()).toBe(zh ? "Percy's MacBook 不在线时，继续在这台 iPhone 上聊天" : "Keep chatting on this iPhone while Percy's MacBook is away");
+      expect(await row.getByTestId("away-switch").isChecked()).toBe(false);
+      expect(await row.locator(".setting-description").innerText()).toBe(zh ? "连不上 Percy's MacBook 时，你的消息会先留着，等它恢复后再发出。"
+        : "While Percy's MacBook can't be reached, your messages wait and go when it's back.");
+      await row.scrollIntoViewIfNeeded();
+      await shot(page, `wr76-settings-off-${tag}`);
+      // WR-74: without a model on this iPhone, it's greyed, with Choose a model.
+      await setAway({ model: false });
+      await page.getByTestId("away-choose-model").waitFor();
+      expect(await row.getByTestId("away-switch").isDisabled()).toBe(true);
+      expect(await row.locator(".setting-description").innerText()).toBe(zh ? "请先为这台 iPhone 选一个模型。 选择模型" : "Choose a model for this iPhone first. Choose a model");
+      await shot(page, `wr74-settings-no-model-${tag}`);
+      await page.getByTestId("away-choose-model").tap();
+      await called("chooseModel", 1);
+      await setAway({ model: true });
+      await page.waitForFunction(() => (document.querySelector('[data-testid="away-switch"]') as HTMLInputElement | null)?.disabled === false);
+      // In English it's turned on here; in Chinese, from the Connection card's offer.
+      if (!zh) {
+        await row.getByTestId("away-switch").tap();
+        await page.waitForFunction(() => (document.querySelector('[data-testid="away-switch"]') as HTMLInputElement | null)?.checked === true);
+        expect(await calls("set")).toEqual([["set", true]]);
+        await page.waitForFunction(() => document.querySelector('[data-testid="away-row"] .setting-description')?.textContent
+          === "While Percy's MacBook can't be reached, your messages go to a chat on this iPhone, which is added to Percy's MacBook when it's back.");
+        await shot(page, `wr76-settings-on-${tag}`);
+      }
+      await toChat();
+      // The page told the app it's connected; nothing shows.
+      const first = (await calls("report")).at(-1)!;
+      expect(first[1]).toBe("connected");
+      expect(["mac", "computer"]).toContain(first[3] as string);
+      // The agent's name, once the page has read it (never the default's before that).
+      await until(async () => (await calls("report")).some(call => call[4] === "Juniper"), "the agent's name reported");
+      expect([...new Set((await calls("report")).map(call => call[4]).filter(name => name !== ""))]).toEqual(["Juniper"]);
+      expect(await page.getByTestId("away-banner").count()).toBe(0);
+      // The Mac goes to sleep.
+      bridgeSend({ type: "power", state: "sleeping", reason: "lid", onPower: false });
+      await page.waitForTimeout(500);
+      stopHost();
+      await page.getByTestId("connection-pill").waitFor({ timeout: 6_000 });
+      await until(async () => (await calls("report")).some(call => call[1] === "unreachable" && call[2] === "asleep"), "the page reported the Mac asleep");
+      if (zh) {
+        // WR-70: the switch off: nothing above the message box, and a message waits in the queue.
+        expect(await page.getByTestId("away-banner").count()).toBe(0);
+        await page.getByTestId("composer-input").fill("先排队的消息");
+        await page.getByTestId("send").tap();
+        await page.getByTestId("queued-message").waitFor();
+        expect(await calls("chat")).toEqual([]);
+        // The Connection card offers the switch.
+        await page.getByTestId("connection-pill").tap();
+        const offer = page.getByTestId("away-offer");
+        await offer.waitFor();
+        expect(await offer.locator("h3").innerText()).toBe("在这台 iPhone 上继续聊天");
+        expect(await offer.locator("p").first().innerText()).toBe("Percy's MacBook 不在线时，你的消息可以发到这台 iPhone 上的一个对话里，等它恢复后再加到它那里。");
+        await page.evaluate(() => document.querySelector('[data-testid="away-offer"]')?.scrollIntoView({ block: "center" }));
+        await shot(page, `wr76-offer-${tag}`);
+        await page.getByTestId("away-offer-on").tap();
+        await page.waitForFunction(() => !document.querySelector('[data-testid="away-offer"]'));
+        expect(await calls("set")).toEqual([["set", true]]);
+        await toChat();
+      }
+      // WR-71: the banner above the message box, with Wait.
+      const banner = page.getByTestId("away-banner");
+      await banner.waitFor();
+      // The pill above says why; the banner, where messages go now. The computer as the pill names it.
+      expect(await banner.getByTestId("away-banner-text").innerText()).toBe(zh ? "正在这台 iPhone 上聊天" : "Chatting on this iPhone");
+      expect(await banner.getByTestId("away-wait").innerText()).toMatch(zh ? /^等( Mac |电脑)恢复$/ : /^Wait for your (Mac|computer)$/);
+      // One row on a phone.
+      expect(await page.evaluate(() => document.querySelector('[data-testid="away-banner"]')!.getBoundingClientRect().height)).toBeLessThan(60);
+      expect(await page.evaluate(() => document.querySelector('[data-testid="away-banner"]')!.getBoundingClientRect().bottom
+        <= document.querySelector('[data-testid="composer"]')!.getBoundingClientRect().top + 1)).toBe(true);
+      expect(await page.locator('[data-testid="away-banner"]').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+      await shot(page, `wr71-banner-${tag}`);
+      // A text message goes to the chat on this iPhone (the app opens it); the box is empty again and nothing more waits here.
+      const queued = page.getByTestId("queued-message"), before = await queued.count();
+      const words = zh ? "Mac 睡着的时候，帮我想想今晚做什么菜" : "While the Mac sleeps, what should I cook tonight?";
+      await page.getByTestId("composer-input").fill(words);
+      await page.getByTestId("send").tap();
+      await called("chat", 1);
+      expect(await calls("chat")).toEqual([["chat", words]]);
+      expect(await page.getByTestId("composer-input").inputValue()).toBe("");
+      expect(await queued.count()).toBe(before);
+      // With a chat there, the banner's words open it.
+      await page.getByTestId("away-banner-open").waitFor();
+      await page.getByTestId("away-banner-open").tap();
+      await called("open", 1);
+      await shot(page, `wr71-banner-chat-${tag}`);
+      // WR-77: a message with a file waits in the queue: files need the computer.
+      await page.getByTestId("attach-input").setInputFiles({ name: "beach.png", mimeType: "image/png", buffer: png });
+      await until(async () => await page.getByTestId("attachment-chip").count() === 1, "the photo kept");
+      await page.getByTestId("composer-input").fill(zh ? "带照片的消息" : "A message with a photo");
+      await page.getByTestId("send").tap();
+      await until(async () => await queued.count() === before + 1, "the message with its photo waits");
+      expect(await queued.nth(before).getByTestId("kept-file").count()).toBe(1);
+      expect(await calls("chat")).toHaveLength(1);
+      // WR-73: Wait: the banner goes, and the next message waits for the computer.
+      await page.getByTestId("away-wait").tap();
+      await page.waitForFunction(() => !document.querySelector('[data-testid="away-banner"]'));
+      await called("wait", 1);
+      await page.getByTestId("composer-input").fill(zh ? "等它回来再发" : "Send this when the Mac is back");
+      await page.getByTestId("send").tap();
+      await until(async () => await queued.count() === before + 2, "the next message waits");
+      expect(await calls("chat")).toHaveLength(1);
+      // The Connection card says so, and offers chatting here again.
+      await page.getByTestId("connection-pill").tap();
+      const waiting = page.getByTestId("away-waiting");
+      await waiting.waitFor();
+      expect(await waiting.locator("p").innerText()).toBe(zh ? "你的消息会等 Percy's MacBook 恢复后再发出。" : "Your messages wait for Percy's MacBook.");
+      await page.evaluate(() => document.querySelector('[data-testid="away-waiting"]')?.scrollIntoView({ block: "center" }));
+      await shot(page, `wr73-waiting-card-${tag}`);
+      await page.getByTestId("away-resume").tap();
+      await page.waitForFunction(() => !document.querySelector('[data-testid="away-waiting"]'));
+      await called("resume", 1);
+      if (!zh) {
+        // A message that waited for the chat on this iPhone's last reply, with Wait tapped meanwhile: it goes nowhere and stays in the box, with no error;
+        // the banner goes.
+        await toChat();
+        await page.getByTestId("away-banner").waitFor();
+        await setAway({ chatStops: true });
+        await page.getByTestId("composer-input").fill("Stopped on the way");
+        await page.getByTestId("send").tap();
+        await called("chat", 2);
+        await page.waitForFunction(() => !document.querySelector('[data-testid="away-banner"]'));
+        expect(await page.getByTestId("composer-input").inputValue()).toBe("Stopped on the way");
+        expect(await page.locator(".toast").count()).toBe(0);
+        // It didn't go for another reason: the page says so, and the message stays.
+        await setAway({ chatStops: false, waiting: false, chatFails: true });
+        await page.getByTestId("away-banner").waitFor();
+        await page.getByTestId("send").tap();
+        await called("chat", 3);
+        await page.locator(".toast", { hasText: "The chat on this iPhone didn't open. Your message is still here." }).waitFor();
+        expect(await page.getByTestId("composer-input").inputValue()).toBe("Stopped on the way");
+        await setAway({ chatFails: false });
+        await page.getByTestId("composer-input").fill("");
+        await page.getByTestId("connection-pill").tap();
+        await page.getByTestId("connection-card").waitFor();
+        // This iPhone offline too, with a model that needs the internet: the card says why messages wait.
+        await setAway({ offlineModel: true });
+        await page.getByTestId("away-offline").waitFor();
+        expect(await page.getByTestId("away-offline").innerText()).toBe("This iPhone is offline too, and its model needs the internet, so your messages wait for Percy's MacBook.");
+        await setAway({ offlineModel: false });
+        // The switch off and the offer not answered: Not now hides it for good.
+        await setAway({ on: false, offered: false });
+        await page.getByTestId("away-offer").waitFor();
+        await page.getByTestId("away-offer-not-now").tap();
+        await page.waitForFunction(() => !document.querySelector('[data-testid="away-offer"]'));
+        await called("dismissOffer", 1);
+        // No model: the offer says so, with Choose a model.
+        await setAway({ offered: false, model: false });
+        await page.getByTestId("away-offer-model").waitFor();
+        expect(await page.getByTestId("away-offer-on").count()).toBe(0);
+        await page.getByTestId("away-offer-choose").tap();
+        await called("chooseModel", 2);
+        await shot(page, `wr74-offer-no-model-${tag}`);
+      }
+      // Back: the page says so, and the banner and the card's block go.
+      await startHost();
+      await until(async () => (await calls("report")).at(-1)?.[1] !== "unreachable", "the page reported the Mac back", 25_000);
+      expect(await page.locator('[data-testid="away-offer"], [data-testid="away-waiting"], [data-testid="away-banner"]').count()).toBe(0);
+      expect(errors).toEqual([]);
+      await page.context().close();
+    }
+    // An app without the away chat (and a browser): no row, no offer, no banner; messages wait as before.
+    const page = await open(390, { native: true, hash: "#/settings/connections" });
+    await page.getByTestId("native-hosts").waitFor();
+    expect(await page.getByTestId("away-row").count()).toBe(0);
+    await page.evaluate(hash => { location.hash = hash; }, `#/c/${ids.sides[0]}`);
+    await page.getByTestId("composer-input").waitFor();
+    // The chat is read before the Host goes (a chat never read here has nothing to show the waiting message in).
+    await page.waitForTimeout(1_500);
+    stopHost();
+    await page.getByTestId("connection-pill").waitFor({ timeout: 25_000 });
+    await page.getByTestId("composer-input").fill("Plain queue");
+    await page.getByTestId("send").tap();
+    await until(async () => await page.getByTestId("queued-message").count() >= 1, "the message waits");
+    expect(await page.getByTestId("away-banner").count()).toBe(0);
+    await page.getByTestId("connection-pill").tap();
+    await page.getByTestId("connection-card").waitFor();
+    expect(await page.getByTestId("away-offer").count()).toBe(0);
+    await startHost();
+    await page.context().close();
+  });
+}, 240_000);

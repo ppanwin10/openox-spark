@@ -30,7 +30,9 @@
 		4B3FE313485CBE73A00BBA12 /* PhoneCoreFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 733C4F0DCD00DA1DFB1DCE4E /* PhoneCoreFiles.swift */; };
 		4BA1EDD39FE632AEF44D45E0 /* HostViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 285A2075DB91794D087342FD /* HostViews.swift */; };
 		4BF3620369E9D5BCDCCA6A32 /* LeaveComputer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25893744FD03D25FD30807BA /* LeaveComputer.swift */; };
+		4E60869D5C33E214D6EAA66C /* AwayCombine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3036186D04461359D534314F /* AwayCombine.swift */; };
 		4F0EED48D9052A5DF901A873 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7DD8E713A07EF4FE42815C0 /* AppModel.swift */; };
+		5428A4AA97F930E05BECF04F /* AwayCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE3C5629DAED5153831C1EB6 /* AwayCenter.swift */; };
 		55795240FF3E51EC71AAD605 /* OfflineShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 003DC046DBF651934C6D13A9 /* OfflineShell.swift */; };
 		5BBACEB39EBCC59E82AC6FE5 /* WorkspaceWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B71B5543D93F7185AD52B25 /* WorkspaceWebView.swift */; };
 		5BE5B3842ACC5E7DE7E31ABF /* WorkspaceWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B71B5543D93F7185AD52B25 /* WorkspaceWebView.swift */; };
@@ -86,6 +88,7 @@
 		2B744853601EBD8B43200F96 /* Shared.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Shared.xcassets; sourceTree = "<group>"; };
 		2BCC8AF0E574696F0A4EA227 /* PhoneReminders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneReminders.swift; sourceTree = "<group>"; };
 		2C03A479D57384A0B56FA3F4 /* DebugAutomation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugAutomation.swift; sourceTree = "<group>"; };
+		3036186D04461359D534314F /* AwayCombine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AwayCombine.swift; sourceTree = "<group>"; };
 		32CC65554B2AF192D69E59B0 /* AppleModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleModel.swift; sourceTree = "<group>"; };
 		39B457FD2A912340FF0D68BA /* Dialogs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dialogs.swift; sourceTree = "<group>"; };
 		3E2437FA36970F2FFF891E7A /* HostStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostStore.swift; sourceTree = "<group>"; };
@@ -122,6 +125,7 @@
 		F92E386A856E4B9CE52F6E93 /* PhoneCoreRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCoreRuntime.swift; sourceTree = "<group>"; };
 		FB3168F8EA166E8DA4FF55D2 /* Log.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Log.swift; sourceTree = "<group>"; };
 		FC48D0B0C9A5EA299BA729AE /* HostConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostConnection.swift; sourceTree = "<group>"; };
+		FE3C5629DAED5153831C1EB6 /* AwayCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AwayCenter.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -155,6 +159,15 @@
 				EF96AD5BE8DF84D54F073375 /* PowerWatch.swift */,
 			);
 			path = macOS;
+			sourceTree = "<group>";
+		};
+		09C7C237BACA5FCB5A07537A /* Away */ = {
+			isa = PBXGroup;
+			children = (
+				FE3C5629DAED5153831C1EB6 /* AwayCenter.swift */,
+				3036186D04461359D534314F /* AwayCombine.swift */,
+			);
+			path = Away;
 			sourceTree = "<group>";
 		};
 		2B67024430B5ADE7FDD027C4 /* native */ = {
@@ -224,6 +237,7 @@
 				EB114C5D038AB96D658D199E /* OpenOx.entitlements */,
 				D670F9CB0638011726A3ADDE /* OpenOxApp.swift */,
 				1EA59280AEB29A14EE24AA07 /* PrivacyInfo.xcprivacy */,
+				09C7C237BACA5FCB5A07537A /* Away */,
 				3626292775EA0EA9FE2E91BF /* Combine */,
 				06564570A3E718190F73E398 /* Phone */,
 			);
@@ -423,6 +437,8 @@
 			files = (
 				4F0EED48D9052A5DF901A873 /* AppModel.swift in Sources */,
 				1807D4577BAA6249125CDAEA /* AppleModel.swift in Sources */,
+				5428A4AA97F930E05BECF04F /* AwayCenter.swift in Sources */,
+				4E60869D5C33E214D6EAA66C /* AwayCombine.swift in Sources */,
 				127ADBA099DA1F3129A81055 /* CombineFlow.swift in Sources */,
 				13980644BC750608C681B520 /* CombineViews.swift in Sources */,
 				748A79776ABD9ACD8584F6D0 /* ComputerAPI.swift in Sources */,
@@ -494,7 +510,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 20;
+				CURRENT_PROJECT_VERSION = 21;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = "$(OX_NATIVE_TEAM)";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -565,7 +581,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 20;
+				CURRENT_PROJECT_VERSION = 21;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = "$(OX_NATIVE_TEAM)";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -613,7 +629,7 @@
 				CODE_SIGN_IDENTITY = "$(OX_NATIVE_MAC_IDENTITY)";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 23;
+				CURRENT_PROJECT_VERSION = 24;
 				ENABLE_HARDENED_RUNTIME = NO;
 				INFOPLIST_FILE = macOS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -632,7 +648,7 @@
 				CODE_SIGN_IDENTITY = "$(OX_NATIVE_MAC_IDENTITY)";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 23;
+				CURRENT_PROJECT_VERSION = 24;
 				ENABLE_HARDENED_RUNTIME = NO;
 				INFOPLIST_FILE = macOS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (

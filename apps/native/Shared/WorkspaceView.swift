@@ -28,6 +28,7 @@ struct RootView: View {
             case .phoneSetup: SetUpComputerView { model.sheet = .add(.scan) }
             case .combine: if let flow = CombineCenter.shared.flow { CombineSheet(flow: flow) }
             case .leave(let id): if let host = model.store.hosts.first(where: { $0.id == id }) { LeaveView(host: host) }
+            case .awayModel(let id): PhoneModelView(away: id)
             #endif
             #if os(macOS)
             case .keepRunning: KeepRunningView()
@@ -37,9 +38,16 @@ struct RootView: View {
         .sheet(item: $model.popup) { PopupSheet(popup: $0) }
         #if os(iOS)
         .sheet(item: $model.download) { DownloadSheet(file: $0) }
+        // Decision 0085: the away chat, over its computer's workspace.
+        .fullScreenCover(item: Binding(get: { AwayCenter.shared.shown }, set: { AwayCenter.shared.shown = $0 })) { AwayChatView(shown: $0) }
         // Decision 0083 (part 2): a copy that didn't finish, a pairing still watched, the backup's end and Undo on the computer, at launch and on return.
-        .task { await CombineCenter.shared.activated() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await CombineCenter.shared.activated() } } }
+        .task { await CombineCenter.shared.activated(); AwayCenter.shared.checkAll() }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await CombineCenter.shared.activated() }
+            // Decision 0085 (14b): an away chat goes to its computer if it's back.
+            AwayCenter.shared.checkAll()
+        }
         #endif
     }
 }
@@ -100,6 +108,7 @@ struct WorkspaceView: View {
                 MessageView(symbol: "wifi.exclamationmark", title: String(localized: "Can't reach \(host.name)"), message: reason) {
                     Button(String(localized: "Try Again")) { attempt += 1 }
                         .buttonStyle(PillButtonStyle()).accessibilityIdentifier("workspace.retry")
+                    awayButton
                     Button(String(localized: "Switch Host")) { model.sheet = .hosts }
                         .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.switch")
                 }
@@ -113,6 +122,7 @@ struct WorkspaceView: View {
                             .foregroundStyle(Theme.text)
                             .multilineTextAlignment(.center)
                         ReachFixView(problem: problem) { attempt += 1 }
+                        awayButton
                         Button(String(localized: "Switch Host")) { model.sheet = .hosts }
                             .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.switch")
                     }
@@ -146,6 +156,17 @@ struct WorkspaceView: View {
             }
         }
         .navigationTitle(host.name)
+        #endif
+    }
+
+    /// Decision 0085: with no page to send from, the away chat opens from here (the switch on, a model here, and not waiting).
+    @ViewBuilder private var awayButton: some View {
+        #if os(iOS)
+        if AwayCenter.enabled, host.kind == .remote, let away = model.store.hosts.first(where: { $0.id == host.id })?.away, away.on, away.waiting != true,
+           AwayModel.resolve() != nil {
+            Button(String(localized: "Chat on this iPhone")) { Task { await AwayCenter.shared.open(host.id) } }
+                .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.away")
+        }
         #endif
     }
 

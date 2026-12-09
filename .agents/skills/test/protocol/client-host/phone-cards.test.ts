@@ -382,3 +382,25 @@ test("Phone cards WR-35h (decision 0082): a model with tools gets no structured 
   await Bun.sleep(500);
   expect(structured.length).toBe(count);
 }, 60_000);
+
+test("Phone cards WR-71c (decision 0085): in an away space, the card and the line say the computer can do it once it's back, with no Set up", async () => {
+  const saved = host.settings.phoneCapabilityShown ?? [];
+  await host.updateSettings({ phoneCapabilityShown: [] });
+  host.setAway({ computer: "Percy's MacBook", machine: "mac", cause: "asleep", since: new Date().toISOString() });
+  const replyOf = (current: View) => text(current.messages.at(-1)!.content);
+  try {
+    const id = await newChat();
+    const first = await ask(id, "Please book a table for two", 1);
+    expect(cards(first).at(-1)).toMatchObject({ type: "capability", kind: "website", url: "https://example.com/book" });
+    // The model was told what the person sees, so it doesn't say it again.
+    expect(replyOf(first)).toContain("a card saying Percy's MacBook can do this once it's back, with Open the website");
+    expect(replyOf(first)).not.toContain("Set up");
+    const again = await ask(id, "Please book a table for two again", 2);
+    expect(cards(again).at(-1)).toMatchObject({ type: "line", kind: "website" });
+    expect(replyOf(again)).toContain("one line saying Percy's MacBook can do this once it's back");
+    expect(replyOf(again)).not.toContain("Set up");
+  } finally {
+    host.setAway(null);
+    await host.updateSettings({ phoneCapabilityShown: saved });
+  }
+}, 60_000);

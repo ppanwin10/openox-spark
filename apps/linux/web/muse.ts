@@ -83,6 +83,8 @@ function validSoul(value: SoulSnapshot) {
   return value;
 }
 export const museAgentName = (host: MuseHost) => host.identityAvailable() && agent ? agent.name : t("appName");
+/** Decision 0085: the agent's identity has been read (until then its name is the default's). */
+export const museAgentKnown = (host: MuseHost) => host.identityAvailable() && !!agent;
 // Decision 0081: an offline start shows the picture kept with the copy (and the page's own icon, which it carries inside).
 export const avatarURL = (host: MuseHost) => copiedAvatar() ?? (host.identityAvailable() && agent?.avatarPath ? fileURL(agent.avatarPath)
   : offlineStart() ? document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href ?? "/icon.svg" : "/icon.svg");
@@ -103,7 +105,12 @@ async function readIdentity(host: MuseHost) {
     const state = await api<Identity>("/api/identity", { signal: AbortSignal.timeout(10_000) });
     if (state.available !== true) throw new Error(t("museIdentityUnavailable"));
     validAgent(state.agent); validSoul(state.soul);
-    if (request === portraitRequest) { agent = state.agent; drawPortrait(host); }
+    if (request === portraitRequest) {
+      // Decision 0085: once its name is known, and whenever it changes (not at each reading again).
+      const named = agent?.name;
+      agent = state.agent; drawPortrait(host);
+      if (named !== agent.name) dispatchEvent(new Event("ox-agent-identity"));
+    }
     if (state.agent.avatarPath) void keepAvatar(fileURL(state.agent.avatarPath));
     return state;
   } catch (error) { if (request === portraitRequest) drawPortrait(host, true); throw error; }
@@ -710,7 +717,8 @@ function editIdentity(source: AgentIdentity, host: MuseHost, avatarFocus: boolea
     const draft = values();
     if (!draft.name) { error.textContent = t("museAgentNameRequired"); error.hidden = false; feedback.hidden = false; name.focus(); return; }
     lock(true, "personalSaving"); error.hidden = true; reload.hidden = true; feedback.hidden = true;
-    const finish = (saved: AgentIdentity, verified = false) => { current = agent = saved; drawPortrait(host); populate(); view.close(); toast(t(verified ? "museVerifiedSave" : "saved")); };
+    const finish = (saved: AgentIdentity, verified = false) => { current = agent = saved; drawPortrait(host); populate(); view.close(); toast(t(verified ? "museVerifiedSave" : "saved"));
+      dispatchEvent(new Event("ox-agent-identity")); };
     try {
       const saved = validAgent(await api<AgentIdentity>("/api/identity", { method: "PATCH", json: { expectedRevision: current.revision, name: draft.name,
         ...(avatarTouched || draft.avatarPath !== current.avatarPath ? { avatarPath: draft.avatarPath } : {}) } }));

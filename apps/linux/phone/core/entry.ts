@@ -1,7 +1,7 @@
 // Decision 0082: the Host core inside the iPhone app (This iPhone). The app calls oxCore.open once, then oxCore.handle for each request to /api on its own scheme.
 import "./globals";
 import "./bun";
-import { Host, type ReadOnly } from "../../src/host";
+import { Host, type Away, type ReadOnly } from "../../src/host";
 import { handleAPI } from "../../src/api";
 import { b64 } from "./native";
 
@@ -12,11 +12,13 @@ const streams = new Map<number, ReadableStreamDefaultReader<Uint8Array>>();
 
 (globalThis as unknown as { oxCore: unknown }).oxCore = {
   /** Opens the Host on the app's data folder. `token` is This iPhone's device token from the Keychain ("" the first time); a new one is returned to keep.
-   * `readOnly` (decision 0083, part 2b): This iPhone put away, as JSON, set before any request. */
-  async open(data: string, hostID: string, version: string, token: string, readOnly?: string) {
+   * `readOnly` (decision 0083, part 2b): This iPhone put away, as JSON, set before any request. `away` (decision 0085): on an away space's core, the
+   * computer it stands in for, as JSON. */
+  async open(data: string, hostID: string, version: string, token: string, readOnly?: string, away?: string) {
     const started = performance.now();
     host = await Host.open({ data, hostID, version, quiet: true });
     if (readOnly) host.setReadOnly(JSON.parse(readOnly) as ReadOnly);
+    if (away) host.setAway(JSON.parse(away) as Away);
     const opened = performance.now();
     const { grant } = host.devices.createWorkspaceGrant();
     const session = await host.devices.openWorkspace(grant, token || undefined as never, process.env.OX_PHONE_NAME || "This iPhone");
@@ -52,6 +54,8 @@ const streams = new Map<number, ReadableStreamDefaultReader<Uint8Array>>();
   },
   /** Decision 0083 (part 2b): This iPhone put away, as JSON, or "" when it's in use. Only the app calls this; the page's requests go through `handle`. */
   readOnly(value: string) { host?.setReadOnly(value ? JSON.parse(value) as ReadOnly : null); },
+  /** Decision 0085: the computer an away space's core stands in for (its name, or why it's away, changed), as JSON, or "" for none. */
+  away(value: string) { host?.setAway(value ? JSON.parse(value) as Away : null); },
   cancel(id: number) { const reader = streams.get(id); streams.delete(id); void reader?.cancel().catch(() => {}); },
   async close() { await host?.close(); host = undefined; },
 };

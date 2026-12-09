@@ -5,6 +5,8 @@
 //   time, a chat this device sent before unchanged, a skill with the same steps (whatever its name).
 // - Part 1b: the person's own skills are items too, sent separately as .skill packages; the agent's SOUL and description come with its name; and the default
 //   model, if it's a built-in provider's. No device had sent a manifest before them, so the version stays 1.
+// - Decision 0085 (14b): the iPhone app's chat from while the computer was away comes back as a manifest marked `away`. A computer that doesn't know the
+//   field refuses it (unknown fields are), so the app sends one only to a computer whose GET /api/combine says `away`.
 import { createHash } from "node:crypto";
 
 export const combineVersion = 1;
@@ -43,6 +45,8 @@ export type Manifest = {
   /** Providers with a key on the device; never the keys. */
   keys: { provider: string; label: string }[];
   items: ManifestItem[];
+  /** Decision 0085: an away space's (the chat on the iPhone while this computer was away): whether it was asleep (else it couldn't be reached), and since when. */
+  away?: { asleep: boolean; since: string };
 };
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -78,7 +82,12 @@ export function readManifest(value: unknown): Manifest {
   if (typeof raw.version !== "number" || !Number.isInteger(raw.version)) fail("The manifest has no version");
   if ((raw.version as number) > combineVersion) throw new NewerVersion();
   if (raw.version !== combineVersion) fail("This manifest's version isn't supported");
-  only(raw, ["version", "device", "createdAt", "identity", "tabs", "keys", "items", "defaultModel"]);
+  only(raw, ["version", "device", "createdAt", "identity", "tabs", "keys", "items", "defaultModel", "away"]);
+  const awayRaw = raw.away as Record<string, unknown> | undefined;
+  if (awayRaw !== undefined && (!awayRaw || typeof awayRaw !== "object" || Array.isArray(awayRaw))) fail("The manifest's away is invalid");
+  if (awayRaw) only(awayRaw, ["asleep", "since"]);
+  const away = awayRaw ? { asleep: typeof awayRaw.asleep === "boolean" ? awayRaw.asleep : fail("The manifest's away is invalid"),
+    since: time(awayRaw.since, "The manifest's away time") ?? fail("The manifest's away time is invalid") } : undefined;
   const device = raw.device as Record<string, unknown> | undefined;
   if (!device || typeof device !== "object") fail("The manifest names no device");
   only(device!, ["host", "name", "kind"]);
@@ -150,7 +159,7 @@ export function readManifest(value: unknown): Manifest {
   return { version: combineVersion, device: { host: text(device!.host, 120, "The device's host"), name: text(device!.name, 100, "The device's name"), kind },
     createdAt: time(raw.createdAt, "The manifest's time") ?? fail("The manifest has no time"),
     identity: { name: text(identity!.name, 100, "The agent's name"), custom: identity!.custom === true, ...soul !== undefined ? { soul } : {},
-      ...description !== undefined ? { description } : {} }, ...defaultModel !== undefined ? { defaultModel } : {}, tabs, keys, items };
+      ...description !== undefined ? { description } : {} }, ...defaultModel !== undefined ? { defaultModel } : {}, tabs, keys, items, ...away ? { away } : {} };
 }
 
 export class NewerVersion extends Error {}

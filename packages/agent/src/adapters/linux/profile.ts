@@ -95,7 +95,12 @@ const oxCause = (error: unknown): OxError | undefined => error instanceof OxErro
 
 export interface ModelChoice { provider: string; modelId: string; thinkingLevel?: ModelThinkingLevel }
 /** Decision 0082: what the agent on This iPhone is told about where it runs. */
-export const phoneGuidance = "You run on the person's iPhone (This iPhone), and only while the app is open: you stop when they leave it. Here there's no Browser, no computer use or screen sharing, "
+const phoneWhere = "You run on the person's iPhone (This iPhone), and only while the app is open: you stop when they leave it. ";
+/** Decision 0085: on an away space's core, the agent stands in for the person's computer while it can't be reached. */
+export const awayWhere = (away: { computer: string; cause: "asleep" | "away" }) => `You're standing in for ${away.computer}, the person's computer, which `
+  + `${away.cause === "asleep" ? "is asleep" : "can't be reached"} right now. You run on their iPhone, and only while the app is open. You don't have ${away.computer}'s `
+  + `chats, files or memory here; this chat is added to ${away.computer} when it's back, and what you note for memory goes to the person's review there. `;
+export const phoneGuidance = phoneWhere + "Here there's no Browser, no computer use or screen sharing, "
   + "no folders, no connectors and no work that runs by itself later. When a request needs one of those, answer what you can, then call ox_phone_needsComputer once with its kind "
   + "(for scheduled work also remindAt, timeZone and reminder; for a website its url). It shows the person a card or a line, so don't repeat what it says. "
   + "To set a reminder, call ox_todo_create with a title, dueAt (with its offset) and the IANA timeZone: the person approves it, and it arrives on this iPhone as a "
@@ -152,6 +157,8 @@ export interface LinuxProfileOptions {
   skillsFromHistory?: boolean;
   /** Decision 0082: the core inside the iPhone app. No `execute` (scripts need WebAssembly, which JavaScriptCore in an app lacks), and the agent is told where it runs. */
   phone?: boolean;
+  /** Decision 0085: on an away space's core, the computer it stands in for (read at each turn). */
+  away?: () => { computer: string; cause: "asleep" | "away" } | null;
   /** Decision 0073: follow-throughs wait 24 hours when no limit is given, carry on once a wait lapses, and record the final step the person asked for. */
   followThroughUntilDone?: boolean;
   /** Decision 0074: the chat's view marks where a follow-through's own step begins. */
@@ -942,7 +949,7 @@ export class LinuxProfile {
         return this.turnSections(state as unknown as PlanningTurnState | undefined)[key];
       })),
       section("cwd", ({ conversationId }) => this.cwd(conversationId)),
-      ...(this.options.phone ? [section("phone", () => phoneGuidance)] : []),
+      ...(this.options.phone ? [section("phone", () => { const away = this.options.away?.(); return away ? awayWhere(away) + phoneGuidance.slice(phoneWhere.length) : phoneGuidance; })] : []),
     ];
     const execute = this.executeTool();
     const native = (name: string, toolName = directToolName(name)) => {

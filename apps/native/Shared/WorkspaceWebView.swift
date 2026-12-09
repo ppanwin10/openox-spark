@@ -59,7 +59,8 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         configuration.userContentController.addUserScript(WKUserScript(source: Self.bridgeScript(leave: Self.offersLeave(host)), injectionTime: .atDocumentStart,
                                                                        forMainFrameOnly: true))
         #if os(iOS)
-        if host.kind == .thisIPhone { configuration.setURLSchemeHandler(PhoneScheme.shared, forURLScheme: PhoneCore.scheme) }
+        // Decision 0085: an away chat's page is on the app's scheme too.
+        if host.kind == .thisIPhone || host.kind == .away { configuration.setURLSchemeHandler(PhoneScheme.shared, forURLScheme: PhoneCore.scheme) }
         #endif
         let view = WKWebView(frame: .zero, configuration: configuration)
         #if DEBUG && os(macOS)
@@ -101,10 +102,18 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeProbe.handlerName, contentWorld: .page)
             view.configuration.userContentController.addScriptMessageHandler(probe, contentWorld: .page, name: NativeProbe.handlerName)
             #if os(iOS)
-            let files = NativeFiles(host: host, webView: view, offline: offline)
-            self.files = files
+            // Decision 0085: an away chat takes no files (they wait for its computer).
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeFiles.handlerName, contentWorld: .page)
-            view.configuration.userContentController.addScriptMessageHandler(files, contentWorld: .page, name: NativeFiles.handlerName)
+            if host.kind != .away {
+                let files = NativeFiles(host: host, webView: view, offline: offline)
+                self.files = files
+                view.configuration.userContentController.addScriptMessageHandler(files, contentWorld: .page, name: NativeFiles.handlerName)
+            }
+            // Decision 0085: a computer's page and an away chat's own page reach the away chat (builds with it only).
+            view.configuration.userContentController.removeScriptMessageHandler(forName: NativeAway.handlerName, contentWorld: .page)
+            if AwayCenter.enabled, host.kind == .remote || host.kind == .away {
+                view.configuration.userContentController.addScriptMessageHandler(NativeAway(host: host), contentWorld: .page, name: NativeAway.handlerName)
+            }
             // Decision 0083 (part 2): only This iPhone's page lists the computers it can join.
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeCombine.handlerName, contentWorld: .page)
             if host.kind == .thisIPhone {
@@ -127,7 +136,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         view.allowsMagnification = true
         #endif
         webView = view
-        if !isPopup { model.webView = view }
+        // Decision 0085: the away chat shows over its computer's workspace, which stays the app's page.
+        if !isPopup, host.kind != .away { model.webView = view }
+        #if os(iOS)
+        if host.kind == .away { AwayCenter.shared.coverPage = .init(view) }
+        #endif
     }
 
     func apply(_ request: NavigationRequest?) {
@@ -145,6 +158,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         probe = nil
         #if os(iOS)
         view.configuration.userContentController.removeScriptMessageHandler(forName: NativeFiles.handlerName, contentWorld: .page)
+        view.configuration.userContentController.removeScriptMessageHandler(forName: NativeAway.handlerName, contentWorld: .page)
         files?.detach()
         files = nil
         #endif
@@ -461,7 +475,15 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
               kept() { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "kept" }); } } : {}),
             ...(window.webkit.messageHandlers.openoxNativeCombine ? {
               combineTargets() { return window.webkit.messageHandlers.openoxNativeCombine.postMessage({ action: "list" }); },
-              combine(id) { return window.webkit.messageHandlers.openoxNativeCombine.postMessage({ action: "start", id: String(id) }); } } : {}) });
+              combine(id) { return window.webkit.messageHandlers.openoxNativeCombine.postMessage({ action: "start", id: String(id) }); } } : {}),
+            ...(window.webkit.messageHandlers.openoxNativeAway ? { away: Object.freeze((() => {
+              const ask = (action, extra) => window.webkit.messageHandlers.openoxNativeAway.postMessage(Object.assign({ action }, extra || {}));
+              return { report(report) { return ask("report", { phase: String(report.phase), cause: report.cause == null ? null : String(report.cause),
+                  machine: String(report.machine), agent: String(report.agent || "") }); },
+                set(on) { return ask("set", { on: on === true }); }, chat(text) { return ask("chat", { text: String(text) }); }, open() { return ask("open"); },
+                wait() { return ask("wait"); }, resume() { return ask("resume"); }, dismissOffer() { return ask("dismissOffer"); },
+                chooseModel() { return ask("chooseModel"); }, back() { return ask("back"); } };
+            })()) } : {}) });
           Object.defineProperty(window, "\(bridgeName)", { value: shell, writable: false, configurable: false });
         })();
         """

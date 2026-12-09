@@ -147,6 +147,13 @@ export const phoneModule: VMFactory = (context: VMContext) => {
     if (!same) list.push({ at: Date.now(), kind, extra });
     queued.set(call.conversationId, list);
     const card = same?.extra ?? extra, first = !shown().has(kind);
+    // Decision 0085: an away space's card says the computer can do it once it's back; there's nothing to set up, and its chat takes no files.
+    const away = context.away?.();
+    if (away) {
+      const instead = card.remindAt ? ", with Remind me instead" : card.url ? ", with Open the website" : "";
+      return first ? { shown: "card", note: `After your reply the person sees a card saying ${away.computer} can do this once it's back${instead}. Don't repeat it.` }
+        : { shown: "line", note: `After your reply the person sees one line saying ${away.computer} can do this once it's back. Don't repeat it.` };
+    }
     const alternative = card.remindAt ? " and Remind me instead" : card.url ? " and Open the website" : kind === "folders" ? " and Add files from this iPhone" : "";
     return first
       ? { shown: "card", note: `After your reply the person sees a card saying this needs a computer that stays on, with Set up a computer${alternative}. Don't repeat it.` }

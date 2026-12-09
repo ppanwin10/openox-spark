@@ -687,6 +687,17 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   /** Decision 0083 (part 2): on This iPhone, the computers it's paired with, and joining one of them (the app shows the choice). */
   combineTargets?(): Promise<{ id: string; name: string }[]>; combine?(id: string): Promise<boolean>;
   /** Decision 0083 (part 3a): in the iPhone app with This iPhone, on a computer's page, Leave it (the app asks first, with Also remove). */
-  leave?(): void };
+  leave?(): void;
+  /** Decision 0085 (iPhone build 21, OX_PHONE_FALLBACK): the away chat. A computer's page reports its connection and gets what the app does with it; the
+   * away chat's own page has Wait and Back. */
+  away?: NativeAway };
+/** Decision 0085: what a computer's page tells the app: its connection, whether the computer is a Mac, and the agent's name (for the away chat). */
+export type AwayReport = { phase: string; cause: string | null; machine: "mac" | "computer"; agent: string };
+/** Decision 0085: the app's answer: the computer's name, the switch, a model on this iPhone, whether messages go to the away chat now, Wait pressed during
+ * this time away, the Connection card's offer answered, and an away chat waiting. */
+export type AwayState = { computer: string; on: boolean; model: boolean; active: boolean; waiting: boolean; offered: boolean; chat: boolean };
+export type NativeAway = { report(report: AwayReport): Promise<AwayState>; set(on: boolean): Promise<AwayState>;
+  chat(text: string): Promise<{ ok: boolean; stopped?: boolean; error?: string }>; open(): Promise<AwayState>; wait(): Promise<AwayState>; resume(): Promise<AwayState>;
+  dismissOffer(): Promise<AwayState>; chooseModel(): Promise<AwayState>; back(): Promise<AwayState> };
 /** Decision 0046: the native OpenOx app's bridge; null in a browser. */
 export const nativeShell = () => (window as Window & { openoxNative?: NativeShell }).openoxNative ?? null;

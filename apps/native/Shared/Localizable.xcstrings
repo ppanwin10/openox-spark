@@ -81,6 +81,16 @@
         }
       }
     },
+    "%@ is back. Your chat from while it was away is here now.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@已恢复连接。离开期间的对话已经放到这里了。"
+          }
+        }
+      }
+    },
     "%@ is new, so everything can move: chats, memory, plans and your agent's name. Then it keeps working while you're away.": {
       "localizations": {
         "zh-Hans": {
@@ -647,6 +657,16 @@
         }
       }
     },
+    "Chat on this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台 iPhone 上聊天"
+          }
+        }
+      }
+    },
     "Chat right away. Works while the app is open.": {
       "localizations": {
         "zh-Hans": {
@@ -673,6 +693,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "对话、记忆、目标、待办和技能。复制前会先给你看清单。"
+          }
+        }
+      }
+    },
+    "Chatting on this iPhone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在这台 iPhone 上聊天"
           }
         }
       }
@@ -2987,6 +3017,16 @@
         }
       }
     },
+    "The chat on this iPhone didn't open.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 上的对话没能打开。"
+          }
+        }
+      }
+    },
     "The choice of model; the theme, haptics and language.": {
       "localizations": {
         "zh-Hans": {
@@ -3243,6 +3283,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台 iPhone 无法运行 Apple 的模型。请添加密钥，或连接你的电脑。"
+          }
+        }
+      }
+    },
+    "This iPhone can't run Apple's model. Add a key.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 无法运行 Apple 的模型，请添加一个密钥。"
           }
         }
       }
@@ -3663,6 +3713,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@上为它设置的内容会一起带过来，这台 iPhone 上的内容不会被清除。"
+          }
+        }
+      }
+    },
+    "While %@ was away · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@离线期间 · %2$@"
+          }
+        }
+      }
+    },
+    "While your Mac was asleep · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 睡眠期间 · %@"
+          }
+        }
+      }
+    },
+    "While your computer was asleep · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑睡眠期间 · %@"
           }
         }
       }

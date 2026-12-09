@@ -421,12 +421,22 @@ struct HostsView: View {
             List {
                 Section {
                     ForEach(model.store.visible) { host in
-                        Button {
-                            model.store.select(host.id)
-                            dismiss()
-                        } label: { row(host) }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("hosts.row.\(host.address)")
+                        HStack(spacing: 12) {
+                            Button {
+                                model.store.select(host.id)
+                                dismiss()
+                            } label: { row(host) }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("hosts.row.\(host.address)")
+                            #if os(iOS)
+                            // Decision 0085: a chat from while this computer was away waits on this iPhone (a button of its own beside the row's).
+                            if AwayCenter.enabled, host.kind == .remote, host.away?.chat != nil {
+                                Button(String(localized: "Open")) { dismiss(); Task { await AwayCenter.shared.open(host.id) } }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("hosts.away.\(host.address)")
+                            }
+                            #endif
+                        }
                         .contextMenu {
                             if leaves(host) {
                                 Button(String(localized: "Leave…"), role: .destructive) { leaving = host }
@@ -521,6 +531,9 @@ struct HostsView: View {
         #endif
         // This iPhone's address is the app's own scheme, which means nothing to the person (decision 0082).
         if host.kind == .thisIPhone { return String(localized: "Works while the app is open") }
+        #if os(iOS)
+        if AwayCenter.enabled, host.kind == .remote, host.away?.chat != nil { return String(localized: "Chatting on this iPhone") }
+        #endif
         return host.address
     }
 }

@@ -143,6 +143,77 @@ test("Phone host (decision 0082): after Data controls' export, a new chat answer
   expect(await ask("Hello after the export")).toBeLessThanOrEqual(4);
 }, 60_000);
 
+test("Phone host WR-71 (decision 0085): an away space says which computer it stands in for, and its agent is told", async () => {
+  const reply = async (words: string) => {
+    const before = requests.length;
+    const { id } = await (await api("/api/conversations", "POST", {})).json() as { id: number };
+    expect((await api(`/api/conversations/${id}/messages`, "POST", { text: words, attachments: [], requestId: crypto.randomUUID() })).status).toBe(202);
+    await until(async () => await (await api(`/api/conversations/${id}`)).json() as { busy: boolean; messages: { role: string }[] },
+      view => !view.busy && view.messages.some(message => message.role === "assistant"));
+    return requests.slice(before).at(-1)!.system;
+  };
+  const seen: string[] = [];
+  const stop = host.subscribe(event => seen.push(event.type));
+  // The name is the computer's, as its page shows it: one line, whatever it holds.
+  host.setAway({ computer: "Percy's\nMacBook  ", machine: "mac", cause: "asleep", since: "2026-12-08T19:23:00.000Z" });
+  try {
+    // Open pages read the settings again.
+    expect(seen).toContain("settings");
+    const settings = await (await api("/api/settings")).json() as { features?: Record<string, unknown> };
+    expect(settings.features?.away).toEqual({ computer: "Percy's MacBook", machine: "mac", cause: "asleep", since: "2026-12-08T19:23:00.000Z" });
+    const asleep = await reply("Hello while the Mac sleeps");
+    expect(asleep).toContain("You're standing in for Percy's MacBook, the person's computer, which is asleep right now. You run on their iPhone, and only while the app is open");
+    expect(asleep).toContain("You don't have Percy's MacBook's chats, files or memory here");
+    expect(asleep).not.toContain("You run on the person's iPhone (This iPhone)");
+    // What it can't do stays the phone's.
+    expect(asleep).toContain("call ox_phone_needsComputer once with its kind");
+    // Out of reach for another reason; a time that isn't one is now.
+    host.setAway({ computer: "Percy's MacBook", machine: "mac", cause: "away", since: "yesterday" });
+    const away = (await (await api("/api/settings")).json() as { features?: { away?: { cause: string; since: string } } }).features?.away;
+    expect(away?.cause).toBe("away");
+    expect(Math.abs(Date.parse(away!.since) - Date.now())).toBeLessThan(60_000);
+    expect(await reply("Hello while the Mac is out of reach")).toContain("You're standing in for Percy's MacBook, the person's computer, which can't be reached right now.");
+  } finally { host.setAway(null); stop(); }
+  expect(((await (await api("/api/settings")).json()) as { features?: Record<string, unknown> }).features?.away).toBeUndefined();
+  expect(await reply("Hello from This iPhone again")).toContain("You run on the person's iPhone (This iPhone), and only while the app is open");
+}, 60_000);
+
+test("Phone host (decision 0085): two cores on one iPhone share its Keychain without losing each other's keys", async () => {
+  const { Host } = await import("../../../../../apps/linux/src/host");
+  const other = await mkdtemp(join(tmpdir(), "openox-phone-away-"));
+  // The away space's core opens while This iPhone's is open; each read the Keychain when it opened.
+  const away = await Host.open({ data: other, hostID: "away-fixture", version: "fixture", quiet: true });
+  const first = `sk-this-${crypto.randomUUID()}`, second = `sk-away-${crypto.randomUUID()}`, third = `sk-meanwhile-${crypto.randomUUID()}`, fourth = `sk-later-${crypto.randomUUID()}`;
+  try {
+    expect((await api("/api/settings/providers/openai/key", "PUT", { key: first })).status).toBe(200);
+    // The other core's list has it at once (what a package for a computer says).
+    expect((await away.providers.keyedProviders()).map(item => item.provider)).toContain("openai");
+    await away.providers.setKey("anthropic", second);
+    expect(keychain.get("credentials")).toContain(first);
+    expect(keychain.get("credentials")).toContain(second);
+    // Each core sees the other's key without opening again.
+    const providers = (await (await api("/api/settings")).json() as { providers: { id: string; configured: boolean }[] }).providers;
+    expect(providers.find(provider => provider.id === "anthropic")?.configured).toBe(true);
+    expect(away.providers.hasKey("openai")).toBe(true);
+    await away.providers.setKey("anthropic", null);
+    expect(keychain.get("credentials")).toContain(first);
+    expect(keychain.get("credentials")).not.toContain(second);
+    // A change starts from what the Keychain holds when it's written: a key This iPhone saved while the away core's change was being made stays.
+    const store = (away.providers as unknown as { credentials: { modify(id: string, change: () => Promise<unknown>): Promise<unknown> } }).credentials;
+    await store.modify("openrouter", async () => {
+      expect((await api("/api/settings/providers/google/key", "PUT", { key: third })).status).toBe(200);
+      return { type: "api_key", key: fourth };
+    });
+    expect([keychain.get("credentials")?.includes(third), keychain.get("credentials")?.includes(fourth)]).toEqual([true, true]);
+    await away.providers.setKey("openrouter", null);
+    expect((await api("/api/settings/providers/google/key", "DELETE")).status).toBe(200);
+  } finally {
+    await away.close();
+    await rm(other, { recursive: true, force: true });
+    expect((await api("/api/settings/providers/openai/key", "DELETE")).status).toBe(200);
+  }
+}, 60_000);
+
 test("Phone host (decision 0082): with the gate off, a Host isn't This iPhone and refuses nothing for it", async () => {
   const off = await mkdtemp(join(tmpdir(), "openox-phone-off-"));
   const environment = { ...saved, OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1" } as Record<string, string>;

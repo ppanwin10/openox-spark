@@ -4,9 +4,10 @@ import { connectionCard, interruptionLine, renderPill, say, type ConnectionEnv }
 import { h, icon, loader, type IconName } from "./dom";
 import { closeOpen, copyText, patchMarkdown, type Resolve } from "./markdown";
 import { firstRun } from "./onboarding";
+import { awayActive, awayAvailable, awayBack, awayBanner, awayCardBlock, awaySend, awaySpaceBanner, awayState, drawAwayLine, onAwayChange, reportAway, type AwaySpace } from "./away";
 import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOfflinePage, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
-import { hostText, locale, t } from "./i18n";
+import { hostText, locale, spacedLatin, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { failedMethod, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
 import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, uploadFile, type NativeFile } from "./client";
@@ -62,7 +63,7 @@ import { closeNoticeDetails, closePersonalView, loadNotices, loadPersonalSummary
 import { closeReviewView, loadReviewSummary, memoryHash, renderReview, type MemoryTab, type ReviewSummary } from "./review";
 import { closeAutomationsView, loadWatchSummary, renderAutomations, type WatchSummary } from "./automations";
 import { closeHomeView, renderHome } from "./personal-home";
-import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, shortcuts, type AgentTab, type MuseHost } from "./muse";
+import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentKnown, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, shortcuts, type AgentTab, type MuseHost } from "./muse";
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
 import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
@@ -658,6 +659,9 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-rich-pages", museMode() && state.settings?.features?.richPages === true);
   document.documentElement.toggleAttribute("data-clear-status", clearStatus());
   document.documentElement.toggleAttribute("data-combine", museMode() && state.settings?.features?.combine === true);
+  // Decision 0085: the away chat's own page is one chat, with its line under the header.
+  document.documentElement.toggleAttribute("data-away-space", !!awaySpace());
+  drawAwayLine(awaySpace());
   void loadReadiness();
   document.documentElement.toggleAttribute("data-native-app", museMode() && state.settings?.features?.nativeApps === true && !!nativeShell());
   if (document.documentElement.hasAttribute("data-app-shell") !== appShell()) {
@@ -681,6 +685,8 @@ async function loadSettings() {
   if (keepCopy && !swept) { swept = true; void sweepKept(); }
   if (!offered(state.settings, state.draftModel)) state.draftModel = state.settings.defaultModel;
   main?.querySelector(".workspace-context-bar")?.replaceWith(workspaceContext());
+  reportAwayNow();
+  drawAwaySlot();
 }
 /** Decision 0062 (Z1): in the app shell the page itself doesn't zoom: the iPhone app honours the page's limit, and phone browsers have the gesture refused. Screen
  * sharing, files, photos and diagrams zoom on their own. */
@@ -1212,6 +1218,8 @@ const reportPresence = () => {
 const monitor = new ConnectionMonitor({ now: () => Date.now(), later: (run, ms) => setTimeout(run, ms), cancel: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
   online: () => navigator.onLine });
 const hostAway = () => appShell() && state.paired && monitor.away;
+/** Decision 0085: this page is an away space's (the iPhone app's chat while a computer is away), and the computer it stands in for. */
+const awaySpace = (): AwaySpace | null => appShell() ? state.settings?.features?.away ?? null : null;
 let connectionPill: HTMLButtonElement | null = null, streamOpened = 0;
 const connectionDetails = { details: false };
 function thisDevice(): ConnectionEnv["device"] {
@@ -1227,6 +1235,7 @@ function connectionEnv(): ConnectionEnv {
     retry: () => { void checkHost().then(check => { if (offlineStart() && check.kind === "ok") goLive(true); else heardBack(check); }); },
     ...offlineStart() && copyTime() !== null ? { copyAt: copyTime()! } : {},
     ...native?.showHosts ? { switchHost: () => native.showHosts() } : {},
+    ...awayAvailable() && !awaySpace() ? { away: () => awayCardBlock() } : {},
     open: openConnection };
 }
 /** C3: the pill opens the Computer tab, whose first card is the Connection card; without a Computer tab, a sheet with the same card. */
@@ -1243,7 +1252,8 @@ function openConnection() {
     if (!monitor.away) { stop(); view.close(); return; }
     view.dialog.replaceChildren(connectionCard(monitor.snapshot(), connectionEnv(), connectionDetails));
   };
-  const stop = monitor.subscribe(draw);
+  const stopMonitor = monitor.subscribe(draw), stopAway = onAwayChange(draw);
+  const stop = () => { stopMonitor(); stopAway(); };
   draw();
 }
 type Check = { kind: ProbeKind; started: number };
@@ -1341,6 +1351,28 @@ function drawReadOnly(value: ReadOnly | null) {
 /** C11: the screen's paused line. */
 const screenNote = () => say(monitor.snapshot().cause === "asleep" ? "connScreenPausedAsleep" : "connScreenPaused", connectionEnv());
 monitor.subscribe(snapshot => drawConnection(snapshot));
+// Decision 0085: the iPhone app's away chat follows this page's connection (the app answers whether messages go there now); the banner sits above the
+// message box. The app says when its side changed (the switch, Wait, a model chosen, the chat opened or closed).
+function reportAwayNow(again = false) {
+  // The agent's name once it's known (the app keeps the last one it heard, for the away chat's agent).
+  if (appShell() && state.paired && state.settings && !awaySpace()) reportAway(monitor.snapshot(), connectionEnv().machine, museAgentKnown(museHost) ? museAgentName(museHost) : "", again);
+}
+monitor.subscribe(() => { reportAwayNow(); drawAwaySlot(); });
+addEventListener("openox-away", () => reportAwayNow(true));
+addEventListener("ox-agent-identity", () => reportAwayNow());
+onAwayChange(() => { drawAwaySlot(); refreshComputerPage("connection"); });
+let awaySlot: HTMLElement | null = null, awaySlotKey = "";
+function drawAwaySlot() {
+  if (!awaySlot) return;
+  const space = awaySpace(), snapshot = monitor.snapshot();
+  // The same state keeps the same nodes, so a tap that has begun isn't lost to a redraw.
+  const key = JSON.stringify(space ?? [awayState(), snapshot.phase, connectionEnv().machine]);
+  if (key === awaySlotKey && awaySlot.isConnected) return;
+  awaySlotKey = key;
+  const banner = space ? awaySpaceBanner(space) : awayBanner(connectionEnv().machine);
+  awaySlot.replaceChildren(...banner ? [banner] : []);
+  awaySlot.hidden = !banner;
+}
 function drawConnection(snapshot = monitor.snapshot()) {
   const root = document.documentElement;
   if (readOnly() && appShell() && state.paired) { connectionPill?.remove(); connectionPill = null; drawReadOnly(readOnly()); return; }
@@ -2577,6 +2609,8 @@ const shellHost: ShellHost = {
   avatar: () => avatarURL(museHost),
   pages: () => {
     const features = state.settings?.features;
+    // Decision 0085: the away chat is one chat.
+    if (awaySpace()) return [];
     return [
       ...features?.feed ? [{ key: "feed" as const, href: "#/feed" }] : [],
       ...features?.ideas ? [{ key: "ideas" as const, href: "#/ideas" }] : [],
@@ -2591,7 +2625,9 @@ const shellHost: ShellHost = {
   mainSpaces: () => state.mainSpaceTabs,
   spacesAvailable: () => state.settings?.features?.spaces === true,
   wide: () => wide.matches,
-  hasSidebar: () => !!sidebar,
+  hasSidebar: () => !!sidebar && !awaySpace(),
+  // Decision 0085: the away chat's ‹ goes back to the computer's page.
+  back: () => { const space = awaySpace(); return space ? { label: spacedLatin(t("awayBack", { computer: space.computer })), run: () => void awayBack() } : null; },
   sidebarShown: () => wide.matches ? !state.collapsed : state.drawer,
   toggleSidebar: toggleAppSidebar,
   closeSidebar: () => { if (!wide.matches) closeDrawer(); },
@@ -3028,7 +3064,12 @@ function renderComposer(id: number | null) {
   const suggestions = h("div", { className: "suggestions", "data-testid": "suggestions" }, ...[t("suggestion1"), t("suggestion2"), t("suggestion3")].map(text =>
     h("button", { type: "button", className: "suggestion", onclick: () => { if (composerRefs) { composerRefs.textarea.value = text; void send(); } } }, text)));
   box = h("div", { className: "composer", "data-testid": "composer" }, follow, id === null ? suggestions : null, museMode() ? reply : null, chips, row);
-  return h("div", { className: "composer-wrap" }, servicePicker, services, box, picker, camera, photos, images, videos);
+  // Decision 0085: the away chat takes no files (they wait for the computer; its "+" is hidden by its page's style); its banner, or the computer page's,
+  // goes above the box.
+  awaySlot = h("div", { className: "away-slot", "data-testid": "away-slot", hidden: true });
+  awaySlotKey = "";
+  drawAwaySlot();
+  return h("div", { className: "composer-wrap" }, servicePicker, services, awaySlot, box, picker, camera, photos, images, videos);
 }
 
 const genericImage = (file: File) => file.type.startsWith("image/") && (!file.name || /^image\.(png|jpe?g|gif|webp|heic|heif|avif|bmp|tiff?)$/i.test(file.name));
@@ -3647,6 +3688,25 @@ async function send(direct?: { skill: string; title: string }) {
     if (state.route !== origin) { toast(t("sendAgainChanged"), "info"); return; }
   }
   const editing = direct ? null : editingHere();
+  // Decision 0085: while the computer can't be reached and the switch is on, a text message goes to the chat on this iPhone (the app opens it with the
+  // message); one with files waits in the queue below.
+  if (!editing && !direct && text && !attachments.length && !slashInvocation(text) && awayActive() && !awaySpace()) {
+    state.sending = true;
+    updateComposer();
+    reportAwayNow();
+    const sent = await awaySend(text);
+    state.sending = false;
+    if (sent === "sent" && composerRefs) {
+      if (composerRefs.textarea.value.trim() === text) composerRefs.textarea.value = "";
+      state.drafts.delete(retryKey);
+      resizeComposer();
+      haptic("light");
+    } else if (sent === "failed") toast(t("awayFailed"), "error");
+    // The app has the chat now (its banner opens it), or the message stays here: either way, what the banner says is read again.
+    reportAwayNow(true);
+    updateComposer();
+    return;
+  }
   // C7: once the Host is back, a new message still goes after the ones waiting for this chat (they may not have gone yet).
   const queueBehind = !editing && !direct && !slashInvocation(text) && appShell() && state.route.name === "chat" && state.route.id !== null
     && liveQueue().some(item => item.chat === (state.route as { id: number }).id && item.state !== "failed");
@@ -4525,6 +4585,7 @@ function followNote(note: FollowNote) {
 /** Decision 0082 (12b): what This iPhone's cards do: Set up a computer opens the Computer tab; Add files opens the iPhone's own picker. */
 const phoneCards: PhoneCardHost = {
   conversation: () => shownId(),
+  away: () => awaySpace(),
   reload: () => void loadView(),
   setUp: () => { haptic("selection"); go("#/computer"); },
   addFiles: () => {
@@ -4537,6 +4598,7 @@ const phoneCards: PhoneCardHost = {
 const combineCards: CombineHost = {
   changed: () => { void loadView(); void loadConversations().catch(() => {}); },
   providerName: id => state.settings?.providers.find(provider => provider.id === id)?.name ?? id,
+  machine: () => connectionEnv().machine,
 };
 
 /** Decision 0072: a quiet line where a skill was learned or updated from this chat, with Undo. */
@@ -5208,7 +5270,8 @@ async function start() {
   openMuseInbox();
   openPhoneReminder();
   void syncPush().catch(() => {});
-  if (!document.querySelector("dialog[open]") && state.settings) firstRunPresentation = firstRun(updateComposer,
+  // Decision 0085: the away chat's page has nothing to introduce; the computer's own workspace did that.
+  if (!document.querySelector("dialog[open]") && state.settings && !awaySpace()) firstRunPresentation = firstRun(updateComposer,
     state.settings.features?.phone ? { workspace: state.settings.profile.name, host: t("whereThisIPhoneName"), phone: true }
       : { workspace: state.settings.profile.name, host: state.settings.host.id });
 }

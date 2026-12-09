@@ -1,3 +1,4 @@
+import { awayAvailable, awayChooseModel, awayNow, awayState, onAwayChange, setAway, type AwaySpace } from "./away";
 import { awayLine, richDescribe, explain, sentence } from "./explain";
 import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, nativeShell, openHostConsole, readOnly, relativeTime, returnFocus, toast, type MenuItem, placeToasts } from "./client";
 import { h, icon, type IconName } from "./dom";
@@ -25,7 +26,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
   /** Decision 0062: the app shell's Tabs and the rest, kept on the Host (null before the first one). */
   appNavigation?: { tabs: string[]; others: string[] } | null;
-  features?: { /** Decision 0082: This iPhone's own core. */ phone?: boolean; /** Decision 0083: other devices' OpenOx can join this computer. */ combine?: boolean; folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean } };
+  features?: { /** Decision 0082: This iPhone's own core. */ phone?: boolean; /** Decision 0085: an away space's core, and the computer it stands in for. */ away?: AwaySpace; /** Decision 0083: other devices' OpenOx can join this computer. */ combine?: boolean; folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
 export const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
@@ -873,8 +874,26 @@ async function phoneWhere(target: HTMLElement, live: () => boolean) {
       native ? link(t("connAppSwitchTitle"), t("connSwitchBody"), () => native.showHosts(), "native-hosts") : null));
 }
 
+/** Decision 0085: the away row follows the app's state while Host and connections shows (one listener; the page that's drawn sets what it does). */
+let awayRedraw: (() => void) | null = null;
+onAwayChange(() => awayRedraw?.());
+/** Decision 0085: the switch for chatting on this iPhone while this computer can't be reached. Turning it on needs a model on this iPhone: until then
+ * it's greyed, with Choose a model. */
+function awayRow(changed: () => void) {
+  const state = awayState();
+  if (!state) { void awayNow().then(value => { if (value) changed(); }); return null; }
+  const computer = state.computer, title = spacedLatin(t("awaySwitchTitle", { computer }));
+  const toggle = h("input", { type: "checkbox", className: "switch", role: "switch", checked: state.on, disabled: !state.on && !state.model, "aria-label": title,
+    "data-testid": "away-switch", onchange: () => { toggle.disabled = true; void setAway(toggle.checked).then(changed); } }) as HTMLInputElement;
+  return row({ title, testID: "away-row", muted: !state.model,
+    description: state.model ? spacedLatin(t(state.on ? "awaySwitchOn" : "awaySwitchOff", { computer }))
+      : h("span", {}, t("awayNeedsModel"), " ", h("button", { type: "button", className: "link-button", "data-testid": "away-choose-model", onclick: () => void awayChooseModel() }, t("awayChooseModel"))),
+    control: toggle });
+}
+
 function museConnections(target: HTMLElement, settings: Settings, live: () => boolean, value: Connections) {
   const valid = () => live() && !!dialog?.open && host.settings()?.profile.id === settings.profile.id && host.settings()?.contentEpoch === settings.contentEpoch;
+  awayRedraw = () => { if (valid()) renderBody(); else awayRedraw = null; };
   const status = h("span", {}, t("connConnected"));
   const test = button(t("connTest"), "connection-test", () => {
     test.disabled = true;
@@ -927,7 +946,9 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
         // Decision 0083 (part 3a): the iPhone app with This iPhone can leave this computer; it asks first.
         nativeShell()?.leave ? row({ title: spacedLatin(t("connLeaveTitle", { name: value.host.name })), description: spacedLatin(t("connLeaveBody", { name: value.host.name })),
           testID: "native-leave-row",
-          control: button(t("connLeave"), "native-leave", () => nativeShell()?.leave?.()) }) : null]
+          control: button(t("connLeave"), "native-leave", () => nativeShell()?.leave?.()) }) : null,
+        // Decision 0085: in the iPhone app with the away chat.
+        awayAvailable() ? awayRow(() => { if (valid()) renderBody(); }) : null]
       : [row({ title: t("connSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "host-switch", () => {
         let destination = "";
         void formDialog({ title: t("hostSwitch"), message: t("hostSwitchBody"), testID: "host-switch-dialog", confirm: t("hostSwitch"),

@@ -5,6 +5,8 @@
 // - Settings › Data controls › Combined from other devices; "From iPhone" on the chats and goals an import added, for 7 days; and the reasons in
 //   Suggested changes. All only with the gate on (`data-combine`).
 // - Part 1b: the person's own skills it brought, the agent (the computer's, kept, or the device's, which came), and the default model when it couldn't come.
+// - Decision 0085 (14b): the iPhone app's chat from while this computer was away: "{n} messages from while your Mac was asleep were added", what else came,
+//   Open and Undo, whose dialog says the messages go for good (the iPhone kept none).
 import { api, ask, failed, toast } from "./client";
 import { h, icon } from "./dom";
 import { locale, spacedLatin, t, type StringKey } from "./i18n";
@@ -14,8 +16,10 @@ export { combineOn, fromLabel, goalLabels, importedTitle, reasonText, type Impor
 type Added = { chats: number; goals: number; todos: number; reminders: number; keys: number; skills?: number };
 export type CombineCardItem = { import: string; device: string; deviceKind: string; at: number; undoUntil: number; added: Added; review: number; already: number;
   notMoved: { reason: string; count?: number }[]; kept: string[]; agent?: string; agentFrom?: string; agentParts?: string[]; entry: number; undone: boolean;
-  undoneAt?: number };
-type Receipt = { import: string; committedAt: number; undoUntil: number; added: Added; review: number; already: number };
+  undoneAt?: number;
+  /** Decision 0085: an away import: whether the computer was asleep (else out of reach), its messages, and the chat they're in. */
+  away?: { asleep: boolean; messages: number; conversation: number | null } };
+type Receipt = { import: string; committedAt: number; undoUntil: number; added: Added; review: number; already: number; away?: { conversation: number | null } };
 export type CombinedImport = { import: string; device: { name: string; kind: string }; state: "committed" | "undone" | "committing" | "undoing" | "cancelling";
   committedAt?: number; undoUntil?: number; undoneAt?: number; receipt?: Receipt; canUndo: boolean; stopped?: true };
 type UndoPlan = { import: string; removes: { kind: string; title: string }[]; stays: { kind: string; title: string; reason: string }[]; keys: string[];
@@ -27,6 +31,8 @@ export interface CombineHost {
   providerName(id: string): string;
   /** Part 3b: This iPhone, which takes in copies kept from computers. */
   phone?: boolean;
+  /** Decision 0085: what this computer is called in an away import's words ("your Mac", else "your computer"). */
+  machine?(): "mac" | "computer";
 }
 
 const zh = () => locale === "zh-Hans";
@@ -44,6 +50,7 @@ const kinds: Record<string, [StringKey, StringKey]> = {
   suggestions: ["combineSuggestionsOne", "combineSuggestions"], skills: ["combineSkillsOne", "combineSkills"],
 };
 const countOf = (kind: string, count: number) => counted(count, ...kinds[kind]!);
+const machineWord = (host: CombineHost) => t(host.machine?.() === "mac" ? "connMachineMac" : "connMachineComputer");
 /** What an import added, in words: reminders are to-dos with a time, so they're counted apart from the other to-dos. */
 const addedParts = (added: Added) => {
   const counts: [string, number][] = [["chats", added.chats], ["goals", added.goals], ["todos", added.todos - added.reminders], ["reminders", added.reminders],
@@ -79,6 +86,7 @@ export function combineCardItem(card: CombineCardItem, host: CombineHost): HTMLE
   h("p", { className: "combine-card-title" }, icon(card.deviceKind === "Mac" ? "laptop" : "phone", 16), h("span", {}, title)), ...body);
   if (card.undone) return root(h("p", { className: "combine-card-text", "data-testid": "combine-card-undone" },
     t("combineUndoneOn", { date: shortDate(card.undoneAt ?? card.at) })));
+  if (card.away) return awayCard(card, card.away, host, root);
   const parts = addedParts(card.added);
   // "Nothing new" only when nothing came at all: an agent's part (its name, SOUL or description) that came is said on its own line.
   const agentCame = !!card.agentFrom || !!card.agentParts?.length;
@@ -106,6 +114,28 @@ export function combineCardItem(card: CombineCardItem, host: CombineHost): HTMLE
       h("button", { type: "button", className: "button secondary small", "data-testid": "combine-card-undo",
         onclick: (event: Event) => void undoCombine(card.import, card.device, host, event.currentTarget as HTMLButtonElement) },
       t("combineUndoUntil", { date: shortDate(card.undoUntil) }))) : null);
+}
+
+/** Decision 0085: the card of the chat from while this computer was away: its messages, what else came (a reminder, a goal), memories to review, what
+ * didn't come, Open and Undo. */
+function awayCard(card: CombineCardItem, away: NonNullable<CombineCardItem["away"]>, host: CombineHost, root: (...body: (Node | null)[]) => HTMLElement) {
+  const when = t(away.asleep ? "combineAwayAsleep" : "combineAwayUnreachable", { machine: machineWord(host) });
+  const others = addedParts({ ...card.added, chats: 0 });
+  const notMoved = card.notMoved.flatMap(item => { const text = notMovedText(item); return text ? [h("li", { "data-reason": item.reason }, text)] : []; });
+  return root(
+    h("p", { className: "combine-card-text", "data-testid": "combine-card-away" },
+      spacedLatin(t(away.messages === 1 ? "combineAwayMessagesOne" : "combineAwayMessages", { count: away.messages, when }))),
+    others.length ? h("p", { className: "combine-card-text", "data-testid": "combine-card-added" }, spacedLatin(t("combineAwayAlso", { list: joined(others) }))) : null,
+    card.review ? h("div", { className: "combine-card-review", "data-testid": "combine-card-review" },
+      h("span", {}, counted(card.review, "combineReviewOne", "combineReview")),
+      h("a", { className: "button secondary small", href: memoryHash("suggestions"), "data-testid": "combine-card-review-open" }, t("combineReviewOpen"))) : null,
+    notMoved.length ? h("div", { className: "combine-card-section", "data-testid": "combine-card-not-moved" },
+      h("p", { className: "combine-card-heading" }, t("combineNotMoved")), h("ul", { className: "combine-card-list" }, ...notMoved)) : null,
+    away.conversation !== null || card.undoUntil > Date.now() ? h("div", { className: "button-row combine-card-actions" },
+      away.conversation !== null ? h("a", { className: "button secondary small", href: `#/c/${away.conversation}`, "data-testid": "combine-card-open" }, t("combineAwayOpen")) : null,
+      card.undoUntil > Date.now() ? h("button", { type: "button", className: "button secondary small", "data-testid": "combine-card-undo",
+        onclick: (event: Event) => void undoCombine(card.import, card.device, host, event.currentTarget as HTMLButtonElement, true) },
+      t("combineUndoUntil", { date: shortDate(card.undoUntil) })) : null) : null);
 }
 
 const stayReasons: Record<string, StringKey> = { continued: "combineStayContinued", renamed: "combineStayRenamed", edited: "combineStayEdited" };
@@ -145,14 +175,16 @@ function undoList(plan: UndoPlan, host: CombineHost) {
     ...keys.length ? [heading("combineUndoKeys"), h("ul", { className: "combine-undo-list", "data-testid": "combine-undo-keys" }, ...keys)] : []);
 }
 
-/** Undo, from the card or Data controls: the list first, then the whole import as one unit. */
-export async function undoCombine(id: string, device: string, host: CombineHost, opener?: HTMLButtonElement) {
+/** Undo, from the card or Data controls: the list first, then the whole import as one unit. `away` (decision 0085): the chat from while this computer was
+ * away, which the iPhone didn't keep: the dialog says Undo removes its messages for good. */
+export async function undoCombine(id: string, device: string, host: CombineHost, opener?: HTMLButtonElement, away = false) {
   if (opener) opener.disabled = true;
   try {
     const plan = await api<UndoPlan | { state: "undone" }>(`/api/combine/imports/${encodeURIComponent(id)}/undo`, { method: "POST", json: {} });
     if ("state" in plan) { host.changed(); return; }
     if (!Array.isArray(plan.removes) || !Array.isArray(plan.stays) || !Array.isArray(plan.keys)) throw new Error(t("personalDataInvalid"));
-    const answer = await ask({ title: t("combineUndoTitle"), message: spacedLatin(t("combineUndoBody", { device })), body: undoList(plan, host), confirm: t("combineUndo"),
+    const message = away ? spacedLatin(t("combineUndoAwayBody", { machine: machineWord(host) })) : spacedLatin(t("combineUndoBody", { device }));
+    const answer = await ask({ title: t("combineUndoTitle"), message, body: undoList(plan, host), confirm: t("combineUndo"),
       destructive: true, testID: "combine-undo-dialog", opener });
     if (answer !== "confirm") return;
     const done = await api<{ state: string; kept?: unknown[] }>(`/api/combine/imports/${encodeURIComponent(id)}/undo`, { method: "POST", json: { confirm: true } });
@@ -192,7 +224,7 @@ export async function combinedList(host: CombineHost, signal?: AbortSignal): Pro
         h("span", { className: "setting-description" }, [item.committedAt ? shortDate(item.committedAt) : "", parts.length ? joined(parts) : ""].filter(Boolean).join(" · ")),
         state ? h("span", { className: "setting-description combined-state", "data-testid": `combined-state-${item.import}` }, state) : null),
       item.canUndo && item.undoUntil ? h("button", { type: "button", className: "button secondary small", "data-testid": `combined-undo-${item.import}`,
-        onclick: (event: Event) => void undoCombine(item.import, item.device.name, host, event.currentTarget as HTMLButtonElement) },
+        onclick: (event: Event) => void undoCombine(item.import, item.device.name, host, event.currentTarget as HTMLButtonElement, !!item.receipt?.away) },
       t("combineUndoUntil", { date: shortDate(item.undoUntil) })) : null,
       stopped ? h("div", { className: "button-row combined-actions" },
         h("button", { type: "button", className: "button secondary small", "data-testid": `combined-retry-${item.import}`,

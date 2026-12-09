@@ -98,6 +98,10 @@ struct PhoneModelView: View {
     @State private var failure: String?
     /// Opened again later (Settings › Models › Change): the model this iPhone uses now is ticked, and the button saves.
     @State private var changing = false
+    /// Decision 0085: opened from a computer's page for its away chat (the computer's id): the choice is the away chat's, and This iPhone isn't started.
+    let away: UUID?
+
+    init(away: UUID? = nil) { self.away = away }
 
     /// A test build's stand-in provider (`-OXPhoneTestProvider <base URL>`), never in a release build.
     private var testProvider: String? {
@@ -125,7 +129,9 @@ struct PhoneModelView: View {
                 } footer: {
                     // Only when this iPhone can't run it at all: turned off or still downloading, the row says what to do.
                     if apple == .notEligible, testProvider == nil {
-                        Text(String(localized: "This iPhone can't run Apple's model. Add a key, or connect to your computer."))
+                        // Decision 0085: for the away chat, a computer is already connected.
+                        Text(away == nil ? String(localized: "This iPhone can't run Apple's model. Add a key, or connect to your computer.")
+                             : String(localized: "This iPhone can't run Apple's model. Add a key."))
                     }
                 }
                 Section {
@@ -155,7 +161,7 @@ struct PhoneModelView: View {
                             .accessibilityIdentifier("phone-model.test")
                     }
                 } footer: {
-                    Text(String(localized: "You can change this later in Settings › Models."))
+                    if away == nil { Text(String(localized: "You can change this later in Settings › Models.")) }
                 }
                 if let failure { Section { Text(failure).foregroundStyle(.red) } }
             }
@@ -163,7 +169,7 @@ struct PhoneModelView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(String(localized: "Cancel")) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(changing ? String(localized: "Save") : String(localized: "Start")) { Task { await start() } }
+                    Button(changing || away != nil ? String(localized: "Save") : String(localized: "Start")) { Task { await start() } }
                         .disabled(!ready || starting)
                         .accessibilityIdentifier("phone-model.start")
                 }
@@ -174,6 +180,15 @@ struct PhoneModelView: View {
     }
 
     private func loadCurrent() async {
+        if away != nil {
+            switch AwayModel.away {
+            case .apple: choice = .apple
+            case .key(let id, _): if let known = Self.providers.first(where: { $0.id == id }) { choice = .key; provider = known }
+            case .test: if testProvider != nil { choice = .test }
+            case nil: break
+            }
+            return
+        }
         guard PhoneCore.shared.isOpen, let (status, data) = try? await PhoneCore.shared.request("GET", "/api/settings"), status == 200,
               let settings = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let chosen = settings["defaultModel"] as? [String: Any], let providerID = chosen["provider"] as? String else { return }
@@ -264,15 +279,31 @@ struct PhoneModelView: View {
         starting = true
         failure = nil
         defer { starting = false }
+        // Decision 0085: for the away chat, the choice is kept by the app (a key in the Keychain item the cores read), and each away space gets it when it opens.
+        if away != nil {
+            switch choice {
+            case .apple: AwayModel.away = .apple
+            case .key:
+                AwayModel.saveKey(provider.id, key.trimmingCharacters(in: .whitespacesAndNewlines))
+                AwayModel.away = .key(provider: provider.id, model: nil)
+            case .test: if let testProvider { AwayModel.away = .test(base: testProvider) }
+            case nil: return
+            }
+            AwayCenter.shared.modelChanged()
+            dismiss()
+            return
+        }
         do {
             if choice == .apple {
                 // No tools: the core runs its turns as plain chat (the model can't call them reliably, decision 0082).
                 _ = try await put("/api/settings/providers/custom", ["name": String(localized: "Apple's on-device model"), "baseUrl": AppleModel.baseURL,
                                                                      "models": [AppleModel.modelID], "tools": false])
                 _ = try await put("/api/settings/default-model", ["provider": "custom", "modelId": AppleModel.modelID])
+                if AwayCenter.enabled { AwayModel.thisIPhone = .apple }
             } else if choice == .test, let testProvider {
                 _ = try await put("/api/settings/providers/custom", ["name": "Test provider", "baseUrl": testProvider, "models": ["fixture-model"]])
                 _ = try await put("/api/settings/default-model", ["provider": "custom", "modelId": "fixture-model"])
+                if AwayCenter.enabled { AwayModel.thisIPhone = .test(base: testProvider) }
                 #if DEBUG
                 // A test build's stand-in key for a built-in provider (`-OXPhoneTestKey openai=sk-…`), so a journey has a key to copy (decision 0083).
                 if let pair = UserDefaults.standard.string(forKey: "OXPhoneTestKey")?.split(separator: "=", maxSplits: 1), pair.count == 2 {
@@ -285,6 +316,7 @@ struct PhoneModelView: View {
                 let models = catalog.first { $0["id"] as? String == provider.id }?["models"] as? [[String: Any]] ?? []
                 guard let modelID = models.first?["id"] as? String else { throw PhoneCoreError.failed(String(localized: "\(provider.name) has no models here.")) }
                 _ = try await put("/api/settings/default-model", ["provider": provider.id, "modelId": modelID])
+                if AwayCenter.enabled { AwayModel.thisIPhone = .key(provider: provider.id, model: modelID) }
             }
             let record = model.store.upsert(origin: PhoneCore.origin, name: String(localized: "This iPhone"), kind: .thisIPhone)
             model.store.select(record.id)

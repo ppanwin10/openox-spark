@@ -67,6 +67,8 @@ export interface ShellHost {
   wide(): boolean;
   /** False while a Space's side chat takes the sidebar's place. */
   hasSidebar(): boolean;
+  /** Decision 0085: a page with no sidebar has ‹ in its place (the away chat goes back to the computer's page). */
+  back?(): { label: string; run(): void } | null;
   sidebarShown(): boolean;
   toggleSidebar(): void;
   closeSidebar(): void;
@@ -489,7 +491,7 @@ function placeIndicator(bar: HTMLElement, animate = true) {
 /** The header: ≡ on the left and the agent's avatar with its name pill in the middle. Each page puts its own actions on the right. */
 export function appHeader(host: ShellHost) {
   const toggle: HTMLButtonElement = h("button", { type: "button", className: "app-glass app-circle app-menu-button", "data-testid": "app-menu-button",
-    onclick: () => { haptic("light"); host.toggleSidebar(); } }, icon("menu", 20));
+    onclick: () => { haptic("light"); const back = host.back?.(); if (back) back.run(); else host.toggleSidebar(); } }, icon("menu", 20));
   const status = h("span", { className: "agent-presence-status", "data-testid": "agent-presence-status", hidden: true }, icon("tools", 14), h("span", {}));
   const element = h("div", { className: "app-header", "data-testid": "app-header" }, toggle,
     h("div", { className: "app-presence" },
@@ -498,6 +500,13 @@ export function appHeader(host: ShellHost) {
       h("div", { className: "app-glass app-name-pill", role: "status" },
         h("span", { className: "agent-presence-name", "data-testid": "agent-presence-name", "data-muse-agent-name": "" }, host.agentName()), status)));
   const update = () => {
+    const back = host.back?.() ?? null;
+    if (toggle.dataset.back !== String(!!back)) { toggle.dataset.back = String(!!back); toggle.replaceChildren(icon(back ? "back" : "menu", 20)); }
+    if (back) {
+      toggle.setAttribute("aria-label", back.label); toggle.title = back.label;
+      toggle.removeAttribute("aria-expanded");
+      return;
+    }
     const shown = host.sidebarShown();
     const label = host.wide() ? t(shown ? "appHideSidebar" : "appShowSidebar") : t(shown ? "closeSidebar" : "openSidebar");
     toggle.setAttribute("aria-label", label); toggle.title = label;

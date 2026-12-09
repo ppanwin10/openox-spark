@@ -3614,6 +3614,33 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-host-away] :is([data-testid="retry-reply"], [data-testid="message-react"], [data-testid="message-reply"]) { opacity: 0.4; }
 /* Decision 0083 (part 2b): This iPhone put away, opened to read: a neutral line, and what would change something greyed (a tap says why) */
 :root[data-app-shell] .connection-pill[data-tone="read-only"] > svg { color: var(--text-secondary); }
+/* Decision 0085: the away chat. Above the message box: where messages go now, and Wait. */
+.away-slot[hidden] { display: none; }
+.away-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; max-width: 760px; margin: 0 auto 8px; padding: 8px 8px 8px 14px;
+  border: 1px solid var(--outline); border-radius: 18px; background: var(--toast-bg); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-pop); color: var(--text); font: 500 14px/19px var(--font); }
+.away-banner-text { display: flex; align-items: center; gap: 8px; flex: 1 1 180px; min-width: 0; margin: 0; padding: 0; border: 0; background: none; color: inherit;
+  font: inherit; text-align: left; }
+button.away-banner-text { cursor: pointer; }
+.away-banner-text > svg { flex: none; color: var(--accent); }
+.away-banner-text > svg:last-child { color: var(--text-secondary); }
+.away-banner > .button { flex: none; margin-left: auto; white-space: nowrap; }
+/* The away chat's line under its header, in the connection pill's place: it says where this runs, and isn't a button */
+:root[data-app-shell] .connection-pill.away-line { cursor: default; }
+:root[data-app-shell] .connection-pill.away-line > svg { color: var(--accent); }
+:root[data-app-shell] .connection-pill.away-line:active { transform: none; }
+:root[data-app-shell] .connection-pill.away-line .away-line-text { display: flex; }
+.away-line-text > .away-line-part { flex: none; white-space: pre; }
+.away-line-text > .away-line-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The away chat's page is one chat: no sidebar */
+:root[data-away-space] .shell.app-shell > .sidebar, :root[data-away-space] .shell.app-shell > .scrim { display: none; }
+/* Its chat takes no files: they wait for the computer */
+:root[data-away-space] .composer-attach { display: none; }
+/* In the Connection card: the offer, or what to do */
+.connection-card .away-card { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--outline); border-radius: 14px; }
+.connection-card .away-card h3 { margin: 0; font-size: 15px; line-height: 20px; font-weight: 600; color: var(--text); }
+.connection-card .away-card p { margin: 0; font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+.connection-card .away-card .away-card-note { color: var(--text); }
 :root[data-read-only] :is(.composer-mic, [data-testid="attach"], [data-testid="send"]) { opacity: 0.4; }
 :root[data-read-only] :is([data-testid^="pending-"] :is(button:not(.request-info), input[type="submit"]), [data-testid="phone-card"] button) { opacity: 0.45; }
 :root[data-read-only] :is([data-testid="retry-reply"], [data-testid="message-react"], [data-testid="message-reply"]) { opacity: 0.4; }

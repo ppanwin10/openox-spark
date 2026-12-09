@@ -123,7 +123,19 @@ class FileCredentials implements CredentialStore {
   constructor(path: string, adcFile?: string) { this.path = path; this.adcFile = adcFile; }
   async load() {
     const keychain = phoneKeychain();
-    this.values = keychain ? JSON.parse(keychain.get("credentials") ?? "{}") as Record<string, Credential> : await readJSON<Record<string, Credential>>(this.path, {});
+    this.values = keychain ? this.current() : await readJSON<Record<string, Credential>>(this.path, {});
+  }
+  private raw: string | null = null;
+  /** Decision 0085: on an iPhone, another core (an away space's) can change the Keychain's keys, so each read and each change starts from what it holds now. */
+  private current() {
+    const keychain = phoneKeychain();
+    if (!keychain) return this.values;
+    const raw = keychain.get("credentials") ?? "{}";
+    if (raw !== this.raw) {
+      try { this.values = JSON.parse(raw) as Record<string, Credential>; } catch { this.values = {}; }
+      this.raw = raw;
+    }
+    return this.values;
   }
   private async write(values: Record<string, Credential>) {
     const keychain = phoneKeychain();
@@ -134,15 +146,15 @@ class FileCredentials implements CredentialStore {
       const info = this.adcInfo();
       return info?.project && info.location && info.credentialState === "available" ? this.adcCredential(info.project, info.location) : undefined;
     }
-    const value = this.values[providerId]; return value ? structuredClone(value) : undefined;
+    const value = this.current()[providerId]; return value ? structuredClone(value) : undefined;
   }
-  async list(): Promise<readonly CredentialInfo[]> { return Object.entries(this.values).map(([providerId, value]) => ({ providerId, type: value.type })); }
+  async list(): Promise<readonly CredentialInfo[]> { return Object.entries(this.current()).map(([providerId, value]) => ({ providerId, type: value.type })); }
   modify(providerId: string, change: (current: Credential | undefined) => Promise<Credential | undefined>) {
     const next = this.tail.then(async () => {
       const updated = await change(await this.read(providerId));
       if (updated === undefined) return this.read(providerId);
       if (providerId === vertexProviderID && !this.adcBinding(updated)) throw new OxError("invalid_argument", "Configure the explicit Host ADC connection in Models settings.");
-      const next = { ...this.values, [providerId]: updated };
+      const next = { ...this.current(), [providerId]: updated };
       await this.write(next);
       this.values = next;
       return structuredClone(updated);
@@ -152,15 +164,16 @@ class FileCredentials implements CredentialStore {
   }
   delete(providerId: string) {
     const next = this.tail.then(async () => {
-      if (!(providerId in this.values)) return;
-      const { [providerId]: _, ...rest } = this.values;
+      const values = this.current();
+      if (!(providerId in values)) return;
+      const { [providerId]: _, ...rest } = values;
       await this.write(rest);
       this.values = rest;
     });
     this.tail = next.catch(() => {});
     return next;
   }
-  has(providerId: string) { const value = this.values[providerId]; return value?.type === "api_key" && !!value.key; }
+  has(providerId: string) { const value = this.current()[providerId]; return value?.type === "api_key" && !!value.key; }
   private adcBinding(value?: Credential) {
     const env = value?.env;
     if (!this.adcFile || value?.type !== "api_key" || value.key !== undefined || !env || typeof env !== "object" || Array.isArray(env)

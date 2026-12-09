@@ -6,6 +6,7 @@
 // - POST /api/combine/package/reminders      {action: hold | release | moved | return, ids}: a reminder handed to a computer has one owner at a time (W17)
 // Part 3b: a computer gives its package too, for Keep a copy (?copy=1 adds each chat's files' size and, for a chat a combine brought that hasn't changed here
 // since, the device and chat it came from). A computer never gives its keys, and has no reminders to hold: those two are This iPhone's only.
+// Decision 0085 (14b): an away space's package is marked `away` (asleep, since); it lists no keys, Tabs or model: its computer keeps its own.
 import { defaultAgentName, defaultSoul } from "@openox/agent/linux";
 import { conversationPackageType, exportConversation } from "../conversation-package";
 import { join } from "node:path";
@@ -96,16 +97,17 @@ export async function packageManifest(context: VMContext, device: { name: string
     if (skill) items.push({ kind: "skill", id: `skill:${name}`, fingerprint: skillFingerprint(skill), name, description: skill.description.slice(0, 8_000), enabled: !disabled.has(name) });
   }
   const identity = await profile.identity.get(), documents = await agentDocuments(context);
-  const navigation = context.settings().appNavigation, model = context.defaultModel();
+  const navigation = context.settings().appNavigation, model = context.defaultModel(), away = context.away?.() ?? null;
   return {
     // The device is its install: every iPhone's core has the same Host ID, and its Profile's ID tells them apart (part 2).
     version: combineVersion, device: { host: `${context.hostID}:${context.settings().profile.id}`, name: device.name, kind: device.kind }, createdAt: new Date().toISOString(),
     identity: { name: identity.name, custom: nameSetUp(identity.name) || soulSetUp(documents.soul) || descriptionSetUp(documents.description),
       soul: soulSetUp(documents.soul) ? documents.soul : null, description: descriptionSetUp(documents.description) ? documents.description : null },
     // A built-in provider's model only: Apple's model (and any other custom endpoint) belongs to this device.
-    defaultModel: model && context.providers.builtIn(model.provider)
+    defaultModel: !away && model && context.providers.builtIn(model.provider)
       ? { provider: model.provider, modelId: model.modelId, ...model.thinkingLevel ? { thinkingLevel: model.thinkingLevel } : {} } : null,
-    tabs: navigation ? [...navigation.tabs] : null, keys: phoneHostEnabled() ? await context.providers.keyedProviders() : [], items,
+    tabs: !away && navigation ? [...navigation.tabs] : null, keys: phoneHostEnabled() && !away ? await context.providers.keyedProviders() : [], items,
+    ...away ? { away: { asleep: away.cause === "asleep", since: away.since } } : {},
   };
 }
 

@@ -437,3 +437,72 @@ test("Combine WR-53b (decision 0083, part 3a): in the iPhone app with This iPhon
     }
   } finally { await closeComputer(here); }
 }, 120_000);
+
+test("Combine WR-75 (decision 0085): the chat from while the Mac was asleep: its card (the messages, what else came, Open, Undo) and an Undo dialog saying the messages go for good, at 390 English light and 1280 Chinese dark", async () => {
+  const device = await startPhone("phone-pages-away", { computer: "Percy's MacBook", machine: "mac", cause: "asleep", since: at(-2) }), here = await openComputer();
+  try {
+    await say(here, (await read<{ id: number }>(here, "/api/conversations/main", "POST", {})).id, "Hello from the Mac");
+    // The away chat (a message and its reply), a memory and a reminder its agent made.
+    const chat = (await read<{ id: number }>(device, "/api/conversations", "POST", {})).id;
+    await read(device, `/api/conversations/${chat}`, "PATCH", { title: "While your Mac was asleep · Dec 8" });
+    await say(device, chat, "What should I cook tonight?");
+    await setMemory(device, "# Memory\n\n- Likes spicy food\n");
+    await send(device, "/api/todos", "POST", { title: "Buy tomatoes", dueAt: at(5), timeZone: zone }, { "idempotency-key": "tomatoes" });
+    const run = await combine(device, here), conversation = run.receipt.away.conversation as number;
+    // The page calls this computer as its pill does: a Mac by its platform.
+    const mac = process.platform === "darwin";
+    for (const look of [{ width: 390 }, { width: 1280, zh: true, dark: true }] as Look[]) {
+      const zh = !!look.zh, tag = zh ? "zh-1280-dark" : "en-390", page = await open(here, look, "#/main");
+      try {
+        const card = page.getByTestId("combine-card");
+        await card.waitFor();
+        await card.scrollIntoViewIfNeeded();
+        expect(await text(page.getByTestId("combine-card-away"))).toBe(zh ? `已加入${mac ? " Mac " : "电脑"}睡眠期间的 2 条消息。`
+          : `2 messages from while your ${mac ? "Mac" : "computer"} was asleep were added.`);
+        expect(await text(page.getByTestId("combine-card-added"))).toBe(zh ? "还添加了 1 个提醒。" : "Also added 1 reminder.");
+        expect(await page.getByTestId("combine-card-review").count()).toBe(1);
+        // Nothing about passwords or sign-ins, or what stayed: the chat never had any.
+        expect(await page.locator('[data-testid="combine-card-not-moved"], [data-testid="combine-card-kept"]').count()).toBe(0);
+        expect(await page.getByTestId("combine-card-open").getAttribute("href")).toBe(`#/c/${conversation}`);
+        expect(await text(page.getByTestId("combine-card-undo"))).toBe(zh ? `撤销（${day(run.receipt.undoUntil, true)}前有效）` : `Undo (until ${day(run.receipt.undoUntil, false)})`);
+        expect(await fits(page, '[data-testid="combine-card"]')).toBe(true);
+        await shot(page, `wr75-away-card-${tag}`);
+        await press(page, "combine-card-undo", look);
+        const dialog = page.getByTestId("combine-undo-dialog");
+        await dialog.waitFor();
+        expect(await text(dialog)).toContain(zh ? `撤销会永久删除这些消息：它们现在只保存在${mac ? " Mac " : "电脑"}上。`
+          : `Undo removes these messages for good: they're only on your ${mac ? "Mac" : "computer"} now.`);
+        expect(await fits(page, '[data-testid="combine-undo-dialog"] form')).toBe(true);
+        await shot(page, `wr75-away-undo-${tag}`);
+        await press(page, "dialog-cancel", look);
+        await page.waitForFunction(() => !document.querySelector('[data-testid="combine-undo-dialog"][open]'));
+        // Open goes to the chat.
+        await press(page, "combine-card-open", look);
+        await page.waitForFunction(id => location.hash === `#/c/${id}`, conversation);
+      } finally { await page.context().close(); }
+    }
+    // Out of reach rather than asleep: the card says so; Undo from Data controls says the messages go for good too.
+    const other = await startPhone("phone-pages-away-2", { computer: "Percy's MacBook", machine: "mac", cause: "away", since: at(-1) });
+    try {
+      const chat2 = (await read<{ id: number }>(other, "/api/conversations", "POST", {})).id;
+      await read(other, `/api/conversations/${chat2}`, "PATCH", { title: "While Percy's MacBook was away · Dec 8" });
+      await say(other, chat2, "Is the store open late?");
+      const second = (await combine(other, here)).started.import;
+      const look = { width: 390 } as Look, page = await open(here, look, "#/main");
+      try {
+        const card = page.locator(`[data-testid="combine-card"][data-import="${second}"]`);
+        await card.waitFor();
+        await card.scrollIntoViewIfNeeded();
+        expect(await text(card.getByTestId("combine-card-away"))).toBe(`2 messages from while your ${mac ? "Mac" : "computer"} couldn't be reached were added.`);
+        await shot(page, "wr75-away-card-unreachable-en-390");
+        await go(page, "#/settings/data");
+        await press(page, "muse-data-combined", look);
+        await press(page, `combined-undo-${second}`, look);
+        const dialog = page.getByTestId("combine-undo-dialog");
+        await dialog.waitFor();
+        expect(await text(dialog)).toContain(`Undo removes these messages for good: they're only on your ${mac ? "Mac" : "computer"} now.`);
+        await press(page, "dialog-cancel", look);
+      } finally { await page.context().close(); }
+    } finally { other.child.kill(); await other.child.exited; }
+  } finally { device.child.kill(); await device.child.exited; await closeComputer(here); }
+}, 180_000);

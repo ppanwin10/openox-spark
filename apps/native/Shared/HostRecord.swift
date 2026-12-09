@@ -1,8 +1,9 @@
 import Foundation
 
 struct HostRecord: Codable, Identifiable, Hashable, Sendable {
-    /// Decision 0082: `thisIPhone` is the Host inside the iPhone app, on the app's own scheme.
-    enum Kind: String, Codable, Sendable { case thisMac, remote, thisIPhone }
+    /// Decision 0082: `thisIPhone` is the Host inside the iPhone app, on the app's own scheme. Decision 0085: `away` is an away space's chat, shown over its
+    /// computer's workspace; it's never in the list of Hosts.
+    enum Kind: String, Codable, Sendable { case thisMac, remote, thisIPhone, away }
 
     /// Decision 0083 (part 2): This iPhone put away after it joined a computer: the backup (Combine or Move, kept until `until`), or the archive (Use the
     /// computer's only, kept until deleted). It isn't in the Hosts list then, and its reminders don't run here.
@@ -33,6 +34,29 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
     /// Decision 0083 (part 2): what the person chose for a computer when This iPhone had data, so pairing doesn't ask again.
     enum Joined: String, Codable, Sendable { case separate, combined, archived }
 
+    /// Decision 0085: keep chatting on this iPhone while this computer is away. The switch; the Connection card's offer answered; Wait pressed during this
+    /// time away; the away space (its core's folder, its page's storage), made when it's first needed; this time away's chat and when it began; and what
+    /// the computer's page last said of it (a Mac or not, asleep or out of reach, its agent's name).
+    struct Away: Codable, Hashable, Sendable {
+        var on = false
+        var offered: Bool?
+        var waiting: Bool?
+        var space: UUID?
+        var chat: Int?
+        var since: Date?
+        var mac: Bool?
+        var asleep: Bool?
+        var agent: String?
+        /// Decision 0085 (14b): the away space being added to its computer: its import there, and its reminders held on this iPhone for it.
+        var importing: Importing?
+
+        struct Importing: Codable, Hashable, Sendable {
+            var id: String
+            var held: [String]?
+            var upcoming: [String]?
+        }
+    }
+
     let id: UUID
     var name: String
     var origin: URL
@@ -43,6 +67,7 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
     var putAway: PutAway?
     var combined: Combined?
     var joined: Joined?
+    var away: Away?
 
     var address: String {
         guard let host = origin.host else { return origin.absoluteString }
@@ -54,6 +79,7 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
     /// This iPhone's pages are on the app's own scheme; a computer's, on its origin.
     func owns(_ url: URL) -> Bool {
         if kind == .thisIPhone { return url.scheme?.lowercased() == "openox-local" && url.host(percentEncoded: false) == "app" }
+        if kind == .away { return url.scheme?.lowercased() == "openox-local" && url.host(percentEncoded: false) == origin.host(percentEncoded: false) }
         return HostAddress.sameOrigin(url, origin)
     }
 }

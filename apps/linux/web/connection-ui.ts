@@ -18,6 +18,8 @@ export type ConnectionEnv = {
   open(): void;
   /** Decision 0081: an offline start shows this device's copy, saved at this time. */
   copyAt?: number;
+  /** Decision 0085: the iPhone app's away chat: its offer, or what to do about it, in the card. */
+  away?: () => HTMLElement | null;
 };
 
 const words = (env: ConnectionEnv) => ({ machine: t(env.machine === "mac" ? "connMachineMac" : "connMachineComputer"),
@@ -113,6 +115,7 @@ export function connectionCard(snapshot: Snapshot, env: ConnectionEnv, open = { 
     reconnecting ? null : h("div", { className: "connection-steps" }, h("h3", {}, say("connStepsTitle", env)),
       h("ol", { "data-testid": "connection-steps" }, ...steps(snapshot, env).map(key => h("li", {}, say(key, env))))),
     cause === "asleep" && !reconnecting ? h("p", { className: "connection-next", "data-testid": "connection-next-time" }, say("connNextTime", env)) : null,
+    reconnecting ? null : env.away?.() ?? null,
     h("div", { className: "connection-actions" },
       h("button", { type: "button", className: "button primary small", "data-testid": "connection-retry", onclick: () => env.retry() }, say("connTryAgain", env)),
       env.switchHost ? h("button", { type: "button", className: "button secondary small", "data-testid": "connection-switch-host", onclick: () => env.switchHost?.() }, say("connSwitchHost", env)) : null,
