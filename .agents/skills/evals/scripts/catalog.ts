@@ -5,15 +5,15 @@ import { catalog } from "../../../../packages/agent/evals/stubs";
 
 async function sourceFunctions(): Promise<string[]> {
   const names = new Set<string>();
-  for (const path of await readdir(join(ROOT, "apps/shared/Host"), { recursive: true })) {
+  for (const path of await readdir(join(ROOT, "apps/shared/Runtime"), { recursive: true })) {
     const filename = path.split("/").at(-1)!;
     if (!/^Ox.*\.swift$/.test(filename)) continue;
-    const source = await readFile(join(ROOT, "apps/shared/Host", path), "utf8");
+    const source = await readFile(join(ROOT, "apps/shared/Runtime", path), "utf8");
     if (!source.includes("OxFunction(")) continue;
     for (const match of source.matchAll(/"(ox\.[a-z]+(?:\.[A-Za-z]+)+)"/g)) names.add(match[1]!);
     if (filename === "OxFileSystem.swift") for (const match of source.matchAll(/__nativeFS\('([A-Za-z]+)'/g)) names.add(`ox.fs.${match[1]}`);
   }
-  const browser = await readFile(join(ROOT, "apps/shared/Host/Services/Web/BrowserFunctionCatalog.swift"), "utf8");
+  const browser = await readFile(join(ROOT, "apps/shared/Runtime/Services/Web/BrowserFunctionCatalog.swift"), "utf8");
   for (const match of browser.matchAll(/id: "([A-Za-z]+)"/g)) names.add(`ox.web.browser.${match[1]}`);
   return [...names].sort();
 }

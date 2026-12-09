@@ -52,24 +52,35 @@ const profileRow = (host: Host) => ({ id: host.settings.profile.id, name: host.s
 function requireProfile(host: Host, params: Params) {
   if (params.profileId !== host.settings.profile.id) throw new RPCError("Profile not found");
 }
+type LegacyMethodName = "host.describe" | "profiles.list" | "profiles.inspect" | "profiles.update";
+const profileResult = (host: Host) => ({ profile: profileRow(host), memory: host.profile.memoryText, soul: "" });
+const profileDescription = (host: Host) => ({
+  implementation: { name: "OpenOx Linux Host", version: host.version, build: host.hostID },
+  device: { name: host.hostID },
+  profile: { id: host.settings.profile.id, name: host.settings.profile.name },
+  protocols: { rpc: [RPC_VERSION] }, methods: [...Object.keys(handlers), ...Object.keys(legacyHandlers)],
+});
+async function updateProfile(host: Host, params: Params) {
+  if (typeof params.soul === "string") throw new RPCError("SOUL.md is not used by the Linux Host");
+  if (typeof params.name === "string") await host.updateSettings({ profile: { ...host.settings.profile, name: params.name.trim() || host.settings.profile.name } });
+  if (typeof params.memory === "string") await host.profile.setMemory(params.memory);
+  return profileResult(host);
+}
+
+const legacyHandlers: Record<LegacyMethodName, Handler> = {
+  "host.describe": async host => profileDescription(host),
+  "profiles.list": async host => ({ profiles: [profileRow(host)] }),
+  "profiles.inspect": async (host, params) => { requireProfile(host, params); return profileResult(host); },
+  "profiles.update": async (host, params) => { requireProfile(host, params); return updateProfile(host, params); },
+};
+const legacyResultMethod: Partial<Record<LegacyMethodName, MethodName>> = {
+  "host.describe": "profile.describe", "profiles.inspect": "profile.inspect", "profiles.update": "profile.update",
+};
 
 const handlers: Partial<Record<MethodName, Handler>> = {
-  "host.describe": async host => ({
-    implementation: { name: "OpenOx Linux Host", version: host.version, build: host.hostID },
-    protocols: { rpc: [RPC_VERSION] }, methods: Object.keys(handlers),
-  }),
-  "profiles.list": async host => ({ profiles: [profileRow(host)] }),
-  "profiles.inspect": async (host, params) => {
-    requireProfile(host, params);
-    return { profile: profileRow(host), memory: host.profile.memoryText, soul: "" };
-  },
-  "profiles.update": async (host, params) => {
-    requireProfile(host, params);
-    if (typeof params.soul === "string") throw new RPCError("SOUL.md is not used by the Linux Host");
-    if (typeof params.name === "string") await host.updateSettings({ profile: { ...host.settings.profile, name: params.name.trim() || host.settings.profile.name } });
-    if (typeof params.memory === "string") await host.profile.setMemory(params.memory);
-    return { profile: profileRow(host), memory: host.profile.memoryText, soul: "" };
-  },
+  "profile.describe": async host => profileDescription(host),
+  "profile.inspect": async host => profileResult(host),
+  "profile.update": async (host, params) => updateProfile(host, params),
   "files.list": async () => ({ folders: [] }),
   "conversations.list": async host => {
     const conversations = [];
@@ -143,22 +154,25 @@ async function request(host: Host, value: unknown, epoch: number) {
   const message = value as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
   if (message.jsonrpc !== "2.0" || typeof message.method !== "string" || !validID(message.id)) return failure(null, -32600, "Invalid Request");
   const notification = message.id === undefined;
-  const handler = handlers[message.method as MethodName];
+  const method = message.method;
+  const legacy = Object.hasOwn(legacyHandlers, method);
+  const handler: Handler | undefined = legacy ? legacyHandlers[method as LegacyMethodName] : Object.hasOwn(handlers, method) ? handlers[method as MethodName] : undefined;
   const reply = (body: object) => notification ? undefined : { jsonrpc: "2.0", id: message.id, ...body };
   if (!handler) return reply({ error: { code: -32601, message: "Method not found" } });
   const params = Array.isArray(message.params) && message.params.length === 0 ? {} : message.params ?? {};
-  if (typeof params !== "object" || Array.isArray(params) || !validateParams(message.method, params)) return reply({ error: { code: -32602, message: "Invalid params" } });
+  if (typeof params !== "object" || Array.isArray(params) || !legacy && !validateParams(method, params)) return reply({ error: { code: -32602, message: "Invalid params" } });
   try {
-    const result = ["host.describe", "providers.list", "logs.list", "profiles.list"].includes(message.method)
+    const result = ["host.describe", "profile.describe", "providers.list", "logs.list", "profiles.list"].includes(method)
       ? await handler(host, params as Params) : await host.withRPCContent(epoch, () => handler(host, params as Params));
-    if (!validateResult(message.method, result)) {
-      host.logs.error("rpc", `invalid result method=${message.method}`);
+    const resultMethod = legacy ? legacyResultMethod[method as LegacyMethodName] : method;
+    if (resultMethod && !validateResult(resultMethod, result)) {
+      host.logs.error("rpc", `invalid result method=${method}`);
       return reply({ error: { code: -32603, message: "Internal error" } });
     }
     return reply({ result });
   } catch (error) {
     const code = error instanceof RPCError ? error.code : -32000;
-    host.logs.warning("rpc", `method=${message.method} failed: ${error instanceof Error ? error.message : String(error)}`);
+    host.logs.warning("rpc", `method=${method} failed: ${error instanceof Error ? error.message : String(error)}`);
     return reply({ error: { code, message: error instanceof Error ? error.message : String(error) } });
   }
 }

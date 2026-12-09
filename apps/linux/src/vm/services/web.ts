@@ -163,7 +163,7 @@ export class WebRuntime {
   }
 
   private runtimeSource() {
-    this.runtime ??= readFile(join(this.context.paths.bundled, "..", "..", "Host", "Services", "Web", "ServiceActionRuntime.js"), "utf8").catch(error => {
+    this.runtime ??= readFile(join(this.context.paths.bundled, "..", "..", "Runtime", "Services", "Web", "ServiceActionRuntime.js"), "utf8").catch(error => {
       this.runtime = undefined;
       throw fail("operation_failed", `The service page runtime is unavailable: ${describe(error)}`, "Reinstall the Host files, then retry.");
     });

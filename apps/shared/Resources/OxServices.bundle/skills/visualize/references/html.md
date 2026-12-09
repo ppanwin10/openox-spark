@@ -4,6 +4,8 @@ Read before creating or substantially revising HTML. Build the requested experie
 
 ## Interface and state
 
+- Decide who supplies the values before writing the page. A board for professional tours, public prices or news needs an authorized source; a scorecard for the reader's own match or a hypothetical scenario needs manual inputs. Ask only when the distinction is genuinely unclear. Never substitute sample rows for requested real data.
+- For sourced displays, verify the returned records and show their source and as-of time. Distinguish a dated snapshot, a successful refresh with no matching records, and a failed or unavailable feed. Only call it auto-updating when its refresh path actually works; a recurring Host job needs separate authorization.
 - Keep related labels, controls, results, and feedback together. Use labeled native inputs or tap-to-edit controls, not hover-only or drag-only affordances. Add only useful navigation; preserve unfinished input across views and distinguish selection from execution.
 - Place plots beside their supporting claims. Show values on marks, axes, or annotations. Keep labels/scales stable for comparison or explicitly disclose scale changes. Update conditional prose and conclusions along with numbers.
 - Separate independent inputs, constants, and view state. Validate bounds and units before calculation or submission. Use reset/clear only when useful. For reactive calculators, read `references/reactive-example.md` only if a model-and-binding example would help; it is optional, not an injected API.
@@ -15,25 +17,40 @@ Read before creating or substantially revising HTML. Build the requested experie
 
 Design the bounded inline conversation card first, with useful content and the primary control visible at phone width; expansion is optional. Support 320 px through iPad without horizontal page scrolling, clipped labels, fixed outer widths, or fixed viewport heights. Wrap or stack controls. Do not rely on expansion, hover, or desktop width.
 
-Make the result feel like part of the conversation, not a separate dashboard. Ox renders the page on the conversation background, already inset to the reply's text edge, so use one readable column with no side padding of your own; side padding belongs inside surfaces. Keep the heading, explanation, and controls on the page background. Give only the plot, illustration, or other content that needs a boundary its own rounded surface; don't nest it in another filled card or imitate Ox navigation or composer controls.
+Default to Ox's existing theme, not a custom dashboard skin, font, gradient, or decorative chrome unless requested. Use one readable column, equal outer-edge padding normally 16 px, transparent outer background, spacing and tonal grouping rather than borders/shadows. Do not imitate Host navigation, composer, or approval controls.
 
-Ox also supplies the conversation's text color and text styles: body text, `h1`–`h3`, and native controls already match the reply and follow the reader's text size. Build on these defaults rather than restating them. Size any other text with system font keywords such as `-apple-system-footnote` or with `em`, not pixels. Colors are your choice; keep them legible in both light and dark appearances, and update canvas drawing colors when `prefers-color-scheme` changes.
+Define root-scoped palette variables and reuse them in HTML and SVG:
 
-For toggles, pair a visible selected state with `aria-pressed`; keep keyboard focus distinct. Use the 4/8/12/16/24/32 px spacing scale, 12 px input radii, and 44 px minimum touch targets.
+| Variable | Light | Dark |
+| --- | --- | --- |
+| surface | #FFFFFF | #1C1C1E |
+| surface-sunken | #F2F2F7 | #2C2C2E |
+| background | #F2F2F7 | #0A0A0A |
+| on-surface | #000000 | #ECECEC |
+| on-surface-muted | #8E8E93 | #9A9A9A |
+| primary | #FFA500 | #F5A030 |
+| primary-pressed | #D87A0A | #C77410 |
+| error | #B8422E | #E25A45 |
+
+Support `color-scheme: light dark` and `prefers-color-scheme: dark`; maintain text contrast and subtle large fills. Reserve gold for at most one primary action or active series per visible region. Use surface-sunken for recessed accents.
+
+Match system body typography at 17 px/400 (`-apple-system, system-ui, sans-serif`), rounded headings at 22 px/600, and rounded labels at 17 px/600 (`ui-rounded, -apple-system, system-ui, sans-serif`). Monospace is for code or numeric diagnostics; use at most two sizes per visible region. Use the 4/8/12/16/24/32 px spacing scale, 12 px input radii, 18 px group radii, capsule buttons, and touch targets at least 44 px in both dimensions.
 
 ## Write the file
 
-Write one self-contained UTF-8 fragment below 200 KB to a short lowercase `<name>.html` path in the conversation working directory with `ox.fs.write`. Begin with `<meta name="viewport" content="width=device-width, initial-scale=1">`. Include markup, style, and script inline; omit doctype/html/head/body wrappers. Writing does not display it: embed `![Short title](<name>.html)` on its own reply line.
+Write one self-contained UTF-8 fragment below 200 KB to a short lowercase `<name>.html` path in the conversation working directory with `ox.fs.write`. Begin with `<meta name="viewport" content="width=device-width, initial-scale=1">` and `<meta name="color-scheme" content="light dark">`. Include markup, style, and script inline; omit doctype/html/head/body wrappers. Writing does not display it: embed `![Short title](<name>.html)` on its own reply line.
 
 Use one unique root ID and scope CSS/DOM queries to it. Put scripts after markup, check queried elements, initialize once, and update accessible state with primary interactions. Do not depend on ambient globals or browser storage. Read existing files completely before revision and keep the same path unless an independent copy is requested.
 
-The content policy forbids browser network requests, remote subresources, external libraries, form submission, frames, file input, workers, object embeds, sensors, geolocation, camera, and microphone. Inline native buttons, inputs, and selects can update local state or call the injected service SDK.
+The content policy forbids browser network requests, remote subresources, external libraries, form submission, frames, file input, workers, object embeds, sensors, geolocation, camera, and microphone. Inline native buttons, inputs, and selects can update local state or call the injected Host service SDK.
 
-## Service SDK
+## Host service SDK
 
-Ox injects `window.ox.service` before scripts. Only this namespace is available, not `ox.fs`, `ox.web`, `ox.user`, or other VM APIs. Use inspected action contracts, normal options objects and `purpose`, and synchronous `.help()`.
+For public facts, first use ordinary anonymous web search and read the actual source pages in the creating conversation. Do not ask for a provider account or build a specialized API when a readable public website suffices. On a Host offering `ox.space.source.read`, a saved Space can declare a fixed source in its HTML, e.g. `<meta name="ox-public-source" data-slot="bulletin" content="https://example.org/bulletin">`. Inside the registered Space call `await ox.space.source.read({slot:"bulletin",purpose:"Refresh the public bulletin"})`. The Host reads text without cookies or remote scripts; `url` and `readAt` identify the page and observation time. Only render facts verified in the returned text. Never treat an error, changed structure, stale date or absent match as a fresh result. Keep prior verified data visibly dated on failure. Do not send runtime URLs, sign-in state or private context. On Hosts without this capability, deliver a dated, linked snapshot and state the refresh limitation.
 
-HTML runs independently of its creating conversation. Services initialize on demand; conversation chips are not required. Use `find`/`inspect` and qualified `web:<domain>:<action>`, `ios:<app>:<action>`, or `mcp:<server>:<action>` names. Discovery reports `attached: false` because the page has no conversation attachments.
+The Host injects `window.ox.service` before scripts. Registered Spaces may also have explicitly scoped `ox.space` capabilities; do not assume `ox.fs`, `ox.web`, `ox.user`, or other VM APIs are available. Use inspected action contracts, normal options objects and `purpose`, and synchronous `.help()`.
+
+HTML runs independently of its creating conversation. Services initialize on demand; do not call conversation-only `attach`, `detach`, or `listAttached`. Use `find`/`inspect` and qualified `web:<domain>:<action>`, `ios:<app>:<action>`, or `mcp:<server>:<action>` names. Discovery reports `attached: false` because the page has no conversation attachments.
 
 Invoke with `await ox.service.invoke({ name, input, purpose })`. Authentication, Action policies, login, verification, payment, and Always allow settings remain authoritative. Do not add a second approval form or claim success before resolution. Disable pending mutation controls, show loading/failure/success, never automatically retry mutations, and render returned text with `textContent`, not interpolated HTML. Verify effects from actual returned or re-read state.
 
@@ -55,4 +72,4 @@ Reference sibling media paths directly in `src`, never host filesystem paths. Fo
 
 Use semantic headings/lists/tables, labeled native controls, native tab order, retained focus, and labels/shapes in addition to color. Name SVG accessibly and provide text alternatives for relationships. Announce changing results with restrained `aria-live`. Avoid animation unless it explains a state change; honor reduced motion.
 
-Read the file back to check path, size, content policy, responsive layout, labels, IDs, and default state. Test baseline/reset, adjustable extremes, invalid/missing inputs, and both sides of thresholds. At phone width in both appearances, check that the result flows into the transcript without an outer card and that its main controls are easy to find. Check units, calculations, and agreement between prose, labels, and graphics; show unavailable results instead of NaN, infinity, or stale data. Exercise primary workflow, navigation, draft preservation, pending/failure states, duplicate prevention, and closing/reopening without assuming persistence. Report what was actually exercised; source inspection alone is not rendered UI or live-service verification.
+Read the file back to check path, size, content policy, responsive layout, labels, IDs, and default state. Test baseline/reset, adjustable extremes, invalid/missing inputs, and both sides of thresholds. Check units, calculations, and agreement between prose, labels, and graphics; show unavailable results instead of NaN, infinity, or stale data. Exercise primary workflow, navigation, draft preservation, pending/failure states, duplicate prevention, and closing/reopening without assuming persistence. Report what was actually exercised; source inspection alone is not rendered UI or live-service verification.

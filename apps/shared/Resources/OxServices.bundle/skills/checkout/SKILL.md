@@ -5,13 +5,11 @@ description: "Use to prepare a purchase, booking, or payable order through user 
 
 # Checkout
 
-When website authentication is needed, read `skills/authenticate/SKILL.md` and resume this workflow after verifying sign-in.
-
 Prepare the requested transaction, hand final review and payment to the user, then verify confirmation. Continue predictable discovery, selection, pricing, and authoring without proposal checkpoints. Pause for consequential missing choices, login, human verification, runtime approvals, or blockers. Honor Action policies without adding approval forms or changing policies to avoid gates.
 
 ## Prepare
 
-Identify the merchant, inspect its service, and reuse the returned preparation/read contracts; use inspect for additional pages or a later refresh. Reuse matching carts, bookings, or orders; preserve unrelated items and completed effects. Missing repository coverage does not limit merchant support.
+Identify the merchant, attach its service, and inspect needed preparation/read contracts. Reuse matching carts, bookings, or orders; preserve unrelated items and completed effects. Missing repository coverage does not limit merchant support.
 
 Before changing a cart, read fully loaded matching line items and quantities, including variants and modifiers, and establish the user's intended final quantity. After an uncertain add, reconcile those same items against that target before any further change; never treat another add as a diagnostic probe. A cart badge changing or a dialog closing does not establish which item changed, and hidden dialogs may remain in the DOM. Verify matching line quantities after the change and preserve unrelated items. If no trustworthy cart reader exists, build it before adding or retrying items.
 
@@ -21,9 +19,9 @@ Preparation actions must leave the actual checkout page human-readable and ready
 
 ## Review and pay
 
-Open or reuse an explicit page and invoke preparation actions on its live frameId. Present material transaction details, then call `await ox.web.browser.showPage({ purpose, pageId })` with that exact owning pageId; no invocation matching or replay is needed. Do not request separate chat confirmation: the user reviews and commits on the merchant's page. Never substitute a charge or order-submission action. Use the website's login action for authentication and the blocked action's live page for human verification.
+Present material transaction details, then call `await ox.service.showPage({ purpose, name, input, session, pageUrl })` with the preparation action's original qualified name, input, and routing, preserving omitted fields. `session` and `pageUrl` may both be supplied. Do not request separate chat confirmation: the user reviews and commits on the merchant's page. Never substitute a charge or order-submission action. Use the website's login action for authentication and the blocked action's live page for human verification.
 
-If navigation interrupts preparation, show its preserved page without rerunning it or claiming success. No special URL or completion-detection actions are needed. Explain the user's step before calling showPage. The call shows Done/Cancel and asynchronously waits, returning only `{ status: "completed" }` or `{ status: "cancelled" }` in the same execution and turn. Do not poll or continue dependent work while waiting. On cancelled, stop and do not reopen automatically. On completed, inspect fresh order or receipt state before claiming success; Done alone is not proof of payment.
+If navigation interrupts preparation, show its preserved page without rerunning it or claiming success. No special URL or completion-detection actions are needed. Explain the user's step before calling showPage. The call shows Done/Cancel and returns `status: "awaiting_user"` immediately. Finish the turn without polling or continuing dependent work. Done/Cancel submits the next internal user prompt. On Cancel, stop and do not reopen automatically. On Done, inspect fresh order or receipt state before claiming success; Done alone is not proof of payment.
 
 ## Verify and recover
 

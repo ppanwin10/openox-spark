@@ -94,11 +94,9 @@
     "web:youtube.com"
   ],
   "skills": [
-    "authenticate",
     "checkout",
     "evolve",
-    "farm",
-    "onboard",
+    "import-memory",
     "visualize"
   ]
 }

@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import ts from "typescript";
 import { ROOT, run, runCheck } from "../../../lib.ts";
+import { isPersonalAgentOwned } from "./personal-agent-owned.ts";
 
 const testChecks = new Set([
   ".agents/skills/build/checks/cli/arguments.test.ts",
@@ -112,6 +113,7 @@ export async function check(): Promise<string> {
   let count = 0;
   for (const path of new Set(stdout.split("\0"))) {
     if (!sourceFile.test(path) || path === "apps/ios/Resources/Pele.bundle/pele.js") continue;
+    if (isPersonalAgentOwned(path)) continue;
     const file = Bun.file(join(ROOT, path));
     if (!await file.exists()) continue;
     count++;

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ROOT, runCheck } from "../../../lib.ts";
+import { isPersonalAgentOwned } from "./personal-agent-owned.ts";
 
 const reviewed = new Map([
   ["apps/ios/Client/Features/Conversation/MermaidDiagramView.swift", 1],
@@ -47,6 +48,7 @@ export async function check(): Promise<string> {
   const seen = new Set<string>();
   let total = 0;
   for await (const file of new Bun.Glob("apps/**/*.swift").scan(ROOT)) {
+    if (isPersonalAgentOwned(file)) continue;
     const count = (await readFile(join(ROOT, file), "utf8")).match(bridge)?.length ?? 0;
     if (count === 0) continue;
     seen.add(file);

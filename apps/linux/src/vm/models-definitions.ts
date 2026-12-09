@@ -5,7 +5,7 @@ import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.l
 import { OxError } from "@openox/agent/linux";
 import { Value } from "typebox/value";
 import type { TSchema } from "typebox";
-import definitionSchema from "../../../shared/Host/ModelProviders/provider-definition.schema.json";
+import definitionSchema from "../../../shared/Runtime/ModelProviders/provider-definition.schema.json";
 import { allowsURL, resolvesPublic } from "./net";
 
 export interface DefinitionModel {

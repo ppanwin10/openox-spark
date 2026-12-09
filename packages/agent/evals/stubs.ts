@@ -1,7 +1,7 @@
 import { Value } from "typebox/value";
 import type { TObject, TSchema } from "typebox";
 import { contracts } from "../src/functions/contracts";
-import providerSchema from "../../../apps/shared/Host/ModelProviders/provider-definition.schema.json";
+import providerSchema from "../../../apps/shared/Runtime/ModelProviders/provider-definition.schema.json";
 
 export const catalog = structuredClone(contracts) as Record<string, { description: string; inputSchema: TSchema; outputSchema: TSchema }>;
 catalog["ox.provider.get"]!.outputSchema = providerSchema as TSchema;

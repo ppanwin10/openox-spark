@@ -104,7 +104,7 @@ async function main(): Promise<void> {
     return console.log(`Validated ${ids.length} cases; stub catalog matches ${await validateCatalog()} native functions`);
   }
   if (values.providers) {
-    const bundled = await Bun.file(join(ROOT, "apps/shared/Host/ModelProviders/providers.json")).json() as { definition: { id: string; auth: { kind: string } } }[];
+    const bundled = await Bun.file(join(ROOT, "apps/shared/Runtime/ModelProviders/providers.json")).json() as { definition: { id: string; auth: { kind: string } } }[];
     return console.log(JSON.stringify(bundled.map(({ definition }) => ({ provider: definition.id, auth: definition.auth.kind,
       runner: ["openai", "anthropic", "gemini"].includes(definition.id) ? (definition.id === "gemini" ? "google" : definition.id) : null,
       status: ["openai", "anthropic", "gemini"].includes(definition.id) ? "available; inference not verified" : "blocked: native adapter not exercised by portable runner",
