@@ -1,24 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "NSLocalNetworkUsageDescription" : { "extractionState" : "manual", "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Ox finds and connects to the Host you choose on your local network. Pairing is required before accessing its workspace." } }, "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "Ox 在本地网络中查找并连接你选择的主机，配对后才能访问其工作区。" } } } },
-    "NSMicrophoneUsageDescription" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ox transcribes your speech on this device. Hold the input area to talk and release to send the text to your conversation."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ox 在此设备上将语音转为文字。按住输入区域说话，松开后将文字发送到聊天。"
-          }
-        }
-      }
-    },
     "Agent Skill" : {
       "localizations" : {
         "zh-Hans" : {
@@ -90,13 +72,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Ox uses the camera to scan Host pairing invitations and capture photos to attach to your conversation."
+            "value" : "Ox uses the camera to capture photos to attach to your conversation."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ox 使用相机扫描主机配对邀请，或拍摄照片添加到你的对话中。"
+            "value" : "Ox 使用相机拍摄照片，添加到你的对话中。"
           }
         }
       }
@@ -167,6 +149,23 @@
         }
       }
     },
+    "NSMicrophoneUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ox transcribes your speech on this device. Tap or hold the microphone to talk, and the text goes to your conversation."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ox 在此设备上将语音转为文字。轻点或按住麦克风说话，文字会发送到聊天。"
+          }
+        }
+      }
+    },
     "NSRemindersFullAccessUsageDescription" : {
       "comment" : "Privacy - Reminders Full Access Usage Description",
       "extractionState" : "extracted_with_value",
@@ -201,6 +200,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ox 对话"
+          }
+        }
+      }
+    },
+    "Ox Service" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ox 服务"
           }
         }
       }

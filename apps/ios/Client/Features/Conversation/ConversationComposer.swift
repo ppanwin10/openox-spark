@@ -190,18 +190,6 @@ struct ConversationComposer: View, Equatable {
         return Theme.Spacing.sm + restingOffset + surfaceTouchInset + floatingOffset
     }
 
-    private enum ComposerIntent: Identifiable {
-        case suggested(FollowIntent)
-        case importMemory
-
-        var id: String {
-            switch self {
-            case .suggested(let intent): "suggested:\(intent.id)"
-            case .importMemory: "importMemory"
-            }
-        }
-    }
-
     private struct ImportMemoryOpportunity: Equatable {
         let sessionID: UUID
         let isEligible: Bool
@@ -213,19 +201,22 @@ struct ConversationComposer: View, Equatable {
     let speech: ConversationSpeechInput
     let attachedServices: [Service]
     let conversationFiles: [FileItem]
+    var children: [ChildConversationSnapshot] = []
+    var repositories: [RemoteGitRepository] = []
+    var onOpenRepository: (String) -> Void = { _ in }
+    var onOpenChild: (UUID) -> Void = { _ in }
+    var onDeleteChild: (UUID) -> Void = { _ in }
     let fieldFocused: FocusState<Bool>.Binding
     let isFieldFocused: Bool
     let sessionID: UUID
     let isConversationEmpty: Bool
     let isTemporary: Bool
     let isBusy: Bool
-    let followIntents: [FollowIntent]
     let floatsTopStrip: Bool
     let isEmbedded: Bool
     let iconButtonSize: CGFloat
     let composerButtonSize: CGFloat
-    let onOpenAttachment: (FileItem, String) -> Void
-    let onOpenConversationFile: (FileItem) -> Void
+    let onOpenAttachment: (FileItem) -> Void
     let onPasteImages: ([PastedComposerImage]) -> Void
     let onOpenService: (Service) -> Void
     let onRemoveService: (Service) -> Void
@@ -236,16 +227,14 @@ struct ConversationComposer: View, Equatable {
     let onCancelEdit: () -> Void
     let onSend: () -> Void
     let onStop: () -> Void
-    let onSpeechBegin: (Bool) -> Void
+    let onSpeechBegin: (ConversationSpeechInput.Trigger) -> Void
     var serviceScrollProgress: CGFloat? = nil
-    var hidesPlaceholder = false
     var onInputFrameChange: (CGRect) -> Void = { _ in }
 
     private let textLineFragmentPadding: CGFloat = 5
     private let textEditorVerticalInset: CGFloat = 9
     private let textEditorOpticalOffset: CGFloat = 1
 
-    @State private var containerWidth: CGFloat = 0
     @State private var composerTextEditorHeight: CGFloat = 40
     @State private var serviceScrollPosition = ScrollPosition(edge: .leading)
     @State private var serviceScrollExtent: CGFloat = 0
@@ -253,7 +242,7 @@ struct ConversationComposer: View, Equatable {
     @State private var textViewReference = ComposerTextViewReference()
     @State private var editorDraftID: UUID?
     @State private var hasShownImportMemory = false
-    @State private var speechLayoutState: LayoutState?
+    @State private var speechLayout: SpeechLayout?
     @State private var appState = AppStateStore.shared
     private var importMemoryIntentDisplays: Int { appState.value.memoryIntentDisplays }
 
@@ -268,18 +257,18 @@ struct ConversationComposer: View, Equatable {
             && lhs.attachedServices.count == rhs.attachedServices.count
             && zip(lhs.attachedServices, rhs.attachedServices).allSatisfy { $0 === $1 }
             && lhs.conversationFiles == rhs.conversationFiles
+            && lhs.children == rhs.children
+            && lhs.repositories == rhs.repositories
             && lhs.isFieldFocused == rhs.isFieldFocused
             && lhs.sessionID == rhs.sessionID
             && lhs.isConversationEmpty == rhs.isConversationEmpty
             && lhs.isTemporary == rhs.isTemporary
             && lhs.isBusy == rhs.isBusy
-            && lhs.followIntents == rhs.followIntents
             && lhs.floatsTopStrip == rhs.floatsTopStrip
             && lhs.isEmbedded == rhs.isEmbedded
             && lhs.iconButtonSize == rhs.iconButtonSize
             && lhs.composerButtonSize == rhs.composerButtonSize
             && lhs.serviceScrollProgress == rhs.serviceScrollProgress
-            && lhs.hidesPlaceholder == rhs.hidesPlaceholder
     }
 
     private var empty: Bool {
@@ -305,9 +294,12 @@ struct ConversationComposer: View, Equatable {
     }
 
     private var trailingControlsWidth: CGFloat {
-        canSubmit || composer.isImporting || isBusy || composer.isEmpty
-            ? trailingControlSize + 2
-            : Theme.Spacing.lg
+        let count = (showsSpeechControl ? 1 : 0) + (trailingControlState == .hidden ? 0 : 1)
+        return count == 0 ? Theme.Spacing.lg : CGFloat(count) * trailingControlSize + 2
+    }
+
+    private var showsSpeechTranscript: Bool {
+        speech.isPresented && !(speech.transcript.isEmpty && composer.draft.isEmpty)
     }
 
     var body: some View {
@@ -315,12 +307,6 @@ struct ConversationComposer: View, Equatable {
             .disabled(composer.isPublishing)
             .background(ComposerKeyboardDiagnostics(conversationID: sessionID))
             .excludesCompactPageSwitch(includingAreaBelow: true)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                DispatchQueue.main.async {
-                    guard abs(containerWidth - width) > 0.5 else { return }
-                    containerWidth = width
-                }
-            }
             .onChange(of: canSubmit && (isEditingMessage || composer.websiteURL == nil), initial: true) { _, needsModel in
                 onPreparationIntent(needsModel)
             }
@@ -337,7 +323,7 @@ struct ConversationComposer: View, Equatable {
                 Log.ui.info("ConversationComposer.importMemoryIntent shown conversation=\(sessionID) display=\(importMemoryIntentDisplays)")
             }
             .onChange(of: speech.isPresented) { _, isPresented in
-                if !isPresented { speechLayoutState = nil }
+                if !isPresented { speechLayout = nil }
             }
             .onDisappear { hasShownImportMemory = false }
     }
@@ -357,7 +343,7 @@ struct ConversationComposer: View, Equatable {
                             DraftAttachmentChip(
                                 attachment: attachment,
                                 sourceID: sourceID,
-                                onOpen: { onOpenAttachment(attachment, sourceID) }
+                                onOpen: { onOpenAttachment(attachment) }
                             ) {
                                 composer.removeDraftAttachment(item)
                             }
@@ -369,37 +355,11 @@ struct ConversationComposer: View, Equatable {
                 .padding(.bottom, draftAttachmentBottomPadding)
             }
             .excludesCompactPageSwitch()
-            .overlay { chipRowEdgeGlow }
         }
     }
 
     private var draftAttachmentBottomPadding: CGFloat {
         6
-    }
-
-    private var chipRowEdgeGlow: some View {
-        HStack(spacing: 0) {
-            chipRowEdgeGradient
-            Spacer(minLength: 0)
-            chipRowEdgeGradient
-                .scaleEffect(x: -1)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private var chipRowEdgeGradient: some View {
-        LinearGradient(
-            colors: [
-                Theme.Colors.conversationSurface.color(for: colorScheme).opacity(0.8),
-                Theme.Colors.conversationSurface.color(for: colorScheme).opacity(0.25),
-                Theme.Colors.conversationSurface.color(for: colorScheme).opacity(0)
-            ],
-            startPoint: .leading,
-            endPoint: .trailing
-        )
-        .frame(width: Theme.Spacing.md)
-        .blur(radius: 1)
     }
 
     @ViewBuilder
@@ -414,8 +374,13 @@ struct ConversationComposer: View, Equatable {
         case active
     }
 
+    private struct SpeechLayout {
+        let layoutState: LayoutState
+        let trailingControl: TrailingControl
+    }
+
     private var layoutState: LayoutState {
-        if speech.isPresented, let speechLayoutState { return speechLayoutState }
+        if speech.isPresented, let speechLayout { return speechLayout.layoutState }
         return isEmbedded || isFieldFocused || !empty ? .active : .resting
     }
 
@@ -423,32 +388,14 @@ struct ConversationComposer: View, Equatable {
         layoutState == .resting
     }
 
-    private var centersComposer: Bool {
-        isResting
-    }
-
-    private var restingWidth: CGFloat {
-        containerWidth > 0 ? containerWidth * 0.84 : 330
-    }
-
     private var horizontalSpacing: CGFloat {
         isResting ? Theme.Spacing.sm : Theme.Spacing.md
     }
 
     private var inputBar: some View {
-        HStack(alignment: .bottom, spacing: 0) {
-            if centersComposer {
-                Spacer(minLength: 0)
-            }
-
+        RestingComposerLayout(isResting: isResting, barInset: horizontalSpacing) {
             composerCluster
-                .frame(maxWidth: centersComposer ? restingWidth : .infinity, alignment: .leading)
                 .offset(y: isResting ? Self.restingVerticalOffset : 0)
-
-            if centersComposer {
-                Spacer(minLength: 0)
-            }
-
         }
         .padding(.horizontal, horizontalSpacing)
         .padding(.top, inputBarTopSpacing)
@@ -466,7 +413,7 @@ struct ConversationComposer: View, Equatable {
                 .frame(height: Theme.Spacing.lg)
             }
         }
-        .animation(Theme.Animation.standard, value: isResting)
+        .animation(reduceMotion ? nil : Theme.Animation.standard, value: isResting)
     }
 
     private var inputBarTopSpacing: CGFloat {
@@ -478,12 +425,22 @@ struct ConversationComposer: View, Equatable {
         VStack(alignment: .leading, spacing: Self.topStripSpacing) {
             if showsTopStrip && !floatsTopStrip {
                 composerTopStrip
-                    .transition(topStripTransition)
+                    .transition(.opacity.animation(Theme.Animation.quick))
             }
 
             VStack(alignment: .leading, spacing: 0) {
                 composerDraftStrip
-                followIntentStrip
+                importMemoryStrip
+                if showsSpeechTranscript {
+                    HoldToTalkTranscript(
+                        draft: composer.draft,
+                        separator: composer.dictationSeparator(before: speech.transcript),
+                        transcript: speech.transcript
+                    )
+                        .padding(.horizontal, Theme.Spacing.lg)
+                        .padding(.top, Theme.Spacing.md)
+                        .transition(.opacity)
+                }
                 composerRow
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -499,13 +456,30 @@ struct ConversationComposer: View, Equatable {
             reduceMotion ? nil : .spring(duration: 0.28, bounce: 0),
             value: speech.isPresented
         )
+        .animation(
+            reduceMotion ? nil : .spring(duration: 0.28, bounce: 0),
+            value: showsSpeechTranscript
+        )
         .overlay(alignment: .topLeading) {
             if showsTopStrip && floatsTopStrip {
                 composerTopStrip
                     .offset(y: -Self.floatingTopStripClearance)
-                    .transition(topStripTransition)
+                    .transition(.opacity.animation(Theme.Animation.quick))
             }
         }
+        .overlay(alignment: .top) {
+            if speech.isPresented {
+                Color.clear
+                    .frame(height: 0)
+                    .overlay(alignment: .bottom) {
+                        HoldToTalkStatus(speech: speech)
+                            .fixedSize()
+                            .padding(.bottom, Theme.Spacing.sm + (showsTopStrip && floatsTopStrip ? Self.floatingTopStripClearance : 0))
+                    }
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : Theme.Animation.standard, value: showsTopStrip)
     }
 
     private var composerGlass: Glass {
@@ -516,24 +490,12 @@ struct ConversationComposer: View, Equatable {
         RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
     }
 
-    private var topStripTransition: AnyTransition {
-        .scale(scale: 0.8).combined(with: .opacity)
-    }
-
     private var showsTopStrip: Bool {
-        isEditingMessage || !conversationFiles.isEmpty || !attachedServices.isEmpty
-    }
-
-    private var showsFollowIntents: Bool {
-        !isEditingMessage
-            && composer.draft.isEmpty
-            && composer.draftAttachments.isEmpty
-            && (!followIntents.isEmpty || showsImportMemoryIntent)
+        isEditingMessage || !conversationFiles.isEmpty || !attachedServices.isEmpty || !children.isEmpty || !repositories.isEmpty
     }
 
     private var showsDefaultIntents: Bool {
-        followIntents.isEmpty
-            && !isEditingMessage
+        !isEditingMessage
             && composer.draft.isEmpty
             && composer.draftAttachments.isEmpty
             && isConversationEmpty
@@ -551,48 +513,29 @@ struct ConversationComposer: View, Equatable {
             && (hasShownImportMemory || importMemoryIntentDisplays < 3)
     }
 
-    private var visibleFollowIntents: [ComposerIntent] {
-        if !followIntents.isEmpty { return followIntents.map(ComposerIntent.suggested) }
-        return showsImportMemoryIntent ? [.importMemory] : []
-    }
-
     @ViewBuilder
-    private var followIntentStrip: some View {
-        if showsFollowIntents {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Theme.Spacing.sm) {
-                    ForEach(visibleFollowIntents) { intent in
-                        followIntentButton(intent)
-                    }
-                }
+    private var importMemoryStrip: some View {
+        if showsImportMemoryIntent {
+            importMemoryButton
                 .padding(.horizontal, Theme.Spacing.md)
                 .padding(.top, Theme.Spacing.xs)
-            }
-            .excludesCompactPageSwitch()
+                .excludesCompactPageSwitch()
         }
     }
 
-    private func followIntentButton(_ intent: ComposerIntent) -> some View {
+    private var importMemoryButton: some View {
         Button {
-            switch intent {
-            case .suggested(let suggestion):
-                let message = suggestion.message
-                composer.draft = message
-                Log.ui.info("ConversationComposer.followIntent send conversation=\(sessionID) chars=\(message.count)")
-                submit()
-            case .importMemory:
-                Task { @MainActor in
-                    await Skills.shared.waitUntilCurrent()
-                    guard let skill = Skills.shared.skill(named: "import-memory"), skill.owner == .system else {
-                        Log.ui.error("ConversationComposer.importMemoryIntent unavailable conversation=\(sessionID)")
-                        return
-                    }
-                    Log.ui.info("ConversationComposer.importMemoryIntent send conversation=\(sessionID)")
-                    onSubmitSkill(skill, "")
+            Task { @MainActor in
+                await Skills.shared.waitUntilCurrent()
+                guard let skill = Skills.shared.skill(named: "onboard"), skill.owner == .system else {
+                    Log.ui.error("ConversationComposer.importMemoryIntent unavailable conversation=\(sessionID)")
+                    return
                 }
+                Log.ui.info("ConversationComposer.importMemoryIntent send conversation=\(sessionID)")
+                onSubmitSkill(skill, String(localized: "Import memory to Ox"))
             }
         } label: {
-            followIntentTitle(intent)
+            Text("Import memory to Ox")
                 .font(Theme.Fonts.labelMd)
                 .foregroundStyle(Theme.Colors.onSurfaceMuted)
                 .lineLimit(1)
@@ -603,24 +546,9 @@ struct ConversationComposer: View, Equatable {
                 }
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OxPressedSurfaceButtonStyle())
         .minimumTouchTarget()
-        .accessibilityIdentifier(followIntentIdentifier(intent))
-    }
-
-    private func followIntentTitle(_ intent: ComposerIntent) -> Text {
-        switch intent {
-        case .suggested(let suggestion):
-            Text(verbatim: suggestion.label)
-        case .importMemory: Text("Import memory to Ox")
-        }
-    }
-
-    private func followIntentIdentifier(_ intent: ComposerIntent) -> String {
-        switch intent {
-        case .suggested: A11yID.ConversationControls.followIntent
-        case .importMemory: A11yID.ConversationControls.importMemory
-        }
+        .accessibilityIdentifier(A11yID.ConversationControls.importMemory)
     }
 
     private var filesAccessibilityLabel: String {
@@ -632,7 +560,7 @@ struct ConversationComposer: View, Equatable {
             ForEach(conversationFiles) { file in
                 Button {
                     Log.ui.info("ConversationComposer.fileSelect conversation=\(sessionID) filename=\(file.fileName)")
-                    onOpenConversationFile(file)
+                    onOpenAttachment(file)
                 } label: {
                     Label(
                         file.userFacingName,
@@ -643,14 +571,19 @@ struct ConversationComposer: View, Equatable {
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: OxActionIconKind.files.systemImage)
                 Text("Files")
-                Text(verbatim: "· \(conversationFiles.count)")
-                    .foregroundStyle(Theme.Colors.onSurfaceMuted)
+                Text(conversationFiles.count, format: .number)
+                    .font(Theme.Fonts.captionMd.monospacedDigit())
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 20)
+                    .frame(height: Theme.Size.chipHeight - 12)
+                    .background(Theme.Colors.onSurface.opacity(0.10), in: Capsule())
+                    .accessibilityHidden(true)
             }
             .font(Theme.Fonts.labelMd)
             .foregroundStyle(Theme.Colors.onSurface)
-            .padding(.horizontal, Theme.Spacing.md)
+            .padding(.leading, Theme.Spacing.md)
+            .padding(.trailing, 6)
             .frame(height: Theme.Size.chipHeight)
             .contentShape(Capsule())
         }
@@ -671,6 +604,15 @@ struct ConversationComposer: View, Equatable {
                 HStack(spacing: Theme.Spacing.sm) {
                     if !conversationFiles.isEmpty {
                         filesButton
+                    }
+                    if !children.isEmpty {
+                        ConversationChildrenChip(children: children, onOpen: onOpenChild, onDelete: onDeleteChild)
+                    }
+                    let labels = GitRepositoryLabel.labels(for: repositories)
+                    ForEach(repositories, id: \.root) { repository in
+                        if let label = labels[repository.root] {
+                            GitRepositoryChip(repository: repository, label: label) { onOpenRepository(repository.root) }
+                        }
                     }
                     ForEach(attachedServices) { attachedServicePill($0) }
                     if isEditingMessage {
@@ -702,7 +644,7 @@ struct ConversationComposer: View, Equatable {
             onCancelEdit()
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: "pencil")
+                Image(systemName: "doc")
                 Text("Editing message", comment: "Composer status shown while a previously sent message is being edited.")
                 Image(systemName: "xmark")
                     .padding(.leading, 2)
@@ -722,7 +664,7 @@ struct ConversationComposer: View, Equatable {
 
     private var composerRow: some View {
         ZStack(alignment: .leading) {
-            if inputText.isEmpty, !hidesPlaceholder, !speech.isPresented {
+            if inputText.isEmpty, !speech.isPresented {
                 Group {
                     if isEditingMessage {
                         Text("Edit message", comment: "Placeholder shown while editing a previously sent message.")
@@ -732,6 +674,7 @@ struct ConversationComposer: View, Equatable {
                 }
                     .font(Theme.Fonts.bodyMd)
                     .foregroundStyle(Color(uiColor: .placeholderText))
+                    .lineLimit(1)
                     .padding(.leading, textLineFragmentPadding)
                     .transition(.identity)
                     .allowsHitTesting(false)
@@ -749,12 +692,11 @@ struct ConversationComposer: View, Equatable {
                 .textEditorStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .contentMargins(0, for: .scrollContent)
-                .frame(height: composerTextEditorHeight)
+                .frame(height: speech.isPresented ? min(composerTextEditorHeight, 40) : composerTextEditorHeight)
                 .padding(.top, -textEditorVerticalInset + textEditorOpticalOffset)
                 .padding(.bottom, -textEditorVerticalInset - textEditorOpticalOffset)
                 .focused(fieldFocused)
                 .opacity(speech.isPresented ? 0 : 1)
-                .allowsHitTesting(!speech.isPresented)
                 .accessibilityHidden(speech.isPresented)
                 .accessibilityIdentifier(A11yID.ConversationControls.input)
                 .onGeometryChange(for: CGRect.self) {
@@ -784,64 +726,123 @@ struct ConversationComposer: View, Equatable {
         .overlay {
             if speech.isPresented {
                 HoldToTalkWaveform(speech: speech)
-                    .padding(.leading, Theme.Spacing.lg)
+                    .padding(.leading, speech.showsCancel ? iconButtonSize : Theme.Spacing.lg)
                     .padding(.trailing, trailingControlsWidth + Theme.Spacing.sm)
                     .transition(.opacity)
             }
         }
         .overlay(alignment: .bottomLeading) {
-            if !speech.isPresented {
+            if speech.showsCancel {
+                speechCancelButton
+                    .padding(.bottom, 1)
+                    .transition(.opacity)
+            } else if !speech.isPresented {
                 attachButton
                     .padding(.bottom, 1)
                     .transition(.opacity)
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            trailingControl
-                .padding(.bottom, 1)
+            HStack(spacing: 0) {
+                if showsSpeechControl {
+                    speechControl
+                        .transition(.opacity.animation(Theme.Animation.quick))
+                }
+                ZStack {
+                    trailingControl
+                        .id(trailingControlState)
+                        .transition(.opacity.animation(Theme.Animation.quick))
+                }
+                .opacity(hidesTrailingControl ? 0 : 1)
+                .allowsHitTesting(!hidesTrailingControl)
+                .accessibilityHidden(hidesTrailingControl)
+            }
+            .animation(reduceMotion ? nil : Theme.Animation.quick, value: trailingControlState)
+            .padding(.bottom, 1)
         }
+    }
+
+    private enum TrailingControl: Hashable {
+        case send
+        case openWebsite
+        case stop
+        case attaching
+        case hidden
+    }
+
+    private var hidesTrailingControl: Bool {
+        speech.isPresented && !(trailingControlState == .stop && isBusy)
+    }
+
+    private var showsSpeechControl: Bool {
+        !isEditingMessage && !composer.isImporting
+    }
+
+    private var trailingControlState: TrailingControl {
+        if speech.isPresented, let speechLayout { return speechLayout.trailingControl }
+        if isEditingMessage { return canSubmit ? .send : .hidden }
+        if composer.isImporting { return isBusy ? .stop : .attaching }
+        if composer.canSubmit { return composer.websiteURL != nil ? .openWebsite : .send }
+        if isBusy, !composer.suppressesStopControl { return .stop }
+        return .hidden
     }
 
     @ViewBuilder
     private var trailingControl: some View {
-        if isEditingMessage, canSubmit {
+        switch trailingControlState {
+        case .send:
             composerButton(systemName: "arrow.up", label: A11yLabel.send, id: A11yID.ConversationControls.send, fill: Theme.Colors.primary, event: .send, action: submit)
-        } else if isEditingMessage {
-            EmptyView()
-        } else if composer.isImporting, isBusy {
+        case .openWebsite:
+            composerButton(systemName: "globe", label: String(localized: "Open website"), id: A11yID.ConversationControls.openWebsite, action: submit)
+        case .stop:
             composerButton(systemName: "stop.fill", label: A11yLabel.stop, id: A11yID.ConversationControls.stop, event: .stop, action: onStop)
-        } else if composer.isImporting {
+        case .attaching:
             CellularAutomatonLoader.small
                 .frame(width: composerButtonSize, height: composerButtonSize)
                 .padding(.trailing, 6)
                 .padding(.vertical, 5)
                 .accessibilityLabel("Attaching")
-        } else if composer.canSubmit, composer.websiteURL != nil {
-            composerButton(systemName: "globe", label: String(localized: "Open website"), id: A11yID.ConversationControls.openWebsite, action: submit)
-        } else if composer.canSubmit {
-            composerButton(systemName: "arrow.up", label: A11yLabel.send, id: A11yID.ConversationControls.send, fill: Theme.Colors.primary, event: .send, action: submit)
-        } else if isBusy, !composer.suppressesStopControl {
-            composerButton(systemName: "stop.fill", label: A11yLabel.stop, id: A11yID.ConversationControls.stop, event: .stop, action: onStop)
-        } else if composer.isEmpty {
-            speechControl
+        case .hidden:
+            EmptyView()
         }
     }
 
     private var speechControlFill: Color {
         switch speech.state {
         case .idle: .clear
-        case .recording(.cancel): Theme.Colors.error.color(for: colorScheme)
+        case .recording(.hold(.cancel)): Theme.Colors.error.color(for: colorScheme)
         default: Theme.Colors.primary.color(for: colorScheme)
         }
     }
 
+    private var speechControlIcon: String {
+        guard speech.state == .recording(.tap) else { return "mic.fill" }
+        return speech.destination == .send ? "arrow.up" : "checkmark"
+    }
+
+    private var speechCancelButton: some View {
+        Button {
+            Haptics.impact(.speechCancelled)
+            speech.cancel(reason: "cancelButton")
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(.body, weight: .medium))
+                .foregroundStyle(Theme.Colors.onSurface)
+                .frame(width: iconButtonSize, height: iconButtonSize)
+                .contentShape(Circle())
+        }
+        .buttonStyle(OxPressedSurfaceButtonStyle())
+        .accessibilityLabel(L10n.string("Cancel voice input", comment: "Accessibility label for the button that discards an in-progress voice recording."))
+        .accessibilityIdentifier(A11yID.ConversationControls.speechCancel)
+    }
+
     private var speechControl: some View {
-        Image(systemName: "mic.fill")
+        Image(systemName: speechControlIcon)
             .font(.system(.subheadline, weight: .bold))
             .foregroundStyle(speech.isPresented ? Theme.Colors.onPrimary : Theme.Colors.onSurface)
             .frame(width: composerButtonSize, height: composerButtonSize)
             .background(speechControlFill, in: Circle())
-            .scaleEffect(speech.isRecording ? 1.12 : 1)
+            .scaleEffect(!reduceMotion && speech.isRecording ? 1.12 : 1)
             .padding(.leading, 4)
             .padding(.trailing, 6)
             .padding(.vertical, 5)
@@ -849,36 +850,33 @@ struct ConversationComposer: View, Equatable {
             .contentShape(Circle())
             .overlay {
                 HoldToTalkArea(
-                    canBegin: !composer.isImporting && !speech.isPresented,
-                    onTouchDown: { speechLayoutState = layoutState },
-                    onTap: {
-                        speechLayoutState = nil
-                        showHoldToTalkHint()
+                    canBegin: !composer.isImporting,
+                    onPress: {
+                        guard !speech.isPresented else {
+                            speech.finish()
+                            return
+                        }
+                        beginSpeech(.hold(.send))
                     },
-                    onBegin: { onSpeechBegin(false) },
                     onMove: { speech.move(to: $0, distance: $1) },
-                    onRelease: { speech.release() },
-                    onCancel: { speech.interrupt() }
+                    onLift: { speech.lift() },
+                    onCancel: { speech.interrupt(reason: "gestureCancelled") }
                 )
                 .accessibilityHidden(true)
             }
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
-            .accessibilityLabel("Hold to talk")
-            .accessibilityHint("Press and hold to talk.")
+            .accessibilityLabel("Voice input")
+            .accessibilityHint("Tap to start, or hold to talk and release to send.")
             .accessibilityIdentifier(A11yID.ConversationControls.speechHold)
             .accessibilityAction {
-                if speech.isPresented { speech.release(action: .send) } else { onSpeechBegin(true) }
+                if speech.isPresented { speech.finish() } else { beginSpeech(.tap) }
             }
     }
 
-    private func showHoldToTalkHint() {
-        Haptics.impact(.holdToTalkHint)
-        speech.notice = L10n.string(
-            "Press and hold to talk.",
-            comment: "Hint shown when the user taps instead of holding the microphone button."
-        )
-        Log.ui.info("ConversationComposer.speechHint conversation=\(sessionID)")
+    private func beginSpeech(_ trigger: ConversationSpeechInput.Trigger) {
+        speechLayout = SpeechLayout(layoutState: layoutState, trailingControl: trailingControlState)
+        onSpeechBegin(trigger)
     }
 
     private func setMenu(_ visible: Bool) {
@@ -962,7 +960,7 @@ struct ConversationComposer: View, Equatable {
                 .padding(.vertical, 5)
                 .minimumTouchTarget()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OxPressedSurfaceButtonStyle())
         .accessibilityLabel(label)
         .accessibilityIdentifier(id)
     }
@@ -1149,7 +1147,7 @@ private struct ComposerAttachmentChip<Preview: View>: View {
                     )
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(OxPressedSurfaceButtonStyle())
             .accessibilityLabel(A11yLabel.remove(name))
             .accessibilityIdentifier("\(accessibilityIdentifier).remove")
         }
@@ -1181,5 +1179,33 @@ private struct ComposerAttachmentChip<Preview: View>: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+private struct RestingComposerLayout: Layout {
+    private static let restingBarFraction: CGFloat = 0.84
+
+    let isResting: Bool
+    let barInset: CGFloat
+
+    private func clusterWidth(in width: CGFloat) -> CGFloat {
+        guard isResting else { return width }
+        return min(width, (width + barInset * 2) * Self.restingBarFraction)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let cluster = subviews.first else { return .zero }
+        guard let width = proposal.width else { return cluster.sizeThatFits(proposal) }
+        let size = cluster.sizeThatFits(ProposedViewSize(width: clusterWidth(in: width), height: proposal.height))
+        return CGSize(width: width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let cluster = subviews.first else { return }
+        cluster.place(
+            at: CGPoint(x: bounds.midX, y: bounds.maxY),
+            anchor: .bottom,
+            proposal: ProposedViewSize(width: clusterWidth(in: bounds.width), height: bounds.height)
+        )
     }
 }

@@ -22,9 +22,7 @@ struct RepositoriesView: View {
                   case .failed(let message) = repository.state
             else { return nil }
             underlyingMessages.insert(message)
-            if repository.id == "local", manager.localRecoveryMessage != nil {
-                return String(localized: "Local repository is unavailable. Ox will retry automatically.")
-            }
+            if repository.id == Repository.localID { return nil }
             return "\(repository.name): \(message)"
         }
         if case .failed(let message) = manager.repositoryState,
@@ -108,9 +106,7 @@ struct RepositoriesView: View {
 
     private func repositoryRow(_ repository: Repository.Descriptor) -> some View {
         HStack(spacing: 0) {
-            if repository.id != Repository.localID {
-                enablementToggle(repository)
-            }
+            enablementToggle(repository)
 
             NavigationLink {
                 RepositoryDetailView(repositoryID: repository.id)
@@ -267,6 +263,7 @@ private struct AddRepositoryView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(ServiceManager.self) private var manager
     @State private var draft = ""
+    @State private var token = ""
     @State private var installing = false
     @FocusState private var focused: Bool
 
@@ -286,7 +283,7 @@ private struct AddRepositoryView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: SettingsLayout.sectionSpacing) {
                     SettingsSection(
-                        footer: "The repository must be public, use HTTPS, and contain repository.json at its root."
+                        footer: "The repository must use HTTPS and contain repository.json at its root."
                     ) {
                         TextField("https://github.com/example/services.git", text: $draft)
                             .textInputAutocapitalization(.never)
@@ -298,6 +295,20 @@ private struct AddRepositoryView: View {
                             .submitLabel(.go)
                             .onSubmit { if origin != nil { install() } }
                             .accessibilityIdentifier(A11yID.Settings.repositoryURL)
+                    }
+
+                    SettingsSection(
+                        footer: "Only for private repositories. Use a token that can read the repository contents, such as a GitHub fine-grained token with read-only Contents access. It is saved in Secrets and never sent to the model."
+                    ) {
+                        SecureField("Access token (optional)", text: $token)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .textContentType(.password)
+                            .font(Theme.Fonts.bodyMd)
+                            .foregroundStyle(Theme.Colors.onSurface)
+                            .submitLabel(.go)
+                            .onSubmit { if origin != nil { install() } }
+                            .accessibilityIdentifier(A11yID.Settings.repositoryToken)
                     }
 
                     if case .failed(let message) = manager.repositoryState {
@@ -330,7 +341,8 @@ private struct AddRepositoryView: View {
         focused = false
         installing = true
         Task {
-            await manager.installRepository(from: origin, locale: locale)
+            let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            await manager.installRepository(from: origin, token: token.isEmpty ? nil : token, locale: locale)
             installing = false
             if case .ready = manager.repositoryState { dismiss() }
         }
@@ -373,9 +385,7 @@ struct RepositoryDetailView: View {
     }
 
     private var errorMessage: String? {
-        if repositoryID == "local", manager.localRecoveryMessage != nil {
-            return String(localized: "Local repository is unavailable. Ox will retry automatically.")
-        }
+        if repositoryID == Repository.localID, case .failed = repository?.state { return nil }
         if case .failed(let message) = manager.repositoryState { return message }
         guard let repository,
               case .failed(let message) = repository.state
@@ -497,8 +507,7 @@ struct RepositoryDetailView: View {
                         Task { await manager.updateRepository(repositoryID, locale: locale) }
                     } label: {
                         if manager.repositoryState == .syncing {
-                            ProgressView()
-                                .controlSize(.small)
+                            CellularAutomatonLoader.small
                         } else {
                             Text("Sync")
                         }
@@ -509,7 +518,7 @@ struct RepositoryDetailView: View {
                 }
             }
         }
-        .alert("Disconnect Repository?", isPresented: $confirmingRemoval) {
+        .alert("Disconnect this repository?", isPresented: $confirmingRemoval) {
             Button("Disconnect", role: .destructive) {
                 Task {
                     await manager.removeRepository(repositoryID, locale: locale)
@@ -527,9 +536,40 @@ struct RepositoryDetailView: View {
         repository.lastSyncedAt?.formatted(date: .abbreviated, time: .shortened) ?? String(localized: "Unavailable")
     }
 
-    @ViewBuilder
     private func serviceRow(_ reference: Repository.ServiceReference) -> some View {
-        if let service = manager.service(domain: reference.runtimeID) {
+        HStack(spacing: 0) {
+            serviceEnablementToggle(reference)
+            serviceLink(reference)
+        }
+        .settingsRowPadding()
+    }
+
+    private func serviceEnablementToggle(_ reference: Repository.ServiceReference) -> some View {
+        Button {
+            Task {
+                do {
+                    try await manager.setServiceEnabled(reference.runtimeID, in: repositoryID, enabled: !reference.isEnabled, locale: locale)
+                } catch {
+                    Log.ui.error("Repository.serviceEnable repository=\(repositoryID) service=\(reference.runtimeID) failed=\(error.localizedDescription)")
+                }
+            }
+        } label: {
+            Image(systemName: reference.isEnabled ? "checkmark.square.fill" : "square")
+                .font(.system(size: 21, weight: .medium))
+                .foregroundStyle(reference.isEnabled ? Theme.Colors.primary : Theme.Colors.onSurfaceMuted)
+                .frame(width: 44, height: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(manager.repositoryState == .syncing || repository?.isEnabled != true)
+        .accessibilityLabel(Text(verbatim: reference.id))
+        .accessibilityValue(reference.isEnabled ? "Enabled" : "Disabled")
+        .accessibilityIdentifier(A11yID.Settings.repositoryServiceEnabled(repositoryID, reference.runtimeID))
+    }
+
+    @ViewBuilder
+    private func serviceLink(_ reference: Repository.ServiceReference) -> some View {
+        if reference.isEnabled, let service = manager.service(domain: reference.runtimeID) {
             NavigationLink {
                 ServiceDetailView(
                     initialService: service,
@@ -548,7 +588,6 @@ struct RepositoryDetailView: View {
                         .foregroundStyle(Theme.Colors.onSurfaceMuted)
                 }
                 .contentShape(Rectangle())
-                .settingsRowPadding()
             }
             .buttonStyle(.plain)
         } else {
@@ -556,7 +595,6 @@ struct RepositoryDetailView: View {
                 .font(Theme.Fonts.bodySm)
                 .foregroundStyle(Theme.Colors.onSurfaceMuted)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .settingsRowPadding()
         }
     }
 
@@ -590,7 +628,7 @@ struct RepositoryDetailView: View {
                         .foregroundStyle(Theme.Colors.onSurface)
                     Spacer(minLength: 0)
                     if preparingLocalExport {
-                        ProgressView().controlSize(.small)
+                        CellularAutomatonLoader.small
                     }
                 }
                 .settingsRowPadding()

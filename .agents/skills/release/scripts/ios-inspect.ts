@@ -16,7 +16,7 @@ const { values } = parseArgs({
 
 if (values.help) {
   console.log(`Usage: bun .agents/skills/release/scripts/ios-inspect.ts [options]
-  --version <version>  Intended marketing version; defaults to project.yml
+  --version <version>  Intended marketing version; defaults to apps/shared/version.yml
   --build-id <id>      Exact App Store Connect build to inspect; never auto-selected
   --since <git-ref>    Verified source revision of the last released iOS version
   --profile <name>     Existing asc profile; does not change authentication settings
@@ -82,28 +82,6 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-const whatsNewSource = "apps/ios/Client/Features/WhatsNew/WhatsNewReleases.swift";
-const catalogSource = "apps/shared/Resources/Localizations/Localizable.xcstrings";
-
-async function inAppWhatsNew(): Promise<{ version: string; items: string[] }[]> {
-  const source = await Bun.file(`${ROOT}/${whatsNewSource}`).text();
-  return [...source.matchAll(/WhatsNewRelease\(version: "([\d.]+)", items: \[([\s\S]*?)\]\)/g)].map(match => ({
-    version: match[1]!,
-    items: [...match[2]!.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(item => JSON.parse(`"${item[1]}"`) as string),
-  }));
-}
-
-function releaseNoteItems(text: string): string[] {
-  const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
-  return lines.every(line => /^[•-]\s/.test(line)) ? lines.map(line => line.replace(/^[•-]\s+/, "")) : [lines.join(" ")];
-}
-
-function sameNotes(remote: string, items: string[], separator: string): boolean {
-  const remoteItems = releaseNoteItems(remote);
-  return remoteItems.length === items.length && remoteItems.every((item, index) => item === items[index])
-    || remoteItems.length === 1 && remoteItems[0] === items.join(separator);
-}
-
 try {
   const branch = await git("branch", "--show-current");
   const commit = await git("rev-parse", "HEAD");
@@ -112,7 +90,7 @@ try {
   if (branch !== "main") blockers.push("Run from main.");
   if (status) blockers.push("Working tree is not clean; official build/staging requires a clean reviewed revision.");
 
-  const project = await Bun.file(`${ROOT}/apps/ios/project.yml`).text();
+  const project = await Bun.file(`${ROOT}/apps/shared/version.yml`).text();
   const generated = await Bun.file(`${ROOT}/apps/ios/Ox.xcodeproj/project.pbxproj`).text();
   const sourceVersions = [...project.matchAll(/MARKETING_VERSION:\s*["']?([\d.]+)/g)].map(match => match[1]!);
   const generatedVersions = [...generated.matchAll(/MARKETING_VERSION = ([\d.]+);/g)].map(match => match[1]!);
@@ -121,22 +99,7 @@ try {
   report.version = { intended: version, sourceVersions, generatedVersions };
   if (!sourceVersions.length || !generatedVersions.length
     || [...sourceVersions, ...generatedVersions].some(value => value !== version)) {
-    blockers.push("All project.yml and generated project MARKETING_VERSION settings must match the intended version.");
-  }
-
-  const releases = await inAppWhatsNew();
-  const catalog = (await Bun.file(`${ROOT}/${catalogSource}`).json()).strings as Record<string, any>;
-  const entry = releases.find(release => release.version === version);
-  const translations = entry?.items.map(item => catalog[item]?.localizations?.["zh-Hans"]?.stringUnit?.value as string | undefined) ?? [];
-  report.inAppWhatsNew = { source: whatsNewSource, newest: releases[0]?.version ?? null, entry: entry ?? null, zhHans: translations };
-  if (!entry) {
-    blockers.push(`Add ${version} to the top of WhatsNew.releases in ${whatsNewSource} before archiving.`);
-  } else {
-    if (releases[0] !== entry) blockers.push(`${version} must be the first entry in WhatsNew.releases.`);
-    if (!entry.items.length) blockers.push(`In-app What's New for ${version} has no items.`);
-    entry.items.forEach((item, index) => {
-      if (!translations[index]?.trim()) blockers.push(`Add a zh-Hans translation for in-app What's New item "${item}" in ${catalogSource}.`);
-    });
+    blockers.push("apps/shared/version.yml and generated project MARKETING_VERSION settings must match the intended version.");
   }
 
   if (values.since) {
@@ -145,7 +108,7 @@ try {
     if (ancestor.code !== 0) throw new Error("--since must be an ancestor of HEAD.");
     report.changes = {
       since,
-      provenance: "Caller-supplied; verify against the last released build through ASC/Xcode Cloud or operator evidence.",
+      provenance: "Caller-supplied; verify against the last released build through ASC and its ios-build-<number> tag or operator evidence.",
       commits: await git("log", "--format=%h %s", `${since}..${commit}`),
       files: await git("diff", "--stat", since, commit),
     };
@@ -199,14 +162,7 @@ try {
         if (selected && released && !notes) {
           blockers.push(`What's New is empty for ${locale}.`);
         }
-        if (selected && notes && entry) {
-          const expected = locale.startsWith("en") ? entry.items : locale === "zh-Hans" ? translations.map(item => item ?? "") : null;
-          if (!expected) warnings.push(`What's New for ${locale} is not compared with the in-app entry.`);
-          else if (!sameNotes(notes, expected, locale.startsWith("en") ? " " : "")) {
-            blockers.push(`What's New for ${locale} differs from the in-app ${version} entry; keep App Store and in-app notes identical.`);
-          }
-        }
-        if (locale.startsWith("en") && localization.attributes.promotionalText !== "A self-evolving agent that runs on your phone") {
+        if (locale.startsWith("en") && localization.attributes.promotionalText !== "A self-evolving bot that runs locally on your phone.") {
           blockers.push(`Promotional text differs from approved copy in ${locale}; apply the approved English text during release preparation and verify readback.`);
         }
         media[locale] = {

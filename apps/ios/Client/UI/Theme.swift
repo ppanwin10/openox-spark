@@ -44,13 +44,15 @@ enum Theme {
         static let conversationCodeSurface = DynamicColor(light: 0xF8F8F8, dark: surface.dark)
         static let conversationCodeBorder = DynamicColor(light: 0xE6E6E6, dark: surface.dark)
         static let conversationInlineCode = DynamicColor(light: 0x909090, dark: 0x9A9A9A)
-        static let conversationControl = DynamicColor(light: 0x000000, dark: 0xF5A030)
         static let bubble          = DynamicColor(light: 0xF3F3F3, dark: 0x1C1C1E)
         static let background      = DynamicColor(light: 0xF2F2F7, dark: 0x0A0A0A)
         static let onSurface       = DynamicColor(light: 0x000000, dark: 0xECECEC)
         static let onSurfaceMuted  = DynamicColor(light: 0x666666, dark: 0x9A9A9A)
         static let onPrimary       = DynamicColor(light: 0xFFFFFF, dark: 0xFFFFFF)
         static let error           = DynamicColor(light: 0xB8422E, dark: 0xE25A45)
+        static let success         = DynamicColor(light: 0x2E9E4F, dark: 0x3CC468)
+        static let attention       = DynamicColor(light: 0xF2B705, dark: 0xFFD60A)
+        static let indicator       = DynamicColor(light: 0x1A7CF5, dark: 0x3D9BFF)
         static let route           = DynamicColor(light: 0x1A7CF5, dark: 0x3D9BFF)
         static let routeOutline    = DynamicColor(light: 0x0B4FB3, dark: 0x0A3D8F)
         static let routeAlternate  = DynamicColor(light: 0xA9CBF7, dark: 0x5B7FB0)
@@ -103,13 +105,17 @@ enum Theme {
         static let readable: CGFloat = 700
     }
 
+    enum Scale {
+        static let pressed: CGFloat = 0.97
+    }
+
     enum Animation {
         static let press = SwiftUI.Animation.smooth(duration: 0.12)
         static let quick = SwiftUI.Animation.smooth(duration: 0.15)
         static let standard = SwiftUI.Animation.smooth(duration: 0.2)
         static let handoff = SwiftUI.Animation.smooth(duration: 0.24)
-        static let drop = SwiftUI.Animation.smooth(duration: 0.35)
-        static let ride = SwiftUI.Animation.smooth(duration: 0.45)
+        static let page = SwiftUI.Animation.interpolatingSpring(duration: 0.22, bounce: 0, initialVelocity: 10)
+        static let ride = SwiftUI.Animation.smooth(duration: 0.5)
         static let streamFade: Double = 0.2
         static let thinkingHold: Double = 1.2
         static let sequenceHold: Double = 1.5

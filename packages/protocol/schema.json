@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "urn:openox:host-rpc:4",
-  "title": "OpenOx Host JSON-RPC messages",
+  "$id": "urn:openox:profile-rpc:5",
+  "title": "OpenOx Profile JSON-RPC messages",
   "anyOf": [
     {
       "$ref": "#/definitions/Request"
@@ -44,45 +44,9 @@
       "additionalProperties": true,
       "description": "Experimental cache-only Pi Durable command result."
     },
-    "ProfileRequest": {
-      "type": "object",
-      "required": [
-        "profileId"
-      ],
-      "properties": {
-        "profileId": {
-          "type": "string",
-          "minLength": 36,
-          "maxLength": 36
-        }
-      },
-      "additionalProperties": true
-    },
-    "CreateProfileRequest": {
-      "type": "object",
-      "required": [
-        "name"
-      ],
-      "properties": {
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100
-        }
-      },
-      "additionalProperties": true
-    },
     "UpdateProfileRequest": {
       "type": "object",
-      "required": [
-        "profileId"
-      ],
       "properties": {
-        "profileId": {
-          "type": "string",
-          "minLength": 36,
-          "maxLength": 36
-        },
         "name": {
           "anyOf": [
             {
@@ -120,24 +84,6 @@
       },
       "additionalProperties": true
     },
-    "FolderProfileRequest": {
-      "type": "object",
-      "properties": {
-        "profileId": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 36,
-              "maxLength": 36
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": true
-    },
     "FolderGrantRequest": {
       "type": "object",
       "required": [
@@ -148,18 +94,37 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 100
-        },
-        "profileId": {
+        }
+      },
+      "additionalProperties": true
+    },
+    "DownloadFileRequest": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
           "anyOf": [
             {
-              "type": "string",
-              "minLength": 36,
-              "maxLength": 36
+              "type": "string"
             },
             {
               "type": "null"
             }
           ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "attachmentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "transferId": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
         }
       },
       "additionalProperties": true
@@ -424,6 +389,52 @@
               "type": "null"
             }
           ]
+        },
+        "agentEndpoint": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "AddAgentRequest": {
+      "type": "object",
+      "required": [
+        "name",
+        "endpoint"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "additionalProperties": true
+    },
+    "AgentEndpointRequest": {
+      "type": "object",
+      "required": [
+        "endpoint"
+      ],
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
         }
       },
       "additionalProperties": true
@@ -782,21 +793,6 @@
       },
       "additionalProperties": true
     },
-    "ListProfilesResult": {
-      "type": "object",
-      "required": [
-        "profiles"
-      ],
-      "properties": {
-        "profiles": {
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/ProfileRow"
-          }
-        }
-      },
-      "additionalProperties": true
-    },
     "ProfileResult": {
       "type": "object",
       "required": [
@@ -848,6 +844,36 @@
           "items": {
             "$ref": "#/definitions/FolderGrantRow"
           }
+        }
+      },
+      "additionalProperties": true
+    },
+    "DownloadFileResult": {
+      "type": "object",
+      "required": [
+        "transferId",
+        "offset",
+        "size",
+        "data"
+      ],
+      "properties": {
+        "transferId": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 33554432
+        },
+        "data": {
+          "type": "string",
+          "contentEncoding": "base64"
         }
       },
       "additionalProperties": true
@@ -927,7 +953,7 @@
       "properties": {},
       "additionalProperties": true
     },
-    "HostDescription": {
+    "ProfileDescription": {
       "type": "object",
       "required": [
         "implementation",
@@ -953,6 +979,34 @@
               "type": "string"
             }
           }
+        },
+        "device": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "description": "The device this Ox app runs on."
+        },
+        "profile": {
+          "type": "object",
+          "required": [
+            "id",
+            "name"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "description": "The Profile active on this device; Clients open it."
         },
         "protocols": {
           "type": "object",
@@ -1017,6 +1071,190 @@
         },
         "active": {
           "type": "boolean"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "read",
+            "unread",
+            "stopped",
+            "failed",
+            "running",
+            "awaiting"
+          ]
+        },
+        "agent": {
+          "$ref": "#/definitions/ConversationAgent"
+        }
+      },
+      "additionalProperties": true
+    },
+    "ConversationAgent": {
+      "type": "object",
+      "required": [
+        "name",
+        "endpoint"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "conversationId": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "AgentModelRow": {
+      "type": "object",
+      "required": [
+        "provider",
+        "id",
+        "name",
+        "reasoning"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reasoning": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "AgentRow": {
+      "type": "object",
+      "required": [
+        "name",
+        "endpoint",
+        "status",
+        "models"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "checking",
+            "online",
+            "offline"
+          ]
+        },
+        "implementation": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "machine": {
+          "type": "string"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AgentModelRow"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "ListAgentsResult": {
+      "type": "object",
+      "required": [
+        "agents"
+      ],
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AgentRow"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "AgentResult": {
+      "type": "object",
+      "required": [
+        "agent"
+      ],
+      "properties": {
+        "agent": {
+          "$ref": "#/definitions/AgentRow"
+        }
+      },
+      "additionalProperties": true
+    },
+    "AgentConversationRow": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "cwd",
+        "state",
+        "origin",
+        "updatedAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "hostConversationId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "ListAgentConversationsResult": {
+      "type": "object",
+      "required": [
+        "conversations"
+      ],
+      "properties": {
+        "conversations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AgentConversationRow"
+          }
         }
       },
       "additionalProperties": true
@@ -1144,6 +1382,28 @@
         },
         "requiresApp": {
           "type": "boolean"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PendingConversationPromptField"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "PendingConversationPromptField": {
+      "type": "object",
+      "required": [
+        "name",
+        "label"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
         }
       },
       "additionalProperties": true

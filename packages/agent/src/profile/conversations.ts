@@ -2,15 +2,11 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { AgentDoc, defineDoc, type ConversationId, type Cursor, type EntryId, type Harness } from "@earendil-works/pi-durable";
 import { ProfileFileState } from "./file-store";
 
-/** Pi IDs are database-local. Application references always include their owning Profile. */
 export interface ConversationReference { readonly profileID: string; readonly conversationID: ConversationId }
 export interface ConversationListCursor { readonly profileID: string; readonly pi: Cursor }
 export interface ConversationHistoryCursor extends ConversationReference { readonly pi: Cursor }
 export interface PresentationChange { title?: string; visible?: boolean; favorite?: boolean }
 
-// Presentation is current application state, not rewindable transcript state. Forks inherit the
-// current title/visibility, but start unfavorited and unread. Internal conversations create none
-// of these documents. Every 32nd ordinary change checkpoints the bounded latest-only delta tail.
 const checkpointWhen = (_: unknown, __: unknown, info: { deltasSinceBase: number }) => info.deltasSinceBase >= 31;
 export const ConversationPresentation = defineDoc<{ title: string; visible: boolean }>({
   kind: "ox.conversation.presentation", version: 1, scope: "conversation", history: "latest", fork: "current",
@@ -30,7 +26,6 @@ function pageSize(limit: number) {
   return limit;
 }
 
-/** Application semantics over Pi's existing Session APIs; no registry, transcript or model copy. */
 export class OxConversations {
   readonly profileID: string;
   private harness: Harness;
@@ -50,7 +45,6 @@ export class OxConversations {
     return reference;
   }
   id(reference: ConversationReference): ConversationId {
-    // Scope rejection is deliberately before readiness, handle acquisition, or any Pi lookup.
     if (reference.profileID !== this.profileID) throw new Error("Conversation Profile mismatch");
     if (!Number.isSafeInteger(reference.conversationID) || reference.conversationID < 0) throw new Error("Invalid Pi conversation ID");
     this.ready();
@@ -95,24 +89,22 @@ export class OxConversations {
 
   async metadata(reference: ConversationReference) {
     const conversation = await this.handle(reference);
-    const [record, presentation, favorite, readState, agent, newest] = await Promise.all([
-      this.harness.commit(tx => tx.conversation(conversation.id), context),
+    const [{ record, newest }, presentation, favorite, readState, agent] = await Promise.all([
+      this.harness.commit(async tx => ({ record: await tx.conversation(conversation.id), newest: await tx.latestEntryId(conversation.id) }), context),
       this.harness.snapshot(ConversationPresentation, conversation.id, context),
       this.harness.snapshot(ConversationFavorite, conversation.id, context),
       this.harness.snapshot(ConversationReadState, conversation.id, context),
       this.harness.snapshot(AgentDoc, conversation.id, context),
-      conversation.entries({}, 1, undefined, context),
     ]);
-    // A summary or reset placed after the person read the chat isn't anything new to read (look further back only then).
-    const hidden = (entry: { kind: string }) => entry.kind === "pi.compaction" || entry.kind === "pi.reset";
-    const shown = newest.items[0] && hidden(newest.items[0])
-      ? (await conversation.entries({}, 8, undefined, context)).items.find(entry => !hidden(entry)) ?? newest.items[0] : newest.items[0];
+    const lastRead = readState?.lastReadEntryID ?? -1;
+    const isSummaryOrReset = (entry: { kind: string }) => entry.kind === "pi.compaction" || entry.kind === "pi.reset";
+    const recent = newest !== undefined && lastRead < newest ? (await conversation.entries({}, 8, undefined, context)).items : [];
+    const shown = recent.find(entry => !isSummaryOrReset(entry)) ?? recent[0];
     return { reference: this.reference(conversation.id), record, presentation,
       favorite: favorite?.favorite ?? false, readState: readState ?? { lastReadEntryID: null }, agent,
-      unread: !!shown && (readState?.lastReadEntryID ?? -1) < shown.id };
+      unread: !!shown && lastRead < shown.id };
   }
 
-  /** A page scans at most `limit` Pi records. Hidden records can yield an empty page with `next`. */
   async list(limit = 100, cursor?: ConversationListCursor) {
     const page = await this.references(limit, cursor);
     return { items: await Promise.all(page.items.map(reference => this.metadata(reference))), next: page.next };
@@ -129,9 +121,6 @@ export class OxConversations {
       next: page.next ? { profileID: this.profileID, pi: page.next } : undefined };
   }
 
-  /** Full immutable, newest-first, fork-aware history, including entries excluded by reset/compaction.
-   * Round-trip only this page's scoped cursor. This is NOT Conversation.context() or an active snapshot.
-   */
   async history(reference: ConversationReference, limit = 100, cursor?: ConversationHistoryCursor) {
     this.id(reference);
     if (cursor && (cursor.profileID !== reference.profileID || cursor.conversationID !== reference.conversationID)) {

@@ -16,6 +16,7 @@
     "web:anthropic.com",
     "web:appstoreconnect.apple.com",
     "web:archive.ph",
+    "web:baidu.com",
     "web:booking.mangomint.com",
     "web:calendar.google.com",
     "web:card.apple.com",
@@ -60,6 +61,7 @@
     "web:muse.ai",
     "web:myworkdayjobs.com",
     "web:news.ycombinator.com",
+    "web:openox.ai",
     "web:order.toasttab.com",
     "web:outlook.live.com",
     "web:premera.com",
@@ -91,5 +93,12 @@
     "web:xiaohongshu.com",
     "web:youtube.com"
   ],
-  "skills": []
+  "skills": [
+    "authenticate",
+    "checkout",
+    "evolve",
+    "farm",
+    "onboard",
+    "visualize"
+  ]
 }

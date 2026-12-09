@@ -2,16 +2,63 @@ import SwiftUI
 import WebKit
 import UIKit
 
-struct ConversationFileResolver {
+struct ConversationFileResolver: Equatable {
+    let conversationID: UUID
     let revision: Int
     let resolve: (String) async -> FileItem?
     let read: (String) async throws -> JSONValue
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.conversationID == rhs.conversationID && lhs.revision == rhs.revision
+    }
+}
+
+struct OpenConversationAction: Equatable {
+    let sourceConversationID: UUID
+    let perform: (UUID) -> Void
+
+    func callAsFunction(_ id: UUID) {
+        perform(id)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sourceConversationID == rhs.sourceConversationID
+    }
+}
+
+private struct OpenConversationKey: EnvironmentKey {
+    static let defaultValue: OpenConversationAction? = nil
+}
+
+private struct ConversationLinkHandlerKey: EnvironmentKey {
+    static let defaultValue: LinkRouter? = nil
 }
 
 extension EnvironmentValues {
-    @Entry var openConversation: ((UUID) -> Void)? = nil
-    @Entry var conversationLinkHandler: ((URL) -> Void)? = nil
+    var openConversation: OpenConversationAction? {
+        get { self[OpenConversationKey.self] }
+        set { self[OpenConversationKey.self] = newValue }
+    }
+    var conversationLinkHandler: LinkRouter? {
+        get { self[ConversationLinkHandlerKey.self] }
+        set { self[ConversationLinkHandlerKey.self] = newValue }
+    }
     @Entry var conversationFileResolver: ConversationFileResolver? = nil
+    @Entry var conversationViewport: ConversationViewportController? = nil
+}
+
+@MainActor
+final class LinkRouter {
+    private var route: (URL) -> Void = { _ in }
+
+    func routing(_ route: @escaping (URL) -> Void) -> LinkRouter {
+        self.route = route
+        return self
+    }
+
+    func callAsFunction(_ url: URL) {
+        route(url)
+    }
 }
 
 enum ConversationLinkDestination: Equatable {
@@ -109,8 +156,8 @@ struct ServiceBrowserContent: View {
         )
         .toast($toast, accessibilityIdentifier: "serviceBrowser.navigationNotice")
         .onAppear(perform: session.start)
-        .onChange(of: session.navigationNotice, initial: true) { _, message in
-            toast = message.map { Toast(message: $0, role: .error) }
+        .onChange(of: session.navigationNotice, initial: true) { _, notice in
+            toast = notice.map { Toast(message: $0.message, role: $0.isError ? .error : .info) }
         }
         .onChange(of: toast?.id) { _, _ in
             if toast == nil { session.dismissNavigationNotice() }

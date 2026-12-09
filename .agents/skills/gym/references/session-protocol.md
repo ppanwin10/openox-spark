@@ -1,11 +1,10 @@
 # Session protocol
 
-Each user-driver subagent owns one session at a time. Its assignment must include the session ID and seed, persona, intent and success condition, exact prompt or prompt sequence, verified Ox provider target, simulator and endpoints, concrete setup and action policy, initial state, allowed effects, time, model-call and step budgets, and evidence directory. Do not delegate unless `materializationStatus` and `providerVerification` are ready and `executionAuthorized` is true.
+Each driver owns one session at a time. Its assignment must include the session ID and seed, persona, intent and success condition, exact prompt or prompt sequence, verified Ox provider target, simulator and endpoints, concrete setup and action policy, initial state, allowed effects, time, model-call and step budgets, and evidence directory. Do not start a session unless `materializationStatus` and `providerVerification` are ready and `executionAuthorized` is true.
 
 ## Isolation
 
-- Use one fixed numbered QA simulator and its matching ports.
-- Run sessions assigned to the same simulator in separate waves; never let two active drivers share a simulator.
+- Never let two active drivers share a simulator; run sessions assigned to the same simulator in separate waves.
 - Keep session evidence in the assigned `/tmp/ox-gym.*/sessions/<id>` directory.
 - Do not inspect other drivers' trajectories or campaign conclusions.
 - Do not modify repository source during a simulation.
@@ -13,7 +12,7 @@ Each user-driver subagent owns one session at a time. Its assignment must includ
 
 ## Preflight outside the interaction timer
 
-Confirm the simulator exists and is available, the intended app build is installed and launched, the Host is discoverable, and the required Mock or real provider is exposed. Use bundled services normally; verify repository `/health` only when the session explicitly tests repository installation or sync. Establish simulator appearance with `xcrun simctl ui <device> appearance <light|dark>`, app language, keyboard, permissions, conversation state, and safe fixtures before declaring the starting UI ready.
+Confirm the simulator exists and is available, the intended app build is installed and launched, the Profile is discoverable, and the required Mock or real provider is exposed. Establish simulator appearance with `xcrun simctl ui <device> appearance <light|dark>`, app language, keyboard, permissions, conversation state, and safe fixtures before declaring the starting UI ready.
 
 If preflight cannot establish the assigned state or authorization, return `blocked` with the exact boundary. Do not silently substitute a different provider, model, locale, or simulator.
 
@@ -57,7 +56,7 @@ Record every artifact in `result.json` with its kind, relative path, capture tim
 
 Do not photograph or record credential entry, authentication codes, provider keys, or other reusable secrets. If an unrelated secret appears unexpectedly, stop capture and exclude that artifact from the report. Keep all raw evidence inside the assigned temporary directory.
 
-Do not run heavy traces during ordinary discovery. When the coordinator requests reproduction, record one deterministic interaction with native `xcrun xctrace` and avoid concurrent diagnostics. Read the `ios-simulator` skill and installed help for target/template support and recording finalization. App-only host resource samples exclude separate WebKit helpers; state that limitation when it matters.
+Do not run heavy traces during ordinary discovery. When the coordinator requests reproduction, record one deterministic interaction with native `xcrun xctrace` and avoid concurrent diagnostics. Consult `xcrun xctrace record --help` for target and template support and how to finalize recordings. App-only host resource samples exclude separate WebKit helpers; state that limitation when it matters.
 
 ## Session result
 

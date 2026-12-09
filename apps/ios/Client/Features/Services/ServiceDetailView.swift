@@ -14,7 +14,7 @@ enum ServiceDetailPrimaryAction {
 
     func systemImage(isAttached: Bool) -> String {
         switch self {
-        case .startConversation: "paperclip"
+        case .startConversation: "plus"
         case .attach: isAttached ? "minus.circle" : "plus.circle"
         }
     }
@@ -56,7 +56,7 @@ struct ServiceDetailView: View {
 
     var body: some View {
         content
-            .alert("Delete Local service?", isPresented: $confirmDeleteLocalService) {
+            .alert("Delete this Local service?", isPresented: $confirmDeleteLocalService) {
                 Button("Delete", role: .destructive) {
                     Task { await deleteLocalService() }
                 }
@@ -95,15 +95,6 @@ struct ServiceDetailView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: Theme.Spacing.sm) {
-                    let saved = serviceManager.isSaved(service)
-                    Button {
-                        serviceManager.setSaved(service, !saved)
-                    } label: {
-                        Label(saved ? "Saved" : "Save",
-                              systemImage: saved ? "bookmark.fill" : "bookmark")
-                    }
-                    .accessibilityIdentifier(A11yID.ConversationControls.Attach.save(service.domain))
-
                     if let primaryAction, let onPrimaryAction {
                         Button {
                             onPrimaryAction()
@@ -133,7 +124,7 @@ struct ServiceDetailView: View {
         } message: {
             Text("Removes cookies, cache, and stored data for \(service.title). You may need to log in again.")
         }
-        .alert("Remove MCP server?", isPresented: $confirmRemoveMCP) {
+        .alert("Remove this MCP server?", isPresented: $confirmRemoveMCP) {
             Button("Remove", role: .destructive) {
                 Task {
                     do {
@@ -253,8 +244,6 @@ struct ServiceDetailView: View {
         return String(localized: "Last synced \(date.formatted(date: .abbreviated, time: .shortened))")
     }
 
-    // MARK: - Actions
-
     @ViewBuilder
     private var actionsSection: some View {
         VStack(alignment: .leading, spacing: SettingsLayout.headerSpacing) {
@@ -264,7 +253,6 @@ struct ServiceDetailView: View {
                 .settingsSectionHeaderInset()
 
             servicePolicyContent
-            attachActionContent
 
             if loadingManifest {
                 CellularAutomatonLoader.small
@@ -285,8 +273,6 @@ struct ServiceDetailView: View {
         }
     }
 
-    // MARK: - Manage
-
     private var actionPolicySource: String {
         ActionPolicyConfiguration.sourceID(forServiceNamespace: service.definition.actionNamespace)
     }
@@ -302,33 +288,6 @@ struct ServiceDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .settingsRowPadding()
         .settingsSurface(singleRow: true)
-    }
-
-    private var attachActionContent: some View {
-        actionCard {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: Theme.Spacing.sm) {
-                    Text("Attach to a conversation")
-                        .font(Theme.Fonts.bodyMd)
-                        .foregroundStyle(Theme.Colors.onSurface)
-                    Spacer(minLength: 0)
-                    approvalControl(actionID: Conversation.attachApproveKey(service.domain))
-                }
-                Divider().padding(.vertical, 4)
-                Text(attachPermissionDescription)
-                    .font(Theme.Fonts.bodySm)
-                    .foregroundStyle(Theme.Colors.onSurfaceMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var attachPermissionDescription: LocalizedStringKey {
-        switch capabilities.attachmentData {
-        case .signedIn: "Adds this service to a conversation, giving Ox its actions and your logged-in data."
-        case .onDevice: "Its actions and permitted device data become available to this conversation."
-        case .remote: "Its remote Actions can receive arguments from this conversation and return data to Ox."
-        }
     }
 
     @ViewBuilder

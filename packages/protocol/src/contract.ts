@@ -1,13 +1,12 @@
 import { Type, type Static, type TSchema } from "typebox";
 
-export const RPC_VERSION = 4;
+export const RPC_VERSION = 5;
 const S = Type.String;
 const B = Type.Boolean;
 const I = Type.Integer;
 const A = Type.Array;
 const R = (name: string) => Type.Ref(name);
 const optional = (schema: TSchema) => Type.Optional(schema);
-// Swift decodeIfPresent accepts both omission and explicit null.
 const nullable = (schema: TSchema) => optional(Type.Union([schema, Type.Null()]));
 const object = <P extends Record<string, TSchema>>(name: string, properties: P, options = {}) =>
   Type.Object(properties, { $id: name, additionalProperties: true, ...options });
@@ -16,20 +15,20 @@ const json = () => swift(Type.Unknown(), "JSONValue");
 const data = () => swift(S({ contentEncoding: "base64" }), "Data");
 const opaque = (name: string, description: string) => object(name, {}, { description });
 
-// Domain payloads remain owned by their existing codecs, not a new persisted format.
 export const Schemas = {
   EmptyRequest: object("EmptyRequest", {}, { additionalProperties: false }),
-  // Experimental DEBUG Simulator commands. Native controllers own bounded domain validation.
   DurableCommandParameters: object("DurableCommandParameters", { caseID: S(), action: S() }),
   DurableCommandResult: opaque("DurableCommandResult", "Experimental cache-only Pi Durable command result."),
-  ProfileRequest: object("ProfileRequest", { profileId: S({ minLength: 36, maxLength: 36 }) }),
-  CreateProfileRequest: object("CreateProfileRequest", { name: S({ minLength: 1, maxLength: 100 }) }),
   UpdateProfileRequest: object("UpdateProfileRequest", {
-    profileId: S({ minLength: 36, maxLength: 36 }), name: nullable(S({ minLength: 1, maxLength: 100 })),
+    name: nullable(S({ minLength: 1, maxLength: 100 })),
     memory: nullable(S({ maxLength: 524288 })), soul: nullable(S({ maxLength: 204800 })),
   }),
-  FolderProfileRequest: object("FolderProfileRequest", { profileId: nullable(S({ minLength: 36, maxLength: 36 })) }),
-  FolderGrantRequest: object("FolderGrantRequest", { grantId: S({ minLength: 1, maxLength: 100 }), profileId: nullable(S({ minLength: 36, maxLength: 36 })) }),
+  FolderGrantRequest: object("FolderGrantRequest", { grantId: S({ minLength: 1, maxLength: 100 }) }),
+  DownloadFileRequest: object("DownloadFileRequest", {
+    conversationId: nullable(S()), path: optional(S({ minLength: 1, maxLength: 4096 })),
+    attachmentId: optional(S({ minLength: 1, maxLength: 240 })),
+    transferId: optional(S({ minLength: 36, maxLength: 36 })),
+  }),
   MountedRepositoryRequest: object("MountedRepositoryRequest", { path: S({ minLength: 1, maxLength: 2048 }) }),
   RepositoryIDRequest: object("RepositoryIDRequest", { repositoryId: S({ minLength: 1, maxLength: 100 }) }),
   ConversationRequest: object("ConversationRequest", { conversationId: nullable(S()) }),
@@ -46,7 +45,12 @@ export const Schemas = {
   }),
   EvaluateRequest: object("EvaluateRequest", { domain: S(), script: S() }),
   ServiceRequest: object("ServiceRequest", { domain: S() }),
-  NewConversationRequest: object("NewConversationRequest", { temporary: nullable(B()), providerId: nullable(S()), modelId: nullable(S()) }),
+  NewConversationRequest: object("NewConversationRequest", {
+    temporary: nullable(B()), providerId: nullable(S()), modelId: nullable(S()),
+    agentEndpoint: nullable(S({ minLength: 1, maxLength: 2048 })),
+  }),
+  AddAgentRequest: object("AddAgentRequest", { name: S({ minLength: 1, maxLength: 100 }), endpoint: S({ minLength: 1, maxLength: 2048 }) }),
+  AgentEndpointRequest: object("AgentEndpointRequest", { endpoint: S({ minLength: 1, maxLength: 2048 }) }),
   SendConversationRequest: object("SendConversationRequest", { conversationId: nullable(S()), text: S(), wait: nullable(B()) }),
   RespondConversationRequest: object("RespondConversationRequest", { conversationId: nullable(S()), promptId: S(), answer: S() }),
   SetKeyRequest: object("SetKeyRequest", {
@@ -68,23 +72,42 @@ export const Schemas = {
   Message: opaque("Message", "Existing tagged Agent Message Codable payload."),
   Block: opaque("Block", "Existing transcript Block Codable payload."),
   ProfileRow: object("ProfileRow", { id: S(), name: S(), location: S(), version: S(), active: B() }),
-  ListProfilesResult: object("ListProfilesResult", { profiles: A(R("ProfileRow")) }),
   ProfileResult: object("ProfileResult", { profile: R("ProfileRow"), memory: optional(S()), soul: optional(S()) }),
   FolderGrantRow: object("FolderGrantRow", { id: S(), name: S() }),
   ListFolderGrantsResult: object("ListFolderGrantsResult", { folders: A(R("FolderGrantRow")), unassignedFolders: optional(A(R("FolderGrantRow"))) }),
+  DownloadFileResult: object("DownloadFileResult", {
+    transferId: S({ minLength: 36, maxLength: 36 }), offset: I({ minimum: 0 }),
+    size: I({ minimum: 0, maximum: 32 * 1024 * 1024 }), data: data(),
+  }),
   FolderGrantResult: object("FolderGrantResult", { folder: R("FolderGrantRow") }),
   RepositoryRow: object("RepositoryRow", { id: S(), name: S(), provenance: S(), enabled: B(), state: S(), error: optional(S()) }),
   ListRepositoriesResult: object("ListRepositoriesResult", { repositories: A(R("RepositoryRow")) }),
   RepositoryResult: object("RepositoryResult", { repository: R("RepositoryRow") }),
   EmptyResult: object("EmptyResult", {}),
-  HostDescription: object("HostDescription", {
+  ProfileDescription: object("ProfileDescription", {
     implementation: Type.Object({ name: S(), version: S(), build: S() }),
+    device: Type.Optional(Type.Object({ name: S() }, { description: "The device this Ox app runs on." })),
+    profile: Type.Optional(Type.Object({ id: S(), name: S() }, { description: "The Profile active on this device; Clients open it." })),
     protocols: Type.Record(S({ pattern: "^(.*)$" }), A(I({ minimum: 1 }))), methods: A(S()),
   }),
   ConversationRow: object("ConversationRow", {
     id: S(), title: S(), model: Type.Union([S(), Type.Null()]), createdAt: S(),
     lastActivity: Type.Union([S(), Type.Null()]), active: B(),
+    state: optional(S({ enum: ["read", "unread", "stopped", "failed", "running", "awaiting"] })),
+    agent: optional(R("ConversationAgent")),
   }),
+  ConversationAgent: object("ConversationAgent", { name: S(), endpoint: S(), conversationId: optional(S()), model: optional(S()) }),
+  AgentModelRow: object("AgentModelRow", { provider: S(), id: S(), name: S(), reasoning: B() }),
+  AgentRow: object("AgentRow", {
+    name: S(), endpoint: S(), status: S({ enum: ["checking", "online", "offline"] }), implementation: optional(S()),
+    version: optional(S()), machine: optional(S()), folder: optional(S()), error: optional(S()), models: A(R("AgentModelRow")),
+  }),
+  ListAgentsResult: object("ListAgentsResult", { agents: A(R("AgentRow")) }),
+  AgentResult: object("AgentResult", { agent: R("AgentRow") }),
+  AgentConversationRow: object("AgentConversationRow", {
+    id: S(), title: S(), cwd: S(), state: S(), origin: S(), updatedAt: S(), hostConversationId: optional(S()),
+  }),
+  ListAgentConversationsResult: object("ListAgentConversationsResult", { conversations: A(R("AgentConversationRow")) }),
   ListConversationsResult: object("ListConversationsResult", { conversations: A(R("ConversationRow")) }),
   ConversationTool: object("ConversationTool", { name: S(), description: S(), parameters: Type.Unknown(), strict: B() }),
   ConversationSnapshot: object("ConversationSnapshot", {
@@ -93,8 +116,9 @@ export const Schemas = {
     isBusy: optional(B()), pendingPrompt: optional(R("PendingConversationPrompt")),
   }),
   PendingConversationPrompt: object("PendingConversationPrompt", {
-    id: S(), prompt: S(), options: A(S()), allowsCustomAnswer: B(), requiresApp: B(),
+    id: S(), prompt: S(), options: A(S()), allowsCustomAnswer: B(), requiresApp: B(), fields: optional(A(R("PendingConversationPromptField"))),
   }),
+  PendingConversationPromptField: object("PendingConversationPromptField", { name: S(), label: S() }),
   RespondConversationResult: object("RespondConversationResult", { conversationId: S(), promptId: S() }),
   GetConversationResult: object("GetConversationResult", { data: optional(R("ConversationSnapshot")) }),
   NewConversationResult: object("NewConversationResult", { conversationId: S(), temporary: B(), model: S() }),
@@ -139,16 +163,14 @@ export const Schemas = {
 type SchemaName = keyof typeof Schemas;
 const method = (swiftCase: string, params: SchemaName, result: SchemaName) => ({ swiftCase, params, result });
 export const Methods = {
-  "host.describe": method("describe", "EmptyRequest", "HostDescription"),
-  "profiles.list": method("listProfiles", "EmptyRequest", "ListProfilesResult"),
-  "profiles.inspect": method("inspectProfile", "ProfileRequest", "ProfileResult"),
-  "profiles.create": method("createProfile", "CreateProfileRequest", "ProfileResult"),
-  "profiles.select": method("selectProfile", "ProfileRequest", "ProfileResult"),
-  "profiles.update": method("updateProfile", "UpdateProfileRequest", "ProfileResult"),
-  "files.list": method("listFolderGrants", "FolderProfileRequest", "ListFolderGrantsResult"),
-  "files.mount": method("mountFolder", "FolderProfileRequest", "FolderGrantResult"),
+  "profile.describe": method("describe", "EmptyRequest", "ProfileDescription"),
+  "profile.inspect": method("inspectProfile", "EmptyRequest", "ProfileResult"),
+  "profile.update": method("updateProfile", "UpdateProfileRequest", "ProfileResult"),
+  "files.list": method("listFolderGrants", "EmptyRequest", "ListFolderGrantsResult"),
+  "files.mount": method("mountFolder", "EmptyRequest", "FolderGrantResult"),
   "files.assign": method("assignFolder", "FolderGrantRequest", "EmptyResult"),
   "files.unmount": method("unmountFolder", "FolderGrantRequest", "EmptyResult"),
+  "files.download": method("downloadFile", "DownloadFileRequest", "DownloadFileResult"),
   "repositories.list": method("listRepositories", "EmptyRequest", "ListRepositoriesResult"),
   "repositories.connectFolder": method("connectRepositoryFolder", "MountedRepositoryRequest", "RepositoryResult"),
   "repositories.disconnectFolder": method("disconnectRepositoryFolder", "RepositoryIDRequest", "EmptyResult"),
@@ -168,6 +190,10 @@ export const Methods = {
   "conversations.send": method("sendConversation", "SendConversationRequest", "SendConversationResult"),
   "conversations.stop": method("stopConversation", "ConversationRequest", "StopConversationResult"),
   "providers.list": method("listProviders", "EmptyRequest", "ListProvidersResult"),
+  "agents.list": method("listAgents", "EmptyRequest", "ListAgentsResult"),
+  "agents.add": method("addAgent", "AddAgentRequest", "AgentResult"),
+  "agents.remove": method("removeAgent", "AgentEndpointRequest", "EmptyResult"),
+  "agents.conversations": method("listAgentConversations", "AgentEndpointRequest", "ListAgentConversationsResult"),
   "logs.list": method("getLogs", "GetLogsRequest", "GetLogsResult"),
   "debug.composer.formatting": method("getComposerFormatting", "EmptyRequest", "ComposerFormattingResult"),
   "debug.repositories.saveGate": method("repositoryGate", "RepositoryGateRequest", "RepositorySaveGateResult"),
@@ -204,7 +230,7 @@ export const RequestBatchSchema = A(RequestSchema, { $id: "RequestBatch", minIte
 export const ResponseBatchSchema = A(ResponseSchema, { $id: "ResponseBatch", minItems: 1 });
 
 export type MethodName = keyof typeof Methods;
-export type HostDescription = Static<typeof Schemas.HostDescription>;
-export type HostConversationRow = Static<typeof Schemas.ConversationRow>;
+export type ProfileDescription = Static<typeof Schemas.ProfileDescription>;
+export type ConversationRow = Static<typeof Schemas.ConversationRow>;
 export type SendConversationResult = Static<typeof Schemas.SendConversationResult>;
 export type ConversationOutcome = SendConversationResult["outcome"];

@@ -84,31 +84,38 @@ struct ConversationMapView<Fallback: View>: View {
     let source: String
     let accessibilityIdentifier: String
     @ViewBuilder let fallback: () -> Fallback
+    private let map: ConversationMap?
+
+    init(source: String, accessibilityIdentifier: String, @ViewBuilder fallback: @escaping () -> Fallback) {
+        self.source = source
+        self.accessibilityIdentifier = accessibilityIdentifier
+        self.fallback = fallback
+        map = ConversationMap.decode(source)
+    }
 
     @State private var expanded = false
     @State private var outcomes: [Int: ConversationMapDirections.Outcome] = [:]
     @Namespace private var zoom
 
     var body: some View {
-        if let map = ConversationMap.decode(source) {
+        if let map {
             VStack(spacing: 0) {
                 header(map)
                 Divider()
-                Button(action: { expand(map) }) {
-                    Map(initialPosition: map.overview, interactionModes: []) {
-                        ConversationMapRoutes(outcomes: outcomes)
-                        ForEach(map.markers.indices, id: \.self) { index in
-                            Marker(map.markers[index].title, coordinate: map.markers[index].coordinate)
-                                .tint(Theme.Colors.primary.dynamic)
-                        }
+                Map(initialPosition: map.overview, interactionModes: [.pan, .zoom, .rotate]) {
+                    ConversationMapRoutes(outcomes: outcomes)
+                    ForEach(Array(map.markers.enumerated()), id: \.offset) { _, marker in
+                        Marker(marker.title, coordinate: marker.coordinate)
+                            .tint(Theme.Colors.primary.dynamic)
                     }
-                    .mapStyle(.standard(pointsOfInterest: .excludingAll))
-                    .allowsHitTesting(false)
-                    .frame(height: 220)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .mapStyle(.standard(pointsOfInterest: .excludingAll))
+                .frame(height: 220)
+                .simultaneousGesture(TapGesture().onEnded { expand(map) })
+                .accessibilityElement()
+                .accessibilityAddTraits(.isButton)
                 .accessibilityLabel("Open map, \(map.summary)")
+                .accessibilityAction { expand(map) }
                 .accessibilityIdentifier("\(accessibilityIdentifier).map")
             }
             .background(Theme.Colors.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))

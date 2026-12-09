@@ -3,17 +3,8 @@ import AVFAudio
 import UIKit
 import WebKit
 import PhotosUI
-import QuickLook
 import UniformTypeIdentifiers
 import StoreKit
-
-private struct SidebarScrollLockModifier: ViewModifier {
-    @Environment(\.sidebarInteraction) private var sidebarInteraction
-
-    func body(content: Content) -> some View {
-        content.scrollDisabled(sidebarInteraction.dragActive)
-    }
-}
 
 private struct DelayedActivityKey: Equatable {
     let conversationID: UUID
@@ -22,24 +13,11 @@ private struct DelayedActivityKey: Equatable {
 }
 
 struct ConversationPage: View {
-    private enum SendHandoff: Equatable {
-        case idle
-        case waitingForAnchor(submissionID: UUID, origin: CGPoint)
-        case positioned(submissionID: UUID, offset: CGFloat, anchorTop: CGFloat, origin: CGPoint)
-        case animating(UUID)
-
-        var origin: CGPoint? {
-            switch self {
-            case .waitingForAnchor(_, let origin), .positioned(_, _, _, let origin): origin
-            case .idle, .animating: nil
-            }
-        }
-    }
-
     let conversation: Conversation
     let historyOpenRequestID: UUID
     let isCurrentConversation: () -> Bool
     let allowsReviewRequest: Bool
+    let hidesTranscript: Bool
     let composerFocusRequestID: UUID?
     let onComposerFocusRequestHandled: (UUID) -> Void
     let onShowSidebar: () -> Void
@@ -54,10 +32,12 @@ struct ConversationPage: View {
     let onInitialTranscriptPresented: () -> Void
     @Environment(ServiceManager.self) private var serviceManager
     private var providerRegistry: ProviderRegistry { .shared }
-    private var isModelConfigured: Bool { providerRegistry.defaultModel != nil }
+    private var hasLocalDefaultModel: Bool { providerRegistry.defaultModel != nil }
+
+    private var isModelConfigured: Bool { conversation.remoteAgent != nil || hasLocalDefaultModel }
 
     private var modelAccessNeedsAttention: Bool {
-        providerRegistry.client(id: conversation.modelSelection.providerID) == nil
+        conversation.remoteAgent == nil && providerRegistry.client(id: conversation.modelSelection.providerID) == nil
     }
 
     @State var composer = ConversationComposerModel()
@@ -65,23 +45,45 @@ struct ConversationPage: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.requestReview) private var requestReview
     @State private var latestSubmissionID: UUID?
-    @State private var sendHandoff = SendHandoff.idle
+    @State private var sendHandoff = ConversationSendHandoff.idle
     @State private var composerInputFrame = CGRect.zero
-    @State private var submissionFrame = CGRect.null
-    @State private var sendFlightBubble: SendFlight.Bubble?
-    @State private var sendFlightPath: SendFlight.Path?
     @State private var sendTranscriptTail: CGFloat = 0
 
     private var holdsTranscript: Bool {
         switch sendHandoff {
-        case .waitingForAnchor, .positioned: !reduceMotion
+        case .waitingForAnchor(let capture), .positioned(let capture, _, _): risesFromComposer(capture)
         case .idle, .animating: false
         }
     }
+
+    private func risesFromComposer(_ capture: ConversationSendHandoff.Capture) -> Bool {
+        !reduceMotion && !capture.readingHistory
+    }
     @FocusState private var composerFocused: Bool
     @State private var webInputFocused = false
-    @State private var editedBlockID: UUID?
-    @State private var editDraft = AttributedString()
+    private enum MessageEditing: Equatable {
+        case inactive
+        case editing(blockID: UUID, draft: AttributedString)
+
+        var blockID: UUID? {
+            if case .editing(let blockID, _) = self { blockID } else { nil }
+        }
+
+        var draft: AttributedString {
+            if case .editing(_, let draft) = self { draft } else { AttributedString() }
+        }
+    }
+    @State private var messageEditing = MessageEditing.inactive
+    private var editedBlockID: UUID? { messageEditing.blockID }
+    private var editDraft: Binding<AttributedString> {
+        Binding(
+            get: { messageEditing.draft },
+            set: { draft in
+                guard let blockID = messageEditing.blockID else { return }
+                messageEditing = .editing(blockID: blockID, draft: draft)
+            }
+        )
+    }
     @State private var pendingFilePreview: FileItem?
     @State private var navigationFile: FileItem?
     @State private var navigationSkill: SkillDraft?
@@ -89,47 +91,60 @@ struct ConversationPage: View {
     @State private var fileMutation: FileMutation?
     @State private var fileRevision = 0
 
-    private enum ModalPresentation: Identifiable {
+    private enum SheetPresentation: Identifiable {
         case modelPicker
         case serviceDetail(Service)
-        case camera
-        case photos
-        case files
-        case attachment(URL)
         case conversationFiles
+        case conversationUsage
+        case repository(String)
 
         var id: String {
             switch self {
             case .modelPicker: "modelPicker"
             case .serviceDetail(let service): "serviceDetail:\(service.domain)"
+            case .conversationFiles: "conversationFiles"
+            case .conversationUsage: "conversationUsage"
+            case .repository(let root): "repository:\(root)"
+            }
+        }
+    }
+
+    private enum ModalPresentation {
+        case sheet(SheetPresentation)
+        case camera
+        case photos
+        case files
+
+        var id: String {
+            switch self {
+            case .sheet(let sheet): sheet.id
             case .camera: "camera"
             case .photos: "photos"
             case .files: "files"
-            case .attachment(let url): "attachment:\(url.absoluteString)"
-            case .conversationFiles: "conversationFiles"
             }
         }
     }
     @State private var modalPresentation: ModalPresentation?
 
-    private enum AlertPresentation: Identifiable {
+    private enum AlertPresentation: Equatable {
         case deleteConversation
         case branch(UUID)
         case retry(UUID)
 
-        var id: String {
-            switch self {
-            case .deleteConversation: "deleteConversation"
-            case .branch(let id): "branch:\(id)"
-            case .retry(let id): "retry:\(id)"
-            }
+        var deletesConversation: Bool { self == .deleteConversation }
+
+        var branchBlockID: UUID? {
+            if case .branch(let id) = self { id } else { nil }
+        }
+
+        var retryBlockID: UUID? {
+            if case .retry(let id) = self { id } else { nil }
         }
     }
     @State private var alertPresentation: AlertPresentation?
 
     @State private var copiedBlockId: UUID?
     @State private var toast: Toast?
-    @State private var messageFiles: [FileItem] = []
     @State private var choiceInputFocused = false
     @State private var showsDelayedActivity = false
 
@@ -146,6 +161,7 @@ struct ConversationPage: View {
     }
 
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -169,56 +185,43 @@ struct ConversationPage: View {
         )
     }
 
-    private var sheetModal: Binding<ModalPresentation?> {
+    private func presentsAlert(_ matches: @escaping (AlertPresentation) -> Bool) -> Binding<Bool> {
         Binding(
-            get: {
-                switch modalPresentation {
-                case .modelPicker, .serviceDetail, .conversationFiles: modalPresentation
-                default: nil
+            get: { alertPresentation.map(matches) ?? false },
+            set: { presented in
+                if !presented, let alertPresentation, matches(alertPresentation) {
+                    self.alertPresentation = nil
                 }
-            },
-            set: { if $0 == nil { modalPresentation = nil } else { modalPresentation = $0 } }
+            }
         )
     }
 
-    private var fullScreenModal: Binding<ModalPresentation?> {
+    private var sheetPresentation: Binding<SheetPresentation?> {
         Binding(
             get: {
-                switch modalPresentation {
-                case .camera: modalPresentation
-                default: nil
-                }
+                guard case .sheet(let sheet) = modalPresentation else { return nil }
+                return sheet
             },
-            set: { if $0 == nil { modalPresentation = nil } else { modalPresentation = $0 } }
-        )
-    }
-
-    private var serviceDetailPresentation: Binding<Service?> {
-        Binding(
-            get: {
-                guard case .serviceDetail(let service) = modalPresentation else { return nil }
-                return service
-            },
-            set: { service in
-                if let service {
-                    Log.ui.info("ConversationPage.serviceDetailPresent conversation=\(conversation.id) domain=\(service.domain) composerFocused=\(composerFocused)")
-                    composerFocused = false
-                    modalPresentation = .serviceDetail(service)
-                } else if case .serviceDetail = modalPresentation {
+            set: { sheet in
+                if let sheet {
+                    modalPresentation = .sheet(sheet)
+                } else if case .sheet = modalPresentation {
                     modalPresentation = nil
                 }
             }
         )
     }
 
-    private var previewAttachmentURL: Binding<URL?> {
-        Binding(
-            get: {
-                guard case .attachment(let url) = modalPresentation else { return nil }
-                return url
-            },
-            set: { url in modalPresentation = url.map(ModalPresentation.attachment) }
-        )
+    private func presentRepository(_ root: String) {
+        Log.ui.info("ConversationPage.repositoryPresent conversation=\(conversation.id) composerFocused=\(composerFocused)")
+        composerFocused = false
+        modalPresentation = .sheet(.repository(root))
+    }
+
+    private func presentServiceDetail(_ service: Service) {
+        Log.ui.info("ConversationPage.serviceDetailPresent conversation=\(conversation.id) domain=\(service.domain) composerFocused=\(composerFocused)")
+        composerFocused = false
+        modalPresentation = .sheet(.serviceDetail(service))
     }
 
     var body: some View {
@@ -259,7 +262,7 @@ struct ConversationPage: View {
                         }
                 }
         }
-        .background(Theme.Colors.conversationSurface)
+        .background(Theme.Colors.conversationSurface.opacity(horizontalSizeClass == .compact ? 0 : 1))
     }
 
     private var page: some View {
@@ -283,12 +286,22 @@ struct ConversationPage: View {
                 authProbe: authProbe
             )
         }
-        .environment(\.openConversation, onOpenConversation)
+        .environment(\.openConversation, OpenConversationAction(
+            sourceConversationID: conversation.id,
+            perform: onOpenConversation
+        ))
+        .environment(\.conversationRepositories, ConversationRepositories(
+            repositories: conversation.remoteAgent?.repositories ?? [],
+            workingDirectory: conversation.remoteAgent?.cwd ?? conversation.remoteAgent?.folder,
+            open: presentRepository
+        ))
         .environment(\.conversationFileResolver, ConversationFileResolver(
+            conversationID: conversation.id,
             revision: conversation.filesRevision,
-            resolve: { [conversation] path in await conversation.messageFile(path: path) },
-            read: { [conversation] path in
-                try await conversation.fileBackend(operation: "read", path: path, arguments: .object([:]))
+            resolve: { [weak conversation] path in await conversation?.messageFile(path: path) },
+            read: { [weak conversation] path in
+                guard let conversation else { throw CancellationError() }
+                return try await conversation.fileBackend(operation: "read", path: path, arguments: .object([:]))
             }
         ))
     }
@@ -316,21 +329,23 @@ struct ConversationPage: View {
             sourceBlockIDs: requestedSourceIDs,
             dockClearance: dockClearance
         )
+            .opacity(hidesTranscript ? 0 : 1)
             .toast($toast, accessibilityIdentifier: A11yID.ConversationControls.toast)
             .onChange(of: endedHandoffCount) { old, new in
                 guard new > old else { return }
                 viewportLayout.holdAnchorFloor(scroller.anchorContentHeight)
+                Log.ui.info("ConversationUX.floor conversation=\(conversation.id) phase=hold endedHandoffs=\(new) anchorContent=\(Int(scroller.anchorContentHeight)) floor=\(Int(viewportLayout.anchorFloor)) contentFloor=\(Int(viewportLayout.contentFloorHeight))")
             }
             .task(id: MessageFilesKey(conversation: conversation.id, blocks: conversation.transcriptBlockCount,
                                       isBusy: conversation.isBusy, files: conversation.filesRevision)) {
                 guard !conversation.isBusy else { return }
-                messageFiles = await conversation.messageFiles()
+                await conversation.refreshMessageFiles()
             }
             .safeAreaBar(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     pageTopBar(blockCount: totalBlockCount)
                     if modelAccessNeedsAttention {
-                        ConversationModelAccessNotice { modalPresentation = .modelPicker }
+                        ConversationModelAccessNotice { modalPresentation = .sheet(.modelPicker) }
                     }
                 }
             }
@@ -341,7 +356,7 @@ struct ConversationPage: View {
                 }
             }
             .onChange(of: conversation.notice, initial: true) { previous, notice in
-                if case .error(let message) = notice {
+                if case .outsideTurn(let message) = notice {
                     toast = Toast(message: message, role: .error)
                 } else if previous.errorMessage != nil, toast?.role == .error {
                     toast = nil
@@ -365,7 +380,6 @@ struct ConversationPage: View {
                     if mountsComposer {
                         composerDock(
                             isConversationEmpty: conversation.canChangeRetention && blocks.isEmpty,
-                            totalBlockCount: totalBlockCount,
                             floatsTopStrip: floatsTopStrip
                         )
                         .frame(height: webInputFocused ? 0 : nil, alignment: .bottom)
@@ -373,7 +387,7 @@ struct ConversationPage: View {
                         .allowsHitTesting(!webInputFocused)
                         .accessibilityHidden(webInputFocused)
                     } else if let dockedPrompt {
-                        promptDock(dockedPrompt, totalBlockCount: totalBlockCount)
+                        promptDock(dockedPrompt)
                     }
                 }
                 .frame(maxWidth: Theme.ContainerWidth.readable)
@@ -385,22 +399,22 @@ struct ConversationPage: View {
                     scroller.promptWillChange(to: id)
                 }
                 .animation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0), value: dockedPrompt?.id)
+                .animation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0), value: mountsComposer)
                 .transaction(value: dockedPrompt?.id) { transaction in
                     transaction.addAnimationCompletion(criteria: .logicallyComplete) {
                         scroller.promptDidChange(to: dockedPrompt?.id)
                     }
                 }
         }
-        .background(Theme.Colors.conversationSurface)
+        .background(Theme.Colors.conversationSurface.opacity(horizontalSizeClass == .compact ? 0 : 1))
+        .containerBackground(Theme.Colors.conversationSurface.opacity(horizontalSizeClass == .compact ? 0 : 1), for: .navigation)
         .background(ConversationWebInputFocus(isFocused: $webInputFocused))
-        .overlay(alignment: .bottom) {
-            if !showsComposer, dockedPrompt == nil, scroller.showsJumpButton {
-                ScrollToBottomButton(composerButtonSize: composerButtonSize) {
-                    transcriptWindow.showLatest(total: totalBlockCount)
-                    DispatchQueue.main.async { scroller.rideToBottom() }
+        .overlay(alignment: .bottomTrailing) {
+            if !showsComposer, dockedPrompt == nil {
+                ScrollToBottomButton(isPresented: scroller.showsJumpButton, composerButtonSize: composerButtonSize) {
+                    scroller.rideToBottom()
                 }
                     .padding(.bottom, Theme.Spacing.md)
-                    .transition(.opacity)
             }
         }
         .overlay(alignment: .bottom) {
@@ -413,15 +427,24 @@ struct ConversationPage: View {
                 slashPickerOverlay(floatsTopStrip: floatsTopStrip)
             }
         }
-        .overlay { sendFlightOverlay }
+        .overlay(alignment: .bottom) {
+            if showsComposer, editedBlockID == nil {
+                ComposerWebsitePicker(
+                    composer: composer,
+                    isFocused: composerFocused,
+                    composerHeight: effectiveComposerHeight(floatsTopStrip: floatsTopStrip),
+                    onSelect: selectWebsiteSuggestion
+                )
+            }
+        }
         let observedTranscript = composedTranscript
         .onChange(of: speechInput.notice) { _, message in
             guard let message else { return }
-            toast = Toast(message: message, duration: 5)
+            toast = message
             speechInput.notice = nil
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { speechInput.interrupt() }
+            if phase != .active { speechInput.interrupt(reason: "scenePhase") }
         }
         .onChange(of: reviewRequestMilestone, initial: true) { _, milestone in
             guard let milestone, reviewRequestMilestone == milestone,
@@ -435,8 +458,7 @@ struct ConversationPage: View {
             Log.ui.info("ConversationUX.webInput conversation=\(conversation.id) focused=\(focused)")
         }
         .onChange(of: ObjectIdentifier(conversation)) { _, _ in
-            sendHandoff = .idle
-            scroller.cancelSendHandoff()
+            resetSendHandoff()
             speechInput.cancel(reason: "conversationChanged")
             cancelEditing(reason: "conversationChanged", keepFocus: false)
         }
@@ -444,22 +466,23 @@ struct ConversationPage: View {
             if blockID == nil {
                 ClientAutomation.setEditDraft = nil
             } else {
-                ClientAutomation.setEditDraft = { editDraft = AttributedString($0) }
+                ClientAutomation.setEditDraft = { editDraft.wrappedValue = AttributedString($0) }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
-            speechInput.interrupt()
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
+            guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            speechInput.interrupt(reason: "audioInterruption")
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in
-            speechInput.interrupt()
+            speechInput.interrupt(reason: "mediaServicesReset")
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { notification in
             guard let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
                   reason == .oldDeviceUnavailable || reason == .newDeviceAvailable else { return }
-            speechInput.interrupt()
+            speechInput.interrupt(reason: reason == .newDeviceAvailable ? "routeNewDevice" : "routeOldDeviceUnavailable")
         }
-        .quickLookPreview(previewAttachmentURL)
         .onAppear {
             ClientAutomation.composer = composer
         }
@@ -481,6 +504,9 @@ struct ConversationPage: View {
                 toast = Toast(message: msg)
             }
         }
+        .task(id: conversation.id) {
+            await conversation.pruneRemoteRepositories()
+        }
         .task(id: authProbe?.id) {
             await resolveLoginControl(authProbe)
         }
@@ -493,11 +519,11 @@ struct ConversationPage: View {
         }
         return serviceObservedTranscript
         .toolbar(.hidden, for: .navigationBar)
-        .sheet(item: sheetModal, onDismiss: sheetDidDismiss) { presented in
+        .sheet(item: sheetPresentation, onDismiss: sheetDidDismiss) { presented in
             Group {
                 switch presented {
                 case .modelPicker:
-                    ModelPickerSheet(conversation: conversation)
+                    AgentPickerSheet(conversation: conversation)
                         .presentationDetents([.medium, .large])
                 case .serviceDetail(let service):
                     NavigationStack {
@@ -520,58 +546,58 @@ struct ConversationPage: View {
                         Log.ui.info("ConversationPage.filePreview select conversation=\(conversation.id) filename=\(file.fileName)")
                     }
                     .presentationDetents([.medium, .large])
-                case .camera, .photos, .files, .attachment:
-                    EmptyView()
+                case .conversationUsage:
+                    ConversationUsageSheet(conversation: conversation)
+                        .presentationDetents([.medium, .large])
+                case .repository(let root):
+                    GitRepositorySheet(conversation: conversation, root: root)
+                        .presentationDetents([.medium, .large])
                 }
             }
             .presentationDragIndicator(.visible)
             .presentationBackground(Theme.Colors.background)
         }
-        .fullScreenCover(item: fullScreenModal, onDismiss: sheetDidDismiss) { presented in
-            switch presented {
-            case .camera:
-                CameraPicker { image in
-                    if let image { ingestCameraImage(image) }
-                }
-                .ignoresSafeArea()
-            case .modelPicker, .serviceDetail, .photos, .files, .attachment, .conversationFiles:
-                EmptyView()
+        .fullScreenCover(isPresented: isPresenting(.camera), onDismiss: sheetDidDismiss) {
+            CameraPicker { image in
+                if let image { ingestCameraImage(image) }
             }
+            .ignoresSafeArea()
         }
-        .alert(item: $alertPresentation) { presented in
-            switch presented {
-            case .deleteConversation:
-                Alert(
-                    title: Text("Delete this conversation?"),
-                    message: Text("This removes the conversation from your history. This can't be undone."),
-                    primaryButton: .cancel(),
-                    secondaryButton: .destructive(Text("Delete")) {
-                        Log.ui.info("ConversationPage.deleteConversation conversation=\(conversation.id) blocks=\(conversation.transcript.count)")
-                        conversation.cancelAll()
-                        onDeleteConversation()
-                    }
-                )
-            case .branch(let id):
-                Alert(
-                    title: Text("Branch into a new conversation?"),
-                    message: Text("Forks this conversation at this reply and switches to the new one. The original stays put."),
-                    primaryButton: .cancel(),
-                    secondaryButton: .default(Text("Branch")) {
-                        Log.ui.info("ConversationPage.branch conversation=\(conversation.id) atBlock=\(id)")
-                        onBranch(id)
-                    }
-                )
-            case .retry(let id):
-                Alert(
-                    title: Text("Regenerate this reply?"),
-                    message: Text("Creates a new branch from this prompt. The original conversation is kept."),
-                    primaryButton: .cancel(),
-                    secondaryButton: .destructive(Text("Regenerate")) {
-                        Log.ui.info("ConversationPage.retry conversation=\(conversation.id) atBlock=\(id)")
-                        latestSubmissionID = conversation.retry(at: id)?.id
-                    }
-                )
+        .alert("Delete this conversation?", isPresented: presentsAlert(\.deletesConversation)) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                Log.ui.info("ConversationPage.deleteConversation conversation=\(conversation.id) blocks=\(conversation.transcript.count)")
+                conversation.cancelAll()
+                onDeleteConversation()
             }
+        } message: {
+            Text("This removes the conversation from your history. This can't be undone.")
+        }
+        .alert(
+            "Branch into a new conversation?",
+            isPresented: presentsAlert { $0.branchBlockID != nil },
+            presenting: alertPresentation?.branchBlockID
+        ) { id in
+            Button("Cancel", role: .cancel) {}
+            Button("Branch") {
+                Log.ui.info("ConversationPage.branch conversation=\(conversation.id) atBlock=\(id)")
+                onBranch(id)
+            }
+        } message: { _ in
+            Text("Forks this conversation at this reply and switches to the new one. The original stays put.")
+        }
+        .alert(
+            "Regenerate this reply?",
+            isPresented: presentsAlert { $0.retryBlockID != nil },
+            presenting: alertPresentation?.retryBlockID
+        ) { id in
+            Button("Cancel", role: .cancel) {}
+            Button("Regenerate", role: .destructive) {
+                Log.ui.info("ConversationPage.retry conversation=\(conversation.id) atBlock=\(id)")
+                Task { anchorSubmission(await conversation.retry(at: id)?.id) }
+            }
+        } message: { _ in
+            Text("Creates a new branch from this prompt. The original conversation is kept.")
         }
         .fileMutationAlerts(
             $fileMutation,
@@ -582,7 +608,7 @@ struct ConversationPage: View {
             isPresented: isPresenting(.photos),
             selection: $photoPickerItems,
             maxSelectionCount: 10,
-            matching: .images
+            matching: .any(of: [.images, .videos])
         )
         .onChange(of: photoPickerItems) { _, items in
             guard !items.isEmpty else { return }
@@ -592,7 +618,7 @@ struct ConversationPage: View {
         }
         .fileImporter(
             isPresented: isPresenting(.files),
-            allowedContentTypes: [.pdf, .image, .plainText, .sourceCode, .json, .commaSeparatedText],
+            allowedContentTypes: [.pdf, .image, .movie, .plainText, .sourceCode, .json, .commaSeparatedText],
             allowsMultipleSelection: true
         ) { result in
             switch result {
@@ -609,12 +635,15 @@ struct ConversationPage: View {
             conversation: conversation,
             blockCount: blockCount,
             hasFiles: !conversationFiles.isEmpty,
-            showsModelPicker: isModelConfigured,
+            parent: conversation.parentID.map { parentID in
+                ConversationAgentButton.Parent(title: parentTitle) { onOpenConversation(parentID) }
+            },
             iconButtonSize: iconButtonSize,
             onShowSidebar: onShowSidebar,
             onToggleTemporary: onToggleTemporary,
-            onPickModel: { modalPresentation = .modelPicker },
-            onShowFiles: { modalPresentation = .conversationFiles },
+            onPickModel: { modalPresentation = .sheet(.modelPicker) },
+            onShowFiles: { modalPresentation = .sheet(.conversationFiles) },
+            onShowUsage: { modalPresentation = .sheet(.conversationUsage) },
             onCopyTranscript: { copyTranscript(blockCount: blockCount) },
             onDeleteConversation: { alertPresentation = .deleteConversation }
         )
@@ -676,6 +705,12 @@ struct ConversationPage: View {
         composer.discardDraft()
         sendTranscriptTail = scroller.transcriptTail
         holdForSend(conversation.enqueuePage(url))
+    }
+
+    private func selectWebsiteSuggestion(_ site: String) {
+        guard let url = WebBrowserView.url(from: site) else { return }
+        Log.ui.info("ConversationPage.websiteSuggestion conversation=\(conversation.id) site=\(site)")
+        openWebsite(url)
     }
 
     private func effectiveComposerHeight(floatsTopStrip: Bool) -> CGFloat {
@@ -743,11 +778,9 @@ struct ConversationPage: View {
         return switch conversation.activity {
         case .running(.thinking):
             conversation.thinkingActivity == nil
-        case .running(.awaiting(_)):
-            activeInteraction == nil
         case .running(.streaming):
             showsDelayedActivity
-        case .idle:
+        case .running(.awaiting), .idle:
             false
         }
     }
@@ -766,9 +799,21 @@ struct ConversationPage: View {
         }
     }
 
+    private var childConversations: [ChildConversationSnapshot] {
+        conversation.conversationManager?.children(of: conversation) ?? []
+    }
+
+    private var parentTitle: String? {
+        conversation.parentID.flatMap { conversation.conversationManager?.summary($0)?.displayTitle }
+    }
+
+    private func deleteChild(_ id: UUID) {
+        _ = conversation.conversationManager?.delete(id)
+    }
+
     private var conversationFiles: [FileItem] {
         var seen = Set<String>()
-        return (messageFiles + conversation.referencedFiles).filter { seen.insert($0.fileName.lowercased()).inserted }
+        return (conversation.folderFiles + conversation.messageFiles + conversation.referencedFiles).filter { seen.insert($0.fileName.lowercased()).inserted }
     }
 
     private struct MessageFilesKey: Equatable {
@@ -805,7 +850,8 @@ struct ConversationPage: View {
         MessageControls(
             onCopy: { text in copyMessage(text, blockId: sourceBlockID) },
             isCopied: copiedBlockId == sourceBlockID,
-            canMutate: !conversation.isBusy && !conversation.isTemporary,
+            canMutate: !conversation.isBusy && !conversation.isTemporary && conversation.remoteAgent == nil,
+            canBranch: conversation.remoteAgent == nil,
             onBranch: { alertPresentation = .branch(sourceBlockID) },
             onRetry: { alertPresentation = .retry(sourceBlockID) },
             onEdit: {
@@ -845,23 +891,6 @@ struct ConversationPage: View {
                         .transition(.opacity)
                 }
             }
-        case .startedConversation(let id, let title):
-            Button { onOpenConversation(id) } label: {
-                HStack(spacing: Theme.Spacing.md) {
-                    Image(systemName: "bubble.left.and.bubble.right")
-                    Text(title)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.right")
-                }
-                .font(Theme.Fonts.bodyMd)
-                .foregroundStyle(Theme.Colors.onSurface)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .modifier(ConversationInteractiveRowSurface())
-            .accessibilityIdentifier("conversation.message.startedConversation.\(id.uuidString)")
-            .padding(.horizontal, 4)
         case .serviceControl(let control, let interactionID):
             ConversationServiceControlBlock(
                 control: control,
@@ -870,7 +899,7 @@ struct ConversationPage: View {
                 prepareServiceControl: prepareServiceControl
             )
                 .padding(.horizontal, 4)
-        case .userText, .userSkill, .agentContent, .thinking, .contextCompaction:
+        case .userText, .userSkill, .agentContent, .agentFiles, .thinking, .contextCompaction:
             transcriptContentBlock(block, latestCanvasBlockIDs: latestCanvasBlockIDs)
         }
     }
@@ -887,13 +916,11 @@ struct ConversationPage: View {
 
     private func composerBlock(
         isConversationEmpty: Bool,
-        floatsTopStrip: Bool,
-        isEmbedded: Bool
+        floatsTopStrip: Bool
     ) -> some View {
         inputBar(
             isConversationEmpty: isConversationEmpty,
-            floatsTopStrip: floatsTopStrip,
-            isEmbedded: isEmbedded
+            floatsTopStrip: floatsTopStrip
         )
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                 guard viewportLayout.measureComposerHeight(height) else { return }
@@ -912,17 +939,18 @@ struct ConversationPage: View {
         return BlockView(
             block: block,
             isLatestCanvas: isLatestCanvas,
-            isStreamingTail: conversation.isBusy && isTail,
+            isStreamingTail: conversation.isStreamingText && isTail,
             conversationID: conversation.id,
             browserPageMount: browserPageMount,
             isThinkingTail: block.isLiveThinking,
+            remoteLinkLabel: block.isLiveThinking ? conversation.remoteLinkLabel : nil,
             allowsLoader: sendHandoff == .idle,
             controls: messageControls(
                 sourceBlockID: block.sourceBlockID,
                 editableBlock: editableBlock(block)
             ),
             fileControls: fileControls,
-            onOpenAttachment: { file, sourceID in openAttachment(file, sourceID: sourceID) },
+            onOpenAttachment: { openAttachment($0) },
             onOpenSkill: { openSkill($0) },
             onOpenLink: { openLink($0) }
         )
@@ -935,14 +963,16 @@ struct ConversationPage: View {
             kind = .userText(text, attachments: attachments)
         case .userSkill(let invocation, let attachments):
             kind = .userSkill(invocation, attachments: attachments)
-        case .agentContent, .startedConversation, .thinking, .contextCompaction, .serviceControl, .responseFooter:
+        case .agentContent, .agentFiles, .thinking, .contextCompaction, .serviceControl, .responseFooter:
             return nil
         }
         return Block(id: block.sourceBlockID, createdAt: block.createdAt, kind: kind)
     }
 
     private func isEndedHandoff(_ block: ConversationBlock) -> Bool {
-        guard case .agentContent(.serviceInspector(let link)) = block.kind, link.isHandoff == true else { return false }
+        guard case .agentContent(.serviceInspector(let link)) = block.kind else { return false }
+        if link.domain == BrowserFunctionCatalog.publicNamespace { return true }
+        guard link.isHandoff == true else { return false }
         guard let pageID = link.pageID, let service = serviceManager.inspectionService(domain: link.domain) else { return true }
         return !service.isHandoffActive(pageID: pageID)
     }
@@ -955,6 +985,8 @@ struct ConversationPage: View {
         recordsTail: Bool = false
     ) -> some View {
         let measuresTail = recordsTail && sendHandoff == .idle
+        let earlierAnchorID = scroller.earlierRevealAnchorID
+        let windowStart = transcriptWindow.firstOrdinal(in: conversation.blockOrdinals)
         let row = conversationBlockHost(block, latestCanvasBlockIDs: latestCanvasBlockIDs)
             .padding(.top, block.spacingBefore)
             .onGeometryChange(for: CGFloat?.self) {
@@ -962,6 +994,16 @@ struct ConversationPage: View {
             } action: {
                 guard let bottom = $0 else { return }
                 scroller.transcriptTail = bottom
+            }
+            .onGeometryChange(for: ConversationViewportController.BlockFrame?.self) { geometry in
+                let viewport = geometry.bounds(of: .scrollView(axis: .vertical))
+                guard block.id == earlierAnchorID || viewport?.intersects(CGRect(origin: .zero, size: geometry.size)) == true else { return nil }
+                return ConversationViewportController.BlockFrame(
+                    rect: geometry.frame(in: .scrollView(axis: .vertical)),
+                    windowStart: windowStart
+                )
+            } action: {
+                scroller.measureBlock(block.id, frame: $0)
             }
 
         if identified {
@@ -993,7 +1035,7 @@ struct ConversationPage: View {
                 .id("__stopped")
                 .padding(.top, ConversationTranscriptMetrics.blockSpacing)
         case .failed(let message):
-            TurnEndingCard.failed(message: message, onRetry: failedTurnRetry)
+            TurnEndingCard.failed(message: message, onRetry: failedTurnRetry, onLogin: failedTurnLogin)
                 .id("__failed")
                 .padding(.top, ConversationTranscriptMetrics.blockSpacing)
         case nil:
@@ -1001,11 +1043,37 @@ struct ConversationPage: View {
         }
     }
 
+    @ViewBuilder
+    private var followIntentRows: some View {
+        if !conversation.isBusy, conversation.turnEnding == nil, !conversation.followIntents.isEmpty {
+            FollowIntentList(intents: conversation.followIntents, onSelect: sendFollowIntent)
+                .id("__followIntents")
+                .transition(.opacity)
+        }
+    }
+
+    private func sendFollowIntent(_ intent: FollowIntent) {
+        guard ensureModelAccess() else { return }
+        prepareComposerSubmission()
+        sendTranscriptTail = scroller.transcriptTail
+        let receipt = conversation.enqueue(intent.message)
+        holdForSend(receipt)
+        Log.ui.info("ConversationPage.followIntent send conversation=\(conversation.id) submission=\(receipt.id) chars=\(intent.message.count)")
+    }
+
     private var stoppedTurnResume: (() -> Void)? {
         guard isModelConfigured else { return nil }
         return {
             Log.ui.info("ConversationPage.resumeStopped conversation=\(conversation.id)")
-            latestSubmissionID = conversation.enqueue(L10n.string("Continue", comment: "Message sent when the user resumes a stopped conversation reply.")).id
+            anchorSubmission(conversation.enqueue(L10n.string("Continue", comment: "Message sent when the user resumes a stopped conversation reply.")).id)
+        }
+    }
+
+    private var failedTurnLogin: (() -> Void)? {
+        guard case .failed = conversation.turnEnding, let account = conversation.localSubscriptionAccount, !account.isSignedIn else { return nil }
+        return {
+            Log.ui.info("ConversationPage.loginFailed conversation=\(conversation.id) provider=\(conversation.modelSelection.providerID)")
+            modalPresentation = .sheet(.modelPicker)
         }
     }
 
@@ -1014,7 +1082,10 @@ struct ConversationPage: View {
         return {
             guard !conversation.isBusy, case .failed = conversation.turnEnding else { return }
             Log.ui.info("ConversationPage.retryFailed conversation=\(conversation.id)")
-            latestSubmissionID = conversation.enqueue(L10n.string("Continue", comment: "Message sent when the user resumes a stopped conversation reply.")).id
+            guard let receipt = conversation.retryFailedTurn() else { return }
+            if conversation.anchor(forSubmissionID: receipt.id) != nil {
+                anchorSubmission(receipt.id)
+            }
         }
     }
 
@@ -1022,8 +1093,9 @@ struct ConversationPage: View {
     private func queuedRow(_ queued: Conversation.QueuedMessage, identified: Bool = true) -> some View {
         let row = QueuedBubble(
             message: queued,
-            onOpenAttachment: { file, sourceID in openAttachment(file, sourceID: sourceID) },
-            onOpenSkill: { openSkill($0) }
+            onOpenAttachment: { openAttachment($0) },
+            onOpenSkill: { openSkill($0) },
+            onEdit: { editQueued() }
         ) { conversation.cancelQueued(queued.id) }
             .transition(.opacity)
             .padding(.top, ConversationTranscriptMetrics.blockSpacing)
@@ -1054,16 +1126,19 @@ struct ConversationPage: View {
         GeometryReader { outer in
             ScrollView {
                 transcriptRows(
-                    blocks: blocks,
                     renderedBlocks: blocks,
                     latestCanvasBlockIDs: latestCanvasBlockIDs,
                     scrollToTurn: { id in
                         await anchorBecameReady(
                             id,
-                            anchorTop: outer.frame(in: .global).minY
+                            anchorTop: outer.frame(in: .global).minY,
+                            sourceBlockIDs: sourceBlockIDs,
+                            sourceStart: sourceRange.lowerBound,
+                            total: totalBlockCount
                         )
                     }
                 )
+                .environment(\.conversationViewport, scroller)
             }
             .overlayPreferenceValue(LivePageCardAnchorKey.self) { anchors in
                 ConversationInlineServicePages(
@@ -1087,9 +1162,16 @@ struct ConversationPage: View {
             }
             .onScrollPhaseChange { old, new in
                 scroller.phaseChanged(from: old, to: new)
-                guard new == .idle, transcriptWindow.hasEarlier, scroller.beginEarlierReveal(after: old) else { return }
-                transcriptWindow.revealEarlier()
-                logTranscriptWindow(reason: "earlier", total: totalBlockCount)
+                guard new == .idle else { return }
+                if transcriptWindow.hasEarlier(in: conversation.blockOrdinals) {
+                    revealEarlier(after: old)
+                } else if old.isUserDriven, case .partial = conversation.history {
+                    Task {
+                        await conversation.loadOlderHistory()
+                        logTranscriptWindow(reason: "older", total: conversation.transcriptBlockCount)
+                        revealEarlier(after: old)
+                    }
+                }
             }
             .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.01) {
                 scroller.visibleTargetsChanged($0)
@@ -1114,22 +1196,26 @@ struct ConversationPage: View {
                 }
             })
             .onChange(of: totalBlockCount) { _, total in
-                transcriptWindow.reconcile(total: total)
+                transcriptWindow.reconcile(conversation.blockOrdinals)
                 logTranscriptWindow(reason: "blocks", total: total)
+            }
+            .onChange(of: blocks.map(\.id)) { _, ids in
+                scroller.blocksChanged(ids)
             }
             .onChange(of: conversation.isBusy) { _, busy in
                 logTranscriptWindow(reason: busy ? "busy" : "settled", total: totalBlockCount)
             }
             .onChange(of: latestSubmissionID) { _, new in
                 guard new != nil else { return }
-                transcriptWindow.reconcile(total: totalBlockCount)
+                transcriptWindow.reconcile(conversation.blockOrdinals)
             }
             .onChange(of: submissionAnchor) { old, new in
                 guard old != new, let new else { return }
                 transcriptWindow.anchor(
                     on: new.id,
                     in: sourceBlockIDs,
-                    startingAt: sourceRange.lowerBound
+                    startingAt: conversation.blockOrdinals.lowerBound + sourceRange.lowerBound,
+                    blocks: conversation.blockOrdinals
                 )
                 logTranscriptWindow(reason: "submissionAnchor", total: totalBlockCount)
             }
@@ -1176,16 +1262,16 @@ struct ConversationPage: View {
     }
 
     private func openTranscriptAtBottom(total: Int) {
+        releaseAnchorFloor(reason: "open")
         hasOpenedTranscript = true
-        latestSubmissionID = nil
-        sendHandoff = .idle
-        transcriptWindow.open(total: total)
-        Log.ui.info("ConversationUX.lifecycle conversation=\(conversation.id) phase=viewportOpening target=bottom range=\(transcriptWindow.range.lowerBound)..<\(transcriptWindow.range.upperBound) total=\(total) anchor=\(submissionAnchor?.id.uuidString ?? "none") scale=\(displayScale) dynamicType=\(String(describing: dynamicTypeSize)) reduceMotion=\(reduceMotion) reduceTransparency=\(reduceTransparency)")
+        anchorSubmission(nil)
+        transcriptWindow.open(conversation.blockOrdinals)
+        let range = transcriptWindow.range(in: conversation.blockOrdinals)
+        Log.ui.info("ConversationUX.lifecycle conversation=\(conversation.id) phase=viewportOpening target=bottom range=\(range.lowerBound)..<\(range.upperBound) total=\(total) anchor=\(submissionAnchor?.id.uuidString ?? "none") scale=\(displayScale) dynamicType=\(String(describing: dynamicTypeSize)) reduceMotion=\(reduceMotion) reduceTransparency=\(reduceTransparency)")
         scroller.openAtBottom(conversationID: "\(conversation.id)", onSettled: onInitialTranscriptPresented)
     }
 
     private func transcriptRows(
-        blocks: [ConversationBlock],
         renderedBlocks: [ConversationBlock],
         latestCanvasBlockIDs: [URL: UUID],
         scrollToTurn: @escaping (TurnID) async -> Void
@@ -1198,7 +1284,7 @@ struct ConversationPage: View {
                     isModelConfigured: isModelConfigured,
                     isTemporary: conversation.isTemporary,
                     layout: viewportLayout,
-                    onChooseModel: { modalPresentation = .modelPicker }
+                    onChooseModel: { modalPresentation = .sheet(.modelPicker) }
                 )
             }
             earlierWindowBoundary
@@ -1211,12 +1297,14 @@ struct ConversationPage: View {
                 if let queued = anchoredQueuedMessage {
                     activityRow(blocks: renderedBlocks)
                     turnEndingRow
+                    followIntentRows
                     ForEach(conversation.queuedMessages.filter { $0.id != queued.id }) { queued in
                         queuedRow(queued)
                     }
                 } else if !hasAnchor {
                     activityRow(blocks: renderedBlocks)
                     turnEndingRow
+                    followIntentRows
                     queuedRows
                 }
             }
@@ -1244,32 +1332,31 @@ struct ConversationPage: View {
                         }
                         activityRow(blocks: renderedBlocks)
                         turnEndingRow
+                        followIntentRows
                         queuedRows
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                     scroller.measureAnchorContent($0)
                 }
-                .environment(\.sendFlight, sendFlight)
-                .coordinateSpace(.named(SendFlight.coordinateSpace))
                 .offset(y: sendRiseOffset)
-                .opacity(sendRiseOpacity)
+                .animation(reduceMotion ? nil : ConversationSendHandoff.reveal) { $0.opacity(sendRiseOpacity) }
                 .modifier(ViewportFloorFrame(layout: viewportLayout, includesAnchorFloor: true))
                 .id(submissionID)
                 .onGeometryChange(for: CGRect?.self) { geometry in
-                    guard case .waitingForAnchor(let id, _) = sendHandoff, id == submissionID else { return nil }
+                    guard case .waitingForAnchor(let capture) = sendHandoff, capture.submissionID == submissionID else { return nil }
                     return geometry.frame(in: .global)
                 } action: { frame in
                     guard let frame, latestSubmissionID == submissionID else { return }
-                    submissionFrame = frame
+                    sendHandoff.measure(frame: frame, submissionID: submissionID)
                 }
                 .onGeometryChange(for: CGFloat?.self) { geometry in
-                    guard case .positioned(let id, _, _, _) = sendHandoff, id == submissionID else { return nil }
+                    guard case .positioned(let capture, _, _) = sendHandoff, capture.submissionID == submissionID else { return nil }
                     return geometry.frame(in: .global).minY
                 } action: { top in
                     guard let top, latestSubmissionID == submissionID,
-                          case .positioned(let id, _, let anchorTop, _) = sendHandoff,
-                          id == submissionID else { return }
+                          case .positioned(let capture, _, let anchorTop) = sendHandoff,
+                          capture.submissionID == submissionID else { return }
                     if abs(top - anchorTop) < 1 {
                         animateSendRise(submissionID)
                     } else {
@@ -1296,14 +1383,25 @@ struct ConversationPage: View {
         .background(KeyboardDismissPadding(padding: viewportLayout.composerHeight))
     }
 
-    private func anchorBecameReady(_ anchorID: TurnID, anchorTop: CGFloat) async {
-        guard latestSubmissionID == anchorID, submissionAnchor != nil,
-              case .waitingForAnchor(let submissionID, let origin) = sendHandoff,
-              submissionID == anchorID else { return }
+    private func anchorBecameReady(
+        _ anchorID: TurnID,
+        anchorTop: CGFloat,
+        sourceBlockIDs: [UUID],
+        sourceStart: Int,
+        total: Int
+    ) async {
+        guard latestSubmissionID == anchorID, let submissionAnchor,
+              case .waitingForAnchor(let capture) = sendHandoff,
+              capture.submissionID == anchorID else { return }
 
-        let offset = reduceMotion ? 0 : max(0, sendStartTop(origin) - anchorTop)
-        sendHandoff = .positioned(submissionID: submissionID, offset: offset, anchorTop: anchorTop, origin: origin)
+        let offset = risesFromComposer(capture) ? max(0, sendStartTop(capture.origin) - anchorTop) : 0
+        sendHandoff = .positioned(capture, offset: offset, anchorTop: anchorTop)
         scroller.beginSendHandoff(anchorID)
+        let blocks = conversation.blockOrdinals
+        if !capture.readingHistory,
+           transcriptWindow.trim(above: submissionAnchor.id, in: sourceBlockIDs, startingAt: blocks.lowerBound + sourceStart, blocks: blocks) {
+            logTranscriptWindow(reason: "trim", total: total)
+        }
     }
 
     private func sendStartTop(_ origin: CGPoint) -> CGFloat {
@@ -1312,136 +1410,106 @@ struct ConversationPage: View {
 
     private var sendRiseOffset: CGFloat {
         switch sendHandoff {
-        case .waitingForAnchor(_, let origin):
-            guard !reduceMotion, !submissionFrame.isNull else { return 0 }
-            return max(0, sendStartTop(origin) - submissionFrame.minY)
-        case .positioned(_, let offset, _, _): return offset
+        case .waitingForAnchor(let capture):
+            guard risesFromComposer(capture), !capture.frame.isNull else { return 0 }
+            return max(0, sendStartTop(capture.origin) - capture.frame.minY)
+        case .positioned(_, let offset, _): return offset
         case .idle, .animating: return 0
         }
     }
 
-    private var sendFlight: SendFlight? {
-        guard !reduceMotion, sendHandoff != .idle else { return nil }
-        return SendFlight(origin: sendHandoff.origin) { bubble in
-            guard sendFlightPath == nil else { return }
-            sendFlightBubble = bubble
-        }
-    }
-
-    private func sendFlightBubbleOrigin(_ textOrigin: CGPoint) -> CGPoint {
-        CGPoint(x: textOrigin.x - UserBubble.textInset.width, y: textOrigin.y - UserBubble.textInset.height)
-    }
-
-    private func risingSendFlightPath(offset: CGFloat, anchorTop: CGFloat, origin: CGPoint) -> SendFlight.Path? {
-        guard let sendFlightBubble, !submissionFrame.isNull else { return nil }
-        let end = CGPoint(
-            x: submissionFrame.minX + sendFlightBubble.frame.minX,
-            y: anchorTop + sendFlightBubble.frame.minY
-        )
-        return SendFlight.Path(
-            origin: sendFlightBubbleOrigin(origin),
-            start: CGPoint(x: end.x, y: end.y + offset),
-            end: end
-        )
-    }
-
-    @ViewBuilder
-    private var sendFlightOverlay: some View {
-        if sendHandoff != .idle,
-           let sendFlightBubble,
-           let path = sendFlightPath ?? sendHandoff.origin.map({ .resting(at: sendFlightBubbleOrigin($0)) }) {
-            GeometryReader { proxy in
-                SendFlightBubbleView(
-                    bubble: sendFlightBubble,
-                    path: path,
-                    page: proxy.frame(in: .global).origin,
-                    elapsed: sendFlightPath == nil ? 0 : SendFlight.rise.settlingDuration
-                )
-            }
-            .animation(.linear(duration: SendFlight.rise.settlingDuration), value: sendFlightPath)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-    }
-
     private var sendRiseOpacity: Double {
-        guard case .waitingForAnchor = sendHandoff else { return 1 }
-        return reduceMotion || submissionFrame.isNull ? 0 : 1
+        switch sendHandoff {
+        case .waitingForAnchor(let capture) where reduceMotion || capture.frame.isNull: 0
+        case .waitingForAnchor, .positioned: reduceMotion ? 1 : ConversationSendHandoff.revealStartOpacity
+        case .idle, .animating: 1
+        }
     }
 
     private func animateSendRise(_ submissionID: UUID) {
-        guard case .positioned(let id, let offset, let anchorTop, let origin) = sendHandoff,
-              id == submissionID else { return }
-        let anchorID = submissionID
-        Log.ui.info("ConversationUX.sendHandoff conversation=\(conversation.id) phase=animating submission=\(submissionID) anchor=\(anchorID) rise=\(Int(offset)) historyRise=\(Int(offset))")
-        withAnimation(reduceMotion ? nil : .spring(SendFlight.rise), completionCriteria: .logicallyComplete) {
-            sendFlightPath = risingSendFlightPath(offset: offset, anchorTop: anchorTop, origin: origin)
+        guard case .positioned(let capture, let offset, _) = sendHandoff,
+              capture.submissionID == submissionID else { return }
+        Log.ui.info("ConversationUX.sendHandoff conversation=\(conversation.id) phase=animating submission=\(submissionID) rise=\(Int(offset))")
+        withAnimation(reduceMotion ? nil : .spring(ConversationSendHandoff.rise), completionCriteria: .logicallyComplete) {
             sendHandoff = .animating(submissionID)
         } completion: {
-            guard sendHandoff == .animating(submissionID) else { return }
-            sendFlightPath = nil
+            guard case .animating(let id) = sendHandoff, id == submissionID else { return }
             sendHandoff = .idle
             scroller.endSendHandoff()
-            Log.ui.info("ConversationUX.sendHandoff conversation=\(conversation.id) phase=settled submission=\(submissionID) anchor=\(anchorID)")
+            Log.ui.info("ConversationUX.sendHandoff conversation=\(conversation.id) phase=settled submission=\(submissionID)")
         }
         if anyInputFocused { prepareComposerSubmission() }
     }
 
+    private var hasEarlierTranscript: Bool {
+        transcriptWindow.hasEarlier(in: conversation.blockOrdinals) || conversation.history.hasOlder
+    }
+
+    private func revealEarlier(after phase: ScrollPhase) {
+        let blocks = conversation.blockOrdinals
+        guard transcriptWindow.hasEarlier(in: blocks),
+              scroller.beginEarlierReveal(after: phase, windowStart: transcriptWindow.earlierStart(in: blocks)) else { return }
+        transcriptWindow.revealEarlier(in: blocks)
+        logTranscriptWindow(reason: "earlier", total: conversation.transcriptBlockCount)
+    }
+
     private var earlierWindowBoundary: some View {
         ZStack {
-            if transcriptWindow.hasEarlier {
+            if hasEarlierTranscript {
                 CellularAutomatonLoader.small
                     .accessibilityLabel("Loading earlier messages…")
             }
         }
             .frame(maxWidth: .infinity)
-            .frame(height: transcriptWindow.hasEarlier ? 44 : 0)
+            .frame(height: hasEarlierTranscript ? 44 : 0)
     }
 
     private func logTranscriptWindow(reason: String, total: Int) {
-        Log.ui.info("ConversationUX.content conversation=\(conversation.id) reason=\(reason) range=\(transcriptWindow.range.lowerBound)..<\(transcriptWindow.range.upperBound) total=\(total) anchor=\(submissionAnchor?.id.uuidString ?? "none") busy=\(conversation.isBusy)")
+        let range = transcriptWindow.range(in: conversation.blockOrdinals)
+        Log.ui.info("ConversationUX.content conversation=\(conversation.id) reason=\(reason) range=\(range.lowerBound)..<\(range.upperBound) total=\(total) anchor=\(submissionAnchor?.id.uuidString ?? "none") busy=\(conversation.isBusy)")
     }
 
     private func inputBar(
         isConversationEmpty: Bool,
-        floatsTopStrip: Bool,
-        isEmbedded: Bool
+        floatsTopStrip: Bool
     ) -> some View {
         ConversationComposer(
             composer: composer,
             isEditingMessage: editedBlockID != nil,
-            editDraft: $editDraft,
+            editDraft: editDraft,
             speech: speechInput,
             attachedServices: conversation.attachedServices,
             conversationFiles: conversationFiles,
+            children: childConversations,
+            repositories: conversation.remoteAgent?.repositories ?? [],
+            onOpenRepository: presentRepository,
+            onOpenChild: onOpenConversation,
+            onDeleteChild: deleteChild,
             fieldFocused: $composerFocused,
             isFieldFocused: composerFocused,
             sessionID: conversation.id,
             isConversationEmpty: isConversationEmpty,
             isTemporary: conversation.isTemporary,
             isBusy: conversation.isBusy,
-            followIntents: conversation.followIntents,
             floatsTopStrip: floatsTopStrip,
-            isEmbedded: isEmbedded,
+            isEmbedded: false,
             iconButtonSize: iconButtonSize,
             composerButtonSize: composerButtonSize,
-            onOpenAttachment: { file, sourceID in openAttachment(file, sourceID: sourceID) },
-            onOpenConversationFile: { openAttachment($0) },
+            onOpenAttachment: { openAttachment($0) },
             onPasteImages: ingestPastedImages,
-            onOpenService: { serviceDetailPresentation.wrappedValue = $0 },
+            onOpenService: presentServiceDetail,
             onRemoveService: removeService,
             onAttachmentChoice: handleAttachChoice,
             onServices: startServiceMention,
             onSubmitSkill: submitSkill,
-            onPreparationIntent: { conversation.setModelPreparationIntent(isModelConfigured && $0) },
+            onPreparationIntent: { conversation.setModelPreparationIntent(hasLocalDefaultModel && $0) },
             onCancelEdit: { cancelEditing(reason: "user", keepFocus: true) },
             onSend: { send() },
             onStop: {
-                Log.ui.info("ConversationPage.stop conversation=\(conversation.id)")
-                conversation.stopCurrentTurn()
+                Log.ui.info("ConversationPage.stop conversation=\(conversation.id) queued=\(conversation.queuedMessages.count)")
+                editQueued(stopping: true)
             },
             onSpeechBegin: beginSpeech,
-            hidesPlaceholder: sendFlight != nil,
             onInputFrameChange: { composerInputFrame = $0 }
         )
         .equatable()
@@ -1456,38 +1524,29 @@ struct ConversationPage: View {
 
     private func composerDock(
         isConversationEmpty: Bool,
-        totalBlockCount: Int,
         floatsTopStrip: Bool
     ) -> some View {
-        composerBlock(isConversationEmpty: isConversationEmpty, floatsTopStrip: floatsTopStrip, isEmbedded: false)
-            .transition(.opacity)
-            .overlay(alignment: .top) {
-                if scroller.showsJumpButton {
-                    ScrollToBottomControl(
-                        composer: composer,
-                        composerFocused: composerFocused,
-                        isEditingMessage: editedBlockID != nil,
-                        hasFiles: !conversationFiles.isEmpty,
-                        hasAttachedServices: !conversation.attachedServices.isEmpty,
-                        floatsTopStrip: floatsTopStrip,
-                        composerButtonSize: composerButtonSize
-                    ) {
-                        transcriptWindow.showLatest(total: totalBlockCount)
-                        DispatchQueue.main.async { scroller.rideToBottom() }
-                    }
-                        .transition(.opacity)
+        composerBlock(isConversationEmpty: isConversationEmpty, floatsTopStrip: floatsTopStrip)
+            .transition(.opacity.animation(Theme.Animation.quick))
+            .overlay(alignment: .topTrailing) {
+                ScrollToBottomControl(
+                    isPresented: scroller.showsJumpButton,
+                    composer: composer,
+                    composerFocused: composerFocused,
+                    isEditingMessage: editedBlockID != nil,
+                    hasFiles: !conversationFiles.isEmpty,
+                    hasAttachedServices: !conversation.attachedServices.isEmpty,
+                    hasChildren: !conversation.childIDs.isEmpty,
+                    hasRepositories: !(conversation.remoteAgent?.repositories ?? []).isEmpty,
+                    floatsTopStrip: floatsTopStrip,
+                    composerButtonSize: composerButtonSize
+                ) {
+                    scroller.rideToBottom()
                 }
             }
-            .animation(
-                reduceMotion ? nil : Theme.Animation.standard,
-                value: scroller.showsJumpButton
-            )
     }
 
-    private func promptDock(
-        _ pending: Conversation.PendingPrompt,
-        totalBlockCount: Int
-    ) -> some View {
+    private func promptDock(_ pending: Conversation.PendingPrompt) -> some View {
         ConversationPromptCard(
             pending: pending,
             conversation: conversation,
@@ -1505,19 +1564,15 @@ struct ConversationPage: View {
             .shadow(color: .black.opacity(0.08), radius: 16, y: 4)
             .padding(.horizontal, Theme.Spacing.md)
             .padding(.bottom, Theme.Spacing.sm)
-            .overlay(alignment: .top) {
-                if scroller.showsJumpButton {
-                    ScrollToBottomButton(composerButtonSize: composerButtonSize) {
-                        transcriptWindow.showLatest(total: totalBlockCount)
-                        DispatchQueue.main.async { scroller.rideToBottom() }
-                    }
-                        .offset(y: -Theme.Size.minimumTouchTarget - Theme.Spacing.xs)
-                        .transition(.opacity)
+            .overlay(alignment: .topTrailing) {
+                ScrollToBottomButton(isPresented: scroller.showsJumpButton, composerButtonSize: composerButtonSize) {
+                    scroller.rideToBottom()
                 }
+                    .offset(y: -Theme.Size.minimumTouchTarget - Theme.Spacing.xs)
             }
-            .transition(.opacity)
+            .transition(.opacity.animation(Theme.Animation.quick))
             .onAppear {
-                Log.ui.info("ConversationUX.promptDock conversation=\(conversation.id) prompt=\(pending.id) kind=\(pending.kind.rawValue) secret=\(pending.secretEntry != nil) phase=presented")
+                Log.ui.info("ConversationUX.promptDock conversation=\(conversation.id) prompt=\(pending.id) kind=\(pending.kind.rawValue) form=\(pending.form != nil) phase=presented")
             }
             .onDisappear {
                 Log.ui.info("ConversationUX.promptDock conversation=\(conversation.id) prompt=\(pending.id) phase=dismissed")
@@ -1527,7 +1582,7 @@ struct ConversationPage: View {
     private func ensureModelAccess() -> Bool {
         guard !isModelConfigured || modelAccessNeedsAttention else { return true }
         Log.ui.info("ConversationPage.modelAccess blocked conversation=\(conversation.id) provider=\(conversation.modelSelection.providerID) reason=\(isModelConfigured ? "unavailable" : "unconfigured")")
-        modalPresentation = .modelPicker
+        modalPresentation = .sheet(.modelPicker)
         return false
     }
 
@@ -1613,9 +1668,10 @@ struct ConversationPage: View {
     }
 
     private func submitDraft(skillInvocation: UserSkillInvocation? = nil) {
+        if composer.needsPublishing { prepareComposerSubmission() }
         Task {
             do {
-                guard let message = try await composer.takeMessage(in: conversation) else { return }
+                guard let message = try await composer.takeMessage(in: conversation, text: skillInvocation?.expandedIntent) else { return }
                 enqueue(message, skillInvocation: skillInvocation)
             } catch {
                 Log.ui.error("ConversationPage.send failed conversation=\(conversation.id) error=\(error.localizedDescription)")
@@ -1624,17 +1680,30 @@ struct ConversationPage: View {
         }
     }
 
-    private func beginSpeech(accessible: Bool) {
+    private func beginSpeech(_ trigger: ConversationSpeechInput.Trigger) {
         guard !composer.isImporting, !speechInput.isPresented else { return }
         let draftID = composer.draftID
         let draft = composer.attributedDraft
+        let destination: ConversationSpeechInput.Destination = composer.isEmpty ? .send : .draft
         composer.setAttachmentMenuPresented(false)
-        speechInput.begin(accessible: accessible) { text in
-            guard composer.draftID == draftID, composer.attributedDraft == draft else {
-                speechInput.notice = L10n.string("The draft changed while recording. Nothing was sent.", comment: "")
+        speechInput.begin(trigger, destination: destination) { outcome in
+            let unchanged = composer.draftID == draftID && composer.attributedDraft == draft
+            composer.appendDictation(outcome.text)
+            guard case .finished = outcome else {
+                speechInput.notice = Toast(
+                    message: L10n.string("Nothing was sent. Your words are in the draft.", comment: "Notice shown when voice input stops early and the recognized words are kept as a draft."),
+                    duration: 5
+                )
                 return
             }
-            composer.appendDictation(text)
+            guard destination == .send else { return }
+            guard unchanged else {
+                speechInput.notice = Toast(
+                    message: L10n.string("Nothing was sent. Your words are in the draft.", comment: "Notice shown when voice input stops early and the recognized words are kept as a draft."),
+                    duration: 5
+                )
+                return
+            }
             if let invocation = composer.slashInvocation {
                 submitSkill(invocation.skill, argument: invocation.argument)
             } else {
@@ -1651,7 +1720,7 @@ struct ConversationPage: View {
 
     private func enqueue(_ message: ConversationComposerModel.Message, skillInvocation: UserSkillInvocation? = nil) {
         sendTranscriptTail = scroller.transcriptTail
-        let receipt = conversation.enqueue(
+        let receipt = conversation.send(
             message.text,
             attachments: message.attachments,
             skillInvocation: skillInvocation
@@ -1660,12 +1729,27 @@ struct ConversationPage: View {
         Log.ui.info("ConversationPage.send conversation=\(conversation.id) draft=\(message.id) submission=\(receipt.id) disposition=\(receipt.disposition.rawValue) chars=\(message.text.count) attachments=\(message.attachments.count)")
     }
 
+    private func releaseAnchorFloor(reason: String) {
+        guard let released = viewportLayout.releaseAnchorFloor() else { return }
+        Log.ui.info("ConversationUX.floor conversation=\(conversation.id) phase=release reason=\(reason) released=\(Int(released)) floor=\(Int(viewportLayout.anchorFloor))")
+    }
+
+    private func anchorSubmission(_ id: UUID?) {
+        latestSubmissionID = id
+        guard let handoffID = sendHandoff.submissionID, handoffID != id else { return }
+        Log.ui.info("ConversationUX.sendHandoff conversation=\(conversation.id) phase=superseded submission=\(handoffID) anchor=\(id?.uuidString ?? "none")")
+        resetSendHandoff()
+    }
+
+    private func resetSendHandoff() {
+        sendHandoff = .idle
+        scroller.cancelSendHandoff()
+    }
+
     private func holdForSend(_ receipt: Conversation.SubmissionReceipt) {
+        releaseAnchorFloor(reason: "send")
         latestSubmissionID = receipt.id
-        submissionFrame = .null
-        sendFlightBubble = nil
-        sendFlightPath = nil
-        sendHandoff = .waitingForAnchor(submissionID: receipt.id, origin: composerInputFrame.origin)
+        sendHandoff = .waitingForAnchor(.init(submissionID: receipt.id, origin: composerInputFrame.origin, readingHistory: scroller.showsJumpButton))
         scroller.holdForSend(receipt.id)
     }
 
@@ -1677,7 +1761,6 @@ struct ConversationPage: View {
         }
         Log.ui.info("ConversationComposer.skillSubmit conversation=\(conversation.id) name=\(skill.name) argumentChars=\(argument.count)")
         let invocation = UserSkillInvocation(skill: skill, argument: argument)
-        composer.draft = invocation.expandedIntent
         composer.delayStopControl()
         submitDraft(skillInvocation: invocation)
     }
@@ -1686,39 +1769,54 @@ struct ConversationPage: View {
         guard case let .userText(text, _) = block.kind else { return }
         Log.ui.info("ConversationPage.beginEditing conversation=\(conversation.id) block=\(block.id) chars=\(text.count)")
         composer.setAttachmentMenuPresented(false)
-        editDraft = AttributedString(text)
-        withAnimation(Theme.Animation.handoff, completionCriteria: .logicallyComplete) {
-            editedBlockID = block.id
+        withAnimation(reduceMotion ? nil : Theme.Animation.handoff, completionCriteria: .logicallyComplete) {
+            messageEditing = .editing(blockID: block.id, draft: AttributedString(text))
         } completion: {
             composerFocused = true
         }
     }
 
+    private func editQueued(stopping: Bool = false) {
+        Log.ui.info("ConversationPage.editQueued conversation=\(conversation.id) queued=\(conversation.queuedMessages.count) stopping=\(stopping)")
+        Task {
+            switch await conversation.withdrawQueued(stopping: stopping) {
+            case .withdrawn(let text, let attachments):
+                cancelEditing(reason: "editQueued", keepFocus: false)
+                composer.restore(text: text, attachments: attachments)
+                composerFocused = true
+            case .delivered where stopping, .unavailable where stopping:
+                break
+            case .delivered:
+                toast = Toast(message: String(localized: "Ox already read your queued messages.", comment: "Shown when the user tries to edit messages sent while the agent was working, but the agent has already read them."))
+            case .unavailable:
+                toast = Toast(message: String(localized: "Queued messages can’t be edited right now.", comment: "Shown when messages sent while the agent was working could not be taken back for editing."), role: .error)
+            }
+        }
+    }
+
     private func commitEdit(blockID: UUID) {
-        let trimmed = String(editDraft.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = String(messageEditing.draft.characters).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         Log.ui.info("ConversationPage.commitEdit conversation=\(conversation.id) block=\(blockID) chars=\(trimmed.count)")
         prepareComposerSubmission()
-        withAnimation(Theme.Animation.handoff, completionCriteria: .logicallyComplete) {
-            editedBlockID = nil
-            editDraft = AttributedString()
+        withAnimation(reduceMotion ? nil : Theme.Animation.handoff, completionCriteria: .logicallyComplete) {
+            messageEditing = .inactive
         } completion: {
-            latestSubmissionID = conversation.editAndRerun(at: blockID, newText: trimmed)?.id
+            Task { anchorSubmission(await conversation.editAndRerun(at: blockID, newText: trimmed)?.id) }
         }
     }
 
     private func cancelEditing(reason: String, keepFocus: Bool) {
         guard let editedBlockID else { return }
         Log.ui.info("ConversationPage.cancelEditing conversation=\(conversation.id) block=\(editedBlockID) reason=\(reason)")
-        withAnimation(Theme.Animation.handoff, completionCriteria: .logicallyComplete) {
-            self.editedBlockID = nil
-            editDraft = AttributedString()
+        withAnimation(reduceMotion ? nil : Theme.Animation.handoff, completionCriteria: .logicallyComplete) {
+            messageEditing = .inactive
         } completion: {
             if keepFocus { composerFocused = true }
         }
     }
 
-    private func openAttachment(_ att: FileItem, sourceID _: String? = nil) {
+    private func openAttachment(_ att: FileItem) {
         Log.ui.info("ConversationPage.openAttachment conversation=\(conversation.id) kind=\(att.kind.rawValue) name=\(att.displayName)")
         navigationFile = att
     }
@@ -1797,9 +1895,13 @@ struct ConversationPage: View {
     }
 
     private func importAttachment(named name: String, source: String, operation: @escaping @Sendable () async throws -> FileImporter.Draft) {
+        importStagedAttachment(named: name, source: source) { try FileImporter.stage(try await operation()) }
+    }
+
+    private func importStagedAttachment(named name: String, source: String, operation: @escaping @Sendable () async throws -> FileImporter.StagedFile) {
         composer.importAttachment(named: name, operation: {
             try await Task.detached(priority: .userInitiated) {
-                try FileImporter.stage(try await operation())
+                try await operation()
             }.value
         }) { error in
             Log.ui.error("ConversationPage.attach \(source) error=\(error.localizedDescription)")
@@ -1809,6 +1911,13 @@ struct ConversationPage: View {
 
     private func ingestPhotoItems(_ items: [PhotosPickerItem]) {
         for item in items {
+            if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                importStagedAttachment(named: "Video", source: "video") {
+                    guard let movie = try await item.loadTransferable(type: PickedMovie.self) else { throw FileError.unsupportedType("Video") }
+                    return movie.staged
+                }
+                continue
+            }
             let suggested = item.itemIdentifier.map { "Photo-\($0.prefix(6)).jpg" } ?? "Photo.jpg"
             importAttachment(named: suggested, source: "photo") {
                 guard let data = try await item.loadTransferable(type: Data.self) else {
@@ -1840,10 +1949,10 @@ struct ConversationPage: View {
 
     private func ingestFileURLs(_ urls: [URL]) {
         for url in urls {
-            importAttachment(named: url.lastPathComponent, source: "file") {
+            importStagedAttachment(named: url.lastPathComponent, source: "file") {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                return try FileImporter.fileDraft(at: url)
+                return try FileImporter.stage(fileAt: url)
             }
         }
     }
@@ -1854,5 +1963,15 @@ struct ConversationPage: View {
 
     private func showAttachmentError(_ message: String) {
         toast = Toast(message: message, role: .error)
+    }
+}
+
+private struct PickedMovie: Transferable {
+    let staged: FileImporter.StagedFile
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            PickedMovie(staged: try FileImporter.stage(fileAt: received.file))
+        }
     }
 }

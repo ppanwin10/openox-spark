@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -51,7 +53,6 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).conversation.*</string>
-		<string>$(PRODUCT_BUNDLE_IDENTIFIER).scheduled-skills</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>
@@ -90,20 +91,9 @@
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Ox adds reminders to your Reminders list when you ask it to. It never reads your reminders.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Ox uses the camera to scan Host pairing invitations and capture photos to attach to your conversation.</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>Ox finds and connects to the Host you choose on your local network. Pairing is required before accessing its workspace.</string>
-	<key>NSBonjourServices</key>
-	<array>
-		<string>_openox._tcp</string>
-	</array>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
+	<string>Ox uses the camera to capture photos to attach to your conversation.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Ox transcribes your speech on this device. Hold the input area to talk and release to send the text to your conversation.</string>
+	<string>Ox transcribes your speech on this device. Tap or hold the microphone to talk, and the text goes to your conversation.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Ox uses your approximate location to help with nearby search, local prices, and weather.</string>
 	<key>NSLocationDefaultAccuracyReduced</key>

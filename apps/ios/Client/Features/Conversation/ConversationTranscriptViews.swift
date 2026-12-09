@@ -5,7 +5,7 @@ import WebKit
 private struct AttachmentThumb: View {
     let attachment: FileItem
     let sourceID: String
-    let onOpen: (FileItem, String) -> Void
+    let onOpen: (FileItem) -> Void
 
     var body: some View {
         FileThumbnail(
@@ -14,8 +14,31 @@ private struct AttachmentThumb: View {
             previewSourceID: sourceID
         )
         .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
-        .onTapGesture { onOpen(attachment, sourceID) }
+        .onTapGesture { onOpen(attachment) }
         .accessibilityAddTraits(.isButton)
+    }
+}
+
+private struct AttachmentGrid<Cell: View>: View {
+    let count: Int
+    let alignment: Alignment
+    @ViewBuilder let cell: (Int) -> Cell
+
+    var body: some View {
+        if count == 1 {
+            cell(0)
+        } else if count > 1 {
+            Grid(alignment: alignment, horizontalSpacing: 6, verticalSpacing: 6) {
+                ForEach(Array(stride(from: 0, to: count, by: 2)), id: \.self) { index in
+                    GridRow {
+                        cell(index)
+                        if index + 1 < count {
+                            cell(index + 1)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -109,16 +132,22 @@ struct TurnEndingCard: View {
         )
     }
 
-    static func failed(message: String, onRetry: (() -> Void)?) -> TurnEndingCard {
+    static func failed(message: String, onRetry: (() -> Void)?, onLogin: (() -> Void)? = nil) -> TurnEndingCard {
         TurnEndingCard(
             title: Text("Failed", comment: "Card shown after a conversation reply that ended with an error."),
             systemImage: "exclamationmark.circle.fill",
             iconTint: Theme.Colors.error,
             message: message,
             accessibilityIdentifier: "conversation.failed",
-            action: onRetry.map {
+            action: onLogin.map {
                 Action(
-                    title: Text("Retry", comment: "Button that tries a failed action again."),
+                    title: Text("Log in", comment: "Button that opens model provider authentication after a failed reply."),
+                    accessibilityIdentifier: "conversation.failed.login",
+                    perform: $0
+                )
+            } ?? onRetry.map {
+                Action(
+                    title: Text("Try Again", comment: "Button that tries a failed action again."),
                     accessibilityIdentifier: "conversation.failed.retry",
                     perform: $0
                 )
@@ -288,14 +317,6 @@ private struct ServiceInspectorRow: View {
                     done: { finishLogin(handoff, completed: true) }
                 )
             }
-            if let browserSession, browserSession.isWaitingForUserInteraction, !isPresented, isInline {
-                ServiceHandoffActions(
-                    cancelAccessibilityIdentifier: "conversation.browser.interaction.\(rowID).cancel",
-                    doneAccessibilityIdentifier: "conversation.browser.interaction.\(rowID).done",
-                    cancel: { finishUserInteraction(completed: false) },
-                    done: { finishUserInteraction(completed: true) }
-                )
-            }
         }
         .fullScreenCover(isPresented: $isPresented, onDismiss: {
             if let page { pageMount.restore(page: page, ownerID: rowID) }
@@ -325,7 +346,7 @@ private struct ServiceInspectorRow: View {
     private var browserCard: some View {
         LivePageCard(
             service: service,
-            fallbackSystemImage: "safari",
+            fallbackSystemImage: "globe",
             title: link.serviceName,
             subtitle: subtitle,
             mount: nil,
@@ -350,14 +371,6 @@ private struct ServiceInspectorRow: View {
         }
     }
 
-    private func finishUserInteraction(completed: Bool) {
-        guard let browserSession else { return }
-        withAnimation(reduceMotion ? nil : Theme.Animation.handoff) {
-            browserSession.finishUserInteraction(completed: completed)
-            collapsePage()
-        }
-    }
-
     private func collapsePage() {
         guard let page else { return }
         pageMount.collapse(page: page, ownerID: rowID)
@@ -365,7 +378,7 @@ private struct ServiceInspectorRow: View {
 
     private func expandPage() {
         Task { @MainActor in
-            if let page, isInline {
+            if let page, pageMount.inlineOwnerID(for: page) != nil {
                 guard await pageMount.detach(page: page, ownerID: rowID) else { return }
             }
             isPresented = true
@@ -397,6 +410,7 @@ struct MessageControls {
     let onCopy: (String) -> Void
     let isCopied: Bool
     let canMutate: Bool
+    let canBranch: Bool
     let onBranch: () -> Void
     let onRetry: () -> Void
     let onEdit: () -> Void
@@ -409,75 +423,6 @@ struct FileControls {
     let onDelete: (FileItem) -> Void
 }
 
-struct SendFlight {
-    static let coordinateSpace = "sendFlight"
-    static let rise = Spring(duration: 0.33, bounce: 0)
-    static let departure = UnitCurve.bezier(
-        startControlPoint: UnitPoint(x: 0.25, y: 0.7),
-        endControlPoint: UnitPoint(x: 0.4, y: 1)
-    )
-    static let departureDuration: TimeInterval = 0.2
-
-    static func departed(after elapsed: TimeInterval) -> Double {
-        departure.value(at: min(1, elapsed / departureDuration))
-    }
-
-    struct Bubble: Equatable {
-        let text: String
-        let frame: CGRect
-    }
-
-    struct Path: Equatable {
-        let origin: CGPoint
-        let start: CGPoint
-        let end: CGPoint
-
-        static func resting(at point: CGPoint) -> Path {
-            Path(origin: point, start: point, end: point)
-        }
-
-        func position(elapsed: TimeInterval) -> CGPoint {
-            let rise = SendFlight.rise.value(target: 1.0, time: elapsed)
-            let remaining = 1 - SendFlight.departed(after: elapsed)
-            return CGPoint(
-                x: start.x + (end.x - start.x) * rise + (origin.x - start.x) * remaining,
-                y: start.y + (end.y - start.y) * rise + (origin.y - start.y) * remaining
-            )
-        }
-    }
-
-    let origin: CGPoint?
-    let report: (Bubble) -> Void
-}
-
-extension EnvironmentValues {
-    @Entry var sendFlight: SendFlight? = nil
-}
-
-struct SendFlightBubbleView: View, Animatable {
-    let bubble: SendFlight.Bubble
-    let path: SendFlight.Path
-    let page: CGPoint
-    var elapsed: TimeInterval
-
-    var animatableData: TimeInterval {
-        get { elapsed }
-        set { elapsed = newValue }
-    }
-
-    var body: some View {
-        let position = path.position(elapsed: elapsed)
-        Text(bubble.text)
-            .font(Theme.Fonts.bodyMd)
-            .foregroundStyle(Theme.Colors.onSurface)
-            .frame(width: bubble.frame.width - 2 * UserBubble.textInset.width, alignment: .leading)
-            .padding(.horizontal, UserBubble.textInset.width)
-            .padding(.vertical, UserBubble.textInset.height)
-            .background(Theme.Colors.bubble.opacity(SendFlight.departed(after: elapsed)), in: UserBubble.shape)
-            .offset(x: position.x - page.x, y: position.y - page.y)
-    }
-}
-
 struct UserBubble: View {
     static let textInset = CGSize(width: 14, height: Theme.Spacing.md)
     static let shape = RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
@@ -485,39 +430,18 @@ struct UserBubble: View {
     let text: String
     let attachments: [FileItem]
     let sourcePrefix: String
-    let onOpenAttachment: (FileItem, String) -> Void
-    @Environment(\.sendFlight) private var sendFlight
+    let onOpenAttachment: (FileItem) -> Void
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            if attachments.count == 1 {
-                attachmentThumb(at: 0)
-            } else if attachments.count > 1 {
-                Grid(alignment: .trailing, horizontalSpacing: 6, verticalSpacing: 6) {
-                    ForEach(Array(stride(from: 0, to: attachments.count, by: 2)), id: \.self) { index in
-                        GridRow {
-                            attachmentThumb(at: index)
-                            if index + 1 < attachments.count {
-                                attachmentThumb(at: index + 1)
-                            }
-                        }
-                    }
-                }
-            }
+            AttachmentGrid(count: attachments.count, alignment: .trailing, cell: attachmentThumb)
             if !text.isEmpty {
                 Text(text)
                     .font(Theme.Fonts.bodyMd)
                     .foregroundStyle(Theme.Colors.onSurface)
-                    // Body font metrics add vertical whitespace around glyphs, so 12 pt reads like 14 pt horizontally.
                     .padding(.horizontal, Self.textInset.width)
                     .padding(.vertical, Self.textInset.height)
                     .background(Theme.Colors.bubble, in: Self.shape)
-                    .onGeometryChange(for: CGRect.self) {
-                        $0.frame(in: .named(SendFlight.coordinateSpace))
-                    } action: {
-                        sendFlight?.report(SendFlight.Bubble(text: text, frame: $0))
-                    }
-                    .opacity(sendFlight == nil ? 1 : 0)
             }
         }
     }
@@ -536,14 +460,10 @@ private struct UserSkillBubble: View {
     let invocation: UserSkillInvocation
     let attachments: [FileItem]
     let sourcePrefix: String
-    let onOpenAttachment: (FileItem, String) -> Void
+    let onOpenAttachment: (FileItem) -> Void
     let onOpenSkill: (Skill) -> Void
 
     var body: some View {
-        skillBubbles.environment(\.sendFlight, nil)
-    }
-
-    private var skillBubbles: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if invocation.skill.owner == .system {
                 UserBubble(
@@ -584,28 +504,9 @@ private struct SkillBubble: View {
                 .conversationCardOutline(cornerRadius: Theme.Radius.xl)
                 .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OxPressedSurfaceButtonStyle())
         .accessibilityLabel("/\(skill.displayName), \(skill.description)")
         .accessibilityIdentifier(A11yID.ConversationControls.Message.skill(skill.name))
-    }
-}
-
-private struct ScheduleBubble: View {
-    let name: String
-
-    var title: String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L10n.string("Schedule") : name
-    }
-
-    var body: some View {
-        Label(title, systemImage: "clock")
-            .font(Theme.Fonts.bodyMd)
-            .foregroundStyle(Theme.Colors.onSurface)
-            .padding(.horizontal, Theme.Spacing.lg)
-            .padding(.vertical, Theme.Spacing.md)
-            .conversationCardOutline(cornerRadius: Theme.Radius.xl)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(L10n.string("Schedule")): \(title)")
     }
 }
 
@@ -617,7 +518,7 @@ private struct InteractionResponseBubble: View {
     }
 
     var body: some View {
-        Label(response.title, systemImage: response.completed ? "checkmark.circle" : "xmark.circle")
+        Label(response.title, systemImage: response.completed ? "checkmark.circle.fill" : "xmark.circle.fill")
             .font(Theme.Fonts.bodyMd)
             .foregroundStyle(Theme.Colors.onSurface)
             .padding(.horizontal, Theme.Spacing.lg)
@@ -631,57 +532,94 @@ private struct InteractionResponseBubble: View {
 
 struct QueuedBubble: View {
     let message: Conversation.QueuedMessage
-    let onOpenAttachment: (FileItem, String) -> Void
+    let onOpenAttachment: (FileItem) -> Void
     let onOpenSkill: (Skill) -> Void
+    let onEdit: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack {
                 Spacer(minLength: 40)
-                if let response = UserInteractionResponse.parse(message.text) {
-                    InteractionResponseBubble(response: response)
-                        .opacity(0.55)
-                } else if let scheduleName = message.scheduleName {
-                    ScheduleBubble(name: scheduleName)
-                        .opacity(0.55)
-                } else if let invocation = message.skillInvocation {
-                    UserSkillBubble(
-                        invocation: invocation,
-                        attachments: message.attachments,
-                        sourcePrefix: "queued:\(message.id.uuidString)",
-                        onOpenAttachment: onOpenAttachment,
-                        onOpenSkill: onOpenSkill
-                    )
+                bubble
                     .opacity(0.55)
-                } else {
-                    UserBubble(
-                        text: message.text,
-                        attachments: message.attachments,
-                        sourcePrefix: "queued:\(message.id.uuidString)",
-                        onOpenAttachment: onOpenAttachment
-                    )
-                    .environment(\.sendFlight, nil)
-                    .opacity(0.55)
-                }
+                    .contentShape(.contextMenuPreview, UserBubble.shape)
+                    .contextMenu {
+                        if message.canEdit {
+                            Button(action: onEdit) {
+                                Label(L10n.string("Edit queued messages", comment: "Action on a message sent while the agent was working; takes back every waiting message and joins them into the composer to edit."), systemImage: "pencil")
+                            }
+                        }
+                    }
             }
-            Button {
-                onCancel()
-            } label: {
+            .accessibilityElement(children: message.skillInvocation == nil ? .combine : .contain)
+            .accessibilityIdentifier(A11yID.ConversationControls.Message.user)
+            HStack(spacing: 12) {
+                deliveryControls
+            }
+            .font(Theme.Fonts.caption)
+            .foregroundStyle(Theme.Colors.onSurfaceMuted)
+            .padding(.trailing, 4)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var bubble: some View {
+        if let response = UserInteractionResponse.parse(message.text) {
+            InteractionResponseBubble(response: response)
+        } else if let invocation = message.skillInvocation {
+            UserSkillBubble(
+                invocation: invocation,
+                attachments: message.attachments,
+                sourcePrefix: "queued:\(message.id.uuidString)",
+                onOpenAttachment: onOpenAttachment,
+                onOpenSkill: onOpenSkill
+            )
+        } else {
+            UserBubble(
+                text: message.text,
+                attachments: message.attachments,
+                sourcePrefix: "queued:\(message.id.uuidString)",
+                onOpenAttachment: onOpenAttachment
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var deliveryControls: some View {
+        switch message.delivery {
+        case .queued:
+            if message.canEdit {
+                editButton
+            }
+            Button(action: onCancel) {
                 HStack(spacing: 3) {
                     Image(systemName: "clock")
                     Text("Queued", comment: "Tag on a conversation message the user sent while the agent was still working; it is delivered when the current turn finishes. Tapping cancels it.")
                     Image(systemName: "xmark.circle.fill")
                 }
-                .font(Theme.Fonts.caption)
-                .foregroundStyle(Theme.Colors.onSurfaceMuted)
             }
-            .buttonStyle(.plain)
-            .padding(.trailing, 4)
+            .buttonStyle(OxPressedSurfaceButtonStyle())
             .accessibilityLabel(L10n.string("Cancel queued message", comment: "Accessibility label for the button that cancels a message queued while the agent is working."))
+            .accessibilityIdentifier(A11yID.ConversationControls.Message.cancelQueued)
+        case .steering:
+            if message.canEdit {
+                editButton
+            } else {
+                Text("Sending", comment: "Tag on a conversation message the user sent while the agent was working; the agent reads it after its current step.")
+            }
         }
-        .accessibilityElement(children: message.skillInvocation == nil ? .combine : .contain)
-        .accessibilityIdentifier(A11yID.ConversationControls.Message.user)
+    }
+
+    private var editButton: some View {
+        Button(action: onEdit) {
+            Text("Edit", comment: "Context menu action on a sent message that loads its text back into the composer to edit and regenerate the reply.")
+                .frame(minHeight: 24)
+        }
+        .buttonStyle(OxPressedSurfaceButtonStyle())
+        .accessibilityLabel(L10n.string("Edit queued messages", comment: "Action on a message sent while the agent was working; takes back every waiting message and joins them into the composer to edit."))
+        .accessibilityIdentifier(A11yID.ConversationControls.Message.editQueued)
     }
 }
 
@@ -692,18 +630,21 @@ struct BlockView: View, Equatable {
     let conversationID: UUID
     let browserPageMount: WebPageMountCoordinator
     let isThinkingTail: Bool
+    let remoteLinkLabel: String?
     var allowsLoader = true
     let controls: MessageControls
     let fileControls: FileControls
-    let onOpenAttachment: (FileItem, String) -> Void
+    let onOpenAttachment: (FileItem) -> Void
     let onOpenSkill: (Skill) -> Void
     let onOpenLink: (URL) -> Void
+    @State private var links = LinkRouter()
 
     static func == (lhs: BlockView, rhs: BlockView) -> Bool {
         lhs.block == rhs.block
             && lhs.isLatestCanvas == rhs.isLatestCanvas
             && lhs.isStreamingTail == rhs.isStreamingTail
             && lhs.isThinkingTail == rhs.isThinkingTail
+            && lhs.remoteLinkLabel == rhs.remoteLinkLabel
             && lhs.allowsLoader == rhs.allowsLoader
             && lhs.controls.isCopied == rhs.controls.isCopied
             && lhs.editMenuCanMutate == rhs.editMenuCanMutate
@@ -712,8 +653,7 @@ struct BlockView: View, Equatable {
     }
 
     private var editMenuCanMutate: Bool? {
-        if block.scheduleName != nil { nil }
-        else if case .userText(let text, _) = block.kind, UserInteractionResponse.parse(text) != nil { nil }
+        if case .userText(let text, _) = block.kind, UserInteractionResponse.parse(text) != nil { nil }
         else if case .userText = block.kind { controls.canMutate } else { nil }
     }
 
@@ -726,38 +666,30 @@ struct BlockView: View, Equatable {
                     Spacer(minLength: 40)
                     InteractionResponseBubble(response: response)
                 }
-            } else if let name = block.scheduleName {
-                userScheduleBubble(name, createdAt: block.createdAt)
             } else {
                 userTextBubble(s, attachments: atts, createdAt: block.createdAt)
             }
         case .userSkill(let invocation, let atts):
-            if let name = block.scheduleName {
-                userScheduleBubble(name, createdAt: block.createdAt)
-            } else {
-                userSkillBubble(invocation, attachments: atts, createdAt: block.createdAt)
-            }
+            userSkillBubble(invocation, attachments: atts, createdAt: block.createdAt)
         case .agentContent(let item):
             agentContentBubble([item])
+        case .agentFiles(let files):
+            agentFiles(files)
         case let .thinking(trace):
-            VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
-                ThinkingRow(
-                    trace: trace,
-                    sourceInvocations: block.sourceInvocations,
-                    startedAt: block.createdAt,
-                    isLive: isThinkingTail,
-                    allowsLoader: allowsLoader
-                )
-                .padding(.horizontal, 4)
-                ForEach(trace.invocations) { invocation in
-                    if let row = ConversationScheduleRow(invocation: invocation) {
-                        row
-                    }
-                }
-            }
+            ThinkingRow(
+                trace: trace,
+                sourceInvocations: block.sourceInvocations,
+                changedSkills: block.changedSkills,
+                blockID: block.id,
+                startedAt: block.createdAt,
+                isLive: isThinkingTail,
+                linkLabel: remoteLinkLabel,
+                allowsLoader: allowsLoader
+            )
+            .padding(.horizontal, 4)
         case .contextCompaction:
             contextCompactionDivider
-        case .startedConversation, .serviceControl, .responseFooter:
+        case .serviceControl, .responseFooter:
             EmptyView()
         }
     }
@@ -768,28 +700,6 @@ struct BlockView: View, Equatable {
             systemImage: "arrow.down.right.and.arrow.up.left",
             accessibilityIdentifier: A11yID.ConversationControls.Message.contextCompaction
         )
-    }
-
-    private func userScheduleBubble(_ name: String, createdAt: Date) -> some View {
-        let bubble = ScheduleBubble(name: name)
-        return HStack {
-            Spacer(minLength: 40)
-            bubble
-                .contextMenuPreviewShape()
-                .contextMenu {
-                    Section(Self.timestampFormatter.string(from: createdAt)) {
-                        Button {
-                            controls.onCopy(bubble.title)
-                        } label: {
-                            Label(L10n.string("Copy", comment: "Context menu action on a sent message that copies its text to the clipboard."), systemImage: "doc.on.doc")
-                        }
-                    }
-                } preview: {
-                    MessageContextMenuPreview(title: nil, text: bubble.title, attachments: [])
-                }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(A11yID.ConversationControls.Message.user)
     }
 
     private func userTextBubble(_ text: String, attachments: [FileItem], createdAt: Date) -> some View {
@@ -953,11 +863,36 @@ struct BlockView: View, Equatable {
         }
     }
 
+    private func agentFiles(_ files: [FileItem]) -> some View {
+        AttachmentGrid(count: files.count, alignment: .leading) { offset in
+            let file = files[offset]
+            AttachmentThumb(
+                attachment: file,
+                sourceID: "block:\(block.id.uuidString):\(offset):\(file.id)",
+                onOpen: onOpenAttachment
+            )
+            .accessibilityLabel(file.userFacingAccessibilityLabel)
+            .accessibilityIdentifier(A11yID.ConversationControls.Message.file(file.id))
+            .contextMenuPreviewShape()
+            .contextMenu {
+                FileContextMenu(file: file, canMutate: fileControls.canMutate) {
+                    fileControls.onRename(file)
+                } onDelete: {
+                    fileControls.onDelete(file)
+                }
+            } preview: {
+                FileContextMenuPreview(file: file)
+            }
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func fileRow(_ file: FileItem, sourceID: String) -> some View {
-        Button { onOpenAttachment(file, sourceID) } label: {
+        Button { onOpenAttachment(file) } label: {
             ConversationFileRow(file: file, previewSourceID: sourceID)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OxPressedSurfaceButtonStyle())
         .modifier(ConversationInteractiveRowSurface())
         .accessibilityLabel(file.userFacingAccessibilityLabel)
         .accessibilityIdentifier(A11yID.ConversationControls.Message.file(file.id))
@@ -965,7 +900,7 @@ struct BlockView: View, Equatable {
 
     private func agentText(_ text: String, index: Int) -> some View {
         StreamingMarkdownText(source: text, accessibilityIdentifier: "message.\(block.id).item.\(index)", isStreaming: isStreamingTail)
-            .environment(\.conversationLinkHandler, onOpenLink)
+            .environment(\.conversationLinkHandler, links.routing(onOpenLink))
             .accessibilityIdentifier(A11yID.ConversationControls.Message.agent)
     }
 
@@ -980,6 +915,7 @@ struct ResponseFooterBlockView: View, Equatable {
         lhs.id == rhs.id
             && lhs.text == rhs.text
             && lhs.controls.isCopied == rhs.controls.isCopied
+            && lhs.controls.canBranch == rhs.controls.canBranch
     }
 
     var body: some View {
@@ -994,22 +930,24 @@ struct ResponseFooterBlockView: View, Equatable {
             ShareLink(item: shareText) {
                 controlIcon(systemName: "square.and.arrow.up")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(OxPressedSurfaceButtonStyle())
             .accessibilityLabel(A11yLabel.shareMessage)
             .accessibilityIdentifier(actionIdentifier(A11yID.ConversationControls.Message.share))
-            iconButton(
-                systemName: "arrow.branch",
-                label: A11yLabel.branchMessage,
-                id: actionIdentifier(A11yID.ConversationControls.Message.branch)
-            ) {
-                controls.onBranch()
-            }
-            iconButton(
-                systemName: "arrow.clockwise",
-                label: A11yLabel.retryMessage,
-                id: actionIdentifier(A11yID.ConversationControls.Message.retry)
-            ) {
-                controls.onRetry()
+            if controls.canBranch {
+                iconButton(
+                    systemName: "arrow.triangle.branch",
+                    label: A11yLabel.branchMessage,
+                    id: actionIdentifier(A11yID.ConversationControls.Message.branch)
+                ) {
+                    controls.onBranch()
+                }
+                iconButton(
+                    systemName: "arrow.clockwise",
+                    label: A11yLabel.retryMessage,
+                    id: actionIdentifier(A11yID.ConversationControls.Message.retry)
+                ) {
+                    controls.onRetry()
+                }
             }
         }
         .padding(.horizontal, 4)
@@ -1035,7 +973,7 @@ struct ResponseFooterBlockView: View, Equatable {
         Button(action: action) {
             controlIcon(systemName: systemName)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OxPressedSurfaceButtonStyle())
         .accessibilityLabel(label)
         .accessibilityIdentifier(id)
     }
@@ -1047,5 +985,38 @@ struct ResponseFooterBlockView: View, Equatable {
             .frame(width: 18, height: 28)
             .frame(width: 28, height: Theme.Size.minimumTouchTarget, alignment: .leading)
             .contentShape(Rectangle())
+    }
+}
+
+struct FollowIntentList: View {
+    let intents: [FollowIntent]
+    let onSelect: (FollowIntent) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(intents.enumerated()), id: \.element.id) { index, intent in
+                if index > 0 {
+                    Divider()
+                }
+                Button { onSelect(intent) } label: {
+                    HStack(spacing: Theme.Spacing.md) {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Theme.Colors.onSurfaceMuted)
+                        Text(verbatim: intent.label)
+                            .font(Theme.Fonts.bodyMd)
+                            .foregroundStyle(Theme.Colors.onSurface)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.vertical, Theme.Spacing.md)
+                    .frame(minHeight: Theme.Size.minimumTouchTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(OxPressedSurfaceButtonStyle())
+                .accessibilityIdentifier(A11yID.ConversationControls.followIntent)
+            }
+        }
+        .padding(.horizontal, 4)
     }
 }

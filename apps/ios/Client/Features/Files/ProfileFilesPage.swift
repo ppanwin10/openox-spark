@@ -48,8 +48,8 @@ struct ProfileFilesPage: View {
                         }
                         if !mounts.isEmpty { Divider().settingsContentInset() }
                         Button { perform("mount") { profileId in
-                            let url = try await HostFolderPicker.choose()
-                            _ = try HostProfileCommands.profile(profileId.uuidString)
+                            let url = try await FolderPicker.choose()
+                            guard StorageRoot.shared.profiles.contains(where: { $0.id == profileId }) else { throw RuntimeError.bridge("This Profile is no longer available") }
                             try await store.add(url, profileId: profileId)
                         } } label: {
                             HStack(spacing: Theme.Spacing.md) {

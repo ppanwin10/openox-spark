@@ -8,7 +8,7 @@ node_modules
 apps/ios/build
 apps/ios/DerivedData
 apps/shared/Resources/PiDurable.bundle/
-apps/shared/Host/Agent/ModelGuidance.generated.swift
+apps/shared/Runtime/Agent/ModelGuidance.generated.swift
 apps/ios/Local.xcconfig
 apps/native/Local.xcconfig
 **/.build/
@@ -29,3 +29,4 @@ packages/services/dist/
 
 # Decision 0082: This iPhone's core and web build, made by `bun apps/linux/phone/build.ts`.
 apps/linux/phone/dist/
+*.bun-build

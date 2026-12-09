@@ -1,7 +1,6 @@
 import { beforeAll, expect, it } from "bun:test";
 import { createContext, runInContext } from "node:vm";
-import { responseDirective, type TurnState } from "../src/core/prompts";
-import { composeOxTurnSections } from "../src/core/ox-prompts";
+import { responseDirective } from "../src/core/prompts";
 import { providerIdentity } from "../src/core/provider-prompts";
 import { guidanceTexts } from "../src/core/guidance-texts";
 import { nativeGuidanceSource } from "../native-guidance";
@@ -43,45 +42,34 @@ it("ships a standalone prompt renderer without a Profile, native bridge, or sepa
     const source = await Bun.file(new URL(`../skills/${skill.name}/${path}`, import.meta.url)).text();
     expect(text).toBe(source);
   }
-  const nativeSource = await Bun.file(new URL("../../../apps/shared/Host/Agent/ModelGuidance.generated.swift", import.meta.url)).text();
+  const nativeSource = await Bun.file(new URL("../../../apps/shared/Runtime/Agent/ModelGuidance.generated.swift", import.meta.url)).text();
   expect(nativeSource).toBe(nativeGuidanceSource());
   expect(await Bun.file(new URL("default-soul.md", directory)).exists()).toBe(false);
   const manifest = await Bun.file(new URL("manifest.json", directory)).json();
   expect(manifest.resources).toEqual({});
 });
 
-it("shares the core across hosts, supplies presentation in turn context, and rejects ambiguous ownership in the shipped renderer", async () => {
+it("shares the core across hosts and rejects ambiguous ownership in the shipped renderer", async () => {
   const realm = createContext({ console: undefined });
   runInContext(await Bun.file(new URL("../../../apps/shared/Resources/PiDurable.bundle/prompts.js", import.meta.url)).text(), realm);
-  const scope = { hostID: "desktop-host", profileID: "profile-a" };
-  realm.input = { memory: "frozen", hostContext: { active: scope,
-    hosts: [{ ...scope, functions: ["ox.fs.read", "ox.fs.edit", "ox.fs.write"], serviceKinds: [], presentation: "text", externalFiles: false }] } };
+  const scope = { deviceID: "desktop-host", profileID: "profile-a" };
+  realm.input = { memory: "frozen", deviceContext: { active: scope,
+    devices: [{ ...scope, functions: ["ox.fs.read", "ox.fs.edit", "ox.fs.write"], serviceKinds: [], presentation: "text", externalFiles: false }] } };
   const prompt = runInContext("OxPrompts.composeOxPrompt(input).rendered", realm) as string;
   expect(prompt).toContain("frozen");
   expect(prompt).not.toContain("iOS");
-  expect(prompt).toContain("ox.web.browser.showPage");
   expect(prompt).not.toContain("ox.app");
   expect(prompt).not.toContain("mounts/<folder-id>");
-  expect(prompt).toContain("ox.service.showPage");
-  expect(() => runInContext("OxPrompts.composeOxPrompt({...input,hostContext:{...input.hostContext,active:{hostID:'wrong',profileID:'profile-a'}}})", realm)).toThrow("unavailable");
-  expect(() => runInContext("OxPrompts.composeOxPrompt({...input,hostContext:{...input.hostContext,hosts:[...input.hostContext.hosts,...input.hostContext.hosts]}})", realm)).toThrow("Duplicate");
-  expect(runInContext("OxPrompts.composeOxPrompt({...input,hostContext:{...input.hostContext,hosts:[{...input.hostContext.hosts[0],functions:['ox'],serviceKinds:['web','api','ios','mcp'],presentation:'conversation-bubbles',externalFiles:true}]}}).rendered", realm)).toBe(prompt);
-  const state: TurnState = { skills: [], skillConflicts: [], attachedServices: [], filePaths: [], storageMode: "temporary", responseLanguage: null,
-    hostContext: { active: scope, hosts: [{ ...scope, functions: ["ox.fs.read"], serviceKinds: [], presentation: "text", externalFiles: false }] } };
-  const textContext = Object.values(composeOxTurnSections(state, { memory: "" })).join("\n");
-  expect(textContext).toContain("text with Markdown support");
-  expect(textContext).not.toContain("mounts/<folder-id>");
-  state.hostContext!.hosts[0]!.presentation = "conversation-bubbles";
-  state.hostContext!.hosts[0]!.externalFiles = true;
-  const conversationContext = Object.values(composeOxTurnSections(state, { memory: "" })).join("\n");
-  expect(conversationContext).toContain("Markdown conversation bubbles");
-  expect(conversationContext).toContain("![title](path)");
-  expect(conversationContext).toContain("mounts/<folder-id>");
-  realm.guide = { catalog: "ox.fs.read", timeoutSeconds: 10, maxLines: 100, maxBytes: 2048, canCancelLoops: true };
+  expect(prompt).not.toContain("ox.service.showPage");
+  expect(() => runInContext("OxPrompts.composeOxPrompt({...input,deviceContext:{...input.deviceContext,active:{deviceID:'wrong',profileID:'profile-a'}}})", realm)).toThrow("unavailable");
+  expect(() => runInContext("OxPrompts.composeOxPrompt({...input,deviceContext:{...input.deviceContext,devices:[...input.deviceContext.devices,...input.deviceContext.devices]}})", realm)).toThrow("Duplicate");
+  expect(runInContext("OxPrompts.composeOxPrompt({...input,deviceContext:{...input.deviceContext,devices:[{...input.deviceContext.devices[0],functions:['ox'],serviceKinds:['web','api','ios','mcp'],presentation:'conversation-bubbles',externalFiles:true}]}}).rendered", realm)).toBe(prompt);
+  realm.guide = { catalog: "ox.fs.read", timeoutSeconds: 10, maxOutputTokens: 100, canCancelLoops: true };
   const guide = runInContext("OxPrompts.executeGuidance(guide)", realm) as string;
   expect(guide).toContain("10 seconds");
-  expect(guide).toContain("100 lines or 2 KiB");
+  expect(guide).toContain("about 100 tokens");
   expect(guide).toContain("ox.service.inspect");
+  expect(guide).toContain("ox.web.browser.showPage");
   expect(guide).toContain("declare namespace ox.web");
   expect(guide).toContain("function fetch(args:");
   expect(guide).not.toContain("does not forcibly stop");

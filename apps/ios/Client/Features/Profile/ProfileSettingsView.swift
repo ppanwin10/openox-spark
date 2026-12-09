@@ -1,32 +1,25 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct ProfileFolderDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.folder] }
-    let folder: FileWrapper
-
-    init(data: Data) throws { folder = try ProfilePackage.folder(data) }
-
-    init(configuration: ReadConfiguration) throws { folder = configuration.file }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { folder }
-
-
-}
-
 struct ProfileSettingsView: View {
     let profileID: UUID
     let initialSkillDraft: SkillDraft?
+    let ready: Bool
+    let onSelectService: (Service) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(ConnectionAccess.self) private var connectionAccess
+    @State private var allowsConnections = false
     @State private var renaming = false
     @State private var nameDraft = ""
     @State private var operationErrorMessage: String?
     @State private var confirmingDelete = false
-    @State private var exportDocument: ProfileFolderDocument?
+    @State private var exportFolder: URL?
     @State private var presentingExport = false
     @State private var showingFiles = false
     @State private var choosingMoveLocation = false
     @State private var movedSource: (profile: Profile, inventory: [String: String])?
+    @State private var inactiveAgentName: String?
 
     private var storage: StorageRoot { .shared }
 
@@ -77,7 +70,14 @@ struct ProfileSettingsView: View {
                     if profile.version == ProfileSchema.current {
                         ProfileContentsView(profile: profile, initialSkillDraft: initialSkillDraft)
                             .id(profile.url.path)
+                        if isSelected {
+                            DefaultAgentSettingsSection()
+                            ProfileCapabilitiesSection(ready: ready, onSelectService: onSelectService)
+                        } else {
+                            inactiveAgentSection
+                        }
                         detailsSection(for: profile)
+                        connectionsSection(for: profile)
                         exportSection(for: profile)
                         deleteSection(for: profile)
                     } else {
@@ -91,21 +91,20 @@ struct ProfileSettingsView: View {
         .background(Theme.Colors.background)
         .navigationTitle(Text(verbatim: profile?.name ?? "Profile"))
         .navigationBarTitleDisplayMode(.inline)
-        .fileExporter(isPresented: $presentingExport, document: exportDocument, contentType: .folder,
-            defaultFilename: "\(profile?.name ?? "Profile")-\(Date().formatted(.iso8601.year().month().day().dateSeparator(.dash)))") { result in
+        .fileMover(isPresented: $presentingExport, file: exportFolder) { result in
             if case .failure(let error) = result { operationErrorMessage = error.localizedDescription }
             if case .success(let url) = result,
                url.standardizedFileURL.resolvingSymlinksInPath().pathComponents.starts(with: ProfileRepository.localDocuments().standardizedFileURL.resolvingSymlinksInPath().pathComponents) {
                 operationErrorMessage = String(localized: "This backup is saved inside Ox and will be removed if you delete the app. Export another copy to iCloud Drive or a location outside Ox.")
             }
-            exportDocument = nil
+            discardExportFolder()
         }
         .onChange(of: presentingExport) { _, presented in
-            if !presented { exportDocument = nil }
+            if !presented { discardExportFolder() }
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button(isSelected ? "✓" : String(localized: "Use")) {
+                Button(isSelected ? String(localized: "In Use") : String(localized: "Use")) {
                     guard !isSelected, let profile else { return }
                     Log.ui.info("ProfileSettings.select id=\(profile.id) name=\(profile.name)")
                     Task {
@@ -117,9 +116,7 @@ struct ProfileSettingsView: View {
                         }
                     }
                 }
-                .font(Theme.Fonts.labelMd)
-                .foregroundStyle(Theme.Colors.primary)
-                .disabled(storage.isBusy)
+                .disabled(storage.isBusy || isSelected)
                 .accessibilityLabel(Text(
                     isSelected
                         ? String(localized: "Current Profile")
@@ -224,6 +221,18 @@ struct ProfileSettingsView: View {
         .contentShape(Rectangle())
     }
 
+    private var inactiveAgentSection: some View {
+        SettingsSection(footer: "Use this Profile to change its agent, permissions, services, and secrets.", layout: .row) {
+            SettingsDisclosureRow(title: "Default agent", value: Text(verbatim: inactiveAgentName ?? Device.localAgentName), indicator: nil)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(A11yID.Settings.defaultAgent)
+        }
+        .task(id: profile?.url) {
+            guard let profile else { return }
+            inactiveAgentName = await RemoteAgentConfiguration.defaultAgentName(in: ProfileScope(profileID: profile.id, root: profile.url, location: profile.location))
+        }
+    }
+
     private func detailsSection(for profile: Profile) -> some View {
         SettingsSection(layout: .group) {
             VStack(spacing: 0) {
@@ -250,12 +259,40 @@ struct ProfileSettingsView: View {
         }
     }
 
+    private func connectionsSection(for profile: Profile) -> some View {
+        SettingsSection(footer: "Off by default. While this Profile is in use, other devices on your Tailscale network can connect to Ox, manage conversations, and run tools. Keep Ox open while connected. Only enable this on a trusted network.", layout: .row) {
+            Toggle("Allow Connections", isOn: Binding(
+                get: { allowsConnections },
+                set: { value in
+                    guard connectionAccess.setAllowsConnections(value, for: profile.id) else {
+                        operationErrorMessage = String(localized: "The connection setting couldn't be saved.")
+                        return
+                    }
+                    allowsConnections = value
+                }
+            ))
+            .font(Theme.Fonts.bodyMd)
+            .foregroundStyle(Theme.Colors.onSurface)
+            .tint(Theme.Colors.primary)
+            .settingsRowPadding()
+            .accessibilityIdentifier(A11yID.Settings.profileAllowConnections)
+            .task(id: profile.id) { allowsConnections = connectionAccess.allowsConnections(for: profile.id) }
+        }
+    }
+
+    private func discardExportFolder() {
+        guard let folder = exportFolder else { return }
+        exportFolder = nil
+        FileStaging.cleanup(folder.deletingLastPathComponent(), operation: "profile-export")
+    }
+
     private func exportSection(for profile: Profile) -> some View {
         SettingsSection(footer: "Export to iCloud Drive or another location outside Ox to keep a copy after deleting the app. Credentials and device permissions aren't included.", layout: .row) {
             Button {
                 Task {
                     do {
-                        exportDocument = try ProfileFolderDocument(data: try await storage.exportProfile(profile))
+                        let name = "\(profile.name)-\(Date().formatted(.iso8601.year().month().day().dateSeparator(.dash)))"
+                        exportFolder = try await storage.exportProfile(profile, named: name)
                         presentingExport = true
                     } catch {
                         operationErrorMessage = error.localizedDescription
@@ -395,7 +432,7 @@ private struct ProfileContentDestination: View {
                 } description: {
                     Text(verbatim: message)
                 } actions: {
-                    Button("Retry") { Task { await load() } }
+                    Button("Try Again") { Task { await load() } }
                 }
             case nil:
                 ContentLoadingView(label: "Loading…")

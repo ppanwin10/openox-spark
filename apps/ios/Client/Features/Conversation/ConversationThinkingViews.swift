@@ -4,11 +4,15 @@ struct ThinkingRow: View {
     private let singleLineHeight = ConversationTranscriptMetrics.thinkingRowHeight
     let trace: ThinkingTrace
     let sourceInvocations: [Invocation]
+    let changedSkills: [Skill]
+    let blockID: UUID
     let startedAt: Date
     let isLive: Bool
+    var linkLabel: String?
     var allowsLoader = true
     @Environment(ServiceManager.self) private var serviceManager
     @Environment(\.openConversation) private var openConversation
+    @Environment(\.conversationRepositories) private var conversationRepositories
 
     private struct LiveAnimation {
         var label: String
@@ -36,6 +40,7 @@ struct ThinkingRow: View {
     @State private var animationTask: Task<Void, Never>?
 
     private var liveTargetLabel: String {
+        if let linkLabel { return linkLabel }
         if trace.completedAt != nil { return String(localized: "Plowing…") }
         guard let last = trace.entries.last else {
             return L10n.string("Plowing…")
@@ -55,11 +60,56 @@ struct ThinkingRow: View {
 
     private var targetLabel: String { isLive ? liveTargetLabel : settledTargetLabel }
     private var sources: [InvocationFormat.Source] {
-        guard !isLive else { return [] }
         var seen: Set<String> = []
+        let changedSkillNames = Set(changes.skills.map { $0.name.lowercased() })
         return sourceInvocations.flatMap {
             InvocationFormat.sources($0, serviceManager: serviceManager) ?? []
-        }.filter { seen.insert($0.id).inserted }
+        }.filter { source in
+            !Self.describesSkill(source, in: changedSkillNames) && seen.insert(source.id).inserted
+        }
+    }
+
+    private var changes: (conversations: [(id: UUID, title: String)], skills: [Skill]) {
+        (
+            sourceInvocations.compactMap { ConversationBlock.startedConversation($0) },
+            changedSkills.filter { $0.owner != .system }
+        )
+    }
+
+    private var repositories: [RemoteGitRepository] {
+        guard let conversationRepositories else { return [] }
+        return conversationRepositories.used(by: sourceInvocations)
+    }
+
+    private func startedConversationChip(id: UUID, title: String) -> some View {
+        Button { openConversation?(id) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "bubble")
+                    .foregroundStyle(Theme.Colors.onSurfaceMuted)
+                    .frame(width: 16, height: 20)
+                    .accessibilityHidden(true)
+                Text(verbatim: title)
+                    .font(Theme.Fonts.caption)
+                    .foregroundStyle(Theme.Colors.onSurfaceMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 240, alignment: .leading)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 10)
+            .dashedChipOutline()
+        }
+        .buttonStyle(OxPressedSurfaceButtonStyle())
+        .frame(minHeight: Theme.Size.minimumTouchTarget)
+        .contentShape(Rectangle())
+        .accessibilityLabel(Text(verbatim: "\(L10n.string("New conversation")): \(title)"))
+        .accessibilityIdentifier("conversation.message.startedConversation.\(id.uuidString)")
+    }
+
+    private static func describesSkill(_ source: InvocationFormat.Source, in names: Set<String>) -> Bool {
+        if let skill = source.skill { return names.contains(skill.name.lowercased()) }
+        guard let path = source.filePath?.lowercased() else { return false }
+        return names.contains { path == "skills/\($0)/skill.md" }
     }
     private func previewLabel(_ entry: TraceEntry) -> String {
         switch entry {
@@ -88,9 +138,11 @@ struct ThinkingRow: View {
                     Button { isExpanded = true } label: {
                         rowHeader
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(OxPressedSurfaceButtonStyle())
                     .accessibilityLabel(accessibilityLabel)
-                    if !sources.isEmpty {
+                    let changes = changes
+                    let repositories = repositories
+                    if !sources.isEmpty || !repositories.isEmpty || !changes.conversations.isEmpty || !changes.skills.isEmpty {
                         SourceChipList(sources: sources) { source in
                             SourceChipButton(source: source, accessibilityIdentifier: "conversation.source.\(source.id)") {
                                 if case .conversation(let id) = source.icon {
@@ -98,6 +150,23 @@ struct ThinkingRow: View {
                                 } else if let url = source.url {
                                     LinkOpener.open(url: url, serviceManager: serviceManager)
                                 }
+                            }
+                        } trailing: {
+                            let labels = GitRepositoryLabel.labels(for: repositories)
+                            ForEach(repositories, id: \.root) { repository in
+                                if let label = labels[repository.root] {
+                                    GitRepositoryTurnChip(
+                                        label: label,
+                                        accessibilityIdentifier: A11yID.ConversationControls.GitRepository.turnChip(repository.root, blockID: blockID)
+                                    ) { conversationRepositories?.open(repository.root) }
+                                }
+                            }
+                            ForEach(changes.conversations, id: \.id) { startedConversationChip(id: $0.id, title: $0.title) }
+                            ForEach(changes.skills, id: \.id) { skill in
+                                ConversationSkillRow(
+                                    skill: skill,
+                                    accessibilityIdentifier: A11yID.ConversationControls.Message.skillResult(skill.id, blockID: blockID)
+                                )
                             }
                         }
                     }
@@ -129,8 +198,8 @@ struct ThinkingRow: View {
             seenEntries = trace.entries.count
         }
         .onChange(of: trace.entries.count) { _, count in
-            for entry in trace.entries.suffix(max(0, count - seenEntries)) {
-                route(previewLabel(entry))
+            if linkLabel == nil {
+                for entry in trace.entries.suffix(max(0, count - seenEntries)) { route(previewLabel(entry)) }
             }
             seenEntries = count
         }
@@ -273,7 +342,7 @@ private struct ThinkingSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     if let omitted = trace.omittedInvocations, omitted > 0 {
                         Text("Details omitted for \(omitted) additional Actions.")
                             .font(Theme.Fonts.captionMd)
@@ -375,7 +444,7 @@ private struct TraceRow: View {
                             )
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(OxPressedSurfaceButtonStyle())
                     if let sources = InvocationFormat.sources(invocation, serviceManager: serviceManager) {
                         SourceChipList(sources: sources) { source in
                             SourceChipButton(source: source, accessibilityIdentifier: "conversation.step.\(invocation.id).source.\(source.id)") {
@@ -482,13 +551,14 @@ private struct SourceChip: View {
                     .foregroundStyle(Theme.Colors.onSurfaceMuted)
                     .frame(width: 16, height: 20)
             case .conversation:
-                Image(systemName: "bubble.left.and.bubble.right")
+                Image(systemName: "bubble")
                     .foregroundStyle(Theme.Colors.onSurfaceMuted)
                     .frame(width: 16, height: 20)
             case .domain(let domain):
                 DomainFavicon(domain: domain, size: 16)
             case .service(let service):
-                ServiceAvatar(service: service, size: 20, shape: .roundedRect(4))
+                ServiceAvatar(service: service, size: 16, shape: .roundedRect(4))
+                    .frame(height: 20)
             }
             Text(label)
                 .font(Theme.Fonts.caption)
@@ -548,7 +618,7 @@ private struct SourceChipButton: View {
         } label: {
             SourceChip(source: source, label: conversationTitle ?? source.label)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OxPressedSurfaceButtonStyle())
         .frame(minHeight: Theme.Size.minimumTouchTarget)
         .contentShape(Rectangle())
         .accessibilityLabel(conversationTitle ?? source.accessibilityLabel)
@@ -580,7 +650,7 @@ private struct SourceChipButton: View {
                 }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        SheetDismissToolbarButton(accessibilityIdentifier: "conversation.source.close") {
+                        SheetDismissToolbarButton(accessibilityIdentifier: A11yID.ConversationControls.sourceClose) {
                             self.destination = nil
                         }
                     }
@@ -609,7 +679,7 @@ private struct SourceFileView: View {
         Group {
             switch content {
             case .loading:
-                ProgressView()
+                CellularAutomatonLoader()
             case .file(let file):
                 if file.usesDedicatedPreview {
                     FileNavigationPage(file: file)
@@ -634,6 +704,17 @@ private struct SourceFileView: View {
         }
         .navigationTitle((path as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if case .text(let text, false) = content {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ShareLink(item: text, preview: SharePreview((path as NSString).lastPathComponent)) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel(A11yLabel.shareFile)
+                    .accessibilityIdentifier("conversation.source.file.share")
+                }
+            }
+        }
         .task(id: path) {
             guard let resolver else {
                 content = .failed(String(localized: "File unavailable."))
@@ -661,29 +742,43 @@ private struct SourceFileView: View {
     }
 }
 
-private struct SourceChipList<Chip: View>: View {
+private struct SourceChipList<Chip: View, Trailing: View>: View {
     let sources: [InvocationFormat.Source]
     let chip: (InvocationFormat.Source) -> Chip
+    let trailing: Trailing
 
     init(
         sources: [InvocationFormat.Source],
-        @ViewBuilder chip: @escaping (InvocationFormat.Source) -> Chip
+        @ViewBuilder chip: @escaping (InvocationFormat.Source) -> Chip,
+        @ViewBuilder trailing: () -> Trailing
     ) {
         self.sources = sources
         self.chip = chip
+        self.trailing = trailing()
     }
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: Theme.Spacing.xs) {
-                ForEach(sources.indices, id: \.self) { index in
-                    chip(sources[index])
+                ForEach(Array(sources.enumerated()), id: \.offset) { _, source in
+                    chip(source)
                         .fixedSize(horizontal: true, vertical: false)
                 }
+                trailing
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
         .scrollIndicators(.hidden)
         .excludesCompactPageSwitch()
+    }
+}
+
+extension SourceChipList where Trailing == EmptyView {
+    init(
+        sources: [InvocationFormat.Source],
+        @ViewBuilder chip: @escaping (InvocationFormat.Source) -> Chip
+    ) {
+        self.init(sources: sources, chip: chip) { EmptyView() }
     }
 }
 

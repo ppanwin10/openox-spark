@@ -2,10 +2,10 @@ import UIKit
 
 enum Haptics {
     enum Event: String {
+        case conversationOpened
         case copy
         case fileSaveFailed
         case fileSaved
-        case holdToTalkHint
         case modelSelected
         case requestAnswered
         case send
@@ -28,10 +28,10 @@ enum Haptics {
     static func impact(_ event: Event) {
         Log.ui.debug("Haptics.impact event=\(event.rawValue)")
         switch event {
-        case .send, .speechStarted, .speechStopped:
-            driver.impact(.medium)
+        case .conversationOpened, .send, .speechStarted, .speechStopped:
+            driver.impact(intensity: 1.0)
         default:
-            driver.impact(.light)
+            driver.impact(intensity: 0.75)
         }
     }
 
@@ -52,21 +52,19 @@ enum Haptics {
 
     private final class Driver {
         private weak var view: UIView?
-        private var lightImpactGenerator: UIImpactFeedbackGenerator?
-        private var mediumImpactGenerator: UIImpactFeedbackGenerator?
+        private var impactGenerator: UIImpactFeedbackGenerator?
         private var selectionGenerator: UISelectionFeedbackGenerator?
         private var notificationGenerator: UINotificationFeedbackGenerator?
 
         func prepareImpact() {
             refresh()
-            lightImpactGenerator?.prepare()
+            impactGenerator?.prepare()
         }
 
-        func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+        func impact(intensity: CGFloat) {
             refresh()
-            let generator = style == .medium ? mediumImpactGenerator : lightImpactGenerator
-            generator?.impactOccurred()
-            generator?.prepare()
+            impactGenerator?.impactOccurred(intensity: intensity)
+            impactGenerator?.prepare()
         }
 
         func selection() {
@@ -83,16 +81,14 @@ enum Haptics {
         private func refresh() {
             guard let activeView else {
                 view = nil
-                lightImpactGenerator = nil
-                mediumImpactGenerator = nil
+                impactGenerator = nil
                 selectionGenerator = nil
                 notificationGenerator = nil
                 return
             }
             guard activeView !== view else { return }
             view = activeView
-            lightImpactGenerator = UIImpactFeedbackGenerator(style: .light, view: activeView)
-            mediumImpactGenerator = UIImpactFeedbackGenerator(style: .medium, view: activeView)
+            impactGenerator = UIImpactFeedbackGenerator(style: .medium, view: activeView)
             selectionGenerator = UISelectionFeedbackGenerator(view: activeView)
             notificationGenerator = UINotificationFeedbackGenerator(view: activeView)
         }

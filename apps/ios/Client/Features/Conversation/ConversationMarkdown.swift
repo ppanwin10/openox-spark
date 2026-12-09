@@ -1,13 +1,12 @@
 import SwiftUI
 import UIKit
 import Observation
+import UniformTypeIdentifiers
 
 struct StreamingMarkdownText: View {
     let source: String
     let accessibilityIdentifier: String
     var isStreaming = true
-    @Environment(ServiceManager.self) private var serviceManager
-    @Environment(\.conversationLinkHandler) private var conversationLinkHandler
     @State private var availableWidth: CGFloat = 0
     @State private var buffer = Buffer()
 
@@ -21,6 +20,7 @@ struct StreamingMarkdownText: View {
             return false
         }
         let blocks = MarkdownRenderBlock.group(snapshot.blocks)
+        let receivingIndex = snapshot.receivingBlockIndex(in: blocks)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 MarkdownRenderBlockView(
@@ -31,6 +31,7 @@ struct StreamingMarkdownText: View {
                     accessibilityIdentifier: "\(accessibilityIdentifier).block.\(index)",
                     fadeKey: snapshot.fadeKey,
                     isStreaming: snapshot.input.isStreaming,
+                    isReceiving: index == receivingIndex,
                     streamingProse: buffer.prose(at: index)
                 )
                 .id(snapshot.generation)
@@ -41,13 +42,8 @@ struct StreamingMarkdownText: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: hasInteractiveCode ? .contain : .combine)
-        .accessibilityLabel(source, isEnabled: !isStreaming && !hasInteractiveCode)
-        .environment(\.openURL, OpenURLAction { url in
-            if let conversationLinkHandler { conversationLinkHandler(url) }
-            else { LinkOpener.open(url: url, serviceManager: serviceManager) }
-            return .handled
-        })
+        .accessibilityElement(children: hasInteractiveCode ? .contain : .ignore)
+        .accessibilityLabel(source, isEnabled: !hasInteractiveCode)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
         .onChange(of: Input(source: source, isStreaming: isStreaming), initial: true) { _, input in
             buffer.update(input)
@@ -73,6 +69,13 @@ struct StreamingMarkdownText: View {
             let blocks: [MarkdownBlock]
             let generation: Int
             let fadeKey: Int?
+            var inFence = false
+
+            func receivingBlockIndex(in blocks: [MarkdownRenderBlock]) -> Int? {
+                guard input.isStreaming, let last = blocks.last else { return nil }
+                if case .block(.code) = last, !inFence { return nil }
+                return blocks.count - 1
+            }
         }
 
         private(set) var snapshot = Snapshot(
@@ -85,11 +88,12 @@ struct StreamingMarkdownText: View {
         @ObservationIgnored private var settled = Settled()
         @ObservationIgnored private var prose: [SelectableText.StreamingProse] = []
         @ObservationIgnored private var scheduled: Task<Void, Never>?
+        @ObservationIgnored private var parsedAt: ContinuousClock.Instant?
 
         func update(_ input: Input) {
             guard latest != input else { return }
             let previous = latest?.source ?? snapshot.input.source
-            if !input.source.hasPrefix(previous) {
+            if !input.source.utf8.starts(with: previous.utf8) {
                 generation &+= 1
                 fadeKey = nil
                 settled = Settled()
@@ -97,9 +101,9 @@ struct StreamingMarkdownText: View {
             }
             if input.isStreaming { fadeKey = generation }
             latest = input
-            if snapshot.blocks.isEmpty, scheduled == nil, !input.isStreaming,
-               let blocks = MarkdownParser.shared.cached(input.source) {
-                snapshot = Snapshot(input: input, blocks: blocks, generation: generation, fadeKey: fadeKey)
+            if snapshot.blocks.isEmpty, scheduled == nil, !input.isStreaming {
+                snapshot = Snapshot(input: input, blocks: MarkdownParser.shared.blocks(input.source),
+                                    generation: generation, fadeKey: fadeKey)
                 return
             }
             pending = (input, generation, fadeKey)
@@ -110,10 +114,12 @@ struct StreamingMarkdownText: View {
             guard scheduled == nil, let pending else { return }
             let interval = snapshot.blocks.isEmpty || !pending.input.isStreaming ? 0
                 : pending.input.source.utf8.count > 2_048 ? 0.1 : 1.0 / 30.0
+            let wait = parsedAt.map { max(.zero, .seconds(interval) - $0.duration(to: .now)) } ?? .zero
             scheduled = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(interval))
+                try? await Task.sleep(for: wait)
                 guard let self, !Task.isCancelled, let request = self.pending else { return }
                 self.pending = nil
+                parsedAt = .now
                 let parsed = try? await MarkdownParser.shared.snapshot(
                     source: request.input.source, isStreaming: request.input.isStreaming, settled: settled
                 )
@@ -125,7 +131,8 @@ struct StreamingMarkdownText: View {
                         Log.ui.debug("StreamingMarkdown.settled generation=\(generation) bytes=\(request.input.source.utf8.count) blocks=\(parsed.blocks.count)")
                     }
                     snapshot = Snapshot(input: request.input, blocks: parsed.blocks,
-                                        generation: request.generation, fadeKey: request.fadeKey)
+                                        generation: request.generation, fadeKey: request.fadeKey,
+                                        inFence: parsed.inFence)
                 }
                 scheduleIfNeeded()
             }
@@ -347,8 +354,6 @@ struct MarkdownText: View {
     let textColor: DynamicColor
     let subtleColor: DynamicColor
     let accessibilityIdentifier: String
-    @Environment(ServiceManager.self) private var serviceManager
-    @Environment(\.conversationLinkHandler) private var conversationLinkHandler
     static let bodyFont = UIFont.preferredFont(forTextStyle: .body)
     @State private var availableWidth: CGFloat = 0
     @State private var blocks: [MarkdownRenderBlock] = []
@@ -380,22 +385,10 @@ struct MarkdownText: View {
                     )
             }
         }
-        .environment(\.openURL, OpenURLAction { url in
-            open(url)
-            return .handled
-        })
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
         .task(id: source) {
             guard let rendered = try? await MarkdownParser.shared.render(source), !Task.isCancelled else { return }
             blocks = rendered
-        }
-    }
-
-    private func open(_ url: URL) {
-        if let conversationLinkHandler {
-            conversationLinkHandler(url)
-        } else {
-            LinkOpener.open(url: url, serviceManager: serviceManager)
         }
     }
 }
@@ -404,32 +397,50 @@ nonisolated private enum MarkdownRenderBlock: Equatable, Sendable {
     case prose([MarkdownBlock])
     case block(MarkdownBlock)
     case embeds([MarkdownBlock])
+    case images([MarkdownBlock])
 
     var first: MarkdownBlock {
         switch self {
-        case .prose(let blocks), .embeds(let blocks): blocks.first ?? .paragraph("")
+        case .prose(let blocks), .embeds(let blocks), .images(let blocks): blocks.first ?? .paragraph("")
         case .block(let block): block
         }
     }
 
     var last: MarkdownBlock {
         switch self {
-        case .prose(let blocks), .embeds(let blocks): blocks.last ?? .paragraph("")
+        case .prose(let blocks), .embeds(let blocks), .images(let blocks): blocks.last ?? .paragraph("")
         case .block(let block): block
         }
     }
 
+    private static let proseByteLimit = 3_000
+
     static func group(_ blocks: [MarkdownBlock]) -> [MarkdownRenderBlock] {
         var grouped: [MarkdownRenderBlock] = []
+        var prose: [MarkdownBlock] = []
+        var proseBytes = 0
+        func closeProse() {
+            guard !prose.isEmpty else { return }
+            grouped.append(.prose(prose))
+            prose = []
+            proseBytes = 0
+        }
         for block in blocks {
             switch block {
             case .paragraph, .heading, .lists:
-                if case .prose(let prose) = grouped.last {
-                    grouped[grouped.count - 1] = .prose(prose + [block])
+                let followsHeading = if case .heading = prose.last { true } else { false }
+                if proseBytes >= proseByteLimit, !followsHeading { closeProse() }
+                prose.append(block)
+                proseBytes += byteCount(block)
+            case .embed(_, let path) where isImage(path):
+                closeProse()
+                if case .images(let images) = grouped.last {
+                    grouped[grouped.count - 1] = .images(images + [block])
                 } else {
-                    grouped.append(.prose([block]))
+                    grouped.append(.images([block]))
                 }
             case .embed:
+                closeProse()
                 switch grouped.last {
                 case .embeds(let embeds):
                     grouped[grouped.count - 1] = .embeds(embeds + [block])
@@ -439,10 +450,25 @@ nonisolated private enum MarkdownRenderBlock: Equatable, Sendable {
                     grouped.append(.block(block))
                 }
             case .code, .quote, .table, .rule:
+                closeProse()
                 grouped.append(.block(block))
             }
         }
+        closeProse()
         return grouped
+    }
+
+    private static func isImage(_ path: String) -> Bool {
+        path.hasPrefix("https:")
+            || UTType(filenameExtension: URL(fileURLWithPath: path).pathExtension)?.conforms(to: .image) == true
+    }
+
+    private static func byteCount(_ block: MarkdownBlock) -> Int {
+        switch block {
+        case .paragraph(let text), .heading(_, let text): text.utf8.count
+        case .lists(let lists): lists.utf8Count
+        case .code, .quote, .table, .rule, .embed: 0
+        }
     }
 }
 
@@ -455,6 +481,7 @@ private struct MarkdownRenderBlockView: View {
     let accessibilityIdentifier: String
     var fadeKey: Int? = nil
     var isStreaming = false
+    var isReceiving = false
     var streamingProse: SelectableText.StreamingProse? = nil
 
     var body: some View {
@@ -477,6 +504,10 @@ private struct MarkdownRenderBlockView: View {
             .defaultScrollAnchor(.leading)
             .excludesCompactPageSwitch()
             .accessibilityIdentifier("\(accessibilityIdentifier).embeds")
+        case .images(let blocks):
+            images(blocks.compactMap { block in
+                if case let .embed(alt, path) = block { (alt, path) } else { nil }
+            })
         case .block(let block):
             MarkdownBlockView(
                 block: block,
@@ -485,7 +516,7 @@ private struct MarkdownRenderBlockView: View {
                 availableWidth: availableWidth,
                 accessibilityIdentifier: accessibilityIdentifier,
                 fadeKey: fadeKey,
-                isStreaming: isStreaming
+                isStreaming: isStreaming && isReceiving
             )
         }
     }
@@ -506,10 +537,29 @@ private struct MarkdownRenderBlockView: View {
             SelectableText(attributed)
         }
     }
+
+    @ViewBuilder
+    private func images(_ images: [(alt: String, path: String)]) -> some View {
+        if images.count == 1 {
+            MarkdownEmbedView(alt: images[0].alt, path: images[0].path)
+        } else {
+            Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 6) {
+                ForEach(Array(stride(from: 0, to: images.count, by: 2)), id: \.self) { start in
+                    GridRow {
+                        ForEach(start..<min(start + 2, images.count), id: \.self) { index in
+                            MarkdownEmbedView(alt: images[index].alt, path: images[index].path, layout: .tile)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 private struct MarkdownBlockView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(ServiceManager.self) private var serviceManager
+    @Environment(\.conversationLinkHandler) private var conversationLinkHandler
     let block: MarkdownBlock
     let textColor: DynamicColor
     let subtleColor: DynamicColor
@@ -535,6 +585,7 @@ private struct MarkdownBlockView: View {
                 ConversationMapView(source: body, accessibilityIdentifier: accessibilityIdentifier) {
                     codeBlock(body, language: language)
                 }
+                .environment(\.openURL, openURL)
             } else {
                 codeBlock(body, language: language)
             }
@@ -569,10 +620,19 @@ private struct MarkdownBlockView: View {
             }
             .excludesCompactPageSwitch()
             .defaultScrollAnchor(nil, for: .sizeChanges)
+            .environment(\.openURL, openURL)
         case .rule:
             Divider()
         case let .embed(alt, path):
             MarkdownEmbedView(alt: alt, path: path)
+        }
+    }
+
+    private var openURL: OpenURLAction {
+        OpenURLAction { [conversationLinkHandler, serviceManager] url in
+            if let conversationLinkHandler { conversationLinkHandler(url) }
+            else { LinkOpener.open(url: url, serviceManager: serviceManager) }
+            return .handled
         }
     }
 
@@ -670,7 +730,7 @@ private struct CodeBlockCopyButton: View {
             Image(systemName: feedback.didCopy ? "checkmark" : "doc.on.doc")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.Colors.onSurface)
-                .frame(width: 22, height: 22)
+                .frame(width: 22, height: 22, alignment: .trailing)
                 .minimumTouchTarget(alignment: .topTrailing)
         }
         .buttonStyle(.plain)
@@ -679,21 +739,6 @@ private struct CodeBlockCopyButton: View {
         .accessibilityLabel(A11yLabel.copyCode)
         .accessibilityIdentifier(accessibilityIdentifier)
     }
-}
-
-nonisolated enum MarkdownListKind: Equatable, Sendable {
-    case bullets
-    case ordered
-}
-
-nonisolated struct MarkdownListItem: Equatable, Sendable {
-    let text: String
-    let children: [MarkdownList]
-}
-
-nonisolated struct MarkdownList: Equatable, Sendable {
-    let kind: MarkdownListKind
-    let items: [MarkdownListItem]
 }
 
 private actor MarkdownParser {
@@ -711,12 +756,12 @@ private actor MarkdownParser {
         return cache
     }()
 
-    nonisolated func cached(_ source: String) -> [MarkdownBlock]? {
-        cache.object(forKey: TextRenderCachePolicy.key(source))?.blocks
-    }
-
     func parse(_ source: String) throws -> [MarkdownBlock] {
         try Task.checkCancellation()
+        return blocks(source)
+    }
+
+    nonisolated func blocks(_ source: String) -> [MarkdownBlock] {
         let key = TextRenderCachePolicy.key(source)
         if let hit = cache.object(forKey: key) { return hit.blocks }
         let blocks = MarkdownBlock.parse(source)
@@ -731,8 +776,8 @@ private actor MarkdownParser {
         source: String,
         isStreaming: Bool,
         settled: StreamingMarkdownText.Settled
-    ) throws -> (blocks: [MarkdownBlock], settled: StreamingMarkdownText.Settled) {
-        guard isStreaming else { return (try parse(source), settled) }
+    ) throws -> (blocks: [MarkdownBlock], settled: StreamingMarkdownText.Settled, inFence: Bool) {
+        guard isStreaming else { return (try parse(source), settled, false) }
         try Task.checkCancellation()
         var settled = settled
         let open = String(decoding: source.utf8.dropFirst(settled.utf8Count), as: UTF8.self)
@@ -742,276 +787,13 @@ private actor MarkdownParser {
             settled.blocks += MarkdownBlock.parse(split.settled)
             settled.utf8Count += consumed
         }
-        let tail = split.inFence ? split.tail : StreamingMarkdownText.stableWords(split.tail)
-        return (settled.blocks + MarkdownBlock.parse(StreamingMarkdownTail.gate(tail)), settled)
+        let lastLine = split.tail.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+        let endsInEmbed = MarkdownBlock.embed(lastLine.trimmingCharacters(in: .whitespaces)) != nil
+        let tail = split.inFence || endsInEmbed ? split.tail : StreamingMarkdownText.stableWords(split.tail)
+        return (settled.blocks + MarkdownBlock.parse(StreamingMarkdownTail.gate(tail)), settled, split.inFence)
     }
 
     func render(_ source: String) throws -> [MarkdownRenderBlock] {
         MarkdownRenderBlock.group(try parse(source))
-    }
-}
-
-nonisolated enum MarkdownBlock: Equatable, Sendable {
-    case paragraph(String)
-    case heading(Int, String)
-    case lists([MarkdownList])
-    case code(language: String?, body: String)
-    case quote(String)
-    case table(header: [String], rows: [[String]])
-    case rule
-    case embed(alt: String, path: String)
-
-    var logShape: String {
-        switch self {
-        case .paragraph(let text): return "paragraph(chars:\(text.count))"
-        case .heading(let level, let text): return "heading(level:\(level),chars:\(text.count))"
-        case .lists(let lists): return "lists(groups:\(lists.count),items:\(lists.itemCount),chars:\(lists.characterCount))"
-        case .code(let language, let body): return "code(language:\(language ?? "none"),chars:\(body.count))"
-        case .quote(let text): return "quote(chars:\(text.count))"
-        case .table(let header, let rows): return "table(columns:\(header.count),rows:\(rows.count))"
-        case .rule: return "rule"
-        case .embed: return "embed"
-        }
-    }
-
-    static func parse(_ source: String) -> [MarkdownBlock] {
-        var out: [MarkdownBlock] = []
-        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
-        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var i = 0
-        while i < lines.count {
-            let line = lines[i]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.isEmpty { i += 1; continue }
-
-            if trimmed.hasPrefix("```") {
-                let languageHint = String(trimmed.dropFirst(3))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let language = languageHint.isEmpty ? nil : languageHint
-                var body: [String] = []
-                i += 1
-                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                    body.append(lines[i]); i += 1
-                }
-                if i < lines.count { i += 1 }
-                out.append(.code(language: language, body: body.joined(separator: "\n")))
-                continue
-            }
-
-            if let embed = embed(trimmed) {
-                out.append(embed); i += 1; continue
-            }
-
-            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
-                out.append(.rule); i += 1; continue
-            }
-
-            if trimmed.hasPrefix("#") {
-                var level = 0
-                for ch in trimmed { if ch == "#" { level += 1 } else { break } }
-                if level <= 6, trimmed.count > level, trimmed[trimmed.index(trimmed.startIndex, offsetBy: level)] == " " {
-                    out.append(.heading(level, String(trimmed.dropFirst(level + 1))))
-                    i += 1; continue
-                }
-            }
-
-            if trimmed.hasPrefix("> ") {
-                var quoted: [String] = [String(trimmed.dropFirst(2))]
-                i += 1
-                while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("> ") {
-                    quoted.append(String(lines[i].trimmingCharacters(in: .whitespaces).dropFirst(2)))
-                    i += 1
-                }
-                out.append(.quote(quoted.joined(separator: " ")))
-                continue
-            }
-
-            if listLine(line) != nil {
-                var listLines: [MarkdownListLine] = []
-                while i < lines.count, let listLine = listLine(lines[i]) {
-                    listLines.append(listLine)
-                    i += 1
-                }
-                var listIndex = 0
-                out.append(.lists(parseLists(
-                    listLines,
-                    index: &listIndex,
-                    indentation: listLines[0].indentation
-                )))
-                continue
-            }
-
-            if isTableStart(at: i, in: lines) {
-                let header = splitRow(trimmed)
-                i += 2
-                var rows: [[String]] = []
-                while i < lines.count {
-                    let t = lines[i].trimmingCharacters(in: .whitespaces)
-                    if t.isEmpty || !t.contains("|") { break }
-                    rows.append(normalizeRow(splitRow(t), width: header.count))
-                    i += 1
-                }
-                out.append(.table(header: header, rows: rows))
-                continue
-            }
-
-            var para: [String] = [trimmed]
-            i += 1
-            while i < lines.count {
-                let t = lines[i].trimmingCharacters(in: .whitespaces)
-                if t.isEmpty || t.hasPrefix("#") || t.hasPrefix("```") || t.hasPrefix("> ")
-                    || isBullet(t) || isOrdered(t) || t == "---" || isTableStart(at: i, in: lines) { break }
-                para.append(t); i += 1
-            }
-            out.append(.paragraph(para.joined(separator: " ")))
-        }
-        return out
-    }
-
-    static func embed(_ line: String) -> MarkdownBlock? {
-        guard let match = line.wholeMatch(of: /!\[([^\]]*)\]\(<?([^)>]+)>?\)/) else { return nil }
-        let path = String(match.2).trimmingCharacters(in: .whitespaces)
-        if path.contains(":") {
-            guard let url = URLComponents(string: path), url.scheme == "https", url.host?.isEmpty == false,
-                  url.user == nil, url.password == nil else { return nil }
-            return .embed(alt: String(match.1), path: path)
-        }
-        return .embed(alt: String(match.1), path: path.removingPercentEncoding ?? path)
-    }
-
-    private static func isTableStart(at i: Int, in lines: [String]) -> Bool {
-        guard i + 1 < lines.count else { return false }
-        let header = lines[i].trimmingCharacters(in: .whitespaces)
-        let separator = lines[i + 1].trimmingCharacters(in: .whitespaces)
-        return header.contains("|") && isTableSeparator(separator)
-    }
-
-    static func isTableSeparator(_ s: String) -> Bool {
-        guard s.contains("|"), s.contains("-") else { return false }
-        let cells = splitRow(s)
-        return !cells.isEmpty && cells.allSatisfy { cell in
-            !cell.isEmpty && cell.allSatisfy { $0 == "-" || $0 == ":" }
-        }
-    }
-
-    private static func splitRow(_ s: String) -> [String] {
-        var t = s.trimmingCharacters(in: .whitespaces)
-        if t.hasPrefix("|") { t.removeFirst() }
-        if t.hasSuffix("|") { t.removeLast() }
-        return t.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-    }
-
-    private static func normalizeRow(_ cells: [String], width: Int) -> [String] {
-        if cells.count >= width { return Array(cells.prefix(width)) }
-        return cells + Array(repeating: "", count: width - cells.count)
-    }
-
-    private static let emphasisWraps = ["**", "__", "*", "_"]
-
-    private struct MarkdownListLine {
-        let indentation: Int
-        let kind: MarkdownListKind
-        let body: String
-    }
-
-    private static func listLine(_ line: String) -> MarkdownListLine? {
-        let indentation = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { width, character in
-            width + (character == "\t" ? 4 : 1)
-        }
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        if let body = bulletBody(trimmed) {
-            return MarkdownListLine(indentation: indentation, kind: .bullets, body: body)
-        }
-        if let body = orderedBody(trimmed) {
-            return MarkdownListLine(indentation: indentation, kind: .ordered, body: body)
-        }
-        return nil
-    }
-
-    private static func parseLists(
-        _ lines: [MarkdownListLine],
-        index: inout Int,
-        indentation: Int
-    ) -> [MarkdownList] {
-        var lists: [MarkdownList] = []
-        while index < lines.count, lines[index].indentation == indentation {
-            let kind = lines[index].kind
-            var items: [MarkdownListItem] = []
-            while index < lines.count,
-                  lines[index].indentation == indentation,
-                  lines[index].kind == kind {
-                let line = lines[index]
-                index += 1
-                var children: [MarkdownList] = []
-                while index < lines.count, lines[index].indentation > indentation {
-                    children += parseLists(lines, index: &index, indentation: lines[index].indentation)
-                }
-                items.append(MarkdownListItem(text: line.body, children: children))
-            }
-            lists.append(MarkdownList(kind: kind, items: items))
-        }
-        return lists
-    }
-
-    private static func isBullet(_ s: String) -> Bool { bulletBody(s) != nil }
-
-    private static func bulletBody(_ s: String) -> String? {
-        if let body = plainBulletBody(Substring(s)) { return body }
-        for wrap in emphasisWraps {
-            if let body = wrappedBulletBody(Substring(s), wrap: wrap) { return body }
-        }
-        return nil
-    }
-
-    private static func plainBulletBody(_ s: Substring) -> String? {
-        var t = s
-        guard let marker = t.first, marker == "-" || marker == "*" || marker == "+" else { return nil }
-        t = t.dropFirst()
-        guard t.first == " " else { return nil }
-        return String(t.dropFirst())
-    }
-
-    private static func wrappedBulletBody(_ s: Substring, wrap: String) -> String? {
-        var t = s
-        guard t.hasPrefix(wrap) else { return nil }
-        t = t.dropFirst(wrap.count)
-        guard let marker = t.first, marker == "-" || marker == "*" || marker == "+" else { return nil }
-        t = t.dropFirst()
-        guard t.hasPrefix(wrap) else { return nil }
-        t = t.dropFirst(wrap.count)
-        guard t.first == " " else { return nil }
-        return String(t.dropFirst())
-    }
-
-    private static func isOrdered(_ s: String) -> Bool { orderedBody(s) != nil }
-
-    private static func orderedBody(_ s: String) -> String? {
-        var t = Substring(s)
-        let wrap = emphasisWraps.first { t.hasPrefix($0) } ?? ""
-        t = t.dropFirst(wrap.count)
-        let digits = t.prefix(while: \.isNumber)
-        guard !digits.isEmpty else { return nil }
-        t = t.dropFirst(digits.count)
-        guard t.first == "." else { return nil }
-        t = t.dropFirst()
-        guard t.hasPrefix(wrap) else { return nil }
-        t = t.dropFirst(wrap.count)
-        guard t.first == " " else { return nil }
-        return String(t.dropFirst())
-    }
-}
-
-nonisolated private extension Array where Element == MarkdownList {
-    var itemCount: Int {
-        reduce(0) { count, list in
-            count + list.items.reduce(0) { $0 + 1 + $1.children.itemCount }
-        }
-    }
-
-    var characterCount: Int {
-        reduce(0) { count, list in
-            count + list.items.reduce(0) { $0 + $1.text.count + $1.children.characterCount }
-        }
     }
 }

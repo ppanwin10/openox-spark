@@ -11,7 +11,7 @@ Read [storage.md](storage.md) before changing or reviewing storage. Update it in
 
 ## Compatibility boundary
 
-Use `StorageMigrator` as the ordered startup and recovery coordinator. Keep compatibility transforms in `ProfileMigrator`, `ApplicationStorageMigrator`, `CredentialMigrator`, and `RepositoryMigrator` under `apps/shared/Host/Storage/`; share stateless conversion and verified-copy helpers through `StorageMigrationSupport`. Profile activation must pass through `ProfileMigrator` before publishing its scope; repositories and schedules must pass through their scoped preparation before loading. Runtime consumers must not infer legacy formats or read potentially old state before preparation completes.
+Use `StorageMigrator` as the ordered startup and recovery coordinator. Keep compatibility transforms in `ProfileMigrator`, `ApplicationStorageMigrator`, `CredentialMigrator`, and `RepositoryMigrator` under `apps/shared/Runtime/Storage/`; share stateless conversion and verified-copy helpers through `StorageMigrationSupport`. Profile activation must pass through `ProfileMigrator` before publishing its scope; repositories and schedules must pass through their scoped preparation before loading. Runtime consumers must not infer legacy formats or read potentially old state before preparation completes.
 
 Run application-wide migration before constructing storage consumers. Resolve and migrate the active Profile before publishing it to conversations, skills, artifacts, or other readers. Prepare the Local service repository before service discovery and search indexing. Apply the same gate before activating another Profile. Keep upgrades lazy: discovery must not migrate inactive Profiles, and their settings must not open old-format content before activation. Existing interrupted-publication recovery remains an application-wide prerequisite.
 
@@ -38,7 +38,7 @@ When moving UserDefaults values into authoritative files, read the app's persist
 
 Run legacy Profile transforms on an isolated verified copy, then publish the complete validated destination through the recovery journal. Preserve the original representation until publication; milestone progress on a working copy must not advance the original Profile.
 
-Optional-resource failures may isolate the feature instead of startup only when all readers, writers, and background execution are gated. Recovery must be automatic through `StorageMigrator`, with bounded retry frequency and restart/foreground handling; never require the user to repair files or discard data, and never roll back to a stale snapshot that could replay effects.
+Migration and recovery failures are never shown to users. They log a structured deferral, keep the source, and isolate the affected feature with all readers, writers, and background execution gated. There is no timed retry: migrations run again only on app launch, Profile activation, or conversation open. When the selected Profile cannot migrate, startup opens another current Profile without changing the stored selection; with none, it stays loading until foreground. Only conditions that require user action (a newer schema, an unreachable Profile folder, a missing Keychain entitlement) are surfaced. Never require the user to repair files or discard data, and never roll back to a stale snapshot that could replay effects.
 
 Keep a legacy read fallback during the migration window when it materially reduces data-loss risk, but make the migrator responsible for converging storage to the current representation. Entity conversion may be lazy: publish the current entity and its owned references atomically, use its ordinary representation as completion evidence, and retain the source for retries without separate progress records. Gate every history/execution path, keep listings metadata-only, serialize file-index publication with file mutations, and preserve deletion tombstones so retained sources cannot resurrect entities. Derived caches may be invalidated and rebuilt after authoritative migration succeeds.
 
@@ -52,7 +52,7 @@ verified. Keep templates, snapshots, and evidence in a private workspace outside
 Git. Record the exact source revisions, build identities, schema milestones,
 snapshot hashes, and affected storage owners for both sides.
 
-Use the [setup skill](../../setup/SKILL.md) device-template workflow. Capture
+Use the [device-template workflow](../../setup/references/device-templates.md). Capture
 `before` from the actual predecessor build before changing its data; capture
 `after` from the changed build after migration and representative ordinary writes.
 Logical templates serialized with current types and provenance labels alone do
@@ -110,8 +110,7 @@ Run this gate after every coordinator or scoped migrator change, including refac
 4. Run `bun run lint`, `bun run build`, and `bun run test`.
 5. Confirm the installed app reaches its normal UI and logs `StorageMigrator.prepare done` followed by `HostRuntime storage prepared` and `HostRuntime profile prepared`.
 
-Use the shared `ios-simulator` skill for build/install/launch and container inspection,
-and `setup` for OpenOx's scheme, bundle identity, and assigned launch port.
+Use [simulator setup](../../setup/references/simulator.md) for the build, install, launch, and port assignment. Resolve the installed data container with `xcrun simctl get_app_container <UDID> <bundle-id> data`.
 Use task-specific DerivedData outside the repository. Installing the new app must
 preserve the predecessor container; do not uninstall or erase as upgrade setup.
 

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img alt="Ox app icon" src="/apps/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="160" height="160">
+<img alt="Ox app icon" src="/apps/ios/Resources/Assets.xcassets/OxIcon.imageset/OxIcon.svg" width="160" height="160">
 
 <h1>OpenOx</h1>
 
@@ -12,7 +12,7 @@ OpenOx is an open-source project for building and running Ox.
 
 ## What is an Ox?
 
-Each Ox is a self-evolving agent that runs on your phone and builds new tools on demand.
+Each Ox is a self-evolving bot that runs locally on your phone and builds new tools on demand.
 
 1. **Connect to anything** by turning any website into tools, using your device’s capabilities, and mounting directories.
 1. **Stay yours** by running on your device and keeping conversation data in a portable folder.
@@ -34,18 +34,18 @@ Watch Ox use LinkedIn to find jobs, build an integration with Workday on the fly
 
 Run Ox on your iPhone with **Ox for iOS**, available on the [App Store](https://apps.apple.com/us/app/ox-self-evolving-agent/id6802224502).
 
-To build and run your own Ox from this repository, follow the [setup guide](.agents/skills/setup/SKILL.md).
+To build and run your own Ox from this repository, follow [SETUP.md](SETUP.md).
 
 To run Ox on an always-on Linux machine, such as an NVIDIA DGX Spark, and use it from your phone or any browser, follow the [Linux Host quick start](apps/linux/README.md) ([中文](apps/linux/README.zh-CN.md)).
 
 ## How it works
 
 - **Ox** is malleable. Change settings by chatting with it.
-- **Ox Client** is where you chat with Ox. Connect to a Host on the same device or another device.
-- **Ox Host** runs your agent and tools. Use a macOS Host from your iOS Client for long-running tasks, or run the Linux Host on an always-on machine and reach it from any browser.
+- **Ox Client** is where you chat with Ox: the app, which opens the Profile on your device, or the `ox` CLI, which can also open the Profile active on another device such as your Mac for long-running tasks.
+- **Ox Host** runs your agent and tools on a computer. Run the Linux Host on an always-on machine and reach it from any browser.
 - **Ox VM** provides a persistent execution environment with a common interface across supported devices.
-- **Ox Agent** builds on [Pi Durable](https://earendil.com/posts/pi-durable/) and uses Code Mode to interact with the Ox VM.
-- **Ox Profile** keeps your memory and conversations in a plain folder that you can move between devices.
+- **Ox Agent** builds on [Pi Durable](https://earendil.com/posts/pi-durable/) and uses Code Mode to interact with the Ox VM. A conversation can also run on pi on another machine with `ox agent serve`; see [apps/cli/README.md](apps/cli/README.md).
+- **Ox Profile** keeps your memory, conversations and settings in a plain folder that you can move between devices. Secrets and website logins stay on each device, separate for each Profile.
 - **Ox Repository** packages services and skills in Git, so you can share capabilities with other Ox users.
 
 ## A random sketch
@@ -59,7 +59,7 @@ The internet started small and open. Google became the organizing layer. Then ca
 OpenOx is developed by [@ziyzhu](https://x.com/ziyzhu) and users like you. We welcome both pull requests and issues on GitHub.
 
 - Join the [community Discord](https://discord.gg/Sre9DaKAAg).
-- Check the [development setup and contribution guide](.agents/skills/setup/SKILL.md) for CLI, macOS, and iOS workflows.
+- Check [SETUP.md](SETUP.md) for CLI, macOS, and iOS workflows.
 
 ## Troubleshooting
 

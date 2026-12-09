@@ -20,7 +20,7 @@ function usesNodeRuntime(text: string) {
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const destination = `${root}apps/shared/Resources/PiDurable.bundle`;
-const packages = { durable: "1.5.2", ai: "1.5.2", chord: "1.5.2" };
+const packages = { durable: "1.8.0", ai: "1.8.0", chord: "1.8.0" };
 for (const [key, version] of Object.entries(packages)) {
   const name = key === "chord" ? key : `pi-${key}`;
   const metadata = await Bun.file(new URL("../package.json", import.meta.resolve(`@earendil-works/${name}`))).json();
@@ -70,7 +70,7 @@ for (const generated of [result, promptResult, extractionResult, validationResul
   const forbidden = inputs.filter(path => /\/(env\/node|storage\/.*\/node|api\/(?!lazy\.js$).*|providers\/|node\/).*\.js$|\/tools\/bash\.js$/.test(path)
     || (name === "harness.js" && /\/(storage-diagnostics\.ts$|storage-check\.ts$|storage-benchmark\.ts$)/.test(path))
     || (name === "harness-storage.js" && /\/src\/(core\/|profile\/|adapters\/ios\/(agent|native-model)\.ts$)/.test(path))
-    || (name === "prompts.js" && !/\/pi-codemode\/dist\/(declarations|identifier)\.js$/.test(path) && !/^packages\/(protocol\/src\/(skills|model-actions)\.ts|agent\/(skills\/[^?]+|src\/((adapters\/ios\/prompt-renderer|core\/(prompts|provider-prompts|tool-prompts|guidance-texts|bundled-skills|runtime-prompts|host-context|ox-prompts|prompt-renderer)|functions\/(guidance|[a-z]+\/guidance|service\/standard-actions))\.ts|functions\/((fs|service|web)\/contracts|service\/standard-actions)\.json)))$/.test(path)));
+    || (name === "prompts.js" && !/\/pi-codemode\/dist\/(declarations|identifier)\.js$/.test(path) && !/^packages\/(protocol\/src\/(skills|model-actions)\.ts|agent\/(skills\/[^?]+|src\/((adapters\/ios\/prompt-renderer|core\/(prompts|provider-prompts|tool-prompts|guidance-texts|bundled-skills|runtime-prompts|device-context|ox-prompts|prompt-renderer)|functions\/(guidance|[a-z]+\/guidance|service\/standard-actions))\.ts|functions\/((fs|service|web)\/contracts|service\/standard-actions)\.json)))$/.test(path)));
   const external = output.imports.filter(item => item.external);
   if (forbidden.length || external.length || usesNodeRuntime(file.text)) {
     throw new Error(`Non-portable ${name}: ${JSON.stringify({ forbidden, external })}`);
@@ -79,7 +79,7 @@ for (const generated of [result, promptResult, extractionResult, validationResul
   bundles[name] = { bytes: file.contents.length, sha256: new Bun.CryptoHasher("sha256").update(file.text).digest("hex") };
   console.log(`PASS ${name} audit: ${inputs.length} inputs, ${file.contents.length} bytes, no external imports or Node runtime`);
 }
-const guidancePath = `${root}apps/shared/Host/Agent/ModelGuidance.generated.swift`;
+const guidancePath = `${root}apps/shared/Runtime/Agent/ModelGuidance.generated.swift`;
 const guidanceSource = nativeGuidanceSource();
 if (!await Bun.file(guidancePath).exists() || await Bun.file(guidancePath).text() !== guidanceSource) {
   const temporary = `${guidancePath}.${process.pid}.tmp`;

@@ -4,237 +4,15 @@ import UIKit
 import WebKit
 import Security
 
-@Observable
-final class SidebarInteraction {
-    private struct PageSwitchExclusion {
-        let bounds: CGRect
-        let includesAreaBelow: Bool
-
-        func contains(_ point: CGPoint) -> Bool {
-            includesAreaBelow ? point.y >= bounds.minY : bounds.contains(point)
-        }
-    }
-
-    var dragActive = false
-    var actionsSuppressed = false
-    private var pageSwitchExclusions: [UUID: PageSwitchExclusion] = [:]
-
-    func setPageSwitchExclusion(owner: UUID, bounds: CGRect, includesAreaBelow: Bool) {
-        pageSwitchExclusions[owner] = PageSwitchExclusion(bounds: bounds, includesAreaBelow: includesAreaBelow)
-    }
-
-    func clearPageSwitchExclusion(owner: UUID) {
-        pageSwitchExclusions.removeValue(forKey: owner)
-    }
-
-    func excludesPageSwitch(at point: CGPoint) -> Bool {
-        pageSwitchExclusions.values.contains { $0.contains(point) }
-    }
-}
-
-extension EnvironmentValues {
-    @Entry var sidebarInteraction = SidebarInteraction()
-}
-
-private struct PageSwitchExclusionModifier: ViewModifier {
-    let includesAreaBelow: Bool
-    @Environment(\.sidebarInteraction) private var sidebarInteraction
-    @State private var owner = UUID()
-
-    func body(content: Content) -> some View {
-        content
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { bounds in
-                sidebarInteraction.setPageSwitchExclusion(owner: owner, bounds: bounds, includesAreaBelow: includesAreaBelow)
-            }
-            .onDisappear {
-                sidebarInteraction.clearPageSwitchExclusion(owner: owner)
-            }
-    }
-}
-
-extension View {
-    func excludesCompactPageSwitch(includingAreaBelow: Bool = false) -> some View {
-        modifier(PageSwitchExclusionModifier(includesAreaBelow: includingAreaBelow))
-    }
-}
-
-private enum CompactPage: String {
-    case sidebar
-    case workspace
-}
-
-private enum CompactConversationTransition: Equatable {
+private enum ConversationTransition: Equatable {
     case idle
-    case closing(UUID)
+    case revealing(UUID)
     case opening(UUID)
 
-    var isClosing: Bool {
-        if case .closing = self { true } else { false }
-    }
-
-    var openingConversationId: UUID? {
-        guard case .opening(let id) = self else { return nil }
-        return id
-    }
-}
-
-private struct CompactPageLayout<Sidebar: View, Workspace: View>: View {
-    private enum DragPhase: Equatable {
-        case idle
-        case rejected
-        case active(origin: CompactPage, translation: CGFloat)
-
-        var translation: CGFloat {
-            guard case .active(_, let translation) = self else { return 0 }
-            return translation
-        }
-    }
-
-    @Binding var page: CompactPage
-    let size: CGSize
-    let safeAreaInsets: EdgeInsets
-    let interaction: SidebarInteraction
-    let gestureEnabled: Bool
-    let onOpeningDrag: () -> Void
-    let sidebar: Sidebar
-    let workspace: Workspace
-
-    @State private var dragPhase = DragPhase.idle
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    private let minimumDistance: CGFloat = 8
-    private let horizontalIntentRatio: CGFloat = 1.2
-    private let maximumBlurRadius: CGFloat = 5
-
-    private var travel: CGFloat {
-        let settled = page == .sidebar ? size.width : 0
-        return min(size.width, max(0, settled + dragPhase.translation))
-    }
-
-    private var progress: CGFloat {
-        guard size.width > 0 else { return 0 }
-        return travel / size.width
-    }
-
-    private var blurAllowed: Bool {
-        !reduceMotion && !reduceTransparency
-    }
-
-    private var blurRadius: CGFloat {
-        blurAllowed ? maximumBlurRadius * min(1, progress * 5) : 0
-    }
-
-    var body: some View {
-        ZStack(alignment: .leading) {
-            workspace
-                .environment(\.sidebarInteraction, interaction)
-                .safeAreaPadding(safeAreaInsets)
-                .ignoresSafeArea(.container)
-                .blur(radius: blurRadius)
-                .offset(x: reduceMotion ? 0 : travel * 0.4)
-                .opacity(max(0, 1 - Double(progress) * 1.5))
-                .allowsHitTesting(page == .workspace && !interaction.actionsSuppressed)
-                .accessibilityHidden(page != .workspace)
-
-            sidebar
-                .frame(width: size.width)
-                .offset(x: reduceMotion ? 0 : (travel - size.width) * 2 / 3)
-                .opacity(progress)
-                .allowsHitTesting(page == .sidebar && !interaction.actionsSuppressed)
-                .accessibilityHidden(page != .sidebar)
-        }
-        .background(Theme.Colors.conversationSurface, ignoresSafeAreaEdges: .all)
-        .contentShape(Rectangle())
-        .simultaneousGesture(pageDrag, isEnabled: gestureEnabled)
-    }
-
-    private var pageDrag: some Gesture {
-        DragGesture(minimumDistance: minimumDistance, coordinateSpace: .global)
-            .onChanged { value in
-                switch dragPhase {
-                case .idle:
-                    guard !SelectableTextSelection.isActive else {
-                        dragPhase = .rejected
-                        Log.ui.info("RootView.sidebarDrag phase=rejected reason=textSelection")
-                        return
-                    }
-                    guard page != .workspace || !interaction.excludesPageSwitch(at: value.startLocation) else {
-                        dragPhase = .rejected
-                        Log.ui.info("RootView.sidebarDrag phase=rejected reason=pageSwitchExclusion")
-                        return
-                    }
-                    let horizontal = abs(value.translation.width) > abs(value.translation.height) * horizontalIntentRatio
-                    let correctDirection = page == .workspace
-                        ? value.translation.width > 0
-                        : value.translation.width < 0
-                    guard horizontal, correctDirection else {
-                        dragPhase = .rejected
-                        return
-                    }
-                    if page == .workspace { onOpeningDrag() }
-                    interaction.dragActive = true
-                    interaction.actionsSuppressed = true
-                    dragPhase = .active(
-                        origin: page,
-                        translation: translation(value.translation.width, from: page)
-                    )
-                    Log.ui.info("RootView.sidebarDrag phase=start page=\(page.rawValue) translation=\(Int(value.translation.width))")
-                case .active(let origin, _):
-                    dragPhase = .active(
-                        origin: origin,
-                        translation: translation(value.translation.width, from: origin)
-                    )
-                case .rejected:
-                    return
-                }
-            }
-            .onEnded { value in
-                guard case .active(let origin, let translation) = dragPhase else {
-                    dragPhase = .idle
-                    return
-                }
-                let predicted = origin == .workspace
-                    ? value.predictedEndTranslation.width
-                    : -value.predictedEndTranslation.width
-                let changesPage = max(abs(translation), predicted) > size.width * 0.3
-                let target = changesPage ? opposite(of: origin) : origin
-                Log.ui.info("RootView.sidebarDrag phase=end origin=\(origin.rawValue) translation=\(Int(translation)) predicted=\(Int(predicted)) target=\(target.rawValue)")
-                settle(on: target, velocity: value.velocity.width)
-            }
-    }
-
-    private func translation(_ translation: CGFloat, from origin: CompactPage) -> CGFloat {
-        switch origin {
-        case .workspace:
-            min(size.width, max(0, translation))
-        case .sidebar:
-            min(0, max(-size.width, translation))
-        }
-    }
-
-    private func opposite(of page: CompactPage) -> CompactPage {
-        page == .sidebar ? .workspace : .sidebar
-    }
-
-    private func settle(on target: CompactPage, velocity: CGFloat) {
-        let destination = target == .sidebar ? size.width : 0
-        let distance = destination - travel
-        let initialVelocity = abs(distance) > 1 ? min(10, max(-10, velocity / distance)) : 0
-        let animation = reduceMotion ? Theme.Animation.press : Animation.interpolatingSpring(
-            duration: 0.42,
-            bounce: 0,
-            initialVelocity: initialVelocity
-        )
-        withAnimation(animation, completionCriteria: .logicallyComplete) {
-            page = target
-            dragPhase = .idle
-        } completion: {
-            interaction.dragActive = false
-        }
-        Task { @MainActor in
-            await Task.yield()
-            interaction.actionsSuppressed = false
+    var shellID: UUID? {
+        switch self {
+        case .idle: nil
+        case .revealing(let id), .opening(let id): id
         }
     }
 }
@@ -432,14 +210,13 @@ private extension View {
 struct RootView: View {
     private enum StartupRecovery: Equatable {
         case manual
-        case whenAvailable
         case updateBuild
         case locateFolder
         case missingFolder
 
         var title: LocalizedStringKey {
             switch self {
-            case .manual, .whenAvailable: "Ox Couldn't Open Your Data"
+            case .manual: "Ox Couldn't Open Your Data"
             case .updateBuild: "Update Ox to Continue"
             case .locateFolder, .missingFolder: "Profile Folder Not Found"
             }
@@ -450,12 +227,13 @@ struct RootView: View {
         case idle
         case openingStorage
         case loadingProfile
+        case deferred
         case failed(message: String, recovery: StartupRecovery)
         case ready
 
         var canBegin: Bool {
             switch self {
-            case .idle, .failed: true
+            case .idle, .deferred, .failed: true
             case .openingStorage, .loadingProfile, .ready: false
             }
         }
@@ -464,7 +242,7 @@ struct RootView: View {
             switch (self, listing) {
             case (.failed, _): .unavailable
             case (.ready, _), (_, .partial), (_, .paging), (_, .complete): .ready
-            case (.idle, .pending), (.openingStorage, .pending), (.loadingProfile, .pending): .loading
+            case (.idle, .pending), (.openingStorage, .pending), (.loadingProfile, .pending), (.deferred, .pending): .loading
             }
         }
     }
@@ -489,14 +267,11 @@ struct RootView: View {
     private var storage: StorageRoot { .shared }
     @State private var locatingMissingProfile = false
     @State private var profileLocationError: String?
-    @State private var conversations: ConversationManager
+    private let conversations: ConversationManager
     @State private var compactPage: CompactPage = .workspace
     @State private var showSplitSidebar = true
     @State private var splitSidebarWidth: CGFloat?
-    @State private var compactSidebarSummaries: [ConversationMeta] = []
-    @State private var compactSidebarCurrentId: UUID?
-    @State private var compactConversationTransition = CompactConversationTransition.idle
-    @State private var pendingConversationPresentationId: UUID?
+    @State private var conversationTransition = ConversationTransition.idle
     @State private var composerFocusRequest: ComposerFocusRequest?
     @State private var presentation: Presentation?
     @State private var browserBlockerOwner = UUID()
@@ -509,6 +284,7 @@ struct RootView: View {
     @State private var sharedNoteComposer: (conversation: ObjectIdentifier, composer: ConversationComposerModel)?
     @State private var sidebarInteraction = SidebarInteraction()
     @State private var completionBanner: (id: UUID, conversationID: UUID, title: String, body: String)?
+    @State private var notificationRoute = NotificationRoute.shared
     @Environment(\.scenePhase) private var scenePhase
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -522,7 +298,7 @@ struct RootView: View {
         self.client = client
         self.skillImports = skillImports
         self.conversationImports = conversationImports
-        _conversations = State(initialValue: client.conversations)
+        conversations = client.conversations
     }
 
     private var isSplitLayout: Bool {
@@ -531,6 +307,10 @@ struct RootView: View {
 
     private var showSidebar: Bool {
         isSplitLayout ? showSplitSidebar : compactPage == .sidebar
+    }
+
+    private var isTranscriptVisible: Bool {
+        scenePhase == .active && (isSplitLayout || !showSidebar) && conversationTransition == .idle
     }
 
     var body: some View {
@@ -568,7 +348,7 @@ struct RootView: View {
                 guard !Task.isCancelled, completionBanner?.id == banner.id else { return }
                 completionBanner = nil
             }
-            .onReceive(NotificationCenter.default.publisher(for: IOSConversationFeedback.didComplete)) { notification in
+            .onReceive(NotificationCenter.default.publisher(for: IOSConversationFeedback.inAppNotification)) { notification in
                 guard scenePhase == .active,
                       let id = notification.object as? UUID,
                       id != conversations.currentId,
@@ -587,12 +367,11 @@ struct RootView: View {
                 if phase != .active { completionBanner = nil }
                 switch phase {
                 case .background:
-                    conversations.current?.setTranscriptVisible(false)
                     activeProfileMonitor.deactivate()
                     conversations.flushAll()
                 case .active:
-                    if case .failed(_, .whenAvailable) = startup { bootstrap() }
-                    conversations.current?.setTranscriptVisible(true)
+                    if startup == .deferred { bootstrap() }
+                    RemoteAgentDirectory.shared.reconnect(reason: "foreground")
                     Task {
                         await storage.revalidateActive()
                         monitorActiveProfile()
@@ -600,12 +379,18 @@ struct RootView: View {
                         importSharedNotes()
                     }
                 default:
-                    conversations.current?.setTranscriptVisible(false)
+                    break
                 }
             }
+            .onChange(of: isTranscriptVisible, initial: true) { _, visible in
+                conversations.setTranscriptVisible(visible)
+            }
             .environment(\.locale, AppLocale.shared.locale)
+            .environment(\.loadFavicon) { url in
+                await FaviconCache.shared.data(for: url.absoluteString) { await ServiceImageLoader.data(url: url) }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
-                if case .failed(_, .whenAvailable) = startup { bootstrap() }
+                if startup == .deferred { bootstrap() }
             }
     }
 
@@ -709,11 +494,9 @@ struct RootView: View {
                 completionBanner = nil
                 Log.ui.info("RootView.profileSwitch epoch=\(storage.switchEpoch) root=\(storage.root.path)")
                 monitorActiveProfile()
-                refreshCompactSidebar()
             }
             .onChange(of: conversations.summaries) { _, _ in
                 if let banner = completionBanner, !conversations.contains(banner.conversationID) { completionBanner = nil }
-                refreshCompactSidebar()
             }
             .onChange(of: AppLocale.shared.language) { _, _ in
                 reloadServiceLocale()
@@ -721,6 +504,27 @@ struct RootView: View {
             .onChange(of: AppRegion.shared.region) { _, _ in
                 reloadServiceLocale()
             }
+            .onChange(of: notificationRoute.pending, initial: true) { _, _ in openNotificationTarget() }
+            .onChange(of: startup) { _, _ in openNotificationTarget() }
+    }
+
+    private func openNotificationTarget() {
+        guard let target = notificationRoute.pending, startup == .ready else { return }
+        notificationRoute.pending = nil
+        let id: UUID?
+        switch target {
+        case .conversation(let local): id = local
+        case .remote(let remote): id = conversations.localID(forRemoteConversation: remote)
+        }
+        guard let id else {
+            Log.ui.warning("Notification.route missing target=\(String(describing: target))")
+            return
+        }
+        presentation = nil
+        completionBanner = nil
+        dismissKeyboard(via: "notification")
+        openConversationFromSidebar(id)
+        Log.ui.info("Notification.route opened id=\(id)")
     }
 
     private func handleImportedSkill(_ skill: Skill) {
@@ -733,7 +537,6 @@ struct RootView: View {
     private func handleImportedConversation(_ id: UUID) {
         Log.ui.info("RootView.importedConversation id=\(id)")
         setSidebar(false)
-        refreshCompactSidebar()
     }
 
     private func handleAwaitingUser() {
@@ -749,10 +552,8 @@ struct RootView: View {
             safeAreaInsets: geo.safeAreaInsets,
             interaction: sidebarInteraction,
             gestureEnabled: !childNavigationActive,
-            onOpeningDrag: {
-                refreshCompactSidebar()
-                dismissKeyboard(via: "sidebarDrag")
-            },
+            onOpeningDrag: { dismissKeyboard(via: "sidebarDrag") },
+            onOpened: { if startup == .ready { conversations.sidebarOpened() } },
             sidebar: compactSidebarPanel,
             workspace: workspace
         )
@@ -789,31 +590,17 @@ struct RootView: View {
         return minimum...maximum
     }
 
-    private var sidebarPanel: some View {
-        makeSidebarPanel(
-            summaries: conversations.summaries,
-            currentId: conversations.currentId
-        )
-    }
-
     private var compactSidebarPanel: some View {
-        makeSidebarPanel(
-            summaries: compactSidebarSummaries,
-            currentId: compactSidebarCurrentId
-        )
-        .equatable()
+        sidebarPanel.equatable()
     }
 
-    private func makeSidebarPanel(summaries: [ConversationMeta], currentId: UUID?) -> ConversationSidebar {
+    private var sidebarPanel: ConversationSidebar {
         ConversationSidebar(
             contentState: startup.sidebarContentState(listing: conversations.summaryListing),
             actionsEnabled: startup == .ready,
-            summaries: summaries,
-            canLoadMore: showSidebar && conversations.summaryListing.hasMore,
+            summaries: conversations.summaries,
+            canLoadMore: conversations.summaryListing.hasMore,
             activities: conversations.activities,
-            currentId: currentId,
-            showsCloseButton: !isSplitLayout,
-            onClose: { setSidebar(false) },
             onLoadMore: { await conversations.loadMoreSummaries() },
             onSearch: { await conversations.loadAllSummaries() },
             onNewConversation: {
@@ -831,19 +618,16 @@ struct RootView: View {
             onDelete: { meta in
                 sidebarAction("deleteConversation") {
                     conversations.delete(meta.id)
-                    refreshCompactSidebar()
                 }
             },
             onRename: { meta, title in
                 sidebarAction("renameConversation") {
                     conversations.rename(meta.id, to: title)
-                    refreshCompactSidebar()
                 }
             },
             onToggleFavorite: { meta in
                 sidebarAction("toggleFavorite") {
                     conversations.toggleFavorite(meta.id)
-                    refreshCompactSidebar()
                 }
             },
             onSettings: { sidebarAction("settings") {
@@ -872,14 +656,21 @@ struct RootView: View {
     @ViewBuilder
     private var readyConversationLayer: some View {
         ZStack {
-            if let conversation = conversations.current,
-               conversations.openingId == nil,
-               !compactConversationTransition.isClosing,
-               pendingConversationPresentationId == nil || pendingConversationPresentationId == conversation.id {
+            if let meta = openingShellMeta {
+                ConversationOpeningShell(
+                    meta: meta,
+                    parentTitle: meta.parentID.flatMap { conversations.summary($0)?.displayTitle },
+                    showsLoader: isLoadingConversation,
+                    onShowSidebar: { setSidebar(isSplitLayout ? !showSidebar : true) }
+                )
+                .id(meta.id)
+            } else if let conversation = conversations.current,
+               conversations.openingId == nil {
                 ConversationPage(conversation: conversation,
                          historyOpenRequestID: conversationHistoryRequestID,
                          isCurrentConversation: { conversations.current === conversation },
                          allowsReviewRequest: startup == .ready && presentation == nil && (isSplitLayout || !showSidebar),
+                         hidesTranscript: conversationTransition != .idle,
                          composerFocusRequestID: composerFocusRequest?.conversationIdentity == ObjectIdentifier(conversation)
                              ? composerFocusRequest?.id
                              : nil,
@@ -887,7 +678,7 @@ struct RootView: View {
                          onShowSidebar: { setSidebar(isSplitLayout ? !showSidebar : true) },
                          onToggleTemporary: { conversations.toggleTemporaryConversation() },
                          onDeleteConversation: { conversations.delete(conversation.id) },
-                         onBranch: { blockId in conversations.branch(from: conversation, atBlock: blockId) },
+                         onBranch: { blockId in Task { await conversations.branch(from: conversation, atBlock: blockId) } },
                          onOpenConversation: { id in
                              openConversation(id)
                          },
@@ -903,17 +694,10 @@ struct RootView: View {
                          composer: sharedNoteComposer.flatMap {
                              $0.conversation == ObjectIdentifier(conversation) ? $0.composer : nil
                          } ?? ConversationComposerModel())
-                    .onAppear {
-                        conversation.setTranscriptVisible(scenePhase == .active)
-                    }
-                    .onDisappear { conversation.setTranscriptVisible(false) }
                     .id(ObjectIdentifier(conversation))
             }
 
-            if conversations.current == nil
-                || conversations.openingId != nil
-                || compactConversationTransition.isClosing
-                || pendingConversationPresentationId != nil {
+            if conversations.current == nil, openingShellMeta == nil {
                 Group {
                     if let progress = storage.migrationProgress {
                         ProfileMigrationProgressView(stage: progress,
@@ -923,7 +707,7 @@ struct RootView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.Colors.conversationSurface)
+                .background(Theme.Colors.conversationSurface.opacity(isSplitLayout ? 1 : 0))
                 .transition(.opacity)
                 .zIndex(1)
             }
@@ -998,55 +782,58 @@ struct RootView: View {
         setSidebar(false)
     }
 
+    private var isLoadingConversation: Bool {
+        guard case .opening(let id) = conversationTransition else { return false }
+        return conversations.currentId != id
+    }
+
+    private var openingShellMeta: ConversationMeta? {
+        guard let id = conversationTransition.shellID, conversations.currentId != id else { return nil }
+        return conversations.summary(id)
+    }
+
     private func openConversationFromSidebar(_ id: UUID) {
-        guard !isSplitLayout, showSidebar else {
-            compactConversationTransition = .idle
+        guard !isSplitLayout, showSidebar, conversations.currentId != id else {
             openConversation(id)
-            return
-        }
-        compactSidebarCurrentId = id
-        guard conversations.currentId != id else {
-            compactConversationTransition = .idle
-            openConversation(id)
+            guard !isSplitLayout, showSidebar else { return }
             setSidebar(false)
             return
         }
-        Log.ui.info("ConversationUX.lifecycle conversation=\(id) phase=shellClosing")
-        conversations.open(id)
-        guard conversations.currentId != id else {
-            compactConversationTransition = .idle
-            Log.ui.info("ConversationUX.lifecycle conversation=\(id) phase=shellOpening source=memory")
-            setSidebar(false)
-            return
-        }
-        pendingConversationPresentationId = id
-        compactConversationTransition = .closing(id)
-        setSidebar(false, completionCriteria: .removed) {
-            guard compactConversationTransition == .closing(id) else { return }
-            compactConversationTransition = .opening(id)
-            Log.ui.info("ConversationUX.lifecycle conversation=\(id) phase=shellOpening")
+        conversationTransition = .revealing(id)
+        Log.ui.info("ConversationUX.lifecycle conversation=\(id) phase=shellRevealing")
+        setSidebar(false) {
+            guard conversationTransition == .revealing(id) else { return }
+            openConversation(id)
         }
     }
 
     private func finishConversationOpening(_ visibleId: UUID) {
-        guard pendingConversationPresentationId == visibleId, conversations.openingId == nil else { return }
+        guard isAwaitingPresentation(of: visibleId) else { return }
         DispatchQueue.main.async {
-            guard pendingConversationPresentationId == visibleId, conversations.openingId == nil else { return }
+            guard isAwaitingPresentation(of: visibleId) else { return }
             withAnimation(reduceMotion ? nil : Theme.Animation.quick) {
-                pendingConversationPresentationId = nil
-                compactConversationTransition = .idle
+                conversationTransition = .idle
             }
             Log.ui.info("ConversationUX.lifecycle conversation=\(visibleId) phase=shellReady")
         }
     }
 
+    private func isAwaitingPresentation(of visibleId: UUID) -> Bool {
+        guard case .opening = conversationTransition else { return false }
+        return conversations.openingId == nil && conversations.currentId == visibleId
+    }
+
     private func openConversation(_ id: UUID) {
         guard conversations.currentId != id else {
+            conversationTransition = .idle
             conversationHistoryRequestID = UUID()
             return
         }
-        pendingConversationPresentationId = id
+        let revealed = conversationTransition == .revealing(id)
         conversations.open(id)
+        let inMemory = conversations.currentId == id
+        conversationTransition = inMemory && !revealed ? .idle : .opening(id)
+        Log.ui.info("ConversationUX.lifecycle conversation=\(id) phase=shellOpening source=\(inMemory ? "memory" : "storage") revealed=\(revealed)")
     }
 
     private func showServices(for conversationID: UUID) {
@@ -1151,35 +938,26 @@ struct RootView: View {
     }
 
     private static let sidebarSpring: Animation = .smooth(duration: 0.3)
-    fileprivate static let sidebarSettleAnimation: Animation = .spring(duration: 0.3, bounce: 0)
 
     private var sidebarAnimation: Animation {
-        reduceMotion ? Theme.Animation.quick : (isSplitLayout ? Self.sidebarSpring : Self.sidebarSettleAnimation)
+        reduceMotion ? Theme.Animation.quick : (isSplitLayout ? Self.sidebarSpring : Theme.Animation.page)
     }
 
-    private func setSidebar(
-        _ open: Bool,
-        completionCriteria: AnimationCompletionCriteria = .logicallyComplete,
-        completion: @escaping () -> Void = {}
-    ) {
+    private func setSidebar(_ open: Bool, onSettled: @escaping () -> Void = {}) {
         guard !open || conversations.current?.activity.isAwaitingUser != true else {
             Log.ui.info("RootView.sidebarOpen suppressed=awaitingUser conversation=\(conversations.currentId?.uuidString ?? "none")")
-            completion()
             return
         }
         if open { dismissKeyboard(via: "sidebarOpen") }
-        if open {
-            refreshCompactSidebar()
-            refreshConversationSummaries(reason: "sidebar")
-        }
-        withAnimation(sidebarAnimation, completionCriteria: completionCriteria) {
+        withAnimation(sidebarAnimation, completionCriteria: .logicallyComplete) {
             if isSplitLayout {
                 showSplitSidebar = open
             } else {
                 compactPage = open ? .sidebar : .workspace
             }
         } completion: {
-            completion()
+            if open, showSidebar, startup == .ready { conversations.sidebarOpened() }
+            onSettled()
         }
     }
 
@@ -1216,29 +994,29 @@ struct RootView: View {
                     }
                 }
                 try await client.prepare()
-                refreshCompactSidebar()
                 transitionStartup(to: .ready)
                 monitorActiveProfile()
                 importSharedNotes()
             } catch {
-                let keychainError = error as NSError
-                let recovery: StartupRecovery
+                let systemError = error as NSError
+                let recovery: StartupRecovery?
                 if case .unsupportedProfileVersion? = error as? StorageMigrationError {
                     recovery = .updateBuild
                 } else if case .externalProfileUnavailable? = error as? StorageMigrationError {
                     recovery = .locateFolder
                 } else if case .activeProfileUnavailable? = error as? StorageMigrationError {
                     recovery = .missingFolder
-                } else if keychainError.domain == NSOSStatusErrorDomain && keychainError.code == Int(errSecMissingEntitlement) {
+                } else if systemError.domain == NSOSStatusErrorDomain && systemError.code == Int(errSecMissingEntitlement) {
                     recovery = .updateBuild
-                } else if keychainError.domain == NSOSStatusErrorDomain
-                    && [Int(errSecInteractionNotAllowed), Int(errSecNotAvailable)].contains(keychainError.code) {
-                    recovery = .whenAvailable
                 } else {
-                    recovery = .manual
+                    recovery = nil
                 }
-                startup = .failed(message: error.localizedDescription, recovery: recovery)
-                Log.app.error("RootView.startup failed domain=\(keychainError.domain) code=\(keychainError.code) recovery=\(String(describing: recovery)) error=\(error.localizedDescription)")
+                if let recovery {
+                    startup = .failed(message: error.localizedDescription, recovery: recovery)
+                } else {
+                    transitionStartup(to: .deferred)
+                }
+                Log.app.error("RootView.startup failed domain=\(systemError.domain) code=\(systemError.code) recovery=\(recovery.map { String(describing: $0) } ?? "deferred") retry=foreground error=\(error.localizedDescription)")
             }
         }
     }
@@ -1253,8 +1031,7 @@ struct RootView: View {
                 let composer = ConversationComposerModel()
                 composer.attach(outcome.staged)
                 sharedNoteComposer = (ObjectIdentifier(conversation), composer)
-                compactConversationTransition = .idle
-                pendingConversationPresentationId = nil
+                conversationTransition = .idle
                 presentation = nil
                 setSidebar(false)
                 requestComposerFocus(for: conversation, reason: "sharedFiles")
@@ -1274,27 +1051,11 @@ struct RootView: View {
         Log.ui.info("RootView.startup phase=\(String(describing: phase))")
     }
 
-    private func refreshCompactSidebar() {
-        compactSidebarSummaries = conversations.summaries
-        compactSidebarCurrentId = conversations.currentId
-    }
-
-    private func refreshConversationSummaries(reason: String) {
-        guard startup == .ready else { return }
-        Task {
-            let startedAt = Date()
-            await conversations.loadSummariesNow()
-            refreshCompactSidebar()
-            let durationMs = Int(Date().timeIntervalSince(startedAt) * 1_000)
-            Log.ui.info("RootView.conversationSummaries reason=\(reason) durationMs=\(durationMs) count=\(conversations.summaries.count)")
-        }
-    }
-
     private func monitorActiveProfile() {
         guard startup == .ready, scenePhase != .background else { return }
         let scope = storage.scope
         activeProfileMonitor.activate(scope: scope) { areas in
-            Task { await reconcileActiveProfile(areas, reason: "filesystem") }
+            await reconcileActiveProfile(areas, reason: "filesystem")
         }
     }
 
@@ -1317,7 +1078,6 @@ struct RootView: View {
         }
         if areas.contains(.conversations), reason != "filesystem" || showSidebar {
             await conversations.loadSummariesNow()
-            refreshCompactSidebar()
         }
         do {
             if areas.contains(.memory) { try await UserMemory.shared.waitUntilCurrent() }
@@ -1338,8 +1098,6 @@ extension ConversationSidebar: Equatable {
             && lhs.contentState == rhs.contentState
             && lhs.actionsEnabled == rhs.actionsEnabled
             && lhs.activities == rhs.activities
-            && lhs.currentId == rhs.currentId
-            && lhs.showsCloseButton == rhs.showsCloseButton
     }
 }
 

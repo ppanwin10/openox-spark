@@ -10,6 +10,7 @@
 1. Model state explicitly; prefer state machines that make illegal states unrepresentable over scattered booleans.
 1. Always work on `main`.
 1. Keep documentation minimal; prefer code as the source of truth; avoid nested sections in md.
+1. Delete a `plans/` file once its work is done.
 1. Improve existing user/project skills or steering files when you identify useful lessons.
 1. AGENTS.md should not reference skills, vice versa, they should stay independent.
 1. Do not invent new concepts unless the user confirms.
@@ -30,6 +31,7 @@
 1. App Store Connect owns listing metadata and media.
 1. Keep the browser workspace, the iPhone app and the Mac app aligned. The Host's web workspace is the single source of pages and features. Native shell features (pairing, Hosts, connection help, errors) ship on both iOS and macOS unless the platform can't support them, and the plan records why. A bug found in one client is checked and fixed in the others in the same change, and each affected client is verified before handoff.
 1. Hosted service and model-provider icons live only in the `openox-service-assets-prod` S3 bucket.
+1. This is a public repository on GitHub (https://github.com/ppanwin10/openox-spark); never commit secrets, credentials, or personal data.
 
 ## Verification Rules
 

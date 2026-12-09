@@ -1,16 +1,47 @@
 # Portable verification
 
 CI installs with the frozen lockfile, then runs `lint`, `build`, and `test`.
-These cover static/type checks, eval-definition validation, agent/service generation,
-package consumers, offline build-tool safety checks and controlled CLI/Host fixtures. It clears live-target variables and
-disables `.env` loading. No simulator, credentials, model calls, or publication are required.
+These cover static/type checks, agent/service generation, package consumers,
+offline build-tool safety checks, and shipped bundles. CI clears live-target
+variables and disables `.env` loading.
+No simulator, credentials, real model calls, or publication are required.
 
-The GitHub CI workflow also compiles the iOS and macOS apps unsigned on a macOS runner.
-It catches Swift build breaks only; it does not launch or exercise either app.
+Run `bun run ci --native` on macOS for portable checks, the current platform's
+standalone CLI checks and unsigned iOS/macOS builds. Xcode and XcodeGen must be
+installed. `.bun-version` owns the required Bun version; `.github/ci.json` owns
+Node/npm requirements, the Xcode version, CLI runner matrix, and fallback iOS bundle
+identifier. CI validates applicable requirements before installing dependencies;
+select Xcode with `DEVELOPER_DIR` or `xcode-select`. Run the same checks on another
+machine for other platforms; no machines
+or VMs are provisioned locally.
+
+`scripts/ci.sh` maps each command to one environment and an ordered list of steps.
+`scripts/ci-environment.ts` validates environment prerequisites; the step dispatcher
+runs existing commands sequentially and stops on the first failure. Logs identify
+the workflow, environment, and current step. Workflow definitions do not provision
+machines or resolve dependency graphs. A preflight failure is reported as `BLOCKED`;
+a failing execution step is reported as `FAIL`, with its original nonzero exit code.
+
+Native verification disables signing and clears the development team through
+command-line build settings, without rewriting existing local configuration. It
+keeps the configured iOS bundle identifier. If `Local.xcconfig` is absent, CI creates
+one with the shared fallback identifier and removes it on exit. It does not boot a
+simulator or publish anything.
+
+Use `bun run ci --ios-only` or `bun run ci --macos-only` for one native target with
+the same preflight, frozen install, agent generation, and unsigned build settings.
+These modes are mutually exclusive with other CI modes; `--out` remains standalone-only.
+The macOS-only mode does not create or modify iOS configuration.
+
+The GitHub CI workflow runs `--ios-only` and `--macos-only` in parallel matrix jobs;
+the four-platform CLI matrix runs separately. iOS upload is described in
+[release's iOS CI](../release/references/ios-ci.md). Native builds do not launch or
+exercise either app.
 
 Standalone mode additionally needs platform installation tools such as curl and tar.
 It installs the current platform's CLI archive and exercises fixtures without Bun or
-Node on PATH. See the CI workflow for platform coverage and pinned tool versions.
+Node on PATH. GitHub reads its platform matrix from `.github/ci.json`; local CLI
+checks validate only the current platform, not the entire matrix.
 
 Checkout fixtures must include untracked files and skip working-tree deletions;
 `git ls-files --cached` includes deleted files until staged. Package-owned

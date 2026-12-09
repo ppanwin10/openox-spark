@@ -2,7 +2,6 @@
 import SwiftUI
 import UIKit
 
-/// Uses production components only. Playback configuration lives outside the rendered UI.
 struct OxDemoSceneView: View {
     @State private var playback: OxDemoPlayback
     @State private var editDraft = AttributedString()
@@ -62,7 +61,7 @@ struct OxDemoSceneView: View {
     private var conversation: some View {
         VStack(spacing: 0) {
             ConversationHeader(
-                modelTitle: playback.sent ? nil : "GPT-6 Sol · Fast",
+                title: playback.sent ? playback.conversation.prompt : String(localized: "New conversation"),
                 iconButtonSize: iconButtonSize,
                 onShowSidebar: {},
                 onPickModel: { playback.select(.providers) }
@@ -86,7 +85,7 @@ struct OxDemoSceneView: View {
                                 text: playback.conversation.prompt,
                                 attachments: [],
                                 sourcePrefix: "demo",
-                                onOpenAttachment: { _, _ in }
+                                onOpenAttachment: { _ in }
                             )
                             .accessibilityIdentifier(A11yID.ConversationControls.Message.user)
                         }
@@ -95,6 +94,8 @@ struct OxDemoSceneView: View {
                         ThinkingRow(
                             trace: thinking,
                             sourceInvocations: [],
+                            changedSkills: [],
+                            blockID: StableID.uuid("demo.thinking"),
                             startedAt: playback.thinkingStartedAt,
                             isLive: thinking.completedAt == nil
                         )
@@ -114,6 +115,7 @@ struct OxDemoSceneView: View {
                                     onCopy: { UIPasteboard.general.string = $0 },
                                     isCopied: false,
                                     canMutate: false,
+                                    canBranch: true,
                                     onBranch: {},
                                     onRetry: {},
                                     onEdit: {}
@@ -144,13 +146,11 @@ struct OxDemoSceneView: View {
             isConversationEmpty: false,
             isTemporary: false,
             isBusy: playback.isStreaming,
-            followIntents: [],
             floatsTopStrip: playback.scene != .creative && !playback.attachedServices.isEmpty,
             isEmbedded: playback.scene == .creative,
             iconButtonSize: iconButtonSize,
             composerButtonSize: composerButtonSize,
-            onOpenAttachment: { _, _ in },
-            onOpenConversationFile: { _ in },
+            onOpenAttachment: { _ in },
             onPasteImages: { _ in },
             onOpenService: { _ in },
             onRemoveService: { _ in },
@@ -213,9 +213,8 @@ struct OxDemoSceneView: View {
     }
 }
 
-#Preview("App Store creative · 20-second loop") {
+#Preview("App Store creative · 20-second loop", traits: .fixedLayout(width: 402, height: 268)) {
     OxDemoSceneView(scene: .creative, autoplay: true)
-        .previewLayout(.fixed(width: 402, height: 268))
 }
 
 #Preview("Storyboard · native UI") {

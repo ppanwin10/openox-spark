@@ -113,6 +113,7 @@ struct SettingsDisclosureRow: View {
                 value
                     .font(Theme.Fonts.bodySm)
                     .foregroundStyle(Theme.Colors.onSurfaceMuted)
+                    .contentTransition(.numericText())
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .truncationMode(.middle)
@@ -126,27 +127,6 @@ struct SettingsDisclosureRow: View {
         .padding(.leading, leadingInset)
         .padding(.trailing, SettingsLayout.horizontalInset)
         .padding(.vertical, SettingsLayout.rowVerticalInset)
-        .contentShape(Rectangle())
-    }
-}
-
-struct SettingsValueRow: View {
-    let value: Text
-    var indicator = "chevron.right"
-
-    var body: some View {
-        HStack(spacing: Theme.Spacing.xs) {
-            value
-                .font(Theme.Fonts.bodyMd)
-                .foregroundStyle(Theme.Colors.onSurface)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .truncationMode(.middle)
-            Spacer(minLength: 0)
-            Image(systemName: indicator)
-                .font(Theme.Icons.xs)
-                .foregroundStyle(Theme.Colors.onSurfaceMuted)
-        }
         .contentShape(Rectangle())
     }
 }

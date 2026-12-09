@@ -1,30 +1,38 @@
 ---
 name: setup
-description: Set up an OpenOx checkout for CLI, macOS Host, iOS, or Pi development, including dependencies, simulator provisioning, signing, bundled services, first launch, and contribution preparation. Use when a contributor asks to get OpenOx running, prepare a contribution, configure a coding agent, or diagnose a setup failure.
+description: Set up OpenOx for CLI, macOS app, or iOS development. Use for dependencies, simulator provisioning, signing, bundled services, first launch, contribution preparation, or setup troubleshooting.
 ---
 
 # Setup
 
-Help the contributor reach a verified working environment. First determine whether they need the CLI Client, macOS Host, iOS Client + Host, coding-agent setup, or contribution readiness. CLI development needs no Apple membership. For iOS, prefer the simulator without an Apple account, a free Personal Team for local-only device development, or a paid team for iCloud; free-team device installation remains unverified. Inspect existing tools and configuration before changing anything; preserve their chosen simulator, bundle identifier, Apple team, and local data. Read the repository [AGENTS.md](../../../AGENTS.md) and the top-level [README.md](../../../README.md). Keep machine-specific values in ignored local files.
+Follow the repository's [SETUP.md](../../../SETUP.md) for the steps. This skill adds the rules an agent must follow on top of them.
 
-## Source checkout and Ox CLI
+## Ground rules
 
-Install [Bun](https://bun.sh/) 1.3 or newer. Check `bun --version` and `ox --help`, then run from the checkout root:
+- Inspect existing tools and configuration before changing anything. Preserve the contributor's devices, bundle ID, signing team, `apps/ios/Local.xcconfig` and local data.
+- Keep machine-specific values in ignored files. Never put a team ID, certificate, profile or credential in tracked files.
+- On Linux, use the CLI and repository tooling only; native apps require a Mac.
+- Don't overwrite an unrelated `ox` executable on PATH. Link the CLI from `apps/cli`, not the workspace root.
+- Report what you actually verified and any remaining blockers. A successful build or launch is not verification; check onboarding or the main screen.
 
-```sh
-bun install
-bun run lint
-(cd apps/cli && bun run build && bun link)
-ox --help
-ox host list --help
-```
+## Simulator
 
-- `bun install` registers the `*.xcstrings` merge driver in the checkout's Git config; it merges string catalog entries by key and falls back to a normal text merge when the same key changed on both sides.
-- Use `bun run lint` as the first source check. `bun run build` generates resources and builds/verifies portable packages; `bun run test` runs offline build-tool and protocol checks. Use `apps/cli/install.sh` for standalone installation and `bun run --cwd apps/cli package:check` for package checks.
-- Run `bun link` inside `apps/cli`, not `bun link @openox/cli` at the workspace root; the latter creates a dependency loop with the existing workspace.
-- If help still lists old top-level `discover`, `logs`, or `service` commands, check `command -v ox`. The current CLI groups those operations under `host`. Resolve stale installations with their original package manager or adjust PATH; do not overwrite an unrelated executable.
-- Rebuild after source changes or switching worktrees. A global source link follows one checkout; concurrent agents should use `bun apps/cli/src/ox.ts` from their own checkout when they cannot share the linked build.
-- On Linux, setup covers the CLI, repository tooling, coding-agent configuration and the Linux Host below; native apps need macOS.
+Use the fixed `ox-1`–`ox-5` pool and reserve a device before booting, installing or launching. Follow [simulator provisioning and QA](references/simulator.md) for claims, signing checks, loopback endpoints and cleanup. Release your claim and shut down any simulator you booted when done.
+
+For seeded QA, use [device templates](references/device-templates.md). [ChatGPT login transfer](references/chatgpt-login.md) is a separate, opt-in workflow.
+
+## Mac app
+
+- Stop an existing Mac app before launching another, and never reuse an iOS container for it.
+- `OX_PROFILE_ENDPOINT` selects the port, not the interface. For Debug-only local verification, launch with `OX_PROFILE_LOOPBACK=1 OX_PROFILE_ENDPOINT=ws://127.0.0.1:19876`.
+
+## iPhone signing
+
+If provisioning fails, follow [signing diagnostics](references/simulator.md#ios-signing-and-local-configuration). Don't create, revoke or replace certificates as a routine setup step.
+
+## Contributing
+
+The [build guide](../build/SKILL.md) covers native builds and project generation. Follow the [release guide](../release/SKILL.md#app-store-releases) only for App Store work. Keep credentials and diagnostics outside Git.
 
 ## Linux Host
 
@@ -43,252 +51,3 @@ ox host list --help
 - `apps/linux/deploy/install.sh` installs or updates a Git checkout in `~/openox` as the `openox-host` systemd user service, using the Bun version pinned in CI, installs Chromium, and restores the previous version if the new one does not become healthy. Run it on the machine, or the first time pipe it over SSH: `ssh <machine> 'bash -s -- --repo <url>' < apps/linux/deploy/install.sh`. `--model-url <url> --model-id <id>` makes a local OpenAI-compatible endpoint the default model; add `--model-images` when it accepts images. Without `--model-url` it ends by naming the model pack that fits the machine, unless that pack is already installed. Keep lingering enabled so the Host survives logout.
 - `apps/linux/packs/pack.sh` runs a tested local model for the Host in Docker (with the NVIDIA Container Toolkit; on DGX OS Docker may need sudo). Each `apps/linux/packs/<pack>/pack.json` pins the engine image, the model's Hugging Face revision and the engine flags, and states the hardware it fits. `pack.sh list` and `pack.sh check <pack>` compare the machine with each pack; `pack.sh install <pack>` pulls the engine, downloads the model or checks a copy given with `--weights` (a folder of real files, such as one made with `hf download --local-dir`, not a Hugging Face cache snapshot whose files link outside it) against the pinned checksums, starts it on `127.0.0.1` and adds it to the Host: as the default model when no local machine is paired, otherwise as another local machine. `start`, `stop`, `status` and `remove` manage it afterwards; `start` also adds the model to the Host when the Host lacks it, a stopped pack stays stopped after a reboot, and `remove --purge` also deletes the weights it downloaded.
 - `apps/linux/deploy/tailscale.sh --hostname <name> --tag tag:<name>` runs Tailscale in userspace mode as a user service without root and serves the Host over HTTPS in the tailnet. Userspace mode forwards tailnet connections to every loopback port, so first add an access rule that allows only port 443 to that tag and gives the tag no outbound access; a shared machine account can otherwise reach your other tailnet devices.
-
-## Native projects
-
-Run `bun run build:agent` before first project generation to prepare bundled resources.
-Both apps use XcodeGen: edit `apps/ios/project.yml` or `apps/macos/project.yml`,
-then run `bun run generate:ios` or `bun run generate:macos`. Install XcodeGen 2.46+
-with `brew install xcodegen` if needed. The generated iOS project stays tracked
-for Xcode Cloud discovery; regenerate it whenever the iOS specification changes.
-The macOS project is ignored and generated by `build:macos`. iOS sources live
-directly under `apps/ios`; shared runtime code and resources live in `apps/shared`.
-
-## Native macOS Host
-
-The host-only target lives in `apps/macos/project.yml`; it requires macOS 26+,
-Xcode, and XcodeGen. Run `bun run build:services`, `bun run build:agent`, and
-`bun run build:macos`.
-For an isolated build, append `-derivedDataPath /tmp/ox-macos-derived` to the build command.
-Stop an existing Mac Host before launching it directly again.
-Launch `OxHost.app/Contents/MacOS/OxHost --allow-connections`; use
-`--disable-connections` to disable persisted remote access. `OX_HOST_ENDPOINT`
-selects the port, not the listening interface. Normal launches use validated
-Tailscale ingress. Debug builds can explicitly use `OX_HOST_LOOPBACK=1` and
-`OX_HOST_ENDPOINT=ws://127.0.0.1:19876` for local verification. Release cannot.
-The signed app uses a separate sandbox and credential namespace; do not replay
-an iOS container into it. The menu bar shows Host status, controls connections,
-and opens existing service pages in native windows. Closing a window detaches
-presentation without closing its runtime page or stopping the Host. There is no
-conversation UI. Authentication, secure credential entry, service login/handoffs,
-and browser presentation use Host-owned macOS windows. Calendar, reminders,
-contacts, notifications, and location/Maps use native macOS providers and OS
-permissions. Message composition is unavailable. Scheduled skills execute while
-the Host process is running; overdue work is reconsidered after wake and startup,
-without promising execution while the Mac sleeps or the Host is stopped.
-SIGINT/SIGTERM request an orderly quit; cancellation and persistence finish
-before exit. AppKit termination must be entered outside a main-dispatch callback
-so its deferred termination loop can run MainActor cleanup.
-
-## iOS tools and simulator pool
-
-Use macOS with Xcode supporting the assigned iOS 26 and iOS 27 runtimes. Install components in **Xcode > Settings > Components**, following [Apple's component installation guide](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components). An older Xcode may need upgrading before it can use a newer runtime. Keep existing Xcode installations and devices until replacements work; never erase simulator data to resolve a missing runtime.
-
-Use the agent-independent `ios-simulator` skill for native-tool installation checks,
-target discovery, and interaction. UI automation needs both the idb client and
-companion; local screenshots/video need only `simctl`. If the skill is unavailable,
-consult installed native CLI help. Resolve the chosen name to a unique UDID and
-pass it explicitly; never rely on a default booted target.
-
-Start native automation helpers with an allowlisted environment, never the coding
-agent's inherited credentials: `idb_companion` logs its startup environment. Use a
-task-owned private Unix-domain socket with `--grpc-domain-sock` and point the client
-at it with `IDB_COMPANION`; do not expose an unauthenticated companion TCP listener.
-Keep diagnostics owner-only, stop only task-owned helpers, and remove their socket
-and transient logs after verification.
-
-Give native touches a real press duration, such as `idb ui tap --duration 0.2`,
-and wait for the control's value, not just its frame. Zero-duration touches can
-leave switches unchanged. Capture only settled animations; when an older idb
-cannot expose a toolbar's children, inspect a fresh screenshot before a bounded
-coordinate fallback.
-
-- Use the fixed five-simulator pool: `ox-1` through `ox-3` run iOS 26; `ox-4` and `ox-5` run iOS 27. Verify with `xcrun simctl list devices available --json` before testing. Keep replaced devices as backups until replacements are verified. Each concurrent agent uses its own simulator and matching ports from [scripts/qa-config.ts](scripts/qa-config.ts). Always pass `--device` explicitly to QA runners. The QA harness accepts only those five names.
-- Default to one reserved simulator and reuse it throughout the task. The pool is available capacity, not a boot list. Boot additional devices only for explicitly requested parallel testing or necessary cross-iOS coverage; run cross-iOS checks sequentially unless parallel execution is requested. Do not boot the pool for setup, builds, or baseline synchronization.
-- Reserve before booting, installing, or launching, including manual work. [scripts/simulator.ts](scripts/simulator.ts) `claimSimulator` holds `<os.tmpdir()>/ox-qa-tests/<device>.lock` with a live owner PID and rejects devices claimed by another live process; a booted device or running app is not a claim. For manual work, keep an owner running in the background and kill it to release: `bun -e 'import { claimSimulator } from "./.agents/skills/setup/scripts/simulator.ts"; claimSimulator("ox-4"); setInterval(() => {}, 1 << 30)' &`.
-- Record the reserved device's initial boot state. On completion, failure, or interruption, shut down devices this task booted after confirming no ownership handoff occurred. Leave previously booted devices running, release task-owned claims, and report any cleanup that could not be completed. Never use `simctl shutdown all`.
-- Missing iOS 27 support blocks `ox-4` and `ox-5`; do not substitute iOS 26 or change the pool policy. Partial setup can proceed on the first three reserved targets.
-- Before touching a device, check other agents' sessions and repository QA claims, then coordinate ownership. Choose another device if it is in use; never interrupt or change another agent's simulator. Those claims cover repository runners only; no activity signal proves exclusive ownership. Clone only free, shutdown simulators; preserve originals as backups and verify replacements with `xcrun simctl list devices available --json`.
-- Create or clone simulators only to provision missing members of the fixed pool with their assigned runtimes. If compatible pool devices are busy, coordinate or wait; do not create task-named devices to bypass contention. Creating devices outside the pool requires explicit user approval. Provision missing members in Xcode's **Devices and Simulators** window or clone a free, shutdown baseline. After reserving a suitable iOS 26 baseline, for example:
-
-```sh
-xcrun simctl clone "$BASELINE_UDID" ox-1
-xcrun simctl clone "$OX1_UDID" ox-2
-xcrun simctl clone "$OX1_UDID" ox-3
-```
-
-Prepare the required website/provider state only on simulators selected for the task, using `ox-1` as the baseline when needed. Do not initialize or boot unused pool devices. Copy only when both source and target are free. Cloning does not establish that credentials or website logins still work. Verify configuration, default model, provider credentials, and website logins after building and installing. For explicit state transfers between running, reserved targets, consult `bun run sim:bootstrap --help` and the [website-state limitations](../test/references/storage.md#website-state). Bootstrap copies cookies/local storage and installs provider API keys; other website data and provider settings need separate setup.
-
-Resolve `BASELINE_UDID` and, after cloning, `OX1_UDID` from the inventory before running those commands. `scripts/simulator.ts` shares native device/runtime checks and PID claims with the test runners. `scripts/ios.ts` composes native commands for the QA harness without an external wrapper CLI. Claims coordinate repository runners only; they do not replace agent ownership checks. `scripts/bootstrap.ts` owns the explicit credential/artifact/website-state setup behind `bun run sim:bootstrap`.
-
-## iOS signing and local configuration
-
-- Reuse `OX_BUNDLE_IDENTIFIER` from the existing `apps/ios/Local.xcconfig` for builds, installs, and probes. Resolve the built app's actual identifier before installing; stop on an unexpected identity. Do not add task suffixes or substitute example identifiers for routine QA. Isolate tasks with simulator reservations and task-specific DerivedData, not extra installed apps. Additional identities require explicit user approval; record which installs the task created, remove only those installs before releasing the target (also on failure or interruption), and verify the normal app remains. Never uninstall pre-existing apps without confirmation.
-- Simulator builds can use ad-hoc signing without an Apple account: pass `OX_DEVELOPMENT_TEAM= DEVELOPMENT_TEAM= CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES` to `xcodebuild`, retaining the configured bundle identifier. Verified on Xcode 26.2 / iOS 26: build, install, onboarding, main screen, and a checked Keychain write/read/delete through `DeviceTemplate`. Launch with `--disable-icloud` for local-only verification. This does not establish free Personal Team device provisioning; unsigned device compilation is not installation evidence.
-- Copy `apps/ios/Local.xcconfig.example` to the ignored `apps/ios/Local.xcconfig` if it does not exist. For an iCloud-free Personal Team build, use `apps/ios/LocalOnly.xcconfig.example` instead; it selects `LocalOnly.entitlements` through `OX_APP_ENTITLEMENTS`, retaining App Groups and the share extension. Set `OX_BUNDLE_IDENTIFIER` to the contributor's intended identifier and `OX_DEVELOPMENT_TEAM` to their Apple Developer team. Free Personal Team device signing/installation still requires real-account verification; do not infer it from simulator success. Enable `CODE_SIGNING_ALLOWED = YES` for a build that needs Keychain. Do not put a team ID, certificate, profile, or credential in tracked files.
-- Check for a usable local signing identity with `security find-identity -v -p codesigning`. An App Store Connect API key or a certificate listed by `asc` does not supply the certificate's private key to this Mac. If the identity is absent, guide the contributor through Xcode's Apple Account and automatic signing setup, or use an existing private key they control. Do not create, revoke, or replace a certificate as a routine setup step.
-- After building, inspect the actual `.app` with `codesign -dv --verbose=4 <app>` and `codesign -d --entitlements :- <app>`. For a Keychain `errSecMissingEntitlement` startup failure, check the app identifier, access groups, and embedded entitlements before changing simulator data. Apple's [Keychain entitlement diagnosis](https://developer.apple.com/documentation/security/errsecmissingentitlement) explains the failure. A successful build alone does not establish that Keychain works.
-
-## First simulator run
-
-- Reserve an available numbered simulator and use its matching ports. Initialize the shared website/provider baseline before testing. Rebuild and reinstall after switching worktrees. Keep screenshots and recordings outside the repository.
-- Use standard text size for ordinary QA. Record settings before changing them and restore them afterward, including after failures.
-- Re-resolve the app data container after every install; Simulator may change its container UUID while preserving data. Do not retain absolute container paths across installs.
-- Build bundled services with `xcodebuild -project apps/ios/Ox.xcodeproj -scheme ios -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED_DATA" build`. Use a task-specific path outside the repository. Install the resulting `Build/Products/Debug-iphonesimulator/Ox.app` with `xcrun simctl install "$UDID" "$APP_PATH"`, then launch with `SIMCTL_CHILD_OX_HOST_LOOPBACK=1 SIMCTL_CHILD_OX_DEBUG_ENDPOINT="ws://127.0.0.1:$DEBUG_PORT" xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE_ID"`.
-- Use bundled services normally. Only when testing repository installation or sync, start `ox --repository examples/repository repository serve --port <registry-port>`, verify `curl -fsS http://127.0.0.1:<registry-port>/health`, and relaunch with `SIMCTL_CHILD_OX_SERVICES_ENDPOINT=http://localhost:<registry-port>/repository.git` in the launch environment.
-- Inspect and drive UI with `idb`; verify the expected normal UI using the shared skill's AX/capture loop, not just launch success. Launch by the configured bundle identifier. If duplicate Ox icons are found, inventory their identifiers and request cleanup approval rather than selecting an arbitrary icon or deleting existing app data.
-- Launch `idb_companion` with a minimal explicit environment: some versions print all inherited variables during startup even at warning level. Prefer a short, owner-only Unix socket path; long session paths exceed `AF_UNIX` limits. If an older companion lacks accessibility-action RPCs, use observed frames and `describe-point` verification before legacy HID taps rather than upgrading shared tools or tapping blindly.
-- On iOS 26, some toolbar and Safari web controls can be missing from `idb ui describe-all` while remaining accessible to `describe-point`. Verify the expected label or identifier, enabled state and frame at the intended point before tapping; do not bypass the hit test.
-- For CLI access, turn on **Settings > Host** and keep Ox foreground. Physical-device and Release Hosts require Tailscale on both devices. A Debug Simulator launch can explicitly opt into localhost with `SIMCTL_CHILD_OX_HOST_LOOPBACK=1` in the simctl launch environment; it binds only `127.0.0.1` on the assigned port and uses the same ordinary Host API. This flag is compiled out on physical devices and Release builds; a normal relaunch restores Tailscale-only access. `OX_DEBUG_ENDPOINT` selects the port, not the ingress mode. Verify `ox --host ws://127.0.0.1:<debug-port> host describe` for loopback, or use `ox host list`/the tailnet address for Tailscale. A `starting` log is not readiness. Preserve failure logs, never add unrestricted listeners or bypass approvals, and restore temporary settings afterward.
-- Use Mock for a no-cost smoke test; real provider calls require authorization. Enter provider credentials through Ox's secure UI when needed. The ignored `secrets/API_KEYS.json` is only for local test bootstrap; never request a key in conversation or pass it on a command line.
-
-## Reuse a simulator ChatGPT login
-
-An explicitly authorized transfer of just the ChatGPT OAuth Keychain entry can
-reuse a login without separate sign-in or whole-simulator cloning. Verified between
-iOS 26 simulators with Xcode 26.2, including a different destination bundle ID. This
-does not establish physical-device or cross-runtime portability.
-
-- Reserve both numbered simulators and preserve their boot state. Use explicit
-  `--host <endpoint>` selectors for all Ox commands. Before copying, read
-  `ox vm help ox.provider.list`, then call `ox.provider.list` with a short purpose
-  through `ox vm call`. Confirm the source ChatGPT status is `authenticated`;
-  provider/model listings alone do not prove login.
-- Resolve each installed app's `OXKeychainService` from its Info.plist and its actual
-  simulator Keychain access group from build/embedded simulated entitlements. Do not
-  hardcode a developer team, bundle ID, or service. Confirm the account key against
-  `ChatGPTSubscriptionAccount` and `ManagedOAuthAccount`; currently it is
-  `oauth:model-provider:chatgpt:siwc`.
-- Use a temporary native helper with Foundation and Security, built for the selected
-  simulator architecture and SDK. Query only that service/account with
-  `SecItemCopyMatching`. For simulator helpers, embed the matching access-group
-  entitlements at link time with `-Xlinker -sectcreate -Xlinker __TEXT -Xlinker
-  __entitlements -Xlinker <entitlements.plist>`, then ad-hoc sign normally. Signing
-  a standalone helper with device-style entitlements alone failed; the same helper
-  with linker-embedded simulated entitlements worked. Do not disable security checks.
-- Run separate source/destination helpers with `xcrun simctl spawn <udid> <helper>`.
-  Capture the source credential in a local coordinator's process memory and feed it
-  directly to the destination's stdin. Never return credential bytes to the agent,
-  terminal output, logs, environment variables, command arguments, or plaintext files.
-  Keep helpers outside the repository; do not copy or modify Keychain databases.
-- Require an absent destination entry, or accept an identical entry without writing.
-  Stop on a differing credential; replacement requires separate confirmation. Import
-  with `SecItemAdd`, preserve the app's accessibility setting, and read back to verify
-  equality without printing values. Do not modify the source entry.
-- Restart the destination app with its intended Host launch environment to clear
-  cached signed-out state. Confirm ChatGPT reports `authenticated`; with authorization
-  for a real model call, run a bounded `ox conversation send` smoke check. Remove the
-  helpers and release reservations afterward. `sim:bootstrap` and template
-  `--allow-keychain` do not export a ChatGPT session.
-
-These are copies of one OAuth session, not independent logins. Avoid concurrent use;
-refresh-token rotation or revocation may invalidate the other copy. Signing out of
-either copy can revoke the shared session. A copied credential is not proof of
-working inference, and transfer does not repair unrelated startup/migration failures.
-
-## Device templates
-
-`bun run sim:launch --device ox-N --template <json>` builds, installs, and launches
-with declarative on-device data. `--app <Ox.app>` reuses a matching Debug Simulator
-artifact; `bun run sim:bootstrap --device ox-N --template <json>` applies to the
-installed artifact and relaunches it. Reserve the target first. Setup uses a local
-startup file, not Host access or a model call; Release and physical builds cannot
-apply templates. `--loopback` only opts into Debug localhost ingress and does not
-enable Host connections.
-
-The TypeScript contract is `scripts/template-schema.ts`; `templates/basic.json`
-is a runnable example. `--schema` prints JSON Schema directly from that contract.
-`--validate --template <json>` checks references and external
-inputs without a simulator. Omitted fields remain unchanged. Profiles get a
-run-owned name suffix; each application creates new Profiles rather than merging
-into existing data. Result manifests map template-local Profile/conversation IDs to actual
-IDs.
-
-For manual Simulator preference edits, stop the app and target the current data
-container’s `Library/Preferences/<bundle-id>` path with `defaults`; a bare bundle
-domain can address different preferences. Re-resolve the container after installation
-and verify the preference in the app’s startup logs.
-
-UserDefaults supports strings, booleans, numbers, arrays, `{ "dictionary": {...} }`,
-`{ "data": "<base64>" }`, and `{ "date": "<UTC ISO timestamp>" }`; explicit `remove`
-clears keys. Typed settings and raw preferences cannot conflict. Profile files can
-populate nested skills as well as shared content; conversation files own attachment bytes.
-Messages support user text/attachments and assistant text/reasoning; `packageFrom`
-imports an existing `.conversation` package instead of `messages` for richer historical tool
-results and presentation. Neither path runs historical tools or calls a model.
-
-Credentials use `secret: { "env": "NAME" }` or `secret: { "fromFile": "path" }`;
-paths resolve relative to the template JSON. `--allow-keychain` authorizes declared
-writes/replacements. Named secrets require private flat JSON string-field objects;
-provider credentials use the normal binding owner. `removeProviders`, `removeSecrets`,
-and `removeAccounts` explicitly clear declared credentials under the same authorization.
-Raw OAuth/Secret accounts and
-explicit bindings support exact credential state. Never put credentials in tracked
-JSON or pass their values as arguments.
-
-`bun run sim:website-export --device ox-N --output /private/path/session.snapshot`
-captures cookies/local storage from an already reachable authorized Host. A template
-can restore `websiteState: { "restoreFrom": "/private/path/session.snapshot" }`.
-Restoration replaces those app-wide data types, leaves IndexedDB unchanged, and does
-not prove authentication: verify required websites after restoring. Sessions can
-expire or be device-bound. Snapshot files are credential-bearing, mode 0600, and
-must remain outside Git.
-
-`storage` entries name `documents`, `applicationSupport`, `appGroup`, or `caches`,
-a domain-relative destination `path`, external source `from`, and `provenance`
-(`build`, `storageVersion`). `--allow-storage-replay` explicitly authorizes replacing
-these paths while the app is stopped, retaining prior contents in private evidence.
-It also gates raw active-Profile/Secret-index preferences. This covers exact Profile,
-repository, schedule, share-inbox, and temporary-cache representations without new
-migrators. Logs, template control paths, overlapping sources/destinations, and linked inputs
-are rejected. Snapshot inputs are streamed and hashed; restored bytes are verified
-before launch. Limits are 512 MiB/100,000 entries per input and 1 GiB total. Predecessor evidence must come from the actual older build; provenance
-labels alone are not proof. Normal startup still runs `StorageMigrator`; never erase
-or uninstall as upgrade setup. Device-bound bookmarks and OS permissions still
-require provisioning. For a registered Profile, replay each immediate child (including `.ox`) as a separate storage entry, never the Profile root itself: replacing that directory invalidates its bookmark even at the same path. Unknown template fields fail rather than being ignored.
-
-Evidence includes a redacted manifest, original changed preferences, storage backups,
-AX tree, screenshot, and fresh logs outside the repository. Credential-bearing input
-is deleted after loading. Setup is not atomic across storage owners; inspect the
-manifest after failure. No automatic cleanup/rollback is provided yet: leave run-owned
-Profiles for review, remove them through Profile Settings, and restore changed
-preferences deliberately using `preferences-before.plist`. Keychain and website-state
-changes are not automatically undone. The launcher leaves the target running and
-releases its runner claim; coordinate continued interactive ownership.
-
-## App Store authentication
-
-Use the [App Store Connect CLI](https://asccli.sh), installed by Homebrew as **`asc`**. Inspect an existing installation before adding another tool; the separate Homebrew formula `asccli` has different flags and authentication storage and is not required.
-
-```sh
-# Install only if asc is missing.
-brew install asc
-asc --version
-asc versions list --help
-asc auth status
-```
-
-Installation alone does not configure authentication. If credentials are missing, use an existing App Store Connect API key and local `.p8` file:
-
-```sh
-asc auth login --key-id <key-id> --issuer-id <issuer-id> \
-  --private-key /absolute/path/to/AuthKey.p8 --name <account>
-```
-
-Never paste private-key contents into conversation, command arguments, or tracked files. Do not create or revoke API keys or signing certificates as a routine setup step. Missing credentials block App Store release work, not local builds or commits. Follow `AGENTS.md` for commit requirements; committing requires no App Store queries or version checks.
-
-## Pi and portable agent skills
-
-Run Pi from the checkout root. Pi loads `AGENTS.md` and discovers repository skills in `.agents/skills/` natively. Review the skills and trust this checkout when prompted; `/trust` saves the decision. Noninteractive runs need a saved trust decision or explicit `--approve` after review. No `.pi/settings.json`, provider pin, or MCP server is required. Keep personal model choices in `~/.pi/agent/settings.json`.
-
-Simulator workflows use the agent-independent `ios-simulator` skill maintained in dotfiles at `.agents/skills/ios-simulator/SKILL.md`, exposed through `~/.agents/skills/ios-simulator`. Run dotfiles `./setup check` and `./setup apply` to audit/apply its discovery links. Other contributors can use their own shared skill installation or native CLI help; the test runners require only Bun and the native iOS tools, not a coding-agent runtime or external wrapper checkout. Inspect existing destinations before changing links; never replace another installation blindly. Reload the coding agent's skills after updates where required.
-
-Additional browser/proxy skills are task-specific, not prerequisites for basic Pi use.
-
-## Preparing a contribution
-
-Keep issues and pull requests focused; describe the problem, changes, and verification. Run `bun run lint`, `bun run build`, and `bun run test` for source changes and build each affected native app target; shared native changes require both iOS and macOS builds. Include simulator screenshots or recordings for UI changes. Report blocked or unverified paths explicitly, and keep credentials and diagnostic captures outside Git. Contributors use their own signing identities and containers; maintainer credentials are not required.
-
-## Completion
-
-Report what worked, the exact remaining blockers, and the smallest next action. Distinguish CLI, iOS runtime, signing, website/provider state, coding-agent, and commit readiness. Do not claim setup is complete based only on dependency installation, a green build, or a Mock turn.

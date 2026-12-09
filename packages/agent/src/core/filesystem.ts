@@ -9,13 +9,14 @@ import { canonical } from "./file-paths";
 import { filesystemContract } from "./filesystem-contract";
 import { bundledSkills } from "./bundled-skills";
 import { decodeBase64 } from "./base64";
+import { embedServiceAutomation } from "./service-automation";
 
 const tools = { read: createReadTool(), write: createWriteTool(), edit: createEditTool() };
 export type FileOperation = "stat" | "list" | "read" | "write" | "edit" | "rm" | "mkdir" | "move" | "copy" | "glob" | "grep";
 export interface FileRequest {
   path?: string; from?: string; to?: string; recursive?: boolean; purpose?: string; byteOffset?: number; offset?: number; limit?: number; content?: string; base64?: string;
   edits?: { oldText: string; newText: string }[]; pattern?: string; cursor?: string;
-  options?: { limit?: number; glob?: string; ignoreCase?: boolean; literal?: boolean; contextLines?: number };
+  glob?: string; ignoreCase?: boolean; literal?: boolean; context?: number;
 }
 type SearchMatch = { path: string; line: number; text: string; before: string[]; after: string[] };
 type FilePosition = { path: string; line?: number; size?: number; mtimeMs?: number };
@@ -39,9 +40,8 @@ function comparePaths(left: string, right: string) {
   return a.length - b.length;
 }
 function cursorQuery(env: MountedExecutionEnv, operation: FileOperation, args: FileRequest) {
-  const options = args.options ?? {};
-  return JSON.stringify([1, env.id, operation, args.path, args.pattern ?? null, options.limit ?? (operation === "list" ? 50 : 100),
-    options.glob ?? null, options.ignoreCase ?? false, options.literal ?? false, options.contextLines ?? 0]);
+  return JSON.stringify([1, env.id, operation, args.path, args.pattern ?? null, args.limit ?? (operation === "list" ? 50 : 100),
+    args.glob ?? null, args.ignoreCase ?? false, args.literal ?? false, args.context ?? 0]);
 }
 function cursorPosition(env: MountedExecutionEnv, operation: FileOperation, args: FileRequest): FilePosition | undefined {
   if (args.cursor === undefined) return;
@@ -101,7 +101,7 @@ function validateMutation(operation: FileOperation, args: FileRequest, path: str
   if (immutableRoots.has(path.split("/").slice(0, 2).join("/"))) throw new FileError("permission_denied", "Bundled System skills are read-only; copy to a distinct name to customize", path);
 }
 export function resolveFileRequest(args: FileRequest, cwd: string): FileRequest {
-  const roots = new Set(["app", "MEMORY.md", "skills", "repositories", "mounts", "files", "artifacts", "conversations", "history", "chats", "tmp"]);
+  const roots = new Set(["app", "MEMORY.md", "skills", "repositories", "mounts", "files", "artifacts", "conversations", "history", "chats", "tmp", "services"]);
   const resolve = (path: string) => {
     if (path.startsWith("/") || roots.has(path.split("/")[0]!)) {
       const parts = canonical(path).split("/");
@@ -120,8 +120,9 @@ export function resolveFileRequest(args: FileRequest, cwd: string): FileRequest 
   return { ...args, ...(args.from === undefined ? { path: resolve(args.path ?? ".") } : { from: resolve(args.from), to: resolve(args.to!) }) };
 }
 export function validateFileRequest(operation: FileOperation, args: FileRequest): FileRequest {
-  const schema = filesystemContract[`ox.fs.${operation}`]?.inputSchema;
-  if (!schema || !Value.Check(schema, args)) throw new FileError("invalid", `Invalid ox.fs.${operation} arguments`);
+  const name = operation === "list" ? "ls" : operation === "glob" ? "find" : operation;
+  const schema = filesystemContract[`ox.fs.${name}`]?.inputSchema;
+  if (!schema || !Value.Check(schema, args)) throw new FileError("invalid", `Invalid ox.fs.${name} arguments`);
   const path = canonical(args.from ?? args.path ?? ".");
   const destination = args.to === undefined ? undefined : canonical(args.to);
   if (destination !== undefined && (!destination || destination.length > 4_096 || destination.split("/").length > 64)) throw new FileError("invalid", "Invalid transfer destination", destination);
@@ -132,7 +133,7 @@ export function validateFileRequest(operation: FileOperation, args: FileRequest)
     limit(args.offset, 1, Number.MAX_SAFE_INTEGER);
     limit(args.limit, 2_000, Number.MAX_SAFE_INTEGER);
   }
-  if (mutations.has(operation)) validateMutation(operation, args, path);
+  if (mutations.has(operation) && operation !== "copy") validateMutation(operation, args, path);
   return { ...args, ...(args.from === undefined ? { path } : { from: path, to: destination }) };
 }
 function toolEnvironment(env: MountedExecutionEnv, args: FileRequest, onRead: (lines: number) => void) {
@@ -176,16 +177,18 @@ async function executeFileTool(operation: "read" | "write" | "edit", args: FileR
     if (operation === "read" && name === "agent") throw new FileError("not_supported", "Reading images is not supported; attach the file instead", args.path);
     throw new Error(`Filesystem tools cannot access invocation capability ${String(name)}`);
   } }) as unknown as ToolExecutionApi;
-  if (operation === "read") return tools.read.execute({ path: args.path!, offset: args.offset, limit: args.limit }, api, context);
-  if (operation === "write") return tools.write.execute({ path: args.path!, content: args.content! }, api, context);
-  return tools.edit.execute({ path: args.path!, edits: args.edits! }, api, context);
+  const result = operation === "read" ? await tools.read.execute({ path: args.path!, offset: args.offset, limit: args.limit }, api, context)
+    : operation === "write" ? await tools.write.execute({ path: args.path!, content: embedServiceAutomation(args.path!, args.content!) }, api, context)
+    : await tools.edit.execute({ path: args.path!, edits: args.edits! }, api, context);
+  if (result.kind !== undefined) throw new FileError("not_supported", "File operation cannot park", args.path);
+  return result;
 }
 function readPage(result: ToolExecutionResult, args: FileRequest, totalLines: number) {
   const text = result.output?.flatMap(block => block.type === "text" ? [block.text] : []).join("\n") ?? "";
   const clippedLine = result.diagnostics?.some(value => value.code === "truncated" && value.severity === "warn") ?? false;
   const next = (args.offset ?? 1) + text.split("\n").length;
   const truncated = clippedLine || next <= totalLines;
-  const diagnostics = clippedLine ? [{ path: args.path!, message: "One line exceeds the 50 KiB read limit. Its remainder cannot be resumed with line offsets; resume with byteOffset: 0 and nextByteOffset." }] : [];
+  const diagnostics = clippedLine ? [{ path: args.path!, message: "One line exceeds the 50 KiB read limit. Its remainder cannot be resumed with line offsets; restart with byteOffset: 0 and follow the byte offset continuation." }] : [];
   return { path: args.path, text, truncated, unsupported: null, nextOffset: truncated && !clippedLine ? next : null, diagnostics };
 }
 async function readBytes(env: MountedExecutionEnv, args: FileRequest, context: Context) {
@@ -258,20 +261,23 @@ async function fileCandidates(env: MountedExecutionEnv, root: FileInfo, excluded
   if (deferred) { truncated = true; nextPath ??= lastPath; }
   return { paths, truncated, diagnostics, nextPath };
 }
+const remoteBase = (base: string) => base === "services" || base.startsWith("services/");
 async function searchFile(env: MountedExecutionEnv, path: string, remainingBytes: number, position: FilePosition | undefined, context: Context) {
   const info = getOrThrow(await env.fileInfo(path, context));
-  if (position?.path === path && position.line !== undefined && (position.size !== info.size || position.mtimeMs !== (info.mtimeMs ?? 0))) {
-    throw new FileError("invalid", "Search file changed; restart without cursor", path);
-  }
-  if (info.size > remainingBytes) return { kind: "limited" as const };
+  const listed: number | null = info.size;
+  const changed = (size: number) => position?.path === path && position.line !== undefined && (position.size !== size || position.mtimeMs !== (info.mtimeMs ?? 0));
+  if (listed !== null && changed(listed)) throw new FileError("invalid", "Search file changed; restart without cursor", path);
+  if (listed !== null && listed > remainingBytes) return { kind: "limited" as const };
   const result = await env.readTextFile(path, context);
   if (!result.ok) {
+    if (remoteBase(path) && result.error.code === "unknown") return { kind: "failed" as const, message: result.error.message };
     if (result.error.code !== "not_supported") throw result.error;
     return { kind: "unsupported" as const };
   }
   const bytes = encoder.encode(result.value).length;
+  if (listed === null && changed(bytes)) throw new FileError("invalid", "Search file changed; restart without cursor", path);
   if (bytes > remainingBytes) return { kind: "limited" as const };
-  return { kind: "text" as const, text: result.value, bytes, size: info.size, mtimeMs: info.mtimeMs ?? 0 };
+  return { kind: "text" as const, text: result.value, bytes, size: listed ?? bytes, mtimeMs: info.mtimeMs ?? 0 };
 }
 function searchLines(path: string, text: string, pattern: RE2JS, contextLines: number, remainingMatches: number, context: Context, startLine = 0) {
   const lines = text.split("\n");
@@ -291,11 +297,10 @@ const relativePath = (base: string, path: string) => base && path !== base ? pat
 const searchBudget = (base: string) => base === "conversations" || base.startsWith("conversations/") ? 16 * 1024 * 1024 : 2 * 1024 * 1024;
 async function grepFiles(env: MountedExecutionEnv, candidates: Candidates, args: FileRequest, match: RE2JS, position: FilePosition | undefined, context: Context, singleFile: boolean) {
   const base = args.path!;
-  const options = args.options ?? {};
-  const count = options.limit ?? 100;
-  const filter = options.glob ? expression(options.glob, true) : undefined;
+  const count = args.limit ?? 100;
+  const filter = args.glob ? expression(args.glob, true) : undefined;
   const budget = singleFile || base === "app/logs.jsonl" && env.mounts.some(mount => mount.path === "app") ? 32 * 1024 * 1024 : searchBudget(base);
-  const contextLines = options.contextLines ?? 0;
+  const contextLines = args.context ?? 0;
   const matches: SearchMatch[] = [];
   let scannedFiles = 0;
   let skippedFiles = 0;
@@ -303,9 +308,11 @@ async function grepFiles(env: MountedExecutionEnv, candidates: Candidates, args:
   let truncated = candidates.truncated;
   let resume: FilePosition | null = position ?? null;
   let continuation: FilePosition | null = candidates.nextPath === null ? null : { path: candidates.nextPath };
+  const readLimit = remoteBase(base) ? 50 : Infinity;
   for (const path of candidates.paths) {
     context.abortSignal?.throwIfAborted();
     if (filter && !filter.test(relativePath(base, path))) { resume = { path }; continue; }
+    if (scannedFiles + skippedFiles >= readLimit) { truncated = true; continuation = resume; break; }
     const file = await searchFile(env, path, budget - bytes, position, context);
     if (file.kind === "limited") {
       truncated = true;
@@ -315,6 +322,7 @@ async function grepFiles(env: MountedExecutionEnv, candidates: Candidates, args:
       continue;
     }
     if (file.kind === "unsupported") { skippedFiles++; resume = { path }; continue; }
+    if (file.kind === "failed") { skippedFiles++; truncated = true; candidates.diagnostics.push({ path, message: file.message }); resume = { path }; continue; }
     scannedFiles++;
     bytes += file.bytes;
     const remaining = count - matches.length;
@@ -381,7 +389,7 @@ export class AgentFileSystem {
       const entries = getOrThrow(await env.listDir(path, context))
         .filter(entry => !position || comparePaths(canonical(entry.path), position.path) > 0)
         .sort((a, b) => comparePaths(canonical(a.path), canonical(b.path)));
-      const count = args.options?.limit ?? 50;
+      const count = args.limit ?? 50;
       const page = entries.slice(0, count);
       return { items: page.map(item), truncated: entries.length > count,
         nextCursor: nextCursor(env, operation, args, entries.length > count ? { path: canonical(page.at(-1)!.path) } : null) };
@@ -415,23 +423,22 @@ export class AgentFileSystem {
 
   private async search(env: MountedExecutionEnv, operation: "glob" | "grep", args: FileRequest, context: Context) {
     const base = args.path!;
-    const options = args.options ?? {};
-    const literal = operation === "grep" && options.literal;
-    const match = expression(literal ? escaped(args.pattern!) : args.pattern!, operation === "glob", options.ignoreCase);
+    const literal = operation === "grep" && args.literal;
+    const match = expression(literal ? escaped(args.pattern!) : args.pattern!, operation === "glob", args.ignoreCase);
     const position = cursorPosition(env, operation, args);
     const root = getOrThrow(await env.fileInfo(base, context));
     if (position?.line !== undefined) getOrThrow(await env.fileInfo(position.path, context));
     if (operation === "glob" && root.kind !== "directory") throw new FileError("not_directory", "Not a directory", base);
-    const excluded = base ? [] : ["mounts", "files"];
+    const excluded = base ? [] : ["mounts", "files", "services"];
     const candidates = await fileCandidates(env, root, new Set(excluded), position, context);
     if (operation === "grep" && base !== "conversations" && !base.startsWith("conversations/")) candidates.paths = candidates.paths.filter(path => !/^conversations\/[^/]+\/(conversation\.json|turns\.jsonl|metadata|history)$/.test(path));
     if (operation === "grep" && base !== "app/logs.jsonl" && env.mounts.some(mount => mount.path === "app") && candidates.paths.includes("app/logs.jsonl")) {
       candidates.paths = candidates.paths.filter(path => path !== "app/logs.jsonl");
-      candidates.diagnostics.push({ path: "app/logs.jsonl", message: "App-wide logs are excluded from directory searches; read or search this path explicitly with approval." });
+      candidates.diagnostics.push({ path: "app/logs.jsonl", message: "Profile logs are excluded from directory searches; read or search this path explicitly with approval." });
     }
     if (operation === "grep") return grepFiles(env, candidates, args, match, position, context, root.kind === "file");
     const paths = candidates.paths.filter(path => match.test(relativePath(base, path)));
-    const count = options.limit ?? 100;
+    const count = args.limit ?? 100;
     const continuation = paths.length > count ? paths[count - 1]! : candidates.nextPath;
     return { paths: paths.slice(0, count), truncated: candidates.truncated || paths.length > count,
       nextCursor: nextCursor(env, operation, args, continuation === null ? null : { path: continuation }), diagnostics: candidates.diagnostics };

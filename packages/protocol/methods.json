@@ -1,47 +1,23 @@
 {
-  "version": 4,
+  "version": 5,
   "methods": {
-    "host.describe": {
+    "profile.describe": {
       "params": {
         "$ref": "./schema.json#/definitions/EmptyRequest"
       },
       "result": {
-        "$ref": "./schema.json#/definitions/HostDescription"
+        "$ref": "./schema.json#/definitions/ProfileDescription"
       }
     },
-    "profiles.list": {
+    "profile.inspect": {
       "params": {
         "$ref": "./schema.json#/definitions/EmptyRequest"
       },
       "result": {
-        "$ref": "./schema.json#/definitions/ListProfilesResult"
-      }
-    },
-    "profiles.inspect": {
-      "params": {
-        "$ref": "./schema.json#/definitions/ProfileRequest"
-      },
-      "result": {
         "$ref": "./schema.json#/definitions/ProfileResult"
       }
     },
-    "profiles.create": {
-      "params": {
-        "$ref": "./schema.json#/definitions/CreateProfileRequest"
-      },
-      "result": {
-        "$ref": "./schema.json#/definitions/ProfileResult"
-      }
-    },
-    "profiles.select": {
-      "params": {
-        "$ref": "./schema.json#/definitions/ProfileRequest"
-      },
-      "result": {
-        "$ref": "./schema.json#/definitions/ProfileResult"
-      }
-    },
-    "profiles.update": {
+    "profile.update": {
       "params": {
         "$ref": "./schema.json#/definitions/UpdateProfileRequest"
       },
@@ -51,7 +27,7 @@
     },
     "files.list": {
       "params": {
-        "$ref": "./schema.json#/definitions/FolderProfileRequest"
+        "$ref": "./schema.json#/definitions/EmptyRequest"
       },
       "result": {
         "$ref": "./schema.json#/definitions/ListFolderGrantsResult"
@@ -59,7 +35,7 @@
     },
     "files.mount": {
       "params": {
-        "$ref": "./schema.json#/definitions/FolderProfileRequest"
+        "$ref": "./schema.json#/definitions/EmptyRequest"
       },
       "result": {
         "$ref": "./schema.json#/definitions/FolderGrantResult"
@@ -79,6 +55,14 @@
       },
       "result": {
         "$ref": "./schema.json#/definitions/EmptyResult"
+      }
+    },
+    "files.download": {
+      "params": {
+        "$ref": "./schema.json#/definitions/DownloadFileRequest"
+      },
+      "result": {
+        "$ref": "./schema.json#/definitions/DownloadFileResult"
       }
     },
     "repositories.list": {
@@ -231,6 +215,38 @@
       },
       "result": {
         "$ref": "./schema.json#/definitions/ListProvidersResult"
+      }
+    },
+    "agents.list": {
+      "params": {
+        "$ref": "./schema.json#/definitions/EmptyRequest"
+      },
+      "result": {
+        "$ref": "./schema.json#/definitions/ListAgentsResult"
+      }
+    },
+    "agents.add": {
+      "params": {
+        "$ref": "./schema.json#/definitions/AddAgentRequest"
+      },
+      "result": {
+        "$ref": "./schema.json#/definitions/AgentResult"
+      }
+    },
+    "agents.remove": {
+      "params": {
+        "$ref": "./schema.json#/definitions/AgentEndpointRequest"
+      },
+      "result": {
+        "$ref": "./schema.json#/definitions/EmptyResult"
+      }
+    },
+    "agents.conversations": {
+      "params": {
+        "$ref": "./schema.json#/definitions/AgentEndpointRequest"
+      },
+      "result": {
+        "$ref": "./schema.json#/definitions/ListAgentConversationsResult"
       }
     },
     "logs.list": {

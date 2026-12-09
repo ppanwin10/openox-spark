@@ -2,7 +2,13 @@ import SwiftUI
 import UIKit
 
 struct ImageWidgetView: View {
+    enum Layout {
+        case fit
+        case tile
+    }
+
     let image: ImageWidget
+    var layout = Layout.fit
     var scope: ProfileScope? = StorageRoot.currentScope
 
     private enum LoadState {
@@ -24,10 +30,14 @@ struct ImageWidgetView: View {
     @State private var state = LoadState.loading
     @State private var preview: Preview?
     @State private var retry = 0
+    @Environment(\.conversationViewport) private var viewport
 
     var body: some View {
         surface
             .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView(axis: .vertical)) } action: { old, new in
+                viewport?.contentResized(from: old, to: new)
+            }
             .task(id: LoadRequest(image: image, retry: retry)) { await load() }
             .fullScreenCover(item: $preview) { preview in
                 FileScreen(onDismiss: { self.preview = nil }, dismissIdentifier: A11yID.ConversationControls.Message.imageClose) { _ in
@@ -40,23 +50,16 @@ struct ImageWidgetView: View {
     private var surface: some View {
         switch state {
         case .loading:
-            CellularAutomatonLoader(size: 16, tint: Theme.Colors.onSurfaceMuted.dynamic)
-                .frame(maxWidth: .infinity)
-                .frame(height: 160)
-                .placeholderCard()
-                .accessibilityLabel("Loading image")
+            ImageLoadingPlaceholder(layout: layout)
         case let .ready(loaded):
             Button { preview = Preview(image: loaded) } label: {
-                Image(uiImage: loaded)
-                    .resizable()
-                    .scaledToFit()
+                content(loaded)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
-                    .frame(maxWidth: 320 * loaded.size.width / max(loaded.size.height, 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(OxPressedSurfaceButtonStyle())
             .accessibilityLabel("Open image")
             .accessibilityHint("Pinch or double-tap to zoom")
-            .accessibilityIdentifier(A11yID.ConversationControls.Message.imageOpen)
+            .accessibilityIdentifier(openIdentifier)
         case .failed:
             Button { retry += 1 } label: {
                 VStack(spacing: Theme.Spacing.xs) {
@@ -64,16 +67,42 @@ struct ImageWidgetView: View {
                         .font(Theme.Icons.lg)
                     Text("Couldn't load image")
                         .font(Theme.Fonts.bodySm)
-                    Text("Retry")
+                    Text("Try Again")
                         .font(Theme.Fonts.bodySm)
                 }
                 .foregroundStyle(Theme.Colors.onSurfaceMuted)
-                .frame(maxWidth: .infinity)
-                .frame(height: 160)
+                .placeholderFrame(layout)
                 .placeholderCard()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(OxPressedSurfaceButtonStyle())
             .accessibilityIdentifier(A11yID.ConversationControls.Message.imageRetry)
+        }
+    }
+
+    @ViewBuilder
+    private func content(_ loaded: UIImage) -> some View {
+        switch layout {
+        case .fit:
+            Image(uiImage: loaded)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 320 * loaded.size.width / max(loaded.size.height, 1))
+        case .tile:
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    Image(uiImage: loaded)
+                        .resizable()
+                        .scaledToFill()
+                }
+                .contentShape(Rectangle())
+        }
+    }
+
+    private var openIdentifier: String {
+        switch image.source {
+        case let .artifact(file): A11yID.ConversationControls.Message.file(file.id)
+        case .remote: A11yID.ConversationControls.Message.imageOpen
         }
     }
 
@@ -112,9 +141,30 @@ struct ImageWidgetView: View {
     }
 }
 
+struct ImageLoadingPlaceholder: View {
+    var layout = ImageWidgetView.Layout.fit
+
+    var body: some View {
+        CellularAutomatonLoader(size: 16, tint: Theme.Colors.onSurfaceMuted.dynamic)
+            .placeholderFrame(layout)
+            .placeholderCard()
+            .accessibilityLabel("Loading image")
+    }
+}
+
 private extension View {
+    @ViewBuilder
+    func placeholderFrame(_ layout: ImageWidgetView.Layout) -> some View {
+        switch layout {
+        case .fit:
+            frame(maxWidth: .infinity).frame(height: 160)
+        case .tile:
+            frame(maxWidth: .infinity, maxHeight: .infinity).aspectRatio(1, contentMode: .fit)
+        }
+    }
+
     func placeholderCard() -> some View {
-        background(Theme.Colors.background, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+        background(Theme.Colors.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
             .conversationCardOutline(cornerRadius: Theme.Radius.md)
     }
 }

@@ -149,7 +149,7 @@ struct PermissionRequestCard: View {
                             .frame(width: 18, height: 18)
                             .minimumTouchTarget()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(OxPressedSurfaceButtonStyle())
                     .frame(width: 18, height: 18)
                     .accessibilityLabel("View arguments")
                     .accessibilityIdentifier("conversation.permissionArguments")
@@ -190,7 +190,7 @@ struct PermissionRequestCard: View {
                 .navigationTitle("Arguments")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .topBarLeading) {
                         SheetDismissToolbarButton(accessibilityIdentifier: A11yID.ConversationControls.permissionArgumentsClose) { showingArguments = false }
                     }
                 }
@@ -273,6 +273,8 @@ struct RequestPillButton: View {
     var loadingLabel = String(localized: "Loading…")
     let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
+
     var body: some View {
         Button(action: action) {
             Group {
@@ -297,6 +299,7 @@ struct RequestPillButton: View {
                 )
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
+                .opacity(isEnabled ? 1 : 0.4)
         }
         .buttonStyle(RequestButtonStyle())
     }
@@ -369,13 +372,14 @@ struct RequestCardOptions: View {
                     selection: selection,
                     isConfirmed: options.contains(selection) || resolution == nil
                 )
-                .transition(.scale(scale: 0.97).combined(with: .opacity))
+                .transition(.opacity.animation(Theme.Animation.quick))
             } else {
                 optionButtons
                     .disabled(submittedSelection != nil)
-                    .transition(.opacity)
+                    .transition(.opacity.animation(Theme.Animation.quick))
             }
         }
+        .animation(reduceMotion ? nil : Theme.Animation.standard, value: selection)
         .task(id: submittedSelection) {
             guard let submittedSelection else { return }
             do {
@@ -436,8 +440,7 @@ struct RequestCardOptions: View {
 
     private var choiceOptions: some View {
         VStack(spacing: 0) {
-            ForEach(options.indices, id: \.self) { index in
-                let option = options[index]
+            ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                 RequestChoiceButton(
                     number: allowsCustomAnswer ? index + 1 : nil,
                     title: option,
@@ -458,15 +461,6 @@ struct RequestCardOptions: View {
 
     private var customAnswerRow: some View {
         HStack(spacing: Theme.Spacing.md) {
-            Image("icon.pencil")
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 12, height: 18)
-                .foregroundStyle(Theme.Colors.onSurfaceMuted)
-                .frame(width: 28, height: 28)
-                .background(Theme.Colors.surfaceSunken, in: Circle())
-                .accessibilityHidden(true)
             TextField("Type your answer…", text: $customAnswer)
                 .font(Theme.Fonts.bodyMd)
                 .foregroundStyle(Theme.Colors.onSurface)
@@ -483,7 +477,7 @@ struct RequestCardOptions: View {
                         .background(Theme.Colors.primary, in: Circle())
                         .minimumTouchTarget()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(OxPressedSurfaceButtonStyle())
                 .accessibilityLabel(A11yLabel.send)
                 .accessibilityIdentifier(A11yID.ConversationControls.choiceCustomSubmit)
             }
@@ -515,7 +509,7 @@ struct RequestCardOptions: View {
     private func select(_ option: String) {
         guard effectiveSelection == nil else { return }
         Haptics.impact(.requestAnswered)
-        withAnimation(reduceMotion ? nil : Theme.Animation.handoff) {
+        withAnimation(Theme.Animation.quick) {
             submittedSelection = option
         }
     }
@@ -567,7 +561,7 @@ struct PermissionActionButtons: View {
     }
 }
 
-private struct RequestActionButton: View {
+struct RequestActionButton: View {
     let title: String
     let isPrimary: Bool
     var isSelected = false

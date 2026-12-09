@@ -4,19 +4,21 @@ struct ConversationPageTopBar: View {
     let conversation: Conversation
     let blockCount: Int
     let hasFiles: Bool
-    let showsModelPicker: Bool
+    let parent: ConversationAgentButton.Parent?
     let iconButtonSize: CGFloat
     let onShowSidebar: () -> Void
     let onToggleTemporary: () -> Void
     let onPickModel: () -> Void
     let onShowFiles: () -> Void
+    let onShowUsage: () -> Void
     let onCopyTranscript: () -> Void
     let onDeleteConversation: () -> Void
 
     var body: some View {
         ConversationHeader(
-            modelTitle: showsModelPicker && blockCount == 0 && (conversation.canChangeRetention || !conversation.isTemporary)
-                ? conversation.model.displayName : nil,
+            title: conversation.title,
+            agentTitle: conversation.remoteAgentName ?? Device.localAgentName,
+            parent: parent,
             iconButtonSize: iconButtonSize,
             onShowSidebar: onShowSidebar,
             onPickModel: onPickModel
@@ -27,14 +29,29 @@ struct ConversationPageTopBar: View {
                 overflowMenu(conversation: conversation)
             }
         }
+        .task(id: conversation.remoteAgent?.endpoint) {
+            guard let endpoint = conversation.remoteAgent?.endpoint else { return }
+            await RemoteAgentDirectory.shared.refresh(endpoint)
+        }
+    }
+
+    private func usageTitle(_ conversation: Conversation) -> String {
+        guard let fill = conversation.latestContextFill else { return String(localized: "Usage") }
+        return String(localized: "Usage · \(fill.fraction.formatted(.percent.precision(.fractionLength(0))))")
     }
 
     private func overflowMenu(conversation: Conversation) -> some View {
         ConversationOverflowMenu(size: iconButtonSize) {
             Button(action: onPickModel) {
-                Label("Models", systemImage: "slider.horizontal.3")
+                Label(conversation.remoteAgent == nil ? "Models" : "Model", systemImage: "slider.horizontal.3")
             }
-            .accessibilityIdentifier(A11yID.ConversationControls.modelPicker)
+            .accessibilityIdentifier(A11yID.ConversationControls.modelMenuItem)
+            if blockCount > 0 {
+                Button(action: onShowUsage) {
+                    Label(usageTitle(conversation), systemImage: "chart.bar")
+                }
+                .accessibilityIdentifier(A11yID.ConversationControls.Usage.open)
+            }
             if hasFiles || blockCount > 0 {
                 Divider()
             }
@@ -51,7 +68,7 @@ struct ConversationPageTopBar: View {
                 }
                 ShareLink(
                     item: ConversationPackageDocument(
-                        state: conversation.state,
+                        state: { [conversation] in try await conversation.completeState() },
                         fileName: FileStore.sanitizedFilename(conversation.title)
                     ),
                     preview: SharePreview(Text(verbatim: conversation.title))
@@ -75,7 +92,7 @@ struct ConversationModelAccessNotice: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: Theme.Spacing.sm) {
-                Image(systemName: "exclamationmark.circle")
+                Image(systemName: "exclamationmark.circle.fill")
                     .foregroundStyle(Theme.Colors.primary)
                 Text(verbatim: L10n.string("Choose a model"))
                     .frame(maxWidth: .infinity, alignment: .leading)

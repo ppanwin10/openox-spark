@@ -172,7 +172,6 @@ nonisolated enum OxDemoLaunch {
     static var time: TimeInterval { Double(ProcessInfo.processInfo.environment["OX_DEMO_TIME"] ?? "") ?? 0 }
 }
 
-/// In-memory presentation fixtures. Never prepares a Host, checks service access, or calls a model.
 @MainActor
 @Observable
 final class OxDemoPlayback {
@@ -357,7 +356,6 @@ final class OxDemoPlayback {
             return
         }
         if scene == .offline {
-            // Present existing messages immediately; no simulated radio switch or offline generation.
             sent = true
             reply = scene.reply
             try await Task.sleep(for: .seconds(5))
@@ -402,11 +400,11 @@ final class OxDemoPlayback {
     }
 
     private func animate(reduceMotion: Bool, updates: () -> Void) async {
-        await withCheckedContinuation { continuation in
+        await withOnceContinuation { resume in
             withAnimation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0), completionCriteria: .logicallyComplete) {
                 updates()
             } completion: {
-                continuation.resume()
+                resume(())
             }
         }
     }

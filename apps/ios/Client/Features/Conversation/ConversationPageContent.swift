@@ -10,7 +10,7 @@ struct ConversationBlock: Identifiable, Equatable {
         case userText(String, attachments: [FileItem])
         case userSkill(UserSkillInvocation, attachments: [FileItem])
         case agentContent(ContentItem)
-        case startedConversation(UUID, title: String)
+        case agentFiles([FileItem])
         case thinking(ThinkingTrace)
         case contextCompaction(ContextCompaction)
         case serviceControl(ServiceControl, interactionID: UUID?)
@@ -23,29 +23,34 @@ struct ConversationBlock: Identifiable, Equatable {
     let kind: Kind
     let spacingBefore: CGFloat
     var sourceInvocations: [Invocation] = []
+    var changedSkills: [Skill] = []
     var isLiveThinking = false
-    var scheduleName: String? = nil
 
     var isUserInitiated: Bool {
         switch kind {
         case .userText, .userSkill: true
-        case .agentContent, .startedConversation, .thinking, .contextCompaction, .serviceControl, .responseFooter: false
+        case .agentContent, .agentFiles, .thinking, .contextCompaction, .serviceControl, .responseFooter: false
         }
     }
 
-    var isResponseFooter: Bool {
-        if case .responseFooter = kind { return true }
-        return false
+    static func startedConversation(_ invocation: Invocation) -> (id: UUID, title: String)? {
+        guard invocation.name == Actions.conversationStart,
+              case .succeeded(let result?) = invocation.outcome,
+              let rawID = result.objectValue?["id"]?.stringValue,
+              let id = UUID(uuidString: rawID) else { return nil }
+        let title = invocation.args.objectValue?["title"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return (id, title.isEmpty ? L10n.string("New conversation") : title)
+    }
+
+    var changedSkill: Skill? {
+        guard case .agentContent(.skill(let skill)) = kind else { return nil }
+        return skill
     }
 
     var isThinking: Bool {
         if case .thinking = kind { return true }
         return false
-    }
-
-    var isPendingThinking: Bool {
-        guard case .thinking(let trace) = kind else { return false }
-        return trace.isEmpty && trace.completedAt == nil
     }
 
     var isActiveInteraction: Bool {
@@ -83,16 +88,18 @@ extension ConversationBlock {
                 guard skill.owner != .system else { return "" }
                 return [skill.displayName, skill.description].filter { !$0.isEmpty }.joined(separator: "\n")
             }
+        case .agentFiles(let files):
+            return files.map { "\(L10n.string("File")): \($0.userFacingAccessibilityLabel)" }.joined(separator: "\n")
         case .serviceControl(let control, _):
             return Self.serviceControlText(control)
         case .thinking(let trace):
             return trace.invocations
-                .filter { $0.name != Actions.conversationStart }
-                .map(\.purpose)
+                .map { invocation in
+                    guard let started = Self.startedConversation(invocation) else { return invocation.purpose }
+                    return "\(L10n.string("New conversation")): \(started.title)"
+                }
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n")
-        case .startedConversation(_, let title):
-            return "\(L10n.string("New conversation")): \(title)"
         case .userText, .userSkill, .contextCompaction, .responseFooter:
             return ""
         }
@@ -162,24 +169,6 @@ extension ConversationBlock {
                     kind: .thinking(trace),
                     spacingBefore: ConversationTranscriptMetrics.blockSpacing
                 ))
-                for invocation in trace.invocations {
-                    guard invocation.name == Actions.conversationStart,
-                          case .succeeded(let result?) = invocation.outcome,
-                          let rawID = result.objectValue?["id"]?.stringValue,
-                          let conversationID = UUID(uuidString: rawID) else { continue }
-                    let title = invocation.args.objectValue?["title"]?.stringValue?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    projectedTurns[turnIndex].blocks.append(ConversationBlock(
-                        id: StableID.uuid("conversation.started.\(invocation.id)"),
-                        sourceBlockID: block.id,
-                        createdAt: block.createdAt,
-                        kind: .startedConversation(
-                            conversationID,
-                            title: title.isEmpty ? L10n.string("New conversation") : title
-                        ),
-                        spacingBefore: ConversationTranscriptMetrics.blockSpacing
-                    ))
-                }
                 continue
             }
             guard case .agentContent(let items) = block.kind else {
@@ -189,8 +178,7 @@ extension ConversationBlock {
                     sourceBlockID: block.id,
                     createdAt: block.createdAt,
                     kind: kind,
-                    spacingBefore: ConversationTranscriptMetrics.blockSpacing,
-                    scheduleName: block.scheduleName
+                    spacingBefore: ConversationTranscriptMetrics.blockSpacing
                 ))
                 continue
             }
@@ -210,6 +198,28 @@ extension ConversationBlock {
             }
             for (index, item) in visibleItems {
                 let id = contentItemID(blockID: block.id, index: index)
+                if case .artifact(let file) = item, file.exists, file.kind != .html {
+                    if let last = projectedTurns[turnIndex].blocks.indices.last,
+                       case .agentFiles(let files) = projectedTurns[turnIndex].blocks[last].kind {
+                        let previous = projectedTurns[turnIndex].blocks[last]
+                        projectedTurns[turnIndex].blocks[last] = ConversationBlock(
+                            id: previous.id,
+                            sourceBlockID: previous.sourceBlockID,
+                            createdAt: previous.createdAt,
+                            kind: .agentFiles(files + [file]),
+                            spacingBefore: previous.spacingBefore
+                        )
+                    } else {
+                        projectedTurns[turnIndex].blocks.append(ConversationBlock(
+                            id: id,
+                            sourceBlockID: block.id,
+                            createdAt: block.createdAt,
+                            kind: .agentFiles([file]),
+                            spacingBefore: ConversationTranscriptMetrics.blockSpacing
+                        ))
+                    }
+                    continue
+                }
                 let kind: Kind
                 if case .serviceControl(let control) = item {
                     let isActive = serviceControlLocation == ServiceControlLocation(blockID: block.id, itemIndex: index)
@@ -244,7 +254,7 @@ extension ConversationBlock {
                     case .progress: return true
                     case .serviceControl, .serviceInspector, .shoveler, .video, .image, .artifact, .skill: return false
                     }
-                case .startedConversation, .serviceControl: return false
+                case .agentFiles, .serviceControl: return false
                 default: return true
                 }
             }
@@ -264,23 +274,21 @@ extension ConversationBlock {
 
         let blocks = projectedTurns.flatMap { turn in
             var turnBlocks = turn.blocks
-            var invocations: [Invocation] = []
             for index in turnBlocks.indices {
                 guard case .thinking(let trace) = turnBlocks[index].kind else { continue }
-                let stepInvocations = trace.entries.compactMap { entry -> Invocation? in
+                turnBlocks[index].sourceInvocations = trace.entries.compactMap { entry -> Invocation? in
                     guard case .invocation(let invocation) = entry else { return nil }
                     return invocation
                 }
-                turnBlocks[index].sourceInvocations = stepInvocations
-                invocations.append(contentsOf: stepInvocations)
             }
             if let lastThinking = turnBlocks.lastIndex(where: \.isThinking) {
-                turnBlocks[lastThinking].sourceInvocations = invocations
                 turnBlocks[lastThinking].isLiveThinking = thinkingActivity?.turnID == turn.id
+                turnBlocks[lastThinking].changedSkills = turnBlocks.compactMap(\.changedSkill)
+                turnBlocks.removeAll { $0.changedSkill != nil }
             }
             if let lastResponse = turnBlocks.last(where: { block in
                 switch block.kind {
-                case .agentContent, .thinking, .startedConversation, .serviceControl: true
+                case .agentContent, .agentFiles, .thinking, .serviceControl: true
                 default: false
                 }
             }) {
@@ -309,6 +317,7 @@ extension ConversationBlock {
                     Theme.Size.minimumTouchTarget - ConversationTranscriptMetrics.thinkingRowHeight
                 ),
                 sourceInvocations: block.sourceInvocations,
+                changedSkills: block.changedSkills,
                 isLiveThinking: block.isLiveThinking
             )
         }
@@ -363,18 +372,12 @@ struct ConversationTranscriptProjectionSnapshot {
     init(key: ConversationTranscriptProjectionKey, conversation: Conversation) {
         self.key = key
         let sourceWindow = conversation.blocksWithTurnID(in: key.requestedSourceRange)
-        var projectedBlocks = ConversationBlock.project(
+        let projectedBlocks = ConversationBlock.project(
             sourceWindow.blocks,
             thinkingActivity: key.thinkingActivity,
             isBusy: key.isBusy,
             interaction: key.interaction
         )
-        if let scheduleID = conversation.scheduleID,
-           let firstUserID = conversation.transcript.first(where: \.isUserInitiated)?.id,
-           let index = projectedBlocks.firstIndex(where: { $0.sourceBlockID == firstUserID }),
-           projectedBlocks[index].scheduleName == nil {
-            projectedBlocks[index].scheduleName = Schedules.shared.schedule(id: scheduleID)?.name ?? ""
-        }
         let requestedOffset = key.requestedSourceRange.lowerBound - sourceWindow.range.lowerBound
         let requestedSourceIDs = sourceWindow.blocks.dropFirst(requestedOffset).map(\.block.id)
         let blocks: [ConversationBlock]
@@ -429,7 +432,7 @@ struct ConversationTranscriptProjection<Content: View>: View {
 
     private var projectionKey: ConversationTranscriptProjectionKey {
         let totalBlockCount = conversation.transcriptBlockCount
-        let requestedSourceRange = transcriptWindow.resolvedRange(total: totalBlockCount)
+        let requestedSourceRange = transcriptWindow.range(in: conversation.blockOrdinals)
         return ConversationTranscriptProjectionKey(
             conversationID: conversation.id,
             transcriptRevision: conversation.transcriptRevision,

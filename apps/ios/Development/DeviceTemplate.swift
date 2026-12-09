@@ -10,10 +10,10 @@ enum DeviceTemplate {
             let whatsNewSeenVersion: String?
             let region: String?
             let defaultModel: JSONValue?
-            let allowHostConnections: Bool?
+            let allowConnections: Bool?
 
             private enum CodingKeys: String, CodingKey {
-                case language, onboardingCompleted, whatsNewSeenVersion, region, defaultModel, allowHostConnections
+                case language, onboardingCompleted, whatsNewSeenVersion, region, defaultModel, allowConnections
             }
 
             init(from decoder: Decoder) throws {
@@ -23,7 +23,7 @@ enum DeviceTemplate {
                 whatsNewSeenVersion = try values.decodeIfPresent(String.self, forKey: .whatsNewSeenVersion)
                 region = try values.decodeIfPresent(String.self, forKey: .region)
                 defaultModel = values.contains(.defaultModel) ? try values.decode(JSONValue.self, forKey: .defaultModel) : nil
-                allowHostConnections = try values.decodeIfPresent(Bool.self, forKey: .allowHostConnections)
+                allowConnections = try values.decodeIfPresent(Bool.self, forKey: .allowConnections)
             }
         }
         struct Defaults: Decodable {
@@ -121,7 +121,6 @@ enum DeviceTemplate {
                 if settings.onboardingCompleted != nil { appKeys.append("app.hasCompletedOnboarding") }
                 if settings.region != nil { appKeys.append("app.region") }
                 if settings.defaultModel != nil { appKeys.append(ProviderRegistry.defaultModelKey) }
-                if settings.allowHostConnections != nil { appKeys.append(HostAccess.preferenceKey) }
             }
             let previous: [String: Any] = ["app": originalDefaults(appKeys, from: .standard), "appGroup": originalDefaults(groupKeys, from: group)]
             try PropertyListSerialization.data(fromPropertyList: previous, format: .binary, options: 0)
@@ -133,7 +132,7 @@ enum DeviceTemplate {
             }
             try applyDefaults(decoded.userDefaults?.app, to: .standard)
             try applyDefaults(decoded.userDefaults?.appGroup, to: group)
-            StorageMigrator.migrateApplicationStorage()
+            StorageMigrator.migrateApp()
             if let settings = decoded.settings {
                 if let language = settings.language {
                     var value = try AppSettings.load()
@@ -150,10 +149,10 @@ enum DeviceTemplate {
                     try value.save()
                 }
                 if let region = settings.region, let value = LLMRegion(rawValue: region) { AppRegion.shared.setForTesting(value) }
-                if let enabled = settings.allowHostConnections {
-                    var value = try HostConfiguration.load()
+                if let enabled = settings.allowConnections {
+                    var value = ConnectionSettings()
                     value.allowConnections = enabled
-                    try value.save()
+                    try value.save(to: AppStoragePaths.legacyHostConfiguration)
                 }
                 if let value = settings.defaultModel {
                     let selection = value == .null ? nil : try model(value)
@@ -228,6 +227,11 @@ enum DeviceTemplate {
                 try await DurableProfileStore.shared.close(in: scope)
             }
             if let selection = request.selection, let profile = profiles[selection.profile] {
+                if let enabled = request.settings?.allowConnections {
+                    var value = ConnectionSettings()
+                    value.allowConnections = enabled
+                    try value.save(for: profile.id)
+                }
                 try StorageRoot.shared.prefer(profile)
                 try await StorageRoot.shared.resolve()
             }

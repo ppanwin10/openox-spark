@@ -8,8 +8,10 @@ import type { FilePayloadStore } from "./file-payloads";
 import { profileMounts } from "./filesystem";
 import { mountedFileSystem, type FileMount, type TextFileMount } from "../core/file-mounts";
 import { bundledSkills } from "../core/bundled-skills";
+import type { RootEntry } from "../core/prompts";
 import { OxConversations, type ConversationReference } from "./conversations";
 import { ConversationIndexer } from "./conversation-index";
+import { ConversationSearch } from "./conversation-search";
 import { profileTools } from "./tools";
 import { AgentFileSystem } from "../core/filesystem";
 import { type ProfileFileBackend, type ProfileFileRecord } from "./file-store";
@@ -26,7 +28,6 @@ export interface ProfileRuntimeOptions {
   filePayloads?: FilePayloadStore;
   fileStorage?: { kind: "physical" | "prepare"; backend: ProfileFileBackend; publicFiles?: boolean; retainMovedReferences?: boolean };
   mounts?: readonly FileMount[];
-  /** Only for the explicitly retained, purgeable SQLite-blob fixtures. */
   createBlobID?(): Promise<string>;
   decodeConversation?(sources: Record<string, FileRecord>, files: ProfileFileRecord[]): Promise<{ entries: EntryDraft[]; expectedContext: Message[]; payloads: FileRecord[] }>;
   beforeProgress?(reference: ConversationReference): Promise<void>;
@@ -57,6 +58,7 @@ export class ProfileRuntime {
   readonly filesystem = new AgentFileSystem();
   readonly conversations: OxConversations;
   readonly index: ConversationIndexer;
+  readonly search: ConversationSearch;
   readonly env: ReturnType<typeof mountedFileSystem>;
   get skillPackages() {
     this.ready();
@@ -67,8 +69,13 @@ export class ProfileRuntime {
     return { scope: this.options.profileID, mounts: this.env.mounts.flatMap(mount => mount.source.kind === "text"
       ? [{ path: mount.path, access: "readOnly" as const, files: mount.source.files }] : []) };
   }
-  private preparedConversations = new Set<ConversationId>();
-  private preparingConversations = new Map<ConversationId, Promise<void>>();
+  async rootEntries(hostRoots: string[] = []): Promise<RootEntry[]> {
+    const listed = await this.env.listDir("/", BACKGROUND_CONTEXT);
+    const local = listed.ok ? listed.value.map(entry => ({ name: entry.name, directory: entry.kind === "directory" })) : [];
+    const host = hostRoots.filter(root => !this.files.physical || !["artifacts", "conversations"].includes(root)).map(name => ({ name, directory: true }));
+    return [...local, ...host.filter(entry => !local.some(item => item.name === entry.name))];
+  }
+  private preparedConversations = new Map<ConversationId, Promise<void>>();
   private projections = new Map<ConversationId, Projection>();
   private attaching = new Map<ConversationId, Promise<void>>();
   private closing?: Promise<void>;
@@ -85,6 +92,7 @@ export class ProfileRuntime {
       options.fileStorage?.publicFiles, options.fileStorage?.retainMovedReferences);
     this.conversations = new OxConversations(options.profileID, harness, () => this.ready(), reference => this.prepareConversation(reference));
     this.index = new ConversationIndexer(harness, options.profileID, error => options.onReport?.(error));
+    this.search = new ConversationSearch(harness, options.database, this.conversations, error => options.onReport?.(error));
     const mounts = profileMounts(this.files, this.conversations);
     this.env = mountedFileSystem(options.profileID, [...mounts, ...options.mounts ?? []]);
   }
@@ -110,14 +118,12 @@ export class ProfileRuntime {
   private ready() { if (this.closing) throw new Error("Profile runtime closed or closing"); }
   async prepareConversation(reference: ConversationReference) {
     const id = this.conversations.id(reference);
-    if (this.preparedConversations.has(id)) return;
-    let pending = this.preparingConversations.get(id);
-    if (!pending) {
-      pending = this.decodeConversation(id).then(() => { this.preparedConversations.add(id); })
-        .finally(() => this.preparingConversations.delete(id));
-      this.preparingConversations.set(id, pending);
+    let prepared = this.preparedConversations.get(id);
+    if (!prepared) {
+      prepared = this.decodeConversation(id).catch(error => { this.preparedConversations.delete(id); throw error; });
+      this.preparedConversations.set(id, prepared);
     }
-    await pending;
+    await prepared;
   }
 
   private async decodeConversation(id: ConversationId) {
@@ -128,12 +134,12 @@ export class ProfileRuntime {
     let hasModel = false;
     let cursor;
     let newest: number | null = null;
-    do {
-      const page = await conversation.entries({}, 100, cursor, context);
-      newest ??= page.items[0]?.id ?? null;
+    scan: do {
+      const page = await conversation.entries({ order: "ascending" }, 16, cursor, context);
       for (const entry of page.items) {
         if (entry.kind === "ox.native.metadata") return;
-        hasModel ||= !!entry.model?.length;
+        newest = entry.id;
+        if (entry.model?.length) { hasModel = true; break scan; }
         if (["ox.native.conversation", "ox.native.transcript", "ox.native.context"].includes(entry.kind)) nativeEntries.push({ kind: entry.kind, data: entry.data });
       }
       cursor = page.next;
@@ -175,7 +181,6 @@ export class ProfileRuntime {
     return conversation;
   }
 
-  /** Numeric IDs remain the low-level Pi/UUID-adapter compatibility path, not application references. */
   private scopedID(reference: ConversationId | ConversationReference) {
     return this.conversations.id(typeof reference === "number" ? { profileID: this.options.profileID, conversationID: reference } : reference);
   }
@@ -262,7 +267,7 @@ export class ProfileRuntime {
     } finally { projection.waiter = undefined; }
   }
 
-  async run(reference: ConversationId | ConversationReference, input: InputSubmissionDraft) {
+  async run(reference: ConversationId | ConversationReference, input: InputSubmissionDraft | { type: "continue"; requestId?: string }) {
     return this.observedSubmission(reference, async (conversation, id) => {
       await this.options.beforeProgress?.(this.conversations.reference(id));
       const submission = await conversation.submit(input, context);
@@ -287,7 +292,6 @@ export class ProfileRuntime {
     await this.options.beforeProgress?.(this.conversations.reference(id));
     await conversation.abort(context);
   }
-  /** Diagnostic `messages` retains its active-context compatibility contract, not full scrollback. */
   async inspect(reference?: ConversationId | ConversationReference) {
     const id = reference === undefined ? undefined : this.scopedID(reference);
     this.ready();
@@ -299,10 +303,11 @@ export class ProfileRuntime {
   close(): Promise<void> {
     if (!this.closing) this.closing = (async () => {
       await this.filesystem.close();
-      await Promise.allSettled(this.preparingConversations.values());
+      await Promise.allSettled(this.preparedConversations.values());
       await this.files.flush();
       await Promise.allSettled(this.attaching.values());
       await this.index.close();
+      await this.search.close();
       await this.harness.close(context);
       await this.env.cleanup(context);
       await this.files.close();

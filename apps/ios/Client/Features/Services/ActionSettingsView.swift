@@ -165,7 +165,7 @@ private enum BuiltInActionGroup: String, CaseIterable, Identifiable {
         case .web: "Web & browser"
         case .files: "Files & images"
         case .memory: "Memory"
-        case .skills: "Skills & schedules"
+        case .skills: "Skills"
         case .services: "Services"
         case .repositories: "Repositories"
         case .settings: "App settings"
@@ -186,14 +186,13 @@ private enum BuiltInActionGroup: String, CaseIterable, Identifiable {
         case Actions.outputRead: return .files
         default: break
         }
-        // Group by user-facing feature, not by permission policy or storage source.
         return switch action.split(separator: ".").dropFirst().first {
         case "conversation", "user": .conversations
         case "provider", "secret": .models
         case "web": .web
         case "artifact", "vision", "widget": .files
         case "memory": .memory
-        case "skill", "schedule": .skills
+        case "skill": .skills
         case "service": .services
         case "repository": .repositories
         default: .settings
@@ -312,21 +311,17 @@ struct ServiceActionSettingsView: View {
 
                 SettingsSection(layout: .group) {
                     VStack(spacing: 0) {
-                        serviceActionRow(
-                            title: String(localized: "Attach to a conversation"),
-                            actionID: Conversation.attachApproveKey(service.domain)
-                        )
                         if service.detailCapabilities.supportsFolderAccess {
-                            ForEach(OxFileSystem.actions, id: \.self) { action in
-                                Divider().settingsContentInset()
+                            ForEach(Array(OxFileSystem.actions.enumerated()), id: \.element) { index, action in
+                                if index > 0 { Divider().settingsContentInset() }
                                 serviceActionRow(
                                     title: Actions.label(for: action) ?? action,
                                     actionID: action
                                 )
                             }
                         } else {
-                            ForEach(actions) { action in
-                                Divider().settingsContentInset()
+                            ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+                                if index > 0 { Divider().settingsContentInset() }
                                 serviceActionRow(
                                     title: action.label,
                                     actionID: service.definition.qualifiedActionName(action.id),

@@ -94,6 +94,16 @@ final class ConversationComposerModel {
             && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty)
     }
 
+    var needsPublishing: Bool {
+        !stagedAttachments.isEmpty
+    }
+
+    private var stagedAttachments: [FileImporter.StagedFile] {
+        draftAttachments.compactMap { item -> FileImporter.StagedFile? in
+            if case .staged(let file) = item { file } else { nil }
+        }
+    }
+
     var isImporting: Bool {
         isPublishing || draftAttachments.contains { if case .importing = $0 { true } else { false } }
     }
@@ -115,6 +125,23 @@ final class ConversationComposerModel {
         let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard value.contains("://") || value.range(of: #"^[^/?#]+\.[a-z]{2,}(?:[/?#].*)?$"#, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
         return WebBrowserView.url(from: value)
+    }
+
+    var websiteQuery: String? {
+        guard surface == .none, draftAttachments.isEmpty else { return nil }
+        var value = draft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard value.count >= 2, !value.contains(where: \.isWhitespace) else { return nil }
+        for prefix in ["https://", "http://", "www."] where value.hasPrefix(prefix) {
+            value.removeFirst(prefix.count)
+        }
+        guard !value.isEmpty, !value.contains(where: { "/?#".contains($0) }) else { return nil }
+        return value
+    }
+
+    func websiteSuggestions(from sites: [String]) -> [String] {
+        guard let query = websiteQuery else { return [] }
+        let matches = sites.filter { $0 != query && ($0.hasPrefix(query) || $0.contains("." + query)) }
+        return Array(matches.sorted { ($0.hasPrefix(query) ? 0 : 1, $0.count, $0) < ($1.hasPrefix(query) ? 0 : 1, $1.count, $1) }.prefix(5))
     }
 
     var slashInvocation: SlashInvocation? {
@@ -148,6 +175,16 @@ final class ConversationComposerModel {
         caretEndRequest += 1
     }
 
+    func restore(text: String, attachments: [FileItem]) {
+        let current = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = current.isEmpty ? text : text + "\n\n" + current
+        let restored = attachments.filter { file in !draftAttachments.contains { $0.id == .file(file.id) } }
+        draftAttachments.insert(contentsOf: restored.map(DraftAttachment.ready), at: 0)
+        attachmentMenuPresented = false
+        caretEndRequest += 1
+        Log.ui.info("ConversationComposer.restore draft=\(draftID) chars=\(text.count) attachments=\(restored.count) merged=\(!current.isEmpty)")
+    }
+
     func startMention() {
         attachmentMenuPresented = false
         if activeMention == nil {
@@ -157,9 +194,13 @@ final class ConversationComposerModel {
     }
 
     func appendDictation(_ text: String) {
-        let separator = draft.isEmpty || draft.last?.isWhitespace == true ? "" : " "
-        attributedDraft.append(AttributedString(separator + text))
+        attributedDraft.append(AttributedString(dictationSeparator(before: text) + text))
         caretEndRequest += 1
+    }
+
+    func dictationSeparator(before text: String) -> String {
+        guard let last = draft.last, let first = text.first, !last.isWhitespace else { return "" }
+        return last.joinsWithoutSpace || first.joinsWithoutSpace ? "" : " "
     }
 
     func finishMention() {
@@ -192,13 +233,11 @@ final class ConversationComposerModel {
         }
     }
 
-    func takeMessage(in conversation: Conversation) async throws -> Message? {
+    func takeMessage(in conversation: Conversation, text override: String? = nil) async throws -> Message? {
         guard canSubmit else { return nil }
         submission = .publishing
         defer { submission = .editing }
-        let staged = draftAttachments.compactMap { item -> FileImporter.StagedFile? in
-            if case .staged(let file) = item { file } else { nil }
-        }
+        let staged = stagedAttachments
         let published = staged.isEmpty ? [] : try await conversation.importAttachments(staged)
         var remaining = published.makeIterator()
         let attachments = draftAttachments.compactMap { item -> FileItem? in
@@ -208,7 +247,7 @@ final class ConversationComposerModel {
             case .staged: remaining.next()
             }
         }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = (override ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         let message = Message(id: draftID, text: text, attachments: attachments)
         clearDraft()
         return message
@@ -313,4 +352,15 @@ enum AttachmentChoice {
     case photos
     case files
     case service(Service)
+}
+
+private extension Character {
+    var joinsWithoutSpace: Bool {
+        unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x0E00...0x0EFF, 0x2E80...0x9FFF, 0xF900...0xFAFF, 0xFE30...0xFE4F, 0xFF00...0xFFEF, 0x20000...0x2FA1F: true
+            default: false
+            }
+        }
+    }
 }

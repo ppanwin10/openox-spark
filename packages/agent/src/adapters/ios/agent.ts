@@ -4,11 +4,11 @@ import type { Context } from "@earendil-works/chord/context";
 import { createModels, createProvider } from "@earendil-works/pi-ai/models";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import type { Model, Tool, Api, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { AgentDoc, defineExtension, defineTool, section, type EntryDraft, type UserInput, type ToolExecutionResult, type ToolExecutionMode } from "@earendil-works/pi-durable";
+import { AgentDoc, defineExtension, defineTool, type EntryDraft, type UserInput, type ToolExecutionResult, type ToolExecutionMode } from "@earendil-works/pi-durable";
 import { openProfileRuntime, type ProfileRuntime, type ConversationReference, type ConversationHistoryCursor,
   type ConversationListCursor, type ConversationIndexCursor, type PresentationChange, installOxProfile, type NormalizedProfileDraft,
-  ApplicationPresentation, type ApplicationPresentationChange, LegacyProfileFile, ProfileFile, ProfileIndex, canonical, type TextFileMount,
-  ConversationApplicationMetadata, ConversationPresentation, type FilePayloadStore, type FileRecord } from "../../index";
+  ApplicationPresentation, type ApplicationPresentationChange, type ApplicationHistoryRequest, LegacyProfileFile, ProfileFile, ProfileIndex, canonical, type TextFileMount,
+  ConversationApplicationMetadata, ConversationPresentation, type ConversationSearchQuery, type FilePayloadStore, type FileRecord } from "../../index";
 import type { CompactionCheckpoint, ConversationId, EntryId, GenerationCheckpoint, HarnessInspection, SubmissionId, TaskId, ToolExecutionApi, ToolTaskInput } from "@earendil-works/pi-durable";
 import { legacyFilePath, validateFileRecord } from "../../profile/file-payloads";
 import { publicDocument, type ProfileFileRecord } from "../../profile/file-store";
@@ -20,12 +20,12 @@ import { resolveFileRequest, validateFileRequest, type FileOperation, type FileR
 import { nativeFilePayloads } from "./file-payloads";
 import { fileRequest, nativeFiles } from "./files";
 import { composeIOSPrompt } from "./prompts";
+import { composeContext, conversationSections } from "./context";
+import { contextLayout } from "@openox/protocol/context-layout";
 import type { SystemPromptInput, TurnState } from "../../core/prompts";
-import { composeOxTurnSections } from "../../core/ox-prompts";
-import { activeHost, sameScope, type HostScope } from "../../core/host-context";
+import { activeDevice, sameScope, type DeviceScope } from "../../core/device-context";
 import { decodeBase64, encodeBase64 } from "../../core/base64";
 
-import { readSchedules, replaceSchedules, importSchedules, recoverScheduledRuns } from "../../profile/schedules";
 import type { JsonObject } from "@earendil-works/pi-durable";
 
 import { prepareProfileExport, importProfileIdentity } from "../../profile/portability";
@@ -37,17 +37,15 @@ interface Config { title?: string; promptState: SystemPromptInput; isolatedFiles
 type CommandScope = { profileID?: string; conversationID?: ConversationId; reference?: ConversationReference | null };
 type Command = CommandScope & (
   | { action: "composePrompt"; promptState: SystemPromptInput }
+  | { action: "composeContext"; promptState: SystemPromptInput; turnState: TurnState }
   | { action: "installProfile"; draft: NormalizedProfileDraft; conversationCount?: number }
-  | { action: "open"; profileID: string; mounts?: TextFileMount[]; fileBacked?: boolean; physicalFiles?: boolean; prepareFiles?: boolean; publicFiles?: boolean }
+  | { action: "open"; profileID: string; mounts?: TextFileMount[]; fileBacked?: boolean; physicalFiles?: boolean; prepareFiles?: boolean; publicFiles?: boolean; conversationSearch?: boolean }
   | { action: "attach"; config: Config }
   | { action: "filesystemValidate"; operation: FileOperation; arguments: FileRequest }
   | { action: "filesystemAbort"; capability: string }
   | { action: "filesystem"; capability: string; fileMounts: NativeFileMount[]; operation: FileOperation; arguments: FileRequest }
   | { action: "publicFilesPrepare"; splitStorage?: boolean }
   | { action: "profileImportIdentity"; identity: string }
-  | { action: "schedulesRead" | "schedulesRecover" }
-  | { action: "schedulesReplace"; revision: number; records: Record<string, JsonObject>; host: string }
-  | { action: "schedulesImport"; records: Record<string, JsonObject>; host: string }
   | ({ action: "conversationCreate"; entries?: EntryDraft[] } & ApplicationPresentationChange)
   | ({ action: "applicationSave" } & ApplicationPresentationChange)
   | { action: "conversationPopulate"; entries: EntryDraft[] }
@@ -58,7 +56,9 @@ type Command = CommandScope & (
   | { action: "conversationHistory"; limit?: number; historyCursor?: ConversationHistoryCursor | null }
   | { action: "conversationPresent"; presentation?: PresentationChange | null }
   | { action: "conversationRead"; lastReadEntryID?: EntryId | null }
-  | { action: "run"; content?: UserInput; turnState?: TurnState; requestID?: string }
+  | ({ action: "conversationSearch" } & ConversationSearchQuery)
+  | { action: "conversationVisible" }
+  | { action: "run" | "continue"; content?: UserInput; turnState?: TurnState; requestID?: string }
   | { action: "resumeExisting"; submissionID?: SubmissionId; requestID?: string }
   | { action: "fileList"; prefix?: string; limit?: number; fileCursor?: string | null }
   | { action: "fileResolve"; paths: string[] }
@@ -71,7 +71,9 @@ type Command = CommandScope & (
   | { action: "fileAdopt"; file: FileRecord & { binary: boolean; saved: boolean } }
   | { action: "fileSaved"; path: string; saved: boolean }
   | { action: "fileMove"; path: string; prefix: string }
-  | { action: "filesPrepare" | "publicFilesInventory" | "applicationLoad" | "applicationSummary" | "applicationDelete" | "conversationMetadata" | "conversationContext"
+  | { action: "applicationLoad"; history?: ApplicationHistoryRequest | null }
+  | { action: "conversationContext"; layout?: boolean }
+  | { action: "filesPrepare" | "publicFilesInventory" | "applicationSummary" | "applicationDelete" | "conversationMetadata"
       | "profileExportCheck" | "observe" | "recoveryPlan" | "resume" | "abort" | "inspect" | "fileMounts" | "skillPackages" | "close" }
 );
 interface OpenedSession {
@@ -87,7 +89,7 @@ interface NativeConfiguration {
   thinkingLevel: ModelThinkingLevel;
   nativeProviderID?: string;
   nativeReasoningEffort?: string;
-  scope?: HostScope;
+  scope?: DeviceScope;
 }
 type NativeAttachment = (
   | { status: "attaching" }
@@ -162,6 +164,7 @@ export class IOSAgentAdapter {
       });
       try {
         this.opened = { session, application: new ApplicationPresentation(session), filePayloads, preparingFiles, publicFiles: args.publicFiles === true };
+        if (args.conversationSearch) session.search.start();
         return { opened: true };
       } catch (error) { await session.close(); throw error; }
     }
@@ -197,10 +200,7 @@ export class IOSAgentAdapter {
     };
     const attached = () => { const ref = required(); this.route(ref.conversationID); return ref; };
     switch (args.action) {
-      case "schedulesRead": return readSchedules(session.harness);
-      case "schedulesRecover": return recoverScheduledRuns(session.harness, session.conversations.profileID);
-      case "schedulesReplace": return replaceSchedules(session.harness, args.revision, args.records, args.host);
-      case "schedulesImport": return importSchedules(session.harness, args.records, args.host);
+      case "composeContext": return composeContext(session, args.promptState, args.turnState, reference?.conversationID);
       case "profileExportCheck": return prepareProfileExport(session);
       case "profileImportIdentity": return importProfileIdentity(session, args.identity, this.current.preparingFiles);
       case "filesPrepare": return this.prepareFiles();
@@ -217,7 +217,7 @@ export class IOSAgentAdapter {
         return {};
       }
       case "conversationFork": return this.fork(required(), args.entryID, args.title);
-      case "applicationLoad": return application.load(required());
+      case "applicationLoad": return application.load(required(), args.history ?? undefined);
       case "applicationList": return application.list(args.limit, args.listCursor ?? undefined);
       case "applicationSummary": return application.find(required());
       case "applicationSave": await application.save(required(), args); return {};
@@ -229,19 +229,24 @@ export class IOSAgentAdapter {
         await session.prepareConversation(reference);
         const conversation = await session.harness.conversation(session.conversations.id(reference), context);
         if (!conversation) throw new Error("Conversation not found");
-        return { messages: (await conversation.context(context)).messages.filter(message => message.role !== "system") };
+        const messages = (await conversation.context(context)).messages;
+        if (args.layout) return contextLayout(messages);
+        return { messages: messages.filter(message => message.role !== "system") };
       }
       case "conversationHistory": return session.conversations.history(required(), args.limit, args.historyCursor ?? undefined);
       case "conversationPresent": await session.conversations.present(required(), args.presentation ?? undefined); return {};
       case "conversationRead": await session.conversations.markRead(required(), args.lastReadEntryID ?? null); return {};
+      case "conversationSearch": return session.search.search(args);
+      case "conversationVisible": return { visible: await session.conversations.visible(required()) };
       case "observe": await session.observe(attached()); return {};
       case "recoveryPlan": return this.recoveryPlan();
-      case "run": {
+      case "run":
+      case "continue": {
         const target = attached();
-        if (args.turnState?.hostContext) {
+        if (args.turnState?.deviceContext) {
           const attachment = this.attachments.get(target.conversationID);
           const expected = attachment?.status === "attached" ? attachment.configuration.scope : undefined;
-          if (!expected || !sameScope(expected, activeHost(args.turnState.hostContext))) throw new Error("Turn state does not belong to the attached host/Profile scope");
+          if (!expected || !sameScope(expected, activeDevice(args.turnState.deviceContext))) throw new Error("Turn state does not belong to the attached device/Profile scope");
         }
         await this.guardProgress(target);
         const turnState = args.turnState;
@@ -252,7 +257,9 @@ export class IOSAgentAdapter {
             (await tx.doc(ConversationApplicationMetadata, conversation.id)).fields.turnState = turnState as unknown as JsonObject;
           }, context);
         }
-        return session.run(target, { type: "input", content: args.content ?? "", requestId: args.requestID });
+        return session.run(target, args.action === "continue"
+          ? { type: "continue", requestId: args.requestID }
+          : { type: "input", content: args.content ?? "", requestId: args.requestID });
       }
       case "resumeExisting": return this.resumeExisting(attached(), args.submissionID, args.requestID);
       case "resume": {
@@ -704,14 +711,7 @@ export class IOSAgentAdapter {
       models: [{ id: config.model, provider: alias, api: "ox-native", name: config.model, baseUrl: "", reasoning: config.reasoning,
         input: ["text"], contextWindow: config.contextWindow, maxTokens: config.maxTokens,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }], api: { stream, streamSimple: stream } }));
-    const sections = Object.entries(prompt.sections).map(([key, text]) => section(key, () => text, { tag: key !== "preamble" }));
-    for (const key of ["skills", "hosts", "replies", "attached_services", "conversation_files", "mounted_folders", "storage", "language"] as const) {
-      sections.push(section(key, async ({ conversationId, read }) => {
-        const turnState = (await read.snapshot(ConversationApplicationMetadata, conversationId, context))?.fields.turnState;
-        return turnState ? composeOxTurnSections(turnState as unknown as TurnState, config.promptState)[key] : undefined;
-      }));
-    }
-    if (session.files.physical) sections.push(section("cwd", () => `conversations/${conversation.id}/\nRelative file paths resolve here. Use / for the Profile root and absolute paths such as /reports/report.md for shared files. Mounted resource paths such as skills/ and repositories/ remain Profile-relative.`));
+    const sections = conversationSections(session, prompt, config.promptState, conversation.id, context);
     const extension = defineExtension({ name: extensionName ?? `ox-conversation:${alias.slice(10)}`, sections,
       tools: config.tools.map(tool => defineTool({ ...tool, replay: "unsafe", executionMode: config.toolExecutionMode === "sequential" ? "sequential" : tool.executionMode ?? config.toolExecutionMode ?? "sequential",
         execute: async (arguments_, api, ctx) => this.executeNativeTool(tool.name, arguments_, api, ctx) })) });
@@ -739,7 +739,7 @@ export class IOSAgentAdapter {
       await session.observe(reference);
       const saved = (await session.harness.snapshot(ConversationApplicationMetadata, conversation.id, context))?.fields;
       this.attachments.set(conversation.id, { status: "attached", configuration: { provider: alias, modelId: config.model,
-        scope: config.promptState.hostContext ? { ...config.promptState.hostContext.active } : undefined,
+        scope: config.promptState.deviceContext ? { ...config.promptState.deviceContext.active } : undefined,
         thinkingLevel: config.thinkingLevel === undefined ? metadata.agent?.thinkingLevel ?? "off" : config.thinkingLevel ?? "off",
         nativeProviderID: config.providerID ?? (typeof saved?.nativeProviderID === "string" ? saved.nativeProviderID : undefined),
         nativeReasoningEffort: config.nativeReasoningEffort === undefined ? typeof saved?.nativeReasoningEffort === "string" ? saved.nativeReasoningEffort : undefined : config.nativeReasoningEffort ?? undefined } });

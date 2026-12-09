@@ -7,7 +7,7 @@ export function artifacts(): Record<string, string> {
   const schema = {
     $schema: "http://json-schema.org/draft-07/schema#",
     $id: `urn:openox:repository:${REPOSITORY_VERSIONS.at(-1)}`,
-    title: "OpenOx Host-Repository content contract",
+    title: "OpenOx Profile-Repository content contract",
     $ref: "#/definitions/RepositoryPackage",
     definitions: {
       RepositoryPackage: RepositoryPackageSchema,
@@ -17,16 +17,16 @@ export function artifacts(): Record<string, string> {
       MCPCatalogManifest: MCPCatalogManifestSchema,
     },
   };
-  const swift = `nonisolated extension HostProtocols {\n    static let repository = [${REPOSITORY_VERSIONS.join(", ")}]\n}\n`;
+  const swift = `nonisolated extension RuntimeProtocols {\n    static let repository = [${REPOSITORY_VERSIONS.join(", ")}]\n}\n`;
   return {
     "packages/protocol/repository.schema.json": JSON.stringify(schema, null, 2) + "\n",
-    "apps/shared/Host/HostRepositoryContract.swift": swift,
+    "apps/shared/Runtime/RepositoryContract.swift": swift,
   };
 }
 
 export async function check(): Promise<string> {
   await checkGenerated(artifacts(), "build:repository-schema");
-  return `Host-Repository contract: versions ${REPOSITORY_VERSIONS.join(", ")}, portable schemas and iOS version synchronized`;
+  return `Profile-Repository contract: versions ${REPOSITORY_VERSIONS.join(", ")}, portable schemas and iOS version synchronized`;
 }
 
 if (import.meta.main) {

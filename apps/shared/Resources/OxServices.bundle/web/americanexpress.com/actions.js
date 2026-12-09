@@ -95,8 +95,6 @@ window.ox.install(({ action }) => {
         confirmationNumber: text(item?.confirmationNumber, item?.confirmation_number, item?.recordLocator),
     });
 
-    // Booking results are a separate application. Use its observed public route,
-    // not reconstructed OAuth payloads or the legacy prebooking redirect.
     const testNode = (root, id) => root.querySelector('[data-testid="' + id + '"]');
     const nodeText = (root, id) => (testNode(root,id)?.innerText || '').trim();
     const money = root => {
@@ -197,10 +195,13 @@ window.ox.install(({ action }) => {
         throw Error('Amex overview account tiles unavailable; no balances verified');
     };
     action('listCardBalances',{async invoke(){return {items:await overviewCards(),nextCursor:null};}});
+action('getCardPaymentStatus',{async invoke(){const cards=await overviewCards();const items=cards.map(card=>{const tiles=[...document.querySelectorAll('[role="button"]')].filter(e=>e.textContent.includes(card.mask)&&e.textContent.includes('Total Balance'));if(tiles.length!==1)throw Error('Amex payment-status tile is missing or ambiguous');const container=tiles[0].closest('.radius-container-sm.border.height-full');if(!container)throw Error('Amex card payment-status container unavailable');const text=container.textContent.replace(/\s+/g,' ').trim();if(!/Payment not required at this time/i.test(text))throw Error('Amex tile does not expose a verified no-payment-required state; further due-date review is needed');return {...card,paymentRequired:false,paymentStatus:'Payment not required at this time'};});return {items,nextCursor:null,observedAt:new Date().toISOString()};}});
+
 
     action('listRecentTransactions',{async invoke(args){
-        const deadline=Date.now()+20000;
-        while(Date.now()<deadline&&!document.getElementById('myca-feed-search'))await new Promise(r=>setTimeout(r,150));
+        const stamp=()=>[...document.querySelectorAll('[data-testid="activity-feed-transaction-row"]')].map(r=>r.textContent).join('|');
+        const before=stamp();const changed=await selectPaymentCard(args.lastDigits);
+        await amexPaymentWait(()=>{const title=[...document.querySelectorAll('main h1,main h2')].map(e=>e.textContent).join(' ');return title.includes(args.lastDigits)&&document.getElementById('myca-feed-search')&&(!changed||stamp()!==before);});
         const headings=[...document.querySelectorAll('main h1,main h2')].map(e=>e.textContent).join(' ');
         if(!headings.includes(args.lastDigits)||!headings.toLowerCase().includes(args.cardName.toLowerCase()))throw Error('Selected card mismatch; select requested card before reading');
         const range=document.querySelector('[data-testid="date-picker-popover-button"]')?.textContent.trim();
@@ -331,8 +332,6 @@ const loginStep = async () => waitForStep({challenge:()=>document.querySelector(
                 throw Error('Account identity and activity controls not ready; authentication not determined.');
             }
 
-            // The newer booking origin cannot use the legacy functions/apigw
-            // discovery calls (CORS). Confirm its own live session instead.
             if (location.hostname === 'www.travel.americanexpress.com') {
                 const response = await fetch('/en-us/book/api/auth/session', {credentials:'include',cache:'no-store'});
                 if (!response.ok) throw Error('Booking session HTTP '+response.status);

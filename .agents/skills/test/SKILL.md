@@ -1,73 +1,43 @@
 ---
 name: test
-description: "Validate versioned protocol boundaries and predecessor-to-current storage upgrades. Coordinate the three maintained suites: protocol validation, backward compatibility, and real-provider evals."
+description: "Verify storage backward compatibility, check agent behavior on a QA device, and plan opt-in controlled benchmarks for task completion, latency and cost."
 ---
 
 # Test
 
-Maintain exactly three suites. Do not create a general unit, UI, smoke, or miscellaneous
-regression suite. `bun run test` runs the existing offline build-tool checks and portable
-protocol cases; it does not run storage upgrades or real-provider evals. `bun run lint`
-owns static/type validation; `bun run build` owns generated-artifact consistency,
-packaging and compilation. Exploratory UI verification belongs to gym.
-
-| Suite | Entry point | Evidence |
-| --- | --- | --- |
-| Protocol validation | `bun run test:protocol` | Component versions, accepted/rejected requests, mutation and reconnect behavior |
-| Backward compatibility | [Storage compatibility](references/storage-compatibility.md) | Actual X-written snapshots opened by Y, preserved data and second-launch stability |
-| Evals | `bun run evals --help`; [evals](../evals/SKILL.md) | Real provider/model, production prompts, tool receipts and basic prompting results |
-
-## Protocol validation
-
-Cases live in `protocol/client-host/` and `protocol/host-services/`. Exercise public
-boundaries with real CLI processes and controlled Host/service fixtures. Cover
-supported versions, unsupported and unversioned peers, malformed responses,
-reconnection and negotiation, and rejection before mutation. Never replay a
-submitted mutation after transport or Host errors. Static schema consistency is
-build coverage, not runtime protocol coverage.
-
-Record component versions. Same-revision fixtures do not prove older components
-work: use pinned predecessor contracts or artifacts when claiming cross-version
-compatibility. Log pagination and legacy response compatibility run with the portable
-protocol suite. Native function and structured-error contracts live in `protocol/native/`;
-use `bun .agents/skills/test/protocol/native/vm.ts --help` or
-`bun .agents/skills/test/protocol/native/ox-errors.ts --help` against a fresh QA app.
-These native checks require an explicit reserved simulator and assigned Host endpoint;
-portable fixtures alone do not establish native implementation conformance.
-For filesystem audits, round-trip ordinary files in the default conversation working
-directory, include mixed text/binary searches and exact-limit results, and reconstruct
-continued reads to detect missing or duplicate content.
-For API/MCP error audits, inspect the fields caught by conversation JavaScript,
-including errors crossing an API handler's nested runtime. Use isolated fixtures
-and server-side dispatch counts to verify that denied calls never dispatch and
-uncertain writes are not replayed; preserve and restore approval policies.
-For MCP binary transfers, use nonprivate synthetic images and verify both native
-image/resource decoding and schema-declared file-reference expansion. Check that
-polls and model-visible results contain metadata, not encoded bytes; exercise
-combined-size limits, denied reads, session scope and symlink escapes.
+Storage backward compatibility is the maintained test suite. Repository checks belong
+to `build`; exploratory UI verification belongs to Gym.
 
 ## Backward compatibility
 
-Read [storage compatibility](references/storage-compatibility.md) and the canonical
-[storage map](references/storage.md) for persisted-storage changes. Case definitions
-and the supported X-to-Y matrix live in `compatibility/`; private templates,
-predecessor artifacts, snapshots and evidence stay outside Git. App release versions,
-exact build revisions and storage milestones are separate identities: record all three.
+For persisted-storage changes, follow [storage compatibility](references/storage-compatibility.md)
+and the canonical [storage map](references/storage.md). Case records live in `compatibility/`.
 
-Require actual predecessor-written data, normal startup migration, representative
-ordinary writes, complete data preservation and a stable second launch. A current
-serializer, clean install or template-validator pass cannot substitute for an upgrade.
-Missing predecessor artifacts block verification. Downgrade testing is opt-in.
+## Targeted agent verification
+
+Drive a `--temporary` conversation with [Ox CLI](../ox-cli/SKILL.md) against an explicit
+reserved QA device and a disposable Profile. Use Mock for deterministic Profile checks;
+real inference requires explicit authorization and a bounded run. Stage only synthetic
+data, for example seed `notes.txt` with `vm call ox.fs.write` and ask for its contents.
+Require a completed turn, the expected answer, and a successful `AgentCall.end`
+for the expected function scoped to that turn. A CLI run exercises the real Profile; it does not
+inject tool responses or score a baseline. Use controlled fixture services for
+scripted responses, never real inboxes or accounts as stand-ins.
+
+## Benchmarking
+
+Use [benchmarking](references/benchmarking.md) for controlled completion-rate, latency
+and cost comparisons. It provides a counterbalanced plan generator and evidence-based
+reporter; experiment-specific device execution reuses existing infrastructure. This
+is not a correctness suite, a default CI gate, or authorization to spend on real
+providers.
 
 ## Run and report
 
-Reproduce an issue before fixing it. Add persistent cases only when explicitly
-requested and only within these three suites. Put setup, observable assertions and
-cleanup in the owning runner, not feature-specific Mock scenarios. Do not add unit tests.
-
-Use reserved QA devices and explicit targets. Preserve credentials, approval policies
-and personal data. Require confirmation for destructive replay; do not uninstall or
-erase to simulate an upgrade. Build affected native targets before native verification.
+Add persistent cases only when explicitly requested and only within the storage
+compatibility suite. Preserve credentials, approval policies and personal data.
+Require confirmation for destructive replay. Build affected native targets before
+native verification.
 
 Report commands, component/build identities, results, coverage limits and private
 evidence paths. Distinguish pass, fail and blocked. Never publish as a test or imply

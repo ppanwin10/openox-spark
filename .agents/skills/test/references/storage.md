@@ -640,17 +640,14 @@ extreme load and application-level external account protocols are unverified.
 │   ├── Application Support/
 │   │   ├── Configuration/
 │   │   │   ├── settings.json               format-1 app language selection
-│   │   │   ├── policy.json                 format-2 global/source/action approval overrides
-│   │   │   ├── services.json               format-1 saved domains and display names
-│   │   │   ├── host.json                   format-1 Host connection permission; defaults off
-│   │   │   ├── secrets.json                version-1 Secret metadata/bindings; no secret values
-│   │   │   ├── providers.json              format-2 provider overrides and optional defaultModel
+│   │   │   ├── profiles/<Profile UUID>/secrets.json  version-1 Secret metadata/bindings of that Profile; no secret values
+│   │   │   ├── profiles/<Profile UUID>/connections.json format-1 allowConnections of that Profile; defaults off
 │   │   │   ├── mounted-repositories.json   version-1 bindings to Files grants
 │   │   │   ├── external-profiles.json      selected Profile bookmarks/display names
 │   │   │   └── device-folder-grants.json    Profile-bound native bookmarks
 │   │   ├── state.json                      format-1 onboarding, starter count, active Profile,
-│   │   │                                   cached region, ChatGPT agent Host identity,
-│   │   │                                   optional last seen What's New version
+│   │   │                                   cached region, ChatGPT agent identity,
+│   │   │                                   optional What's New version and Profile configuration migration flag
 │   │   ├── service-repositories/development/ simulator development HEAD snapshot
 │   │   ├── RepositoryStaging/<Profile UUID>/ private repository downloads, recoverable snapshot backups, and mutation staging
 │   │   ├── RepositoryMigrationBackups/     retained predecessor repository-skill migration sources
@@ -681,6 +678,10 @@ extreme load and application-level external account protocols are unverified.
 │       ├── profile.json                 identity and portable storage milestone
 │       ├── .ox/state.sqlite             conversations, settings, indexes; DELETE journal
 │       ├── .ox/service-repositories.json    repository enablement, origins, conflict resolutions
+│       ├── .ox/policy.json                   format-2 global/source/action approval overrides within this Profile
+│       ├── .ox/services.json                 format-1 service display names
+│       ├── .ox/providers.json                format-2 provider overrides and optional defaultModel
+│       ├── .ox/remote-agents.json            remote agent connection configuration
 │       ├── repositories/Local/              complete editable Local repository
 │       ├── repositories/<repository name>/ installed remote snapshots; stable folder names
 │       ├── repositories/<name> Copy <uuid>/ interrupted-publication recovery copies
@@ -691,8 +692,8 @@ extreme load and application-level external account protocols are unverified.
 │       ├── conversations/<Pi-ID>/...        mutable conversation-owned files and directories
 │       ├── <shared folders>/...             mutable Profile-owned files; no required hierarchy
 │       └── artifacts/<filename>             retained ordinary predecessor files only
-├── Keychain                                 provider and service credentials
-└── WKWebsiteDataStore(forIdentifier:)       shared app-wide website state
+├── Keychain                                 provider and service credentials, accounts prefixed `<Profile UUID>/`
+└── WKWebsiteDataStore(forIdentifier:)       website state per Profile
 
 <configured iCloud container>/
 └── Documents/<ProfileName>/              predecessor Profiles; live Pi activation refused
@@ -726,30 +727,31 @@ User turns optionally retain `scheduleName` in native presentation annotations. 
 Service-inspector conversation content optionally stores `pageID`, a transient live service-page UUID. Older links omit it and keep their existing inspector behavior. Service-page cards resolve only the matching resident page; after closure or restart they show unavailable rather than creating a replacement or repeating an action. The optional field requires no migration and contains no website data.
 
 - App state file — owners: Platform/Models/AppState.swift and its concrete AppStateStore; UI onboarding/starter count/What's New seen version, StorageRoot, AppRegion, and ChatGPTSubscriptionAccount use the same serialized MainActor writer.
-- Host configuration file — owner: Platform/Models/HostAccess.swift; app-wide, retained across Profile switches, normal device backup eligibility, absent permission defaults off. Only trusted user controls can change it.
+- Connection settings files — owner: Platform/Models/ConnectionAccess.swift; one per Profile, kept when switching Profiles, normal device backup eligibility, absent permission defaults off. Only trusted user controls can change them.
 - Language settings file — owners: Platform/Models/AppSettings.swift and AppLocale; persisted before publishing the observable language and nonisolated locale cache.
 - Service preferences and Action policy files — owner: Services/ServiceManager.swift; persist before publishing changes. Unavailable policy is Ask, and failed Always allow publication does not approve the pending operation.
-- Provider configuration and model caches — owner: Host/ModelProviders/ProviderRegistry.swift; configuration uses Application Support/providers.json and derived model caches use Caches; preference conversion belongs to ApplicationStorageMigrator
-- Keychain credentials — owner: Host/Credentials/Credentials.swift
+- Provider configuration and model caches — owner: Runtime/ModelProviders/ProviderRegistry.swift; configuration uses the Profile state directory and derived model caches use Caches; preference conversion belongs to ApplicationStorageMigrator
+- Keychain credentials — owner: Runtime/Credentials/Credentials.swift
 - Retired read-aloud voice preference — retained in UserDefaults and ignored
 - iOS appearance — owner: Client/UI/Theme.swift; `appearance` in the app's standard UserDefaults domain stores `system`, `light`, or `dark` through SwiftUI AppStorage. Missing values follow System. App-wide across Profiles, eligible for normal device backup, retained until changed or app data is removed. OxApplicationView applies the override; SettingsSheet edits it.
-- Fixed app-storage paths and backup policy — owner: Host/Storage/AppStoragePaths.swift
-- Active and saved profiles — owners: Host/Storage/StorageRoot.swift and Host/Profile/ProfileStore.swift
-- Profile execution/history/documents — owner: Pi Durable; host-neutral open runtime: packages/agent/src/profile/runtime.ts (`ProfileRuntime`, formerly `OxAgentSession`; persisted formats unchanged); native Session/owner lifetime: Host/Durable/DurableProfileStore.swift; native conversation/presentation: Host/Conversations/Conversation.swift and ConversationManager.swift; application facade: Host/Profile/ProfileRepository.swift. Native type renames do not change persisted ConversationMeta, Turn, RPC, or compatibility-ID formats.
-- Compatibility startup/recovery ordering — owner: Host/Storage/StorageMigration.swift
-- Profile milestones, conversion, and publication recovery — owner: Host/Storage/ProfileMigrator.swift and its `ProfileMigrator+*.swift` extensions
-- App-wide preferences, catalogs, bookmarks, and schedules — owner: Host/Storage/ApplicationStorageMigrator.swift
-- Credential conversion — owner: Host/Storage/CredentialMigrator.swift
-- Repository compatibility — owner: Host/Storage/RepositoryMigrator.swift
-- Shared stateless conversion and verified-copy helpers — owner: Host/Storage/StorageMigrationSupport.swift
-- File metadata — owner: Host/Files/FileItem.swift
-- Folder bookmarks — owner: Services/Native/DeviceFolderStore.swift; records include nullable profileId, with unassigned grants inaccessible until explicitly assigned. ApplicationStorageMigrator stamps predecessor records as unassigned while preserving bookmarks. ProfileMigrator filters retired ios:files attachments at the ProfileRepository metadata boundary; ordinary saves converge them. ApplicationStorageMigrator retires saved Files service references and expands Files source policies into filesystem Action overrides without widening approval. Older readers ignore Profile ownership, and older writes can lose ownership fields; downgrade is not ownership-compatible. iOS uses minimal bookmarks, macOS uses security-scoped bookmarks through target-owned adapters. New grant IDs include UUIDs so revocation followed by mounting another folder cannot revive an old binding.
+- iOS voice input language — owner: Client/Features/Conversation/SpeechRecording.swift (`SpeechLanguage`); `speech.language` in the app's standard UserDefaults domain stores a BCP 47 identifier through SwiftUI AppStorage. Missing or empty values follow the app language. App-wide across Profiles, eligible for normal device backup, retained until changed or app data is removed. SettingsSheet edits it.
+- Fixed app-storage paths and backup policy — owner: Runtime/Storage/AppStoragePaths.swift
+- Active and saved profiles — owners: Runtime/Storage/StorageRoot.swift and Runtime/Profile/ProfileStore.swift
+- Profile execution/history/documents — owner: Pi Durable; host-neutral open runtime: packages/agent/src/profile/runtime.ts (`ProfileRuntime`, formerly `OxAgentSession`; persisted formats unchanged); native Session/owner lifetime: Runtime/Durable/DurableProfileStore.swift; native conversation/presentation: Runtime/Conversations/Conversation.swift and ConversationManager.swift; application facade: Runtime/Profile/ProfileRepository.swift. Native type renames do not change persisted ConversationMeta, Turn, RPC, or compatibility-ID formats.
+- Compatibility startup/recovery ordering — owner: Runtime/Storage/StorageMigration.swift
+- Profile milestones, conversion, and publication recovery — owner: Runtime/Storage/ProfileMigrator.swift and its `ProfileMigrator+*.swift` extensions
+- App-wide preferences, catalogs, bookmarks, and schedules — owner: Runtime/Storage/ApplicationStorageMigrator.swift
+- Credential conversion — owner: Runtime/Storage/CredentialMigrator.swift
+- Repository compatibility — owner: Runtime/Storage/RepositoryMigrator.swift
+- Shared stateless conversion and verified-copy helpers — owner: Runtime/Storage/StorageMigrationSupport.swift
+- File metadata — owner: Runtime/Files/FileItem.swift
+- Folder bookmarks — owner: Services/Native/DeviceFolderStore.swift; records include nullable profileId, with unassigned grants inaccessible until explicitly assigned. ApplicationStorageMigrator stamps predecessor records as unassigned while preserving bookmarks. ProfileMigrator filters retired ios:files attachments at the ProfileRepository metadata boundary; ordinary saves converge them. ApplicationStorageMigrator expands Files source policies into filesystem Action overrides without widening approval. Older readers ignore Profile ownership, and older writes can lose ownership fields; downgrade is not ownership-compatible. iOS uses minimal bookmarks, macOS uses security-scoped bookmarks through target-owned adapters. New grant IDs include UUIDs so revocation followed by mounting another folder cannot revive an old binding.
 - Mounted repository bindings — owner: Services/Repository/MountedRepositoryStore.swift; device-local, visible/executable only through a grant owned by the active Profile, no source copies or migration. Missing settings mean no connections; malformed or future versions are preserved and block binding mutations. Revoked grants leave unavailable bindings until explicitly disconnected. Older builds retain but do not discover these bindings; mounted-repository functionality is not downgrade-compatible.
 - Service repositories — owner: Services/Repository/Repository.swift and its Repository+*.swift extensions
 - Service-search vector cache — owner: Services/Repository/ServiceSearchIndex.swift
 - App log file — owner: Diagnostics/LogFile.swift
-- Shared note inbox — owner: Host/Profile/SharedNoteInbox.swift and ShareExtension
-- Scheduled skill definitions and run state — owners: Host/Skills/ScheduledSkills.swift and Host/Conversations/ScheduledSkillScheduler.swift
+- Shared note inbox — owner: Runtime/Profile/SharedNoteInbox.swift and ShareExtension
+- Scheduled skill definitions and run state — owners: Runtime/Skills/ScheduledSkills.swift and Runtime/Conversations/ScheduledSkillScheduler.swift
 - Linux schedules — the existing version-1 `vm/state/schedules.json` owner retains jobs and optional bounded hashed owner-creation receipts. Files without receipts remain valid; ordinary tool-created jobs retain active creation semantics. New personal-preview owner API creates paused unless explicitly enabled, saves job and receipt in one atomic replacement, preserves receipts through edits/deletion/restart and refuses changed/deleted request replay. Old writers are not certified to retain the new optional receipts.
 - Developer bootstrap credentials — owner: .agents/skills/setup/scripts/bootstrap.ts
 - Debug Simulator device templates — schema/launcher: .agents/skills/setup/scripts/template-schema.ts and template.ts; native startup importer: Development/DeviceTemplate.swift. Control files live under Library/Caches/DeviceTemplates, are excluded from normal startup without explicit launch opt-in, and never become Profiles. Loaded input is removed and private credentials are released after application. Result/previous-preference files are purgeable QA artifacts; evidence copies stay outside Git. Template-created Profiles use ordinary production storage and remain until explicitly removed.
@@ -840,6 +842,16 @@ Pi Durable 1.5.0 keeps SQLite schema 2 but migrates `pi.live` to version 3,
 `pi.generation` tasks to version 2, and `pi.tool` tasks to version 3. Older
 Pi runtimes cannot read or resume these newer document/task versions. Streaming
 progress is held in memory for up to one second before storage publication.
+Pi Durable 1.8.0 upgrades SQLite schema 2 to 3, storing task kinds, request IDs
+and document kinds/keys as plain text instead of JSON string literals; earlier
+runtimes reject the upgraded database, so downgrade needs a predecessor snapshot.
+`ox_conversation_search` is an Ox-owned FTS5 table (trigram, `detail=none`) in
+the same `state.sqlite`, created on first Profile open by a build that has it and
+holding one row per entry with message text, capped at 32 KiB. It is derived from
+Pi entries with no version: older builds ignore it, dropping it triggers a rebuild
+on the next open, and a format change renames it. Progress is the highest indexed
+entry per conversation; deleting a conversation deletes its rows. Temporary
+Sessions never create it.
 Pi's nine tables own history, documents and execution. `ox.profile` v1 provides
 an index/integrity binding, not a competing manifest. `ox.file` v1 holds UTF-8
 memory/skill documents. `ox.filesystem` v1 binds the backend as
@@ -853,7 +865,7 @@ fork-aware scrollback separately from active model context. Read-only virtual
 `conversations/<Pi-ID>/metadata` and `history` are generated from Pi, never disk transcripts. The native UUID projection uses `conversations/<uuid>/conversation.json` and `turns.jsonl`. Old `chats/` virtual paths and `ox.chat` calls remain compatibility aliases for user-authored code. `StorageMigrator` rewrites stored `ox.chat.start` and `ox.chat.delete` approval keys to `ox.conversation.start` and `ox.conversation.delete` before policy consumers initialize; existing destination policies win collisions, and subsequent launches are no-ops. Predecessor disk paths, document kinds, and UUID binding keys are unchanged.
 Physical image results use `oxAttachment`/`oxProfileID`, not image Base64 in history.
 Temporary native routing still retains explicit `ox.chat` UUID compatibility.
-Portable Profiles activate Pi after the storage gate at their selected folder. No simultaneous cross-device editing or raw active-database export is supported. Native UI testing uses direct simulator interaction; Host RPC still requires authorized VPN ingress without loopback exceptions.
+Portable Profiles activate Pi after the storage gate at their selected folder. No simultaneous cross-device editing or raw active-database export is supported. Native UI testing uses direct simulator interaction; Profile RPC still requires authorized VPN ingress without loopback exceptions.
 
 Profile export captures a complete, closed snapshot, validates its SHA-256 inventory, and returns a directory containing visible files plus `profile.json`, `.ox/state.sqlite`, and `.ox/payloads`. The format-1 ZIP is an internal temporary encoding, not the exported document. Capture refuses pending tasks, submissions, and file changes, closes/checkpoints the runtime, and coordinates the folder read without a file ownership lock. Exports retain the Profile identity and are bounded to 128 MiB and 10,000 entries. Credentials, folder grants, app settings, staging, temporary conversations, and migration journals are excluded; schedules are included in the Profile database. Files chooses the destination; a completed save does not establish completed iCloud upload. Open Existing opens the exported directory in place; there is no separate Import action. Create accepts a Files-selected parent and publishes a verified fresh Profile there. Move first closes the source, verifies a complete copy including empty directories, switches its bookmark, and retains the original until explicit removal confirmation. Removal checks the original inventory again; changed originals remain untouched. Missing remembered folders stay unavailable and can be reconnected only to the same Profile identity; they do not silently select another copy or create an empty replacement. Optional bookmark display names are additive; older records remain readable.
 
@@ -865,7 +877,8 @@ Conversation drafts are spooled one at a time to `.migration-conversations/` ins
 Pi entries retain the full ledger and application payloads; self-head checkpoints
 retain compacted active context separately. `ox.conversation.metadata` v1 stores
 non-identity application settings, with latest history, current forks and bounded
-checkpoints. Source-key mappings are returned to the migrator, not stored in a
+checkpoints. Optional `turnEnding` (`stopped` or `failed`) mirrors the last agent turn so
+listings can show it without loading history; absent on predecessor records until their next save. Source-key mappings are returned to the migrator, not stored in a
 runtime registry. Physical artifacts are digest-checked and flushed before Pi
 metadata commits. The installer closes SQLite and its artifact owner before the
 staged manifest receives `2026-10-15-lazy-conversations`, after preparing the final `.ox/` layout. Earlier Pi milestones remain immutable supported predecessors; current Profiles advance to the appended milestone before activation. Older readers reject this milestone without opening its database; this is an explicit downgrade incompatibility, not a release gate. Legacy milestones run on a fingerprint-verified `.pi-source-work-<uuid>` copy rather than the original Profile. A prepared publication journal retains conversion mappings and original source fingerprints; the untouched source moves to a private retained backup before stage publication. The working copy is removed after publication; failed working copies remain hidden and are never adopted implicitly. Recovery runs before Profile enumeration and completes interrupted publication before consumers open. Failed unjournaled stages are retained for diagnosis and never reused implicitly. Fresh Profiles install and validate an empty dormant Pi database before publishing their manifest.
@@ -882,12 +895,14 @@ Provider media uses request-owned verified bytes, and preview/share/HTML sibling
 
 ## Compatibility gate
 
-`StorageMigrator` coordinates startup and recovery. App-wide structural
-migrations run before the Host and its storage consumers are constructed. Host
-preparation then validates application storage, migrates the selected Profile,
-and prepares the Local service repository before conversations, service discovery, or
-search indexing load persisted state. Selecting or opening another Profile also
-migrates it before publishing its `ProfileScope`.
+`StorageMigrator` coordinates three levels. App: `migrateApp` runs structural
+migrations before Ox and its storage consumers are constructed. Profile:
+Runtime preparation validates application storage, migrates the selected Profile,
+its repositories and its Profile-bound credentials, and prepares the Local
+service repository before conversations, service discovery, or search indexing
+load persisted state. Selecting or opening another Profile also migrates it
+before publishing its `ProfileScope`. Conversation: `ConversationMigrator`
+converts one conversation when it is opened.
 
 `ProfileMigrator` owns ordered Profile milestones and publication recovery;
 `ApplicationStorageMigrator`, `CredentialMigrator`, and `RepositoryMigrator`
@@ -895,15 +910,16 @@ own their scoped transforms. `StorageMigrationSupport` shares stateless helpers.
 The coordinator preserves prerequisite ordering. Service-repository repair remains
 structurally detected because the old Local layouts predate a shared application
 schema marker. Profile milestone identifiers are immutable after any build can
-stamp them. Unknown Profile versions and unsuccessful migrations fail closed at
-the loading screen rather than allowing consumers to interpret incompatible
-data; an unknown version specifically directs the user to the Ox build that last
-opened the Profile or a newer one.
+stamp them. Unsuccessful migrations are logged and deferred without user-facing
+errors or timed retries; consumers never interpret unmigrated data. A failed
+selected Profile falls back to another current Profile without changing the
+stored selection. An unknown version or unreachable folder still fails closed
+and directs the user to update Ox or locate the folder.
 
 Local repository and scheduled-skill preparation failures isolate those resources
 instead of blocking a compatible Profile. Normal resource access and writes remain
 gated; Local services/skills are excluded and schedules neither execute nor accept
-edits. The Host retries through `StorageMigrator` with backoff capped at five minutes
+edits. Ox retries through `StorageMigrator` with backoff capped at five minutes
 while foregrounded, pauses in background, and retries on later launches and foreground
 activation. Successful recovery reloads the catalog or activates scheduling without
 requiring user action. Incompatible data is retained, never reset or replaced with a
@@ -923,7 +939,7 @@ The id is derived from the endpoint host, with a numeric suffix for collisions,
 and is the runtime service domain. Creating or migrating a connection selects Local
 for any same-id conflict. Local preparation converts the legacy
 `remoteMCPServers` (and its older `remoteMCPEndpoints` form) into these manifests,
-renames `savedServices` and `actionApprovalPolicies` references from the legacy
+renames display-name and `actionApprovalPolicies` references from the legacy
 `mcp.<endpoint hash>` domain, then deletes the preference. Conversation attachments
 keep their stored legacy domain until the conversation resolves its services, which
 rewrites it to the Local id. Older builds show migrated connections as repository
@@ -931,9 +947,11 @@ MCP definitions that they cannot update.
 
 ## Shared preferences
 
-Language, Host access, service preferences, policy, provider configuration, and secret metadata are authoritative JSON files under Application Support/Configuration, with internal state in Application Support/state.json. ApplicationStorageMigrator verifies and moves the five predecessor top-level JSON catalogs, then converts app language, Host access, service names/saved domains, Action policies, onboarding, starter count, active Profile, cached region, and the actual `chatgpt.agentHostID` key. Ignored `chatgpt.installationId`, `api.url`, retired voice/theme keys, and framework preferences are not activated or swept. CredentialMigrator converts `secret.index` after legacy vault conversion and before credential consumers. Source preferences/files are removed only after publication verification; divergent coexisting representations and malformed/future files block preparation with both representations preserved. Subsequent launches do not recreate retired preference keys. Files remain device-wide, outside Profile exports, with normal backup eligibility; Keychain values and device-bound bookmark semantics are unchanged. Older writers do not understand the new locations; returning from a downgrade rejects divergent data rather than silently resetting configuration.
+Language remains an app-wide JSON file under Application Support/Configuration and Allow Connections is device-local per Profile, with internal state in Application Support/state.json. Secret metadata is device-local and scoped by Profile UUID; Keychain values and device-bound bookmarks are not exported. ApplicationStorageMigrator converts predecessor JSON catalogs and preferences, including the actual `chatgpt.agentHostID` key. Ignored `chatgpt.installationId`, `api.url`, retired voice/theme keys, and framework preferences are not activated or swept.
 
-The agent accesses one virtual `app/` mount. settings.json, providers.json, and services.json accept bounded validated edits through their owners, requiring current revisions, normal filesystem policy, and existing semantic Action approval. Provider definitions and default-model changes must be separate writes. policy.json is read-only. status.json and exact-action views under actions/ are generated on demand, not persisted copies. Secret metadata, bookmarks, installation identity, state.json, and host.json are not mounted; status exposes only Host access. Logs are a separate redacted approval-gated JSONL view, readable/searchable only by explicitly naming app/logs.jsonl, never by directory-wide content searches. App files cannot be attached, deleted, moved, or copied; temporary conversations cannot mutate them. A preexisting physical Profile app path retains its user-file access and disables the virtual app mount for that Profile; no collision bytes are moved or hidden. The ox.app function namespace and its aliases are removed; historical Action identifiers remain policy keys for equivalent filesystem operations.
+Startup adopts the legacy global policy, service preferences, provider catalog, and remote agent configuration into the active Profile's state directory. It verifies new copies before removing their sources; an existing Profile file takes precedence over its global predecessor. The optional app-state flag suppresses the old global policy, service preference, and provider migrations after adoption. A Profile without one of these files uses defaults: no providers or default model, ask-by-default policies, no service names, no remote agents. The service manager, provider registry and remote agent directory reload them after startup preparation and on every Profile switch. Profile packages include these four files. Older builds do not read them from Profile storage; downgrade is not configuration-compatible.
+
+The agent accesses one virtual `app/` mount. settings.json, providers.json, and services.json accept bounded validated edits through their owners, requiring current revisions, normal filesystem policy, and existing semantic Action approval. Provider definitions and default-model changes must be separate writes. policy.json is read-only. status.json and exact-action views under actions/ are generated on demand, not persisted copies. Secret metadata, bookmarks, installation identity, state.json, and connections.json are not mounted; status exposes only Allow Connections. Logs are a separate redacted approval-gated JSONL view, readable/searchable only by explicitly naming app/logs.jsonl, never by directory-wide content searches. App files cannot be attached, deleted, moved, or copied; temporary conversations cannot mutate them. A preexisting physical Profile app path retains its user-file access and disables the virtual app mount for that Profile; no collision bytes are moved or hidden. The ox.app function namespace and its aliases are removed; historical Action identifiers remain policy keys for equivalent filesystem operations.
 
 The predecessor preference behavior below describes migration sources.
 
@@ -1190,9 +1208,9 @@ HTML artifacts remain ordinary UTF-8 files. Presentation creates a fresh
 non-persistent WebKit store and reads the current artifact plus bounded sibling
 media through `ox-artifact:` URLs. Maps use `<ox-map>` and `<ox-marker>`. The
 renderer itself does not add durable website state. Canvas service calls use the
-Host's existing service accounts. Canvas owns no conversation, attachment list, or permission
+Ox's existing service accounts. Canvas owns no conversation, attachment list, or permission
 store. Service-produced files live in a presentation-owned temporary directory,
-are bounded by the Host, and are deleted on close.
+are bounded by Ox, and are deleted on close.
 
 Shoveler cards persist an optional artifact filename in the conversation transcript.
 Opening a card resolves that reference in the active Profile and uses the same
@@ -1290,11 +1308,27 @@ intact. Repository packages using the reserved name must be renamed by their
 author; frozen invocations, schedules, and transcripts remain unchanged. Provider
 catalog storage and credential ownership are unchanged.
 
+The `2026-11-24-farm-skill` Profile milestone reserves `farm` for the bundled
+Ox Farm System skill. An existing Profile package moves to `user-farm`, preserving
+its resources and explicit user source selection. Unequal destination collisions
+stop migration with both packages intact. Repository packages using the reserved
+name must be renamed by their author; frozen invocations, schedules, and
+transcripts remain unchanged.
+
+The `2026-11-29-authenticate-skill` Profile milestone renames the bundled
+`authentication` System skill to `authenticate`. An existing Profile package
+named `authenticate` moves to `user-authenticate`, preserving its resources and
+explicit user source selection. Unequal destination collisions stop migration
+with both packages intact. `authentication` is no longer reserved. Repository
+packages using the reserved name must be renamed by their author; frozen
+invocations, schedules, and transcripts that cite `skills/authentication/`
+remain unchanged.
+
 Schedules are a version 1 Pi Durable session-scoped document, `ox.schedules`, in
 each Profile's `.ox/state.sqlite`. Its ID-keyed records hold prompt definitions,
 recurrence, optional condition/deadline and conversation references, execution
 state, and bounded run outcomes. A revision protects writes from stale snapshots;
-native mutation intent is serialized before committing. The Host owns execution
+native mutation intent is serialized before committing. Ox owns execution
 and observes a cache scoped to the active Profile; switching Profiles unloads it.
 
 Profile milestone `2026-10-20-schedules` gates older readers before database access.
@@ -1309,8 +1343,8 @@ Unknown/malformed legacy data isolates scheduling and retains the source for ret
 
 Profile exports include schedules in the database. Import remaps Profile ownership,
 pauses active/running schedules, and clears old conversation links. Opening on a
-different Host also pauses active schedules; explicit resumption is required.
-Moving a Profile on the same Host retains its schedules. Conversation forks do not
+different device also pauses active schedules; explicit resumption is required.
+Moving a Profile on the same device retains its schedules. Conversation forks do not
 copy the session-scoped document. Profile removal removes its schedule ownership.
 
 Only schedules in the active Profile execute; inactive-Profile schedules stay due.
@@ -1318,7 +1352,7 @@ A persisted running token claims each occurrence before execution. The run uses
 an existing idle conversation when explicitly selected, or creates an unselected
 persisted conversation. Its conversation UUID is saved before submission. The
 active run alone can mark its own condition complete. Pause, deletion, expiry, and
-Host shutdown cancel active checks. Failed or interrupted runs pause for review;
+App shutdown cancel active checks. Failed or interrupted runs pause for review;
 restart never silently replays an uncertain effect. Missed intervals coalesce into
 one check; the next interval starts after completion. One-time schedules complete
 after success. Deadlines are enforced before claiming and during execution. iOS
@@ -1345,9 +1379,15 @@ The kind and relative path are derived from the ID; for example,
 
 `<Profile>/.ox/service-repositories.json` stores which read-only
 repositories are enabled and the user's whole-service choice for each conflict.
-Public HTTPS Git repositories are cloned into temporary staging directories.
+HTTPS Git repositories are cloned into temporary staging directories. A private
+repository's access token lives only in the Profile's Secrets: a `token` entry
+`ox.repository.<installation UUID>` with use policy `publicationOnly`, bound as
+consumer kind `repositoryPublication`, consumer `source:<installation UUID>`,
+destination `https://<host>`, and fingerprint equal to the origin. Repository
+records are unchanged, so older builds keep the entry but sync without it and
+fail authentication. Disconnecting deletes the token.
 After validation, their `.git` metadata is removed and the resulting `HEAD`
-snapshot replaces `<Profile>/repositories/<repository name>/`. The folder name is chosen at installation, collision-safe, and stored alongside the installation UUID. These snapshots are visible in Files and follow the Profile's backup policy. Sync replaces local edits; disconnecting removes the connection and saved conflict choices without deleting files or website data.
+snapshot replaces `<Profile>/repositories/<repository name>/`. The folder name is chosen at installation, collision-safe, and stored alongside the installation UUID. An installation may also store an optional `commit`, a full 40-character hash: the snapshot is then taken at that commit instead of `HEAD`, and sync re-downloads the same commit. Records without `commit` follow `HEAD` as before, so the field needs no migration and format version 1 is unchanged; older builds ignore it and sync such a repository to `HEAD`. Connecting an origin that is already installed replaces its snapshot and `commit` in place, keeping its UUID, folder, and conflict choices. These snapshots are visible in Files and follow the Profile's backup policy. Sync replaces local edits; disconnecting removes the connection and saved conflict choices without deleting files or website data.
 
 The editable Local repository always exists at `<Profile>/repositories/Local/`.
 It is always enabled and cannot be removed. Local edits persist
@@ -1366,7 +1406,7 @@ metadata separately from draft contents and retains source access for repairing
 invalid drafts; incomplete services do not make the entire Local repository
 unavailable. Read-only repositories still require valid service file structure.
 Portable repository, manifest, installer, and skill-package contracts are owned
-by `packages/protocol`; `packages/services` supplies filesystem skill readers.
+by `packages/protocol`, including filesystem skill readers.
 The iOS supported-version list is generated from the shared repository contract. Native codecs, persisted paths, and representations
 are unchanged by this ownership extraction; legacy handling stays behind
 `StorageMigrator`.
@@ -1386,9 +1426,11 @@ single-argument installers instead of interpreting them.
 manifest, action registration, and service size limits. Root skill packages are
 validated separately with the shared package loader. The same
 validator runs before loading Local source for a caller. Failed
-validation leaves the draft untouched and cannot replace a conversation's running
-attachment. `ox.service.attach` validates and replaces that conversation's attachment when
-the draft is ready to test. No validation result is persisted.
+validation leaves the draft untouched. Service inspection and invocation resolve the
+current valid source on demand; invalid current source fails rather than silently
+executing a previous revision. No validation result is persisted. Agent-driven use
+surfaces runtime conversation chips without saving services or granting permissions;
+existing attachedServiceDomains metadata retains explicit user selections.
 
 Development and installed sources are read-only `HEAD` snapshots without Git metadata.
 Local source and installed snapshots travel with their owning Profile; development snapshots remain device-local.
@@ -1418,12 +1460,18 @@ success, and is not automatically replayed. Secrets, connector bindings,
 approvals, Local definitions, device authorization and other Profiles remain
 separate owners. No storage format or migration is introduced.
 
-The iOS service page pool uses one persistent app-wide `WKWebsiteDataStore`.
+The iOS service page pool uses one persistent `WKWebsiteDataStore` per Profile.
+The Profile active when this build first opens a store adopts the predecessor
+app-wide store (its identifier is recorded as `websiteDataProfileID` in
+`state.json`); other Profiles use identifiers derived from the website-data
+namespace and the Profile UUID. Changing Profiles discards service pages before
+the next store is opened. Deleting a local or iCloud Profile removes its store;
+closing an external Profile keeps it.
 WebKit's same-origin policy separates origin storage, while cookies follow
 normal browser domain rules. Signing out enumerates WebKit records and cookies,
 then removes only entries mapped to that website's Public Suffix List-aware
 registrable domain. The list is shipped in `PublicSuffixList.bundle` and looked
-up by [WebsitePublicSuffixList](../../../../apps/shared/Host/Services/Web/WebsitePublicSuffixList.swift)
+up by [WebsitePublicSuffixList](../../../../apps/shared/Runtime/Services/Web/WebsitePublicSuffixList.swift)
 using [the bundled rules](../../../../apps/shared/Resources/PublicSuffixList.bundle/public_suffix_list.dat).
 Interactive login and throwaway browsing use separate
 pages with the same persistent store but separate DOM, history, and
@@ -1501,6 +1549,30 @@ Downgrade is not configuration-compatible; downgrade testing and approval are no
 release gates. Returning to the changed build
 rejects divergent legacy preferences instead of silently discarding either side.
 
+Credential accounts belong to the active Profile: `Credentials` prefixes every
+account with `<Profile UUID>/` once a Profile is active, except the device-wide
+`remote-agent-push-key`. Application-wide migrations run before a Profile is
+active and see unprefixed accounts. The first Profile step,
+`profile.credentialScope`, moves every unprefixed account into the active Profile
+(copy, verify, delete) and merges `Configuration/secrets.json` into
+`Configuration/profiles/<Profile UUID>/secrets.json`, keeping the Profile's entry
+when keys collide. Later launches find nothing to move. Other Profiles start
+without credentials. Deleting a local or iCloud Profile removes its accounts and
+its configuration folder. Older builds read only unprefixed accounts and the
+app-wide index, so after a downgrade credentials appear missing until they are
+entered again.
+
+Allow Connections belongs to each Profile: `Configuration/profiles/<Profile UUID>/connections.json`
+is format 1 with `format` and `allowConnections`, defaulting off when absent. Ox
+serves remote clients only while the active Profile allows it, and a connection reaches
+only that Profile. `profile.connectionScope` adopts the predecessor app-wide
+`Configuration/host.json`, or the older `host.allowConnections` preference when no file
+exists, into the active Profile in one step (write, verify, then delete both sources);
+its value replaces the Profile's. The remote Host list and selection the predecessor
+stored in `host.json` are dropped; nothing read them. Older builds recreate the app-wide file off, so a
+downgrade turns connections off until re-enabled; the next upgrade carries the
+older build's value into the active Profile.
+
 Reusable credentials use generic-password Keychain accounts `secret:<key>` under
 the bundle-derived `<application bundle identifier>.llm` service. Each item is a
 validated flat UTF-8 JSON object of string fields (16 KiB maximum). New items use After First Unlock
@@ -1545,28 +1617,41 @@ never copied to the PAT account, and provider credentials remain separate.
 Deletion is retryable; the PAT flow never reads the legacy item, even if cleanup
 is deferred by Keychain availability. Local deletion does not revoke GitHub grants.
 
-Built-in provider keys in `apps/shared/Host/ModelProviders/Secrets.swift` are compile-time binary
+Built-in provider keys in `apps/shared/Runtime/ModelProviders/Secrets.swift` are compile-time binary
 contents rather than device storage.
 
 ## Logs
 
-`Library/Application Support/logs.jsonl` is the durable structured log. Each
+`<Profile>/.ox/logs.jsonl` is the Profile-owned structured diagnostic log. Each
 line contains timestamp, level, category, source location, and message. Writes
 flush periodically, on a pending threshold, and during lifecycle transitions.
 When the file exceeds 10 MiB, compaction retains roughly the newest 5 MiB of
-complete lines. There is no age-based expiry.
+complete lines. There is no age-based expiry. Activation flushes and closes the
+previous Profile's log before switching destinations. Before the first Profile
+activates, at most 64 startup entries are buffered for that Profile; OS logging
+remains available if activation fails. Rename, move, and deletion suspend the
+active writer before changing its folder.
 
-This file is the sole app diagnostic store. The CLI and other Clients read a
-filtered, cursor-paginated history through `logs.list` (up to 2,000 records per
-page). The approval-gated virtual `app/logs.jsonl` view redacts retained entries, including previous app runs, clips individual messages at 2,048 characters with an explicit truncated field, and preserves chronological order. Agent read/grep output uses ordinary filesystem bounds; directory searches cannot read this protected view. Each operation observes a fresh snapshot; offsets are not durable cursors across compaction. Snapshot reads flush pending writes and run on the log file's serial utility queue; redacted view serialization runs off MainActor. No Logs row or viewer appears in
-Settings, and no separate in-memory history is retained. The existing JSONL path
-and record format are unchanged, so previously written logs remain readable
-without a migration. RPC cursors carry only transient read positions and filter
-bindings; no pagination index or cursor state is persisted. They survive appends
-and restarts, but fail explicitly after compaction or file replacement.
+The CLI and other Clients read the active Profile through `logs.list` (up to
+2,000 records per page). The approval-gated virtual `app/logs.jsonl` view reads
+the conversation's Profile, redacts retained entries including previous runs,
+clips individual messages at 2,048 characters with an explicit truncated field,
+and preserves chronological order. Directory searches exclude this protected
+view. Each operation observes a fresh snapshot; offsets are not durable cursors
+across compaction. Snapshot reads flush pending writes on the serial utility
+queue; redacted serialization runs off MainActor. RPC cursors bind the Profile
+path, file identity, and filters; switching Profiles, compaction, or replacement
+expires mismatched cursors. No pagination state is persisted.
 
-Logs stay outside Profiles, Files, iCloud, and backup. Logs may contain user data
-needed for diagnosis but never credentials or reusable secrets.
+Logs travel with Profile folders and explicit Profile exports, remain excluded
+from automatic device backup, and follow Profile deletion. Log writes do not
+trigger Profile content reloads. The JSONL record format is unchanged; missing
+logs start empty without a Profile schema milestone. The predecessor app-wide
+`Library/Application Support/logs.jsonl` is retained untouched for recovery,
+never imported into a Profile or exposed by Profile log readers because its
+entries can mix multiple Profiles. Older builds continue using that predecessor
+file and cannot import backups containing `state/logs.jsonl`. Logs may contain
+user data needed for diagnosis but never credentials or reusable secrets.
 
 ## Retention summary
 
@@ -1582,7 +1667,8 @@ needed for diagnosis but never credentials or reusable secrets.
 | Provider overrides and default selection | Application Support/providers.json | Device backup policy | Delete provider, reset default, or delete app |
 | Discovered models and model capabilities | Caches | Purgeable local cache | System eviction or refresh |
 | Secret values | Keychain | This device only | Sign out generated entry or delete any entry |
-| Secret metadata and bindings | Configuration/secrets.json | Device backup policy | Sign out or delete entry |
+| Secret metadata and bindings | Configuration/profiles/<Profile UUID>/secrets.json | Device backup policy | Sign out, delete entry, or delete the Profile |
+| Allow Connections | Configuration/profiles/<Profile UUID>/connections.json | Device backup policy | Turn off, or delete the Profile |
 | Managed provider OAuth | Keychain | System policy | Sign out |
 | Service website state | Domain website store | Local persistent state | Sign out service family |
 | Remote MCP endpoints and transports | <Profile>/repositories/Local | Profile policy | Disconnect the MCP server |
@@ -1594,7 +1680,7 @@ needed for diagnosis but never credentials or reusable secrets.
 | Pi Durable temporary-conversation caches | Caches (explicit launch opt-in) | Purgeable; no backup/sync/export | System eviction, app deletion, or explicit QA cleanup after close |
 | Pi Durable upstream storage diagnostics | Caches (DEBUG Simulator only) | Purgeable; no backup/sync/export | Removed after each request; crash remnants by system eviction or QA cleanup |
 | Folder grants | Application Support | Excluded from backup | Remove or replace grant |
-| App logs | Application Support | Excluded from backup | Retention compaction |
+| Profile logs | <Profile>/.ox/logs.jsonl | Excluded from device backup; travels with folder and exports | Retention compaction or Profile deletion |
 
 ## API service credentials
 
@@ -1624,3 +1710,5 @@ can be opened with `--data-dir ~/.openox/serve` after stopping the old server.
 Version-1 metadata, Pi JSONL files, and lock layout are unchanged; no app migration
 or automatic relocation occurs. New stores default to `~/.pi-mcp`. See pi-mcp's
 README for storage, locking, and retention details.
+
+Saved-service bookmarks are retired. `Configuration/services.json` remains format 1 with `format` and `names`; readers ignore the predecessor `saved` field, and ordinary preference writes omit it. The retired `savedServices` UserDefaults key is ignored and retained. Service inventory, inspection, search, and attachment snapshots no longer expose `saved`. `app/services.json` accepts only `format` and `names`. Service definitions, conversation attachments, and saved files are unaffected.

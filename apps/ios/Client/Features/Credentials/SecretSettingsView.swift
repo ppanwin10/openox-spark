@@ -64,7 +64,12 @@ struct SecretSettingsView: View {
                         .lineLimit(1)
                     Group {
                         if !available { Text("Unavailable") }
-                        else if let type = entry.type { Text(type.title) + Text(verbatim: entry.serviceID.map { " · \($0)" } ?? "") }
+                        else if let type = entry.type {
+                            HStack(spacing: 0) {
+                                Text(type.title)
+                                if let serviceID = entry.serviceID { Text(verbatim: " · \(serviceID)") }
+                            }
+                        }
                         else { Text("Needs setup") }
                     }
                     .font(Theme.Fonts.caption)
@@ -476,8 +481,7 @@ private struct SecretCreationView: View {
 
     private func save() {
         do {
-            let spec = SecretEntrySpec(key: key, type: type, serviceID: serviceID)
-            try Secret.setTyped(key: key, displayName: spec.displayName(values: values),
+            try Secret.setTyped(key: key, displayName: Secret.displayName(type: type, serviceID: serviceID, key: key, values: values),
                                 type: type, serviceID: serviceID, values: values)
             onSaved()
         } catch { self.error = error.localizedDescription }

@@ -13,6 +13,8 @@ nonisolated enum A11yID {
         static func page(_ version: String) -> String { "whatsNew.page.\(version)" }
         static func done(_ version: String) -> String { "whatsNew.done.\(version)" }
         static func release(_ version: String) -> String { "whatsNew.release.\(version)" }
+        static let loading = "whatsNew.loading"
+        static let unavailable = "whatsNew.unavailable"
     }
 
     enum NotificationSetup {
@@ -35,9 +37,9 @@ nonisolated enum A11yID {
 
     enum Sidebar {
         static let panel = "sidebar.panel"
+        static let title = "sidebar.title"
         static let search = "sidebar.search"
         static let resizer = "sidebar.resizer"
-        static let close = "sidebar.close"
         static let newConversation = "sidebar.newConversation"
         static let settings = "sidebar.settings"
         static let services = "sidebar.services"
@@ -55,10 +57,6 @@ nonisolated enum A11yID {
         static let search = "files.search"
         static let filterAndSort = "files.filterAndSort"
         static let add = "files.add"
-        static let addFiles = "files.add.files"
-        static let addPhotos = "files.add.photos"
-        static let addCamera = "files.add.camera"
-        static let previewDismiss = "files.preview.dismiss"
         static let renameName = "files.rename.name"
         static let renameCancel = "files.rename.cancel"
         static let renameSubmit = "files.rename.submit"
@@ -78,23 +76,26 @@ nonisolated enum A11yID {
         static let close = "settings.close"
         static let whatsNew = "settings.whatsNew"
         static let defaultModel = "settings.defaultModel"
+        static let defaultModelSearch = "settings.defaultModel.search"
+        static func defaultModelOption(_ id: String) -> String { "settings.defaultModel.option.\(id)" }
         static let customProviderName = "settings.customProviderName"
         static let customProviderURL = "settings.customProviderURL"
         static let customProviderKey = "settings.customProviderKey"
         static let language = "settings.language"
-        static let hostEnabled = "settings.host.enabled"
-        static let hostPicker = "settings.host.picker"
-        static let hostLocal = "settings.host.local"
-        static let hostAdd = "settings.host.add"
-        static let hostAddName = "settings.host.add.name"
-        static let hostAddEndpoint = "settings.host.add.endpoint"
-        static let hostAddCancel = "settings.host.add.cancel"
-        static let hostAddConfirm = "settings.host.add.confirm"
-        static let hostRemoveConfirm = "settings.host.remove.confirm"
-        static func hostRemote(_ id: String) -> String { "settings.host.remote.\(id)" }
-        static func hostRemove(_ id: String) -> String { "settings.host.remove.\(id)" }
+        static let speechLanguage = "settings.speechLanguage"
+        static let profileAllowConnections = "settings.profile.allowConnections"
+        static let defaultAgent = "settings.defaultAgent"
+        static let agentAdd = "settings.agents.add"
+        static let agentAddName = "settings.agents.add.name"
+        static let agentAddEndpoint = "settings.agents.add.endpoint"
+        static let agentAddCancel = "settings.agents.add.cancel"
+        static let agentAddConfirm = "settings.agents.add.confirm"
+        static let agentRemoveConfirm = "settings.agents.remove.confirm"
+        static func agentRow(_ id: String) -> String { "settings.agents.row.\(id)" }
+        static func agentRemove(_ id: String) -> String { "settings.agents.remove.\(id)" }
         static let actions = "settings.actions"
         static let services = "settings.services"
+        static let secrets = "settings.secrets"
         static let builtInActions = "settings.actions.builtIn"
         static let memory = "settings.memory"
         static let memoryEditor = "settings.memoryEditor"
@@ -117,7 +118,6 @@ nonisolated enum A11yID {
         static func skillRow(_ name: String) -> String { "settings.skill.\(name)" }
         static func skillShare(_ name: String) -> String { "settings.skillShare.\(name)" }
         static func skillDelete(_ name: String) -> String { "settings.skillDelete.\(name)" }
-        static let scheduleSave = "settings.scheduleSave"
         static let storeICloud = "settings.storeICloud"
         static let storeStatus = "settings.storeStatus"
         static let activeProfile = "settings.activeProfile"
@@ -127,9 +127,6 @@ nonisolated enum A11yID {
         static let profileCreate = "settings.profileCreate"
         static let profileOpen = "settings.profileOpen"
         static let profileImport = "settings.profileImport"
-        static let profileImportName = "settings.profileImport.name"
-        static let profileImportConfirm = "settings.profileImport.confirm"
-        static let profileImportCancel = "settings.profileImport.cancel"
         static func profileExport(_ id: String) -> String { "settings.profileExport.\(id)" }
         static func profileRow(_ id: String) -> String { "settings.profile.\(id)" }
         static func profileRename(_ id: String) -> String { "settings.profileRename.\(id)" }
@@ -146,10 +143,12 @@ nonisolated enum A11yID {
         static let serverStatus = "settings.serverStatus"
         static let repositoryAdd = "settings.repositoryAdd"
         static let repositoryURL = "settings.repositoryURL"
+        static let repositoryToken = "settings.repositoryToken"
         static let repositoryInstall = "settings.repositoryInstall"
         static let repositoryStatus = "settings.repositoryStatus"
         static func repository(_ id: String) -> String { "settings.repository.\(id)" }
         static func repositoryEnabled(_ id: String) -> String { "settings.repositoryEnabled.\(id)" }
+        static func repositoryServiceEnabled(_ id: String, _ service: String) -> String { "settings.repositoryServiceEnabled.\(id).\(service)" }
         static func repositoryFiles(_ id: String) -> String { "settings.repositoryFiles.\(id)" }
         static func repositoryUpdate(_ id: String) -> String { "settings.repositoryUpdate.\(id)" }
         static func repositoryRemove(_ id: String) -> String { "settings.repositoryRemove.\(id)" }
@@ -162,13 +161,16 @@ nonisolated enum A11yID {
 
     enum ConversationControls {
         static let toast = "conversation.toast"
+        static let openingLoader = "conversation.openingLoader"
         static let more = "conversation.more"
         static let attach = "conversation.attach"
         static let input = "conversation.input"
         static let openWebsite = "conversation.openWebsite"
         static let cancelEdit = "conversation.cancelEdit"
         static let speechHold = "conversation.speechHold"
+        static let speechCancel = "conversation.speechCancel"
         static let speechStatus = "conversation.speechStatus"
+        static let speechTranscript = "conversation.speechTranscript"
         static let send = "conversation.send"
         static let stop = "conversation.stop"
         static let activity = "conversation.activity"
@@ -176,7 +178,16 @@ nonisolated enum A11yID {
         static let openSidebar = "conversation.openSidebar"
         static let delete = "conversation.delete"
         static let export = "conversation.export"
-        static let modelPicker = "conversation.modelPicker"
+        static let agentPicker = "conversation.agentPicker"
+        static let agentStatus = "conversation.agentStatus"
+        static let agentStatusVersion = "conversation.agentStatus.version"
+        static let modelMenuItem = "conversation.modelMenuItem"
+        static let agentMenu = "conversation.agentMenu"
+        static let agentAdd = "conversation.agentAdd"
+        static func agentOption(_ name: String) -> String { "conversation.agentOption.\(name)" }
+        static let agentModelMenu = "conversation.agentModelMenu"
+        static let agentFolder = "conversation.agentFolder"
+        static let agentRefresh = "conversation.agentRefresh"
         static let modelSetup = "conversation.modelSetup"
         static let modelAccessNotice = "conversation.modelAccessNotice"
         static let modelRegion = "conversation.modelRegion"
@@ -189,8 +200,12 @@ nonisolated enum A11yID {
         static let modelAuthOAuth = "conversation.modelAuth.oauth"
         static let modelAuthNone = "conversation.modelAuth.none"
         static let modelAPIProviders = "conversation.modelAPIProviders"
+        static let modelSubscriptionProviders = "conversation.modelSubscriptionProviders"
         static let modelCustomProviders = "conversation.modelCustomProviders"
         static let modelClose = "conversation.modelClose"
+        static let agentClose = "conversation.agentClose"
+        static let canvasClose = "conversation.canvas.close"
+        static let sourceClose = "conversation.source.close"
         static let temporaryToggle = "conversation.temporaryToggle"
         static let temporaryEmpty = "conversation.temporaryEmpty"
         static let persistedEmpty = "conversation.persistedEmpty"
@@ -203,20 +218,46 @@ nonisolated enum A11yID {
         static let modelKeyLoginError = "conversation.modelKeyLoginError"
         static let modelKeyNotice = "conversation.modelKeyNotice"
         static let modelWebsiteAuthStatus = "conversation.modelWebsiteAuthStatus"
-        static let modelKeyField = "conversation.modelKeyField"
         static let modelKeyRemove = "conversation.modelKeyRemove"
-        static let modelKeyWebsite = "conversation.modelKeyWebsite"
         static let mentionLoading = "conversation.mention.loading"
-
-        enum HTMLFile {
-            static let dismiss = "conversation.htmlFile.dismiss"
-        }
 
         enum MarkdownFile {
             static let dismiss = "conversation.markdownFile.dismiss"
             static let edit = "conversation.markdownFile.edit"
+            static let cancel = "conversation.markdownFile.cancel"
             static let editor = "conversation.markdownFile.editor"
             static let save = "conversation.markdownFile.save"
+        }
+
+        enum Children {
+            static let chip = "conversation.children"
+            static let parent = "conversation.children.parent"
+            static func item(_ id: UUID) -> String { "conversation.children.item.\(id.uuidString)" }
+            static func open(_ id: UUID) -> String { "conversation.children.open.\(id.uuidString)" }
+            static func delete(_ id: UUID) -> String { "conversation.children.delete.\(id.uuidString)" }
+        }
+
+        enum Usage {
+            static let open = "conversation.usage.open"
+            static let sheet = "conversation.usage.sheet"
+            static let close = "conversation.usage.close"
+            static let context = "conversation.usage.context"
+            static let totals = "conversation.usage.totals"
+            static let layout = "conversation.usage.layout"
+            static let layoutUnavailable = "conversation.usage.layoutUnavailable"
+            static func layoutCategory(_ id: String) -> String { "conversation.usage.layout.\(id)" }
+        }
+
+        enum GitRepository {
+            static func chip(_ root: String) -> String { "conversation.gitRepository.\(root)" }
+            static func turnChip(_ root: String, blockID: UUID) -> String { "conversation.message.\(blockID.uuidString).gitRepository.\(root)" }
+            static let sheet = "conversation.gitRepository.sheet"
+            static let path = "conversation.gitRepository.path"
+            static func change(_ path: String) -> String { "conversation.gitRepository.change.\(path)" }
+            static let close = "conversation.gitRepository.close"
+            static let remote = "conversation.gitRepository.remote"
+            static let branch = "conversation.gitRepository.branch"
+            static let error = "conversation.gitRepository.error"
         }
 
         enum FileItem {
@@ -233,13 +274,14 @@ nonisolated enum A11yID {
             static let share = "conversation.message.share"
             static let branch = "conversation.message.branch"
             static let retry = "conversation.message.retry"
+            static let editQueued = "conversation.message.editQueued"
+            static let cancelQueued = "conversation.message.cancelQueued"
             static let contextCompaction = "conversation.contextCompacted"
             static func file(_ fileID: String) -> String { "conversation.message.file.\(fileID)" }
             static func serviceInspector(_ domain: String) -> String { "conversation.message.serviceInspector.\(domain)" }
             static func skill(_ name: String) -> String { "conversation.message.skill.\(name)" }
             static func skillResult(_ id: String, blockID: UUID) -> String { "conversation.message.skillResult.\(blockID.uuidString).\(id)" }
             static func skillDetails(_ id: String) -> String { "conversation.skillDetails.\(id)" }
-            static func schedule(_ id: String) -> String { "conversation.message.schedule.\(id)" }
             static func shoveler(_ blockId: String) -> String { "conversation.message.shoveler.\(blockId)" }
             static let videoPlay = "conversation.message.video.play"
             static let imageOpen = "conversation.message.image.open"
@@ -266,7 +308,6 @@ nonisolated enum A11yID {
             static func retryMCP(_ id: String) -> String { "conversation.attach.retryMCP.\(id)" }
             static let mcpEndpoint = "conversation.attach.mcpEndpoint"
             static func startConversation(_ domain: String) -> String { "conversation.attach.startConversation.\(domain)" }
-            static func save(_ domain: String) -> String { "conversation.attach.save.\(domain)" }
             static func service(_ domain: String) -> String { "conversation.attach.service.\(domain)" }
             static func domain(_ domain: String) -> String { "conversation.attach.domain.\(domain)" }
             static func login(_ domain: String) -> String { "conversation.attach.login.\(domain)" }
@@ -292,8 +333,6 @@ nonisolated enum A11yID {
             static func remove(_ domain: String) -> String { "conversation.attach.remove.\(domain)" }
             static func action(_ id: String) -> String { "conversation.attach.action.\(id)" }
             static func actionApproval(_ id: String) -> String { "conversation.attach.actionApproval.\(id)" }
-            static let deviceFilesAdd = "conversation.attach.deviceFiles.add"
-            static func deviceFilesRemove(_ id: String) -> String { "conversation.attach.deviceFiles.remove.\(id)" }
             static func devicePermission(_ id: String) -> String { "conversation.attach.devicePermission.\(id)" }
         }
 
@@ -301,6 +340,7 @@ nonisolated enum A11yID {
         static func composerAttachment(_ filename: String) -> String { "conversation.composerAttachment.\(filename)" }
         static func mention(_ domain: String) -> String { "conversation.mention.\(domain)" }
         static func skill(_ name: String) -> String { "conversation.skill.\(name)" }
+        static func websiteSuggestion(_ site: String) -> String { "conversation.websiteSuggestion.\(site)" }
         static func canvasExpand(_ filename: String) -> String { "conversation.canvas.expand.\(filename)" }
 
         static func permissionRequest(_ icon: String) -> String { "conversation.permissionRequest.\(icon)" }
@@ -361,7 +401,6 @@ enum A11yLabel {
     static var widenSidebar: String { L10n.string("Widen conversation history", comment: "") }
     static var narrowSidebar: String { L10n.string("Narrow conversation history", comment: "") }
     static var searchConversations: String { L10n.string("Search conversations", comment: "") }
-    static var closeConversationHistory: String { L10n.string("Close conversation history", comment: "") }
     static var scrollToBottom: String { L10n.string("Scroll to bottom", comment: "") }
     static var copyMessage: String { L10n.string("Copy message", comment: "") }
     static var shareMessage: String { L10n.string("Share message", comment: "") }
@@ -369,10 +408,6 @@ enum A11yLabel {
     static var copyCode: String { L10n.string("Copy code", comment: "") }
     static var branchMessage: String { L10n.string("Branch from this reply", comment: "") }
     static var retryMessage: String { L10n.string("Regenerate reply", comment: "") }
-    static var reloadLogs: String { L10n.string("Reload logs", comment: "") }
-    static var copyLogs: String { L10n.string("Copy logs", comment: "") }
-    static var clearLogs: String { L10n.string("Clear logs", comment: "") }
-    static var editKey: String { L10n.string("Edit API key", comment: "") }
 
     static func remove(_ name: String) -> String { String(format: L10n.string("Remove %@", comment: ""), name) }
 }

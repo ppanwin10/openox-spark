@@ -20,6 +20,7 @@ export interface ApplicationPresentationChange {
   favorite?: boolean;
   unread?: boolean;
   turns?: JsonValue[];
+  created?: string[];
 }
 const reserved = new Set(["id", "profileID", "conversationID", "identity", "agent", "model", "title", "favorite", "unread", "read", "readState", "presentation", "isFavorite", "hasUnreadResponse", "lastReadEntryID"]);
 function validate(change: ApplicationPresentationChange) {
@@ -30,6 +31,7 @@ function validate(change: ApplicationPresentationChange) {
   if (change.favorite !== undefined && typeof change.favorite !== "boolean") throw new Error("Invalid conversation favorite");
   if (change.unread !== undefined && typeof change.unread !== "boolean") throw new Error("Invalid conversation unread state");
   if (change.turns !== undefined && (!Array.isArray(change.turns) || change.turns.some(turn => !turnID(turn)))) throw new Error("Presentation turns require stable IDs");
+  if (change.created !== undefined && (!Array.isArray(change.created) || change.created.some(id => typeof id !== "string"))) throw new Error("Invalid created presentation turns");
   if (change.agent !== undefined) {
     if (!change.agent || typeof change.agent !== "object" || Object.keys(change.agent).some(key => !["model", "thinkingLevel"].includes(key))) throw new Error("Invalid application agent choices");
     if (change.agent.model != null && (!change.agent.model.modelId || typeof change.agent.model.modelId !== "string")) throw new Error("Invalid canonical model ID");
@@ -42,6 +44,39 @@ function turnID(turn: JsonValue | undefined): string | undefined {
 function presentedTurn(entry: EntryRecord): JsonValue | undefined {
   if (entry.kind !== "ox.native.presentation" && entry.kind !== "ox.native.turn") return undefined;
   return entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) ? entry.data.turn : undefined;
+}
+function objectValue(value: JsonValue | undefined): JsonObject | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+}
+function generationTexts(generations: JsonValue[]) {
+  const texts = new Map<string, string[]>();
+  for (const generation of generations) {
+    const fields = objectValue(generation);
+    const content = objectValue(fields?.assistantMessage)?.content;
+    if (typeof fields?.id !== "string" || !Array.isArray(content)) continue;
+    texts.set(fields.id, content.flatMap(block => {
+      const text = objectValue(objectValue(block)?.text)?.text;
+      return objectValue(block)?.type === "text" && typeof text === "string" ? [text] : [];
+    }));
+  }
+  return texts;
+}
+function compactTurn(turn: JsonValue): JsonValue {
+  const fields = objectValue(turn);
+  const agent = objectValue(fields?.agent);
+  if (!fields || !agent || !Array.isArray(agent.steps) || !Array.isArray(agent.generations)) return turn;
+  const texts = generationTexts(agent.generations);
+  let compacted = false;
+  const steps = agent.steps.map(step => {
+    const value = objectValue(step);
+    if (value?.type !== "text" || typeof value.text !== "string" || typeof value.generation !== "string") return step;
+    const index = texts.get(value.generation)?.indexOf(value.text) ?? -1;
+    if (index < 0) return step;
+    compacted = true;
+    const { text: _, ...rest } = value;
+    return { ...rest, generationTextIndex: index };
+  });
+  return compacted ? { ...fields, agent: { ...agent, steps } } : turn;
 }
 function isRunning(turn: JsonValue): boolean {
   const agent = turn && typeof turn === "object" && !Array.isArray(turn) ? turn.agent : undefined;
@@ -67,10 +102,99 @@ async function ledger(tx: Tx, conversationID: ConversationId) {
   const entries: EntryRecord[] = [];
   let cursor: Cursor | undefined;
   do {
-    const page = await tx.scanEntries({ conversationId: conversationID }, 100, cursor);
+    const page = await tx.scanEntries({ conversationId: conversationID }, 16, cursor);
     entries.push(...page.items); cursor = page.next;
   } while (cursor);
   return entries.reverse();
+}
+export interface ApplicationHistoryCursor {
+  before: number;
+  deferred: number[];
+}
+export interface ApplicationHistoryRequest {
+  limit?: number;
+  older?: ApplicationHistoryCursor;
+}
+const referenceDateEpochMs = 978_307_200_000;
+const queuedTurnSlackMs = 60_000;
+const queuedTurnDepth = 2;
+const turnStartSlackMs = 60_000;
+function presentedAt(entry: EntryRecord): number | undefined {
+  const turn = presentedTurn(entry);
+  const type = turn && typeof turn === "object" && !Array.isArray(turn) ? turn.type : undefined;
+  const body = typeof type === "string" && turn && typeof turn === "object" && !Array.isArray(turn) ? turn[type] : undefined;
+  const at = body && typeof body === "object" && !Array.isArray(body) ? body.at : undefined;
+  return typeof at === "number" ? at * 1000 + referenceDateEpochMs : undefined;
+}
+function userTurns(entry: EntryRecord) {
+  if (entry.kind === "pi.reset" || entry.kind === "pi.compaction") return { count: 0, startsAt: undefined };
+  const messages = (entry.model ?? []).filter(message => message.role !== "system");
+  const first = messages[0];
+  return { count: messages.filter(message => message.role === "user").length, startsAt: first?.role === "user" ? first.timestamp : undefined };
+}
+function validHistory(request: ApplicationHistoryRequest) {
+  if (request.limit !== undefined && (!Number.isInteger(request.limit) || request.limit < 1)) throw new Error("History page size must be a positive integer");
+  const older = request.older;
+  if (older !== undefined && (!Number.isSafeInteger(older.before) || !Array.isArray(older.deferred) || older.deferred.some(id => !Number.isSafeInteger(id)))) throw new Error("Invalid history cursor");
+}
+async function historyPage(tx: Tx, conversationID: ConversationId, request: ApplicationHistoryRequest) {
+  const { limit, older } = request;
+  const query = { conversationId: conversationID, ...(older ? { maxEntryId: (older.before - 1) as EntryRecord["id"] } : {}) };
+  const page: EntryRecord[] = [];
+  const slack: EntryRecord[] = [];
+  let users = 0, start: { id: number; at: number } | undefined, previousAt: number | undefined, previousTurns = 0, hasOlder = false;
+  let cursor: Cursor | undefined;
+  scan: do {
+    const scanned = await tx.scanEntries(query, 16, cursor);
+    for (const entry of scanned.items) {
+      const turns = userTurns(entry);
+      if (!start) {
+        page.push(entry);
+        users += turns.count;
+        if (limit !== undefined && turns.startsAt !== undefined && users >= limit) start = { id: entry.id, at: turns.startsAt };
+        continue;
+      }
+      if (presentedTurn(entry)) { slack.push(entry); continue; }
+      if (entry.model?.length) hasOlder = true;
+      if (turns.startsAt === undefined) continue;
+      previousAt = turns.startsAt;
+      if (++previousTurns === queuedTurnDepth) break scan;
+    }
+    cursor = scanned.next;
+  } while (cursor);
+  const carried: EntryRecord[] = [];
+  for (const id of older?.deferred ?? []) {
+    const found = await tx.scanEntries({ conversationId: conversationID, minEntryId: id as EntryRecord["id"], maxEntryId: id as EntryRecord["id"] }, 1);
+    if (found.items[0]) carried.push(found.items[0]);
+  }
+  const candidates = new Map<number, EntryRecord>();
+  for (const entry of [...page, ...slack, ...carried]) candidates.set(entry.id, entry);
+  if (!start || !hasOlder) return { entries: withoutSupersededPresentation([...candidates.values()].sort((a, b) => a.id - b.id)), older: null };
+  const cut = (previousAt ?? start.at) - queuedTurnSlackMs;
+  const deferred: number[] = [];
+  const entries = [...candidates.values()].filter(entry => {
+    const at = presentedAt(entry);
+    if (at === undefined) return true;
+    if (at < start.at + turnStartSlackMs) deferred.push(entry.id);
+    return at >= cut;
+  }).sort((a, b) => a.id - b.id);
+  return { entries: withoutSupersededPresentation(entries), older: { before: start.id, deferred: deferred.sort((a, b) => a - b) } satisfies ApplicationHistoryCursor };
+}
+async function storedTurns(tx: Tx, conversationID: ConversationId, wanted: Set<string>) {
+  const turns = new Map<string, JsonValue>();
+  let latest: number | null = null;
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanEntries({ conversationId: conversationID }, wanted.size ? 16 : 1, cursor);
+    latest ??= page.items[0]?.id ?? null;
+    for (const entry of page.items) {
+      const turn = presentedTurn(entry);
+      const key = turnID(turn);
+      if (key && wanted.has(key) && !turns.has(key)) turns.set(key, turn!);
+    }
+    cursor = turns.size < wanted.size ? page.next : undefined;
+  } while (cursor);
+  return { turns, latest };
 }
 async function presentation(tx: Tx, id: ConversationId, change: ApplicationPresentationChange, latest: number | null, visible?: boolean) {
   const state = await tx.doc(ConversationPresentation, id);
@@ -109,7 +233,7 @@ export class ApplicationPresentation {
   }
   async find(reference: ConversationReference) {
     const id = this.runtime.conversations.id(reference);
-    const { item, visible } = await this.summary(id, fields => this.runtime.index.lastMessageAt(id, fields));
+    const { item, visible } = await this.summary(id, fields => this.runtime.index.indexedAt(id, fields));
     return { item: visible ? item ?? null : null };
   }
   private async summary(id: ConversationId, lastMessageAt: (fields: JsonObject | undefined) => Promise<number | undefined>) {
@@ -177,17 +301,18 @@ export class ApplicationPresentation {
       await presentation(tx, id, { unread: false }, latest, true);
     }, context);
   }
-  async load(reference: ConversationReference) {
+  async load(reference: ConversationReference, history?: ApplicationHistoryRequest) {
+    if (history) validHistory(history);
     await this.runtime.prepareConversation(reference);
     const id = this.runtime.conversations.id(reference);
     const conversation = await this.runtime.harness.conversation(id, context);
     if (!conversation) throw new Error("Conversation not found");
-    const [state, metadata, entries] = await Promise.all([
+    const [state, metadata, loaded] = await Promise.all([
       this.runtime.conversations.metadata(reference),
       this.runtime.harness.snapshot(ConversationApplicationMetadata, id, context),
-      this.runtime.harness.commit(tx => ledger(tx, id), context),
+      this.runtime.harness.commit(async tx => history ? historyPage(tx, id, history) : { entries: withoutSupersededPresentation(await ledger(tx, id)) }, context),
     ]);
-    return { ...state, metadata: metadata?.fields ?? {}, entries: withoutSupersededPresentation(entries) };
+    return { ...state, metadata: metadata?.fields ?? {}, ...loaded };
   }
   async save(reference: ConversationReference, change: ApplicationPresentationChange) {
     validate(change);
@@ -198,23 +323,20 @@ export class ApplicationPresentation {
     if (!conversation) throw new Error("Conversation not found");
     await conversation.commit(async tx => {
       if (frozen.agent) await this.agentChange(tx, id, frozen.agent, true);
-      const entries = await ledger(tx, id);
-      const turns = new Map<string, JsonValue>();
-      for (const entry of entries) {
-        const turn = presentedTurn(entry);
-        const key = turnID(turn);
-        if (key) turns.set(key, turn!);
-      }
-      let latest = entries.at(-1)?.id ?? null;
+      const created = new Set(frozen.created ?? []);
+      const found = await storedTurns(tx, id, new Set((frozen.turns ?? []).map(turn => turnID(turn)!).filter(key => !created.has(key))));
+      const turns = found.turns;
+      let latest = found.latest;
       for (const turn of frozen.turns ?? []) {
         const key = turnID(turn)!;
-        const stored = turns.get(key), encoded = canonicalJSON(turn);
+        const compact = compactTurn(turn);
+        const stored = turns.get(key), encoded = canonicalJSON(compact);
         if (stored !== undefined) {
-          const previous = canonicalJSON(stored);
+          const previous = canonicalJSON(compactTurn(stored));
           if (previous === encoded || (isRunning(turn) && encoded.length < previous.length * 2)) continue;
         }
-        latest = (await tx.appendEntry(id, { kind: "ox.native.presentation", data: { turn } })).id;
-        turns.set(key, turn);
+        latest = (await tx.appendEntry(id, { kind: "ox.native.presentation", data: { turn: compact } })).id;
+        turns.set(key, compact);
       }
       await presentation(tx, id, frozen, latest);
     }, context);
@@ -232,5 +354,6 @@ export class ApplicationPresentation {
     }, context);
     await conversation.abort(context);
     await this.runtime.files.deleteConversation(id);
+    await this.runtime.search.remove(id);
   }
 }

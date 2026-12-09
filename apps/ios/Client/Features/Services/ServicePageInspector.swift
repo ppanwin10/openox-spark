@@ -8,7 +8,7 @@ struct ServicePageInspector: View {
     var handoff: ServiceHandoffSession? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var page: WebPage?
-    @State private var servicePage: Service.ServiceWebPage?
+    @State private var servicePage: BrowserSession?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -62,7 +62,7 @@ struct ServicePageInspector: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden()
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .topBarLeading) {
                 SheetDismissToolbarButton(accessibilityIdentifier: A11yID.ServiceInspector.close) { dismiss() }
             }
         }

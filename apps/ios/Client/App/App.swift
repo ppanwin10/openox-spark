@@ -1,7 +1,10 @@
 import SwiftUI
+import UserNotifications
 
 @main
 struct OxApp: App {
+    @UIApplicationDelegateAdaptor private var delegate: OxAppDelegate
+
     init() {
         #if DEBUG && targetEnvironment(simulator)
         DeviceTemplate.preparePreferences()
@@ -9,8 +12,7 @@ struct OxApp: App {
         #if DEBUG
         guard !OxDemoLaunch.enabled && !OxAppStoreScreenshotLaunch.enabled else { return }
         #endif
-        _ = IOSHost.shared
-        ScheduleScheduler.shared.register()
+        _ = IOSProfileRuntime.shared
     }
 
     var body: some Scene {
@@ -60,26 +62,18 @@ private struct OxApplicationView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var skillImports = SkillImportCoordinator()
     @State private var conversationImports = ConversationImportCoordinator()
-    @State private var serviceImports = ServiceImportCoordinator(manager: IOSHost.shared.services)
+    @State private var serviceImports = ServiceImportCoordinator(manager: IOSProfileRuntime.shared.services)
     @State private var presentations = AppPresentationCoordinator.shared
-    @State private var hostAccess: HostAccess
+    @State private var connectionAccess: ConnectionAccess
     private let client: OxClient
-    @State private var webSocketTransport: WebSocketOxHostTransport
-    @State private var showingHostConnections = false
-    @State private var receivedHostInvitation: String?
-    @State private var hostModeNotice: String?
-    @State private var confirmingConnectionReset = false
-
-    private var usesEmbeddedHost: Bool {
-        hostAccess.configurationError == nil && hostAccess.selection == .local
-    }
+    @State private var profileServer: ProfileServer
 
     init() {
-        let host = IOSHost.shared
-        let access = HostAccess()
-        _hostAccess = State(initialValue: access)
-        client = OxClient(host: host)
-        _webSocketTransport = State(initialValue: WebSocketOxHostTransport(host: host, access: access))
+        let runtime = IOSProfileRuntime.shared
+        let access = ConnectionAccess()
+        _connectionAccess = State(initialValue: access)
+        client = OxClient(runtime: runtime)
+        _profileServer = State(initialValue: ProfileServer(runtime: runtime, access: access))
         AppRegion.shared.start()
         Log.app.info("Device.launch id=\(Device.id) internal=\(Device.isInternal)")
         PerfMonitor.shared.start()
@@ -92,18 +86,9 @@ private struct OxApplicationView: View {
                 value.apply()
             }
             .environment(client.services)
-            .environment(hostAccess)
-            .environment(\.locale, AppLocale.shared.locale)
+            .environment(connectionAccess)
+            .environment(\.webPageOverlay) { AnyView(BrowserDownloadsBar(page: $0)) }
             .onOpenURL { url in
-                if url.fragment?.hasPrefix("/pair/") == true {
-                    receivedHostInvitation = url.absoluteString
-                    showingHostConnections = true
-                    return
-                }
-                guard usesEmbeddedHost else {
-                    hostModeNotice = L10n.string("Open links and import files from the selected Host's workspace. This action was not sent to the phone's Host.")
-                    return
-                }
                 if case .web = ConversationLinkDestination(url) {
                     incomingWebLink = .pending(url)
                     Log.ui.info("Browser.externalLink received url=\(LogPrivacy.url(url.absoluteString))")
@@ -121,7 +106,7 @@ private struct OxApplicationView: View {
                 }
             }
             .sheet(isPresented: Binding(
-                get: { usesEmbeddedHost && serviceImports.proposal != nil && client.services.repositoryState == .ready },
+                get: { serviceImports.proposal != nil && client.services.repositoryState == .ready },
                 set: { if !$0 { serviceImports.dismissProposal() } }
             )) {
                 if let proposal = serviceImports.proposal {
@@ -156,24 +141,17 @@ private struct OxApplicationView: View {
             .sheet(item: whatsNewPresentation) { presentation in
                 WhatsNewView(releases: presentation.releases, onDone: finishWhatsNew)
             }
-            .sheet(isPresented: $showingHostConnections, onDismiss: { receivedHostInvitation = nil }) {
-                HostConnectionsSheet(invitation: receivedHostInvitation)
-            }
-            .alert("Host Workspace", isPresented: Binding(get: { hostModeNotice != nil }, set: { if !$0 { hostModeNotice = nil } })) {
-                Button("OK", role: .cancel) { hostModeNotice = nil }
-            } message: { Text(hostModeNotice ?? "") }
-            .confirmationDialog("Reset Host connections?", isPresented: $confirmingConnectionReset, titleVisibility: .visible) {
-                Button("Reset connections", role: .destructive) { hostAccess.resetConfiguration() }
-                    .accessibilityIdentifier("settings.host.reset.confirm")
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Keep the original settings as a recovery copy and explicitly return to this device. No Host files or conversations are deleted.")
-            }
             .task(id: canPresentWhatsNew) {
                 guard canPresentWhatsNew, case .waiting = whatsNewLaunch else { return }
+                guard WhatsNew.isUnseen(since: appState.value.whatsNewSeenVersion) else {
+                    whatsNewLaunch = .finished
+                    return
+                }
                 do { try await client.prepare() } catch { return }
                 guard !Task.isCancelled, canPresentWhatsNew, case .waiting = whatsNewLaunch else { return }
-                let releases = WhatsNew.unseen(since: appState.value.whatsNewSeenVersion)
+                let catalog = await WhatsNew.load()
+                guard !Task.isCancelled, canPresentWhatsNew, case .waiting = whatsNewLaunch else { return }
+                let releases = WhatsNew.unseen(catalog ?? [], since: appState.value.whatsNewSeenVersion)
                 guard !releases.isEmpty else {
                     whatsNewLaunch = .finished
                     return
@@ -200,26 +178,17 @@ private struct OxApplicationView: View {
             }
             .task { await AppRegion.shared.refresh() }
             .onChange(of: scenePhase, initial: true) { _, phase in
-                webSocketTransport.reconcile()
+                profileServer.reconcile()
                 guard phase == .active else { return }
                 appearance.apply()
-                guard usesEmbeddedHost else { return }
                 Task {
                     do {
                         try await client.prepare()
-                        webSocketTransport.reconcile()
+                        profileServer.reconcile()
                     } catch {
-                        Log.app.warning("OxHost transport unavailable: preparation failed")
+                        Log.app.warning("ProfileRuntime transport unavailable: preparation failed")
                     }
                     await AppRegion.shared.refresh()
-                    await ScheduleScheduler.shared.refresh()
-                }
-            }
-            .onChange(of: usesEmbeddedHost) { _, local in
-                guard local, scenePhase == .active else { return }
-                Task {
-                    do { try await client.prepare(); webSocketTransport.reconcile() }
-                    catch { Log.app.warning("Embedded Host preparation failed after explicit selection") }
                 }
             }
     }
@@ -231,7 +200,7 @@ private struct OxApplicationView: View {
     }
 
     private var isIdle: Bool {
-        usesEmbeddedHost && onboarded && scenePhase == .active && !StorageRoot.shared.isBusy
+        onboarded && scenePhase == .active && !StorageRoot.shared.isBusy
             && serviceImports.proposal == nil && serviceImports.errorMessage == nil
             && serviceImports.importedDomain == nil
             && skillImports.proposal == nil && skillImports.errorMessage == nil
@@ -268,20 +237,7 @@ private struct OxApplicationView: View {
 
     @ViewBuilder
     private var appContent: some View {
-        if let error = hostAccess.configurationError {
-            ContentUnavailableView {
-                Label("Couldn't Read Host Connections", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(verbatim: error)
-                Text("No workspace was selected automatically. Retry, or reset the connection settings explicitly.")
-            } actions: {
-                Button("Try Again") { hostAccess.reloadConfiguration() }.accessibilityIdentifier("settings.host.reload")
-                Button("Reset connections", role: .destructive) { confirmingConnectionReset = true }.accessibilityIdentifier("settings.host.reset")
-            }
-        } else if let remote = hostAccess.selectedRemoteHost {
-            HostWorkspaceView(host: remote)
-                .id("\(remote.endpoint.absoluteString)|\(remote.workspaceURL?.absoluteString ?? "invalid")|\(remote.caFingerprint ?? "")|\(hostAccess.workspaceRevision)")
-        } else if onboarded {
+        if onboarded {
             RootView(client: client, skillImports: skillImports, conversationImports: conversationImports)
         } else {
             OnboardingView {
@@ -294,5 +250,23 @@ private struct OxApplicationView: View {
                 catch { Log.app.error("Onboarding.save failed error=\(error.localizedDescription)") }
             }
         }
+    }
+}
+
+final class OxAppDelegate: NSObject, UIApplicationDelegate {
+    private let notifications = NotificationResponder()
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = notifications
+        PushRegistration.shared.start()
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        PushRegistration.shared.received(token: deviceToken)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        PushRegistration.shared.failed(error)
     }
 }

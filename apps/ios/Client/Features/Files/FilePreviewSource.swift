@@ -197,3 +197,16 @@ struct FileShareButton<Label: View>: View {
         .disabled(!source.canShare)
     }
 }
+
+struct FileShareToolbarButton: View {
+    let file: FileItem
+    let scope: ProfileScope?
+
+    var body: some View {
+        FileShareButton(file: file, scope: scope) {
+            Image(systemName: "square.and.arrow.up")
+        }
+        .accessibilityLabel(A11yLabel.shareFile)
+        .accessibilityIdentifier(A11yID.Files.share(file.id))
+    }
+}

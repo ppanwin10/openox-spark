@@ -1,0 +1,1869 @@
+[
+  {
+    "definition": {
+      "api": "openai-responses",
+      "auth": {
+        "adapter": "chatgpt",
+        "kind": "custom"
+      },
+      "id": "chatgpt",
+      "models": [],
+      "name": "ChatGPT",
+      "options": {
+        "sessionHeader": "x-session-id",
+        "streaming": "websocket-with-sse-fallback"
+      },
+      "url": "https://api.openai.com/v1/"
+    },
+    "discovery": {
+      "catalog": "openai",
+      "format": "chatgpt",
+      "rules": [
+        {
+          "match": "*",
+          "outputTokens": 16384
+        },
+        {
+          "match": "gpt-5.4",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "gpt-5.4-mini",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "gpt-5.4-pro",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "gpt-5.5",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "gpt-5.6-*",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "gpt-6-*",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "gpt-6.1-*",
+          "options": {
+            "systemUpdates": true
+          }
+        }
+      ]
+    },
+    "legacyCredentialID": "chatgpt",
+    "legacyID": "chatgpt",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/openai/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://chatgpt.com/codex"
+    }
+  },
+  {
+    "definition": {
+      "api": "gemini-generate-content",
+      "auth": {
+        "header": "x-goog-api-key",
+        "kind": "api-key"
+      },
+      "id": "gemini",
+      "models": [],
+      "name": "Gemini API",
+      "url": "https://generativelanguage.googleapis.com/v1beta"
+    },
+    "discovery": {
+      "catalog": "google",
+      "format": "gemini"
+    },
+    "legacyCredentialID": "gemini",
+    "legacyID": "gemini",
+    "presentation": {
+      "authNotice": "Gemini's free tier is available for eligible models with usage limits. Google may use free-tier prompts and responses to improve its products.",
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/gemini/favicon.png",
+      "inferenceLocation": "remote",
+      "offer": {
+        "priority": 1,
+        "regions": [
+          "global",
+          "china"
+        ],
+        "summary": "API key · Free tier"
+      },
+      "regions": [
+        "global"
+      ],
+      "website": "https://aistudio.google.com/apikey"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-responses",
+      "auth": {
+        "adapter": "github-copilot",
+        "kind": "custom"
+      },
+      "id": "github-copilot",
+      "models": [],
+      "name": "GitHub Copilot",
+      "url": "https://api.githubcopilot.com"
+    },
+    "discovery": {
+      "catalog": "github-copilot",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "github-copilot",
+    "legacyID": "github-copilot",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/github-copilot/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://github.com/features/copilot"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "opencode-go",
+      "models": [],
+      "name": "OpenCode Go",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "provider-default"
+      },
+      "url": "https://opencode.ai/zen/go/v1"
+    },
+    "discovery": {
+      "catalog": "opencode-go",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "opencode-go",
+    "legacyID": "opencode-go",
+    "presentation": {
+      "credentialKind": "subscription-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/opencode/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://opencode.ai/go"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "qwen-coding-plan:global",
+      "models": [],
+      "name": "Qwen Coding Plan",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": true,
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "disable-qwen"
+      },
+      "url": "https://coding-intl.dashscope.aliyuncs.com/v1"
+    },
+    "discovery": {
+      "catalog": "alibaba-coding-plan",
+      "format": "openai"
+    },
+    "legacyCredentialID": "qwen-coding-plan",
+    "legacyID": "qwen-coding-plan",
+    "legacyRegion": "global",
+    "presentation": {
+      "credentialKind": "subscription-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/qwen/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://modelstudio.console.alibabacloud.com/coding-plan"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "qwen-coding-plan:china",
+      "models": [],
+      "name": "Qwen Coding Plan",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": true,
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "disable-qwen"
+      },
+      "url": "https://coding.dashscope.aliyuncs.com/v1"
+    },
+    "discovery": {
+      "catalog": "alibaba-coding-plan-cn",
+      "format": "openai"
+    },
+    "legacyCredentialID": "qwen-coding-plan:china",
+    "legacyID": "qwen-coding-plan",
+    "legacyRegion": "china",
+    "presentation": {
+      "credentialKind": "subscription-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/qwen/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "china"
+      ],
+      "website": "https://bailian.console.aliyun.com/?tab=model#/efm/coding_plan"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "minimax-token-plan:global",
+      "models": [],
+      "name": "MiniMax Token Plan",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "extraBody": {
+          "reasoning_split": true
+        },
+        "maxTokensField": "max_completion_tokens",
+        "reasoningFormat": "disable-thinking"
+      },
+      "url": "https://api.minimax.io/v1"
+    },
+    "discovery": {
+      "catalog": "minimax-coding-plan",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        }
+      ]
+    },
+    "legacyCredentialID": "minimax-token-plan",
+    "legacyID": "minimax-token-plan",
+    "legacyRegion": "global",
+    "presentation": {
+      "credentialKind": "subscription-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/minimax/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://platform.minimax.io/subscribe/coding-plan"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "minimax-token-plan:china",
+      "models": [],
+      "name": "MiniMax Token Plan",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "extraBody": {
+          "reasoning_split": true
+        },
+        "maxTokensField": "max_completion_tokens",
+        "reasoningFormat": "disable-thinking"
+      },
+      "url": "https://api.minimaxi.com/v1"
+    },
+    "discovery": {
+      "catalog": "minimax-cn-coding-plan",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        }
+      ]
+    },
+    "legacyCredentialID": "minimax-token-plan:china",
+    "legacyID": "minimax-token-plan",
+    "legacyRegion": "china",
+    "presentation": {
+      "credentialKind": "subscription-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/minimax/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "china"
+      ],
+      "website": "https://platform.minimaxi.com/subscribe/coding-plan"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "adapter": "openrouter",
+        "kind": "custom"
+      },
+      "id": "openrouter",
+      "models": [],
+      "name": "OpenRouter API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "extraBody": {
+          "provider": {
+            "sort": "latency"
+          }
+        },
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "reasoning_object"
+      },
+      "url": "https://openrouter.ai/api/v1"
+    },
+    "discovery": {
+      "catalog": "openrouter",
+      "format": "openai",
+      "rules": [
+        {
+          "exclude": true,
+          "match": "*:batch"
+        },
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "openrouter",
+    "legacyID": "openrouter",
+    "presentation": {
+      "authNotice": "The Free Models Router automatically chooses a compatible model at no token charge. Availability and rate limits can vary. Other OpenRouter models may charge your account.",
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/openrouter/favicon.png",
+      "inferenceLocation": "remote",
+      "offer": {
+        "priority": 0,
+        "regions": [
+          "china",
+          "global"
+        ],
+        "summary": "OAuth · Free Models Router"
+      },
+      "regions": [
+        "global"
+      ],
+      "website": "https://openrouter.ai/settings/keys"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "ark:global",
+      "models": [],
+      "name": "BytePlus ModelArk API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "provider-default"
+      },
+      "url": "https://ark.ap-southeast.bytepluses.com/api/v3"
+    },
+    "discovery": {
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        }
+      ]
+    },
+    "legacyCredentialID": "ark",
+    "legacyID": "ark",
+    "legacyRegion": "global",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/byteplus/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://console.byteplus.com/ark/region:ark+ap-southeast-1/apikey"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "ark:china",
+      "models": [],
+      "name": "Volcengine Ark API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "provider-default"
+      },
+      "url": "https://ark.cn-beijing.volces.com/api/v3"
+    },
+    "discovery": {
+      "catalog": "volcengine",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        }
+      ]
+    },
+    "legacyCredentialID": "ark:china",
+    "legacyID": "ark",
+    "legacyRegion": "china",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/volcengine/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "china"
+      ],
+      "website": "https://console.volcengine.com/ark/region:ark+cn-beijing/apikey"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-responses",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "openai",
+      "models": [],
+      "name": "OpenAI API",
+      "options": {
+        "reasoningEffort": "none"
+      },
+      "url": "https://api.openai.com/v1"
+    },
+    "discovery": {
+      "catalog": "openai",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "gpt-5.4",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "gpt-5.4-mini",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "gpt-5.4-pro",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "gpt-5.5",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "gpt-5.6-*",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "gpt-6-*",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "gpt-6.1-*",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "openai",
+    "legacyID": "openai",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/openai/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://platform.openai.com/api-keys"
+    }
+  },
+  {
+    "definition": {
+      "api": "anthropic-messages",
+      "auth": {
+        "header": "x-api-key",
+        "kind": "api-key"
+      },
+      "id": "anthropic",
+      "models": [],
+      "name": "Anthropic API",
+      "url": "https://api.anthropic.com/v1/"
+    },
+    "discovery": {
+      "catalog": "anthropic",
+      "format": "anthropic",
+      "rules": [
+        {
+          "match": "claude-fable-5",
+          "options": {
+            "adaptiveThinking": true,
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-fable-5-1",
+          "options": {
+            "adaptiveThinking": true,
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-haiku-5-5",
+          "options": {
+            "adaptiveThinking": true,
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-opus-5",
+          "options": {
+            "adaptiveThinking": true,
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-opus-5-5",
+          "options": {
+            "adaptiveThinking": true,
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-sonnet-5-5",
+          "options": {
+            "adaptiveThinking": true,
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-opus-4-8",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-sonnet-5*",
+          "options": {
+            "adaptiveThinking": true
+          }
+        },
+        {
+          "match": "claude-opus-5*",
+          "options": {
+            "adaptiveThinking": true
+          }
+        },
+        {
+          "match": "claude-fable-5*",
+          "options": {
+            "adaptiveThinking": true
+          }
+        },
+        {
+          "match": "claude-haiku-5*",
+          "options": {
+            "adaptiveThinking": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "anthropic",
+    "legacyID": "anthropic",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/anthropic/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://console.anthropic.com/settings/keys"
+    }
+  },
+  {
+    "definition": {
+      "api": "anthropic-messages",
+      "auth": {
+        "authorizeParams": {
+          "code": "true"
+        },
+        "authorizeURL": "https://claude.ai/oauth/authorize",
+        "clientID": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+        "flow": "authorization-code",
+        "kind": "oauth",
+        "redirectURI": "http://localhost:53692/callback",
+        "requestEncoding": "json",
+        "scopes": [
+          "org:create_api_key",
+          "user:profile",
+          "user:inference",
+          "user:sessions:claude_code",
+          "user:mcp_servers",
+          "user:file_upload"
+        ],
+        "tokenURL": "https://platform.claude.com/v1/oauth/token"
+      },
+      "id": "claude-subscription",
+      "models": [],
+      "name": "Claude Pro/Max",
+      "options": {
+        "beta": [
+          "claude-code-20250219",
+          "oauth-2025-04-20"
+        ],
+        "headers": {
+          "User-Agent": "claude-cli/2.1.280",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "x-app": "cli"
+        }
+      },
+      "url": "https://api.anthropic.com/v1/"
+    },
+    "discovery": {
+      "catalog": "anthropic",
+      "format": "anthropic",
+      "rules": [
+        {
+          "match": "claude-fable-5",
+          "options": {
+            "adaptiveThinking": true,
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-fable-5-1",
+          "options": {
+            "adaptiveThinking": true,
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-haiku-5-5",
+          "options": {
+            "adaptiveThinking": true,
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-opus-5",
+          "options": {
+            "adaptiveThinking": true,
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-opus-5-5",
+          "options": {
+            "adaptiveThinking": true,
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-sonnet-5-5",
+          "options": {
+            "adaptiveThinking": true,
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-opus-4-8",
+          "options": {
+            "systemUpdates": true
+          }
+        },
+        {
+          "match": "claude-sonnet-5*",
+          "options": {
+            "adaptiveThinking": true
+          }
+        },
+        {
+          "match": "claude-opus-5*",
+          "options": {
+            "adaptiveThinking": true
+          }
+        },
+        {
+          "match": "claude-fable-5*",
+          "options": {
+            "adaptiveThinking": true
+          }
+        },
+        {
+          "match": "claude-haiku-5*",
+          "options": {
+            "adaptiveThinking": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "claude-subscription",
+    "legacyID": "claude-subscription",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/anthropic/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://claude.ai/upgrade"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-responses",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "amazon-bedrock:responses",
+      "models": [
+        {
+          "contextTokens": 272000,
+          "id": "gpt-6-sol",
+          "input": [
+            "image",
+            "pdf",
+            "text"
+          ],
+          "name": "GPT-6 Sol",
+          "output": [
+            "text"
+          ],
+          "outputTokens": 16384,
+          "reasoningEfforts": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "wireID": "openai.gpt-6-sol"
+        },
+        {
+          "contextTokens": 272000,
+          "id": "gpt-6-astra",
+          "input": [
+            "image",
+            "pdf",
+            "text"
+          ],
+          "name": "GPT-6 Astra",
+          "output": [
+            "text"
+          ],
+          "outputTokens": 16384,
+          "reasoningEfforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "wireID": "openai.gpt-6-astra"
+        },
+        {
+          "contextTokens": 272000,
+          "id": "gpt-6-luna",
+          "input": [
+            "image",
+            "pdf",
+            "text"
+          ],
+          "name": "GPT-6 Luna",
+          "output": [
+            "text"
+          ],
+          "outputTokens": 16384,
+          "reasoningEfforts": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "wireID": "openai.gpt-6-luna"
+        }
+      ],
+      "name": "Amazon Bedrock API · Responses",
+      "url": "https://bedrock-mantle.us-east-1.api.aws/openai/v1"
+    },
+    "legacyCredentialID": "amazon-bedrock",
+    "legacyID": "amazon-bedrock",
+    "presentation": {
+      "authNotice": "Ox connects to Amazon Bedrock in US East (N. Virginia). Use a Bedrock API key that can access these models in us-east-1.",
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/amazon-bedrock/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://console.aws.amazon.com/bedrock/home?region=us-east-1#/api-keys"
+    }
+  },
+  {
+    "definition": {
+      "api": "anthropic-messages",
+      "auth": {
+        "header": "x-api-key",
+        "kind": "api-key"
+      },
+      "id": "amazon-bedrock:messages",
+      "models": [
+        {
+          "contextTokens": 1000000,
+          "id": "claude-sonnet-5",
+          "input": [
+            "image",
+            "pdf",
+            "text"
+          ],
+          "name": "Claude Sonnet 5",
+          "options": {
+            "adaptiveThinking": true
+          },
+          "output": [
+            "text"
+          ],
+          "outputTokens": 16384,
+          "reasoningEfforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "wireID": "anthropic.claude-sonnet-5"
+        },
+        {
+          "contextTokens": 1000000,
+          "id": "claude-opus-5-5",
+          "input": [
+            "image",
+            "pdf",
+            "text"
+          ],
+          "name": "Claude Opus 5.5",
+          "options": {
+            "adaptiveThinking": true
+          },
+          "output": [
+            "text"
+          ],
+          "outputTokens": 16384,
+          "reasoningEfforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "wireID": "anthropic.claude-opus-5-5"
+        },
+        {
+          "contextTokens": 1000000,
+          "id": "claude-fable-5-1",
+          "input": [
+            "image",
+            "pdf",
+            "text"
+          ],
+          "name": "Claude Fable 5.1",
+          "options": {
+            "adaptiveThinking": true
+          },
+          "output": [
+            "text"
+          ],
+          "outputTokens": 16384,
+          "reasoningEfforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "wireID": "anthropic.claude-fable-5-1"
+        },
+        {
+          "contextTokens": 200000,
+          "id": "claude-haiku-4.5",
+          "input": [
+            "image",
+            "pdf",
+            "text"
+          ],
+          "name": "Claude Haiku 4.5",
+          "output": [
+            "text"
+          ],
+          "outputTokens": 16384,
+          "wireID": "anthropic.claude-haiku-4-5-20251001-v1:0"
+        }
+      ],
+      "name": "Amazon Bedrock API · Messages",
+      "url": "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/"
+    },
+    "legacyCredentialID": "amazon-bedrock",
+    "legacyID": "amazon-bedrock",
+    "presentation": {
+      "authNotice": "Ox connects to Amazon Bedrock in US East (N. Virginia). Use a Bedrock API key that can access these models in us-east-1.",
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/amazon-bedrock/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://console.aws.amazon.com/bedrock/home?region=us-east-1#/api-keys"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-responses",
+      "auth": {
+        "adapter": "xai",
+        "kind": "custom"
+      },
+      "id": "xai",
+      "models": [],
+      "name": "xAI API",
+      "url": "https://api.x.ai/v1"
+    },
+    "discovery": {
+      "catalog": "xai",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "xai",
+    "legacyID": "xai",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/xai/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://console.x.ai/team/default/api-keys"
+    }
+  },
+  {
+    "definition": {
+      "api": "anthropic-messages",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "kimi-coding:global",
+      "models": [],
+      "name": "Kimi For Coding",
+      "options": {
+        "headers": {
+          "User-Agent": "Ox/iOS"
+        }
+      },
+      "url": "https://api.kimi.ai/coding"
+    },
+    "discovery": {
+      "catalog": "kimi-code-plan-global",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "kimi-coding:global",
+    "legacyID": "kimi-coding:global",
+    "presentation": {
+      "credentialKind": "subscription-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/kimi/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://www.kimi.ai/code/console"
+    }
+  },
+  {
+    "definition": {
+      "api": "anthropic-messages",
+      "auth": {
+        "clientID": "17e5f671-d194-4dfb-9706-5516cb48c098",
+        "deviceAuthorizationURL": "https://auth.kimi.com/api/oauth/device_authorization",
+        "flow": "device-code",
+        "kind": "oauth",
+        "tokenURL": "https://auth.kimi.com/api/oauth/token"
+      },
+      "id": "kimi-coding",
+      "models": [],
+      "name": "Kimi For Coding",
+      "options": {
+        "headers": {
+          "User-Agent": "Ox/iOS"
+        }
+      },
+      "url": "https://api.kimi.com/coding"
+    },
+    "discovery": {
+      "catalog": "kimi-code-plan-cn",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "kimi-coding",
+    "legacyID": "kimi-coding",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/kimi/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "china"
+      ],
+      "website": "https://www.kimi.com/code"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "zai-coding-plan:global",
+      "models": [],
+      "name": "Z.AI Coding Plan",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningEffort": "low",
+        "reasoningFormat": "reasoning_effort"
+      },
+      "url": "https://api.z.ai/api/coding/paas/v4"
+    },
+    "discovery": {
+      "catalog": "zai-coding-plan",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "zai-coding-plan",
+    "legacyID": "zai-coding-plan",
+    "legacyRegion": "global",
+    "presentation": {
+      "credentialKind": "subscription-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/zai/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://z.ai/subscribe"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "zai-coding-plan:china",
+      "models": [],
+      "name": "Z.AI Coding Plan",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningEffort": "low",
+        "reasoningFormat": "reasoning_effort"
+      },
+      "url": "https://open.bigmodel.cn/api/coding/paas/v4"
+    },
+    "discovery": {
+      "catalog": "zhipuai-coding-plan",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "zai-coding-plan:china",
+    "legacyID": "zai-coding-plan",
+    "legacyRegion": "china",
+    "presentation": {
+      "credentialKind": "subscription-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/zai/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "china"
+      ],
+      "website": "https://open.bigmodel.cn/glm-coding"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "mistral",
+      "models": [],
+      "name": "Mistral API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningEffort": "none",
+        "reasoningFormat": "reasoning_effort"
+      },
+      "url": "https://api.mistral.ai/v1"
+    },
+    "discovery": {
+      "catalog": "mistral",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "mistral",
+    "legacyID": "mistral",
+    "presentation": {
+      "authNotice": "Mistral Free mode includes limited API usage without a credit card. Usage and rate limits apply.",
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/mistral/favicon.png",
+      "inferenceLocation": "remote",
+      "offer": {
+        "priority": 2,
+        "regions": [
+          "china",
+          "global"
+        ],
+        "summary": "API key · Free mode"
+      },
+      "regions": [
+        "global"
+      ],
+      "website": "https://console.mistral.ai/api-keys"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "kimi:global",
+      "models": [],
+      "name": "Kimi API",
+      "options": {
+        "cacheRouting": "prompt_cache_key",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_completion_tokens",
+        "reasoningEffort": "low",
+        "reasoningFormat": "reasoning_effort"
+      },
+      "url": "https://api.moonshot.ai/v1"
+    },
+    "discovery": {
+      "catalog": "moonshotai",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "kimi",
+    "legacyID": "kimi",
+    "legacyRegion": "global",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/kimi/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://platform.kimi.ai/console/api-keys"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "kimi:china",
+      "models": [],
+      "name": "Kimi API",
+      "options": {
+        "cacheRouting": "prompt_cache_key",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_completion_tokens",
+        "reasoningEffort": "low",
+        "reasoningFormat": "reasoning_effort"
+      },
+      "url": "https://api.moonshot.cn/v1"
+    },
+    "discovery": {
+      "catalog": "moonshotai-cn",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "kimi:china",
+    "legacyID": "kimi",
+    "legacyRegion": "china",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/kimi/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "china"
+      ],
+      "website": "https://platform.moonshot.cn/console/api-keys"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "deepseek",
+      "models": [],
+      "name": "DeepSeek API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "disable-thinking"
+      },
+      "url": "https://api.deepseek.com/v1"
+    },
+    "discovery": {
+      "catalog": "deepseek",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "deepseek",
+    "legacyID": "deepseek",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/deepseek/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global",
+        "china"
+      ],
+      "website": "https://platform.deepseek.com/api_keys"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "zai:global",
+      "models": [],
+      "name": "Z.ai (GLM) API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningEffort": "low",
+        "reasoningFormat": "reasoning_effort"
+      },
+      "url": "https://api.z.ai/api/paas/v4"
+    },
+    "discovery": {
+      "catalog": "zai",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "zai",
+    "legacyID": "zai",
+    "legacyRegion": "global",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/zai/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://z.ai/manage-apikey/apikey-list"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "zai:china",
+      "models": [],
+      "name": "Z.ai (GLM) API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningEffort": "low",
+        "reasoningFormat": "reasoning_effort"
+      },
+      "url": "https://open.bigmodel.cn/api/paas/v4"
+    },
+    "discovery": {
+      "catalog": "zhipuai",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "zai:china",
+    "legacyID": "zai",
+    "legacyRegion": "china",
+    "presentation": {
+      "authNotice": "GLM-4.7 Flash is free. Other Z.AI models may charge your account. Usage and rate limits apply.",
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/zai/favicon.png",
+      "inferenceLocation": "remote",
+      "offer": {
+        "priority": 0,
+        "regions": [
+          "china"
+        ],
+        "summary": "API key · Free GLM-4.7 Flash"
+      },
+      "regions": [
+        "china"
+      ],
+      "website": "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "qwen:global",
+      "models": [],
+      "name": "Qwen API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": true,
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "disable-qwen"
+      },
+      "url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    },
+    "discovery": {
+      "catalog": "alibaba",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "outputTokens": 8192
+        }
+      ]
+    },
+    "legacyCredentialID": "qwen",
+    "legacyID": "qwen",
+    "legacyRegion": "global",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/qwen/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "global"
+      ],
+      "website": "https://modelstudio.console.alibabacloud.com/?tab=model#/api-key"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "qwen:china",
+      "models": [],
+      "name": "Qwen API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": true,
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "disable-qwen"
+      },
+      "url": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    },
+    "discovery": {
+      "catalog": "alibaba-cn",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "outputTokens": 8192
+        }
+      ]
+    },
+    "legacyCredentialID": "qwen:china",
+    "legacyID": "qwen",
+    "legacyRegion": "china",
+    "presentation": {
+      "authNotice": "New Model Studio accounts receive time-limited free quotas on eligible models. Free quotas expire after 90 days. Verified accounts may be charged after quotas are exhausted unless stop-when-free-quota-ends is enabled.",
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/qwen/favicon.png",
+      "inferenceLocation": "remote",
+      "offer": {
+        "priority": 2,
+        "regions": [
+          "china"
+        ],
+        "summary": "API key · 90-day free trial"
+      },
+      "regions": [
+        "china"
+      ],
+      "website": "https://bailian.console.aliyun.com/?tab=model#/api-key"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "minimax:china",
+      "models": [],
+      "name": "MiniMax API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "extraBody": {
+          "reasoning_split": true
+        },
+        "maxTokensField": "max_completion_tokens",
+        "reasoningFormat": "disable-thinking"
+      },
+      "url": "https://api.minimaxi.com/v1"
+    },
+    "discovery": {
+      "catalog": "minimax-cn",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "minimax:china",
+    "legacyID": "minimax",
+    "legacyRegion": "china",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/minimax/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "china"
+      ],
+      "website": "https://platform.minimaxi.com/user-center/basic-information/interface-key"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "stepfun",
+      "models": [],
+      "name": "StepFun API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "provider-default"
+      },
+      "url": "https://api.stepfun.com/v1"
+    },
+    "discovery": {
+      "catalog": "stepfun",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "stepfun",
+    "legacyID": "stepfun",
+    "presentation": {
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/stepfun/favicon.png",
+      "inferenceLocation": "remote",
+      "regions": [
+        "china"
+      ],
+      "website": "https://platform.stepfun.com/interface-key"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "siliconflow",
+      "models": [],
+      "name": "SiliconFlow API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "provider-default"
+      },
+      "url": "https://api.siliconflow.cn/v1"
+    },
+    "discovery": {
+      "catalog": "siliconflow-cn",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "siliconflow",
+    "legacyID": "siliconflow",
+    "presentation": {
+      "authNotice": "Qwen 3.5 4B is free after identity verification. Other SiliconFlow models may charge your account. Fixed rate limits apply.",
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/siliconflow/favicon.png",
+      "inferenceLocation": "remote",
+      "offer": {
+        "priority": 1,
+        "regions": [
+          "china"
+        ],
+        "summary": "API key · Free Qwen 3.5 4B"
+      },
+      "regions": [
+        "china"
+      ],
+      "website": "https://cloud.siliconflow.cn/account/ak"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "tencent-tokenhub",
+      "models": [],
+      "name": "Tencent TokenHub API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "provider-default"
+      },
+      "url": "https://tokenhub.tencentmaas.com/v1"
+    },
+    "discovery": {
+      "catalog": "tencent-tokenhub",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "tencent-tokenhub",
+    "legacyID": "tencent-tokenhub",
+    "presentation": {
+      "authNotice": "New accounts can claim 1M free tokens per language model for 90 days. Calls stop at the limit unless you enable postpaid billing.",
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/tencent-tokenhub/favicon.png",
+      "inferenceLocation": "remote",
+      "offer": {
+        "priority": 3,
+        "regions": [
+          "china"
+        ],
+        "summary": "API key · 1M-token trial"
+      },
+      "regions": [
+        "china"
+      ],
+      "website": "https://console.cloud.tencent.com/tokenhub/apikey"
+    }
+  },
+  {
+    "definition": {
+      "api": "openai-chat-completions",
+      "auth": {
+        "kind": "bearer"
+      },
+      "id": "modelscope",
+      "models": [],
+      "name": "ModelScope API",
+      "options": {
+        "cacheRouting": "x-session-id",
+        "cachesSystemPrompt": false,
+        "maxTokensField": "max_tokens",
+        "reasoningFormat": "provider-default"
+      },
+      "url": "https://api-inference.modelscope.cn/v1"
+    },
+    "discovery": {
+      "catalog": "modelscope",
+      "format": "openai",
+      "rules": [
+        {
+          "match": "*",
+          "options": {
+            "replayReasoning": true
+          }
+        },
+        {
+          "match": "*",
+          "outputTokens": 16384
+        }
+      ]
+    },
+    "legacyCredentialID": "modelscope",
+    "legacyID": "modelscope",
+    "presentation": {
+      "authNotice": "Free for development: 2,000 calls/day total, typically 200/model. Requires a verified, linked Alibaba Cloud account; limits can change.",
+      "credentialKind": "api-key",
+      "iconURL": "https://openox.ai/assets/services/model-providers/modelscope/favicon.png",
+      "inferenceLocation": "remote",
+      "offer": {
+        "priority": 4,
+        "regions": [
+          "china"
+        ],
+        "summary": "SDK token · 2,000 calls/day"
+      },
+      "regions": [
+        "china"
+      ],
+      "website": "https://modelscope.cn/my/myaccesstoken"
+    }
+  }
+]
