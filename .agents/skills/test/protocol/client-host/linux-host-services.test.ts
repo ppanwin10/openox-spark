@@ -192,7 +192,7 @@ function api(path: string, init: RequestInit & { json?: unknown } = {}) {
 }
 const getJSON = async <T>(path: string) => (await api(path)).json() as Promise<T>;
 async function secretLogs() {
-  const child = Bun.spawn([process.execPath, `${ROOT}/apps/cli/src/ox.ts`, "--host", `ws://127.0.0.1:${host!.port}`, "host", "logs", "--all", "--json"],
+  const child = Bun.spawn([process.execPath, `${ROOT}/apps/cli/src/ox.ts`, "--profile", `ws://127.0.0.1:${host!.port}`, "profile", "logs", "--all", "--json"],
     { stdout: "pipe", stderr: "pipe", env: { ...Bun.env, OX_HOST_TOKEN: token, OX_REPOSITORY: "" } });
   const [code, text] = await Promise.all([child.exited, new Response(child.stdout).text()]);
   expect(code).toBe(0);

@@ -21,6 +21,7 @@
 
 1. Keep system skills self-contained and free of external links.
 1. Keep agent prompts and bundled System skills in `packages/agent`.
+1. `packages/agent` follows the Linux Host's function set, not upstream's Swift runtime. When merging upstream, keep it as it is and adopt an upstream agent ability only by building its functions in `apps/linux/src/vm` first; the `personal-agent-owned` list in the build scripts names the paths exempt from upstream's source-policy checks.
 1. `README.md`, `apps/ios/Client/Features/Onboarding/OnboardingView.swift`, and the website at `../openox-dev/web/index.html` should be consistent.
 1. UX must hold up across supported devices and use equal outer-edge padding.
 1. Always require user confirmation before destructive actions.

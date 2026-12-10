@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { ROOT } from "../../../../lib.ts";
+import { RPC_VERSION } from "../../../../../packages/protocol/src/index.ts";
 
 const chunk = (delta: unknown, finish: string | null = null) => `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
   choices: [{ index: 0, delta, finish_reason: finish }], ...(finish ? { usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } } : {}) })}\n\n`;
@@ -95,7 +96,7 @@ async function hostCommand(...args: string[]) {
 }
 
 async function cli(withToken: boolean, ...args: string[]) {
-  const child = Bun.spawn([process.execPath, `${ROOT}/apps/cli/src/ox.ts`, "--host", `ws://127.0.0.1:${host!.port}`, ...args],
+  const child = Bun.spawn([process.execPath, `${ROOT}/apps/cli/src/ox.ts`, "--profile", `ws://127.0.0.1:${host!.port}`, ...args],
     { stdout: "pipe", stderr: "pipe", env: { ...Bun.env, OX_REPOSITORY: "", OX_HOST_TOKEN: withToken ? token : "" } });
   const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   return { code, stdout, stderr };
@@ -104,6 +105,17 @@ async function cli(withToken: boolean, ...args: string[]) {
 function api(path: string, init: RequestInit & { auth?: string | null } = {}) {
   const { auth = `Bearer ${token}`, ...rest } = init;
   return fetch(`http://127.0.0.1:${host!.port}${path}`, { ...rest, headers: { ...(auth ? { authorization: auth } : {}), ...rest.headers } });
+}
+
+async function rpc(method: string, params: object = {}) {
+  const socket = new (WebSocket as unknown as new (url: string, options: Bun.WebSocketOptions) => WebSocket)(`ws://127.0.0.1:${host!.port}/rpc`, { headers: { authorization: `Bearer ${token}` } });
+  const reply = new Promise<{ result?: any; error?: { code: number; message: string } }>((resolve, reject) => {
+    socket.onmessage = event => { const message = JSON.parse(String(event.data)); if (message.id === 1) resolve(message); };
+    socket.onerror = () => reject(new Error("RPC connection failed"));
+  });
+  await new Promise<void>(resolve => { socket.onopen = () => resolve(); });
+  socket.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }));
+  try { return await reply; } finally { socket.close(); }
 }
 
 beforeAll(async () => {
@@ -123,12 +135,12 @@ afterAll(async () => {
 });
 
 test("Linux Host requires a device token and runs a real execute turn through the CLI", async () => {
-  const refused = await cli(false, "host", "describe");
+  const refused = await cli(false, "profile", "describe");
   expect(refused.code).toBe(1);
   expect(refused.stderr).toContain("Authentication required");
-  const described = await cli(true, "host", "describe", "--json");
+  const described = await cli(true, "profile", "describe", "--json");
   expect(described.code).toBe(0);
-  expect(JSON.parse(described.stdout)).toMatchObject({ protocols: { rpc: [4] }, implementation: { name: "OpenOx Linux Host" } });
+  expect(JSON.parse(described.stdout)).toMatchObject({ protocols: { rpc: [RPC_VERSION] }, implementation: { name: "OpenOx Linux Host" } });
   const created = await cli(true, "conversation", "new", "--json");
   expect(created.code).toBe(0);
   const { conversationId, model: label } = JSON.parse(created.stdout);
@@ -153,6 +165,22 @@ test("Linux Host requires a device token and runs a real execute turn through th
   const attached = await (await api(`/api/conversations/${conversationId}/attachments?name=turns.jsonl`, { method: "POST", body: "{}" })).json() as { name: string };
   expect(attached.name).toBe("turns (2).jsonl");
 }, 60_000);
+
+test("Linux Host answers the profile methods and keeps the older host and profiles names working", async () => {
+  const current = (await rpc("profile.describe")).result;
+  expect(current).toMatchObject({ implementation: { name: "OpenOx Linux Host" }, device: { name: expect.any(String) }, profile: { id: expect.any(String) }, protocols: { rpc: [RPC_VERSION] } });
+  expect(current.methods).toEqual(expect.arrayContaining(["profile.describe", "profile.inspect", "profile.update", "host.describe", "profiles.list", "profiles.inspect", "profiles.update"]));
+  expect((await rpc("host.describe")).result).toEqual(current);
+  const inspected = (await rpc("profile.inspect")).result;
+  const id = inspected.profile.id;
+  expect((await rpc("profiles.list")).result).toEqual({ profiles: [inspected.profile] });
+  expect((await rpc("profiles.inspect", { profileId: id })).result).toEqual(inspected);
+  expect((await rpc("profiles.inspect", { profileId: "other" })).error?.message).toBe("Profile not found");
+  expect((await rpc("profile.inspect", { profileId: id })).error?.code).toBe(-32602);
+  expect((await rpc("profile.update", { name: "Renamed profile" })).result.profile.name).toBe("Renamed profile");
+  expect((await rpc("profiles.update", { profileId: id, name: inspected.profile.name })).result.profile.name).toBe(inspected.profile.name);
+  expect((await rpc("host.nothing")).error?.code).toBe(-32601);
+}, 30_000);
 
 test("The model sees when and in which time zone each message was sent, as in the native app, while the transcript keeps the user's text", async () => {
   const zone = "Asia/Shanghai";
