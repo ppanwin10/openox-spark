@@ -269,7 +269,7 @@ test("MS-07 refresh: an expired token is refreshed once under the lock; a refuse
     expect(refreshes).toHaveLength(1);
     expect(refreshes[0]).toMatchObject({ refresh_token: "refresh-1", client_id: "client_issued_1" });
     await f.api("/api/settings/providers/openai/account", "DELETE");
-    f.on(openai.token, hit => form(hit.body).grant_type === "refresh_token" ? Response.json({ error: "invalid_grant" }, { status: 400 }) : tokens("access-9", "refresh-9", 60));
+    f.on(openai.token, hit => form(hit.body).grant_type === "refresh_token" ? Response.json({ error: "expired" }, { status: 400 }) : tokens("access-9", "refresh-9", 60));
     expect((await f.finish(await f.signIn("openai"))).state).toBe("signedIn");
     const before = f.hits.length;
     const failed = await f.turn("openai", modelId);
@@ -281,6 +281,21 @@ test("MS-07 refresh: an expired token is refreshed once under the lock; a refuse
     expect(await provider(f, "openai")).toMatchObject({ configured: true, account: "signedIn" });
   });
 }, 90_000);
+
+test("MS-07b a run the provider refuses for its sign-in marks Sign in again, and a later run that succeeds clears it", async () => {
+  await fixture(true, async f => {
+    chatgpt(f);
+    let refused = true;
+    f.on(openai.responses, () => refused ? Response.json({ error: { message: "Incorrect API key provided", type: "invalid_request_error" } }, { status: 401 }) : responses("Back again"));
+    expect((await f.finish(await f.signIn("openai"))).state).toBe("signedIn");
+    const modelId = modelFor(await provider(f, "openai"), "openai-responses");
+    expect((await f.turn("openai", modelId)).error).toBeTruthy();
+    expect((await f.until(() => provider(f, "openai"), row => row.account === "signInAgain")).account).toBe("signInAgain");
+    refused = false;
+    expect((await f.turn("openai", modelId)).error).toBeNull();
+    expect((await f.until(() => provider(f, "openai"), row => row.account === "signedIn")).account).toBe("signedIn");
+  });
+}, 60_000);
 
 test("MS-08 sign out removes the account at once; ChatGPT asks OpenAI to end it and retries; OpenRouter says it cannot", async () => {
   await fixture(true, async f => {
