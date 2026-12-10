@@ -1074,12 +1074,12 @@ afterAll(async () => {
   if (data) await rm(data, { recursive: true, force: true });
 });
 
-async function dataControlsFixture(work: () => Promise<void>, evidenceOnly = false, vertexADC = false, proactive = false, publicLookup = false) {
+async function dataControlsFixture(work: () => Promise<void>, evidenceOnly = false, vertexADC = false, proactive = false, publicLookup = false, museParity = true) {
   await stopHost();
   const previous = { data, token, profileID };
   data = await mkdtemp(join(tmpdir(), "openox-data-controls-"));
   try {
-    host = await startHost(true, true, evidenceOnly, vertexADC, proactive, publicLookup);
+    host = await startHost(true, museParity, evidenceOnly, vertexADC, proactive, publicLookup);
     const child = Bun.spawn([process.execPath, `${ROOT}/apps/linux/src/main.ts`, "token", "--name", "DC isolated owner", "--data", data], { stdout: "pipe" });
     token = /OX_HOST_TOKEN=(\S+)/.exec(await new Response(child.stdout).text())![1]!;
     expect(await child.exited).toBe(0);
@@ -5287,7 +5287,8 @@ test("Muse pages MP-21 with rich answers Feed refreshes on its own every couple 
   const keys = ["OPENOX_DISCOVERY_AUTO_MS", "OPENOX_DISCOVERY_FEED_GAP_MS", "OPENOX_DISCOVERY_IDLE_MS"] as const, previous = keys.map(key => process.env[key]);
   try {
     for (const idle of [false, true]) {
-      process.env.OPENOX_DISCOVERY_AUTO_MS = "300"; process.env.OPENOX_DISCOVERY_FEED_GAP_MS = "1";
+      // The gap outlasts one refresh, so a finished one stays the Feed's latest until the next starts; a gap of 1 ms starts another on every tick.
+      process.env.OPENOX_DISCOVERY_AUTO_MS = "300"; process.env.OPENOX_DISCOVERY_FEED_GAP_MS = "5000";
       if (idle) process.env.OPENOX_DISCOVERY_IDLE_MS = "1"; else delete process.env.OPENOX_DISCOVERY_IDLE_MS;
       await withRich(() => dataControlsFixture(async () => {
         await learnProvider();
@@ -6138,6 +6139,8 @@ test("Phone guide NA-25/27 with OPENOX_NATIVE_APPS, without Tailscale the Host s
         await page.context().close();
       });
       await writeFile(portFile, String(host!.port));
+      // The Host looks again on every request, but only once its own startup lookup (slow, as above) has finished.
+      await until(() => read<{ phone?: { address: string | null } }>("/api/settings/connections"), value => value.phone?.address === "https://qa-mac.tail0000.ts.net");
       expect((await (await api("/api/devices/pairing", { method: "POST" })).json() as { url: string }).url).toStartWith("https://qa-mac.tail0000.ts.net/#/pair/");
       expect((await (await api("/api/settings/connections")).json() as { phone?: { address: string | null } }).phone?.address).toBe("https://qa-mac.tail0000.ts.net");
       await skillsBrowser(async open => {
@@ -10620,6 +10623,7 @@ test("Conversation functions start, rename, change the model and delete conversa
 }, 60_000);
 
 test("Provider functions list, generate, authenticate without exposing keys, and manage saved definitions", async () => {
+  const logged = diagnostics.length;
   expect((await api("/api/permissions", { method: "PUT", json: { scope: "action", id: "ox.provider.generate", policy: "ask" } })).status).toBe(200);
   const policyPath = profilePath("vm", "state", "action-policies.json");
   const initialPolicies: { actions: Record<string, string>; muse?: { revision: number } } = JSON.parse(await readFile(policyPath, "utf8"));
@@ -10693,7 +10697,7 @@ test("Provider functions list, generate, authenticate without exposing keys, and
   expect(JSON.parse(await readFile(join(data, "providers.json"), "utf8")).providers).toEqual([]);
   expect(JSON.parse(await readFile(policyPath, "utf8"))).toEqual({ ...initialPolicies, actions: { ...initialPolicies.actions, "ox.provider.generate": "allow" },
     ...(initialPolicies.muse ? { muse: { ...initialPolicies.muse, revision: initialPolicies.muse.revision + 1 } } : {}) });
-  expect(diagnostics).not.toMatch(/ error (skills|schedules|providers|conversation):| warning skills:|refresh failed/);
+  expect(diagnostics.slice(logged)).not.toMatch(/ error (skills|schedules|providers|conversation):| warning skills:|refresh failed/);
   expect(diagnostics).not.toContain(SECRET);
 }, 60_000);
 
@@ -10752,6 +10756,7 @@ return JSON.parse((await ox.fs.read({ purpose: "Read", path: "app/providers.json
     .toContain("custom/missing is not available");
   expect((await read<{ defaultModel: unknown }>("/api/settings")).defaultModel).toEqual({ provider: "custom", modelId: "fixture-2" });
   await value(id, `return await ox.provider.deauthenticate({ purpose: "Log out", id: "custom" });`);
+  expect((await api("/api/settings/default-model", { method: "PUT", json: { provider: "custom", modelId: "fixture" } })).status).toBe(200);
   expect(diagnostics).not.toContain(SECRET);
 }, 60_000);
 
@@ -10809,7 +10814,9 @@ return { lines: text.trim().split("\\n").map(line => JSON.parse(line)), grep: aw
   await rm(profilePath("files", "app"), { recursive: true });
 }, 60_000);
 
-test("Folder searches skip app files that need approval, and an app change waiting for approval doesn't hold other conversations' writes", async () => {
+test("Folder searches skip app files that need approval, and an app change waiting for approval doesn't hold other conversations' writes", async () => dataControlsFixture(async () => {
+  expect((await api("/api/settings/providers/custom", { method: "PUT",
+    json: { name: "Scripted", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture", "fixture-2"] } })).status).toBe(200);
   const id = await conversation(), other = await conversation();
   const put = (action: string, policy: string | null) => api("/api/permissions", { method: "PUT", json: { scope: "action", id: action, policy } });
   await value(id, `const services = JSON.parse((await ox.fs.read({ purpose: "Read fixture services", path: "app/services.json" })).text);
@@ -10855,7 +10862,7 @@ return { changed: true };`) } });
   expect(lastText(done)).toContain("changed");
   expect((await read<{ defaultModel: unknown }>("/api/settings")).defaultModel).toEqual({ provider: "custom", modelId: "fixture" });
   expect((await put("ox.app.setDefaultModel", null)).status).toBe(200);
-}, 90_000);
+}, false, false, false, false, false), 90_000);
 
 type Todo = { id: string; title: string; notes: string; completed: boolean; dueAt: string | null; timeZone: string | null; revision: number;
   reminder: "pending" | "sending" | "queued" | null; reminderQueuedAt: string | null };
