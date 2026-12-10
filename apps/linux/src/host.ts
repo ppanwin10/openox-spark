@@ -12,6 +12,8 @@ import { routineKindOf, routineTitle } from "./vm/routines";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
 import { Notifications, noticeText, preview, type Notice } from "./notifications";
+import { NativePush } from "./native-push";
+import { nativePushEnabled } from "./config";
 import { Inbox } from "./inbox";
 import { cookieName, Devices } from "./auth";
 import { BrowserExtensions } from "./vm/browser/extensions";
@@ -154,6 +156,8 @@ export class Host {
   /** Decisions 0087 and 0089: account sign-in to a model provider, run here and finished on this computer. */
   readonly signIns: SignIns;
   notifications!: Notifications;
+  /** Decision 0086 (CW-0): the phones that get a message while their app is closed; present only with `OPENOX_NATIVE_PUSH` and a sender. */
+  nativePush: NativePush | null = null;
   private inbox?: Inbox;
   readonly pageCalls = new PageCalls({ handler: name => this.vm?.functions.handlers[name], profile: () => this.profile,
     authorizePage: (call, previous) => this.pageAuthority(call, previous),
@@ -206,10 +210,12 @@ export class Host {
     if (remoteControlEnabled() || computerUseEnabled() || appShellEnabled() && process.platform === "darwin") host.computer = await Computer.open(host, paths.data);
     else await Computer.close(paths.data);
     host.notifications = await Notifications.open(join(paths.data, "push.json"), logs, (process.env.OX_HOST_TEST_PUSH ?? "").split(",").map(origin => origin.trim()).filter(Boolean));
+    if (nativePushEnabled()) host.nativePush = await NativePush.open(paths.data, process.env.OPENOX_PUSH_RELAY_URL!, logs);
     if (personalAgentEnabled()) host.inbox = new Inbox(() => host.profile.inbox, host.notifications, logs, () => host.emit({ type: "notifications" }));
     await host.notifications.keep(new Set((await devices.list()).map(device => device.id)));
+    await host.nativePush?.keep(new Set((await devices.list()).map(device => device.id)));
     host.subscribe(event => {
-      if (event.type === "devices") void devices.list().then(list => host.notifications.keep(new Set(list.map(device => device.id)))).catch(error => logs.warning("notifications", describe(error)));
+      if (event.type === "devices") void devices.list().then(list => { const owners = new Set(list.map(device => device.id)); void host.nativePush?.keep(owners); return host.notifications.keep(owners); }).catch(error => logs.warning("notifications", describe(error)));
     });
     allowTestOrigins((process.env.OX_HOST_TEST_ORIGINS ?? "").split(",").map(origin => origin.trim()).filter(Boolean));
     const directory = join(paths.profiles, settings.profile.id), root = join(directory, "vm");
@@ -425,6 +431,8 @@ export class Host {
   }
 
   private notify(notice: Notice) {
+    // Decision 0086: a registered phone with its app closed hears of it too; one looking at the app does not.
+    this.nativePush?.send(notice.urgency === "high" ? "needsAttention" : "completed", notice, owner => this.notifications.visible(owner));
     if (!this.inbox) { this.notifications.notify(notice); return; }
     void this.inbox.publish({ ...notice, id: notice.id ?? crypto.randomUUID() }).catch(error => this.inbox?.report(error));
   }

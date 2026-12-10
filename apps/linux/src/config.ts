@@ -154,6 +154,11 @@ export const remoteAccessEnabled = () => process.env.OPENOX_REMOTE_ACCESS === "1
 export const remoteAccessScreenEnabled = () => remoteAccessEnabled() && process.env.OPENOX_REMOTE_ACCESS_SCREEN === "1";
 /** Decision 0084, hardening H4 for the manual proof: the typed pairing code through the relay, throttled and never used up by failures; the design's long link code replaces it before any tester. */
 export const remoteAccessPairingEnabled = () => remoteAccessEnabled() && process.env.OPENOX_REMOTE_ACCESS_PAIRING === "1";
+/** Decision 0086 (CW-0): messages for a closed iPhone app through a sender that holds the Apple key (`OPENOX_PUSH_RELAY_URL`, https or this computer's loopback); default off. */
+export const nativePushEnabled = () => {
+  if (process.env.OPENOX_NATIVE_PUSH !== "1") return false;
+  try { const sender = new URL(process.env.OPENOX_PUSH_RELAY_URL ?? ""); return sender.protocol === "https:" || sender.protocol === "http:" && ["127.0.0.1", "localhost"].includes(sender.hostname); } catch { return false; }
+};
 const milliseconds = (name: string, fallback: number) => { const value = process.env[name] ? Number(process.env[name]) : NaN; return Number.isFinite(value) && value >= 0 ? value : fallback; };
 export const routineRetryMs = () => milliseconds("OPENOX_ROUTINE_RETRY_MS", 5 * 60_000);
 export const routinePatienceMs = () => milliseconds("OPENOX_ROUTINE_PATIENCE_MS", 60 * 60_000);

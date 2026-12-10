@@ -13,6 +13,7 @@ import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { remoteAccessEnabled } from "./config";
+import { readRegistration, type NativePush } from "./native-push";
 import { framePolicy, pagePolicy, preparePage, unavailablePage, type Unavailable } from "./file-page";
 import { pageCatalog, type PageFlow, type PageReply } from "./page-calls";
 import { conversationPackageLimits, conversationPackageType, discardConversationPackage, exportConversation, packageMessages, packageTitle, readConversationPackage,
@@ -165,6 +166,25 @@ const pageHeaders = (policy: string) => ({ "content-type": "text/html; charset=u
 function pushWorker() {
   return new Response(Bun.file(join(import.meta.dir, "../web/push-worker.js")), { headers: { "content-type": "text/javascript; charset=utf-8",
     "service-worker-allowed": "/", "cache-control": "no-cache" } });
+}
+
+/** Decision 0086 (CW-0): the iPhone app tells the Host its Apple push token and the key it opens the sealed text with; only this Host's paired device can register or remove its own phone. */
+async function nativePushRoute(host: Host, nativePush: NativePush, request: Request, device: DeviceInfo) {
+  if (request.method === "GET") return json({ devices: nativePush.tokensOf(device.id).length });
+  if (request.method === "POST") {
+    let registered;
+    try { registered = readRegistration(await payload(request), device.id); } catch (error) { throw new HTTPError(400, error instanceof Error ? error.message : "Send the phone's push registration."); }
+    await nativePush.register(registered);
+    host.logs.info("push", `native registration by device=${device.id}`);
+    return json({ ok: true });
+  }
+  if (request.method === "DELETE") {
+    const body = await payload<{ token?: unknown }>(request);
+    if (typeof body.token !== "string") throw new HTTPError(400, "Send the push token to remove.");
+    await nativePush.unregister(body.token, device.id);
+    return json({ ok: true });
+  }
+  return problem(404, "Not found");
 }
 
 async function push(host: Host, request: Request, device: DeviceInfo) {
@@ -816,6 +836,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       return json({ revoked: true }, { headers: { "set-cookie": clearedCookie(request, host.browserCookieName) } });
     }
     if (group === "events" && request.method === "GET") return events(host, request, device, url);
+    if (group === "push" && rest[0] === "native" && rest.length === 1 && host.nativePush) return await nativePushRoute(host, host.nativePush, request, device);
     if (group === "push" && !rest.length) return await push(host, request, device);
     if (group === "presence" && request.method === "PUT") {
       const body = await payload<{ tab?: unknown; visible?: unknown }>(request);

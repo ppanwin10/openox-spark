@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, type Fixture } from "./fixtures/model-browser";
 import { chunk, completions } from "./fixtures/provider-fakes";
+import { proxyHeader, relayCertificate } from "./fixtures/relay-tunnel";
 import { startRelayChannel, type RelayChannel } from "../../../../../apps/linux/src/remote-access/relay-channel";
 import { relayRefused, relayRoutes } from "../../../../../apps/linux/src/remote-access/relay-list";
 
@@ -17,18 +18,6 @@ const hostname = "k7q3x9m2c4v8b5n1z6ra.relay.test";
 const own = `https://${hostname}`;
 const alone = { browser: false, name: "relay" };
 const on = { OPENOX_REMOTE_ACCESS: "1", OPENOX_COMPUTER_USE: "1" };
-
-const proxyHeader = (address: string, port = 50_000, command = 0x21, length?: number) => {
-  const body = Buffer.alloc(12);
-  Buffer.from(address.split(".").map(Number)).copy(body, 0);
-  body.writeUInt16BE(port, 8);
-  body.writeUInt16BE(443, 10);
-  const head = Buffer.alloc(4);
-  head[0] = command;
-  head[1] = 0x11;
-  head.writeUInt16BE(length ?? body.length, 2);
-  return Buffer.concat([Buffer.from("0d0a0d0a000d0a515549540a", "hex"), head, body]);
-};
 
 type Reply = { status: number; headers: Headers; body: string; json: () => any };
 type Send = { method?: string; path: string; headers?: Record<string, string>; body?: string; client?: string; host?: string; split?: boolean; token?: boolean };
@@ -57,12 +46,7 @@ const parse = (raw: Buffer): Reply => {
 type Relay = { f: Fixture; channel: RelayChannel; cert: string; token: string; send: (spec: Send) => Promise<Reply>; get: (path: string, spec?: Omit<Send, "path" | "method">) => Promise<Reply>;
   tunnel: (client: string, split?: boolean) => Promise<tls.TLSSocket> };
 
-const certificate = async (directory: string) => {
-  const made = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", join(directory, "key.pem"), "-out", join(directory, "cert.pem"),
-    "-days", "1", "-subj", `/CN=${hostname}`, "-addext", `subjectAltName=DNS:${hostname}`]);
-  expect(made.exitCode).toBe(0);
-  return { cert: await readFile(join(directory, "cert.pem"), "utf8"), key: await readFile(join(directory, "key.pem"), "utf8") };
-};
+const certificate = (directory: string) => relayCertificate(directory, hostname);
 
 /** What the tunnel client does: connect to the channel's socket, say who is on the other end, then speak TLS to the name, trusting only this test's certificate. */
 const tunnelTo = async (socket: string, cert: string, client: string, split = false) => {
