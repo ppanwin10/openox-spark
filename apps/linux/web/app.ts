@@ -4808,14 +4808,15 @@ function followNoteText(note: FollowNote) {
 function followNote(note: FollowNote) {
   const host = note.host ?? "";
   const text = followNoteText(note);
-  const symbol = note.kind === "finished" ? "check" : note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "expired" || note.kind === "limit" ? "clock" : note.kind === "stopped" ? "stop" : "warning";
-  const named = note.kind === "limit" ? t("followPausedName") : note.kind === "cutShort" ? t("followCutShortName") : note.name ?? "";
+  const symbol = note.kind === "finished" ? "check" : note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "expired" || note.kind === "limit" ? "clock" : note.kind === "awake" ? "monitor" : note.kind === "stopped" ? "stop" : "warning";
+  const named = note.kind === "limit" ? t("followPausedName") : note.kind === "cutShort" ? t("followCutShortName") : note.kind === "awake" ? t("awakeLine") : note.name ?? "";
   const settle = (next: NonNullable<ComputerUseStatus["unlock"]>) => (done: boolean) => { if (done) { macUnlock = next; scheduleView(0); } };
   return h("div", { className: `follow-note ${note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },
     h("p", { className: "follow-note-name" }, icon(symbol, 14),
       // The check mark is the only sign that a line is a finished task, and a screen reader skips it.
       note.kind === "finished" ? h("span", { className: "visually-hidden" }, t("followFinishedLabel")) : null, h("span", {}, named)),
-    h("p", { className: "follow-note-text" }, text),
+    // Decision 0101: the line that says the Mac is kept awake is one sentence.
+    note.kind === "awake" ? null : h("p", { className: "follow-note-text" }, text),
     goingOnOffered(note) ? h("div", { className: "button-row follow-note-actions" },
       h("button", { type: "button", className: "button primary small", "data-testid": note.kind === "limit" ? "follow-keep-going" : "follow-continue", onclick: keepGoing },
         t(note.kind === "limit" ? "keepGoing" : "continueTask"))) : null,

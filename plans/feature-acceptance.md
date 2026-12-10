@@ -3200,6 +3200,21 @@ A request the person made pauses, at the end of the step it is on, once it has w
 | RL-P9 | A choice of hour the Host refuses | The error is told and the group is drawn again from what is saved |
 | RL-S1 (manual, iPhone app) | The iPhone app on a simulator against an isolated Host with the gate on: a paused chat; the setting | The line and Keep going as in the browser; the Long runs group is there. Driven by hand with `idb`, not a repeatable test |
 
+## Keep-awake packet KA (decision 0101; gate `OPENOX_KEEP_AWAKE_RUNS`, default off, needs `OPENOX_RUN_LIMITS`, macOS only)
+
+Once a request the person made has worked for three minutes the Host asks macOS not to sleep from idleness (the system's own `caffeinate -i -w <the Host's process>`), lets go 30 seconds after the last such request ends, and says so once in the chat. The test Hosts name a small script as the tool (`OPENOX_CAFFEINATE`), so no test holds the Mac awake.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| KA-01 | Gate off; run limits off; clear status off; the tool's program per system | The stand-in is never started and no line is written, with a request that works for longer than the delay; macOS has `/usr/bin/caffeinate`, another system none unless one is named |
+| KA-02 | Short work; then a request that works for longer than the delay | Short work holds nothing; the long one starts the tool once with `-i -w` and the Host's process id, however long it goes on, and its chat has one `awake` line |
+| KA-03 | A request ends; another starts within the delay; a stop; a failure | The hold is still there within the release delay and goes after it; the second request does not start a second hold; a later long request holds again with a new process |
+| KA-04 | Two chats working | One hold, one line in each; the first to end does not let go, the last does |
+| KA-05 | A tool that is missing; then there | A warning at most once a minute, no line, the request is not affected; once the tool is there the next check holds and says so |
+| KA-06 | The Host closes while holding; a routine's note that takes long | The tool is ended with the Host; a scheduled run never holds and has no line |
+| KA-P1 | Mac 1280 English light, phone 390 Chinese dark: the line | One sentence ("Keeping your Mac awake while this runs." / 运行期间，Mac 不会休眠。), a status element, no button, no sideways scroll |
+| KA-S1 (manual, the owner's Mac) | `pmset -g assertions` during and after a long coding run | The hold shows while it works, with `caffeinate` as the Host's child, and is gone after the release delay |
+
 ## Personal notification inbox packet PN
 
 The same opt-in preview owns one persistent inbox per selected Profile, not a separate user account system. A delivery receipt, fetch or popup is not a read receipt.

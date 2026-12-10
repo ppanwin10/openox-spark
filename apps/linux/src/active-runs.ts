@@ -73,6 +73,9 @@ export class ActiveRuns {
 
   working() { return this.runs.length; }
 
+  /** The requests that are working now. */
+  list(): readonly ActiveRun[] { return this.runs; }
+
   /** Data controls › Reset: nothing is kept, and the file goes. */
   async clear() {
     this.runs = [];

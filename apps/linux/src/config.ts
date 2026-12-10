@@ -184,6 +184,11 @@ export const runTickMs = () => Math.max(10, milliseconds("OPENOX_RUN_TICK_MS", 2
 export const runBeatMs = () => Math.max(50, milliseconds("OPENOX_RUN_BEAT_MS", 60_000));
 export const runLimitMsOverride = () => { const value = milliseconds("OPENOX_RUN_LIMIT_MS", 0); return value > 0 ? value : undefined; };
 export const runLimitStepsOverride = () => { const value = milliseconds("OPENOX_RUN_LIMIT_STEPS", 0); return value > 0 ? Math.floor(value) : undefined; };
+/** Decision 0101: the Mac is kept awake once a request the person made has worked for three minutes, and let go 30 seconds after the last one ends; the check is every five seconds. */
+export const keepAwakeRunsEnabled = () => runLimitsEnabled() && process.env.OPENOX_KEEP_AWAKE_RUNS === "1";
+export const keepAwakeAfterMs = () => milliseconds("OPENOX_KEEP_AWAKE_AFTER_MS", 180_000);
+export const keepAwakeReleaseMs = () => milliseconds("OPENOX_KEEP_AWAKE_RELEASE_MS", 30_000);
+export const keepAwakeTickMs = () => Math.max(20, milliseconds("OPENOX_KEEP_AWAKE_TICK_MS", 5_000));
 export const quietDiscoveryAvailable = () => proactiveAgentEnabled() && !evidenceOnlyEnabled();
 export const quietDiscoveryEnabled = (settings: Pick<HostSettings, "quietDiscovery">) => quietDiscoveryAvailable() && (settings.quietDiscovery ?? true);
 export const vertexADCEnabled = () => process.env.OPENOX_VERTEX_ADC === "1";

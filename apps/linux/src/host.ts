@@ -14,7 +14,8 @@ import { MediaClient } from "./media";
 import { Notifications, noticeText, preview, type Notice, type NoticeText } from "./notifications";
 import { NativePush } from "./native-push";
 import { nativePushEnabled, remoteAccessEnabled } from "./config";
-import { defaultRunLimitMinutes, runBeatMs, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
+import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
+import { caffeinateCommand, holdAwake, type Hold } from "./keep-awake";
 import { RelayChats } from "./remote-access/relay-chats";
 import { MessageQueue, type QueuedMessage } from "./message-queue";
 import { ActiveRuns } from "./active-runs";
@@ -132,6 +133,12 @@ export class Host {
   runs = ActiveRuns.unused();
   private runsClosed = false;
   private runBeat?: ReturnType<typeof setInterval>;
+  /** Decision 0101 (`OPENOX_KEEP_AWAKE_RUNS`): the hold on the Mac's sleep while a long request works, when it was last wanted, the requests whose chat has been told, and the last warning. */
+  private awake?: Hold;
+  private awakeUnwanted?: number;
+  private readonly awakeTold = new Set<string>();
+  private awakeWarned = 0;
+  private awakeTimer?: ReturnType<typeof setInterval>;
   private readonly draining = new Set<number>();
   /** How many times a waiting message's start was refused for a reason other than a busy chat. */
   private readonly attempts = new Map<string, number>();
@@ -327,6 +334,11 @@ export class Host {
       await host.recoverRuns();
       host.runBeat = setInterval(() => host.runs.beat(Date.now()), runBeatMs());
       host.runBeat.unref?.();
+      // Decision 0101: a long request holds the Mac awake.
+      if (keepAwakeRunsEnabled()) {
+        host.awakeTimer = setInterval(() => void host.keepAwakeTick().catch(error => host.logs.warning("keep-awake", describe(error))), keepAwakeTickMs());
+        host.awakeTimer.unref?.();
+      }
     }
     // Decision 0098: what was waiting when the Host last closed goes once its chat is free.
     if (sendWhileWorkingEnabled()) {
@@ -562,6 +574,43 @@ export class Host {
           title: () => summary.title, body: language => noticeText(language, "interrupted") }, "needsAttention");
       } catch (error) { this.logs.warning("runs", `the interruption was not told conversation=${run.chat}: ${describe(error)}`); }
     }
+  }
+
+  /** Decision 0101: a request the person made that has worked for a few minutes holds the Mac awake (macOS's own tool, tied to this process), and its chat says so once; the hold goes a little after the
+   * last such request ends. A tool that cannot be started is a warning, not a line, and is tried again at the next check. */
+  private async keepAwakeTick() {
+    if (this.runsClosed) return;
+    const command = caffeinateCommand(process.platform, process.env.OPENOX_CAFFEINATE);
+    if (!command) return;
+    const now = Date.now(), long = this.runs.list().filter(run => now - run.began >= keepAwakeAfterMs());
+    for (const request of this.awakeTold) if (!this.runs.list().some(run => run.request === request)) this.awakeTold.delete(request);
+    if (this.awake?.ended) this.awake = undefined;
+    if (!long.length) {
+      if (!this.awake) return;
+      this.awakeUnwanted ??= now;
+      if (now - this.awakeUnwanted >= keepAwakeReleaseMs()) await this.letGoAwake();
+      return;
+    }
+    this.awakeUnwanted = undefined;
+    if (!this.awake) {
+      try { this.awake = holdAwake(command, process.pid); }
+      catch (error) {
+        if (now - this.awakeWarned >= 60_000) { this.awakeWarned = now; this.logs.warning("keep-awake", `the Mac could not be kept awake: ${describe(error)}`); }
+        return;
+      }
+    }
+    for (const run of long) {
+      if (this.awakeTold.has(run.request)) continue;
+      this.awakeTold.add(run.request);
+      void this.profile.postNotice(run.chat, { kind: "awake", at: now }, { keepRead: true }).catch(error => this.logs.warning("keep-awake", `the chat was not told conversation=${run.chat}: ${describe(error)}`));
+    }
+  }
+
+  private async letGoAwake() {
+    const hold = this.awake;
+    this.awake = undefined;
+    this.awakeUnwanted = undefined;
+    await hold?.stop().catch(error => this.logs.warning("keep-awake", `the hold was not ended: ${describe(error)}`));
   }
 
   /** Decision 0099: one notice for a request that failed: the chat's title and a sentence about why that has none of the provider's own words. */
@@ -932,6 +981,8 @@ export class Host {
     this.answersClosed = true;
     this.runsClosed = true;
     if (this.runBeat) clearInterval(this.runBeat);
+    if (this.awakeTimer) clearInterval(this.awakeTimer);
+    await this.letGoAwake();
     if (this.queueSweep) clearInterval(this.queueSweep);
     this.signIns.close();
     if (this.timer) clearTimeout(this.timer);
