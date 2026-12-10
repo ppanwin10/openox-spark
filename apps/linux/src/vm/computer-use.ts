@@ -1,5 +1,5 @@
 import { OxError, type FunctionCall, type PromptAnswer, type PromptRequest } from "@openox/agent/linux";
-import { clearStatusEnabled, computerPageEnabled, computerTakeOverEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
+import { clearStatusEnabled, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
@@ -14,7 +14,7 @@ type Point = { x: number; y: number };
 type Element = Point & { id: string; role: string; label: string; value?: string; secure?: true; enabled?: false; width: number; height: number };
 type Observation = Front & { id: string; conversation: number; elements: Map<string, Element>; screenshot?: string };
 type Interrupted = { stopped: true } | { paused: true };
-type Category = "delete" | "terminal" | "settings" | "install";
+type Category = "delete" | "terminal" | "settings" | "install" | "trash";
 type Verdict = "allow" | "ask" | "block" | "outside" | "unknown";
 
 const limits = { elements: 150, label: 200, value: 1_000, outline: 36_000, screenshot: 5_000_000 };
@@ -58,13 +58,211 @@ const trashLabel = /^(?:trash|bin|废纸篓)$/i;
 const lineEditingKeys = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab", "Backspace"]);
 const controlCharacter = /[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]/;
 const pasteLabel = /^paste\b|^粘贴/i;
-const reasons: Record<Category, string> = { delete: "Delete files", terminal: "Run a command", settings: "Change system settings", install: "Install software" };
+const reasons: Record<Category, string> = { delete: "Delete files", terminal: "Run a command", settings: "Change system settings", install: "Install software", trash: "Delete files" };
+/** Decision 0093: each critical kind of step is a permission, with its fallback (the Permissions page lists them in this order). */
+export const computerPermissions: { id: `ox.computer.${Category}`; label: string; fallback: "allow" | "ask" }[] = [
+  { id: "ox.computer.terminal", label: "Run or stop something in a terminal", fallback: "ask" },
+  { id: "ox.computer.settings", label: "Change a system setting", fallback: "ask" },
+  { id: "ox.computer.delete", label: "Delete files for good", fallback: "ask" },
+  { id: "ox.computer.install", label: "Install software", fallback: "ask" },
+  { id: "ox.computer.trash", label: "Move files to the Trash", fallback: "allow" },
+];
+const permissionOf = (kind: Category) => computerPermissions.find(item => item.id === `ox.computer.${kind}`)!;
+const trustReasons: Record<Category, string> = { delete: "Delete files for good", terminal: "Run a command", settings: "Change a system setting", install: "Install software",
+  trash: "Move files to the Trash" };
 const keySymbols: Record<string, string> = { ControlOrMeta: "⌘", Control: "⌃", Alt: "⌥", Shift: "⇧", Enter: "↩", Backspace: "⌫", Delete: "⌦", Tab: "⇥", Escape: "⎋",
   ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", Home: "↖", End: "↘", PageUp: "⇞", PageDown: "⇟" };
 const keyName = (key: string) => key.split("+").map(part => keySymbols[part] ?? (part.length === 1 ? part.toUpperCase() : part)).join("");
 const isTerminal = (app: Named | null) => !!app && (terminals.has(app.bundleID ?? "") || /^(?:terminal|iterm2?|warp|ghostty|kitty|alacritty|wezterm|hyper|tabby)$/i.test(app.name));
 const isSettings = (app: Named | null) => !!app && (app.bundleID === "com.apple.systempreferences" || /^system (?:settings|preferences)$/i.test(app.name));
 const isInstaller = (app: Named | null) => !!app && (installers.has(app.bundleID ?? "") || packageFile.test(app.name) || /\binstall(?:er)?\b/i.test(app.name));
+
+// Decision 0093: what runs or stops something in a terminal, whatever order a key's modifiers come in.
+const combo = (key: string) => { const parts = key.split("+"); return { base: parts.at(-1)!, mods: new Set(parts.slice(0, -1)) }; };
+const only = (key: string, base: string, ...mods: string[]) => { const found = combo(key); return found.base === base && found.mods.size === mods.length && mods.every(mod => found.mods.has(mod)); };
+/** The control character a key sends to a terminal (⌃, with any Shift or Option, without ⌘), as its lowercase key; undefined for any other key. */
+const controlOf = (key: string) => { const { base, mods } = combo(key); return mods.has("Control") && !mods.has("ControlOrMeta") ? base.toLowerCase() : undefined; };
+// Return runs the line, and so do ⌃M and ⌃J (the same bytes) and ⌃O (which then brings up the next line from the history).
+const runKey = (key: string) => combo(key).base === "Enter" || ["m", "j", "o"].includes(controlOf(key) ?? "");
+// ⌃[ is Escape; ⌘. is Terminal's Break, as ⌃C.
+const stopKey = (key: string) => combo(key).base === "Escape" || ["c", "d", "z", "\\", "["].includes(controlOf(key) ?? "") || only(key, ".", "ControlOrMeta");
+const closeKey = (key: string) => only(key, "w", "ControlOrMeta") || only(key, "w", "ControlOrMeta", "Shift") || only(key, "w", "ControlOrMeta", "Alt");
+const quitKey = (key: string) => only(key, "q", "ControlOrMeta");
+// Pasted text can run: lines pasted into a shell without bracketed paste, or into a program reading its input, run as they arrive.
+const pasteKey = (key: string) => { const { base, mods } = combo(key); return mods.has("ControlOrMeta") && base.toLowerCase() === "v"; };
+// What the other ⌃ keys do at a prompt: edit the line, move through the history, search, redraw. Any other goes to what's running there.
+const editingControls = new Set(["a", "b", "e", "f", "g", "h", "i", "k", "l", "n", "p", "q", "r", "s", "t", "u", "v", "w", "y", "_", "-", "/", "2", "@", "space", "tab",
+  "arrowleft", "arrowright", "arrowup", "arrowdown"]);
+const stopLabel = /^(?:terminate|kill|quit|close|end)\b|^(?:终止|结束|退出|关闭)/i;
+// Terminal's own New Command and New Remote Connection run what's in them.
+const runLabel = /^(?:run|connect|运行|连接)$/i;
+const lineBreaks = /[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]/;
+const moveToTrash = /\bmove to (?:the )?(?:trash|bin)\b|移到废纸篓/i;
+// Decision 0093: in Finder, what deletes for good: its buttons, and the question it asks when an item can't go to the Trash (a network volume).
+const permanentLabel = /^(?:delete(?: immediately)?|erase|empty(?: (?:the )?(?:trash|bin))?|删除|立即删除|抹掉|清倒(?:废纸篓)?)(?:…|\.\.\.)?$/i;
+const permanentText = /deleted immediately|can.t undo|permanently|立即删除|无法撤销|永久/i;
+const confirmKeys = new Set(["Enter", "Space", "ControlOrMeta+d", "ControlOrMeta+Backspace", "ControlOrMeta+Delete"]);
+// Decision 0093: in System Settings, what only looks around.
+const settingsBrowse = new Set(["AXRow", "AXCell", "AXOutline", "AXList", "AXTable", "AXGroup", "AXScrollArea", "AXStaticText", "AXLink", "AXTab", "AXTabGroup",
+  "AXDisclosureTriangle", "AXImage", "AXHeading"]);
+const settingsFields = new Set(["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]);
+// Controls an arrow key changes (a slider, a stepper, a choice among buttons).
+const valueControls = new Set(["AXSlider", "AXIncrementor", "AXStepper", "AXRadioButton", "AXRadioGroup", "AXComboBox", "AXPopUpButton", "AXMenuButton", "AXValueIndicator",
+  "AXColorWell", "AXDateField", "AXTimeField"]);
+const settingsKeys = new Set(["Tab", "Shift+Tab", "Escape", "ControlOrMeta+f", "ControlOrMeta+[", "ControlOrMeta+]", "ControlOrMeta+w", "ControlOrMeta+q", "ControlOrMeta+h",
+  "ControlOrMeta+m"]);
+const navigationButton = /(?:…|\.\.\.)$|^(?:back|cancel|close|done|返回|取消|关闭|完成)$/i;
+const searching = (element: Element | undefined) => !!element && (element.role === "AXSearchField" || /^(?:search|搜索)$/i.test(element.label.trim()));
+
+type TerminalStep = "run" | "stop" | "close" | "quit" | "paste" | "key";
+/** Decision 0093: what of a step in a terminal runs or stops something there; nothing else in a terminal asks. */
+function terminalStep(action: string, key: string, typed: string, subject: Element | undefined): TerminalStep | undefined {
+  if (action === "press") {
+    if (runKey(key)) return "run";
+    if (stopKey(key)) return "stop";
+    if (closeKey(key)) return "close";
+    if (quitKey(key)) return "quit";
+    if (pasteKey(key)) return "paste";
+    const control = controlOf(key);
+    return control !== undefined && !editingControls.has(control) ? "key" : undefined;
+  }
+  if (action === "type") return lineBreaks.test(typed) ? "run" : undefined;
+  if (!["click", "double_click"].includes(action)) return undefined;
+  const label = subject?.label.trim() ?? "";
+  return stopLabel.test(label) ? "stop" : runLabel.test(label) ? "run" : pasteLabel.test(label) ? "paste" : undefined;
+}
+
+// Decision 0093: control characters other than Return's (CR, LF), and tabs: they move the cursor, edit the line or complete it in ways the Host can't see.
+const otherControls = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029\t]/;
+// Decision 0093: words that make a command wait for more when they come first (compound commands, zsh's loops), and words that may come before them.
+const compoundStarts = new Set(["if", "then", "else", "elif", "fi", "case", "esac", "for", "while", "until", "select", "do", "done", "function", "coproc", "foreach", "end",
+  "repeat", "[[", "]]", "{", "}"]);
+const commandPrefixes = new Set(["time", "-p", "!", "nocorrect", "noglob"]);
+/** Decision 0093: a command the Host is sure the shell finishes when Return is pressed: on each line, outside quotes, none of | & ; ( ) { } < > # or a backtick,
+ * no $[, no trailing backslash, closed quotes, no compound command first, no history expansion (! but as a word or before =, or a line starting ^), and in
+ * double quotes no substitution ($( ${ $[ or a backtick). Anything else (a pipeline, a redirect, a loop) may leave the shell waiting, so the line isn't known
+ * after it. An alias or function that opens a compound command can't be seen. */
+function simple(text: string) {
+  for (const line of text.split(/\r\n|[\r\n]/)) {
+    if (line.trimStart().startsWith("^")) return false;
+    const words = line.trim().split(/\s+/);
+    let first = 0;
+    while (commandPrefixes.has(words[first] ?? "")) first++;
+    if (compoundStarts.has(words[first] ?? "")) return false;
+    let quote: string | undefined, ansi = false;
+    for (let index = 0; index < line.length; index++) {
+      const char = line[index]!;
+      const next = line[index + 1] ?? "";
+      if (quote) {
+        if (char === quote) quote = undefined;
+        else if (quote === "\"" && (char === "`" || char === "!" || char === "$" && "([{".includes(next))) return false;
+        else if (char === "\\" && (quote === "\"" || ansi)) index++;
+      } else if (char === "\\") {
+        if (index === line.length - 1) return false;
+        index++;
+      } else if (char === "'" || char === "\"") { quote = char; ansi = char === "'" && line[index - 1] === "$"; }
+      else if ("|&;(){}<>#`".includes(char) || char === "$" && next === "[") return false;
+      else if (char === "!" && !(/^\s?$/.test(line[index - 1] ?? "") && /^[\s=]?$/.test(next))) return false;
+    }
+    if (quote !== undefined) return false;
+  }
+  return true;
+}
+type Line = { known: boolean; text: string };
+const unknownLine: Line = { known: false, text: "" };
+/** Decision 0093: a terminal's command line after a step that went through, as far as the Host can tell. Known only from a fresh line (a new tab or window,
+ * ⌃C, or Return on a known, finished command), by typing at its end: whatever moves the cursor, edits or completes makes it unknown. */
+function nextLine(before: Line, action: string, key: string, typed: string): Line {
+  if (action === "scroll") return before;
+  if (action === "type") {
+    let end = typed.length - 1;
+    while (end >= 0 && !lineBreaks.test(typed[end]!) && typed[end] !== "\t") end--;
+    if (end < 0) return { known: before.known, text: before.text + typed };
+    const rest = typed.slice(end + 1);
+    if (typed[end] !== "\r" && typed[end] !== "\n") return { known: false, text: rest };
+    const ran = before.text + typed.slice(0, end);
+    return { known: before.known && !otherControls.test(ran) && simple(ran), text: rest };
+  }
+  if (action !== "press") return unknownLine;
+  const control = controlOf(key);
+  if (combo(key).base === "Enter" || control === "m" || control === "j") return before.known && simple(before.text) ? { known: true, text: "" } : unknownLine;
+  if (control === "c" || only(key, "t", "ControlOrMeta") || only(key, "n", "ControlOrMeta")) return { known: true, text: "" };
+  // ⌃U empties the line only when the cursor is at its end, as it is while the Host knows the line.
+  if (control === "u") return before.known ? { known: true, text: "" } : unknownLine;
+  if (key === "Backspace") return { known: before.known, text: before.text.slice(0, -1) };
+  if (key === "Space") return { known: before.known, text: `${before.text} ` };
+  if (/^[^+]$/.test(key)) return { known: before.known, text: before.text + key };
+  if (/^Shift\+[a-z]$/i.test(key)) return { known: before.known, text: before.text + key.slice(-1).toUpperCase() };
+  return ["ControlOrMeta+c", "ControlOrMeta+k"].includes(key) ? before : unknownLine;
+}
+
+/** Decision 0093: whether a step in System Settings changes a setting; looking around doesn't. A key goes to the control that really has focus. */
+function settingsChange(action: string, key: string, subject: Element | undefined) {
+  const search = searching(subject), field = !!subject && settingsFields.has(subject.role), browse = !!subject && settingsBrowse.has(subject.role);
+  switch (action) {
+    case "scroll": case "right_click": return false;
+    case "type": return !search;
+    case "drag": return true;
+    case "press": {
+      if (settingsKeys.has(key) || search) return false;
+      // Not knowing what has focus, any other key may change something.
+      const { base, mods } = combo(key);
+      if (!subject || [...mods].some(mod => mod !== "Shift")) return true;
+      if (/^(?:Arrow|Page|Home$|End$)/.test(base)) return valueControls.has(subject.role);
+      // Return presses the sheet's default button even from a list; Backspace or Delete removes a list's item.
+      if (["Enter", "Backspace", "Delete"].includes(base)) return true;
+      return !browse;
+    }
+    default:
+      if (!subject) return true;
+      if (browse || field) return false;
+      return subject.role === "AXButton" ? !navigationButton.test(subject.label.trim()) : true;
+  }
+}
+
+/** Decision 0093: the kind of a step with OPENOX_COMPUTER_TRUST: only what's critical has one. `alert`: Finder may be asking whether to delete for good. */
+function trustCategory(action: string, key: string, typed: string, subject: Element | undefined, app: App | null, drop: Element | undefined, alert = false): Category | undefined {
+  const parts = key.split("+"), base = parts.at(-1)!;
+  const opens = action === "double_click" || action === "press" && ["Enter", "ControlOrMeta+o", "ControlOrMeta+ArrowDown"].includes(key);
+  if (isInstaller(app) || opens && packageFile.test(subject?.label ?? "")) return "install";
+  if (isSettings(app)) return settingsChange(action, key, subject) ? "settings" : undefined;
+  if (isTerminal(app)) return terminalStep(action, key, typed, subject) ? "terminal" : undefined;
+  if (action === "drag" && trashLabel.test(drop?.label ?? "")) return "trash";
+  if (app?.bundleID !== "com.apple.finder") return undefined;
+  const label = subject?.label.trim() ?? "";
+  if (action === "press" && confirmKeys.has(key) && (alert || permanentLabel.test(label))) return "delete";
+  const chosen = ["click", "double_click"].includes(action) || action === "press" && ["Enter", "Space"].includes(key);
+  if (chosen && (deleteLabel.test(label) || permanentLabel.test(label))) return moveToTrash.test(label) ? "trash" : "delete";
+  return action === "press" && parts.includes("ControlOrMeta") && ["Backspace", "Delete"].includes(base) ? parts.includes("Shift") || parts.includes("Alt") ? "delete" : "trash" : undefined;
+}
+
+/** Decision 0093: a card's two lines with OPENOX_COMPUTER_TRUST: what the step does, then the step. A command shows only what the Host knows is on its line:
+ * all of it, or (not knowing what was there before) what the agent typed at its end. */
+function trustLines(kind: Category, action: string, key: string, typed: string, subject: Element | undefined, app: Named | null, line: Line,
+  trash: boolean): [string, string] {
+  const step = stepLine(action, subject, key, typed, trash);
+  if (kind !== "terminal") return [trustReasons[kind], step];
+  switch (terminalStep(action, key, typed, subject)) {
+    case "run": {
+      if (action !== "type" && action !== "press") return ["Run a command", step];
+      // Everything up to the typed text's last line break runs (each line a command, shown with ↵); what follows stays on the line.
+      let end = typed.length - 1;
+      while (end >= 0 && !lineBreaks.test(typed[end]!)) end--;
+      const sent = action === "type" ? typed.slice(0, Math.max(end, 0)) : "", runs = `${line.text}${sent}`.trim();
+      // The whole command, only when the Host knows all of it and it's short enough to read; otherwise the end it knows, under words that say so.
+      const returns = action !== "type" || typed[end] === "\r" || typed[end] === "\n";
+      if (line.known && returns && !otherControls.test(sent) && runs.length <= 1_000) {
+        return runs ? ["Run a command", visible(runs)] : [action === "press" ? `Press ${keyName(key)}` : step, "It answers what's running here."];
+      }
+      return ["Run what's on the command line", runs ? `…${visible(runs.slice(-300))}` : step];
+    }
+    case "paste": return ["Paste into the command line", step];
+    case "key": return [`Press ${keyName(key)}`, "It goes to what's running here."];
+    case "close": return ["Close a window or tab", step];
+    case "quit": return [`Quit ${app?.name ?? "the app"}`, step];
+    default: return ["Stop what's running", step];
+  }
+}
 
 function category(action: string, key: string, typed: string, subject: Element | undefined, app: App | null, drop: Element | undefined): Category | undefined {
   const parts = key.split("+"), base = parts.at(-1)!;
@@ -79,6 +277,8 @@ function category(action: string, key: string, typed: string, subject: Element |
   return chosen && deleteLabel.test(subject?.label ?? "") || action === "press" && parts.includes("ControlOrMeta") && ["Backspace", "Delete"].includes(base) ? "delete" : undefined;
 }
 
+/** Decision 0093: what a card shows of typed text, so it reads as it runs: invisible format characters (direction overrides, zero widths) as their codes, tabs as ⇥. */
+const plainly = (text: string) => text.replace(/\t/g, "⇥").replace(/\p{Cf}/gu, char => `⟨U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`);
 const visible = (text: string) => text.replace(/\r\n|[\r\n\x85\u2028\u2029]/g, "↵").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, control => control === "\x7f" ? "␡" : String.fromCharCode(0x2400 + control.charCodeAt(0)));
 
 function stepLine(action: string, subject: Element | undefined, key: string, typed: string, trash = false) {
@@ -419,9 +619,46 @@ export const computerUseModule: VMFactory = context => {
       });
     }
   };
+  /** Decision 0093: the person's choice for an app on the Permissions page, when they made one. */
+  const chosen = (app: Named | null): Verdict | undefined => {
+    if (!computerTrustEnabled() || !app?.bundleID) return undefined;
+    const found = approvals.resolution(`ox.computer.app:${app.bundleID}`, "allow");
+    return found.scope === "action" ? found.policy : undefined;
+  };
+  const strictness: Record<Verdict, number> = { allow: 0, ask: 1, block: 2, outside: 2, unknown: 2 };
+  /** The Mac's own app rules (set only at the Mac); a choice on the Permissions page (any paired device) may only make them stricter (decision 0093). */
   const verdict = (computer: Computer, app: Named | null): Verdict => {
     const policy = computer.appPolicy, rule = app?.bundleID ? policy.rules[app.bundleID] : undefined;
-    return rule ?? (policy.mode === "allowlist" ? app?.bundleID ? "outside" : "unknown" : "allow");
+    const mac: Verdict = rule ?? (policy.mode === "allowlist" ? app?.bundleID ? "outside" : "unknown" : "allow"), picked = chosen(app);
+    return picked && strictness[picked] >= strictness[mac] ? picked : mac;
+  };
+  /** Decision 0093: what's on each terminal's command line as far as the Host knows (per process: its windows and tabs, and every chat, share it). `known`:
+   * all of it; otherwise only the end the agent typed. It's forgotten when the person uses the computer, and after a few minutes without the agent there. */
+  type CommandLine = { known: boolean; text: string; epoch: number; at: number };
+  const commandLines = new Map<number, CommandLine>();
+  const lineFor = (computer: Computer, app: App): Line => {
+    const found = commandLines.get(app.pid);
+    return found && found.epoch === computer.personEpoch && Date.now() - found.at < 180_000 ? found : unknownLine;
+  };
+  const remember = (computer: Computer, app: App, action: string, key: string, typed: string, targeted: boolean) => {
+    const next = nextLine(targeted ? unknownLine : lineFor(computer, app), action, key, typed);
+    // The newest last, at most 50 kept; past 1,000 characters only the end is kept, so the start isn't known.
+    commandLines.delete(app.pid);
+    commandLines.set(app.pid, { ...next.text.length > 1_000 ? { known: false, text: next.text.slice(-1_000) } : next, epoch: computer.personEpoch, at: Date.now() });
+    if (commandLines.size > 50) commandLines.delete(commandLines.keys().next().value!);
+  };
+  /** Decision 0093: the control that really has focus, as the Mac app said after the agent's last step there (a key goes to it, whatever the step names). */
+  let real: { pid: number; epoch: number; task: AgentTask; at: number; element: Element } | undefined;
+  /** Decision 0093: Finder moved something to the Trash since the agent last looked; on a volume without one, it asks whether to delete it for good. */
+  let binned = false;
+  /** Decision 0093: how a permission decided (its scope), for the history. */
+  const scopeOf = (kind: Category) => approvals.resolution(`ox.computer.${kind}`, permissionOf(kind).fallback).scope;
+  /** Decision 0093: a step whose permission is set to Block: refused, saying where to change it. */
+  const refuse = async (call: FunctionCall, kind: Category, app: Named | null): Promise<never> => {
+    await recordApproval(call, `ox.computer.${kind}`, "blockedByPolicy", scopeOf(kind));
+    log(call, "refused", app, ` permission=ox.computer.${kind}`);
+    throw new OxError("permission_denied", `${permissionOf(kind).label} is set to Block on ${host}, so nothing was done.`,
+      "Tell the user. They can change it in Settings › Permissions › Computer.");
   };
   const enforce = async (call: FunctionCall, computer: Computer, apps: (Named | null)[]) => {
     let asking: Named | undefined;
@@ -432,6 +669,9 @@ export const computerUseModule: VMFactory = context => {
         await recordApproval(call, "ox.computer.app", "blockedByPolicy", "action");
         log(call, "refused", app, ` policy=${found}`);
         const recovery = "Tell the user. They choose which apps the assistant may use at the Mac.";
+        // Decision 0093: blocked on the Permissions page, it says so and where to change it.
+        if (found === "block" && chosen(app) === "block") throw new OxError("permission_denied", `${app!.name} is set to Block on ${host}, so nothing was done.`,
+          "Tell the user. They can change it in Settings › Permissions › Computer.");
         throw found === "block" ? new OxError("permission_denied", `${app!.name} is blocked on ${host}, so the assistant can't use it. Nothing was done.`, recovery)
           : found === "outside" ? new OxError("permission_denied", `${app!.name} isn't on ${host}'s list of apps the assistant may use. Nothing was done.`, recovery)
           : new OxError("permission_denied", `${host} lets the assistant use only some apps, and it can't tell which app is in front. Nothing was done.`, "Call ox.computer.observe first.");
@@ -498,6 +738,7 @@ export const computerUseModule: VMFactory = context => {
     }
     const screenshot = images && jpeg(data.screenshot) ? data.screenshot : undefined;
     latest = { ...observation, ...(screenshot ? { screenshot } : {}) };
+    binned = false;
     log(call, "observe", observation.app, ` elements=${observation.elements.size}${truncated ? " truncated" : ""}${screenshot ? " screenshot" : ""}`);
     computer.recordAgent(call.conversationId, observation.app, "observe");
     return { observation: observation.id, app: observation.app, window: observation.window, display: displayOf(data.display), elements: [...observation.elements.values()], truncated,
@@ -520,7 +761,8 @@ export const computerUseModule: VMFactory = context => {
         return failure(call, result.error, "open_app", result.error === "not_found" ? `No app called "${name}" is on ${host}.` : result.message);
       };
       let target: Named = { name };
-      if (policy.mode === "allowlist" || Object.keys(policy.rules).length) {
+      const picked = computerTrustEnabled() && Object.keys((await approvals.current()).actions).some(key => key.startsWith("ox.computer.app:"));
+      if (policy.mode === "allowlist" || Object.keys(policy.rules).length || picked) {
         const resolved = await send(call, computer, task, "open_app", { app: name, resolve: true });
         if (resolved === "stopped") return halted(call, task);
         if (!resolved.ok) throw missing(resolved);
@@ -542,6 +784,7 @@ export const computerUseModule: VMFactory = context => {
       if (!sameApp(app, front.app)) latest = undefined;
       front = { app, window: null };
       focused = undefined;
+      real = undefined;
       cardAnswered = false;
       log(call, "open_app", app);
       follows.acted(call.conversationId);
@@ -577,11 +820,27 @@ export const computerUseModule: VMFactory = context => {
       const drop = action === "drag" ? at({ x: Number(call.args.toX), y: Number(call.args.toY) }, call.conversationId) : undefined;
       const asking = await enforce(call, computer, apps);
       if (subject && secret(subject) && typesInto(action, key)) return handOver(call, computer, task, checked, "secure", subject.label);
-      const committing = !!commits || (action === "click" || action === "double_click" || action === "press" && key === "Enter") && commitLabel.test(subject?.label ?? "");
-      const found = apps.map(app => ({ app, kind: category(action, key, typed, subject, app, drop) })).find(item => item.kind), where = found?.app ?? checked;
+      // Decision 0093: with the gate, a key (or typing with no target) is judged by the control that really has focus: the Mac app sends it there,
+      // whatever element the step names. Not knowing it, the step is judged as going anywhere.
+      const trusted = computerTrustEnabled();
+      // Only from this task, and for a little while: the person may have used the computer since (decision 0093).
+      const realFocus = real && real.pid === checked.pid && real.epoch === computer.personEpoch && real.task === task && Date.now() - real.at < 120_000 ? real.element : undefined;
+      const judged = trusted && (action === "press" || action === "type" && !element && !point) ? realFocus : subject;
+      // A key goes to the focus; the element it names may be a Send button the agent means (either makes it a final step).
+      const committing = !!commits || (action === "click" || action === "double_click" || action === "press" && key === "Enter")
+        && (commitLabel.test(judged?.label ?? "") || trusted && action === "press" && commitLabel.test(subject?.label ?? ""));
+      const alert = trusted && checked.bundleID === "com.apple.finder" && (binned || !!latest && sameApp(latest.app, checked)
+        && [...latest.elements.values()].some(item => item.role === "AXButton" && permanentLabel.test(item.label.trim()) || permanentText.test(item.label)));
+      const found = apps.map(app => ({ app, kind: trusted ? trustCategory(action, key, typed, judged, app, drop, alert) : category(action, key, typed, subject, app, drop) }))
+        .find(item => item.kind), where = found?.app ?? checked;
+      // Typing at a target clicks it first, which may be another window or pane of the terminal: the line isn't known then.
+      const line = trusted && isTerminal(checked) && !(action === "type" && (element || point)) ? lineFor(computer, checked) : unknownLine;
       const decide = async (kind: Category | undefined, trash: boolean) => {
-        const commit = committing && !trash, step = stepLine(action, subject, key, typed, trash);
-        const lines = [...kind ? [reasons[kind]] : [], ...asking && !trash ? ["This app asks before each step"] : [], commit ? commits || step : step];
+        const commit = committing && !trash, step = stepLine(action, judged, key, typed, trash);
+        // Decision 0093: with the gate, the card says what the step does in plain words (a command: what the Host knows is on its line).
+        const [first, last] = trusted && kind && !commit ? trustLines(kind, action, key, typed, judged, where, line, trash)
+          : [kind ? (trusted ? trustReasons : reasons)[kind] : undefined, commit ? commits || step : step];
+        const lines = [...first ? [first] : [], ...asking && !trash ? ["This app asks before each step"] : [], last].map(text => trusted ? plainly(text) : text);
         const decision = await confirm(call, task, where, lines, commit ? "ox.computer.act" : kind ? `ox.computer.${kind}` : "ox.computer.app", commit ? undefined : kind ?? "app", commit);
         if (decision === "handover") return handOver(call, computer, task, where, "commit", commits || step);
         if (decision !== "approved") return decision;
@@ -591,20 +850,30 @@ export const computerUseModule: VMFactory = context => {
       const perform = (trash: boolean) => send(call, computer, task, "act", { action, ...(element ? { element: element.id } : point ?? {}),
         ...(action === "drag" ? { toX: call.args.toX, toY: call.args.toY } : {}), ...(action === "type" ? { text: call.args.text } : {}), ...(action === "press" ? { key } : {}),
         ...(action === "scroll" ? { deltaX: call.args.deltaX ?? 0, deltaY: call.args.deltaY ?? 0 } : {}), pid: checked.pid, ...cardAnswered ? { activate: true } : {}, ...trash ? { trash: true } : {} });
-      const trash = action === "drag" && found?.kind === "delete";
+      const trash = action === "drag" && found?.kind === (trusted ? "trash" : "delete");
+      // Decision 0093: with the gate, each critical kind is a permission: Allow runs (recorded as allowed), Block refuses, Ask shows the card.
+      const permission = trusted && found?.kind ? approvals.policy(`ox.computer.${found.kind}`, permissionOf(found.kind).fallback) : undefined;
+      if (permission === "block") return refuse(call, found!.kind!, where);
       // Decision 0073: the key the person asked a follow-through to press, in that app, right after exactly the text they asked for, runs without the
       // "Run a command" card; once (a final step has an asked-for step only with the gate on). Any other commit step, or an app with its own Ask rule, still asks.
       const asked = action === "press" && found?.kind === "terminal" && apps.length === 1 && !committing && !asking && await follows.askedStep(call.conversationId, checked, key);
-      if ((committing || found || asking) && !asked) {
+      if ((committing || found && permission !== "allow" || asking) && !asked) {
         const answer = await decide(found?.kind, trash);
         if (answer) return answer;
-      }
-      let result = await perform(trash);
+      } else if (permission === "allow") await recordApproval(call, `ox.computer.${found!.kind}`, "allowedByPolicy", scopeOf(found!.kind!));
+      let result = await perform(trash), trashed = trash || found?.kind === "trash";
       if (result !== "stopped" && !result.ok && result.error === "trash" && !trash) {
         log(call, "act", checked, ` action=${action} error=trash`);
-        const answer = await decide("delete", true);
-        if (answer) return answer;
+        // Decision 0093: with the gate, moving to the Trash is its own permission (Allow by default).
+        const toTrash = trusted ? approvals.policy("ox.computer.trash", permissionOf("trash").fallback) : "ask";
+        if (toTrash === "block") return refuse(call, "trash", checked);
+        if (toTrash === "allow") await recordApproval(call, "ox.computer.trash", "allowedByPolicy", scopeOf("trash"));
+        else {
+          const answer = await decide(trusted ? "trash" : "delete", true);
+          if (answer) return answer;
+        }
         result = await perform(true);
+        trashed = true;
       }
       if (result === "stopped") return halted(call, task);
       if (!result.ok) {
@@ -633,6 +902,13 @@ export const computerUseModule: VMFactory = context => {
         throw failure(call, result.error, "act", result.message);
       }
       const data = isObject(result.data) ? result.data : {}, next = appOf(data.app);
+      if (trusted) {
+        if (isTerminal(checked)) remember(computer, checked, action, key, typed, action === "type" && !!(element || point));
+        if (trashed && checked.bundleID === "com.apple.finder") binned = true;
+        const now = isObject(data.focused) && data.focused.pid === next?.pid && next ? focusedOf(data.focused) : null;
+        real = now && next ? { pid: next.pid, epoch: computer.personEpoch, task, at: Date.now(), element: { id: "", x: 0, y: 0, width: 0, height: 0, role: now.role,
+          label: now.label, ...now.secure ? { secure: true as const } : {} } } : undefined;
+      }
       if (!sameApp(next, checked)) { latest = undefined; focused = undefined; }
       else if (element || point) focused = subject;
       else if (action === "press" && !character(key)) focused = undefined;

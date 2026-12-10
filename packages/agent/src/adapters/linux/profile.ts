@@ -160,6 +160,8 @@ export interface LinuxProfileOptions {
   /** Decision 0085: on an away space's core, the computer it stands in for (read at each turn). */
   away?: () => { computer: string; cause: "asleep" | "away" } | null;
   /** Decision 0073: follow-throughs wait 24 hours when no limit is given, carry on once a wait lapses, and record the final step the person asked for. */
+  /** Decision 0093: the computer-use act tool says what the Host asks before with OPENOX_COMPUTER_TRUST. */
+  computerTrust?: boolean;
   followThroughUntilDone?: boolean;
   /** Decision 0074: the chat's view marks where a follow-through's own step begins. */
   clearStatus?: boolean;
@@ -367,7 +369,7 @@ export class LinuxProfile {
     this.state = join(options.directory, "state");
     this.names = supportedFunctions(Object.keys(options.functions?.handlers ?? {}));
     this.supported = new Set(this.names);
-    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true });
+    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, computerTrust: options.computerTrust === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true });
     this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions,
       // Decision 0082 (12b): This iPhone sets reminders (local notifications) without the proactive agent's planning.
       ...(options.phone ? [...phoneFunctions, ...options.planning ? [] : phoneTodoFunctions] : [])]
@@ -1300,7 +1302,7 @@ export class LinuxProfile {
 
   private async invoke(id: number, name: string, args: unknown, signal: AbortSignal, clock: ExecutionClock, step: Step, publish: () => Promise<void>, execution: ExecutionBudget, dispatch: ScriptCall, requestID: string) {
     if (this.options.clearTools) args = withAliases(name, args);
-    const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true, followThroughUntilDone: this.options.followThroughUntilDone === true, nonblockingHandoffs: this.options.nonblockingHandoffs === true,
+    const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true, followThroughUntilDone: this.options.followThroughUntilDone === true, computerTrust: this.options.computerTrust === true, nonblockingHandoffs: this.options.nonblockingHandoffs === true,
       clearTools: this.options.clearTools === true });
     if (this.options.browserJobs && this.live(id).evidenceMode === "act") {
       if (fn === "ox.web.browser.executeScript") throw new OxError("permission_denied", "Browser jobs do not run raw page scripts. Use ox.web.browser.interact to click, type, select or press, and ox.web.browser.readText or getPageState to read the page.");

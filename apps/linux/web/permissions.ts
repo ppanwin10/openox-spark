@@ -6,15 +6,18 @@ import { keepFocus } from "./capabilities";
 import type { Settings } from "./settings";
 
 type Policy = "allow" | "ask" | "block";
-type Group = "connectors" | "websites" | "spaces" | "scheduledTasks" | "protocols";
+type Group = "connectors" | "websites" | "spaces" | "scheduledTasks" | "protocols" | "computer";
 type Action = { id: string; label: string; group: "read" | "write" | "background"; available: boolean; reason?: string; policy: Policy | null; effective: Policy; scope: string };
 type ObjectRow = { id: string; name: string; actions: Action[]; available: boolean; custom: boolean; reason?: string; enabled?: boolean };
 type Snapshot = { available: boolean; revision: number; publicLookup?: boolean; defaults: { connectors: "some" | "ask"; web: "some" | "ask" };
-  advancedOverrides: boolean; groups: { id: Group; count: number }[]; objects: Record<Group, ObjectRow[]> };
+  advancedOverrides: boolean; groups: { id: Group; count: number }[]; objects: Record<Exclude<Group, "computer">, ObjectRow[]> & { computer?: ObjectRow[] };
+  computerAbout?: { agent: string } };
 type Intent = { requestId: string; expectedRevision: number };
 type Proof = { requestId: string; revision: number; outcome: "committed" | "superseded" | "unconfirmed"; inputApplied?: boolean; replayed?: boolean };
 type Bridge = { live(): boolean; heading(title: string, sub: boolean): void; advanced(): void };
-const groups: Record<Group, StringKey> = { connectors: "museConnectors", websites: "ppWebsites", spaces: "librarySpaces", scheduledTasks: "ppScheduledTasks", protocols: "ppProtocols" };
+// Decision 0093: Computer is only there when the Host sends it (OPENOX_COMPUTER_TRUST).
+const groups: Record<Group, StringKey> = { connectors: "museConnectors", websites: "ppWebsites", spaces: "librarySpaces", scheduledTasks: "ppScheduledTasks", protocols: "ppProtocols",
+  computer: "ppComputer" };
 const protocolTitles: Record<string, StringKey> = { ssh: "ppSSH", smtp: "ppSMTP", imap: "ppIMAP", database: "ppDatabase", ftp: "ppFTP", dns: "ppDNS", tcp: "ppTCP", udp: "ppUDP" };
 const protocolBodies: Record<string, StringKey> = { ssh: "dpSSHBody", smtp: "dpSMTPBody", imap: "dpIMAPBody", database: "dpDatabaseBody", ftp: "dpFTPBody", dns: "ppDNSBoundary", tcp: "dpTCPBody", udp: "dpUDPBody" };
 const protocolIcons: Record<string, IconName> = { ssh: "code", smtp: "mail", imap: "mail", database: "file", ftp: "transfer", dns: "globe", tcp: "globe", udp: "globe" };
@@ -27,9 +30,12 @@ const validAction = (row: Action) => row && typeof row.id === "string" && typeof
   && typeof row.available === "boolean" && (row.policy === null || row.policy in titles) && row.effective in titles;
 const valid = (value: Snapshot) => value?.available === true && Number.isSafeInteger(value.revision) && value.revision >= 0
   && ["some", "ask"].includes(value.defaults?.connectors) && ["some", "ask"].includes(value.defaults?.web)
-  && Object.keys(groups).every(id => Array.isArray(value.objects?.[id as Group]) && value.objects[id as Group].length <= 1001
-    && value.objects[id as Group].every(row => row && typeof row.id === "string" && typeof row.name === "string"
-      && (id === "protocols" ? row.id in protocolTitles && typeof row.available === "boolean" && typeof row.enabled === "boolean" : Array.isArray(row.actions) && row.actions.every(validAction))));
+  && Object.keys(groups).every(id => id === "computer" && value.objects?.computer === undefined
+    || Array.isArray(value.objects?.[id as Group]) && value.objects[id as Group]!.length <= 1001
+    && value.objects[id as Group]!.every(row => row && typeof row.id === "string" && typeof row.name === "string"
+      && (id === "protocols" ? row.id in protocolTitles && typeof row.available === "boolean" && typeof row.enabled === "boolean" : Array.isArray(row.actions) && row.actions.every(validAction))))
+  && (value.objects.computer === undefined || value.objects.computer.some(row => row.id === "@computer")
+    && typeof value.computerAbout?.agent === "string");
 
 /** start: open one object directly (Settings → Browser); back() then leaves instead of going up. */
 export function mountPermissions(target: HTMLElement, settings: Settings, bridge: Bridge, start?: { group: Group; object: string }) {
@@ -153,14 +159,17 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
       h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, title), subtitle ? h("small", {}, subtitle) : null),
       h("span", { className: "permission-count" }, count), icon("chevron", 16));
   }
-  function policy(action: Action) {
-    const picker = h("button", { type: "button", className: "permission-policy", "data-testid": `permission-policy-${action.id}`, "aria-label": hostText(action.label),
+  function policy(action: Action, label = hostText(action.label)) {
+    const picker = h("button", { type: "button", className: "permission-policy", "data-testid": `permission-policy-${action.id}`, "aria-label": label,
       "aria-haspopup": "menu", disabled: !action.available, onclick: () => menu(picker, (["allow", "ask", "block"] as const).map(value => ({
         label: t(titles[value]), testID: `permission-option-${value}`, run: () => void save({ operation: "action", id: action.id, policy: value }),
-      })), { className: "permission-menu" }) }, t(action.available ? titles[action.effective] : "ppUnavailableShort"), action.available ? h("span", { className: "permission-down" }, icon("chevron", 14)) : null);
+      })), { className: "permission-menu" }) },
+      // Decision 0093: an app the Mac's own rule limits shows that rule (it's changed only at the Mac).
+      t(action.available || action.id.startsWith("ox.computer.app:") ? titles[action.effective] : "ppUnavailableShort"),
+      action.available ? h("span", { className: "permission-down" }, icon("chevron", 14)) : null);
     // Settings design (rich pages): an action that follows the default needs no label; only exceptions are called out.
     const inherited = action.available && action.scope !== "restriction" && action.policy === null;
-    return row(hostText(action.label), inherited && document.documentElement.hasAttribute("data-rich-pages") ? ""
+    return row(label, inherited && document.documentElement.hasAttribute("data-rich-pages") ? ""
       : action.available ? t(action.scope === "restriction" ? "ppRestricted" : action.policy !== null ? "ppCustom" : "ppInherited")
       : document.documentElement.hasAttribute("data-rich-pages") && action.reason?.startsWith("Safe origin-bound") ? t("ppFillPlain") : hostText(action.reason ?? t("ppUnavailable")),
       picker, "permission-action");
@@ -178,7 +187,8 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
           snapshot!.defaults[which] === value ? icon("check", 20) : h("span", { className: "permission-check-space" }))));
       const connectorDefaults = defaults("connectors"); connectorDefaults.dataset.testid = "permission-default-connectors";
       const webDefaults = defaults("web"); webDefaults.dataset.testid = "permission-default-web";
-      const objects = section(t("ppManage"), ...Object.keys(groups).map(id => drill(t(groups[id as Group]), "", String(snapshot!.objects[id as Group].length),
+      const objects = section(t("ppManage"), ...Object.keys(groups).filter(id => snapshot!.objects[id as Group] !== undefined).map(id => drill(t(groups[id as Group]), "",
+        String(snapshot!.objects[id as Group]!.length),
         `permission-group-${id}`, () => { group = id as Group; object = undefined; draw(); target.scrollTop = 0; })));
       objects.dataset.testid = "permission-objects";
       // Settings design (rich pages): a short note, Advanced as a row, then Reset as the last red row.
@@ -195,7 +205,8 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
         button(t("ppAdvanced"), "permission-advanced", bridge.advanced, "ghost"));
       return;
     }
-    const rows = snapshot.objects[group];
+    const rows = snapshot.objects[group] ?? [];
+    if (group === "computer" && snapshot.computerAbout) return drawComputer(rows, snapshot.computerAbout);
     if (group === "protocols") {
       bridge.heading(t("ppProtocols"), true);
       frame(section("", ...rows.map(item => {
@@ -221,10 +232,30 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
     if (!selected) { object = undefined; draw(); return; }
     bridge.heading(hostText(selected.name), true);
     const sections = (["read", "write", "background"] as const).filter(group => selected.actions.some(action => action.group === group))
-      .map(group => section(t(group === "read" ? "ppRead" : group === "write" ? "ppWrite" : "ppBackground"), ...selected.actions.filter(action => action.group === group).map(policy)));
+      .map(group => section(t(group === "read" ? "ppRead" : group === "write" ? "ppWrite" : "ppBackground"), ...selected.actions.filter(action => action.group === group).map(action => policy(action))));
     const scope = selected.id === "@browser" ? "browser" : `${group === "connectors" ? "connector" : group === "websites" ? "website" : group === "spaces" ? "space" : "schedule"}:${selected.id}`;
     frame(...sections, button(t("ppReset"), "permission-reset-object", () => void reset(scope, hostText(selected.name)), "ghost danger"),
       note(t(selected.id === "@browser" ? "ppBrowserBoundary" : group === "spaces" ? "ppSpaceBoundary" : group === "scheduledTasks" ? "ppScheduleBoundary" : "ppConnectorBoundary")));
+  }
+  /** Decision 0093: the steps on the Host's computer first, then the apps the agent used there or that have a rule. It's "the computer", as on the Computer page (0088). */
+  function drawComputer(rows: ObjectRow[], about: { agent: string }) {
+    const stepsName = t("ppComputerStepsOn");
+    const open = (id: string) => () => { object = id; draw(); target.scrollTop = 0; };
+    if (!object) {
+      const steps = rows.find(row => row.id === "@computer"), apps = rows.filter(row => row.id !== "@computer");
+      bridge.heading(t("ppComputer"), true);
+      frame(section("", ...steps ? [drill(stepsName, steps.custom ? t("ppCustomPermissions") : "", "", "permission-object-@computer", open(steps.id))] : []),
+        apps.length ? section(t("ppComputerApps"), ...apps.map(item => drill(item.name, item.custom ? t("ppCustomPermissions") : "", "", `permission-object-${item.id}`, open(item.id))))
+          : note(t("ppComputerNoApps", { agent: about.agent }), "permission-empty"));
+      return;
+    }
+    const selected = rows.find(row => row.id === object);
+    if (!selected) { object = undefined; draw(); return; }
+    const steps = selected.id === "@computer", name = steps ? stepsName : selected.name;
+    bridge.heading(name, true);
+    frame(section("", ...selected.actions.map(action => steps ? policy(action) : policy(action, t("ppComputerUseApp", { app: selected.name })))),
+      button(t("ppReset"), "permission-reset-object", () => void reset(`computer:${selected.id}`, name), "ghost danger"),
+      note(steps ? t("ppComputerBoundary", { agent: about.agent }) : t("ppComputerAppBoundary", { agent: about.agent, app: selected.name })));
   }
   if (intent) unknown(); else void load();
   return {

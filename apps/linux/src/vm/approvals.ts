@@ -51,6 +51,7 @@ const labels: Record<string, string> = {
   "ox.network.exchange": "Make a direct connection", "ox.network.resolve": "Query an external DNS resolver",
   "ox.computer.act": "Final step in an app", "ox.computer.app": "A step in an app set to Ask", "ox.computer.delete": "Delete files",
   "ox.computer.terminal": "Run a command", "ox.computer.settings": "Change system settings", "ox.computer.install": "Install software",
+  "ox.computer.trash": "Move files to the Trash",
 };
 
 export const defaultPolicy = (action: string): Policy => {

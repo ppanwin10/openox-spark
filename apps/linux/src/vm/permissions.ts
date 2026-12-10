@@ -1,4 +1,5 @@
-import { connectedReadsEnabled, museParityEnabled, publicLookupEnabled } from "../config";
+import { computerTrustEnabled, connectedReadsEnabled, museParityEnabled, publicLookupEnabled } from "../config";
+import { computerPermissions } from "./computer-use";
 import { HTTPError, json, payload } from "../http";
 import type { VMRoute } from "./context";
 import { policies, type PermissionChange, type Policy } from "./approvals";
@@ -7,6 +8,7 @@ import type { Services } from "./services/manager";
 import { isObject } from "./services/support";
 import { directProtocols, protocolEnabled } from "./network-policy";
 
+const strictness: Record<Policy, number> = { allow: 0, ask: 1, block: 2 };
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
 const browser = [
   { id: "ox.web.browser.publicPages", label: "Visit and read public pages", group: "read", available: true },
@@ -87,9 +89,29 @@ export function musePermissionRoute(services: Services): VMRoute {
     const protocols = directProtocols.map(item => ({ ...item, available: true, enabled: protocolEnabled(stored.actions, item.id),
       reason: item.id === "dns" ? "Structured queries use an explicit public resolver. Internal HTTP resolution is separate; stricter action policies still apply."
         : "One finite classified transport exchange requires per-connection approval. Not a complete application client or deep-packet inspection." }));
-    const objects = { connectors: connectorRows, websites, spaces, scheduledTasks, protocols };
-    for (const row of [...spaces, ...scheduledTasks]) budget({ id: row.id, name: row.name });
-    const result = { available: true, revision: stored.revision, defaults: stored.defaults,
+    // Decision 0093: the agent's steps on this computer (each critical kind is a permission), then the apps it used here or that have a rule.
+    let computer: ObjectRow[] | undefined, about: { agent: string } | undefined;
+    if (computerTrustEnabled()) {
+      const machine = context.computer?.() ?? null, policy = machine?.appPolicy, rules = policy?.rules ?? {};
+      const names = new Map((machine?.recentApps() ?? []).map(app => [app.bundleID, app.name]));
+      const chosen = Object.keys(stored.actions).filter(key => key.startsWith("ox.computer.app:")).map(key => key.slice("ox.computer.app:".length));
+      const apps = [...new Set([...names.keys(), ...Object.keys(rules), ...chosen])].filter(bundle => /^[A-Za-z0-9._-]{1,200}$/.test(bundle)).map(bundle => {
+        const name = names.get(bundle) ?? bundle, rule = rules[bundle];
+        // As computer use enforces it: the Mac's own rule (set only at the Mac), which a choice here may only make stricter, so an app the Mac limits is
+        // shown, not changed, here. The Advanced default is for steps, not apps.
+        const mac: Policy = rule === "ask" || rule === "block" ? rule : rule === "allow" || policy?.mode !== "allowlist" ? "allow" : "block";
+        const id = `ox.computer.app:${bundle}`, picked = stored.actions[id], applies = !!picked && strictness[picked] >= strictness[mac];
+        return { id: bundle, name, available: true, custom: picked !== undefined,
+          actions: [{ ...action(id, `Use ${name}`, "write", mac, mac === "allow", mac === "allow" ? undefined : "Set on the computer itself."),
+            effective: applies ? picked! : mac, scope: applies ? "action" : "fallback" }] };
+      }).sort((one, other) => one.name.localeCompare(other.name));
+      computer = [{ id: "@computer", name: "Steps on the computer", available: true, custom: computerPermissions.some(row => stored.actions[row.id] !== undefined),
+        actions: computerPermissions.map(row => action(row.id, row.label, "write", row.fallback)) }, ...apps];
+      about = { agent: await context.profile().identity.get().then(identity => identity.name || "OpenOx", () => "OpenOx") };
+    }
+    const objects = { connectors: connectorRows, websites, spaces, scheduledTasks, protocols, ...computer ? { computer } : {} };
+    for (const row of [...spaces, ...scheduledTasks, ...computer ?? []]) budget({ id: row.id, name: row.name });
+    const result = { available: true, revision: stored.revision, defaults: stored.defaults, ...about ? { computerAbout: about } : {},
       ...(publicLookupEnabled() ? { publicLookup: true } : {}),
       advancedOverrides: stored.defaultPolicy !== null || Object.keys(stored.sources).length > 0,
       groups: Object.entries(objects).map(([id, rows]) => ({ id, count: rows.length })), objects };
@@ -109,7 +131,8 @@ export function musePermissionRoute(services: Services): VMRoute {
     const { requestId, expectedRevision, ...fields } = body;
     const keys = Object.keys(fields).sort().join(",");
     const data = await inventory();
-    const rows = [...data.objects.connectors, ...data.objects.websites, ...data.objects.spaces, ...data.objects.scheduledTasks];
+    const computerRows = (data.objects as { computer?: ObjectRow[] }).computer ?? [];
+    const rows = [...data.objects.connectors, ...data.objects.websites, ...data.objects.spaces, ...data.objects.scheduledTasks, ...computerRows];
     let change: PermissionChange;
     if (fields.operation === "default" && keys === "operation,target,value" && ["connectors", "web"].includes(String(fields.target)) && ["some", "ask"].includes(String(fields.value))) {
       change = fields as PermissionChange;
@@ -124,7 +147,8 @@ export function musePermissionRoute(services: Services): VMRoute {
       change = fields as PermissionChange;
     } else if (fields.operation === "reset" && keys === "confirm,object,operation" && fields.confirm === true && typeof fields.object === "string"
       && ["all", "browser", ...data.objects.connectors.filter(row => row.id !== "@browser").map(row => `connector:${row.id}`),
-        ...data.objects.websites.map(row => `website:${row.id}`), ...data.objects.spaces.map(row => `space:${row.id}`), ...data.objects.scheduledTasks.map(row => `schedule:${row.id}`)].includes(fields.object)) {
+        ...data.objects.websites.map(row => `website:${row.id}`), ...data.objects.spaces.map(row => `space:${row.id}`), ...data.objects.scheduledTasks.map(row => `schedule:${row.id}`),
+        ...computerRows.map(row => `computer:${row.id}`)].includes(fields.object)) {
       change = fields as PermissionChange;
     } else throw new HTTPError(400, "Choose an available permission, default or explicitly confirmed reset.");
     const epoch = context.contentEpoch?.() ?? 0;
@@ -139,6 +163,7 @@ export function musePermissionRoute(services: Services): VMRoute {
       const remove = (key: string) => kind === "browser" ? key.startsWith("ox.web.browser.")
         : kind === "connector" ? approvals.belongs(key, id, `${stateKind(id)}:${id}`) || key === `ox.connector.background:${id}`
         : kind === "website" ? key === `ox.web.browser:${id}` || key.startsWith(`ox.web.browser:${id}:`)
+        : kind === "computer" ? id === "@computer" ? computerPermissions.some(row => row.id === key) : key === `ox.computer.app:${id}`
         : key.startsWith(kind === "space" ? `ox.space.bridge:${id}` : `ox.schedule.execute:${id}`);
       const stateKind = (domain: string) => data.objects.connectors.find(row => row.id === domain)?.actions.find(row => /^(web|api|mcp):/.test(row.id))?.id.split(":")[0] ?? "web";
       next.actions = Object.fromEntries(Object.entries(next.actions).filter(([key]) => !remove(key)));

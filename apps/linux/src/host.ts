@@ -5,7 +5,7 @@ import { Logger } from "./logs";
 import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
 import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
-import { connectionCheckMs, modelChoiceEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
+import { computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
 import { proactiveMessagesEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
@@ -274,7 +274,7 @@ export class Host {
       directTools: museParityEnabled(),
       evidenceOnly: evidenceOnlyEnabled(), researchPages: researchPagesEnabled(), priceSummary: priceSummaryEnabled(), sourceLabels: sourceLabelsEnabled(), readableQuotes: readableQuotesEnabled(), onePassChecks: onePassChecksEnabled(), lightLongChats: lightLongChatsLimit(), fewerTurns: fewerTurnsEnabled(), clearTools: clearToolsEnabled(), evidenceGoalChecks: evidenceGoalChecksEnabled(), renderedReads: renderedReadsEnabled(),
       agentInterpretation: agentInterpretationEnabled(), continuation: continuationEnabled(), browserJobs: browserJobsEnabled(), assistantVoice: assistantVoiceEnabled(), richAnswers: richAnswersEnabled(), quickAnswers: quickAnswersEnabled(), checkedSpaces: checkedSpacesEnabled(),
-      phone: phoneHostEnabled(), ...(phoneHostEnabled() ? { away: () => host.away } : {}), plainModel: provider => host.providers.plain(provider), followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
+      phone: phoneHostEnabled(), ...(phoneHostEnabled() ? { away: () => host.away } : {}), plainModel: provider => host.providers.plain(provider), followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), computerTrust: computerTrustEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
       ...(learnedSkillsEnabled() ? { learnedSkills: true, renderPage: (url: string, code: string | undefined, signal: AbortSignal) => host.renderPage(url, code, signal) } : {}),
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => quietDiscoveryEnabled(host.settings) } } : {}),

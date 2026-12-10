@@ -26,7 +26,7 @@ type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; /** 
   /** The page's event streams are kept in `window.streams`, so a test can make one fail. */ streams?: boolean;
   /** The agent's identity is read only once this settles. */ hold?: Promise<void> };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; phone: Paired;
-  api(path: string, method?: string, body?: unknown): Promise<Response>; as(cookie: string, path: string, method?: string): Promise<Response>;
+  api(path: string, method?: string, body?: unknown): Promise<Response>; as(cookie: string, path: string, method?: string, body?: unknown): Promise<Response>;
   pair(name: string): Promise<Paired>; open(cookie: string | null, width: number, options?: OpenOptions): Promise<Page>; send(message: object): void;
   /** The Mac app's bridge goes away. */ drop(): void;
   /** The Mac app's frames stop (a display asleep), or come again. */ frames(on: boolean): void;
@@ -45,10 +45,12 @@ const framed = (id: number, jpeg: Uint8Array) => {
   bytes.set(jpeg, 4);
   return bytes;
 };
+/** What the stand-in Mac app answers the agent's steps as (QA Vault's unlock window, unless a test says otherwise). */
+const vaultWindow = { app: vault, title: "Unlock", elements: [{ id: "v1", role: "AXSecureTextField", label: "Master key", secure: true, x: 0.3, y: 0.4, width: 0.4, height: 0.04 }] };
+let stepWindow: { app: typeof vault; title: string; elements: Record<string, unknown>[] } = vaultWindow;
 const answerStep = (command: { op: string }) => command.op === "observe"
-  ? { ok: true, data: { app: vault, window: { title: "Unlock" }, display: { width: 1280, height: 800 }, truncated: false,
-    elements: [{ id: "v1", role: "AXSecureTextField", label: "Master key", secure: true, x: 0.3, y: 0.4, width: 0.4, height: 0.04 }] } }
-  : { ok: true, data: { app: vault, window: { title: "Unlock" } } };
+  ? { ok: true, data: { app: stepWindow.app, window: { title: stepWindow.title }, display: { width: 1280, height: 800 }, truncated: false, elements: stepWindow.elements } }
+  : { ok: true, data: { app: stepWindow.app, window: { title: stepWindow.title } } };
 
 async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>, remote = true, extra: Record<string, string> = {}) {
   const env: Record<string, string> = { OPENOX_COMPUTER_PAGE: gate ? "1" : "0", OPENOX_REMOTE_CONTROL: remote ? "1" : "0", OPENOX_COMPUTER_USE: "1", OPENOX_LOCAL_HOST_ENTRY: "1",
@@ -109,7 +111,8 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
     const { token } = await host.devices.add("Fixture reader", "cli");
     const api = (path: string, method = "GET", body?: unknown) => native(`${origin}${path}`, { method,
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    const as = (cookie: string, path: string, method = "GET") => native(`${origin}${path}`, { method, headers: { origin, cookie } });
+    const as = (cookie: string, path: string, method = "GET", body?: unknown) => native(`${origin}${path}`, { method,
+      headers: { origin, cookie, ...body === undefined ? {} : { "content-type": "application/json" } }, ...body === undefined ? {} : { body: JSON.stringify(body) } });
     const post = (path: string, body: unknown) => native(`${origin}${path}`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body) });
     const cookieOf = (response: Response) => response.headers.get("set-cookie")!.split(";")[0]!;
     const mac = cookieOf(await post("/api/local-workspace", { grant: host.devices.createWorkspaceGrant().grant, name: "Mac browser" }));
@@ -1615,3 +1618,137 @@ for (const [way, gates] of takeOverModes) test(`Computer page TO-10/11 (decision
     await page.context().close();
   }, true, gates);
 }, 240_000);
+
+// Decision 0093 (CT-08): the Permissions page's Computer group, on the Mac and on a paired phone. The bridge answers steps as QA Vault, so that's the app the agent used.
+const trustGates = { ...simpleGates, OPENOX_COMPUTER_TRUST: "1" };
+const fitsWidth = (page: Page) => page.evaluate(() => {
+  const root = document.querySelector<HTMLElement>('[data-testid="permission-page"]')!;
+  const outside = [...root.querySelectorAll<HTMLElement>("*")].filter(element => element.getClientRects().length && element.getBoundingClientRect().right > innerWidth + 0.5);
+  return document.documentElement.scrollWidth <= innerWidth && outside.length === 0;
+});
+const pickers = (page: Page) => page.locator('[data-testid="permission-page"] .permission-policy').allInnerTexts().then(texts => texts.map(text => text.trim()));
+
+test("Computer page CT-08 (decision 0093) Settings › Permissions › Manage › Computer on the Mac at 1280 and a paired phone at 390, in English (light) and Chinese (dark): the steps with their defaults, the app the agent used, the notes; a change from the phone saves; Reset restores the defaults", async () => {
+  await fixture(true, async ({ api, as, mac, phone, open, chat }) => {
+    await nameAgent(api);
+    const id = await titled(api, "Check the vault");
+    await chat(id, [call("open_app", { app: "QA Vault" }), call("observe", { screenshot: false })], async () => "Approve once");
+    const words = {
+      en: { group: "Computer", steps: "Steps on the computer", apps: "Apps", use: "Use QA Vault", allow: "Allow", ask: "Ask",
+        labels: ["Run or stop something in a terminal", "Change a system setting", "Delete files for good", "Install software", "Move files to the Trash"],
+        note: `Everything else Juniper does on the computer runs without asking. Final steps (send, pay, buy, book, order, subscribe, delete) always ask, as in the browser. Passwords, codes and card details are always yours to type.`,
+        appNote: "Ask: Juniper asks before each step in QA Vault. Deny: Juniper won't use QA Vault." },
+      zh: { group: "电脑", steps: "在电脑上的操作", apps: "应用", use: "使用 QA Vault", allow: "允许", ask: "询问",
+        labels: ["在终端里运行或停止程序", "更改系统设置", "彻底删除文件", "安装软件", "把文件移到废纸篓"],
+        note: `Juniper 在电脑上的其他操作都会直接进行。发送、付款、购买、预订、下单、订阅、删除这类最后一步，仍会先问你，和浏览器里一样。密码、验证码和银行卡信息始终由你自己填写。`,
+        appNote: "选“询问”：Juniper 在 QA Vault 里的每一步都会先问你。选“拒绝”：Juniper 不会使用 QA Vault。" },
+    } as const;
+    const policyOf = async (action: string) => ((await (await api("/api/permissions/@muse")).json()) as { objects: { computer: { actions: { id: string; policy: string | null }[] }[] } })
+      .objects.computer[0]!.actions.find(row => row.id === action)!.policy;
+    for (const [who, cookie, width] of [["mac", mac, 1280], ["phone", phone.cookie, 390]] as const) for (const [language, dark] of [["en", false], ["zh", true]] as const) {
+      const say = words[language], name = `ct08-${who}-${language}`;
+      const page = await open(cookie, width, { language, dark, touch: who === "phone" });
+      await page.evaluate(() => { location.hash = "#/settings/permissions"; });
+      const manage = page.getByTestId("permission-objects");
+      await manage.waitFor({ timeout: 15_000 });
+      // Computer comes last under Manage, with the steps and the one app.
+      const groups = await manage.locator(".permission-drill").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-testid")));
+      expect(groups.at(-1)).toBe("permission-group-computer");
+      expect((await page.getByTestId("permission-group-computer").innerText()).split(/\n+/).map(text => text.trim()).filter(Boolean)).toEqual([say.group, "2"]);
+      await page.getByTestId("permission-group-computer").click();
+      await page.getByTestId("permission-object-@computer").waitFor();
+      expect(await page.getByTestId("permission-object-@computer").innerText()).toContain(say.steps);
+      const listed = await page.getByTestId("permission-page").innerText();
+      for (const text of [say.apps, "QA Vault"]) expect(listed).toContain(text);
+      expect(await fitsWidth(page)).toBe(true);
+      await shot(page, `${name}-group`);
+      // The steps: five pickers with their defaults, Reset and the note.
+      await page.getByTestId("permission-object-@computer").click();
+      await page.getByTestId("permission-policy-ox.computer.terminal").waitFor();
+      const steps = await page.getByTestId("permission-page").innerText();
+      expect(await page.locator("#settings-title:visible").innerText()).toBe(say.steps);
+      for (const text of [...say.labels, say.note]) expect(steps).toContain(text);
+      expect(steps).not.toContain(hostName);
+      expect(await pickers(page)).toEqual([say.ask, say.ask, say.ask, say.ask, say.allow]);
+      expect(await fitsWidth(page)).toBe(true);
+      await shot(page, `${name}-steps`, who === "phone" ? 1100 : undefined);
+      if (who === "phone" && language === "en") {
+        // A change from the paired phone saves on the Host and shows Saved; Reset (after a question) puts the default back.
+        await page.getByTestId("permission-policy-ox.computer.terminal").click();
+        await page.getByTestId("permission-option-allow").click();
+        await page.getByTestId("permission-policy-ox.computer.terminal").filter({ hasText: say.allow }).waitFor({ timeout: 10_000 });
+        expect(await policyOf("ox.computer.terminal")).toBe("allow");
+        await shot(page, `${name}-allowed`);
+        await page.getByTestId("permission-reset-object").click();
+        await page.getByTestId("dialog-confirm").click();
+        await page.getByTestId("permission-policy-ox.computer.terminal").filter({ hasText: say.ask }).waitFor({ timeout: 10_000 });
+        expect(await policyOf("ox.computer.terminal")).toBeNull();
+      }
+      // The app: one picker (Allow), Reset and its note.
+      await page.locator('[data-testid="settings-back"]:visible').click();
+      await page.getByTestId("permission-object-com.openox.qa.vault").click();
+      await page.getByTestId("permission-policy-ox.computer.app:com.openox.qa.vault").waitFor();
+      // The row's own label (the note mentions the app too).
+      expect(await page.locator('[data-testid="permission-action"] .permission-row-title').allInnerTexts()).toEqual([say.use]);
+      expect(await page.getByTestId("permission-page").innerText()).toContain(say.appNote);
+      expect(await pickers(page)).toEqual([say.allow]);
+      expect(await fitsWidth(page)).toBe(true);
+      await shot(page, `${name}-app`);
+      await page.context().close();
+    }
+    // An app the Mac's own rules block (set only at the Mac) shows Deny, which can't be changed here, and says why.
+    expect((await as(mac, "/api/computer/agent/apps", "PUT", { mode: "all", rules: { "com.openox.qa.vault": "block" } })).status).toBe(200);
+    const page = await open(phone.cookie, 390, { language: "zh", dark: true, touch: true });
+    await page.evaluate(() => { location.hash = "#/settings/permissions"; });
+    await page.getByTestId("permission-group-computer").click();
+    await page.getByTestId("permission-object-com.openox.qa.vault").click();
+    const picker = page.getByTestId("permission-policy-ox.computer.app:com.openox.qa.vault");
+    await picker.waitFor();
+    expect([(await picker.innerText()).trim(), await picker.isDisabled(), (await page.getByTestId("permission-page").innerText()).includes("这是在电脑上直接设置的。")])
+      .toEqual(["拒绝", true, true]);
+    await shot(page, "ct08-phone-zh-app-set-on-mac");
+    await page.context().close();
+  }, true, trustGates);
+}, 240_000);
+
+test("Computer page CT-09 (decision 0093) a step set to Ask: the card in the chat says what it runs (the whole command once the line is known, else its end), in Chinese on a phone and English on the Mac", async () => {
+  stepWindow = { app: { name: "Terminal", bundleID: "com.apple.Terminal", pid: 202 }, title: "zsh",
+    elements: [{ id: "t1", role: "AXTextArea", label: "Shell", x: 0, y: 0.05, width: 1, height: 0.9 }] };
+  try {
+    await fixture(true, async ({ api, mac, phone, open, chat }) => {
+      await nameAgent(api);
+      for (const [who, cookie, width, language, dark] of [["phone", phone.cookie, 390, "zh", true], ["mac", mac, 1280, "en", false]] as const) {
+        const id = await titled(api, "Terminal");
+        const page = await open(cookie, width, { language, dark, touch: who === "phone", hash: `#/c/${id}` });
+        const words = language === "zh"
+          ? [["在 Terminal 中确认", "运行命令", "git status", "批准这一次", "拒绝"], ["运行命令行里现有的内容", "…ls"]]
+          : [["Confirm in Terminal", "Run a command", "git status", "Approve once", "Deny"], ["Run what's on the command line", "…ls"]];
+        const cards: boolean[] = [];
+        // In a new tab the line is known: the card shows the whole command. After a click it isn't: only what the agent typed at its end.
+        await chat(id, [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false }), call("act", { action: "press", key: "ControlOrMeta+t" }),
+          call("act", { action: "type", text: "git status" }), call("act", { action: "press", key: "Enter" }), call("act", { action: "click", target: { element: "t1" } }),
+          call("act", { action: "type", text: "ls\n" })], async () => {
+          const expected = words[cards.length]!;
+          const shown = await page.waitForFunction(texts => texts.every(text => document.body.innerText.includes(text)), expected, { timeout: 15_000 }).then(() => true, () => false);
+          cards.push(shown);
+          await shot(page, `ct09-${who}-${language}-${cards.length}`);
+          return "Deny";
+        });
+        expect(cards).toEqual([true, true]);
+        await page.context().close();
+      }
+    }, true, trustGates);
+  } finally { stepWindow = vaultWindow; }
+}, 180_000);
+
+test("Computer page CT-08b (decision 0093) without OPENOX_COMPUTER_TRUST the Permissions page has no Computer group and its Manage list is as before", async () => {
+  await fixture(true, async ({ phone, open }) => {
+    const page = await open(phone.cookie, 390, { touch: true });
+    await page.evaluate(() => { location.hash = "#/settings/permissions"; });
+    const manage = page.getByTestId("permission-objects");
+    await manage.waitFor({ timeout: 15_000 });
+    expect(await manage.locator(".permission-drill").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-testid"))))
+      .toEqual(["permission-group-connectors", "permission-group-websites", "permission-group-spaces", "permission-group-scheduledTasks", "permission-group-protocols"]);
+    await page.context().close();
+  }, true, simpleGates);
+}, 90_000);

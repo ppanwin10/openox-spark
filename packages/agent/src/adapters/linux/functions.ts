@@ -140,7 +140,21 @@ const productSchema = { type: "object", description: "The product and price this
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
 /** Contract variants a Host's gates choose. */
-export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean };
+export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean };
+/** Decision 0093 (OPENOX_COMPUTER_TRUST): where a key goes, and what the Host asks before on this computer, as it is with the gate. */
+const trustedActs = new WeakMap<Contract, Contract>();
+function trustedAct(contract: Contract): Contract {
+  let found = trustedActs.get(contract);
+  if (!found) trustedActs.set(contract, found = { ...contract, description: contract.description
+    .replace("type and press go to the target when given, else to the focused control. ",
+      "type goes to the target when given (clicking it first), else to the focused control; press always goes to the control that has focus. ")
+    .replace("The Host also asks before clicks whose label looks like such a step, before deleting files (also by dragging to the Trash), any key in a terminal other than "
+      + "characters, arrows, Tab and Backspace, any change in System Settings, installing software and steps in apps the owner set to Ask. ",
+      "The Host also asks before clicks whose label looks like such a step and, unless the user allowed them in Settings › Permissions › Computer, before running or "
+      + "stopping something in a terminal (Return, Control+c and the like), pasting into one, changing a setting in System Settings, deleting files for good and installing "
+      + "software; moving files to the Trash runs. It refuses what the user set to Block, and asks before each step in apps set to Ask. ") });
+  return found;
+}
 /** Decision 0079: argument names models often mix up (`execute` takes `source`, search `query`, grep `pattern`); when both are given, the right one is kept. */
 const argumentAliases: Record<string, [alias: string, name: string][]> = {
   "ox.web.browser.executeScript": [["source", "script"]],
@@ -195,6 +209,7 @@ const untilDone = (contract: Contract) => scheduleUntilDone ??= { ...contract,
         key: { type: "string", minLength: 1, maxLength: 100, description: "The key that sends it, such as Enter." } } } } } as unknown as TSchema };
 function contractFor(name: string, supported: ReadonlySet<string>, options: ContractOptions = {}): Contract {
   if (options.nonblockingHandoffs) return withHandBack(name, contractFor(name, supported, { ...options, nonblockingHandoffs: false }));
+  if (options.computerTrust && name === "ox.computer.act") return trustedAct(contractFor(name, supported, { ...options, computerTrust: false }));
   if (options.fastComputerUse && Object.hasOwn(fastComputerUseContracts, name)) return fastComputerUseContracts[name as keyof typeof fastComputerUseContracts] as unknown as Contract;
   const contract = catalog[name]!;
   if (options.followThroughUntilDone && name === "ox.schedule.create") return untilDone(contract);

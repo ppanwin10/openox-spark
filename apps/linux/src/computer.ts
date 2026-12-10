@@ -457,6 +457,13 @@ export class Computer {
     this.relock();
   }
 
+  /** Decision 0093: the apps the agent used here lately, newest first, for the Permissions page. */
+  recentApps(): AgentApp[] {
+    const seen = new Map<string, AgentApp>();
+    for (const item of [...this.actions].reverse()) if (item.app && !seen.has(item.app.bundleID)) seen.set(item.app.bundleID, item.app);
+    return [...seen.values()];
+  }
+
   recordAgent(conversation: number, app: AgentApp | null, action: string) {
     const task = this.task?.conversation === conversation ? this.task : this.stoppedChats.get(conversation);
     if (!task) return;
@@ -488,7 +495,12 @@ export class Computer {
     this.relock();
   }
 
+  /** Decision 0093: goes up whenever the person uses the computer (at the Mac, or a device's control starting or ending): what the agent knew of a
+   * terminal's line or the focus may have changed. */
+  personEpoch = 0;
+
   private interrupt(by: "local" | "control", device?: string) {
+    this.personEpoch++;
     // Someone at the Mac itself is using it, so it's theirs now: OpenOx won't lock it again. A device taking control doesn't count: it may not know the password.
     if (by === "local" && this.unlockedByOx) { this.unlockedByOx = false; clearTimeout(this.relockTimer); this.host.logs.info("computer", "no relock: someone is using the Mac"); }
     const task = this.task;
@@ -913,6 +925,7 @@ export class Computer {
   private take(viewer: Viewer, on: boolean) {
     if (viewer.control === on || !computerUseEnabled()) return;
     viewer.control = on;
+    if (!on) this.personEpoch++;
     this.host.logs.info("computer", `remote control ${on ? "taken" : "ended"} device=${viewer.device.id}`);
     if (on) this.interrupt("control", viewer.device.name);
     // Decision 0058: the device may not know the Mac's password, so a Mac OpenOx unlocked is locked at once; the agent unlocks it again to go on, once control ends.
