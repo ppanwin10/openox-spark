@@ -3013,7 +3013,7 @@ const en = {
   dailyNoteTime: "Time",
   dailyNoteCity: "City, for the weather",
   dailyNoteCityBody: "Leave it empty to leave the weather out.",
-  dailyNoteCityHint: "For example, Portland",
+  dailyNoteCityHint: "e.g. Portland",
   dailyNoteSend: "Send one now",
   dailyNoteOn: "Morning note on",
   dailyNoteOff: "Morning note off",
