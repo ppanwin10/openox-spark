@@ -3761,6 +3761,9 @@ button.away-banner-text { cursor: pointer; }
 .signin-trouble-body { display: grid; gap: 12px; padding: 0 16px 16px; }
 .signin-trouble-body > p { margin: 0; font-size: 14px; line-height: 20px; }
 .signin-sheet .signin-note { color: var(--text-tertiary); font-size: 13px; line-height: 18px; }
+/* Decision 0091: GitHub's code, large enough to read across a table and to copy by a tap or by selecting it. */
+.signin-sheet .signin-body > .signin-code { padding: 16px 12px; border-radius: 16px; background: var(--surface); color: var(--text); text-align: center; font: 600 30px/38px var(--mono);
+  letter-spacing: 0.12em; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
 .signin-sheet .dialog-actions { flex-wrap: wrap; }
 .signin-sheet .dialog-actions.start { justify-content: flex-start; }
 

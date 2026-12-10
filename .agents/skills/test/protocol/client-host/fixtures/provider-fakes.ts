@@ -33,6 +33,22 @@ export const scope = "openid profile email offline_access resource.invoke chatgp
 export const tokens = (access: string, refresh: string, expiresIn = 3600, granted = scope) => Response.json({ access_token: access, refresh_token: refresh, id_token: "id.token.fixture", scope: granted, expires_in: expiresIn, token_type: "Bearer" });
 export const google = "https://generativelanguage.googleapis.com/v1beta/models";
 
+/** Decision 0091: GitHub's device flow and Copilot's token, model and chat endpoints. */
+export const github = { device: "https://github.com/login/device/code", token: "https://github.com/login/oauth/access_token", page: "https://github.com/login/device",
+  copilot: "https://api.github.com/copilot_internal/v2/token", api: "https://api.individual.githubcopilot.com", clientId: "Iv1.b507a08c87ecfe98",
+  userCode: "ABCD-1234", deviceCode: "DEVICE-CODE-SECRET-1", accessToken: "gho_FIXTURE-GITHUB-TOKEN-1" };
+export const deviceCode = (more: object = {}) => Response.json({ device_code: github.deviceCode, user_code: github.userCode, verification_uri: github.page, interval: 1, expires_in: 900, ...more });
+export const granted = () => Response.json({ access_token: github.accessToken, token_type: "bearer", scope: "read:user" });
+export const pending = () => Response.json({ error: "authorization_pending" });
+/** The Copilot token as GitHub issues it: `proxy-ep` names the account's endpoint, and `n` tells two tokens apart. */
+export const copilotAccess = (n = 1) => `tid=fixture;exp=0;proxy-ep=proxy.individual.githubcopilot.com;copilot-token-${n}`;
+/** A short `lifetime` (the Host refreshes five minutes early) makes the token count as expired at once. */
+export const copilotToken = (n = 1, lifetime = 1800) => Response.json({ token: copilotAccess(n), expires_at: Math.floor(Date.now() / 1000) + lifetime });
+export const copilotModels = (...entries: (string | { id: string; picker?: boolean; policy?: string })[]) => Response.json({ data: entries.map(entry => {
+  const { id, picker = true, policy = "enabled" } = typeof entry === "string" ? { id: entry } : entry;
+  return { id, model_picker_enabled: picker, policy: { state: policy }, capabilities: { supports: { tool_calls: true } } };
+}) });
+
 /** Replaces `fetch`: loopback goes through, the media service is down, and every other host needs a handler (an unplanned one throws). */
 export function fakeProviders() {
   const handlers = new Map<string, Handler>(), hits: Hit[] = [];

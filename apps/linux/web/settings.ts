@@ -22,8 +22,8 @@ export type ModelChoice = { provider: string; modelId: string; thinkingLevel?: s
 export type ModelInfo = { id: string; name: string };
 export type Provider = { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[];
   adc?: { project: string | null; location: string | null; credentialState: "available" | "missing" | "insecure" | "unavailable" | "invalid" };
-  /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held. */
-  signIn?: true; account?: "signedIn" | "signInAgain" };
+  /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held. `accountOnly` (decision 0091): it takes no pasted key. */
+  signIn?: true; account?: "signedIn" | "signInAgain"; accountOnly?: true };
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string; platform?: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
@@ -1110,8 +1110,17 @@ function keyMenuItems(provider: Provider, valid: () => boolean): MenuItem[] {
 }
 
 const keyDoors = ["google", "openai", "anthropic"];
-const accountUses: Record<string, StringKey> = { openai: "acctUsesChatGPT", openrouter: "acctUsesOpenRouter" };
-const doorUses: Record<string, StringKey> = { openai: "doorChatGPTUses", openrouter: "doorOpenRouterUses" };
+const accountUses: Record<string, StringKey> = { openai: "acctUsesChatGPT", "github-copilot": "acctUsesCopilot", openrouter: "acctUsesOpenRouter" };
+const doorUses: Record<string, StringKey> = { openai: "doorChatGPTUses", "github-copilot": "doorCopilotUses", openrouter: "doorOpenRouterUses" };
+/** The accounts a person is most likely to have come first; one the page does not know yet follows. */
+const accountOrder = ["openai", "github-copilot", "openrouter"];
+const accountRank = (provider: Provider) => { const at = accountOrder.indexOf(provider.id); return at < 0 ? accountOrder.length : at; };
+/** What signing out of an account says, and where its access can be ended for good. */
+const signOutNotes: Record<string, { message: StringKey; link?: { href: string; label: StringKey; testID: string } }> = {
+  openai: { message: "doorSignOutChatGPT" },
+  openrouter: { message: "doorSignOutOpenRouter", link: { href: "https://openrouter.ai/settings/keys", label: "doorOpenKeys", testID: "signout-keys-link" } },
+  "github-copilot": { message: "doorSignOutCopilot", link: { href: "https://github.com/settings/applications", label: "doorOpenGitHubApps", testID: "signout-apps-link" } },
+};
 const keyHeld = (provider: Provider) => provider.adc ? !!provider.adc.project : provider.configured && !provider.account;
 
 /** Decision 0089: a key takes the place of an account's sign-in on the same provider, so it says so first. */
@@ -1149,9 +1158,9 @@ async function modelDoors(target: HTMLElement, settings: Settings, live: () => b
     openSignInSheet({ provider: provider.id, name: accountName(provider), uses: uses ? t(uses) : "", replaces: provider.configured && !provider.account ? provider.name : null, onComputer: here, done: refresh });
   };
   const signOut = async (provider: Provider) => {
-    const name = accountName(provider), keys = provider.id === "openrouter";
-    const choice = await ask({ title: t("doorSignOutTitle", { name }), message: t(keys ? "doorSignOutOpenRouter" : "doorSignOutChatGPT"), confirm: t("doorSignOut"), destructive: true, testID: "signout-confirm",
-      ...(keys ? { body: h("a", { href: "https://openrouter.ai/settings/keys", target: "_blank", rel: "noopener noreferrer", className: "link-button", "data-testid": "signout-keys-link" }, t("doorOpenKeys")) } : {}) });
+    const name = accountName(provider), note = signOutNotes[provider.id] ?? signOutNotes.openai!;
+    const choice = await ask({ title: t("doorSignOutTitle", { name }), message: t(note.message), confirm: t("doorSignOut"), destructive: true, testID: "signout-confirm",
+      ...(note.link ? { body: h("a", { href: note.link.href, target: "_blank", rel: "noopener noreferrer", className: "link-button", "data-testid": note.link.testID }, t(note.link.label)) } : {}) });
     if (choice !== "confirm" || !valid()) return;
     let revocation: Revocation | undefined;
     const work = api<Settings & { revocation: Revocation }>(`/api/settings/providers/${encodeURIComponent(provider.id)}/account`, { method: "DELETE" }).then(result => { revocation = result.revocation; return result; });
@@ -1176,12 +1185,12 @@ async function modelDoors(target: HTMLElement, settings: Settings, live: () => b
   };
   const connected = [...settings.providers.filter(provider => !provider.custom && (provider.account || keyHeld(provider))).map(connectedRow),
     ...served.machines.flatMap(machine => machineRows(machine, settings, valid))];
-  const accountRows = settings.providers.filter(provider => provider.signIn && !provider.account).map(provider => row({ title: accountName(provider), testID: `door-account-${provider.id}`,
+  const accountRows = settings.providers.filter(provider => provider.signIn && !provider.account).sort((a, b) => accountRank(a) - accountRank(b)).map(provider => row({ title: accountName(provider), testID: `door-account-${provider.id}`,
     description: doorUses[provider.id] ? t(doorUses[provider.id]!) : null, control: button(t("signIn"), `door-sign-in-${provider.id}`, () => startSignIn(provider)) }));
   const keyRows = keyDoors.map(id => settings.providers.find(provider => provider.id === id)).filter((provider): provider is Provider => !!provider && !keyHeld(provider)).map(provider =>
     provider.id === "google" ? row({ title: provider.name, description: t("doorGeminiUses"), testID: "door-key-google", control: button(t("doorGetFreeKey"), "door-gemini", () => { if (valid()) openGeminiSheet({ done: refresh }); }) })
       : row({ title: provider.name, description: t("doorKeyUses"), testID: `door-key-${provider.id}`, control: button(t("addKey"), `provider-add-${provider.id}`, () => void addKey(provider, valid)) }));
-  const others = settings.providers.filter(provider => !provider.custom && !keyDoors.includes(provider.id) && !keyHeld(provider));
+  const others = settings.providers.filter(provider => !provider.custom && !provider.accountOnly && !keyDoors.includes(provider.id) && !keyHeld(provider));
   const moreRow = others.length ? h("button", { type: "button", className: "setting-row link-row", "data-testid": "door-more", onclick: () => { if (valid()) moreServices(others, valid); } },
     h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, t("doorMore")), h("div", { className: "setting-description" }, t("doorMoreBody"))), icon("chevron", 16)) : null;
   const link = (href: string, name: string, label: StringKey, testID: string) =>

@@ -6,7 +6,7 @@ import { lstatSync } from "node:fs";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { OxError, type ModelChoice } from "@openox/agent/linux";
-import { providerSignInEnabled, readJSON, writeJSON, type HostSettings, type LocalMachine } from "./config";
+import { copilotSignInEnabled, providerSignInEnabled, readJSON, writeJSON, type HostSettings, type LocalMachine } from "./config";
 import { definitionProvider, hostSupport, validateDefinition, type ProviderDefinition } from "./vm/models-definitions";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 
@@ -104,17 +104,21 @@ export function withSendTimes<T extends Models>(models: T): T {
   } });
 }
 
-const excluded = new Set(["github-copilot", "openai-codex", "radius", "typesafe"]);
-/** Decisions 0087 and 0089: the providers a person can sign in to with an account (ChatGPT plan usage through OpenAI, and OpenRouter). */
-export const accountLogins = new Set(["openai", "openrouter"]);
+export const copilotProviderID = "github-copilot";
+const excluded = new Set([copilotProviderID, "openai-codex", "radius", "typesafe"]);
+const accountLogins = new Set(["openai", "openrouter"]);
+/** Decisions 0087, 0089 and 0091: the providers a person can sign in to with an account (ChatGPT plan usage through OpenAI, OpenRouter, and GitHub Copilot with its own gate). */
+export const accountLogin = (providerId: string) => accountLogins.has(providerId) || (providerId === copilotProviderID && copilotSignInEnabled());
+/** Decision 0091: GitHub Copilot's token comes from an exchange at GitHub, so a pasted key cannot stand in for the sign-in. */
+const accountOnly = (providerId: string) => providerId === copilotProviderID;
 const authRejected = (error: unknown) => /\((?:400|401|403)\)|invalid_grant|invalid_token|reconnect|unauthori[sz]ed/i.test(error instanceof Error ? error.message : String(error));
 const preferred = ["anthropic", "openai", "google", "openrouter", "deepseek", "xai", "mistral", "moonshotai", "zai", "groq"];
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export interface ModelInfo { id: string; name: string; contextWindow: number; maxTokens: number; reasoning: boolean; input: string[]; api: string }
 export interface ProviderInfo { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[]; adc?: VertexADCInfo;
-  /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held (`signInAgain`: the last refresh was refused). */
-  signIn?: true; account?: "signedIn" | "signInAgain" }
+  /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held (`signInAgain`: the last refresh was refused). `accountOnly` (0091): it takes no pasted key. */
+  signIn?: true; account?: "signedIn" | "signInAgain"; accountOnly?: true }
 
 /** Decision 0082: on This iPhone, provider keys are kept in the Keychain (this device only) through the app, never in a file. */
 type PhoneKeychain = { get(name: string): string | null; set(name: string, value: string): void };
@@ -185,6 +189,8 @@ class FileCredentials implements CredentialStore {
     return next;
   }
   has(providerId: string) { const value = this.current()[providerId]; return value?.type === "api_key" && !!value.key; }
+  /** The saved credential as it stands, for the synchronous views of what an account can use. */
+  peek(providerId: string) { return this.current()[providerId]; }
   /** Decision 0089: an account (an OAuth sign-in) is held for this provider; `signInAgain` once a refresh was refused. */
   account(providerId: string): "signedIn" | "signInAgain" | undefined {
     return this.current()[providerId]?.type !== "oauth" ? undefined : this.needsSignIn.has(providerId) ? "signInAgain" : "signedIn";
@@ -319,7 +325,16 @@ export class Providers {
   private eligible(provider: Provider) {
     if (this.usesADC(provider.id)) return true;
     if (this.saved.has(provider.id)) return true;
-    return isLocalProvider(provider.id) ? this.machines.has(provider.id) : !excluded.has(provider.id) && !!provider.auth.apiKey && !!provider.baseUrl;
+    if (isLocalProvider(provider.id)) return this.machines.has(provider.id);
+    return (!excluded.has(provider.id) || (provider.id === copilotProviderID && copilotSignInEnabled())) && !!provider.auth.apiKey && !!provider.baseUrl;
+  }
+
+  /** The models a person can use through a provider. GitHub Copilot's are the account's own (pi's filter over the saved sign-in), not its whole catalog. */
+  private offered(providerId: string): readonly Model<Api>[] {
+    const models = this.models.getModels(providerId);
+    if (providerId !== copilotProviderID) return models;
+    const credential = this.credentials.peek(providerId);
+    return credential ? this.models.getProvider(providerId)?.filterModels?.(models, credential) ?? models : models;
   }
 
   /** This Host's own Gemini access for Google Search: the Vertex login, else a saved Gemini API key. */
@@ -363,9 +378,10 @@ export class Providers {
     return this.models.getProviders().filter(provider => this.eligible(provider))
       .map(provider => ({ id: provider.id, name: provider.name, configured: this.configured(provider.id), custom: isLocalProvider(provider.id),
         baseUrl: this.usesADC(provider.id) ? "https://aiplatform.googleapis.com" : provider.baseUrl ?? "",
-        models: this.configured(provider.id) ? this.models.getModels(provider.id).map(information) : [],
+        models: this.configured(provider.id) ? this.offered(provider.id).map(information) : [],
         ...(this.usesADC(provider.id) ? { adc: this.credentials.adcInfo() } : {}),
-        ...(providerSignInEnabled() && accountLogins.has(provider.id) ? { signIn: true as const, ...(this.account(provider.id) ? { account: this.account(provider.id)! } : {}) } : {}) }))
+        ...(providerSignInEnabled() && accountLogin(provider.id) ? { signIn: true as const, ...(this.account(provider.id) ? { account: this.account(provider.id)! } : {}),
+          ...(accountOnly(provider.id) ? { accountOnly: true as const } : {}) } : {}) }))
       .sort((a, b) => Number(b.custom) - Number(a.custom) || rank(a.id) - rank(b.id) || a.name.localeCompare(b.name));
   }
 
@@ -376,7 +392,7 @@ export class Providers {
   validChoice(choice: unknown): ModelChoice {
     const value = choice as Partial<ModelChoice> | null;
     if (!value || typeof value.provider !== "string" || typeof value.modelId !== "string") throw new Error("Choose a provider and model");
-    if (!this.configured(value.provider) || !this.models.getModel(value.provider, value.modelId)) throw new Error(`Model ${value.provider}/${value.modelId} is not available; add its key in Settings`);
+    if (!this.configured(value.provider) || !this.offered(value.provider).some(model => model.id === value.modelId)) throw new Error(`Model ${value.provider}/${value.modelId} is not available; add its key in Settings`);
     if (value.thinkingLevel !== undefined && !(thinkingLevels as readonly string[]).includes(value.thinkingLevel)) throw new Error("Invalid reasoning level");
     return { provider: value.provider, modelId: value.modelId, ...(value.thinkingLevel && value.thinkingLevel !== "off" ? { thinkingLevel: value.thinkingLevel } : {}) };
   }
@@ -385,6 +401,7 @@ export class Providers {
     if (this.usesADC(providerId)) throw new OxError("invalid_argument", "This provider uses Google Cloud ADC, not an API key. Use its ADC setup in Models settings.");
     const provider = this.models.getProvider(providerId);
     if (!provider || !this.eligible(provider)) throw new Error("Unknown provider");
+    if (accountOnly(providerId)) throw new Error("GitHub Copilot signs in with your GitHub account, not a key");
     if (key === null) { await this.credentials.delete(providerId); return; }
     const trimmed = key.trim();
     if (!trimmed || trimmed.length > 4_096 || /\s/.test(trimmed)) throw new Error("Enter the provider's API key");

@@ -4,7 +4,9 @@ import { hostText, t } from "./i18n";
 
 /** Decisions 0087 and 0089: the sheets for adding a model by signing in to an account, or with a free Gemini key. */
 export type SignInView = { session: string; provider: string; state: "waiting" | "signedIn" | "failed" | "cancelled"; authUrl: string | null; opened: boolean; needsCode: boolean;
-  replaces: "key" | null; code?: string; reason?: string };
+  replaces: "key" | null; code?: string; reason?: string;
+  /** Decision 0091: a sign-in that asks the person to type a code at the provider's own page (GitHub Copilot); `expiresIn` is the seconds left. */
+  device?: { code: string; uri: string; expiresIn: number } };
 export type LocalServer = { id: string; name: string; baseUrl: string; models: string[]; connected: boolean };
 export type Revocation = "confirmed" | "pending" | "notOffered";
 
@@ -14,14 +16,19 @@ const lostAfter = 30;
 
 /** What a provider's sign-in is called to a person: OpenAI's account sign-in is ChatGPT's. */
 export const accountName = (provider: { id: string; name: string }) => provider.id === "openai" ? "ChatGPT" : provider.name;
+/** Decision 0091: GitHub Copilot signs in with a code typed at GitHub, so it needs no browser on the computer and works the same from any device. */
+export const deviceSignIn = (providerId: string) => providerId === "github-copilot";
 
 /** What went wrong, in plain words; the provider's own text only when nothing plainer is known. */
-export function signInReason(view: Pick<SignInView, "code" | "reason">) {
+export function signInReason(view: Pick<SignInView, "code" | "reason" | "provider">) {
   switch (view.code) {
     case "noPlanUsage": return t("acctNoPlan");
     case "declined": return t("acctDeclined");
     case "portInUse": return t("acctPortInUse");
-    case "timeout": return t("acctTimeout");
+    case "timeout": return t(deviceSignIn(view.provider) ? "acctCodeExpired" : "acctTimeout");
+    case "noCopilot": return t("acctNoCopilot");
+    case "noModels": return t("acctNoModels");
+    case "unreachable": return t("acctUnreachable");
     default: return t("acctFailed", { reason: hostText(view.reason ?? "") });
   }
 }
@@ -34,8 +41,9 @@ const closeButton = (testID: string, close: () => void) =>
   h("button", { type: "button", className: "icon-button", "aria-label": t("close"), title: t("close"), "data-testid": testID, onclick: close }, icon("close", 20));
 
 export function openSignInSheet(options: { provider: string; name: string; uses: string; replaces: string | null; onComputer: boolean; done(): void | Promise<void> }) {
-  let session: SignInView | null = null, stage: "before" | "starting" | "waiting" | "failed" = "before", failure = "", finished = false, lost = 0;
+  let session: SignInView | null = null, stage: "before" | "starting" | "waiting" | "failed" = "before", failure = "", finished = false, lost = 0, lasts = 15;
   let timer: ReturnType<typeof setTimeout> | undefined, paste: HTMLElement | undefined;
+  const device = deviceSignIn(options.provider);
   const panel = h("div", { className: "sheet-body signin-body", "data-testid": "signin-panel", "aria-live": "polite" });
   const cancel = async () => {
     clearTimeout(timer);
@@ -77,6 +85,7 @@ export function openSignInSheet(options: { provider: string; name: string; uses:
     try { started = await api<SignInView>(`${base}/${encodeURIComponent(options.provider)}/sign-in`, { method: "POST", json: {} }); }
     catch (error) { if (view.open()) fail(t("acctFailed", { reason: error instanceof Error ? hostText(error.message) : "" }), null); return; }
     session = started;
+    if (started.device) lasts = Math.max(1, Math.round(started.device.expiresIn / 60));
     if (!view.open()) { await cancel(); return; }
     if (started.state === "signedIn") { await finish(); return; }
     if (started.state !== "waiting") { fail(signInReason(started), started); return; }
@@ -85,6 +94,20 @@ export function openSignInSheet(options: { provider: string; name: string; uses:
   const copyLink = async (link: string, field: HTMLInputElement) => {
     try { await navigator.clipboard.writeText(link); toast(t("acctLinkCopied")); }
     catch { field.focus(); field.select(); }
+  };
+  /** Decision 0091: the code is typed at GitHub on the device in hand, so nothing is opened for the person. */
+  const codeStage = (live: { code: string; uri: string }) => {
+    const code = h("p", { className: "signin-code", "data-testid": "signin-code" }, live.code);
+    const copy = async () => {
+      try { await navigator.clipboard.writeText(live.code); toast(t("acctCodeCopied")); }
+      catch { const range = document.createRange(); range.selectNodeContents(code); getSelection()?.removeAllRanges(); getSelection()?.addRange(range); }
+    };
+    return [h("p", { role: "status", "data-testid": "signin-waiting" }, t("acctCodeTitle")), code,
+      h("div", { className: "dialog-actions start" },
+        h("button", { type: "button", className: "button primary", "data-testid": "signin-open-github", "data-autofocus": "", onclick: () => { window.open(live.uri, "_blank", "noopener"); } }, t("acctOpenGitHub")),
+        h("button", { type: "button", className: "button secondary", "data-testid": "signin-copy-code", onclick: () => void copy() }, t("acctCopyCode"))),
+      h("p", { className: "signin-note", "data-testid": "signin-steps" }, t("acctCodeSteps")),
+      h("p", { className: "signin-note", "data-testid": "signin-lasts" }, t("acctCodeLasts", { minutes: lasts }))];
   };
   const trouble = (live: SignInView) => {
     const link = h("input", { className: "field", readonly: true, value: live.authUrl ?? "", "aria-label": t("acctLink"), "data-testid": "signin-link",
@@ -118,10 +141,10 @@ export function openSignInSheet(options: { provider: string; name: string; uses:
       panel.replaceChildren(...notes.filter(note => note !== null),
         h("div", { className: "dialog-actions" }, cancelButton(),
           h("button", { type: "button", className: "button primary", "data-testid": "signin-continue", "data-autofocus": "", disabled: stage === "starting", onclick: () => void start() },
-            t(options.onComputer ? "acctContinue" : "acctContinueOnComputer"))));
+            t(options.onComputer || device ? "acctContinue" : "acctContinueOnComputer"))));
     } else if (stage === "waiting" && session) {
-      panel.replaceChildren(h("p", { role: "status", "data-testid": "signin-waiting" }, t(options.onComputer ? "acctWaitingHere" : "acctWaitingDevice")),
-        trouble(session), h("div", { className: "dialog-actions" }, cancelButton(t("cancel"), true)));
+      panel.replaceChildren(...(session.device ? codeStage(session.device) : [h("p", { role: "status", "data-testid": "signin-waiting" }, t(options.onComputer ? "acctWaitingHere" : "acctWaitingDevice")), trouble(session)]),
+        h("div", { className: "dialog-actions" }, cancelButton(t("cancel"), !session.device)));
     } else {
       panel.replaceChildren(h("p", { className: "form-error", role: "alert", "data-testid": "signin-error" }, failure),
         h("div", { className: "dialog-actions" }, cancelButton(t("close")),

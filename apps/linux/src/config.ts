@@ -57,6 +57,8 @@ export const computerPageEnabled = () => process.env.OPENOX_COMPUTER_PAGE === "1
 export const simpleComputerPageEnabled = () => computerPageEnabled() && process.env.OPENOX_SIMPLE_COMPUTER_PAGE === "1";
 /** Decisions 0087 and 0089: one place to add a model (an account, a key, or a model on this computer); sign-in runs on the Host. */
 export const providerSignInEnabled = () => process.env.OPENOX_PROVIDER_SIGNIN === "1";
+/** Decision 0091: GitHub Copilot joins the account sign-ins (GitHub's device flow, run by the Host); it needs 0089's gate. */
+export const copilotSignInEnabled = () => providerSignInEnabled() && process.env.OPENOX_COPILOT_SIGNIN === "1";
 /** Decision 0060: open pages learn the Host's web build and reload into a newer one at a safe moment. */
 export const clientRefreshEnabled = () => process.env.OPENOX_CLIENT_REFRESH === "1";
 /** Decision 0042: the Host machine has its own fixed, non-revocable entry. */

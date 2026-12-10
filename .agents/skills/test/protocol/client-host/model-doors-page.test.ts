@@ -6,7 +6,7 @@ import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
-import { browse, fakeProviders, form, google, modelServer, native, openai, openrouter, probes, tokens, type Handler } from "./fixtures/provider-fakes";
+import { browse, copilotModels, copilotToken, deviceCode, fakeProviders, form, github, google, granted, modelServer, native, openai, openrouter, pending, probes, tokens, type Handler } from "./fixtures/provider-fakes";
 
 // Decision 0089, Settings › Models in the browser (MS-19–MS-25): isolated Hosts in one process, fake provider endpoints, fake loopback model servers and no real browser sign-in page.
 type SignIn = { session: string; provider: string; state: "waiting" | "signedIn" | "failed" | "cancelled"; authUrl: string | null; opened: boolean; needsCode: boolean };
@@ -120,6 +120,8 @@ const shot = async (page: Page, name: string, height?: number) => {
   if (height) await page.setViewportSize(viewport);
 };
 const toast = (page: Page, text: string) => page.getByTestId("toast-info").filter({ hasText: text }).waitFor();
+/** The info toast lingers for a moment and takes room in an open dialog; wait it out before a screenshot. */
+const quiet = (page: Page) => page.getByTestId("toast-info").waitFor({ state: "detached" });
 const noSideScroll = (page: Page) => page.evaluate(() => {
   const body = document.querySelector<HTMLElement>('[data-testid="settings-body"]')!;
   const outside = [...body.querySelectorAll<HTMLElement>("*")].filter(element => element.getClientRects().length && element.getBoundingClientRect().right > innerWidth + 0.5);
@@ -521,4 +523,201 @@ test("MS-25 when a signed-in account's refresh is refused, the chat's error says
     }
     expect((await f.json<any>("/api/conversations/" + id)).summary.model).toMatchObject({ provider: "openai" });
   });
+}, 180_000);
+
+test("MS-33 GitHub Copilot from the Mac and from a paired phone: the code sheet reads plainly in both languages, Open GitHub and Copy code work, waiting updates by itself, failures say so, Cancel stops it, and sign-out says where to end it", async () => {
+  await fixture(async f => {
+    let approved = false, plan = true, polls = 0;
+    f.on(github.device, () => deviceCode());
+    f.on(github.token, () => { polls++; return approved ? granted() : pending(); });
+    f.on(github.copilot, () => plan ? copilotToken() : Response.json({ message: "Not Found" }, { status: 404 }));
+    f.on(`${github.api}/models`, () => copilotModels("gemini-3.8-flash", "gpt-5.6-luna", "claude-sonnet-5.5"));
+    // The page asks the browser for GitHub's page; the test reads the request instead of letting a popup go out.
+    const capture = (page: Page) => page.evaluate(() => { const seen: string[] = []; (window as any).__opened = seen; window.open = (url?: string | URL) => { seen.push(String(url)); return null; }; });
+    const opened = (page: Page) => page.evaluate(() => (window as any).__opened as string[]);
+    const rows = (page: Page) => page.getByTestId("door-account").locator(".setting-row").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-testid")));
+    const state = async () => (await f.json<any>("/api/settings")).providers.find((entry: any) => entry.id === "github-copilot");
+
+    const mac = await f.open(f.mac, 1280, { hash: "#/settings/models" });
+    await ready(mac);
+    await capture(mac);
+    expect(await rows(mac)).toEqual(["door-account-openai", "door-account-github-copilot", "door-account-openrouter"]);
+    expect(await mac.getByTestId("door-account-github-copilot").locator(".setting-title").innerText()).toBe("GitHub Copilot");
+    expect(await mac.getByTestId("door-account-github-copilot").innerText()).toContain("Uses your GitHub Copilot plan: Claude, GPT, Gemini and more");
+    await shot(mac, "copilot-door-en-1280", 1700);
+    await mac.getByTestId("door-more").click();
+    await mac.getByTestId("more-services-sheet").waitFor();
+    expect(await mac.getByTestId("more-github-copilot").count()).toBe(0);
+    expect(await mac.getByTestId("more-openrouter").count()).toBe(1);
+    await mac.keyboard.press("Escape");
+    await mac.getByTestId("more-services-sheet").waitFor({ state: "detached" });
+
+    await mac.getByTestId("door-sign-in-github-copilot").click();
+    const sheet = mac.getByTestId("signin-sheet");
+    await sheet.waitFor();
+    expect(await sheet.getAttribute("aria-label")).toBe("Sign in with GitHub Copilot");
+    expect(await mac.getByTestId("signin-uses").innerText()).toBe("This uses your GitHub Copilot plan (Pro, Pro+, Business or Enterprise). After you approve, GitHub asks you to turn on some models (such as Claude and Grok) once; signing in does that for you.");
+    expect(await mac.getByTestId("signin-continue").innerText()).toBe("Continue");
+    await shot(mac, "copilot-before-en-1280");
+    await mac.getByTestId("signin-continue").click();
+    await mac.getByTestId("signin-code").waitFor();
+    expect(await mac.getByTestId("signin-code").innerText()).toBe(github.userCode);
+    expect(await mac.getByTestId("signin-waiting").innerText()).toBe("Enter this code on GitHub");
+    expect(await mac.getByTestId("signin-steps").innerText()).toBe("Sign in to GitHub if asked, enter the code, then approve. This page updates by itself.");
+    expect(await mac.getByTestId("signin-lasts").innerText()).toBe("The code works for about 15 minutes.");
+    expect(await mac.getByTestId("signin-open-github").innerText()).toBe("Open GitHub");
+    expect(await mac.getByTestId("signin-copy-code").innerText()).toBe("Copy code");
+    expect(await mac.getByTestId("signin-trouble").count()).toBe(0);
+    expect(await focused(mac)).toBe("signin-open-github");
+    expect(f.opened).toEqual([]);
+    expect(await unnamed(mac, '[data-testid="signin-sheet"]')).toEqual([]);
+    await shot(mac, "copilot-code-en-1280");
+    await mac.getByTestId("signin-copy-code").click();
+    await toast(mac, "Code copied");
+    expect(await mac.evaluate(() => navigator.clipboard.readText())).toBe(github.userCode);
+    await mac.getByTestId("signin-open-github").click();
+    expect(await opened(mac)).toEqual([github.page]);
+    await f.until(async () => polls, count => count >= 2);
+    expect(await sheet.isVisible()).toBe(true);
+    expect(await state()).toMatchObject({ configured: false });
+    approved = true;
+    await sheet.waitFor({ state: "detached" });
+    await toast(mac, "Signed in to GitHub Copilot");
+    expect(await mac.getByTestId("provider-github-copilot").innerText()).toMatch(/GitHub Copilot\s+Signed in/);
+    expect(await mac.getByTestId("door-account-github-copilot").count()).toBe(0);
+    expect(await state()).toMatchObject({ configured: true, account: "signedIn" });
+    expect((await state()).models.map((model: { id: string }) => model.id).sort()).toEqual(["claude-sonnet-5.5", "gemini-3.8-flash", "gpt-5.6-luna"]);
+    expect(f.opened).toEqual([]);
+    await shot(mac, "copilot-connected-en-1280", 1700);
+
+    await mac.getByTestId("provider-github-copilot").getByTestId("provider-menu").click();
+    await mac.getByTestId("provider-sign-out").click();
+    const confirm = mac.getByTestId("signout-confirm");
+    await confirm.waitFor();
+    expect(await confirm.innerText()).toContain("Sign out of GitHub Copilot?");
+    expect(await confirm.innerText()).toContain("GitHub doesn't let this end it for good");
+    expect(await mac.getByTestId("signout-apps-link").getAttribute("href")).toBe("https://github.com/settings/applications");
+    expect(await mac.getByTestId("signout-apps-link").innerText()).toBe("Open GitHub apps");
+    await quiet(mac);
+    await shot(mac, "copilot-signout-en-1280");
+    await mac.getByTestId("dialog-confirm").click();
+    await toast(mac, "Signed out of GitHub Copilot");
+    await mac.getByTestId("door-account-github-copilot").waitFor();
+    expect(await state()).toMatchObject({ configured: false, models: [] });
+
+    plan = false;
+    await mac.getByTestId("door-sign-in-github-copilot").click();
+    await mac.getByTestId("signin-continue").click();
+    await mac.getByTestId("signin-error").waitFor();
+    expect(await mac.getByTestId("signin-error").innerText()).toBe("This GitHub account doesn't have an active Copilot plan, or Copilot isn't turned on for it.");
+    expect(await mac.getByTestId("signin-code").count()).toBe(0);
+    expect(await state()).toMatchObject({ configured: false });
+    await quiet(mac);
+    await shot(mac, "copilot-failed-en-1280");
+    plan = true;
+    await mac.getByTestId("signin-retry").click();
+    await sheet.waitFor({ state: "detached" });
+    await toast(mac, "Signed in to GitHub Copilot");
+    expect(await state()).toMatchObject({ configured: true, account: "signedIn" });
+    await f.json("/api/settings/providers/github-copilot/account", "DELETE");
+
+    approved = false;
+    await mac.reload();
+    await ready(mac);
+    await capture(mac);
+    await mac.getByTestId("door-sign-in-github-copilot").click();
+    await mac.getByTestId("signin-continue").click();
+    await mac.getByTestId("signin-code").waitFor();
+    await f.until(async () => polls, count => count >= 1);
+    await mac.getByTestId("signin-cancel").click();
+    await sheet.waitFor({ state: "detached" });
+    expect(await focused(mac)).toBe("door-sign-in-github-copilot");
+    await Bun.sleep(300);
+    const seen = polls;
+    await Bun.sleep(2_200);
+    expect(polls).toBe(seen);
+    expect(await state()).toMatchObject({ configured: false });
+    await mac.context().close();
+
+    const phone = await f.open(f.phone, 390, { language: "zh", dark: true, touch: true, hash: "#/settings/models" });
+    await ready(phone);
+    await capture(phone);
+    expect(await rows(phone)).toEqual(["door-account-openai", "door-account-github-copilot", "door-account-openrouter"]);
+    expect(await phone.getByTestId("door-account-github-copilot").innerText()).toContain("使用你的 GitHub Copilot 订阅：Claude、GPT、Gemini 等");
+    await phone.getByTestId("door-sign-in-github-copilot").tap();
+    await phone.getByTestId("signin-sheet").waitFor();
+    expect(await phone.getByTestId("signin-uses").innerText()).toBe("这会使用你的 GitHub Copilot 订阅（Pro、Pro+、Business 或 Enterprise）。你批准后，GitHub 需要你一次性启用部分模型（如 Claude、Grok），登录时会替你完成。");
+    expect(await phone.getByTestId("signin-continue").innerText()).toBe("继续");
+    await shot(phone, "copilot-before-zh-390");
+    await phone.getByTestId("signin-continue").tap();
+    await phone.getByTestId("signin-code").waitFor();
+    expect(await phone.getByTestId("signin-waiting").innerText()).toBe("在 GitHub 上输入这个代码");
+    expect(await phone.getByTestId("signin-steps").innerText()).toBe("如有提示请先登录 GitHub，输入代码并批准。这个页面会自动更新。");
+    expect(await phone.getByTestId("signin-lasts").innerText()).toBe("这个代码约 15 分钟内有效。");
+    expect(await phone.getByTestId("signin-open-github").innerText()).toBe("打开 GitHub");
+    expect(await phone.getByTestId("signin-copy-code").innerText()).toBe("复制代码");
+    expect(await phone.getByTestId("signin-open-github").evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(32);
+    expect(await phone.getByTestId("signin-code").evaluate(node => { const box = node.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth; })).toBe(true);
+    expect(await unnamed(phone, '[data-testid="signin-sheet"]')).toEqual([]);
+    await shot(phone, "copilot-code-zh-390");
+    await phone.getByTestId("signin-copy-code").tap();
+    await toast(phone, "代码已复制");
+    await phone.getByTestId("signin-open-github").tap();
+    expect(await opened(phone)).toEqual([github.page]);
+    expect(f.opened).toEqual([]);
+    approved = true;
+    await phone.getByTestId("signin-sheet").waitFor({ state: "detached" });
+    await toast(phone, "已登录 GitHub Copilot");
+    expect(await phone.getByTestId("provider-github-copilot").innerText()).toMatch(/GitHub Copilot\s+已登录/);
+    await phone.getByTestId("provider-github-copilot").getByTestId("provider-menu").tap();
+    await phone.getByTestId("provider-sign-out").tap();
+    expect(await phone.getByTestId("signout-confirm").innerText()).toContain("GitHub 不允许这里彻底结束它");
+    expect(await phone.getByTestId("signout-apps-link").innerText()).toBe("打开 GitHub 应用页面");
+    await quiet(phone);
+    await shot(phone, "copilot-signout-zh-390");
+    await phone.getByTestId("dialog-confirm").tap();
+    await toast(phone, "已退出 GitHub Copilot");
+    plan = false;
+    await phone.getByTestId("door-sign-in-github-copilot").tap();
+    await phone.getByTestId("signin-continue").tap();
+    await phone.getByTestId("signin-error").waitFor();
+    expect(await phone.getByTestId("signin-error").innerText()).toBe("这个 GitHub 账号没有可用的 Copilot 订阅，或还没有开启 Copilot。");
+    await shot(phone, "copilot-failed-zh-390");
+    await phone.context().close();
+  }, { OPENOX_COPILOT_SIGNIN: "1" });
+}, 240_000);
+
+test("MS-34 when GitHub refuses a Copilot refresh, the chat's error says 'Sign in to GitHub Copilot again' with Open Models, in both languages, and nothing moves to another provider", async () => {
+  await fixture(async f => {
+    let refuse = false;
+    f.on(github.device, () => deviceCode());
+    f.on(github.token, () => granted());
+    f.on(github.copilot, () => refuse ? Response.json({ message: "Bad credentials" }, { status: 401 }) : copilotToken(1, 60));
+    f.on(`${github.api}/models`, () => copilotModels("gemini-3.8-flash"));
+    f.on(`${github.api}/chat/completions`, () => { throw new Error("The refused account must not be used"); });
+    const started = await f.json<SignIn>("/api/settings/providers/github-copilot/sign-in", "POST", {});
+    expect((await f.until(() => f.json<SignIn>(`/api/settings/providers/sign-in/${started.session}`), value => value.state !== "waiting")).state).toBe("signedIn");
+    refuse = true;
+    const { id } = await f.json<{ id: number }>("/api/conversations", "POST", { model: { provider: "github-copilot", modelId: "gemini-3.8-flash" } });
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "hello" });
+    const done = await f.until(() => f.json<{ busy: boolean; error?: string | null }>(`/api/conversations/${id}`), value => !value.busy);
+    expect(done.error).toBeTruthy();
+    expect((await f.json<any>("/api/settings")).providers.find((entry: any) => entry.id === "github-copilot").account).toBe("signInAgain");
+    for (const [width, language, dark] of [[1280, "en", false], [390, "zh", true]] as const) {
+      const english = language === "en", page = await f.open(width === 1280 ? f.mac : f.phone, width, { language, dark, touch: width < 600, hash: `#/c/${id}` });
+      const title = page.getByTestId("run-error-title");
+      await title.waitFor();
+      expect(await title.innerText()).toBe(english ? "Sign in to GitHub Copilot again" : "请重新登录 GitHub Copilot");
+      expect(await page.getByTestId("run-error").innerText()).toContain(english ? "Sign in again, or choose another model." : "请重新登录，或换一个模型。");
+      expect(await page.getByTestId("run-error-models").innerText()).toBe(english ? "Open Models" : "打开模型设置");
+      await shot(page, `copilot-chat-error-${language}-${width}`);
+      await page.getByTestId("run-error-models").click();
+      await page.waitForFunction(() => location.hash === "#/settings/models");
+      await ready(page);
+      expect(await page.getByTestId("provider-github-copilot").innerText()).toContain(english ? "Sign in again" : "需要重新登录");
+      expect(await page.getByTestId("account-sign-in-github-copilot").innerText()).toBe(english ? "Sign in" : "登录");
+      await page.context().close();
+    }
+    expect((await f.json<any>("/api/conversations/" + id)).summary.model).toMatchObject({ provider: "github-copilot" });
+  }, { OPENOX_COPILOT_SIGNIN: "1" });
 }, 180_000);

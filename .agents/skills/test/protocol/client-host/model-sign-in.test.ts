@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
-import { browse, challenge, completions, fakeProviders, form, google, modelServer, native, openai, openrouter, probes, responses, scope, tokens, type Handler, type Hit } from "./fixtures/provider-fakes";
+import { browse, challenge, completions, copilotAccess, copilotModels, copilotToken, deviceCode, fakeProviders, form, github, google, granted, modelServer, native, openai, openrouter, pending, probes, responses, scope, tokens, type Handler, type Hit } from "./fixtures/provider-fakes";
 
 type SignIn = { session: string; provider: string; state: "waiting" | "signedIn" | "failed" | "cancelled"; authUrl: string | null; opened: boolean; needsCode: boolean;
-  code?: string; reason?: string; replaces?: "key" | null };
+  code?: string; reason?: string; replaces?: "key" | null; device?: { code: string; uri: string; expiresIn: number } };
 type Fixture = {
   host: Host; hits: Hit[]; opened: string[];
   on(url: string, handler: Handler): void;
@@ -436,3 +436,195 @@ test("MS-18 a Host that cannot open a browser still finishes when the final addr
     expect((await f.api(`/api/settings/providers/sign-in/${started.session}/code`, "POST", { value: "" })).status).toBe(409);
   });
 }, 30_000);
+
+// Packet C: GitHub Copilot, a device-code sign-in (decision 0091).
+const copilot = (work: (fixture: Fixture) => Promise<void>, extra: Record<string, string> = {}) => fixture(true, work, { OPENOX_COPILOT_SIGNIN: "1", ...extra });
+const sessionOf = (f: Fixture, started: SignIn) => f.json<SignIn>(`/api/settings/providers/sign-in/${started.session}`);
+const settled = (f: Fixture, started: SignIn) => f.until(() => sessionOf(f, started), value => value.state !== "waiting");
+/** GitHub approves at once, and the account has these models. */
+const approving = (f: Fixture, models: Parameters<typeof copilotModels> = ["gemini-3.8-flash", "gpt-5.6-luna"]) => {
+  f.on(github.device, () => deviceCode());
+  f.on(github.token, () => granted());
+  f.on(github.copilot, () => copilotToken());
+  f.on(`${github.api}/models`, () => copilotModels(...models));
+};
+const signedInCopilot = async (f: Fixture) => {
+  const done = await settled(f, await f.signIn("github-copilot"));
+  expect(done.state).toBe("signedIn");
+  return done;
+};
+const modelIds = (row: { models: { id: string }[] }) => row.models.map(model => model.id).sort();
+
+test("MS-27 Copilot gate: without OPENOX_COPILOT_SIGNIN, or without 0089's gate, there is no Copilot provider and its sign-in answers 404", async () => {
+  const none = async (f: Fixture) => {
+    expect((await f.json<{ providers: { id: string }[] }>("/api/settings")).providers.some(entry => entry.id === "github-copilot")).toBe(false);
+    const refused = await f.api("/api/settings/providers/github-copilot/sign-in", "POST", {});
+    expect(refused.status).toBe(404);
+    expect(f.hits).toEqual([]);
+    return refused;
+  };
+  await fixture(true, async f => {
+    expect(await (await none(f)).json()).toMatchObject({ error: "That provider has no account sign-in" });
+    expect((await f.api("/api/settings/providers/github-copilot/key", "PUT", { key: "ghp_fixture" })).status).toBe(400);
+  });
+  await fixture(false, async f => { await none(f); }, { OPENOX_COPILOT_SIGNIN: "1" });
+}, 30_000);
+
+test("MS-28 Copilot: the Host shows the code, opens nothing, polls at GitHub's interval and signs in once GitHub approves", async () => {
+  await copilot(async f => {
+    const requests: Record<string, string>[] = [], polls: { at: number; body: Record<string, string> }[] = [], exchanges: (string | null)[] = [];
+    let approved = false;
+    f.on(github.device, hit => { requests.push(form(hit.body)); return deviceCode(); });
+    f.on(github.token, hit => { polls.push({ at: Date.now(), body: form(hit.body) }); return approved ? granted() : pending(); });
+    f.on(github.copilot, hit => { exchanges.push(hit.headers.get("authorization")); return copilotToken(); });
+    f.on(`${github.api}/models`, () => copilotModels("gemini-3.8-flash", "gpt-5.6-luna", { id: "claude-opus-5.5", policy: "disabled" }, { id: "grok-4.7", picker: false }));
+    expect(await provider(f, "github-copilot")).toMatchObject({ configured: false, signIn: true, models: [] });
+    const started = await f.signIn("github-copilot");
+    expect(started).toMatchObject({ provider: "github-copilot", state: "waiting", authUrl: null, opened: false, needsCode: false, replaces: null, device: { code: github.userCode, uri: github.page } });
+    expect(started.device!.expiresIn).toBeGreaterThan(800);
+    expect(JSON.stringify(started)).not.toContain(github.deviceCode);
+    expect(f.opened).toEqual([]);
+    expect(requests).toEqual([{ client_id: github.clientId, scope: "read:user" }]);
+    await f.until(async () => polls.length, count => count >= 2);
+    expect(polls[1]!.at - polls[0]!.at).toBeGreaterThanOrEqual(900);
+    expect(await sessionOf(f, started)).toMatchObject({ state: "waiting", device: { code: github.userCode, uri: github.page } });
+    approved = true;
+    expect((await settled(f, started)).state).toBe("signedIn");
+    expect(polls.at(-1)!.body).toEqual({ client_id: github.clientId, device_code: github.deviceCode, grant_type: "urn:ietf:params:oauth:grant-type:device_code" });
+    expect(exchanges).toEqual([`Bearer ${github.accessToken}`]);
+    const row = await provider(f, "github-copilot");
+    expect(row).toMatchObject({ configured: true, account: "signedIn", signIn: true });
+    expect(modelIds(row)).toEqual(["gemini-3.8-flash", "gpt-5.6-luna"]);
+    expect((await f.api("/api/settings/default-model", "PUT", { provider: "github-copilot", modelId: "claude-opus-5.5" })).status).toBe(400);
+    expect((await f.api("/api/settings/default-model", "PUT", { provider: "github-copilot", modelId: "gpt-5.6-luna" })).status).toBe(200);
+    expect((await f.api("/api/settings/providers/github-copilot/key", "PUT", { key: "ghp_fixture" })).status).toBe(400);
+    const everything = await f.everything([]);
+    for (const secret of [github.deviceCode, github.accessToken, copilotAccess()]) expect(everything).not.toContain(secret);
+    expect(everything).toContain("signedIn");
+    expect(f.opened).toEqual([]);
+  });
+}, 60_000);
+
+test("MS-29 a Copilot turn goes to the account's endpoint with the Copilot token and Copilot's headers; the GitHub token goes only to GitHub's token endpoint", async () => {
+  await copilot(async f => {
+    const chat: Hit[] = [];
+    approving(f);
+    f.on(`${github.api}/chat/completions`, hit => { chat.push(hit); return completions("Hello from Copilot"); });
+    f.on(`${github.api}/responses`, hit => { chat.push(hit); return responses("Hello from Copilot"); });
+    await signedInCopilot(f);
+    expect((await f.turn("github-copilot", "gemini-3.8-flash")).error).toBeNull();
+    expect((await f.turn("github-copilot", "gpt-5.6-luna")).error).toBeNull();
+    expect(chat.map(hit => new URL(hit.url).pathname)).toEqual(["/chat/completions", "/responses"]);
+    for (const hit of chat) {
+      expect(hit.headers.get("authorization")).toBe(`Bearer ${copilotAccess()}`);
+      expect(hit.headers.get("copilot-integration-id")).toBe("vscode-chat");
+      expect(hit.headers.get("editor-version")).toStartWith("vscode/");
+    }
+    expect(f.hits.filter(hit => (hit.headers.get("authorization") ?? "").includes(github.accessToken)).map(hit => hit.url)).toEqual([github.copilot]);
+  });
+}, 60_000);
+
+test("MS-30 Copilot failures say what happened and save nothing; slow_down only slows the polling; cancel stops it", async () => {
+  await copilot(async f => {
+    const polls: number[] = [];
+    let start = () => deviceCode({ verification_uri: "https://evil.example/login/device" }), poll = () => granted(), exchange = () => copilotToken(), listing = () => copilotModels("gemini-3.8-flash");
+    f.on(github.device, () => start());
+    f.on(github.token, () => { polls.push(Date.now()); return poll(); });
+    f.on(github.copilot, () => exchange());
+    f.on(`${github.api}/models`, () => listing());
+    const attempt = async () => settled(f, await f.signIn("github-copilot"));
+    const unsaved = async () => expect(await provider(f, "github-copilot")).toMatchObject({ configured: false, models: [] });
+    // A GitHub account without Copilot; and a verification address that is not GitHub's is never shown.
+    exchange = () => Response.json({ message: "Not Found" }, { status: 404 });
+    const first = await f.signIn("github-copilot");
+    expect(first.device).toMatchObject({ code: github.userCode, uri: github.page });
+    const noPlan = await settled(f, first);
+    expect(noPlan).toMatchObject({ state: "failed", code: "noCopilot" });
+    expect(noPlan.reason).toMatch(/Copilot/);
+    await unsaved();
+    start = () => deviceCode();
+    exchange = () => copilotToken();
+    poll = () => Response.json({ error: "access_denied", error_description: "The user denied the request" });
+    expect(await attempt()).toMatchObject({ state: "failed", code: "declined" });
+    poll = () => Response.json({ error: "expired_token" });
+    expect(await attempt()).toMatchObject({ state: "failed", code: "timeout" });
+    poll = () => granted();
+    listing = () => copilotModels({ id: "claude-opus-5.5", policy: "disabled" });
+    expect(await attempt()).toMatchObject({ state: "failed", code: "noModels" });
+    await unsaved();
+    listing = () => copilotModels("gemini-3.8-flash");
+    start = () => { throw new Error("connection reset"); };
+    expect(await attempt()).toMatchObject({ state: "failed", code: "unreachable" });
+    await unsaved();
+    start = () => deviceCode();
+    let slowed = false;
+    poll = () => { if (slowed) return granted(); slowed = true; return Response.json({ error: "slow_down", interval: 2 }); };
+    polls.length = 0;
+    expect((await attempt()).state).toBe("signedIn");
+    expect(polls).toHaveLength(2);
+    expect(polls[1]! - polls[0]!).toBeGreaterThanOrEqual(1_900);
+    await f.api("/api/settings/providers/github-copilot/account", "DELETE");
+    poll = pending;
+    polls.length = 0;
+    const waiting = await f.signIn("github-copilot");
+    await f.until(async () => polls.length, count => count >= 1);
+    expect((await f.api(`/api/settings/providers/sign-in/${waiting.session}`, "DELETE")).status).toBe(200);
+    expect((await sessionOf(f, waiting)).state).toBe("cancelled");
+    await Bun.sleep(300);
+    const seen = polls.length;
+    await Bun.sleep(2_500);
+    expect(polls).toHaveLength(seen);
+    await unsaved();
+    const everything = await f.everything([]);
+    for (const secret of [github.deviceCode, github.accessToken, copilotAccess()]) expect(everything).not.toContain(secret);
+  });
+}, 90_000);
+
+test("MS-31 an expired Copilot token is refreshed once with the GitHub token; a refused refresh says Sign in again and never moves the chat; models GitHub has not turned on are turned on once", async () => {
+  await copilot(async f => {
+    let issued = 0, lifetime = 60, refusal = 0;
+    const exchanges: (string | null)[] = [], chat: (string | null)[] = [], policies: string[] = [];
+    f.on(github.device, () => deviceCode());
+    f.on(github.token, () => granted());
+    f.on(github.copilot, hit => { exchanges.push(hit.headers.get("authorization")); return refusal ? Response.json({ message: "Bad credentials" }, { status: refusal }) : copilotToken(++issued, lifetime); });
+    f.on(`${github.api}/models`, () => copilotModels("gemini-3.8-flash", { id: "claude-sonnet-5.5", policy: "unconfigured" }));
+    f.on(`${github.api}/models/claude-sonnet-5.5/policy`, hit => { policies.push(hit.body); return Response.json({ state: "enabled" }); });
+    f.on(`${github.api}/chat/completions`, hit => { chat.push(hit.headers.get("authorization")); return completions("Hello again"); });
+    await signedInCopilot(f);
+    expect(policies).toEqual([JSON.stringify({ state: "enabled" })]);
+    expect(modelIds(await provider(f, "github-copilot"))).toEqual(["claude-sonnet-5.5", "gemini-3.8-flash"]);
+    lifetime = 1800;
+    expect((await f.turn("github-copilot", "gemini-3.8-flash")).error).toBeNull();
+    expect(exchanges).toEqual([`Bearer ${github.accessToken}`, `Bearer ${github.accessToken}`]);
+    expect(chat).toEqual([`Bearer ${copilotAccess(2)}`]);
+    expect((await f.turn("github-copilot", "gemini-3.8-flash")).error).toBeNull();
+    expect(exchanges).toHaveLength(2);
+    for (const status of [401, 403]) {
+      await f.api("/api/settings/providers/github-copilot/account", "DELETE");
+      lifetime = 60; refusal = 0;
+      await signedInCopilot(f);
+      refusal = status;
+      const before = f.hits.length;
+      expect((await f.turn("github-copilot", "gemini-3.8-flash")).error).toBeTruthy();
+      expect(await provider(f, "github-copilot")).toMatchObject({ configured: true, account: "signInAgain" });
+      expect(f.hits.slice(before).map(hit => new URL(hit.url).hostname).filter(host => host !== "api.github.com")).toEqual([]);
+      refusal = 0; lifetime = 1800;
+      await signedInCopilot(f);
+      expect(await provider(f, "github-copilot")).toMatchObject({ account: "signedIn" });
+    }
+  });
+}, 120_000);
+
+test("MS-32 sign out removes Copilot at once, calls nothing at GitHub and says it cannot end the sign-in there", async () => {
+  await copilot(async f => {
+    approving(f);
+    await signedInCopilot(f);
+    await f.json("/api/settings/default-model", "PUT", { provider: "github-copilot", modelId: "gemini-3.8-flash" });
+    const before = f.hits.length;
+    expect((await f.json<{ revocation: string }>("/api/settings/providers/github-copilot/account", "DELETE")).revocation).toBe("notOffered");
+    expect(f.hits).toHaveLength(before);
+    expect(await provider(f, "github-copilot")).toMatchObject({ configured: false, models: [], signIn: true });
+    expect((await f.json<any>("/api/settings")).defaultModel).toBeNull();
+    expect((await f.api("/api/settings/providers/github-copilot/account", "DELETE")).status).toBe(404);
+  });
+}, 60_000);

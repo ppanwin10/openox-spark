@@ -1,12 +1,14 @@
 import type { AuthEvent, AuthInteraction, AuthPrompt } from "@earendil-works/pi-ai";
 import { HTTPError } from "./http";
 import type { Logger } from "./logs";
-import { accountLogins, type Providers } from "./providers";
+import { accountLogin, copilotProviderID, type Providers } from "./providers";
 
 export type SignInState = "waiting" | "signedIn" | "failed" | "cancelled";
 export interface SignInView {
   session: string; provider: string; state: SignInState; authUrl: string | null; opened: boolean; needsCode: boolean; replaces: "key" | null;
-  /** Why it failed, for the page to word: noPlanUsage, declined, portInUse, timeout or failed. */
+  /** Decision 0091: GitHub Copilot's device code, while the person has yet to enter it; `expiresIn` is the seconds left. Never GitHub's secret device code. */
+  device?: { code: string; uri: string; expiresIn: number };
+  /** Why it failed, for the page to word: noPlanUsage, declined, portInUse, timeout, noCopilot, noModels, unreachable or failed. */
   code?: string; reason?: string;
 }
 export type Revocation = "confirmed" | "pending" | "notOffered";
@@ -18,22 +20,41 @@ export interface SignInDeps {
 
 interface Session {
   id: string; owner: string; provider: string; state: SignInState; authUrl: string | null; opened: boolean; replaces: "key" | null; code?: string; reason?: string;
+  device?: { code: string; uri: string; expiresAt: number };
   controller: AbortController; manual?: { resolve(value: string): void; reject(error: Error): void }; ready(): void;
 }
 
 const openAIConfiguration = "https://auth.openai.com/.well-known/openid-configuration";
+const gitHubDevicePage = "https://github.com/login/device";
 const keepFinishedMs = 120_000;
 const openWaitMs = 2_000;
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 const retryMs = () => Math.max(1, Number(process.env.OPENOX_SIGNIN_RETRY_MS ?? 2_000) || 2_000);
 const scrub = (message: string) => message.replace(/[A-Za-z0-9_.\-]{40,}/g, "…");
 
-function classify(error: unknown): { code: string; reason: string } {
+/** A failure the Host knows the cause of, so the page need not guess it from provider text. */
+class Refused extends Error { readonly code: string; constructor(code: string, message: string) { super(message); this.code = code; } }
+const noCopilot = "This GitHub account doesn't have an active Copilot plan, or Copilot isn't turned on for it.";
+
+/** The device page is always GitHub's own: the person is told to type a code there, so no other address is offered. */
+function gitHubPage(uri: string) {
+  try {
+    const url = new URL(uri);
+    return url.protocol === "https:" && url.hostname === "github.com" ? url.href : gitHubDevicePage;
+  } catch { return gitHubDevicePage; }
+}
+
+function classify(error: unknown, providerId = ""): { code: string; reason: string } {
+  if (error instanceof Refused) return { code: error.code, reason: error.message };
   const message = scrub(error instanceof Error ? error.message : String(error));
   if (/did not include chatgpt\.tokens\.use\.direct/i.test(message)) return { code: "noPlanUsage", reason: "This ChatGPT account has no plan usage to share. Plus or Pro is needed." };
   if (/access_denied/i.test(message)) return { code: "declined", reason: "Sign-in was cancelled. Nothing was saved." };
   if (/port \d+ is in use|EADDRINUSE/i.test(message)) return { code: "portInUse", reason: "Another sign-in is open on this computer (port 1455). Finish or cancel it, then try again." };
-  if (/timed out|timeout/i.test(message)) return { code: "timeout", reason: "Sign-in took too long. Try again." };
+  if (/timed out|timeout|expired_token/i.test(message)) return { code: "timeout", reason: "Sign-in took too long. Try again." };
+  if (providerId === copilotProviderID) {
+    if (/^(?:403|404)\b/.test(message)) return { code: "noCopilot", reason: noCopilot };
+    if (/^5\d\d\b|fetch failed|network|connect|econn|enotfound|eai_again|socket|reset|offline/i.test(message)) return { code: "unreachable", reason: "Couldn't reach GitHub from this computer. Check the connection and try again." };
+  }
   return { code: "failed", reason: message.slice(0, 200) };
 }
 
@@ -70,6 +91,7 @@ export class SignIns {
   private view(session: Session): SignInView {
     return { session: session.id, provider: session.provider, state: session.state, authUrl: session.authUrl, opened: session.opened,
       needsCode: session.state === "waiting" && !!session.manual, replaces: session.replaces,
+      ...(session.device && session.state === "waiting" ? { device: { code: session.device.code, uri: session.device.uri, expiresIn: Math.max(0, Math.round((session.device.expiresAt - Date.now()) / 1000)) } } : {}),
       ...(session.code ? { code: session.code } : {}), ...(session.reason ? { reason: session.reason } : {}) };
   }
 
@@ -93,7 +115,7 @@ export class SignIns {
   }
 
   async start(owner: string, providerId: string): Promise<SignInView> {
-    if (!accountLogins.has(providerId)) throw new HTTPError(404, "That provider has no account sign-in");
+    if (!accountLogin(providerId)) throw new HTTPError(404, "That provider has no account sign-in");
     for (const other of this.sessions.values()) if (other.provider === providerId) this.stop(other);
     const session: Session = { id: crypto.randomUUID(), owner, provider: providerId, state: "waiting", authUrl: null, opened: false,
       replaces: this.deps.providers.hasKey(providerId) ? "key" : null, controller: new AbortController(), ready: () => {} };
@@ -103,6 +125,13 @@ export class SignIns {
     const interaction: AuthInteraction = {
       signal: session.controller.signal,
       notify: (event: AuthEvent) => {
+        if (event.type === "device_code") {
+          // Decision 0091: the person types this code at GitHub on the device in hand, so the Host opens nothing.
+          if (session.device) return;
+          session.device = { code: event.userCode, uri: gitHubPage(event.verificationUri), expiresAt: Date.now() + (event.expiresInSeconds ?? 900) * 1000 };
+          void tick().then(() => session.ready());
+          return;
+        }
         if (event.type !== "auth_url" || session.authUrl) return;
         session.authUrl = event.url;
         const attempt = this.deps.openURL(event.url).then(() => true, error => {
@@ -119,9 +148,10 @@ export class SignIns {
           prompt.signal?.addEventListener("abort", abandon, { once: true });
           session.controller.signal.addEventListener("abort", abandon, { once: true });
         })
+        : prompt.type === "text" && providerId === copilotProviderID ? Promise.resolve("")
         : Promise.reject(new Error("This sign-in asked for something the Host cannot answer")),
     };
-    this.deps.providers.models.login(providerId, "oauth", interaction, { agentName: "OpenOx", getDeviceId: () => deviceID }).then(() => {
+    this.deps.providers.models.login(providerId, "oauth", interaction, { agentName: "OpenOx", getDeviceId: () => deviceID }).then(() => this.checkModels(providerId)).then(() => {
       if (session.state !== "waiting") return;
       session.state = "signedIn";
       this.finish(session);
@@ -130,7 +160,7 @@ export class SignIns {
     }, error => {
       if (session.controller.signal.aborted || session.state === "cancelled") session.state = "cancelled";
       else {
-        const failure = classify(error);
+        const failure = classify(error, providerId);
         session.state = "failed"; session.code = failure.code; session.reason = failure.reason;
         this.deps.logs.warning("sign-in", `failed provider=${providerId} code=${failure.code}`);
       }
@@ -141,6 +171,15 @@ export class SignIns {
   }
 
   get(owner: string, id: string) { return this.view(this.lookup(owner, id)); }
+
+  /** Decision 0091: a GitHub account that signs in but has no Copilot model turned on has nothing to use, so nothing is kept. */
+  private async checkModels(providerId: string) {
+    if (providerId !== copilotProviderID) return;
+    const offered = (await this.deps.providers.accountCredential(providerId))?.availableModelIds;
+    if (!Array.isArray(offered) || offered.length) return;
+    await this.deps.providers.removeAccount(providerId);
+    throw new Refused("noModels", "This GitHub account has no Copilot models turned on. If a company or school manages the plan, ask its owner to turn some on.");
+  }
 
   code(owner: string, id: string, value: string) {
     const session = this.lookup(owner, id);
