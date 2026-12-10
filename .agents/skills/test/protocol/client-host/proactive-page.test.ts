@@ -3,7 +3,7 @@ import type { Page } from "../../../../../apps/linux/node_modules/playwright-cor
 import { fixture, focused, noSideScroll, shot, toast, unnamed, type Fixture } from "./fixtures/model-browser";
 import { completions } from "./fixtures/provider-fakes";
 
-// Decision 0094 (PA-20–PA-22): Settings › General › Daily note on the Mac browser and a paired phone, at 1280 and 390, English light and Chinese dark,
+// Decision 0094 (PM-20–PM-22): Settings › General › Daily note on the Mac browser and a paired phone, at 1280 and 390, English light and Chinese dark,
 // with a fake provider as the scripted model. What is written, where it appears and what the person can see about it.
 const on = { OPENOX_PROACTIVE_MESSAGES: "1" };
 const deepseekChat = "https://api.deepseek.com/chat/completions";
@@ -21,7 +21,7 @@ const note = async (f: Fixture) => (await f.json<any>("/api/routines")).routines
 const text = (page: Page, id: string) => page.getByTestId(id).innerText();
 const general = (f: Fixture, cookie: string, width: number, options: { language?: "en" | "zh"; dark?: boolean; touch?: boolean } = {}) => f.open(cookie, width, { ...options, hash: "#/settings/general" });
 
-test("PA-20 Settings › General has a Daily note: off until the person turns it on, then its time, its city, what it needs, when the next one comes and Send one now; in both languages", async () => {
+test("PM-20 Settings › General has a Daily note: off until the person turns it on, then its time, its city, what it needs, when the next one comes and Send one now; in both languages", async () => {
   await fixture(async f => {
     const requests = await useDeepSeek(f);
     const page = await general(f, f.mac, 1280);
@@ -100,7 +100,7 @@ test("PA-20 Settings › General has a Daily note: off until the person turns it
   }, on);
 }, 240_000);
 
-test("PA-20b a save redraws the page, and the text the person is typing in another field comes through it", async () => {
+test("PM-20b a save redraws the page, and the text the person is typing in another field comes through it", async () => {
   await fixture(async f => {
     await useDeepSeek(f);
     const page = await general(f, f.mac, 1280);
@@ -138,7 +138,7 @@ test("PA-20b a save redraws the page, and the text the person is typing in anoth
   }, on);
 }, 90_000);
 
-test("PA-20c a refused save is still told when the page was drawn again while it was on its way", async () => {
+test("PM-20c a refused save is still told when the page was drawn again while it was on its way", async () => {
   await fixture(async f => {
     await useDeepSeek(f);
     const page = await general(f, f.mac, 1280);
@@ -164,7 +164,7 @@ test("PA-20c a refused save is still told when the page was drawn again while it
   }, on);
 }, 90_000);
 
-test("PA-21 turning the note on with no model chosen says what to do and changes nothing", async () => {
+test("PM-21 turning the note on with no model chosen says what to do and changes nothing", async () => {
   await fixture(async f => {
     const page = await general(f, f.mac, 1280);
     await page.getByTestId("daily-note").waitFor();
@@ -178,7 +178,7 @@ test("PA-21 turning the note on with no model chosen says what to do and changes
   }, on);
 }, 90_000);
 
-test("PA-22 with the gate off General has no Daily note and no routine is asked for", async () => {
+test("PM-22 with the gate off General has no Daily note and no routine is asked for", async () => {
   await fixture(async f => {
     const page = await general(f, f.mac, 1280);
     const asked: string[] = [];

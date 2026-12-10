@@ -4,7 +4,7 @@ import { fixture, type Fixture } from "./fixtures/model-browser";
 import { chunk, completions, type Hit } from "./fixtures/provider-fakes";
 import { Approvals } from "../../../../../apps/linux/src/vm/approvals";
 
-// Decision 0094: the agent's own messages (PA-01–PA-11, Host). Isolated Hosts in one process with a fake provider as the scripted model;
+// Decision 0094: the agent's own messages (PM-01–PM-11, Host). Isolated Hosts in one process with a fake provider as the scripted model;
 // scheduled runs go through the real agent loop and the real schedule engine, and the Inbox is read as a client reads it.
 const alone = { browser: false, name: "proactive" };
 const on = { OPENOX_PROACTIVE_MESSAGES: "1", OPENOX_ROUTINE_RETRY_MS: "150", OPENOX_ROUTINE_PATIENCE_MS: "2500" };
@@ -42,7 +42,7 @@ const said = (request: any) => JSON.stringify(request.messages.filter((message: 
 const clock = (at: number, zone: string) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at);
 const consent = (f: Fixture, id: string) => Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state")).stored().actions[`ox.schedule.execute:${id}`];
 
-test("PA-01 a task the person turns on from the Scheduled page runs by itself, and a rule they made for it is kept; with the gate off it is as before", async () => {
+test("PM-01 a task the person turns on from the Scheduled page runs by itself, and a rule they made for it is kept; with the gate off it is as before", async () => {
   await fixture(async f => {
     const { requests } = await useDeepSeek(f);
     // Created on: runs when due, with no card and no one asking.
@@ -83,7 +83,7 @@ test("PA-01 a task the person turns on from the Scheduled page runs by itself, a
   }, { OPENOX_PROACTIVE_MESSAGES: "0" }, alone);
 }, 90_000);
 
-test("PA-02 turning the daily note on makes one schedule bound to the Main chat, with the person's consent, and keeps it across a restart", async () => {
+test("PM-02 turning the daily note on makes one schedule bound to the Main chat, with the person's consent, and keeps it across a restart", async () => {
   await fixture(async f => {
     await useDeepSeek(f);
     expect((await f.json<any>("/api/settings")).proactiveMessages).toBe(true);
@@ -124,7 +124,7 @@ test("PA-02 turning the daily note on makes one schedule bound to the Main chat,
   }, on, alone);
 }, 90_000);
 
-test("PA-03 Send one now writes the note in the Main chat as the agent's own message, with an unread dot and an Inbox entry named for the note; the request carries the date's context, the city and the rules", async () => {
+test("PM-03 Send one now writes the note in the Main chat as the agent's own message, with an unread dot and an Inbox entry named for the note; the request carries the date's context, the city and the rules", async () => {
   await fixture(async f => {
     const { requests } = await useDeepSeek(f);
     const turned = await turnOn(f);
@@ -157,7 +157,7 @@ test("PA-03 Send one now writes the note in the Main chat as the agent's own mes
   }, on, alone);
 }, 90_000);
 
-test("PA-04 a change of time, city or language is kept in the schedule and in the next request; off pauses it and a bad value is refused", async () => {
+test("PM-04 a change of time, city or language is kept in the schedule and in the next request; off pauses it and a bad value is refused", async () => {
   await fixture(async f => {
     const { requests } = await useDeepSeek(f);
     await turnOn(f);
@@ -193,7 +193,7 @@ test("PA-04 a change of time, city or language is kept in the schedule and in th
   }, on, alone);
 }, 120_000);
 
-test("PA-04b changes sent at the same moment, from one page or two devices, are all kept", async () => {
+test("PM-04b changes sent at the same moment, from one page or two devices, are all kept", async () => {
   await fixture(async f => {
     await useDeepSeek(f);
     await turnOn(f, { city: null });
@@ -207,7 +207,7 @@ test("PA-04b changes sent at the same moment, from one page or two devices, are 
   }, on, alone);
 }, 60_000);
 
-test("PA-05 deleting the schedule on the Scheduled page turns the note off, and turning it on again makes it again", async () => {
+test("PM-05 deleting the schedule on the Scheduled page turns the note off, and turning it on again makes it again", async () => {
   await fixture(async f => {
     await useDeepSeek(f);
     const turned = await turnOn(f);
@@ -221,7 +221,7 @@ test("PA-05 deleting the schedule on the Scheduled page turns the note off, and 
   }, on, alone);
 }, 60_000);
 
-test("PA-06 at its time the note is written without anyone asking, and the day after is the next", async () => {
+test("PM-06 at its time the note is written without anyone asking, and the day after is the next", async () => {
   await fixture(async f => {
     const { requests } = await useDeepSeek(f);
     // The next minute that starts at least five seconds from now, in the Host's own zone.
@@ -241,7 +241,7 @@ test("PA-06 at its time the note is written without anyone asking, and the day a
   }, on, alone);
 }, 150_000);
 
-test("PA-07 a Main chat in use makes the note wait and try again, not fail; it is written when the chat is free, and a day's note is given up, saying so once, if the chat stays in use", async () => {
+test("PM-07 a Main chat in use makes the note wait and try again, not fail; it is written when the chat is free, and a day's note is given up, saying so once, if the chat stays in use", async () => {
   await fixture(async f => {
     const { requests, say } = await useDeepSeek(f);
     const main = { id: (await turnOn(f)).conversationId as number };
@@ -284,7 +284,7 @@ test("PA-07 a Main chat in use makes the note wait and try again, not fail; it i
   }, on, alone);
 }, 120_000);
 
-test("PA-08 one failed note does not turn the routine off, the failure is told as for any task, and three in a row stop it", async () => {
+test("PM-08 one failed note does not turn the routine off, the failure is told as for any task, and three in a row stop it", async () => {
   await fixture(async f => {
     const { say } = await useDeepSeek(f);
     await turnOn(f);
@@ -309,7 +309,7 @@ test("PA-08 one failed note does not turn the routine off, the failure is told a
   }, on, alone);
 }, 120_000);
 
-test("PA-09 a note is an Inbox entry the person can read once and it stays read; and nothing is sent to a device that has not asked for notifications", async () => {
+test("PM-09 a note is an Inbox entry the person can read once and it stays read; and nothing is sent to a device that has not asked for notifications", async () => {
   await fixture(async f => {
     await useDeepSeek(f);
     await turnOn(f);
