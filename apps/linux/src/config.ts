@@ -17,6 +17,8 @@ export interface HostSettings {
   /** Decision 0089: the stable installation ID this Host introduces itself with when an account signs in (OpenAI's agent host ID); made on first use. */
   providerDeviceId?: string;
   quietDiscovery?: boolean;
+  /** Decision 0094: what the person chose for each routine of the agent's own messages (the schedule itself holds the time). */
+  routines?: { "morning-note"?: { city?: string; language?: "en" | "zh-Hans"; time?: string } };
   /** Rich pages: the speech voice Read aloud uses (a media-service voice id). */
   speechVoice?: string | null;
   /** Decision 0049: paired devices may see and control this computer's screen; turned on at the Host computer. */
@@ -143,6 +145,11 @@ export const implicitPublicReadsEnabled = () => museParityEnabled() && process.e
 export const implicitPlanningEnabled = () => museParityEnabled() && process.env.OPENOX_PROACTIVE_AGENT === "1" && process.env.OPENOX_IMPLICIT_PLANNING === "1";
 export const memoryRememberEnabled = () => museParityEnabled() && process.env.OPENOX_MEMORY_REMEMBER === "1";
 export const proactiveAgentEnabled = () => museParityEnabled() && process.env.OPENOX_PROACTIVE_AGENT === "1";
+/** Decision 0094: the agent's own messages, starting with a daily note the person turns on. `OPENOX_ROUTINE_RETRY_MS` and `OPENOX_ROUTINE_PATIENCE_MS` shorten the wait for a busy Main chat in tests. */
+export const proactiveMessagesEnabled = () => museParityEnabled() && process.env.OPENOX_PROACTIVE_MESSAGES === "1";
+const milliseconds = (name: string, fallback: number) => { const value = process.env[name] ? Number(process.env[name]) : NaN; return Number.isFinite(value) && value >= 0 ? value : fallback; };
+export const routineRetryMs = () => milliseconds("OPENOX_ROUTINE_RETRY_MS", 5 * 60_000);
+export const routinePatienceMs = () => milliseconds("OPENOX_ROUTINE_PATIENCE_MS", 60 * 60_000);
 export const quietDiscoveryAvailable = () => proactiveAgentEnabled() && !evidenceOnlyEnabled();
 export const quietDiscoveryEnabled = (settings: Pick<HostSettings, "quietDiscovery">) => quietDiscoveryAvailable() && (settings.quietDiscovery ?? true);
 export const vertexADCEnabled = () => process.env.OPENOX_VERTEX_ADC === "1";

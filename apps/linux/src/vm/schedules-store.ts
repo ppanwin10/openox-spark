@@ -314,6 +314,16 @@ export class ScheduleStore {
     });
   }
 
+  /** Decision 0094: a routine whose chat is in use tries again later; the occurrence is not used up. */
+  postpone(id: string, until: number) {
+    return this.mutate(async schedules => {
+      const schedule = ScheduleStore.find(schedules, id);
+      if (schedule.state !== "active") return;
+      schedule.nextFireAt = until;
+      await this.save(schedules);
+    });
+  }
+
   fireNow(id: string, now: number) {
     return this.mutate(async schedules => {
       const schedule = ScheduleStore.find(schedules, id);

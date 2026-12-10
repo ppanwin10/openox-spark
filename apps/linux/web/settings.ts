@@ -6,6 +6,7 @@ import { appShellOn, dragToClose, slideAway } from "./app-shell";
 import { hostText, languagePreference, locale, spacedLatin, t, type StringKey } from "./i18n";
 import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
 import { usageLink, usageOpened, usagePage } from "./model-usage";
+import { dailyNote, routinesNow } from "./routines";
 import { nameWithPlan, stateText, statusLines, todayText, tokensToday } from "./model-status";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
@@ -37,6 +38,8 @@ export type Settings = { host: { id: string; version: string; platform?: string 
   modelChoice?: boolean;
   /** Decision 0090: this computer counts what each connection and model reports, and Models and General open a Usage page. */
   modelUsage?: boolean;
+  /** Decision 0094: the agent's own messages; General has a Daily note. */
+  proactiveMessages?: boolean;
   /** Decision 0062: the app shell's Tabs and the rest, kept on the Host (null before the first one). */
   appNavigation?: { tabs: string[]; others: string[] } | null;
   features?: { /** Decision 0082: This iPhone's own core. */ phone?: boolean; /** Decision 0085: an away space's core, and the computer it stands in for. */ away?: AwaySpace; /** Decision 0083: other devices' OpenOx can join this computer. */ combine?: boolean; folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; /** Decision 0088. */ simpleComputerPage?: boolean; computerTakeOver?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean } };
@@ -476,8 +479,11 @@ function general(target: HTMLElement) {
       value => { store("ox.language", value === "auto" ? null : value); location.reload(); }) })));
 }
 
-function museGeneral(target: HTMLElement, settings: Settings, live: () => boolean) {
+async function museGeneral(target: HTMLElement, settings: Settings, live: () => boolean) {
   const phone = settings.features?.phone === true;
+  // Decision 0094: the Daily note (the routines are asked for only with their gate on, so with it off this runs as it did).
+  const routines = settings.proactiveMessages ? await routinesNow() : null;
+  if (!live()) return;
   const theme = (stored("ox.theme") as Theme | null) ?? "system";
   const mode = h("div", { className: "muse-mode-picker", role: "group", "aria-label": t("appearance") },
     ...(["light", "dark", "system"] as const).map(value => h("button", { type: "button", "data-testid": `muse-theme-${value}`,
@@ -499,6 +505,7 @@ function museGeneral(target: HTMLElement, settings: Settings, live: () => boolea
         api("/api/settings/quiet-discovery", { method: "PUT", json: { enabled: !settings.quietDiscovery } }), live)) })) : null,
     // Decision 0082: on This iPhone, browser notifications and repositories need a computer.
     richSettings() && !phone ? group(null, drill(t("notificationsThisDevice"), "", () => openNotifications(), "notifications-row")) : null,
+    routines?.[0] ? dailyNote(routines[0], { live, rerender: renderBody }) : null,
     group(t("museAdvanced"), drill(t("models"), phone ? phoneModelLabel(settings) : settings.defaultModel?.modelId ?? "", () => host.show("models"), "muse-advanced-models"),
       settings.modelUsage ? drill(t("usageTitle"), "", () => { host.show("models"); usageFrom = "general"; usageOpened(); void renderBody(); }, "muse-advanced-usage") : null,
       drill(t(phone ? "whereRunsTitle" : "hostConnections"), "", () => host.show("connections"), "muse-advanced-host"),

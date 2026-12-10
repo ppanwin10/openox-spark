@@ -2,6 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
+import { proactiveMessagesEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
@@ -230,6 +231,7 @@ async function settings(host: Host) {
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
+    ...(proactiveMessagesEnabled() ? { proactiveMessages: true } : {}),
     ...(host.usage ? { modelUsage: true } : {}),
     defaultModel: host.defaultModel() ?? null, providers: host.providers.catalog(), custom: host.settings.custom ?? null,
     customKey: host.providers.hasKey(customProviderID),
@@ -715,7 +717,7 @@ const lastLocalEntry = new WeakMap<Host, number>(), lastLocalConsole = new WeakM
 /** Decision 0082: the APIs of what needs a computer: the computer itself, browser pages and data, services, connectors, passwords and permissions for sites,
  * folders, devices and pairing, and work that runs by itself. */
 const phoneRefused = new Set(["computer", "pages", "devices", "pair", "local-console", "local-entry", "local-workspace", "browser-extensions", "browser-data", "services",
-  "service-imports", "repositories", "secrets", "passwords", "permissions", "connectors", "mcp-oauth", "folders", "schedules", "watches"]);
+  "service-imports", "repositories", "secrets", "passwords", "permissions", "connectors", "mcp-oauth", "folders", "schedules", "watches", "routines"]);
 /** What pages read to draw themselves, answered on This iPhone as a Host without these answers them (nothing here, or not available). */
 const phoneNone: Record<string, unknown> = { pages: { pages: [] }, services: { services: [] }, schedules: { schedules: [] }, watches: { available: false } };
 /** Decision 0083 (part 2b): what This iPhone put away still takes: its Export, and the app's reminder actions (hold, release, moved, return). */
@@ -819,7 +821,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       || appShellEnabled() && (rest[0] === "keep-awake" || !rest.length && request.method === "GET")
       // Decision 0080: the Always-on card's readings, and Open at Login from the Mac app.
       || alwaysOnEnabled() && ["readiness", "login-item"].includes(rest[0] ?? ""))) return await host.computer.route(request, url, rest, device);
-    return await host.withContentRequest(request, request.method !== "GET" && (["conversations", "files", "canvas", "pages", "todos", "notifications", "schedules",
+    return await host.withContentRequest(request, request.method !== "GET" && (["conversations", "files", "canvas", "pages", "todos", "notifications", "schedules", "routines",
       "review", "watches", "goals", "library", "spaces", "feed", "ideas", "identity", "connectors", "permissions", "approvals"].includes(group ?? "")
       || group === "settings" && rest[0] === "quiet-discovery"), async () => {
     if (group === "conversations") {

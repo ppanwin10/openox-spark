@@ -7,6 +7,8 @@ import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
 import { connectionCheckMs, modelChoiceEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
+import { proactiveMessagesEnabled } from "./config";
+import { routineKindOf, routineTitle } from "./vm/routines";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
 import { Notifications, noticeText, preview, type Notice } from "./notifications";
@@ -459,11 +461,11 @@ export class Host {
     void this.vm?.requestSettled(id, outcome.outcome, requestID, request).catch(error => this.logs.warning("phone", describe(error)));
     if (this.vm?.goalTask(id) || this.vm?.quietRun(id)) return;
     if (outcome.outcome !== "completed") return;
-    const body = preview(outcome.text ?? ""), named = requestID ? this.followTitles.get(requestID) : undefined;
+    const body = preview(outcome.text ?? ""), named = requestID ? this.followTitles.get(requestID) : undefined, routineTitled = requestID ? this.routineTitles.get(requestID) : undefined;
     void this.profile.summary(id).then(summary => {
       if (!summary.temporary) this.notify({ ...(this.inbox && requestID ? { id: stableID(`notification:${this.profile.id}:${id}:${requestID}`) } : {}), tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "normal",
         // The Main chat's own title is its first message, so its updates are named by the request they answer.
-        title: () => named ?? (summary.mainChat && request?.trim() ? preview(request) : summary.title), body: language => body || noticeText(language, "finished") });
+        title: language => routineTitled?.(language) ?? named ?? (summary.mainChat && request?.trim() ? preview(request) : summary.title), body: language => body || noticeText(language, "finished") });
     }, error => this.logs.warning("notifications", describe(error)));
   }
 
@@ -542,6 +544,8 @@ export class Host {
   }
   /** Decision 0057: a follow-through's step runs with the rules of the user's own turn, and its notification is named by the follow-through. */
   private readonly followTitles = new Map<string, string>();
+  /** Decision 0094: a routine's note is announced by the routine's name, not by the prompt it was written from. */
+  private readonly routineTitles = new Map<string, (language: "en" | "zh-Hans") => string>();
   private submitTask(foreground: boolean, id: number, text: string, attachments: string[] = [], origin?: Parameters<LinuxProfile["send"]>[3], requestID: string = crypto.randomUUID(),
     schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string,
     follow?: { trusted: true; title: string }) {
@@ -569,6 +573,12 @@ export class Host {
       this.followTitles.set(requestID, follow.title);
       const forget = () => { setTimeout(() => this.followTitles.delete(requestID), 5_000); };
       void task.then(forget, forget);
+    }
+    const routine = schedule && proactiveMessagesEnabled() ? routineKindOf(this.settings.profile.id, schedule.id) : undefined;
+    if (routine) {
+      this.routineTitles.set(requestID, language => routineTitle(routine, language));
+      const forgetRoutine = () => { setTimeout(() => this.routineTitles.delete(requestID), 5_000); };
+      void task.then(forgetRoutine, forgetRoutine);
     }
     if (!continuationEnabled() || schedule || origin && "continuation" in origin) return task;
     return task.then(result => {
