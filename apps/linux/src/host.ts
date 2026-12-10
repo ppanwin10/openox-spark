@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunOutcome, type StreamUpdate } from "@openox/agent/linux";
-import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
 import { SignIns } from "./sign-in";
@@ -15,6 +15,7 @@ import { Notifications, noticeText, preview, type Notice } from "./notifications
 import { NativePush } from "./native-push";
 import { nativePushEnabled, remoteAccessEnabled } from "./config";
 import { RelayChats } from "./remote-access/relay-chats";
+import { MessageQueue, type QueuedMessage } from "./message-queue";
 import { Inbox } from "./inbox";
 import { cookieName, Devices, requestChannels } from "./auth";
 import { BrowserExtensions } from "./vm/browser/extensions";
@@ -123,6 +124,12 @@ export class Host {
   /** Decision 0084: the relay channel while remote access is on, and the chats whose work came through it (the agent may not use the computer there unless the screen gate is on). */
   relayChannel: { hostname: string } | null = null;
   relayChats = RelayChats.unused();
+  /** Decision 0098 (`OPENOX_SEND_WHILE_WORKING`): the messages the person sent while a chat worked; each goes, in order and one at a time, once the chat is free. */
+  queue = MessageQueue.unused();
+  private readonly draining = new Set<number>();
+  /** How many times a waiting message's start was refused for a reason other than a busy chat. */
+  private readonly attempts = new Map<string, number>();
+  private queueSweep?: ReturnType<typeof setInterval>;
   /** Looks for the Tailscale address again when none is configured, after the owner may have just set Tailscale up. */
   refreshPublicOrigin: (() => Promise<void>) | null = null;
   /** Decision 0049: the computer bridge, for remote control (OPENOX_REMOTE_CONTROL) and computer use (OPENOX_COMPUTER_USE). */
@@ -213,6 +220,7 @@ export class Host {
     host.notifications = await Notifications.open(join(paths.data, "push.json"), logs, (process.env.OX_HOST_TEST_PUSH ?? "").split(",").map(origin => origin.trim()).filter(Boolean));
     if (nativePushEnabled()) host.nativePush = await NativePush.open(paths.data, process.env.OPENOX_PUSH_RELAY_URL!, logs);
     if (remoteAccessEnabled()) host.relayChats = await RelayChats.open(join(paths.data, "relay-chats.json"), settings.profile.id, message => logs.warning("relay", message));
+    if (sendWhileWorkingEnabled()) host.queue = await MessageQueue.open(join(paths.data, "queued-messages.json"), settings.profile.id, message => logs.warning("queue", message));
     if (personalAgentEnabled()) host.inbox = new Inbox(() => host.profile.inbox, host.notifications, logs, () => host.emit({ type: "notifications" }));
     await host.notifications.keep(new Set((await devices.list()).map(device => device.id)));
     await host.nativePush?.keep(new Set((await devices.list()).map(device => device.id)));
@@ -307,6 +315,11 @@ export class Host {
     if (richAnswersEnabled()) Approvals.for(context.paths.state).discoveryRun = id => host.profile.discoveryRun(id);
     await host.inbox?.start();
     await host.vm.start();
+    // Decision 0098: what was waiting when the Host last closed goes once its chat is free.
+    if (sendWhileWorkingEnabled()) {
+      host.queueSweep = setInterval(() => { for (const chat of host.queue.chats()) void host.drain(chat); }, Math.max(50, Number(process.env.OPENOX_QUEUE_SWEEP_MS) || 2_000));
+      host.queueSweep.unref?.();
+    }
     logs.info("host", `Profile ${settings.profile.id} opened`);
     if (skillsFromHistoryEnabled() && proactiveAgentEnabled()) {
       const review = (delay: number) => {
@@ -476,6 +489,11 @@ export class Host {
   }
 
   finished(id: number, outcome: RunOutcome, requestID?: string, request?: string) {
+    // Decision 0098: a stop means nothing starts by itself afterwards, so what waits is held; otherwise the next waiting message goes.
+    if (sendWhileWorkingEnabled()) {
+      if (outcome.stopped && this.queue.hold(id)) this.changed(id);
+      void this.drain(id);
+    }
     if (providerSignInEnabled()) void this.accountRun(id, outcome);
     if (modelChoiceEnabled()) void this.connectionRun(id, outcome);
     // Decision 0082 (12b): This iPhone's cards after the reply, and its proposals for models without tools.
@@ -488,6 +506,73 @@ export class Host {
         // The Main chat's own title is its first message, so its updates are named by the request they answer.
         title: language => routineTitled?.(language) ?? named ?? (summary.mainChat && request?.trim() ? preview(request) : summary.title), body: language => body || noticeText(language, "finished") });
     }, error => this.logs.warning("notifications", describe(error)));
+  }
+
+  /** Decision 0098: a message the person sent to a working chat waits here. It goes, as their own message, once the chat is free. */
+  queueMessage(chat: number, message: Omit<QueuedMessage, "chat" | "at">) {
+    this.queue.add({ ...message, chat, at: Date.now() });
+    this.changed(chat);
+    // The run may have ended while the request was on its way.
+    void this.drain(chat);
+  }
+
+  /** Decision 0098: a stop (the person's Stop, or the Mac's) means nothing starts by itself afterwards: what waits is held, and a device puts it back in the box. */
+  holdQueue(chat: number) {
+    if (sendWhileWorkingEnabled() && this.queue.hold(chat)) this.changed(chat);
+  }
+
+  /** Decision 0098: a waiting message whose start was refused keeps its place; one refused five times for a reason other than a busy chat is held and given back, not tried for ever. */
+  private notStarted(chat: number, next: QueuedMessage, error: unknown) {
+    const busy = /already working/i.test(describe(error));
+    const tries = (this.attempts.get(next.id) ?? 0) + (busy ? 0 : 1);
+    if (tries >= 5) {
+      this.attempts.delete(next.id);
+      this.queue.restore({ ...next, held: true });
+      this.logs.warning("queue", `a waiting message could not be started five times (${describe(error)}); it is held and given back to the person conversation=${chat}`);
+    } else {
+      this.attempts.set(next.id, tries);
+      this.queue.restore(next);
+      this.logs.warning("queue", busy ? `a waiting message found conversation=${chat} busy as it started; it keeps its place` : `a waiting message could not be started conversation=${chat}: ${describe(error)}; it keeps its place`);
+    }
+    this.changed(chat);
+  }
+
+  /** Sends the chat's next waiting message if the chat is free (no run, and no answer to a card waiting to start its turn). One message starts at a time; the next goes when that request settles. */
+  private async drain(chat: number) {
+    if (this.answersClosed || this.draining.has(chat) || !this.queue.has(chat)) return;
+    this.draining.add(chat);
+    let started = false;
+    try {
+      // The chat was deleted while messages waited (by the agent, or a schedule): nothing to send them to, held or not. Any other failure leaves the line as it is.
+      try { await this.profile.summary(chat); }
+      catch (error) { if (/not found/i.test(describe(error))) this.queue.drop(chat); return; }
+      if (!this.queue.next(chat) || this.profile.busy(chat) || this.answersWaiting(chat)) return;
+      // The request that has just ended may still hold its permission scope for a moment: a new one cannot start before it closes.
+      const approvals = Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state"));
+      for (let waited = 0; waited < 100 && approvals.scopeOpen(chat) && !this.answersClosed; waited += 1) await Bun.sleep(20);
+      const next = this.queue.next(chat);
+      if (!next || this.profile.busy(chat)) return;
+      // A message from home makes the chat the person's own again; one that came through the relay leaves it the relay's, whatever was sent before it.
+      if (next.relayed) this.relayChats.add(chat); else this.relayChats.delete(chat);
+      this.logs.info("conversation", `send waiting conversation=${chat} characters=${next.text.length} attachments=${next.files.length}`);
+      // Taken from the line as it starts; a start that is refused puts it back where it was.
+      this.queue.take(next.id);
+      let sending: ReturnType<Host["submit"]>;
+      try { sending = this.submit(chat, next.text || "Please review the attached files.", next.files, undefined, undefined, undefined, undefined, next.zone); }
+      catch (error) { this.notStarted(chat, next, error); return; }
+      started = true;
+      this.changed(chat);
+      sending.then(result => {
+        this.attempts.delete(next.id);
+        if (result.outcome === "failed") this.logs.warning("conversation", `run failed conversation=${chat}: ${result.error}`);
+      }, error => this.notStarted(chat, next, error));
+      // Held until the chat shows as working, so that the next message cannot start beside this one.
+      for (let waited = 0; waited < 50 && !this.profile.busy(chat) && !this.answersClosed; waited += 1) await Bun.sleep(20);
+    } finally {
+      this.draining.delete(chat);
+      // A line that moved goes on; one that did not is tried again by the sweep, not in a loop.
+      if (started && this.queue.next(chat)) void this.drain(chat);
+    }
   }
 
   async renderPage(url: string, code: string | undefined, signal: AbortSignal) {
@@ -764,6 +849,7 @@ export class Host {
 
   async close() {
     this.answersClosed = true;
+    if (this.queueSweep) clearInterval(this.queueSweep);
     this.signIns.close();
     if (this.timer) clearTimeout(this.timer);
     if (this.watcher) clearInterval(this.watcher);
@@ -776,6 +862,7 @@ export class Host {
     await this.browser?.shutdown();
     await this.usage?.flush();
     await this.relayChats.flush();
+    await this.queue.flush();
     await this.logs.flush();
   }
 }

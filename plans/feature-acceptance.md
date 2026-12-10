@@ -3103,6 +3103,46 @@ When a task the person scheduled finishes by itself, the Host adds one line to t
 
 Residuals, stated plainly: a Goal check that **succeeds**, a Space update and a follow-through that finish are excluded because their replies are never recorded for the line (only a plain task's is); FL-04b drives a Goal check that finishes at the model but is recorded as failed, so it pins that a Goal check makes no line but cannot tell the two guards apart, and a successful check, a Space update and a follow-through are not driven here (they need source reads, a bound Space and the computer). A stopped or paused task is not driven either: its reply is never recorded, which a refused run shows too. The strict `true` reading of the switch has three layers (the row, the engine and the settings load), so no single one can fail FL-06. `closed` and a content change in progress stop the line as they stop the engine; neither has its own case. The read mark is decided and written in one step with the line (a reply landing in between cannot be marked read unseen); that interleaving is not driven, only the two ends it must keep (FL-03b). The "no line" checks wait 0.8 s after the run is recorded, which a very slow machine could outlast. The cut of a reply's start is pinned by its own unit case in `linux-host-notification-preview.test.ts` (240/241, on a space, inside a word, no spaces, a character outside the basic plane). Not physical-device, shared-Spark or real-provider acceptance.
 
+## Send-while-working packet SW (decision 0098; gate `OPENOX_SEND_WHILE_WORKING`, default off, needs `OPENOX_CLEAR_STATUS`)
+
+While a chat works, the composer takes a message: the Host keeps it in a small file beside `host.json` and shows it as the person's bubble with the offline queue's words ("Waiting for OpenOx to finish", Cancel). When the chat is free it goes, one at a time and in order, as the person's own message through the Host's ordinary send (the same routing, permissions, notification and hooks as a message typed then). After a stop (the person's, the Mac's or the Host's closing) nothing starts by itself: the held messages are put back in the box of the first device that shows the chat. Steering a turn that is running is not built (the evidence routing finds a request's route by the newest user message). Host cases (`send-while-working.test.ts`) use isolated Hosts with a fake provider whose replies the test holds; page cases (`send-while-working-page.test.ts`) use the Mac browser at 1280 and a paired phone at 390, English light and Chinese dark, with screenshots reviewed. `OPENOX_QUEUE_SWEEP_MS` shortens the 2-second sweep that sends what a restart left waiting.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| SW-01 | Gate off; gate on without clear status; gate on and a message that does not name itself, or names itself badly | A working chat answers 409 as before, the view has no `queued`, the settings no feature, the routes 404 and no file is written; with the gate on, only a message with a valid `queue` id waits (a bad id is 400) |
+| SW-02 | A message to a working chat | 202 with its id; listed in the view (words, files, time); the model gets nothing while the run works (several sweeps); the file beside `host.json` has it (mode 600); the first request goes on |
+| SW-03 | Three waiting messages, one with a file; the run ends | They go one at a time in the order sent, each as a user message after the earlier answers, the file named in the message, the list empties, never two requests at once |
+| SW-03b | The sweep set to a minute; a message waiting when the run ends | It is sent as soon as the run ends, not when the sweep comes round |
+| SW-04 | Cancel one of two; another chat's id; an id that went; an id that never was | The words and files come back in the response; it is never sent; the other chat cannot take it; 404 for the rest |
+| SW-04b | Cancel asked twice (the first answer was lost); then an item that went | The second answer has the same words and files (for a few minutes, so a lost answer does not lose them); an item that was sent answers 404 |
+| SW-05 | A stop with two waiting | Nothing is sent afterwards (several sweeps); both show as `held`; take returns them in order, once, and the list is empty; another chat's take is empty; a message sent afterwards goes straight away |
+| SW-05b (Mac) | The Mac's own Stop on a run it leaves to finish normally, with a message waiting | Nothing is sent after it; the words stay held for the box |
+| SW-05c | The stop request while the run ends normally in the same moment | The line is held before the run is stopped, so the next message does not start |
+| SW-06 | A message that finds the chat free; the same id again, while it waits and after it went | Sent as an ordinary message (no `queued`); a repeat is accepted without a second copy or a second request |
+| SW-07 | A sixth message; an empty one, an oversize one, a skill | The sixth is refused plainly and the first five are kept; the others are not queued |
+| SW-08 | The Host closes with messages waiting; a file left by a Host that died; a file that cannot be read; another Profile's file; damaged items | After a close (a stop the Host makes) they are held, not lost; after a death they go in order once the chat is free; an unreadable file is left alone and the chat answers busy as before; another Profile's is ignored; a damaged item is dropped and the rest kept |
+| SW-09 | Delete a chat with waiting messages; Data controls › Reset | Its messages go with it and the file is rewritten; Reset clears all |
+| SW-10 | A message to the Main chat while the Daily note is being written | It goes after the note, as the person's own message |
+| SW-11 | A relay-marked chat: a message from home; one that came through the relay | Home makes the chat the person's own when it goes; the relay's leaves it the relay's |
+| SW-11b | A relayed message waiting behind one from home | When it goes it still leaves the chat the relay's (the home one cleared the mark first) |
+| SW-12 | The first request is refused by the provider | The next message is still sent |
+| SW-13 | A waiting message asks for an action that needs a card | The card appears when it goes, and denying it leaves the action undone |
+| SW-14 | Two working chats with messages waiting; a stop in one | Each message goes to its own chat in order; the other chat's line is not held |
+| SW-15 | A message asked to go twice at once | One request at a time, in order; none refused, none lost |
+| SW-16 | A start that is refused (not for a busy chat); five tries | The message keeps its place and goes on the next try; after five it is held and given back |
+| SW-17 | A message with a name that meets a chat that has just become busy | The retry is sent, not swallowed; a start refused for busy goes into the line |
+| SW-18 | A chat removed behind the line's back (by the agent, or a schedule) | Its held messages go with it |
+| SW-P1 | Mac 1280 English light, paired phone 390 Chinese dark: a working chat; words in the box | An empty box is Stop; words make it Send; Enter (wide) or the button sends; the bubble shows the offline queue's words and Cancel; the box is empty and Stop again; when the chat is free the message goes and its answer arrives; no horizontal scroll |
+| SW-P2 | A stop with two waiting | Nothing is sent; the box has their words (two paragraphs) and the line "What was waiting to send is back in the box."; Send sends them as one message |
+| SW-P3 | A file and words; Cancel by keyboard | The bubble names the file; Cancel returns the words and the file chip; nothing is sent; every control has a name and the line is a status |
+| SW-P4 | Gate off, words in the box while it works | Stop stays, Enter does nothing, nothing is sent |
+| SW-P5 | An edit open when another device makes the chat work | The button stays Stop and Enter sends nothing |
+| SW-P6 | A long message waiting on a 390-point phone, both languages and themes | The bubble, the line and Cancel fit and wrap, the target is at least 24 points |
+| SW-P7 | After a stop with two tabs open, one in the background | The held messages go to the box of the tab that is being looked at, not to a background tab that reloaded first |
+| SW-P8 | Typing while a message is on its way; a message the Host does not take | What was typed meanwhile is kept; a refused message comes back to the box with the reason |
+| SW-P9 | A message written while the Host was away, still waiting on the device; then a new one | The new one does not jump ahead of it into the Host's line; the device's own order is kept |
+| SW-S1 (manual, iPhone app) | The iPhone app on a simulator against an isolated Host with the gate on: type while it works, the bubble, Cancel, a message that goes after the run | As in the browser. Driven by hand with `idb`, not a repeatable test |
+
 ## Personal notification inbox packet PN
 
 The same opt-in preview owns one persistent inbox per selected Profile, not a separate user account system. A delivery receipt, fetch or popup is not a read receipt.

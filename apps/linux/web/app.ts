@@ -93,7 +93,8 @@ type Summary = { id: number; title: string; model: ModelChoice | null; createdAt
 type Kind = { type: string; [key: string]: unknown };
 type Block = { id: string; createdAt: number; kind: Kind };
 type Prompt = { id: string; prompt: string; options: string[]; handedOff?: true };
-type View = { summary: Summary; blocks: Block[]; busy: boolean; pendingPrompt?: Prompt; follow: { label: string; message: string }[]; error: string | null; messageActions?: MessageActionsView; proactive?: ProactiveConversation };
+type View = { summary: Summary; blocks: Block[]; busy: boolean; pendingPrompt?: Prompt; follow: { label: string; message: string }[]; error: string | null; messageActions?: MessageActionsView; proactive?: ProactiveConversation;
+  /** Decision 0098: what the person sent while the chat worked, oldest first; `held` after a stop. */ queued?: { id: string; text: string; files: string[]; at: number; held?: true }[] };
 type Entry = { path: string; name: string; kind: "file" | "directory"; size: number; modified: number };
 type Invocation = { id: string; name: string; purpose: string; args: { source?: string; path?: string; from?: string }; outcome: Record<string, { _0?: unknown }> };
 type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "space"; id: string } | { name: "goals" | "feed" | "ideas"; id: string | null };
@@ -167,6 +168,8 @@ const museMode = () => state.settings?.features?.museParity === true;
 const clearStatus = () => appShell() && state.settings?.features?.clearStatus === true;
 /** Decision 0076: a card the person hands back can wait across requests. */
 const handoffs = () => clearStatus() && state.settings?.features?.handoffs === true;
+/** Decision 0098: a message sent while the chat works waits in line (kept by the Host) and goes next. */
+const sendWhileWorking = () => clearStatus() && state.settings?.features?.sendWhileWorking === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
 /** Decision 0080: where OpenOx runs and whether it keeps working while the person is away. */
@@ -1073,6 +1076,8 @@ async function loadView() {
       if (viewCache.size > 30) viewCache.delete(viewCache.keys().next().value!);
       state.view = view;
       viewRequested.set(view, requested);
+      // Decision 0098: after a stop the Host holds what was waiting; this device puts it back in the box.
+      if (sendWhileWorking() && document.visibilityState === "visible" && view.queued?.some(item => item.held)) void takeHeld(id);
       if (view.summary.temporary) temporaryID = id;
       syncLive(view);
       const rendered = renderConversation();
@@ -1731,6 +1736,89 @@ function queueMessage(text: string, attachments: { path: string; name: string }[
   updateComposer();
   motion?.();
   scrollToEnd(true);
+}
+
+/** Decision 0098: a message sent while the chat works. Its id is made here and kept until the Host has taken it, so asking again after a lost answer is not a second message. */
+const waitingIds = new Map<string, { signature: string; id: string }>();
+async function sendWaiting(text: string, attachments: { path: string; name: string }[]) {
+  const route = state.route;
+  if (route.name !== "chat" || route.id === null || !composerRefs) return;
+  const chat = route.id, key = draftKey(), files = attachments.map(file => file.path), signature = JSON.stringify([chat, text, files]);
+  const known = waitingIds.get(key), id = known?.signature === signature ? known.id : crypto.randomUUID();
+  waitingIds.set(key, { signature, id });
+  state.sending = true;
+  // The box is empty at once, as for any send, so what is typed while the Host answers is kept; the message comes back to it if the Host does not take it.
+  state.drafts.delete(key);
+  state.attachmentDrafts.delete(key);
+  composerRefs.textarea.value = "";
+  state.attachments = [];
+  resizeComposer();
+  updateComposer();
+  try {
+    const answer = await api<{ accepted: boolean; queued?: { id: string } }>(`/api/conversations/${chat}/messages`, { method: "POST", json: { text, attachments: files, queue: id } });
+    waitingIds.delete(key);
+    haptic("light");
+    // The bubble shows at once (a chat that had just become free took it as an ordinary message, which the next read shows).
+    if (answer.queued && state.view?.summary.id === chat) { state.view = { ...state.view, queued: [...(state.view.queued ?? []).filter(item => item.id !== id), { id, text, files, at: Date.now() }] }; renderConversation(); }
+    scheduleView(120);
+    scheduleList();
+  } catch (error) {
+    failed(error);
+    putBack(chat, [{ text, files }]);
+  }
+  finally { state.sending = false; updateComposer(); }
+}
+/** Decision 0098: the words and files of messages that did not go come back to the message box, after what is written there. */
+function putBack(chat: number, items: { text: string; files: string[] }[]) {
+  const key = String(chat), live = composerRefs && draftKey() === key ? composerRefs : undefined;
+  const text = [(live ? live.textarea.value : state.drafts.get(key) ?? "").trim(), ...items.map(item => item.text.trim())].filter(Boolean).join("\n\n");
+  const files = [...(live ? state.attachments : state.attachmentDrafts.get(key) ?? [])];
+  for (const path of items.flatMap(item => item.files)) if (!files.some(file => file.path === path)) files.push({ path, name: path.split("/").at(-1) || path });
+  state.drafts.set(key, text);
+  state.attachmentDrafts.set(key, files);
+  if (live) { live.textarea.value = text; state.attachments = files; resizeComposer(); updateComposer(); }
+}
+/** Decision 0098: Cancel on a waiting message: it comes back to the box, unless the chat took it in the meantime. */
+async function cancelWaiting(chat: number, id: string) {
+  try {
+    const back = await api<{ text: string; files: string[] }>(`/api/conversations/${chat}/queued/${id}`, { method: "DELETE" });
+    haptic("selection");
+    queuedElements.delete(id);
+    if (state.view?.summary.id === chat) state.view = { ...state.view, queued: (state.view.queued ?? []).filter(item => item.id !== id) };
+    putBack(chat, [back]);
+    if (shownId() === chat) renderConversation();
+  } catch (error) {
+    if (error instanceof APIError && error.status === 404) { scheduleView(0); return; }
+    failed(error);
+  }
+}
+/** Decision 0098: after a stop the Host holds what was waiting; the first device that shows the chat puts it back in the box. */
+const takingHeld = new Set<number>();
+async function takeHeld(chat: number) {
+  if (takingHeld.has(chat) || readOnly()) return;
+  takingHeld.add(chat);
+  try {
+    const { items } = await api<{ items: { text: string; files: string[] }[] }>(`/api/conversations/${chat}/queued/take`, { method: "POST" });
+    if (!items.length) return;
+    putBack(chat, items);
+    if (shownId() === chat) toast(t("queueRestored"), "info");
+    scheduleView(0);
+  } catch {} finally { takingHeld.delete(chat); }
+}
+/** Decision 0098: the person's message waiting for the chat to be free: the offline queue's bubble and words, kept by the Host. */
+function waitingBubble(item: { id: string; text: string; files: string[] }, chat: number, resolve: Resolve) {
+  const cached = queuedElements.get(item.id);
+  if (cached) return cached.element;
+  const element = userBubble(item.text, item.files, resolve, true);
+  element.dataset.testid = "queued-message";
+  element.dataset.queued = "busy";
+  element.dataset.waiting = "";
+  element.classList.add("queued");
+  element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" },
+    h("span", {}, t("connQueueBusy")),
+    h("button", { type: "button", className: "link-button", "data-testid": "queued-cancel", onclick: () => void cancelWaiting(chat, item.id) }, t("connQueuedCancel"))));
+  queuedElements.set(item.id, { signature: "waiting", element });
+  return element;
 }
 
 function connectEvents() {
@@ -3045,7 +3133,7 @@ function renderComposer(id: number | null) {
     // WebKit can end composition before the candidate-confirmation keydown.
     if (event.isComposing || event.keyCode === 229) return;
     if (pickerKey(event)) return;
-    if (event.key === "Enter" && !event.shiftKey && wide.matches) { event.preventDefault(); if (!isBusy() || hostAway()) void send(); }
+    if (event.key === "Enter" && !event.shiftKey && wide.matches) { event.preventDefault(); if (!isBusy() || hostAway() || queueable()) void send(); }
   });
   // Round 5: after a choice in the "+" sheet, the message box gets its focus back once the picker is done, if it had it.
   let refocus = false;
@@ -3065,7 +3153,7 @@ function renderComposer(id: number | null) {
   const choose = (kind: "camera" | "photos" | "videos" | "files", fallback: HTMLInputElement) => {
     if (nativeShell()?.pick) void attachNative(kind, afterPick); else fallback.click();
   };
-  const sendButton = h("button", { type: "button", className: "send-button", "data-testid": "send", onclick: () => void (isBusy() && !hostAway() ? stop() : send()) }, icon("send"));
+  const sendButton = h("button", { type: "button", className: "send-button", "data-testid": "send", onclick: () => void (isBusy() && !hostAway() && !queueable() ? stop() : send()) }, icon("send"));
   const row = h("div", { className: "composer-row" });
   const attachButton: HTMLButtonElement = h("button", { type: "button", className: "icon-button composer-attach", "aria-label": t("attach"), title: t("attach"), "aria-haspopup": "menu", "data-testid": "attach",
     onmousedown: (event: Event) => event.preventDefault(),
@@ -3241,25 +3329,41 @@ function filesChip() {
   return chip;
 }
 
+/** Decision 0098: while the chat works, a plain message (words or files; not an edit, a reply, a skill or something kept for later) can wait in line. */
+function queueable() {
+  if (!sendWhileWorking() || !composerRefs || !isBusy() || hostAway() || offlineStart() || readOnly() || editingHere()) return false;
+  if (state.route.name !== "chat" || state.route.id === null || state.view?.summary.id !== state.route.id) return false;
+  if (museMode() && state.replyDrafts.has(draftKey())) return false;
+  // Messages written while the Host was away and still waiting on this device go first: a new one goes behind them (decision 0064, C7), not into the Host's line ahead of them.
+  const chat = state.route.id;
+  if (liveQueue().some(item => item.chat === chat && item.state !== "failed")) return false;
+  const text = composerRefs.textarea.value.trim();
+  if (!text && !state.attachments.length) return false;
+  return !slashInvocation(text) && !state.attachments.some(file => keptPath.test(file.path));
+}
+
 function updateComposer() {
   if (!composerRefs) return;
   // Decision 0081: the apps may open the live workspace on their own check, so in an offline start what's being written is kept for it as it changes.
   if (offlineStart()) carryOver(true);
   // C7: Stop needs the Host; while it's away the button is Send, and a message waits to be sent.
   const busy = isBusy() && !hostAway();
+  // Decision 0098: while the chat works, words or files in the box can wait in line: the button is Send, and an empty box still shows Stop.
+  const waiting = busy && queueable();
   const editing = editingHere();
   const ready = !!composerRefs.textarea.value.trim() || (!editing && state.attachments.length > 0);
   const replying = museMode() && state.replyDrafts.has(draftKey());
   const unavailable = museMode() && state.unavailableChats.has(shownId() ?? PENDING);
-  const disabled = !busy && (unavailable || !ready || state.uploading > 0 || state.sending || replying && quotePreview?.status !== "ready"
+  const disabled = waiting ? state.uploading > 0 || state.sending
+    : !busy && (unavailable || !ready || state.uploading > 0 || state.sending || replying && quotePreview?.status !== "ready"
     || !state.settings?.providers.some(provider => provider.configured));
   const hidden = !busy && !ready && !state.sending;
   const layoutChanged = museMode() && (composerRefs.attach.hidden !== !!editing || composerRefs.send.disabled !== disabled || composerRefs.send.hidden !== hidden);
   composerRefs.attach.hidden = !!editing;
   composerRefs.attach.disabled = unavailable;
-  const mode = busy ? "stop" : "send";
-  if (composerRefs.send.dataset.state !== mode) composerRefs.send.replaceChildren(icon(mode, busy ? 14 : 20));
-  composerRefs.send.setAttribute("aria-label", busy ? t("stop") : t("send"));
+  const mode = busy && !waiting ? "stop" : "send";
+  if (composerRefs.send.dataset.state !== mode) composerRefs.send.replaceChildren(icon(mode, mode === "stop" ? 14 : 20));
+  composerRefs.send.setAttribute("aria-label", mode === "stop" ? t("stop") : t("send"));
   composerRefs.send.dataset.state = mode;
   composerRefs.send.disabled = disabled;
   composerRefs.send.hidden = hidden;
@@ -3747,6 +3851,8 @@ async function send(direct?: { skill: string; title: string }) {
   }
   const reply = museMode() && !direct ? state.replyDrafts.get(draftKey()) : undefined;
   if (reply && !editingHere()) { await sendMessageReply(text, reply); return; }
+  // Decision 0098: the chat is working, so the message waits in line, kept by the Host, and goes when the chat is free.
+  if (!direct && queueable()) { await sendWaiting(text, attachments); return; }
   clearSearchAnchor();
   const retryKey = draftKey(), submission = JSON.stringify([text, files, direct?.skill ?? null]);
   if (state.unconfirmedSends.get(retryKey) === submission) {
@@ -4391,6 +4497,12 @@ function renderConversation(initial = false) {
     elements.push(state.optimistic.element);
   }
   if (appShell()) for (const item of queuedFor(view)) elements.push(queuedBubble(item, resolve));
+  // Decision 0098: what the person sent while the chat worked, waiting for it to be free (the Host keeps it).
+  if (sendWhileWorking()) {
+    const waiting = (view.queued ?? []).filter(item => !item.held);
+    for (const [id, cached] of queuedElements) if (cached.signature === "waiting" && !waiting.some(item => item.id === id)) queuedElements.delete(id);
+    for (const item of waiting) elements.push(waitingBubble(item, view.summary.id, resolve));
+  }
   const lastKind = view.blocks.at(-1)?.kind.type;
   if (museMode() && view.messageActions?.limited) elements.push(h("p", { className: "muted small", "data-testid": "message-actions-limited", role: "status" }, t("mrActionsLimited")));
   // Decision 0074: one "•••" while the agent works and nothing waits on the person, unless the reply is being written.

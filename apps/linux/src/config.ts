@@ -121,6 +121,8 @@ export const clearStatusEnabled = () => appShellEnabled() && process.env.OPENOX_
 /** Decision 0076: a card the person hands back (a sign-in, a take-over, a service's log-in page, a paused or handed-over Mac step) doesn't hold the chat:
  * the step returns "waiting for you" at once, and the answer starts a new turn. */
 export const nonblockingHandoffsEnabled = () => clearStatusEnabled() && process.env.OPENOX_NONBLOCKING_HANDOFFS === "1";
+/** Decision 0098: a message sent while the chat works waits for the run's next step (the person can take it back until then), instead of the Host refusing it. */
+export const sendWhileWorkingEnabled = () => clearStatusEnabled() && process.env.OPENOX_SEND_WHILE_WORKING === "1";
 export const agentPresenceEnabled = () => museParityEnabled() && process.env.OPENOX_AGENT_PRESENCE === "1";
 export const assistantVoiceEnabled = () => museParityEnabled() && process.env.OPENOX_ASSISTANT_VOICE === "1";
 export const learnedSkillsEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_LEARNED_SKILLS === "1";

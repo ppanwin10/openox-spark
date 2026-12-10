@@ -3650,6 +3650,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   color: var(--text-secondary); }
 :root[data-app-shell] .turn.user.queued[data-queued="failed"] .queued-status > span { color: var(--danger); }
 :root[data-app-shell] .queued-status .link-button { font-size: 13px; line-height: 18px; }
+/* Decision 0098: Cancel on a message waiting in line is a finger's size on a phone, without moving the line. */
+@media (pointer: coarse) { :root[data-app-shell] .turn.user.queued[data-waiting] .queued-status .link-button { padding: 8px 6px; margin: -8px -6px; } }
 /* C8: the "+" sheet, voice and actions that need the Host, greyed with one line saying why */
 :root[data-app-shell] .plus-sheet .plus-note { margin: 0 6px 12px; padding: 10px 12px; border-radius: 12px; background: var(--surface-secondary); font-size: 14px; line-height: 20px;
   color: var(--text-secondary); text-align: center; }

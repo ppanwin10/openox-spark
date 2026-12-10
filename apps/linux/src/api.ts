@@ -2,8 +2,9 @@ import { isUtf8 } from "node:buffer";
 import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
+import { queueID } from "./message-queue";
 import { proactiveMessagesEnabled } from "./config";
-import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
+import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { periods, type Period } from "./model-usage";
@@ -80,7 +81,9 @@ function clientTimeZone(request: Request) {
   return zone;
 }
 async function conversationView(host: Host, id: number) {
-  const view = await host.profile.view(id);
+  const profileView = await host.profile.view(id);
+  // Decision 0098: the messages waiting for this chat, oldest first.
+  const view = sendWhileWorkingEnabled() ? { ...profileView, queued: host.queue.list(id).map(({ id: message, text, files, at, held }) => ({ id: message, text, files, at, ...held ? { held: true as const } : {} })) } : profileView;
   if (!proactiveAgentEnabled()) return view;
   const [todos, notices, watches] = await Promise.allSettled([host.profile.todos.list(), host.profile.inbox.list(), host.conversationWatches(id)]);
   let proactive: ProactiveConversation;
@@ -248,7 +251,7 @@ async function settings(host: Host) {
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
       ...(combineEnabled() ? { combine: true } : {}),
-      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}) } } : {}),
+      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
@@ -353,11 +356,11 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
       if (typeof body.archived === "boolean") await host.archiveConversation(id, body.archived);
       return json(await host.profile.summary(id));
     }
-    if (method === "DELETE") { await host.profile.remove(id); host.relayChats.delete(id); return json({ deleted: true }); }
+    if (method === "DELETE") { await host.profile.remove(id); host.relayChats.delete(id); host.queue.drop(id); return json({ deleted: true }); }
   }
   if (method === "POST" && action === "messages") {
     const timeZone = clientTimeZone(request);
-    const body = await payload<{ text?: unknown; attachments?: unknown; skill?: unknown; reply?: unknown; requestId?: unknown }>(request,
+    const body = await payload<{ text?: unknown; attachments?: unknown; skill?: unknown; reply?: unknown; requestId?: unknown; queue?: unknown }>(request,
       museParityEnabled() ? messageActionLimits.messageBodyBytes : undefined);
     if (body && typeof body === "object" && (body.reply !== undefined || body.requestId !== undefined)) return messageSubmission(host, request, id, body, owner, timeZone, () => { if (!relayed) host.relayChats.delete(id); });
     const text = typeof body.text === "string" ? body.text.trim() : "";
@@ -365,7 +368,19 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     if (body.skill !== undefined && typeof body.skill !== "string") throw new HTTPError(400, "Choose a skill");
     if (!text && !attachments.length && body.skill === undefined) throw new HTTPError(400, "Write a message or attach a file");
     if (text.length > 100_000) throw new HTTPError(413, "Messages are limited to 100,000 characters");
-    if (host.profile.busy(id)) throw new HTTPError(409, "This conversation is still working");
+    // Decision 0098: with the gate, a message that names itself (`queue`) to a working chat waits and goes next, as the person's own message; the same request again is the same message.
+    if (sendWhileWorkingEnabled() && body.queue !== undefined && !queueID(body.queue)) throw new HTTPError(400, "Choose a valid message id.");
+    const queueing = sendWhileWorkingEnabled() && queueID(body.queue) && body.skill === undefined ? body.queue : undefined;
+    if (queueing && host.queue.known(queueing)) return json({ accepted: true, ...host.queue.get(queueing) ? { queued: { id: queueing } } : {} }, { status: 202 });
+    if (host.profile.busy(id)) {
+      if (queueing && !host.queue.damaged) {
+        if (host.queue.full(id)) throw new HTTPError(409, "Too many messages are waiting for this chat.");
+        host.queueMessage(id, { id: queueing, text, files: attachments, ...timeZone ? { zone: timeZone } : {}, relayed });
+        host.logs.info("conversation", `queue conversation=${id} characters=${text.length} attachments=${attachments.length}`);
+        return json({ accepted: true, queued: { id: queueing } }, { status: 202 });
+      }
+      throw new HTTPError(409, "This conversation is still working");
+    }
     await host.profile.ready(id);
     let content = text || "Please review the attached files.", origin: { skill: string; argument: string } | undefined;
     if (typeof body.skill === "string") {
@@ -377,10 +392,37 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     host.logs.info("conversation", `send conversation=${id} characters=${text.length} attachments=${attachments.length}${origin ? ` skill=${origin.skill}` : ""}`);
     // The message was accepted: at home it is the person's own words, and the chat is theirs again.
     if (!relayed) host.relayChats.delete(id);
+    // Its name is kept only from here: a request that failed before this point can be made again with the same name.
+    if (queueing) host.queue.remember(queueing);
     host.submit(id, content, attachments, origin, undefined, undefined, undefined, timeZone).then(result => {
       if (result.outcome === "failed") host.logs.warning("conversation", `run failed conversation=${id}: ${result.error}`);
-    }, error => host.logs.error("conversation", `run error conversation=${id}: ${error instanceof Error ? error.message : String(error)}`));
+    }, error => {
+      // Another start got in between the check and the send: a message that named itself goes into the line instead of being dropped after its 202.
+      if (queueing && /already working/i.test(error instanceof Error ? error.message : String(error)) && !host.queue.damaged && !host.queue.full(id)) {
+        host.logs.warning("queue", `a message found conversation=${id} busy as it started; it waits in line`);
+        host.queue.forget(queueing);
+        host.queueMessage(id, { id: queueing, text, files: attachments, ...timeZone ? { zone: timeZone } : {}, relayed });
+      } else {
+        if (queueing) host.queue.forget(queueing);
+        host.logs.error("conversation", `run error conversation=${id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
     return json({ accepted: true }, { status: 202 });
+  }
+  // Decision 0098: the messages waiting for a working chat. Take one back (Cancel), or the held ones after a stop; the gate off answers as for any unknown route.
+  if (action === "queued" && sendWhileWorkingEnabled()) {
+    if (method === "DELETE" && parts.length === 3) {
+      // A message that is still waiting, or one taken back a moment ago whose answer may have been lost (the same words again).
+      const waiting = host.queue.get(parts[2]!), item = waiting ?? host.queue.cancelledItem(parts[2]!);
+      if (!item || item.chat !== id) throw new HTTPError(404, "This message is no longer waiting.");
+      if (waiting) { host.queue.cancel(item.id); host.changed(id); }
+      return json({ text: item.text, files: item.files });
+    }
+    if (method === "POST" && parts.length === 3 && parts[2] === "take") {
+      const items = host.queue.takeHeld(id);
+      if (items.length) host.changed(id);
+      return json({ items: items.map(item => ({ text: item.text, files: item.files })) });
+    }
   }
   if (method === "POST" && (action === "branch" || action === "rerun")) {
     const body = await payload<{ entry?: unknown; text?: unknown }>(request);
@@ -404,7 +446,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     }, error => host.logs.error("conversation", `run error conversation=${rerun.id}: ${error instanceof Error ? error.message : String(error)}`));
     return json({ id: rerun.id }, { status: 202 });
   }
-  if (method === "POST" && action === "stop") return json({ wasRunning: await host.profile.stop(id) });
+  if (method === "POST" && action === "stop") { host.holdQueue(id); return json({ wasRunning: await host.profile.stop(id) }); }
   if (method === "POST" && action === "respond") {
     const body = await payload<{ promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown }>(request);
     const values = body.values && typeof body.values === "object" && !Array.isArray(body.values)

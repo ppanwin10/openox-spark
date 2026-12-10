@@ -164,6 +164,9 @@ export class Approvals {
 
   private constructor(state: string) { this.path = join(state, "action-policies.json"); }
 
+  /** Decision 0098: whether a request's permission scope is still open for this chat (a new request cannot start until it closes). */
+  scopeOpen(conversation: number) { return this.tasks.has(conversation); }
+
   static for(state: string) {
     let store = stores.get(state);
     if (!store) { store = new Approvals(state); stores.set(state, store); }

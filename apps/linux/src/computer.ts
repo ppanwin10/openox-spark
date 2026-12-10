@@ -446,6 +446,8 @@ export class Computer {
     if (!task) return;
     task.state = { kind: "stopped", by };
     this.host.logs.info("computer", `agent stopped ${by === "mac" ? "at the Mac" : "as computer use was turned off"} conversation=${task.conversation}`);
+    // Decision 0098: a stop at the Mac leaves the run to finish on its own, but nothing waiting for the chat starts after it.
+    if (by === "mac") this.host.holdQueue(task.conversation);
     this.stoppedChats.delete(task.conversation);
     this.stoppedChats.set(task.conversation, task);
     if (this.stoppedChats.size > 20) this.stoppedChats.delete(this.stoppedChats.keys().next().value!);
