@@ -1,5 +1,6 @@
 export { LinuxProfile, type ConversationSummary, type LinuxProfileOptions, type ModelChoice, type PendingPrompt, type RunOutcome, type StoredFile, type StreamUpdate, type ImportedFrom } from "./profile";
 export { checkedCall, directToolSource, goalTaskFunctions, linuxFunctions, OxError, scriptContracts } from "./functions";
+export type { RunLimit, RunPause } from "./run-guard";
 export { documentText, officeDocument, officePDF, type DocumentText } from "./documents";
 export type { FollowIntent, PageCard, Step } from "./transcript";
 export * from "./vm";

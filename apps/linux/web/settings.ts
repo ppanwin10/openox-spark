@@ -42,7 +42,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
   proactiveMessages?: boolean;
   /** Decision 0062: the app shell's Tabs and the rest, kept on the Host (null before the first one). */
   appNavigation?: { tabs: string[]; others: string[] } | null;
-  features?: { /** Decision 0082: This iPhone's own core. */ phone?: boolean; /** Decision 0085: an away space's core, and the computer it stands in for. */ away?: AwaySpace; /** Decision 0083: other devices' OpenOx can join this computer. */ combine?: boolean; folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; /** Decision 0098. */ sendWhileWorking?: boolean; /** Decision 0099. */ runSignals?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; /** Decision 0088. */ simpleComputerPage?: boolean; computerTakeOver?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean } };
+  features?: { /** Decision 0082: This iPhone's own core. */ phone?: boolean; /** Decision 0085: an away space's core, and the computer it stands in for. */ away?: AwaySpace; /** Decision 0083: other devices' OpenOx can join this computer. */ combine?: boolean; folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; /** Decision 0098. */ sendWhileWorking?: boolean; /** Decision 0099. */ runSignals?: boolean; /** Decision 0100. */ runLimits?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; /** Decision 0088. */ simpleComputerPage?: boolean; computerTakeOver?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean } };
 export type Device = { id: string; name: string; kind: string; createdAt: string; lastSeenAt: string | null };
 /** Decision 0042: the Host machine's fixed entry reads in the app's language and can't be removed. */
 export const named = (device: Device): Device => device.kind === "local" ? { ...device, name: t(/Mac/.test(device.name) ? "localHostEntryMac" : "localHostEntryComputer") } : device;
@@ -484,6 +484,8 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
   // Decisions 0094 and 0097: the Daily note and the finished-task switch (the routines are asked for only with their gate on, so with it off this runs as it did).
   const proactive = settings.proactiveMessages ? await routinesNow() : null;
   const routines = proactive?.routines ?? null;
+  // Decision 0100: the hour after which a request pauses and asks (read only with the gate on).
+  const longRun = settings.features?.runLimits ? await api<{ minutes: number }>("/api/run-limit").then(value => value, () => null) : null;
   if (!live()) return;
   const theme = (stored("ox.theme") as Theme | null) ?? "system";
   const mode = h("div", { className: "muse-mode-picker", role: "group", "aria-label": t("appearance") },
@@ -508,6 +510,7 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
     richSettings() && !phone ? group(null, drill(t("notificationsThisDevice"), "", () => openNotifications(), "notifications-row")) : null,
     routines?.[0] ? dailyNote(routines[0], { live, rerender: renderBody }) : null,
     proactive?.finishedLine ? finishedTasks(proactive.finishedLine, { live, rerender: renderBody }) : null,
+    longRun ? longRuns(longRun.minutes, live) : null,
     group(t("museAdvanced"), drill(t("models"), phone ? phoneModelLabel(settings) : settings.defaultModel?.modelId ?? "", () => host.show("models"), "muse-advanced-models"),
       settings.modelUsage ? drill(t("usageTitle"), "", () => { host.show("models"); usageFrom = "general"; usageOpened(); void renderBody(); }, "muse-advanced-usage") : null,
       drill(t(phone ? "whereRunsTitle" : "hostConnections"), "", () => host.show("connections"), "muse-advanced-host"),
@@ -515,6 +518,18 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
       phone ? null : drill(t("repositories"), "", () => host.show("repositories"), "muse-advanced-repositories"),
       drill(t("settingsAbout"), "", () => host.show("about"), "muse-advanced-about")),
     h("p", { className: "settings-intro" }, t(phone ? "generalSettingsScopePhone" : "generalSettingsScope")));
+}
+
+/** Decision 0100: Settings › General › Long runs: the hour after which a task the person started pauses at its next step and asks whether to keep going. */
+function longRuns(minutes: number, live: () => boolean) {
+  const options: [string, string][] = [["30", t("longRuns30")], ["60", t("longRuns60")], ["120", t("longRuns120")], ["240", t("longRuns240")], ["480", t("longRuns480")]];
+  const control = choice(options, String(minutes), t("longRunsTitle"), "long-runs-select", value => {
+    // A choice the Host does not take is not left on the screen: the group is drawn again from what it has.
+    void saved(api("/api/run-limit", { method: "PUT", json: { minutes: Number(value) } }), false, live).catch(error => { if (live()) { failed(error); } });
+  });
+  const result = group(t("longRuns"), row({ title: t("longRunsTitle"), control }), h("p", { className: "settings-footnote", "data-testid": "long-runs-where" }, t("longRunsWhere")));
+  result.dataset.testid = "long-runs";
+  return result;
 }
 
 async function museDevices(target: HTMLElement, _settings: Settings, live: () => boolean) {

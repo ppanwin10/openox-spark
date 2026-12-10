@@ -6,7 +6,7 @@ import { createPushKeys, sendPush, validClientKeys, type PushKeys, type PushTarg
 import type { PushResult } from "@openox/agent/linux";
 
 export type NoticeLanguage = "en" | "zh-Hans";
-export type NoticeText = "finished" | "approval" | "input" | "login" | "failedKey" | "failedLimit" | "failedUnreachable" | "failedOther";
+export type NoticeText = "finished" | "approval" | "input" | "login" | "failedKey" | "failedLimit" | "failedUnreachable" | "failedOther" | "limit" | "interrupted";
 export interface Notice {
   id?: string;
   tag: string;
@@ -23,10 +23,13 @@ const texts: Record<NoticeLanguage, Record<NoticeText, string> & { attention(nam
     // Decision 0099: why a request failed, in a sentence that carries none of the provider's own words.
     failedKey: "Your model sign-in or key was refused. Open Models to sign in again.", failedLimit: "The model is over its limit or busy.",
     failedUnreachable: "Couldn't reach the model.", failedOther: "Something went wrong. Open the chat to see what.",
+    // Decision 0100: a request that used its allowance, and one the Host's end cut short.
+    limit: "Paused: it reached its limit. Open the chat to keep going.", interrupted: "Interrupted: OpenOx closed while this was working. Open the chat to continue.",
     attention: name => `${name} needs attention` },
   "zh-Hans": { finished: "你离开时，对话已完成。", approval: "Ox 需要你的批准", input: "Ox 需要你的输入", login: "登录以继续",
     failedKey: "模型的登录或密钥被拒绝了。请打开“模型”重新登录。", failedLimit: "模型已超出用量上限，或正忙。",
     failedUnreachable: "连不上模型。", failedOther: "出了点问题。请打开对话查看。",
+    limit: "已暂停：已到时长上限。打开聊天即可继续。", interrupted: "已中断：OpenOx 关闭时，这项任务还没做完。打开聊天即可继续。",
     attention: name => `“${name}”需要你处理` },
 };
 export const noticeText = (language: NoticeLanguage, key: NoticeText) => texts[language][key];

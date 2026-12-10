@@ -55,6 +55,7 @@ import { goalReportContract, goalTaskLimits } from "./goal-contracts";
 import type { SoulSnapshot } from "./identity-contracts";
 import { ContentFiles } from "./content-files";
 import { ProfileSearch } from "./search";
+import { RunGuard, type RunLimit, type RunPause } from "./run-guard";
 import { originalReply, ProfileMessageActions, reactedSources, type MessageSubmission } from "./message-actions";
 import { reactionEmojis, type ReactionEmoji } from "./message-actions-contract";
 import { defaultSoul, replyVoice, richReplyVoice, unsupportedNames, unsupportedValues, visibleHTMLLines, visibleHTMLText, voiceAnswerSchemaFor, type VoiceAnswer, continuationNote, evidenceActRouteSchema, evidenceSearchActRouteSchema, evidenceAnswerSchema, evidencePublishSchema, evidenceRichPublishSchema, evidenceReadNames, evidenceReply, answerSchemaFor, evidenceResearchRouteSchema, evidenceRichResearchRouteSchema, evidenceRichRouteSchema, evidenceRouteSchema, evidenceSearchDomains, evidenceToolPayload, evidenceTools, lookupReadPrompt, PublicEvidence, stockToolPrompt, withEvidenceWorkflow, type EvidenceRoute } from "./evidence";
@@ -198,7 +199,8 @@ const importedFrom = (value: unknown): ImportedFrom | undefined => {
 };
 export interface PendingPrompt { id: string; prompt: string; options: string[]; allowsCustomAnswer: boolean; requiresApp: boolean; secure?: boolean;
   /** Decision 0076: the card waits on its own: the chat isn't held, and its work may be something else. */ handedOff?: true }
-export interface RunOutcome { outcome: "completed" | "failed" | "cancelled"; text?: string; error?: string; /** Decision 0075: the run was cut short by a stop (not refused or replayed). */ stopped?: true }
+export interface RunOutcome { outcome: "completed" | "failed" | "cancelled"; text?: string; error?: string; /** Decision 0075: the run was cut short by a stop (not refused or replayed). */ stopped?: true;
+  /** Decision 0100: the run was stopped because it had used its allowance (also `stopped`, but not by the person). */ paused?: RunPause }
 export interface StoredFile { path: string; name: string; kind: "file" | "directory"; size: number; modified: number }
 type PlanningTurnState = TurnState & { planning?: { timeZone: string | null; sentAt: number }; memoryReview?: "paused" | "enabled" | "temporary" | "unavailable";
   /** Decision 0072: the person's learned skills that fit this request. */
@@ -220,6 +222,8 @@ interface Live {
   round: { unreadable: number; readable: number; sample?: string };
   unreadableTurns: number;
   halted?: string;
+  /** Decision 0100: the allowance of the request that is running, if it has one. */
+  guard?: RunGuard;
 }
 
 const attachmentContent = (attachment: Attachment) => attachment.data
@@ -874,12 +878,12 @@ export class LinuxProfile {
         if (partial && committed) this.streamed(id, committed, textLengths(partial), true);
         live.partial = undefined;
       }
-      else if (event.type === "tool_execution_start") live.steps.set(event.toolCallId, []);
+      else if (event.type === "tool_execution_start") { live.steps.set(event.toolCallId, []); live.guard?.step(); }
       else if (event.type === "tool_execution_end") {
         live.steps.delete(event.toolCallId);
         if (event.entry) this.countCall(live, event.entry);
       }
-      else if (event.type === "turn_end") this.endTurn(id, live);
+      else if (event.type === "turn_end") { this.endTurn(id, live); this.guarded(id, live); }
     }
     return structural;
   }
@@ -888,6 +892,17 @@ export class LinuxProfile {
     const unreadable = ToolResultEntry.is(entry) ? entry.data.diagnostics.find(diagnostic => diagnostic.code === "invalid_arguments") : undefined;
     if (unreadable) live.round = { ...live.round, unreadable: live.round.unreadable + 1, sample: unreadable.message };
     else live.round = { ...live.round, readable: live.round.readable + 1 };
+  }
+
+  /** Decision 0100: a request that has used its allowance stops where a turn ends (the model's reply and every call it asked for, run to the end), so no reply is cut, no call is left unstarted and
+   * nothing prints as stopped. It is not a stop for the chat's marks, and a Stop by the person that came first stays the person's. */
+  private guarded(id: number, live: Live) {
+    const guard = live.guard;
+    if (!guard || guard.paused || guard.stopped) return;
+    const cause = guard.pausing ??= guard.reached();
+    if (!cause || live.steps.size > 0) return;
+    guard.stopping(cause);
+    void this.runtime.abort(this.reference(id)).catch(error => this.options.onReport?.(error));
   }
 
   private endTurn(id: number, live: Live) {
@@ -2332,7 +2347,7 @@ export class LinuxProfile {
     return this.runtime.harness.commit(async tx => (await tx.submissionByRequest(id as ConversationId, requestID))?.status ?? null, context);
   }
 
-  send(id: number, text: string, attachments: string[] = [], origin?: MessageOrigin, requestID: string = crypto.randomUUID(), submission?: MessageSubmission, planning?: { timeZone: string }) {
+  send(id: number, text: string, attachments: string[] = [], origin?: MessageOrigin, requestID: string = crypto.randomUUID(), submission?: MessageSubmission, planning?: { timeZone: string }, limit?: RunLimit) {
     if (this.busy(id)) return Promise.reject(new Error("This conversation is already working; stop it or wait for it to finish"));
     this.continuations.delete(id);
     this.turnReads.delete(id);
@@ -2340,11 +2355,27 @@ export class LinuxProfile {
     const started = Date.now();
     this.sendingSince.set(id, started);
     this.origins.set(id, origin);
-    const run = this.run(id, text, attachments, requestID, origin, submission, planning);
+    // Decision 0100: a request the person made has an allowance, counted from here; the tick adds the time it works (not while it waits for them) and stops it when it is used.
+    const guard = limit ? new RunGuard(limit) : undefined;
+    this.live(id).guard = guard;
+    const timer = guard && setInterval(() => {
+      const live = this.live(id);
+      guard.tick(!!live.prompt && !live.prompt.handedOff);
+      // The tick only notes that the time is used; the request stops where its turn ends.
+      guard.pausing ??= guard.reached();
+      void 0;
+      (this as unknown as { guarded(id: number, live: unknown): void }).guarded(id, live);
+    }, limit!.tickMs);
+    timer?.unref?.();
+    const run = this.run(id, text, attachments, requestID, origin, submission, planning).then((outcome): RunOutcome =>
+      guard?.paused && outcome.outcome !== "completed" ? { outcome: "cancelled", stopped: true, paused: guard.paused } : outcome);
     this.sending.set(id, run);
     const settle = () => {
+      if (timer) clearInterval(timer);
       if (this.sending.get(id) === run) { this.sending.delete(id); this.sendingSince.delete(id); this.origins.delete(id); }
       const live = this.live(id);
+      if (live.guard === guard) live.guard = undefined;
+      if (guard?.paused) live.error = undefined;
       live.running = false;
       live.handingOff = undefined;
       live.closeHandoff = undefined;
@@ -2500,7 +2531,14 @@ export class LinuxProfile {
   private readonly stoppedAt = new Map<number, number>();
   async stop(id: number) {
     const running = this.running(id);
-    if (running) { this.lives.get(id)?.closeHandoff?.(); this.stoppedAt.set(id, Date.now()); await this.runtime.abort(this.reference(id)); }
+    if (running) {
+      this.lives.get(id)?.closeHandoff?.();
+      // A Stop by the person comes before a pause that has not been made yet.
+      const guard = this.lives.get(id)?.guard;
+      if (guard && !guard.paused) guard.stopped = true;
+      this.stoppedAt.set(id, Date.now());
+      await this.runtime.abort(this.reference(id));
+    }
     return running;
   }
 

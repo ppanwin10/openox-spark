@@ -21,6 +21,8 @@ export interface HostSettings {
   routines?: { "morning-note"?: { city?: string; language?: "en" | "zh-Hans"; time?: string; enabledAt?: number } };
   /** Decision 0097: a line in the Main chat when a task the person scheduled finishes. Off until the person turns it on, and only where the agent's own messages are on. */
   finishedLine?: boolean;
+  /** Decision 0100: how long, in minutes of work, a request the person made may go on before it pauses and asks whether to keep going. */
+  runLimitMinutes?: number;
   /** Rich pages: the speech voice Read aloud uses (a media-service voice id). */
   speechVoice?: string | null;
   /** Decision 0049: paired devices may see and control this computer's screen; turned on at the Host computer. */
@@ -125,6 +127,11 @@ export const nonblockingHandoffsEnabled = () => clearStatusEnabled() && process.
 export const sendWhileWorkingEnabled = () => clearStatusEnabled() && process.env.OPENOX_SEND_WHILE_WORKING === "1";
 /** Decision 0099: a long run's status line names a command and says for how long the request has worked, and a request that fails tells the person. */
 export const runSignalsEnabled = () => clearStatusEnabled() && process.env.OPENOX_RUN_SIGNALS === "1";
+/** Decision 0100: a request the person made pauses at its limit and asks "Keep going?", and one the Host's end cut short offers Continue. */
+export const runLimitsEnabled = () => clearStatusEnabled() && process.env.OPENOX_RUN_LIMITS === "1";
+/** The hours the person may choose between, in minutes; the middle one is what they get until they choose. */
+export const runLimitChoices = [30, 60, 120, 240, 480] as const;
+export const defaultRunLimitMinutes = 60;
 export const agentPresenceEnabled = () => museParityEnabled() && process.env.OPENOX_AGENT_PRESENCE === "1";
 export const assistantVoiceEnabled = () => museParityEnabled() && process.env.OPENOX_ASSISTANT_VOICE === "1";
 export const learnedSkillsEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_LEARNED_SKILLS === "1";
@@ -172,6 +179,11 @@ export const routineRetryMs = () => milliseconds("OPENOX_ROUTINE_RETRY_MS", 5 * 
 export const routinePatienceMs = () => milliseconds("OPENOX_ROUTINE_PATIENCE_MS", 60 * 60_000);
 /** Decision 0097: the day over which at most ten finished-task lines are written; `OPENOX_FINISHED_LINE_WINDOW_MS` shortens it in tests. */
 export const finishedLineWindowMs = () => milliseconds("OPENOX_FINISHED_LINE_WINDOW_MS", 24 * 60 * 60_000);
+/** Decision 0100: the clock of a request's work ticks every two seconds and the record of working requests is seen again each minute; the test knobs shorten both, and a limit's time or steps. */
+export const runTickMs = () => Math.max(10, milliseconds("OPENOX_RUN_TICK_MS", 2_000));
+export const runBeatMs = () => Math.max(50, milliseconds("OPENOX_RUN_BEAT_MS", 60_000));
+export const runLimitMsOverride = () => { const value = milliseconds("OPENOX_RUN_LIMIT_MS", 0); return value > 0 ? value : undefined; };
+export const runLimitStepsOverride = () => { const value = milliseconds("OPENOX_RUN_LIMIT_STEPS", 0); return value > 0 ? Math.floor(value) : undefined; };
 export const quietDiscoveryAvailable = () => proactiveAgentEnabled() && !evidenceOnlyEnabled();
 export const quietDiscoveryEnabled = (settings: Pick<HostSettings, "quietDiscovery">) => quietDiscoveryAvailable() && (settings.quietDiscovery ?? true);
 export const vertexADCEnabled = () => process.env.OPENOX_VERTEX_ADC === "1";
@@ -250,6 +262,7 @@ export async function loadSettings(paths: HostPaths): Promise<HostSettings> {
   if (stored.appNavigation !== undefined && !appNavigationOf(stored.appNavigation)) delete stored.appNavigation;
   if (stored.keepAwakeOnPower !== undefined && typeof stored.keepAwakeOnPower !== "boolean") delete stored.keepAwakeOnPower;
   if (stored.finishedLine !== undefined && typeof stored.finishedLine !== "boolean") delete stored.finishedLine;
+  if (stored.runLimitMinutes !== undefined && !(runLimitChoices as readonly unknown[]).includes(stored.runLimitMinutes)) delete stored.runLimitMinutes;
   for (const key of ["phoneCapabilityShown", "phoneRunReminders", "phoneHeldReminders", "phoneMovedReminders"] as const) {
     if (stored[key] !== undefined && (!Array.isArray(stored[key]) || !stored[key]!.every(value => typeof value === "string" && value.length <= 100))) delete stored[key];
   }

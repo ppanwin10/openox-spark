@@ -102,7 +102,9 @@ type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "sp
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
-type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number; summary?: string; chat?: number };
+type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number; summary?: string; chat?: number;
+  /** Decision 0100: a pause at the limit (`cause`, what was used and what the limit was) and a run cut short (`at` is when it was last seen working). */
+  cause?: string; steps?: number; workedMs?: number; limitMs?: number; limitSteps?: number };
 type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem;
   /** Decision 0082 (12b): This iPhone's card after a reply. */
   phoneCard?: PhoneCardItem; combineCard?: CombineCardItem };
@@ -4468,7 +4470,9 @@ function renderConversation(initial = false) {
       + (kind.type === "userText" ? `${editable}:${view.summary.id}` : "") + (kind.type === "thinking" ? `@${block.createdAt}` : "")
       // Decision 0058: a "locked" line shows the unlock choice only while it's open, so its block redraws when that changes.
       + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && unlockOffered(item.followThrough)) ? ":unlock" : "")
-      + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && renewable(item.followThrough)) ? ":renew" : "");
+      + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && renewable(item.followThrough)) ? ":renew" : "")
+      // Decision 0100: a line that is the newest thing in its chat offers Keep going or Continue, and loses it when anything follows.
+      + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && goingOnOffered(item.followThrough)) ? ":going" : "");
     const skillKind = kind.skill as { name: string; argument: string } | undefined;
     const matches = state.optimistic?.skill ? skillKind?.name === state.optimistic.skill.name && skillKind.argument === state.optimistic.skill.argument : String(kind.text ?? "") === state.optimistic?.text;
     if (kind.type === "userText" && state.optimistic?.element && !blockCache.has(block.id) && matches) {
@@ -4618,7 +4622,7 @@ function itemKey(item: Item) {
   if (item.text !== undefined) return `text:${item.ref ?? ""}`;
   if (item.progress !== undefined) return `progress:${item.progress}`;
   if (item.downloadedText) return `download:${item.downloadedText}`;
-  if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}:${unlockOffered(item.followThrough) ? "choose" : ""}:${renewable(item.followThrough) ? "renew" : ""}`;
+  if (item.followThrough) return `follow:${JSON.stringify(item.followThrough)}:${unlockOffered(item.followThrough) ? "choose" : ""}:${renewable(item.followThrough) ? "renew" : ""}:${goingOnOffered(item.followThrough) ? "going" : ""}`;
   if (item.skillNote) return `skill:${item.skillNote.entry}:${item.skillNote.undone}`;
   if (item.phoneCard) return phoneCardKey(item.phoneCard);
   if (item.combineCard) return `${combineCardKey(item.combineCard)}:${combineOn()}`;
@@ -4767,10 +4771,35 @@ function keepWaiting(event: Event, schedule: string) {
   void api(`/api/schedules/${encodeURIComponent(schedule)}/renew`, { method: "POST" })
     .then(() => loadSchedules().then(() => { if (state.route.name === "chat") renderConversation(); }), error => { button.disabled = false; failed(error); });
 }
-/** Decision 0057: the Host's line when a follow-through is blocked or ends, in the reader's language; 0058 adds unlocking. Decision 0097: a finished task's line carries the start of its result. */
+/** Decision 0100: the work or the clock time in a line: whole minutes and hours as the status line says them, and "under a minute" before the first. */
+const workText = (ms: number) => elapsedText(ms) || t("underMinute");
+const stepsText = (count: number) => count === 1 ? t("step") : t("steps", { count });
+/** The clock time of a moment, with its weekday when it was in the past week and its date before that, so that a day is never read as a time of today. */
+function clockText(at: number) {
+  const midnight = new Date().setHours(0, 0, 0, 0), day: Intl.DateTimeFormatOptions = at >= midnight ? {} : midnight - at < 6 * 86_400_000 ? { weekday: "short" } : { month: "short", day: "numeric" };
+  return new Intl.DateTimeFormat(locale, { ...day, hour: "numeric", minute: "2-digit" }).format(at);
+}
+/** Decision 0100: a pause or a run cut short offers its button while it is the newest thing in its chat; once anything follows, a tap could repeat what was done since. */
+function goingOnOffered(note: FollowNote) {
+  return (note.kind === "limit" || note.kind === "cutShort") && latestNote?.kind === note.kind && latestNote.at === note.at;
+}
+/** Decision 0100: Keep going and Continue send the person's own words through the call a message to a working chat uses, so a chat that is working again by then takes them into the line. */
+function keepGoing(event: Event) {
+  const button = event.currentTarget as HTMLButtonElement, chat = shownId();
+  if (typeof chat !== "number") return;
+  if (readOnly()) { sayReadOnly(); return; }
+  button.disabled = true;
+  void api(`/api/conversations/${chat}/messages`, { method: "POST", json: { text: t("keepGoingMessage"), attachments: [], queue: crypto.randomUUID() } })
+    .then(() => { haptic("light"); scheduleView(120); scheduleList(); }, error => { button.disabled = false; failed(error); });
+}
+/** Decision 0057: the Host's line when a follow-through is blocked or ends, in the reader's language; 0058 adds unlocking. Decision 0097: a finished task's line carries the start of its result.
+ * Decision 0100: a pause at the limit and a run the Host's end cut short say what was used and when. */
 function followNoteText(note: FollowNote) {
   const host = note.host ?? "";
   return note.kind === "finished" ? note.summary || t("followFinishedEmpty")
+    : note.kind === "limit" ? note.cause === "steps" ? t("limitReachedSteps", { limit: note.limitSteps ?? 0, time: workText(note.workedMs ?? 0) })
+      : t("limitReachedTime", { limit: workText(note.limitMs ?? 0), steps: stepsText(note.steps ?? 0) })
+    : note.kind === "cutShort" ? t("cutShortText", { at: clockText(note.at ?? 0) })
     : note.kind === "blocked" ? t(followBlocked[note.reason as keyof typeof followBlocked] ?? "followBlockedLocked", { host })
     : note.kind === "expired" ? t("followExpired") : note.kind === "failed" ? t("followFailed", { message: note.message ?? "" })
     : note.kind === "stopped" ? t("followStopped", { host }) : note.kind === "unlocked" ? t("followUnlocked", { host })
@@ -4779,13 +4808,17 @@ function followNoteText(note: FollowNote) {
 function followNote(note: FollowNote) {
   const host = note.host ?? "";
   const text = followNoteText(note);
-  const symbol = note.kind === "finished" ? "check" : note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "expired" ? "clock" : note.kind === "stopped" ? "stop" : "warning";
+  const symbol = note.kind === "finished" ? "check" : note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "expired" || note.kind === "limit" ? "clock" : note.kind === "stopped" ? "stop" : "warning";
+  const named = note.kind === "limit" ? t("followPausedName") : note.kind === "cutShort" ? t("followCutShortName") : note.name ?? "";
   const settle = (next: NonNullable<ComputerUseStatus["unlock"]>) => (done: boolean) => { if (done) { macUnlock = next; scheduleView(0); } };
   return h("div", { className: `follow-note ${note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },
     h("p", { className: "follow-note-name" }, icon(symbol, 14),
       // The check mark is the only sign that a line is a finished task, and a screen reader skips it.
-      note.kind === "finished" ? h("span", { className: "visually-hidden" }, t("followFinishedLabel")) : null, h("span", {}, note.name ?? "")),
+      note.kind === "finished" ? h("span", { className: "visually-hidden" }, t("followFinishedLabel")) : null, h("span", {}, named)),
     h("p", { className: "follow-note-text" }, text),
+    goingOnOffered(note) ? h("div", { className: "button-row follow-note-actions" },
+      h("button", { type: "button", className: "button primary small", "data-testid": note.kind === "limit" ? "follow-keep-going" : "follow-continue", onclick: keepGoing },
+        t(note.kind === "limit" ? "keepGoing" : "continueTask"))) : null,
     // When the Mac is found locked in a quiet check and no password is saved, the line offers what the chat's card would (decision 0059).
     unlockOffered(note) ? h("div", { className: "button-row follow-note-actions" },
       h("button", { type: "button", className: "button primary small", "data-testid": "follow-unlock-here",

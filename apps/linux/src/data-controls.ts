@@ -291,6 +291,8 @@ export class DataControls {
     await this.host.usage?.clear();
     // Decision 0098: the messages waiting for chats are gone with the chats.
     this.host.queue.clear();
+    // Decision 0100: so are the records of requests that were working.
+    await this.host.runs.clear();
   }
 
   private async status(id: string) {

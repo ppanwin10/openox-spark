@@ -3164,6 +3164,42 @@ The line under the agent's name says "Running a command" for a command step and 
 | RS-P3 | A long status with its time at 390 | One status element a screen reader hears whole; it stays inside the header |
 | RS-S1 (manual, iPhone app) | The iPhone app on a simulator against an isolated Host with the gate on: a command step with its time | As in the browser. Driven by hand with `idb`, not a repeatable test |
 
+## Run-limits packet RL (decision 0100; gate `OPENOX_RUN_LIMITS`, default off, needs `OPENOX_CLEAR_STATUS`)
+
+A request the person made pauses, at the end of the step it is on, once it has worked its hour (30 minutes to 8 hours, chosen in Settings › General › Long runs; time the computer slept or the run waited for a card does not count) or taken five steps a minute of it, and the chat gets a line with the totals and a Keep going button that sends the person's own message. A small file beside `host.json` keeps the requests that are working, so a quit, an update or a crash while one worked leaves an Interrupted line with Continue. No token or money budget, stuck signal, keep-awake or Run card.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| RL-01 | Gate off; gate on without clear status; the limit knobs set | No request is limited, no file is written, `/api/run-limit` answers 404 (GET and PUT) and the feature is absent; with the gate on the feature is offered and the setting reads 60 |
+| RL-02 | A request whose model asks for five tools, a step limit of two | Two ran; the chat is free with one limit line (`cause: steps`) and no Stopped mark, answer or error; nothing goes on by itself; the next request's history carries two results |
+| RL-03 | A step that is running when the time limit passes | The chat stays busy with no line until the step ends; then it is paused (`cause: time`); the step's result is in the history |
+| RL-04 | A pause | One Inbox entry with the chat's title and the fixed sentence in both languages, opening the chat; `needsAttention` once to a registered phone, sealed; nothing more |
+| RL-05 | The person's next message after a pause, twice, then a request under its limits | A new allowance each time (two more steps, a second line); the last ends with no line; two steps ran in each paused stretch and one in the last |
+| RL-06 | A routine's note that takes more steps than the limit | Never paused; no line, no record |
+| RL-07 | A stop by the person | The Stopped mark, no limit line, no notice, the record removed |
+| RL-08 | A message waiting when the request pauses | Held, not sent; the person takes it back with the routes of the send-while-working packet |
+| RL-09 | The clock of work, in isolation | Ticks add their time; a three-hour jump adds three ticks, a clock put back nothing, a waiting card nothing; the limit is reached by work alone, the time first; the step count is exact |
+| RL-10 | A card waits for twice the limit and is answered | Not paused while it waits or after; the request finishes with its answer and no line |
+| RL-11 | A working request; it finishes; another fails | The file has it (mode 600, its chat), `seen` moves each beat, and the record is gone when the request ends |
+| RL-12 | A record left behind, then a restart, then another; a graceful close during a request | One `cutShort` line at the time last seen, one Inbox entry, an empty file; nothing more on the next start; the close keeps the record and the next start says so |
+| RL-13 | The setting: read, saved, six bad bodies, a restart; thirty minutes | 60 by default; a body that is not one of the five choices answers 400; kept across a restart; 30 minutes allow 150 steps and the next is never started |
+| RL-14 | A record of a deleted chat; a bad record; a record older than two weeks; another Profile's file; a file that cannot be read; Data controls › Reset | No line and no error; the unreadable file is replaced with a warning and the Host starts; Reset removes the file |
+| RL-15 | The time limit passes while the model is writing: the reply is an answer; the reply asks for a step | An answer ends the request as it would have, with no line; a step runs and the request pauses after it; nothing is cut and nothing says Stopped |
+| RL-16 | A Stop by the person on a request already past its limit | A Stop: the stopped mark, no pause line, no notice, the record removed |
+| RL-17 | A reply that asks for three steps at once, a limit of one | All three run, the request pauses with 3 steps, and no call is printed as stopped |
+| RL-18 | A pause that lands while the next reply has not shown a word | No Stopped, no empty answer, nothing left waiting at the model; the next message continues from the step's result |
+| RL-19 | A request that finishes while the Host is closing; one that the close stops | The finished one is not cut short and its record goes; the stopped one keeps its record |
+| RL-P1 | Mac 1280 English light: a paused chat; Keep going | The line (Paused, the text, the button); the button sends the person's own words, a new request starts, the line stays without the button, with no reload |
+| RL-P2 | Two pauses; a message after them; a reload | Only the newest line has the button; a message takes it away and a reload does not bring it back |
+| RL-P3 | A record left and a restart: the chat | The Interrupted line with the clock time in the page's language and zone, and Continue, which sends the same words |
+| RL-P4 | Phone 390 Chinese dark: both lines | In Chinese, no sideways scroll, the button at least 36 points tall, the words it sends in Chinese |
+| RL-P5 | Settings › General › Long runs on the Mac (English) and the phone (Chinese dark); a choice; a reload; the gate off | Title, five options and footnote in both languages; the choice is saved and kept; without the gate the group is not there |
+| RL-P6 | A message the Host does not take | The button is disabled while it is on its way; the error shows with the reason in its details; the button comes back; the second try goes through |
+| RL-P7 | Lines of both causes with 1 h, 30 min, 2 h 5 min, 1 step and 214 steps, in both languages | Whole minutes and hours, "1 step" against "N steps", and a step limit with its work |
+| RL-P8 | Interrupted lines from now, two days ago and twenty days ago | The time alone for today, the weekday within the last week, the date before that |
+| RL-P9 | A choice of hour the Host refuses | The error is told and the group is drawn again from what is saved |
+| RL-S1 (manual, iPhone app) | The iPhone app on a simulator against an isolated Host with the gate on: a paused chat; the setting | The line and Keep going as in the browser; the Long runs group is there. Driven by hand with `idb`, not a repeatable test |
+
 ## Personal notification inbox packet PN
 
 The same opt-in preview owns one persistent inbox per selected Profile, not a separate user account system. A delivery receipt, fetch or popup is not a read receipt.

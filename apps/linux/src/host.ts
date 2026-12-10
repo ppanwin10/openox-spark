@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunOutcome, type StreamUpdate } from "@openox/agent/linux";
+import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
 import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, signInRefused, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
@@ -14,8 +14,10 @@ import { MediaClient } from "./media";
 import { Notifications, noticeText, preview, type Notice, type NoticeText } from "./notifications";
 import { NativePush } from "./native-push";
 import { nativePushEnabled, remoteAccessEnabled } from "./config";
+import { defaultRunLimitMinutes, runBeatMs, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
 import { RelayChats } from "./remote-access/relay-chats";
 import { MessageQueue, type QueuedMessage } from "./message-queue";
+import { ActiveRuns } from "./active-runs";
 import { Inbox } from "./inbox";
 import { cookieName, Devices, requestChannels } from "./auth";
 import { BrowserExtensions } from "./vm/browser/extensions";
@@ -126,6 +128,10 @@ export class Host {
   relayChats = RelayChats.unused();
   /** Decision 0098 (`OPENOX_SEND_WHILE_WORKING`): the messages the person sent while a chat worked; each goes, in order and one at a time, once the chat is free. */
   queue = MessageQueue.unused();
+  /** Decision 0100 (`OPENOX_RUN_LIMITS`): the requests the person made that are working, so that a start after the Host's end can say one was cut short. */
+  runs = ActiveRuns.unused();
+  private runsClosed = false;
+  private runBeat?: ReturnType<typeof setInterval>;
   private readonly draining = new Set<number>();
   /** How many times a waiting message's start was refused for a reason other than a busy chat. */
   private readonly attempts = new Map<string, number>();
@@ -221,6 +227,7 @@ export class Host {
     if (nativePushEnabled()) host.nativePush = await NativePush.open(paths.data, process.env.OPENOX_PUSH_RELAY_URL!, logs);
     if (remoteAccessEnabled()) host.relayChats = await RelayChats.open(join(paths.data, "relay-chats.json"), settings.profile.id, message => logs.warning("relay", message));
     if (sendWhileWorkingEnabled()) host.queue = await MessageQueue.open(join(paths.data, "queued-messages.json"), settings.profile.id, message => logs.warning("queue", message));
+    if (runLimitsEnabled()) host.runs = await ActiveRuns.open(join(paths.data, "active-runs.json"), settings.profile.id, message => logs.warning("runs", message));
     if (personalAgentEnabled()) host.inbox = new Inbox(() => host.profile.inbox, host.notifications, logs, () => host.emit({ type: "notifications" }));
     await host.notifications.keep(new Set((await devices.list()).map(device => device.id)));
     await host.nativePush?.keep(new Set((await devices.list()).map(device => device.id)));
@@ -315,6 +322,12 @@ export class Host {
     if (richAnswersEnabled()) Approvals.for(context.paths.state).discoveryRun = id => host.profile.discoveryRun(id);
     await host.inbox?.start();
     await host.vm.start();
+    // Decision 0100: a request that was working when the Host last ended is told of in its chat, once, before anything waiting goes; the working ones are seen again each beat.
+    if (runLimitsEnabled()) {
+      await host.recoverRuns();
+      host.runBeat = setInterval(() => host.runs.beat(Date.now()), runBeatMs());
+      host.runBeat.unref?.();
+    }
     // Decision 0098: what was waiting when the Host last closed goes once its chat is free.
     if (sendWhileWorkingEnabled()) {
       host.queueSweep = setInterval(() => { for (const chat of host.queue.chats()) void host.drain(chat); }, Math.max(50, Number(process.env.OPENOX_QUEUE_SWEEP_MS) || 2_000));
@@ -489,6 +502,9 @@ export class Host {
   }
 
   finished(id: number, outcome: RunOutcome, requestID?: string, request?: string) {
+    // Decision 0100: the request has ended, so its record goes. A Host that is closing keeps the record of what its close stopped (the next start says it was cut short); a request that finished or failed
+    // on its own in that moment is not cut short.
+    if (requestID && !(this.runsClosed && outcome.stopped)) this.runs.end(requestID);
     // Decision 0098: a stop means nothing starts by itself afterwards, so what waits is held; otherwise the next waiting message goes.
     if (sendWhileWorkingEnabled()) {
       if (outcome.stopped && this.queue.hold(id)) this.changed(id);
@@ -502,6 +518,8 @@ export class Host {
     // Decision 0099: a request the person made that fails tells them once (a stop does not: it is their own doing).
     const mine = requestID !== undefined && this.personal.delete(requestID);
     if (outcome.outcome === "failed" && !outcome.stopped && mine && runSignalsEnabled()) void this.failedNotice(id, outcome, requestID, request);
+    // Decision 0100: a request that used its allowance says so in its chat, and tells the person.
+    if (outcome.paused && mine && runLimitsEnabled()) void this.pausedLine(id, outcome.paused, requestID, request);
     if (outcome.outcome !== "completed") return;
     const body = preview(outcome.text ?? ""), named = requestID ? this.followTitles.get(requestID) : undefined, routineTitled = requestID ? this.routineTitles.get(requestID) : undefined;
     void this.profile.summary(id).then(summary => {
@@ -509,6 +527,41 @@ export class Host {
         // The Main chat's own title is its first message, so its updates are named by the request they answer.
         title: language => routineTitled?.(language) ?? named ?? (summary.mainChat && request?.trim() ? preview(request) : summary.title), body: language => body || noticeText(language, "finished") });
     }, error => this.logs.warning("notifications", describe(error)));
+  }
+
+  /** Decision 0100: what a request the person made may use before it pauses: the person's hour (a test sets the time and the steps by hand), and five steps a minute of it. */
+  runLimit(): RunLimit {
+    const minutes = this.settings.runLimitMinutes ?? defaultRunLimitMinutes;
+    return { workMs: runLimitMsOverride() ?? minutes * 60_000, steps: runLimitStepsOverride() ?? minutes * 5, tickMs: runTickMs() };
+  }
+
+  /** Decision 0100: the chat's line when a request used its allowance, and the notice (not for a temporary chat, which is never told of). It comes after the request is recorded, so after the agent's last words. */
+  private async pausedLine(id: number, paused: RunPause, requestID?: string, request?: string) {
+    try {
+      const summary = await this.profile.summary(id);
+      await this.profile.postNotice(id, { kind: "limit", cause: paused.cause, steps: paused.steps, workedMs: paused.workedMs, limitMs: paused.limitMs, limitSteps: paused.limitSteps, at: Date.now() });
+      if (summary.temporary) return;
+      const named = requestID ? this.followTitles.get(requestID) : undefined;
+      this.notify({ ...(this.inbox && requestID ? { id: stableID(`notification:${this.profile.id}:${id}:${requestID}:paused`) } : {}), tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "high",
+        title: () => named ?? (summary.mainChat && request?.trim() ? preview(request) : summary.title), body: language => noticeText(language, "limit") }, "needsAttention");
+    } catch (error) { this.logs.warning("runs", `the pause was not told conversation=${id}: ${describe(error)}`); }
+  }
+
+  /** Decision 0100: each record an earlier Host left behind is a request that was cut short: its chat gets one line, and the person is told once. A chat that is gone, or temporary, gets nothing. */
+  private async recoverRuns() {
+    const left = [...this.runs.left];
+    this.runs.forgetLeft();
+    for (const run of left) {
+      // A run that was cut short weeks ago is not one to continue: its record is dropped without a word.
+      if (Date.now() - run.seen > 14 * 86_400_000) continue;
+      try {
+        const summary = await this.profile.summary(run.chat).catch(() => undefined);
+        if (!summary || summary.temporary) continue;
+        await this.profile.postNotice(run.chat, { kind: "cutShort", at: run.seen });
+        this.notify({ ...(this.inbox ? { id: stableID(`notification:${this.profile.id}:${run.chat}:${run.request}:interrupted`) } : {}), tag: `conversation-${run.chat}`, url: `/#/c/${run.chat}`, urgency: "high",
+          title: () => summary.title, body: language => noticeText(language, "interrupted") }, "needsAttention");
+      } catch (error) { this.logs.warning("runs", `the interruption was not told conversation=${run.chat}: ${describe(error)}`); }
+    }
   }
 
   /** Decision 0099: one notice for a request that failed: the chat's title and a sentence about why that has none of the provider's own words. */
@@ -674,7 +727,10 @@ export class Host {
     follow?: { trusted: true; title: string }) {
     const approvals = Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state"));
     // Decision 0099: a follow-through's own final step is a scheduled run that tells of its own failure; the turn an answer to a waiting card starts is the person's.
-    if (runSignalsEnabled() && !schedule && (foreground || follow?.trusted && origin && "handoff" in origin)) this.personal.add(requestID);
+    const theirs = !schedule && (foreground || !!follow?.trusted && !!origin && "handoff" in origin);
+    if (theirs && (runSignalsEnabled() || runLimitsEnabled())) this.personal.add(requestID);
+    // Decision 0100: such a request has an allowance, and a record of it is kept while it works.
+    const limit = theirs && runLimitsEnabled() ? this.runLimit() : undefined;
     const lookup = foreground && !schedule && !origin && !attachments.length && !submission?.reply ? requestedPublicLookup(text) : undefined;
     const ordinary = foreground && !origin && !schedule && !attachments.length && !submission?.reply;
     const chatOnly = ordinary && requestsChatOnly(text);
@@ -686,7 +742,11 @@ export class Host {
         await this.profile.quietDiscovery.excludeChat(id);
         if (quietDiscoveryEnabled(this.settings)) this.emit({type:"discovery"});
       }
-      const result = await this.profile.send(id, text, attachments, origin, requestID, submission, timeZone ? { timeZone } : undefined);
+      if (limit) this.runs.begin(id, requestID, Date.now());
+      let result: Awaited<ReturnType<LinuxProfile["send"]>>;
+      // A start that is refused never reaches `finished`, which is where the record goes.
+      try { result = await this.profile.send(id, text, attachments, origin, requestID, submission, timeZone ? { timeZone } : undefined, limit); }
+      catch (error) { if (limit) this.runs.end(requestID); throw error; }
       if ((lookup || namedSources) && quietDiscoveryEnabled(this.settings) && result.outcome === "completed" && result.text) {
         try { await this.vm?.finishDiscoveryTurn(id, requestID, result.text); }
         catch (error) { this.logs.warning("quiet-discovery", describe(error)); }
@@ -870,6 +930,8 @@ export class Host {
 
   async close() {
     this.answersClosed = true;
+    this.runsClosed = true;
+    if (this.runBeat) clearInterval(this.runBeat);
     if (this.queueSweep) clearInterval(this.queueSweep);
     this.signIns.close();
     if (this.timer) clearTimeout(this.timer);
@@ -884,6 +946,7 @@ export class Host {
     await this.usage?.flush();
     await this.relayChats.flush();
     await this.queue.flush();
+    await this.runs.flush();
     await this.logs.flush();
   }
 }

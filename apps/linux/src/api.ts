@@ -4,6 +4,7 @@ import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, notice
 import type { Host } from "./host";
 import { queueID } from "./message-queue";
 import { proactiveMessagesEnabled } from "./config";
+import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
@@ -192,6 +193,18 @@ async function nativePushRoute(host: Host, nativePush: NativePush, request: Requ
   return problem(404, "Not found");
 }
 
+/** Decision 0100: the hour after which a request the person made pauses and asks whether to keep going: one of five choices, saved with the Host's settings. */
+async function runLimit(host: Host, request: Request) {
+  if (request.method === "GET") return json({ minutes: host.settings.runLimitMinutes ?? defaultRunLimitMinutes });
+  if (request.method === "PUT") {
+    const body = await payload<{ minutes?: unknown }>(request);
+    if (typeof body.minutes !== "number" || !(runLimitChoices as readonly number[]).includes(body.minutes)) throw new HTTPError(400, "Choose 30 minutes, 1 hour, 2 hours, 4 hours or 8 hours.");
+    await host.updateSettings({ runLimitMinutes: body.minutes });
+    return json({ minutes: body.minutes });
+  }
+  return problem(404, "Not found");
+}
+
 async function push(host: Host, request: Request, device: DeviceInfo) {
   const notifications = host.notifications;
   if (request.method === "GET") return json({ publicKey: notifications.publicKey, subscribed: notifications.subscribed(device.id) });
@@ -253,7 +266,7 @@ async function settings(host: Host) {
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
       ...(combineEnabled() ? { combine: true } : {}),
-      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}) } } : {}),
+      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
@@ -893,6 +906,8 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     if (group === "events" && request.method === "GET") return events(host, request, device, url);
     if (group === "push" && rest[0] === "native" && rest.length === 1 && host.nativePush) return await nativePushRoute(host, host.nativePush, request, device);
     if (group === "push" && !rest.length) return await push(host, request, device);
+    // Decision 0100: how long a request may work before it pauses and asks whether to keep going (the person's choice); without the gate this is as any unknown route.
+    if (group === "run-limit" && !rest.length && runLimitsEnabled()) return await runLimit(host, request);
     if (group === "presence" && request.method === "PUT") {
       const body = await payload<{ tab?: unknown; visible?: unknown }>(request);
       const tab = tabID(body.tab);
