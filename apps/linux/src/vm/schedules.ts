@@ -430,7 +430,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         if (!proactiveAgentEnabled() || evidenceOnlyEnabled() && !evidenceGoalChecksEnabled()) return { outcome: failed("Goal follow-through is unavailable in this Host mode.") };
         goal = await profile.goals.get(schedule.goal.id);
         if (goal.completed) return { outcome: { kind: "cancelled" } };
-        context.providers.validChoice(schedule.goal.model);
+        context.providers.validChoice(schedule.goal.model, { clamp: true });
       }
       if (schedule.space) {
         if (!museParityEnabled()) return { outcome: failed("Space updates are unavailable while Muse is disabled.") };
@@ -548,7 +548,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
           if (deadline === undefined) throw scheduleErrors.invalid();
           const next = nextOccurrence(recurrence, Date.now());
           if (next === undefined || deadline !== null && deadline <= next) throw scheduleErrors.future();
-          const model = context.providers.validChoice(summary.model), id = stableID(`goal-schedule:${profile.id}:${call.requestID}`).toUpperCase();
+          const model = context.providers.validChoice(summary.model, { clamp: true }), id = stableID(`goal-schedule:${profile.id}:${call.requestID}`).toUpperCase();
           const existing = store.list().find(s => s.goal?.id === goal.id && s.goal.conversationId === call.conversationId
             && s.goal.timeZone === timeZone && same(s.goal.model, model) && same(s.recurrence, recurrence)
             && s.prompt === input.prompt.trim() && s.deadline === deadline);

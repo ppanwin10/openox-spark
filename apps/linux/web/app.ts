@@ -5,6 +5,7 @@ import { h, icon, loader, type IconName } from "./dom";
 import { closeOpen, copyText, patchMarkdown, type Resolve } from "./markdown";
 import { firstRun } from "./onboarding";
 import { accountName } from "./model-sign-in";
+import { modelLabel, openModelPicker } from "./model-picker";
 import { awayActive, awayAvailable, awayBack, awayBanner, awayCardBlock, awaySend, awaySpaceBanner, awayState, drawAwayLine, onAwayChange, reportAway, type AwaySpace } from "./away";
 import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOfflinePage, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
@@ -559,8 +560,30 @@ const ownName = (provider: Provider | undefined) => !!provider?.custom && provid
 const appleModelURL = "http://apple-model.invalid/v1";
 /** The chat's model in "+": on This iPhone, Apple's on-device model says what it's good for. */
 function modelDetail(choice: ModelChoice | null) {
+  if (choiceOn()) return chosenName(choice);
   const provider = choice ? state.settings?.providers.find(item => item.id === choice.provider) : undefined;
   return state.settings?.features?.phone && provider?.custom && provider.baseUrl === appleModelURL ? `${modelName(choice)} · ${t("appleShortChats")}` : modelName(choice);
+}
+/** Decision 0090 (gate on): the picker with the Reasoning control, grouped by connection and maker; the chip and "+" name the level and, with several connections, the connection. */
+const choiceOn = () => state.settings?.modelChoice === true;
+const chosenName = (choice: ModelChoice | null) => state.settings ? modelLabel(state.settings, choice, t("noModels")) : modelName(choice);
+/** The model in use, the default model, then the models of the last five chats, each once. */
+function recentModels(current: ModelChoice | null) {
+  const settings = state.settings, seen = new Set<string>(), found: ModelChoice[] = [];
+  if (!settings) return found;
+  const add = (choice: ModelChoice | null | undefined) => {
+    if (!choice || seen.has(choiceKey(choice))) return;
+    seen.add(choiceKey(choice));
+    found.push(choice);
+  };
+  add(current);
+  add(settings.defaultModel);
+  for (const chat of [...state.conversations].sort((a, b) => (b.lastActivity ?? b.createdAt) - (a.lastActivity ?? a.createdAt)).slice(0, 5)) add(chat.model);
+  return found;
+}
+function modelPicker(current: ModelChoice | null, disabled: boolean | "busy" | "unavailable", onchange: (choice: ModelChoice) => void, testID: string, field?: HTMLElement | null) {
+  return openModelPicker({ settings: state.settings!, current, recent: recentModels(current), disabled, testID, ...field !== undefined ? { field } : {}, onChoose: onchange,
+    signIn: () => go("#/settings/models") });
 }
 /** Decision 0082: on This iPhone, adding a model is the app's sheet, which has Apple's on-device model. */
 const phoneModelSheet = (event?: Event) => {
@@ -574,6 +597,12 @@ function modelSelect(current: ModelChoice | null, disabled: boolean | "busy" | "
   const configured = state.settings?.providers.filter(provider => provider.configured && provider.models.length) ?? [];
   if (!configured.length) return h("a", { href: "#/settings/models", className: "model-chip", "data-testid": testID, onclick: (event: Event) => { phoneModelSheet(event); } },
     h("span", { className: "model-name" }, t("addModel")));
+  if (choiceOn()) {
+    return h("button", { type: "button", className: "model-chip", "aria-haspopup": "dialog", "aria-label": `${t("model")}: ${chosenName(current)}`, "data-testid": testID,
+      // Keeps the message box's focus, so the keyboard can come back after a choice (K8).
+      onmousedown: (event: Event) => event.preventDefault(), onclick: () => modelPicker(current, disabled, onchange, testID) },
+    h("span", { className: "model-name" }, chosenName(current)), icon("expand", 16));
+  }
   // Decision 0061 (M4, T3): on a phone, choosing a model is a sheet. While a reply runs (the Host can't change it then) it still opens, says why, and greys the rows out.
   if (phoneKit()) {
     return h("button", { type: "button", className: "model-chip", "aria-haspopup": "dialog", "aria-label": `${t("model")}: ${modelName(current)}`, "data-testid": testID,
@@ -599,6 +628,7 @@ function modelSelect(current: ModelChoice | null, disabled: boolean | "busy" | "
 /** Decision 0061 (M4, T3): the model sheet. `field`, when given, is the message box to hand the keyboard back to (decision 0062: opened from "+", which already
  * lowered it). */
 function modelSheet(current: ModelChoice | null, disabled: boolean | "busy" | "unavailable", onchange: (choice: ModelChoice) => void, testID: string, field?: HTMLElement | null) {
+  if (choiceOn()) return modelPicker(current, disabled, onchange, testID, field);
   const configured = state.settings?.providers.filter(provider => provider.configured && provider.models.length) ?? [];
   const listed = (provider: string, model: string) => configured.some(item => item.id === provider && item.models.some(entry => entry.id === model));
   const chosen = (provider: string, model: string) => current?.provider === provider && current.modelId === model;
@@ -634,6 +664,7 @@ function modelMenu(anchor: HTMLElement) {
   const { current, disabled, change } = chatModel();
   const configured = state.settings?.providers.filter(provider => provider.configured && provider.models.length) ?? [];
   if (!configured.length) { go("#/settings/models"); return; }
+  if (choiceOn()) { modelPicker(current, disabled, change, "plus-model"); return; }
   if (disabled) { toast(t(disabled === "unavailable" ? "modelUnavailableNote" : "modelBusyNote")); return; }
   const chosen = (provider: string, model: string) => current?.provider === provider && current.modelId === model;
   menu(anchor, configured.flatMap((provider, group) => provider.models.map((model, index) => ({ label: model.name, checked: chosen(provider.id, model.id),

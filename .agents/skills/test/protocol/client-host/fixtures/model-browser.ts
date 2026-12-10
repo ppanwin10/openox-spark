@@ -1,0 +1,117 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ROOT } from "../../../../../lib.ts";
+import { Host } from "../../../../../../apps/linux/src/host";
+import { startServer } from "../../../../../../apps/linux/src/server";
+import type { Browser, Page } from "../../../../../../apps/linux/node_modules/playwright-core";
+import { browse, fakeProviders, native, probes, type Handler } from "./provider-fakes";
+
+/** Decisions 0089 and 0090: an isolated Host in one process with fake providers, the Mac browser's and a paired phone's cookies, and (unless told otherwise) Chromium. */
+export type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; touch?: boolean };
+export type Fixture = {
+  host: Host; origin: string; mac: string; phone: string; opened: string[]; hits: { url: string; method: string; body: string }[];
+  on(url: string, handler: Handler): void;
+  api(path: string, method?: string, body?: unknown): Promise<Response>;
+  json<T = any>(path: string, method?: string, body?: unknown): Promise<T>;
+  open(cookie: string, width: number, options?: OpenOptions): Promise<Page>;
+  browse(link: string, extra?: Record<string, string>): Promise<Response>;
+  until<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T>;
+  restart(): Promise<void>;
+};
+
+export const shots = process.env.OPENOX_TEST_ARTIFACTS;
+const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
+
+export async function fixture(work: (fixture: Fixture) => Promise<void>, extra: Record<string, string> = {}, options: { browser?: boolean; name?: string } = {}) {
+  const spare = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), idle = spare.port;
+  spare.stop(true);
+  const env: Record<string, string> = { OPENOX_PROVIDER_SIGNIN: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_RICH_ANSWERS: "1", OPENOX_ASSISTANT_VOICE: "1", OPENOX_MUSE_APP_SHELL: "1",
+    OPENOX_LOCAL_HOST_ENTRY: "1", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid", OPENOX_SIGNIN_RETRY_MS: "5",
+    OPENOX_LOCAL_SERVER_PROBES: probes({ ollama: `http://127.0.0.1:${idle}/v1` }), ...extra };
+  const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const fake = fakeProviders(), opened: string[] = [];
+  const data = await mkdtemp(join(tmpdir(), `ox-${options.name ?? "models"}-`));
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../../apps/linux/node_modules/playwright-core");
+  const browser: Browser | undefined = options.browser === false ? undefined : await chromium.launch({ headless: true });
+  let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined;
+  try {
+    const start = async (port = 0) => {
+      host = await Host.open({ data, hostID: "Models fixture", version: "fixture", quiet: true });
+      host.openURL = async url => { opened.push(url); };
+      server = await startServer(host, { hostname: "127.0.0.1", port });
+      host.localWorkspaceOrigin = `http://127.0.0.1:${server.port}`;
+      host.localPort = server.port!;
+    };
+    await start();
+    const origin = `http://127.0.0.1:${server!.port}`;
+    const { token } = await host!.devices.add("Fixture reader", "cli");
+    const api = (path: string, method = "GET", body?: unknown) => native(`${origin}${path}`, { method,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const json = async <T,>(path: string, method = "GET", body?: unknown) => {
+      const response = await api(path, method, body);
+      if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status}: ${await response.text()}`);
+      return await response.json() as T;
+    };
+    const post = (path: string, body: unknown) => native(`${origin}${path}`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const cookieOf = (response: Response) => response.headers.get("set-cookie")!.split(";")[0]!;
+    const mac = cookieOf(await post("/api/local-workspace", { grant: host!.devices.createWorkspaceGrant().grant, name: "Mac browser" }));
+    const { code } = await json<{ code: string }>("/api/devices/pairing", "POST");
+    const phone = cookieOf(await post("/api/pair", { code, name: "QA phone" }));
+    const until = async <T,>(read: () => Promise<T>, done: (value: T) => boolean) => {
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const value = await read();
+        if (done(value) || Date.now() > deadline) return value;
+        await Bun.sleep(25);
+      }
+    };
+    const open = async (cookie: string, width: number, openOptions: OpenOptions = {}) => {
+      if (!browser) throw new Error("This fixture has no browser");
+      const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 860 }, serviceWorkers: "block", hasTouch: openOptions.touch, isMobile: openOptions.touch,
+        locale: openOptions.language === "zh" ? "zh-CN" : "en-US", colorScheme: openOptions.dark ? "dark" : "light", permissions: ["clipboard-read", "clipboard-write"] });
+      const [name, ...value] = cookie.split("=");
+      await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+      await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+      const page = await context.newPage();
+      await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+      await page.goto(`${origin}/${openOptions.hash ?? "#/main"}`);
+      return page;
+    };
+    const restart = async () => { const port = server!.port!; server?.stop(true); await host?.close(); await start(port); };
+    await work({ get host() { return host!; }, origin, mac, phone, opened, hits: fake.hits, on: fake.on, api, json, open, browse, until, restart });
+  } finally {
+    await browser?.close();
+    server?.stop(true); await host?.close(); fake.restore();
+    for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(data, { recursive: true, force: true });
+  }
+}
+
+export const focused = (page: Page) => page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? "");
+export const toast = (page: Page, text: string) => page.getByTestId("toast-info").filter({ hasText: text }).waitFor();
+export const unnamed = (page: Page, root: string) => page.locator(root).evaluate(node => [...node.querySelectorAll<HTMLElement>("button, a[href], input, select, summary")]
+  .filter(control => control.getClientRects().length > 0 && !(control.getAttribute("aria-label") ?? "").trim() && !(control.textContent ?? "").trim() && !(control as HTMLInputElement).labels?.length)
+  .map(control => control.outerHTML.slice(0, 90)));
+export const noSideScroll = (page: Page) => page.evaluate(() => {
+  const body = document.querySelector<HTMLElement>('[data-testid="settings-body"]')!;
+  const outside = [...body.querySelectorAll<HTMLElement>("*")].filter(element => element.getClientRects().length && element.getBoundingClientRect().right > innerWidth + 0.5);
+  return document.documentElement.scrollWidth <= innerWidth && body.scrollWidth <= body.clientWidth && outside.length === 0;
+});
+export const shot = async (page: Page, name: string, height?: number) => {
+  if (!shots) return;
+  const viewport = page.viewportSize()!, body = page.getByTestId("settings-body");
+  if (viewport.width >= 900 && await page.locator("dialog[open]").count() === 1 && await body.count()) {
+    const [top, room, whole] = await body.evaluate(node => [node.scrollTop, node.clientHeight, node.scrollHeight] as const);
+    for (let part = 1, at = 0; at < whole; part++, at += room - 60) {
+      await body.evaluate((node, y) => { node.scrollTop = y; }, at);
+      await page.locator("dialog[open]").screenshot({ path: join(shots, `${name}-${part}.png`), animations: "disabled" });
+    }
+    await body.evaluate((node, y) => { node.scrollTop = y; }, top);
+    return;
+  }
+  if (height) await page.setViewportSize({ width: viewport.width, height });
+  await page.screenshot({ path: join(shots, `${name}.png`), animations: "disabled" });
+  if (height) await page.setViewportSize(viewport);
+};

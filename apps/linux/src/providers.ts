@@ -1,4 +1,4 @@
-import { createProvider, type Credential, type CredentialInfo, type CredentialStore, type Context, type Message, type Model, type Models, type Api, type MutableModels, type Provider } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, createProvider, getSupportedThinkingLevels, type Credential, type CredentialInfo, type CredentialStore, type Context, type Message, type Model, type Models, type Api, type MutableModels, type Provider } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { dirname, join } from "node:path";
@@ -6,7 +6,7 @@ import { lstatSync } from "node:fs";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { OxError, type ModelChoice } from "@openox/agent/linux";
-import { copilotSignInEnabled, providerSignInEnabled, readJSON, writeJSON, type HostSettings, type LocalMachine } from "./config";
+import { copilotSignInEnabled, modelChoiceEnabled, providerSignInEnabled, readJSON, writeJSON, type HostSettings, type LocalMachine } from "./config";
 import { definitionProvider, hostSupport, validateDefinition, type ProviderDefinition } from "./vm/models-definitions";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 
@@ -115,7 +115,9 @@ const authRejected = (error: unknown) => /\((?:400|401|403)\)|invalid_grant|inva
 const preferred = ["anthropic", "openai", "google", "openrouter", "deepseek", "xai", "mistral", "moonshotai", "zai", "groq"];
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-export interface ModelInfo { id: string; name: string; contextWindow: number; maxTokens: number; reasoning: boolean; input: string[]; api: string }
+export interface ModelInfo { id: string; name: string; contextWindow: number; maxTokens: number; reasoning: boolean; input: string[]; api: string;
+  /** Decision 0090 (gate on): the levels this model supports as pi-ai gives them (`off` only where it can be turned off), present only when there is a choice to make. */
+  thinkingLevels?: string[] }
 export interface ProviderInfo { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[]; adc?: VertexADCInfo;
   /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held (`signInAgain`: the last refresh was refused). `accountOnly` (0091): it takes no pasted key. */
   signIn?: true; account?: "signedIn" | "signInAgain"; accountOnly?: true }
@@ -229,8 +231,11 @@ class FileCredentials implements CredentialStore {
   }
 }
 
-const information = (model: Model<Api>): ModelInfo => ({ id: model.id, name: model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens,
-  reasoning: model.reasoning, input: [...model.input], api: model.api });
+const information = (model: Model<Api>): ModelInfo => {
+  const levels = modelChoiceEnabled() ? getSupportedThinkingLevels(model) : [];
+  return { id: model.id, name: model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens, reasoning: model.reasoning, input: [...model.input], api: model.api,
+    ...(levels.length > 1 ? { thinkingLevels: levels } : {}) };
+};
 
 export class Providers {
   readonly models: MutableModels;
@@ -389,12 +394,29 @@ export class Providers {
     return this.catalog().filter(provider => provider.configured).flatMap(provider => provider.models.map(model => ({ provider: provider.id, modelId: model.id })));
   }
 
-  validChoice(choice: unknown): ModelChoice {
+  /** `clamp` (a choice kept earlier, such as a Combine package's default or a goal's model): with the gate on, a level the model lacks moves to the closest one instead of being refused. */
+  validChoice(choice: unknown, options: { clamp?: boolean } = {}): ModelChoice {
     const value = choice as Partial<ModelChoice> | null;
     if (!value || typeof value.provider !== "string" || typeof value.modelId !== "string") throw new Error("Choose a provider and model");
     if (!this.configured(value.provider) || !this.offered(value.provider).some(model => model.id === value.modelId)) throw new Error(`Model ${value.provider}/${value.modelId} is not available; add its key in Settings`);
     if (value.thinkingLevel !== undefined && !(thinkingLevels as readonly string[]).includes(value.thinkingLevel)) throw new Error("Invalid reasoning level");
-    return { provider: value.provider, modelId: value.modelId, ...(value.thinkingLevel && value.thinkingLevel !== "off" ? { thinkingLevel: value.thinkingLevel } : {}) };
+    const kept = { provider: value.provider, modelId: value.modelId };
+    if (!value.thinkingLevel || value.thinkingLevel === "off") return kept;
+    // Decision 0090: "off" above is always allowed (nothing is sent), even for a model that cannot be turned off; a level has to be one the model supports.
+    const model = modelChoiceEnabled() ? this.models.getModel(value.provider, value.modelId) : undefined;
+    if (model && !getSupportedThinkingLevels(model).includes(value.thinkingLevel)) {
+      if (!options.clamp) throw new Error("That model doesn't have that reasoning level.");
+      const closest = clampThinkingLevel(model, value.thinkingLevel);
+      return closest === "off" ? kept : { ...kept, thinkingLevel: closest };
+    }
+    return { ...kept, thinkingLevel: value.thinkingLevel };
+  }
+
+  /** Decision 0090 (gate on): a model change that names no level keeps the chosen one, moved to the closest the new model has; a chat with none keeps none. */
+  choose(choice: unknown, previous?: ModelChoice | null): ModelChoice {
+    const value = choice as Partial<ModelChoice> | null;
+    if (!modelChoiceEnabled() || !previous?.thinkingLevel || !value || typeof value !== "object" || value.thinkingLevel !== undefined) return this.validChoice(choice);
+    return this.validChoice({ ...value, thinkingLevel: previous.thinkingLevel }, { clamp: true });
   }
 
   async setKey(providerId: string, key: string | null) {

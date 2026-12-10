@@ -1324,6 +1324,22 @@ test("Combine WR-58f (decision 0083, part 1b): Move brings the phone's default m
   } finally { await stopPhone(device); await closeComputer(first); await closeComputer(second); await closeComputer(third); }
 }, 120_000);
 
+test("Combine WR-58k (decision 0090, slice A): with OPENOX_MODEL_CHOICE the default model's level comes with Move, and a level the computer's model lacks moves to the closest instead of dropping the model", async () => {
+  const device = await startPhone("phone-58g");
+  const first = await openComputer(undefined, { ...gates, OPENOX_MODEL_CHOICE: "1" }), second = await openComputer(undefined, { ...gates, OPENOX_MODEL_CHOICE: "1" });
+  try {
+    await say(device, (await read<{ id: number }>(device, "/api/conversations/main", "POST", {})).id, "Hello, new Mac mini");
+    await read(device, "/api/settings/providers/openai/key", "PUT", { key: "sk-phone-openai-key-58g" });
+    // The phone's core has no choice gate, so it takes any level: one the model has, then one it lacks.
+    await read(device, "/api/settings/default-model", "PUT", { provider: "openai", modelId: "gpt-5.2", thinkingLevel: "xhigh" });
+    await combine(device, first, { keys: ["openai"] });
+    expect(await defaultModelOf(first) as unknown).toEqual({ provider: "openai", modelId: "gpt-5.2", thinkingLevel: "xhigh" });
+    await read(device, "/api/settings/default-model", "PUT", { provider: "openai", modelId: "gpt-5", thinkingLevel: "xhigh" });
+    await combine(device, second, { keys: ["openai"] });
+    expect(await defaultModelOf(second) as unknown).toEqual({ provider: "openai", modelId: "gpt-5", thinkingLevel: "high" });
+  } finally { delete process.env.OPENOX_MODEL_CHOICE; await stopPhone(device); await closeComputer(first); await closeComputer(second); }
+}, 120_000);
+
 test("Combine WR-58i (decision 0083, part 1b): a computer whose agent was set up isn't empty, and OpenOx's default SOUL from a phone never replaces one the person wrote", async () => {
   const device = await startPhone("phone-1b-soul");
   const here = await openComputer();

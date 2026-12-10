@@ -3766,4 +3766,23 @@ button.away-banner-text { cursor: pointer; }
   letter-spacing: 0.12em; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
 .signin-sheet .dialog-actions { flex-wrap: wrap; }
 .signin-sheet .dialog-actions.start { justify-content: flex-start; }
+/* Decisions 0090 and 0091: the model picker, one dialog or bottom sheet for the Default model and each chat's model. */
+.model-picker .model-picker-body { display: grid; gap: 14px; align-content: start; padding-top: 4px; }
+.model-picker .model-note { margin: 0; color: var(--text-tertiary); font-size: 13px; line-height: 18px; }
+.model-reasoning { display: grid; gap: 8px; }
+.model-levels { display: flex; flex-wrap: wrap; gap: 8px; }
+.model-list { display: grid; gap: 4px; }
+.model-list .settings-group { margin-top: 12px; }
+.model-list .settings-group:first-child { margin-top: 4px; }
+.model-list .settings-group-title { margin: 0 4px 8px; }
+.model-connection-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 4px 6px; }
+.model-connection-title { margin: 0; font: 600 15px/20px var(--font); overflow-wrap: anywhere; }
+.model-state { display: inline-flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.model-picker .model-maker-title { margin: 10px 4px 6px; color: var(--text-secondary); font-size: 13px; line-height: 18px; font-weight: 600; }
+.model-row { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.model-row .setting-title { overflow-wrap: anywhere; }
+.model-row:disabled { color: var(--text-tertiary); cursor: default; }
+.model-row > svg { flex: none; color: var(--focus); }
+.model-showall { display: block; width: 100%; margin: 4px 0 0; padding: 10px 4px; border: 0; background: none; color: var(--focus); font: 500 14px/20px var(--font); text-align: left; cursor: pointer; }
+.model-picker .model-empty { margin: 16px 4px; color: var(--text-secondary); text-align: center; }
 

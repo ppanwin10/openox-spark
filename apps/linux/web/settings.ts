@@ -4,7 +4,7 @@ import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, host
 import { h, icon, type IconName } from "./dom";
 import { appShellOn, dragToClose, slideAway } from "./app-shell";
 import { hostText, languagePreference, locale, spacedLatin, t, type StringKey } from "./i18n";
-import { accountName, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
+import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
 import { webSearchSettings } from "./web-search";
@@ -19,7 +19,7 @@ import { mountConnectors } from "./connectors";
 import { mountPermissions } from "./permissions";
 
 export type ModelChoice = { provider: string; modelId: string; thinkingLevel?: string };
-export type ModelInfo = { id: string; name: string };
+export type ModelInfo = { id: string; name: string; /** Decision 0090 (gate on): the levels the model supports, when there is a choice to make. */ thinkingLevels?: string[] };
 export type Provider = { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[];
   adc?: { project: string | null; location: string | null; credentialState: "available" | "missing" | "insecure" | "unavailable" | "invalid" };
   /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held. `accountOnly` (decision 0091): it takes no pasted key. */
@@ -29,6 +29,8 @@ export type Settings = { host: { id: string; version: string; platform?: string 
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
   /** Decision 0089: Models adds a model by account, by key or from a server on the computer. */
   providerSignIn?: boolean;
+  /** Decision 0090: one model picker with a Reasoning control, grouped by connection and maker. */
+  modelChoice?: boolean;
   /** Decision 0062: the app shell's Tabs and the rest, kept on the Host (null before the first one). */
   appNavigation?: { tabs: string[]; others: string[] } | null;
   features?: { /** Decision 0082: This iPhone's own core. */ phone?: boolean; /** Decision 0085: an away space's core, and the computer it stands in for. */ away?: AwaySpace; /** Decision 0083: other devices' OpenOx can join this computer. */ combine?: boolean; folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; /** Decision 0088. */ simpleComputerPage?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean } };
@@ -1112,9 +1114,6 @@ function keyMenuItems(provider: Provider, valid: () => boolean): MenuItem[] {
 const keyDoors = ["google", "openai", "anthropic"];
 const accountUses: Record<string, StringKey> = { openai: "acctUsesChatGPT", "github-copilot": "acctUsesCopilot", openrouter: "acctUsesOpenRouter" };
 const doorUses: Record<string, StringKey> = { openai: "doorChatGPTUses", "github-copilot": "doorCopilotUses", openrouter: "doorOpenRouterUses" };
-/** The accounts a person is most likely to have come first; one the page does not know yet follows. */
-const accountOrder = ["openai", "github-copilot", "openrouter"];
-const accountRank = (provider: Provider) => { const at = accountOrder.indexOf(provider.id); return at < 0 ? accountOrder.length : at; };
 /** What signing out of an account says, and where its access can be ended for good. */
 const signOutNotes: Record<string, { message: StringKey; link?: { href: string; label: StringKey; testID: string } }> = {
   openai: { message: "doorSignOutChatGPT" },

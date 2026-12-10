@@ -74,7 +74,7 @@ export function browse(link: string, more: Record<string, string> = {}) {
   return native(`${page.searchParams.get("redirect_uri")}?${new URLSearchParams(query)}`);
 }
 
-export const modelServer = (models: string[], reply = "Hello from this computer") => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+export const modelServer = (models: string[], reply = "Hello from this computer", port = 0) => Bun.serve({ hostname: "127.0.0.1", port, fetch(request) {
   const path = new URL(request.url).pathname;
   if (path.endsWith("/models")) return Response.json({ object: "list", data: models.map(id => ({ id, object: "model" })) });
   if (path.endsWith("/chat/completions")) return completions(reply);

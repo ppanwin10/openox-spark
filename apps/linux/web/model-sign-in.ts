@@ -16,6 +16,9 @@ const lostAfter = 30;
 
 /** What a provider's sign-in is called to a person: OpenAI's account sign-in is ChatGPT's. */
 export const accountName = (provider: { id: string; name: string }) => provider.id === "openai" ? "ChatGPT" : provider.name;
+/** The accounts a person is most likely to have come first; one the page does not know yet follows. */
+const accountOrder = ["openai", "github-copilot", "openrouter"];
+export const accountRank = (provider: { id: string }) => { const at = accountOrder.indexOf(provider.id); return at < 0 ? accountOrder.length : at; };
 /** Decision 0091: GitHub Copilot signs in with a code typed at GitHub, so it needs no browser on the computer and works the same from any device. */
 export const deviceSignIn = (providerId: string) => providerId === "github-copilot";
 

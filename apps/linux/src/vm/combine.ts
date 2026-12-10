@@ -497,7 +497,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
       // After the keys: the device's default model, if this computer can use it (its provider's key is here); otherwise the computer's stays, listed.
       if (!("modelBefore" in found.journal)) { found.journal.modelBefore = context.settings().defaultModel ?? null; await persist(); }
       let choice: ModelChoice | undefined;
-      try { choice = context.providers.validChoice(manifest.defaultModel); } catch { choice = undefined; }
+      try { choice = context.providers.validChoice(manifest.defaultModel, { clamp: true }); } catch { choice = undefined; }
       if (choice) {
         if (!sameModel(context.settings().defaultModel, choice)) await context.updateSettings({ defaultModel: choice });
         found.ledger.push({ kind: "model", before: found.journal.modelBefore ?? null, after: choice });

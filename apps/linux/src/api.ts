@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
-import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
+import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { machineURL } from "./host";
@@ -228,6 +228,7 @@ async function settings(host: Host) {
       ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
+    ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
     defaultModel: host.defaultModel() ?? null, providers: host.providers.catalog(), custom: host.settings.custom ?? null,
     customKey: host.providers.hasKey(customProviderID),
     machines: localMachines(host.settings).map(machine => ({ id: machine.id, name: machine.name ?? null, baseUrl: machine.baseUrl, models: machine.models, images: !!machine.images,
@@ -315,7 +316,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
         await host.profile.setRecall(id, body.recall);
       }
       if (typeof body.title === "string") await host.profile.rename(id, body.title);
-      if (body.model) await host.profile.setModel(id, host.providers.validChoice(body.model));
+      if (body.model) await host.profile.setModel(id, host.providers.choose(body.model, (await host.profile.summary(id)).model));
       if (typeof body.favorite === "boolean") await host.profile.setFavorite(id, body.favorite);
       if (typeof body.archived === "boolean") await host.archiveConversation(id, body.archived);
       return json(await host.profile.summary(id));
@@ -547,7 +548,7 @@ async function settingsRoute(host: Host, request: Request, parts: string[], owne
   }
   if (parts[0] === "models" && parts.length === 1 && method === "GET") return json(await host.servedModels());
   if (parts[0] === "default-model" && method === "PUT") {
-    await host.updateSettings({ defaultModel: host.providers.validChoice(await payload(request)) });
+    await host.updateSettings({ defaultModel: host.providers.choose(await payload(request), host.settings.defaultModel) });
     return json(await settings(host));
   }
   if (parts[0] === "profile" && method === "PUT") {
