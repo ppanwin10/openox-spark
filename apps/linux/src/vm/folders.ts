@@ -3,7 +3,8 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { FileError, type FileBackend, type FileInfo } from "@openox/agent/linux";
 import { HTTPError, json, payload } from "../http";
-import { folderAccessEnabled } from "../config";
+import { folderAccessEnabled, codingWorkEnabled } from "../config";
+import { codingModule } from "./coding";
 import type { VMContext, VMFactory } from "./context";
 
 /** Folders on this computer the owner shared with the agent (OPENOX_FOLDER_ACCESS), mounted at mounts/<id>/. */
@@ -29,6 +30,8 @@ export function folderBackend(grants: () => FolderGrant[]): FileBackend {
     return { grant, directory: join(grant.path, ...rest), rest };
   };
   const guard = async (root: string, rest: string[], path: string) => {
+    // The share is the folder it was when it was shared: a command may have swapped it, or a folder above it, for a link that leads somewhere else.
+    if (await realpath(root).catch(() => undefined) !== root) throw new FileError("permission_denied", "This folder has moved or changed since it was shared; ask the user to share it again", path);
     let current = root;
     for (const part of rest) {
       current = join(current, part);
@@ -110,6 +113,8 @@ export const foldersModule: VMFactory = async (context: VMContext) => {
   let grants: FolderGrant[] = await readFile(store, "utf8").then(text => JSON.parse(text) as FolderGrant[], () => []);
   const save = async () => { const temporary = `${store}.${crypto.randomUUID()}`; await writeFile(temporary, JSON.stringify(grants, null, 2), { mode: 0o600 }); await rename(temporary, store); context.emit({ type: "settings" }); };
   const hostRoot = await realpath(context.paths.root).catch(() => context.paths.root);
+  // Decision 0096 (OPENOX_CODING_WORK): the agent may run commands in a folder shared with editing; `commands` in the list says which.
+  const coding = codingWorkEnabled() ? codingModule(context, () => grants, home) : undefined;
   // Only folders inside the owner's home folder, never the Host's own data, Library or hidden folders.
   const allowed = async (requested: string) => {
     const expanded = requested === "~" ? home : requested.startsWith("~/") ? join(home, requested.slice(2)) : resolve(requested);
@@ -121,13 +126,14 @@ export const foldersModule: VMFactory = async (context: VMContext) => {
     if (inside.split(sep).some(part => hidden(part)) || inside.split(sep)[0] === "Library") throw new HTTPError(403, "Hidden and Library folders can't be shared");
     return real;
   };
-  const view = (grant: FolderGrant) => ({ ...grant, display: grant.path === home ? "~" : `~/${relative(home, grant.path)}`, mount: `mounts/${grant.id}` });
+  const view = (grant: FolderGrant) => ({ ...grant, display: grant.path === home ? "~" : `~/${relative(home, grant.path)}`, mount: `mounts/${grant.id}`, ...coding ? { commands: grant.access === "readWrite" } : {} });
   return {
+    ...coding ? { handlers: coding.handlers, close: coding.close } : {},
     mounts: [{ path: "mounts", access: "readWrite", source: { kind: "backend", backend: folderBackend(() => grants) } }],
     limitations: ["Folders the user shared from this computer are under mounts/<name>/ (list mounts/ to see them); some are read-only. Files there can't be deleted or moved by the agent. Ask the user to share a folder in Settings, Folders when they mention files you can't find."],
     routes: {
       folders: async (request, url, parts) => {
-        if (!parts.length && request.method === "GET") return json({ folders: grants.map(view), home: "~" });
+        if (!parts.length && request.method === "GET") return json({ folders: grants.map(view), home: "~", ...coding ? { commands: true } : {} });
         if (parts[0] === "browse" && request.method === "GET") {
           const directory = await allowed(url.searchParams.get("path") || "~");
           const entries = await readdir(directory, { withFileTypes: true });

@@ -2,12 +2,12 @@ import { api, ask, failed, menu, sheet, toast } from "./client";
 import { h, icon } from "./dom";
 import { t } from "./i18n";
 
-type Folder = { id: string; name: string; display: string; access: "readOnly" | "readWrite"; mount: string };
+type Folder = { id: string; name: string; display: string; access: "readOnly" | "readWrite"; mount: string; commands?: boolean };
 type Browse = { path: string; parent: string | null; folders: { name: string; path: string }[] };
 
-/** Rich pages, folder access gate: Settings → Folders, the folders on this computer the agent may read (and, if allowed, save into). */
+/** Rich pages, folder access gate: Settings → Folders, the folders on this computer the agent may read (and, if allowed, save into). With the coding gate (decision 0096) it also says where it may run commands. */
 export async function foldersSettings(options: { live(): boolean; refresh(): void }) {
-  const { folders } = await api<{ folders: Folder[] }>("/api/folders");
+  const { folders, commands } = await api<{ folders: Folder[]; commands?: boolean }>("/api/folders");
   if (!options.live()) return null;
   const setAccess = (folder: Folder, access: Folder["access"]) => api("/api/folders", { method: "POST", json: { path: folder.display, access } }).then(() => { toast(t("saved")); options.refresh(); }, failed);
   const row = (folder: Folder) => {
@@ -21,16 +21,18 @@ export async function foldersSettings(options: { live(): boolean; refresh(): voi
         } }]) });
     return h("div", { className: "permission-row folder-row", "data-testid": "folder-row", "data-folder": folder.id },
       icon("folder", 18), h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, folder.name),
-        h("small", {}, `${folder.display} · ${t(folder.access === "readOnly" ? "folderReadOnly" : "folderReadWrite")}`)), more);
+        h("small", {}, `${folder.display} · ${t(folder.access === "readOnly" ? "folderReadOnly" : "folderReadWrite")}${folder.commands ? ` · ${t("folderCommands")}` : ""}`)), more);
   };
   return h("div", { className: "skills-settings folders-settings", "data-testid": "folders-settings" },
-    h("div", { className: "skills-head" }, h("p", { className: "settings-intro" }, t("foldersBody")),
-      h("div", { className: "setting-actions" }, h("button", { type: "button", className: "button primary small", "data-testid": "folder-add", onclick: () => pickFolder(options.refresh) }, icon("plus", 16), h("span", {}, t("folderAdd"))))),
+    h("div", { className: "skills-head" },
+      ...commands ? [h("div", { className: "intro-group" }, h("p", { className: "settings-intro" }, t("foldersBody")), h("p", { className: "settings-intro", "data-testid": "folders-commands-note" }, t("foldersCommandsBody")))]
+        : [h("p", { className: "settings-intro" }, t("foldersBody"))],
+      h("div", { className: "setting-actions" }, h("button", { type: "button", className: "button primary small", "data-testid": "folder-add", onclick: () => pickFolder(options.refresh, !!commands) }, icon("plus", 16), h("span", {}, t("folderAdd"))))),
     h("section", { className: "permission-page permission-section skills-section", "data-testid": "folders-section" }, h("h3", {}, t("foldersShared")),
       h("div", { className: "permission-card" }, ...folders.length ? folders.map(row) : [h("div", { className: "permission-row" }, h("small", { "data-testid": "folders-empty" }, t("foldersEmpty")))])));
 }
 
-function pickFolder(refresh: () => void) {
+function pickFolder(refresh: () => void, commands = false) {
   let access: Folder["access"] = "readOnly", current = "~";
   const view = sheet({ testID: "folder-picker", className: "folder-picker", label: t("folderAdd") });
   const list = h("div", { className: "permission-card folder-list", "data-testid": "folder-list" });
@@ -56,7 +58,7 @@ function pickFolder(refresh: () => void) {
     h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, t("folderAdd")),
       h("div", { className: "sheet-tools" }, h("button", { type: "button", className: "icon-button", "aria-label": t("close"), title: t("close"), onclick: () => view.close() }, icon("close", 20)))),
     h("div", { className: "sheet-body folder-picker-body" }, h("div", { className: "folder-path" }, up, where), list,
-      h("div", { className: "folder-access-group", role: "radiogroup", "aria-label": t("folderAccess") }, choice("readOnly", t("folderReadOnlyHint")), choice("readWrite", t("folderReadWriteHint"))),
+      h("div", { className: "folder-access-group", role: "radiogroup", "aria-label": t("folderAccess") }, choice("readOnly", t("folderReadOnlyHint")), choice("readWrite", t(commands ? "folderReadWriteCommandsHint" : "folderReadWriteHint"))),
       h("div", { className: "folder-actions" }, share)));
   void open(current);
 }

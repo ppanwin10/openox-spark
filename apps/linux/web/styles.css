@@ -2691,6 +2691,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .skills-settings { display: flex; flex-direction: column; gap: 0; }
 .skills-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0 0 20px; }
 .skills-head .settings-intro { margin: 0; flex: 1; min-width: 0; }
+.skills-head .intro-group { flex: 1; min-width: 0; display: grid; gap: 8px; }
+.skills-head .intro-group .settings-intro { flex: none; }
 .skills-head .setting-actions { margin: 0; padding: 0; flex: none; gap: 8px; justify-content: flex-start; }
 .skills-section h3 { margin: 0 0 4px; font-size: 14px; line-height: 20px; font-weight: 500; }
 .skills-note { margin: 0 0 10px; color: var(--text-secondary); font-size: 12px; line-height: 17px; }
