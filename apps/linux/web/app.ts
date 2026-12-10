@@ -100,7 +100,7 @@ type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "sp
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
-type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number };
+type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number; summary?: string; chat?: number };
 type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem;
   /** Decision 0082 (12b): This iPhone's card after a reply. */
   phoneCard?: PhoneCardItem; combineCard?: CombineCardItem };
@@ -4295,7 +4295,10 @@ function renderConversation(initial = false) {
     }
     return false;
   };
-  const lastBlock = view.blocks.at(-1);
+  // Decision 0097: a finished task's line is not a step in this chat, so it does not take "Keep waiting" away from the note before it.
+  const finishedOnly = (block: Block) => block.kind.type === "agentContent" && !!(block.kind.items as Item[] | undefined)?.length
+    && (block.kind.items as Item[]).every(item => item.followThrough?.kind === "finished");
+  const lastBlock = view.blocks.findLast(block => !finishedOnly(block));
   latestNote = lastBlock?.kind.type === "agentContent" ? ((lastBlock.kind.items as Item[] | undefined) ?? []).at(-1)?.followThrough : undefined;
   const endTurn = (block: Block, index: number) => {
     const last = index === blocks.length - 1;
@@ -4622,10 +4625,11 @@ function keepWaiting(event: Event, schedule: string) {
   void api(`/api/schedules/${encodeURIComponent(schedule)}/renew`, { method: "POST" })
     .then(() => loadSchedules().then(() => { if (state.route.name === "chat") renderConversation(); }), error => { button.disabled = false; failed(error); });
 }
-/** Decision 0057: the Host's line when a follow-through is blocked or ends, in the reader's language; 0058 adds unlocking. */
+/** Decision 0057: the Host's line when a follow-through is blocked or ends, in the reader's language; 0058 adds unlocking. Decision 0097: a finished task's line carries the start of its result. */
 function followNoteText(note: FollowNote) {
   const host = note.host ?? "";
-  return note.kind === "blocked" ? t(followBlocked[note.reason as keyof typeof followBlocked] ?? "followBlockedLocked", { host })
+  return note.kind === "finished" ? note.summary || t("followFinishedEmpty")
+    : note.kind === "blocked" ? t(followBlocked[note.reason as keyof typeof followBlocked] ?? "followBlockedLocked", { host })
     : note.kind === "expired" ? t("followExpired") : note.kind === "failed" ? t("followFailed", { message: note.message ?? "" })
     : note.kind === "stopped" ? t("followStopped", { host }) : note.kind === "unlocked" ? t("followUnlocked", { host })
     : note.kind === "unlockFailed" ? t("followUnlockFailed", { host }) : t("followInterrupted");
@@ -4633,10 +4637,12 @@ function followNoteText(note: FollowNote) {
 function followNote(note: FollowNote) {
   const host = note.host ?? "";
   const text = followNoteText(note);
-  const symbol = note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "expired" ? "clock" : note.kind === "stopped" ? "stop" : "warning";
+  const symbol = note.kind === "finished" ? "check" : note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "expired" ? "clock" : note.kind === "stopped" ? "stop" : "warning";
   const settle = (next: NonNullable<ComputerUseStatus["unlock"]>) => (done: boolean) => { if (done) { macUnlock = next; scheduleView(0); } };
   return h("div", { className: `follow-note ${note.kind}`, "data-testid": "follow-note", "data-kind": note.kind, role: "status" },
-    h("p", { className: "follow-note-name" }, icon(symbol, 14), h("span", {}, note.name ?? "")),
+    h("p", { className: "follow-note-name" }, icon(symbol, 14),
+      // The check mark is the only sign that a line is a finished task, and a screen reader skips it.
+      note.kind === "finished" ? h("span", { className: "visually-hidden" }, t("followFinishedLabel")) : null, h("span", {}, note.name ?? "")),
     h("p", { className: "follow-note-text" }, text),
     // When the Mac is found locked in a quiet check and no password is saved, the line offers what the chat's card would (decision 0059).
     unlockOffered(note) ? h("div", { className: "button-row follow-note-actions" },
@@ -4646,7 +4652,11 @@ function followNote(note: FollowNote) {
         onclick: () => void saveMacPassword(host).then(settle({ saved: true, choice: "saved" })) }, t("unlockChoiceSave"))) : null,
     renewable(note) ? h("div", { className: "button-row follow-note-actions" },
       h("button", { type: "button", className: "button secondary small", "data-testid": "follow-keep-waiting",
-        onclick: (event: Event) => keepWaiting(event, note.schedule!) }, t("followKeepWaiting"))) : null);
+        onclick: (event: Event) => keepWaiting(event, note.schedule!) }, t("followKeepWaiting"))) : null,
+    // Decision 0097: a finished task's line leads to the chat the task ran in.
+    note.kind === "finished" && note.chat !== undefined ? h("div", { className: "button-row follow-note-actions" },
+      h("button", { type: "button", className: "button secondary small", "data-testid": "follow-open", "aria-label": t("followOpenTask", { name: note.name ?? "" }),
+        onclick: () => go(`#/c/${note.chat}`) }, t("open"))) : null);
 }
 
 /** Decision 0082 (12b): what This iPhone's cards do: Set up a computer opens the Computer tab; Add files opens the iPhone's own picker. */

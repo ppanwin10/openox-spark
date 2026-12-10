@@ -6,7 +6,7 @@ import { appShellOn, dragToClose, slideAway } from "./app-shell";
 import { hostText, languagePreference, locale, spacedLatin, t, type StringKey } from "./i18n";
 import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
 import { usageLink, usageOpened, usagePage } from "./model-usage";
-import { dailyNote, routinesNow } from "./routines";
+import { dailyNote, finishedTasks, routinesNow } from "./routines";
 import { nameWithPlan, stateText, statusLines, todayText, tokensToday } from "./model-status";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
@@ -481,8 +481,9 @@ function general(target: HTMLElement) {
 
 async function museGeneral(target: HTMLElement, settings: Settings, live: () => boolean) {
   const phone = settings.features?.phone === true;
-  // Decision 0094: the Daily note (the routines are asked for only with their gate on, so with it off this runs as it did).
-  const routines = settings.proactiveMessages ? await routinesNow() : null;
+  // Decisions 0094 and 0097: the Daily note and the finished-task switch (the routines are asked for only with their gate on, so with it off this runs as it did).
+  const proactive = settings.proactiveMessages ? await routinesNow() : null;
+  const routines = proactive?.routines ?? null;
   if (!live()) return;
   const theme = (stored("ox.theme") as Theme | null) ?? "system";
   const mode = h("div", { className: "muse-mode-picker", role: "group", "aria-label": t("appearance") },
@@ -506,6 +507,7 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
     // Decision 0082: on This iPhone, browser notifications and repositories need a computer.
     richSettings() && !phone ? group(null, drill(t("notificationsThisDevice"), "", () => openNotifications(), "notifications-row")) : null,
     routines?.[0] ? dailyNote(routines[0], { live, rerender: renderBody }) : null,
+    proactive?.finishedLine ? finishedTasks(proactive.finishedLine, { live, rerender: renderBody }) : null,
     group(t("museAdvanced"), drill(t("models"), phone ? phoneModelLabel(settings) : settings.defaultModel?.modelId ?? "", () => host.show("models"), "muse-advanced-models"),
       settings.modelUsage ? drill(t("usageTitle"), "", () => { host.show("models"); usageFrom = "general"; usageOpened(); void renderBody(); }, "muse-advanced-usage") : null,
       drill(t(phone ? "whereRunsTitle" : "hostConnections"), "", () => host.show("connections"), "muse-advanced-host"),

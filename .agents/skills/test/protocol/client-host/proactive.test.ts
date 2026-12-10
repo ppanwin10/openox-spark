@@ -592,3 +592,374 @@ test("PM-16 the switch is also consent for what the note reads, so nobody is ask
     expect(reads.map(read => stored(f)[read])).toEqual([undefined, undefined, undefined]);
   }, { OPENOX_PROACTIVE_MESSAGES: "0", OPENOX_PROACTIVE_AGENT: "1" }, alone);
 }, 90_000);
+
+// Decision 0097: a task that finishes by itself leaves one line in the Main chat (FL-01–FL-07, Host). The line is read the way a client reads it, in the Main chat's view.
+const lineSwitch = async (f: Fixture) => (await f.json<any>("/api/routines")).finishedLine as { enabled: boolean } | undefined;
+const turnLine = (f: Fixture, enabled = true) => f.json<any>("/api/routines/finished-line", "PUT", { enabled });
+const mainID = async (f: Fixture) => (await f.json<{ id: number }>("/api/conversations/main", "POST", {})).id;
+const linesIn = async (f: Fixture, id: number) => (await f.json<any>(`/api/conversations/${id}`)).blocks
+  .flatMap((block: any) => block.kind.type === "agentContent" ? block.kind.items : []).map((item: any) => item.followThrough).filter((note: any) => note?.kind === "finished") as any[];
+const inOneDay = () => ({ type: "once", fireAt: Date.now() + 86_400_000 });
+const scheduled = async (f: Fixture, name: string, recurrence: object = inOneDay()) => (await f.json<any>("/api/schedules", "POST", { name, prompt: `Look into ${name}`, recurrence, enabled: true },
+  { "idempotency-key": crypto.randomUUID() })).schedule.id as string;
+const ranNow = async (f: Fixture, id: string, previous = 0) => {
+  await f.json(`/api/schedules/${id}/run`, "POST", {});
+  return (await f.until(() => schedules(f), rows => rows.some(row => row.id === id && (row.lastRunAt ?? 0) > previous && row.state !== "running"))).find(row => row.id === id);
+};
+/** What would have been written by now, if anything was going to be: a line is written just after the run is recorded, and a loaded machine can be slow to do it. */
+const settled = () => Bun.sleep(800);
+const finding = (marker: string, words: number) => `${marker} ${Array.from({ length: words }, (_, index) => `word${index}`).join(" ")}`;
+const problems = (f: Fixture) => f.host.logs.snapshot().filter(row => row.category === "schedules" && (row.level === "warning" || row.level === "error"));
+
+test("FL-01 with the gate off the switch and its route do not exist, and a task that finishes leaves no line even when the Host's settings carry the switch", async () => {
+  await fixture(async f => {
+    const { requests } = await useDeepSeek(f);
+    expect((await f.api("/api/routines")).status).toBe(404);
+    expect((await f.api("/api/routines/finished-line", "PUT", { enabled: true })).status).toBe(404);
+    const main = await mainID(f);
+    await f.host.updateSettings({ finishedLine: true });
+    const id = await scheduled(f, "Look at the news");
+    await Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state")).set(`ox.schedule.execute:${id}`, "allow");
+    expect((await ranNow(f, id)).lastOutcome).toBe("succeeded");
+    expect(requests).toHaveLength(1);
+    await settled();
+    expect(await linesIn(f, main)).toEqual([]);
+    expect((await f.api("/api/routines/finished-line", "PUT", { enabled: false })).status).toBe(404);
+  }, { OPENOX_PROACTIVE_MESSAGES: "0" }, alone);
+}, 60_000);
+
+test("FL-02 with the gate on the switch is off until the person turns it on: a task that finishes leaves no line, and its own chat and Inbox entry are as they were", async () => {
+  await fixture(async f => {
+    await useDeepSeek(f);
+    const main = await mainID(f);
+    // The note's row is first and as it was; the switch is beside it, off.
+    const listed = await f.json<any>("/api/routines");
+    expect(listed.routines).toHaveLength(1);
+    expect(listed.routines[0]).toMatchObject({ kind: "morning-note", enabled: false });
+    expect(listed.finishedLine).toEqual({ enabled: false });
+    const id = await scheduled(f, "Check the tide table");
+    const ran = await ranNow(f, id);
+    expect(ran.lastOutcome).toBe("succeeded");
+    await settled();
+    expect(await linesIn(f, main)).toEqual([]);
+    // The run's own chat holds the reply, and the Inbox has its one entry, named for the task.
+    const [entry, ...others] = (await notices(f)).filter(item => item.tag === `conversation-${ran.conversationId}`);
+    expect(others).toEqual([]);
+    expect(entry.title.en).toBe("Check the tide table");
+    expect(entry.body.en).toBe(reply);
+    expect((await f.json<any>(`/api/conversations/${ran.conversationId}`)).blocks.filter((block: any) => block.kind.type === "agentContent")).not.toHaveLength(0);
+  }, on, alone);
+}, 60_000);
+
+test("FL-03 with the switch on, a task that finishes leaves one line in the Main chat (its name, the start of its reply, the chat it ran in); the Main chat stays as read as it was, nothing more is sent, and the line is not in the agent's memory", async () => {
+  await fixture(async f => {
+    const { requests, say } = await useDeepSeek(f);
+    const long = finding("ZEBRA-7731 and more", 90);
+    say(() => completions(long));
+    const main = await mainID(f);
+    expect(await turnLine(f)).toEqual({ enabled: true });
+    expect(await lineSwitch(f)).toEqual({ enabled: true });
+    const id = await scheduled(f, "Check the tide table");
+    const before = Date.now();
+    const ran = await ranNow(f, id);
+    expect(ran.lastOutcome).toBe("succeeded");
+    await f.until(() => linesIn(f, main), found => found.length > 0);
+    await settled();
+    const [line, ...more] = await linesIn(f, main);
+    expect(more).toEqual([]);
+    expect(line).toMatchObject({ kind: "finished", name: "Check the tide table", schedule: id, chat: ran.conversationId });
+    expect(line.chat).not.toBe(main);
+    expect(line.at).toBeGreaterThanOrEqual(before);
+    // The start of the reply: at most 240 characters, cut at a whole word, with an ellipsis.
+    expect(Array.from(line.summary).length).toBeLessThanOrEqual(240);
+    expect(line.summary.endsWith("…")).toBe(true);
+    const cut = line.summary.slice(0, -1);
+    expect(long.startsWith(cut)).toBe(true);
+    expect(long[cut.length]).toBe(" ");
+    // The Main chat was read and still is; the run's chat notified once, as it always did, and nothing at all is said for the line.
+    expect((await f.json<any>(`/api/conversations/${main}`)).summary.unread).toBe(false);
+    const inbox = await notices(f);
+    expect(inbox.filter(item => item.tag === `conversation-${ran.conversationId}`)).toHaveLength(1);
+    expect(inbox.filter(item => item.tag === `conversation-${main}`)).toEqual([]);
+    // A line is shown, not remembered: the next message in the Main chat is sent with no history from it. (The run's own chat is remembered as any chat is, in the system prompt's recent chats.)
+    say(() => completions("Fine."));
+    await f.json(`/api/conversations/${main}/messages`, "POST", { text: "What did the tide check find?" });
+    await f.until(async () => requests.filter(request => said(request).includes("What did the tide check find?")).length, count => count >= 1);
+    await f.until(() => mainChat(f), chat => !chat?.busy);
+    const asked = requests.filter(request => said(request).includes("What did the tide check find?"));
+    expect(asked.length).toBeGreaterThanOrEqual(1);
+    for (const request of asked) {
+      expect(request.messages.filter((message: any) => message.role !== "system")).toHaveLength(1);
+      expect([id, JSON.stringify(request.messages).includes(id)]).toEqual([id, false]);
+    }
+    expect(await linesIn(f, main)).toHaveLength(1);
+    expect(problems(f)).toEqual([]);
+  }, on, alone);
+}, 90_000);
+
+test("FL-03b the Main chat stays as read as it was: one with something new in it stays unread, one the person has read stays read, whatever was said in it before", async () => {
+  await fixture(async f => {
+    await useDeepSeek(f);
+    const main = await mainID(f);
+    await turnLine(f);
+    const unread = async () => (await f.json<any>(`/api/conversations/${main}`)).summary.unread as boolean;
+    // A conversation with a reply the person has not read yet.
+    await f.json(`/api/conversations/${main}/messages`, "POST", { text: "Good morning" });
+    await f.until(() => mainChat(f), chat => !chat?.busy && chat?.unread === true);
+    expect(await unread()).toBe(true);
+    const first = await scheduled(f, "While something is waiting");
+    expect((await ranNow(f, first)).lastOutcome).toBe("succeeded");
+    await f.until(() => linesIn(f, main), found => found.length > 0);
+    await settled();
+    expect(await unread()).toBe(true);
+    // The person reads it; the next line does not make it unread again.
+    expect((await f.api(`/api/conversations/${main}/read`, "POST", {})).status).toBe(200);
+    expect(await unread()).toBe(false);
+    const second = await scheduled(f, "After it was read");
+    expect((await ranNow(f, second)).lastOutcome).toBe("succeeded");
+    await f.until(() => linesIn(f, main), found => found.length > 1);
+    await settled();
+    expect((await linesIn(f, main)).map(line => line.name)).toEqual(["While something is waiting", "After it was read"]);
+    expect(await unread()).toBe(false);
+    // A reply that arrives after a line is new, as any reply is.
+    await f.json(`/api/conversations/${main}/messages`, "POST", { text: "Thanks" });
+    await f.until(() => mainChat(f), chat => !chat?.busy && chat?.unread === true);
+    expect(await unread()).toBe(true);
+  }, on, alone);
+}, 90_000);
+
+test("FL-04 which tasks leave a line: one-time, daily, weekly and every day or slower do; hourly, the note, a task that runs in the Main chat, a goal's check and a failed run do not", async () => {
+  await fixture(async f => {
+    const { say } = await useDeepSeek(f);
+    const main = await mainID(f);
+    await turnLine(f);
+    const names = async () => (await linesIn(f, main)).map(line => line.name);
+    // A time of day twelve hours from now, so no task falls due by itself while the test runs.
+    const zone = (await note(f)).timeZone as string, hour = Number(clock(Date.now() + 12 * 3_600_000, zone).split(":")[0]);
+    // These do.
+    for (const [name, recurrence] of [["Once", inOneDay()], ["Daily", { type: "daily", hour, minute: 0, timeZone: zone }], ["Weekly", { type: "weekly", weekday: 3, hour, minute: 0, timeZone: zone }],
+      ["Every day", { type: "interval", seconds: 86_400 }], ["Every week", { type: "interval", seconds: 604_800 }]] as const) {
+      const before = (await names()).length, id = await scheduled(f, name, recurrence);
+      expect([name, (await ranNow(f, id)).lastOutcome]).toEqual([name, "succeeded"]);
+      await f.until(names, found => found.length > before);
+      await settled();
+      expect([name, (await names()).length]).toEqual([name, before + 1]);
+    }
+    expect(await names()).toEqual(["Once", "Daily", "Weekly", "Every day", "Every week"]);
+    // These do not: a task that repeats more often than daily keeps its results for the Inbox.
+    for (const [name, seconds] of [["Hourly", 3_600], ["Almost daily", 86_399]] as const) {
+      const id = await scheduled(f, name, { type: "interval", seconds });
+      expect([name, (await ranNow(f, id)).lastOutcome]).toEqual([name, "succeeded"]);
+      await settled();
+    }
+    // The note is itself a message in the Main chat.
+    await turnOn(f);
+    await runNow(f);
+    expect((await wrote(f)).lastOutcome).toBe("succeeded");
+    await settled();
+    // A task the agent set up from the Main chat runs in the Main chat, where its result already is.
+    expect((await f.api("/api/permissions", "PUT", { scope: "action", id: "ox.schedule.create", policy: "allow" })).status).toBe(200);
+    say(request => request.messages.at(-1).role === "tool" ? completions("Set.") : callTool("execute", { purpose: "Check back here", source: `return await ox.schedule.create({ purpose: "Check back", name: "Check back here", `
+      + `frequency: "once", fireAt: ${JSON.stringify(new Date(Date.now() + 3_600_000).toISOString())}, conversation: "current", prompt: "Say what you found" });` }));
+    await f.json(`/api/conversations/${main}/messages`, "POST", { text: "Please check back here in an hour" });
+    const here = (await f.until(() => schedules(f), rows => rows.some(row => row.name === "Check back here"))).find(row => row.name === "Check back here");
+    expect(here.conversationId).toBe(main);
+    await f.until(() => mainChat(f), chat => !chat?.busy);
+    say(() => completions(reply));
+    expect((await ranNow(f, here.id)).lastOutcome).toBe("succeeded");
+    await settled();
+    // A failed run says "needs attention", as it did, and makes no line.
+    say(refused);
+    const failing = await scheduled(f, "Refused");
+    expect((await ranNow(f, failing)).lastOutcome).toBe("failed");
+    await settled();
+    say(() => completions(reply));
+    expect(await names()).toEqual(["Once", "Daily", "Weekly", "Every day", "Every week"]);
+    // And a task after all of those still does: nothing above turned the lines off.
+    const last = await scheduled(f, "Last");
+    expect((await ranNow(f, last)).lastOutcome).toBe("succeeded");
+    await f.until(names, found => found.length > 5);
+    expect((await names()).slice(5)).toEqual(["Last"]);
+    // The refused run's own warning, as before, is the only one.
+    expect(problems(f).filter(row => !row.message.startsWith("schedule needs attention"))).toEqual([]);
+  }, on, alone);
+}, 240_000);
+
+test("FL-04b a Goal's check makes no line, though its reply finishes like any other", async () => {
+  await fixture(async f => {
+    const { requests, say } = await useDeepSeek(f);
+    const main = await mainID(f);
+    await turnLine(f);
+    for (const action of ["ox.goal.create", "ox.schedule.create", "ox.goal.update", "ox.goal.delete", "ox.schedule.delete"]) expect((await f.api("/api/permissions", "PUT", { scope: "action", id: action, policy: "allow" })).status).toBe(200);
+    say(request => request.messages.at(-1).role === "tool" ? completions("Watching.") : callTool("execute", { purpose: "Watch the news", source: `const g = await ox.goal.create({ purpose: "Track public news", title: "Tennis news", `
+      + `outcome: "Hear about new public articles" }); return await ox.schedule.create({ purpose: "Check daily", name: "Tennis news watch", prompt: "Look for news", frequency: "interval", intervalSeconds: 86400, `
+      + `timeZone: "UTC", goalId: g.goal.id });` }));
+    await f.json(`/api/conversations/${main}/messages`, "POST", { text: "Keep an eye on the tennis news for me" });
+    const watch = (await f.until(() => schedules(f), rows => rows.some(row => row.name === "Tennis news watch"))).find(row => row.name === "Tennis news watch");
+    expect(watch).toBeDefined();
+    await f.until(() => mainChat(f), chat => !chat?.busy);
+    const asked = requests.length;
+    say(() => completions("I looked and found nothing new."));
+    await f.json(`/api/schedules/${watch.id}/run`, "POST", {});
+    await f.until(async () => requests.length, count => count > asked);
+    await f.until(() => schedules(f), rows => rows.some(row => row.id === watch.id && row.lastRunAt && row.state !== "running"));
+    await settled();
+    expect(await linesIn(f, main)).toEqual([]);
+  }, { ...on, OPENOX_PROACTIVE_AGENT: "1", OPENOX_IMPLICIT_PLANNING: "1" }, alone);
+}, 120_000);
+
+test("FL-04c the Daily note makes no line even when its task is bound to a chat that is not the Main chat", async () => {
+  await fixture(async f => {
+    await useDeepSeek(f);
+    const main = await mainID(f);
+    await turnLine(f);
+    const turned = await turnOn(f);
+    expect(turned.conversationId).toBe(main);
+    // The note's task bound to another chat, as the file would be if the Main chat had been replaced.
+    const other = (await f.json<{ id: number }>("/api/conversations", "POST", {})).id;
+    const file = join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state/schedules.json");
+    const stored = JSON.parse(await Bun.file(file).text());
+    stored.schedules.find((entry: any) => entry.id === turned.scheduleId).conversationId = other;
+    await Bun.write(file, `${JSON.stringify(stored, null, 2)}\n`);
+    await f.restart();
+    expect((await note(f)).conversationId).toBe(other);
+    await runNow(f);
+    expect(await wrote(f)).toMatchObject({ lastOutcome: "succeeded" });
+    await settled();
+    // It was written where the task is bound, and nothing was said about it anywhere else.
+    expect((await f.json<any>(`/api/conversations/${other}`)).blocks.filter((block: any) => block.kind.type === "agentContent")).not.toHaveLength(0);
+    expect(await linesIn(f, main)).toEqual([]);
+  }, on, alone);
+}, 90_000);
+
+test("FL-04d a watch with a stop condition leaves a line only for the run that meets it, not for the checks before", async () => {
+  await fixture(async f => {
+    const { say } = await useDeepSeek(f);
+    const main = await mainID(f);
+    await turnLine(f);
+    const made = await f.json<any>("/api/schedules", "POST", { name: "Wait for high tide", prompt: "Look at the tide table", condition: "The tide is high", deadline: Date.now() + 7 * 86_400_000,
+      recurrence: { type: "interval", seconds: 86_400 }, enabled: true }, { "idempotency-key": crypto.randomUUID() });
+    const id = made.schedule.id as string;
+    // Two checks that find it is not yet: each is a successful run, and neither is a finished task.
+    say(() => completions("Not yet: the tide is still low."));
+    const first = await ranNow(f, id);
+    expect(first).toMatchObject({ lastOutcome: "succeeded", state: "active" });
+    await settled();
+    const second = await ranNow(f, id, first.lastRunAt);
+    expect(second).toMatchObject({ lastOutcome: "succeeded", state: "active" });
+    await settled();
+    expect(await linesIn(f, main)).toEqual([]);
+    // The check that finds it is: the agent completes the watch and tells the result. That run is the finished task.
+    say(request => request.messages.at(-1).role === "tool" ? completions("The tide is high now, 6.2 ft at 5:40 PM.")
+      : callTool("execute", { purpose: "Condition met", source: `return await ox.schedule.complete({ purpose: "Condition met" });` }));
+    const third = await ranNow(f, id, second.lastRunAt);
+    expect(third).toMatchObject({ lastOutcome: "succeeded", state: "completed" });
+    const [line, ...more] = await f.until(() => linesIn(f, main), found => found.length > 0);
+    await settled();
+    expect(more).toEqual([]);
+    expect(await linesIn(f, main)).toHaveLength(1);
+    expect(line).toMatchObject({ kind: "finished", name: "Wait for high tide", summary: "The tide is high now, 6.2 ft at 5:40 PM." });
+  }, on, alone);
+}, 90_000);
+
+test("FL-05 at most ten lines are written in any 24 hours, and a Host that has started again counts from nothing", async () => {
+  await fixture(async f => {
+    await useDeepSeek(f);
+    const main = await mainID(f);
+    await turnLine(f);
+    const run = async (name: string) => expect([name, (await ranNow(f, await scheduled(f, name))).lastOutcome]).toEqual([name, "succeeded"]);
+    const count = async () => { await settled(); return (await linesIn(f, main)).length; };
+    for (let index = 1; index <= 11; index++) await run(`Task ${index}`);
+    expect(await count()).toBe(10);
+    // The eleventh made no line and no complaint, and its own chat and Inbox entry are as usual.
+    expect(problems(f)).toEqual([]);
+    expect((await notices(f)).filter(item => String(item.tag).startsWith("conversation-"))).toHaveLength(11);
+    // A Host that has started again counts from nothing.
+    await f.restart();
+    await run("After a restart");
+    expect(await count()).toBe(11);
+    // Ten in the day and no more; once the day (here ten seconds) has passed they no longer count, so the next one is written.
+    for (let index = 2; index <= 11; index++) await run(`Then ${index}`);
+    expect(await count()).toBe(20);
+    await Bun.sleep(10_500);
+    await run("After the day");
+    expect(await count()).toBe(21);
+    expect((await linesIn(f, main)).at(-1).name).toBe("After the day");
+    expect(problems(f)).toEqual([]);
+  }, { ...on, OPENOX_FINISHED_LINE_WINDOW_MS: "10000" }, alone);
+}, 240_000);
+
+test("FL-06 the switch is kept across a restart and by nothing else's change; a bad request changes nothing; turning it off stops the lines", async () => {
+  await fixture(async f => {
+    await useDeepSeek(f);
+    const main = await mainID(f);
+    // Sent together with the note's own changes: all of them are kept, and the note is as the person set it.
+    await Promise.all([turnLine(f), f.json("/api/routines/morning-note", "PUT", { time: "08:15" }), f.json("/api/routines/morning-note", "PUT", { city: "Lisbon, Portugal" })]);
+    expect(await lineSwitch(f)).toEqual({ enabled: true });
+    expect(await note(f)).toMatchObject({ enabled: false, time: "08:15", city: "Lisbon, Portugal" });
+    expect(f.host.settings.finishedLine).toBe(true);
+    await f.restart();
+    expect(await lineSwitch(f)).toEqual({ enabled: true });
+    expect(await note(f)).toMatchObject({ time: "08:15", city: "Lisbon, Portugal" });
+    // The note changing again leaves the switch alone.
+    await f.json("/api/routines/morning-note", "PUT", { city: "Portland" });
+    expect(await lineSwitch(f)).toEqual({ enabled: true });
+    // Anything but exactly a true or a false is refused, and nothing changes.
+    for (const bad of [{}, { enabled: "yes" }, { enabled: 1 }, { enabled: null }, { enabled: false, time: "07:30" }, { enabled: true, extra: 1 }, [], null, "on"]) {
+      expect([JSON.stringify(bad), (await f.api("/api/routines/finished-line", "PUT", bad)).status]).toEqual([JSON.stringify(bad), 400]);
+    }
+    expect(await lineSwitch(f)).toEqual({ enabled: true });
+    expect((await f.api("/api/routines/finished-line", "DELETE")).status).toBe(404);
+    expect((await f.api("/api/routines/finished-line", "GET")).status).toBe(404);
+    expect((await f.api("/api/routines/finished-line/run", "POST", {})).status).toBe(404);
+    // Off: the next task that finishes leaves nothing; on again: it does.
+    expect(await turnLine(f, false)).toEqual({ enabled: false });
+    const quiet = await scheduled(f, "While it is off");
+    expect((await ranNow(f, quiet)).lastOutcome).toBe("succeeded");
+    await settled();
+    expect(await linesIn(f, main)).toEqual([]);
+    await turnLine(f, true);
+    const loud = await scheduled(f, "While it is on");
+    expect((await ranNow(f, loud)).lastOutcome).toBe("succeeded");
+    expect((await f.until(() => linesIn(f, main), found => found.length > 0)).map(line => line.name)).toEqual(["While it is on"]);
+    // Something other than a true or a false in the Host's own settings (a file edited by hand) is not "on".
+    await f.host.updateSettings({ finishedLine: "yes" as never });
+    await f.restart();
+    expect(await lineSwitch(f)).toEqual({ enabled: false });
+    expect(f.host.settings.finishedLine).toBeUndefined();
+    const hushed = await scheduled(f, "After a bad setting");
+    expect((await ranNow(f, hushed)).lastOutcome).toBe("succeeded");
+    await settled();
+    expect((await linesIn(f, main)).map(line => line.name)).toEqual(["While it is on"]);
+  }, on, alone);
+}, 120_000);
+
+test("FL-07 with no Main chat nothing is written and none is made for it; with the Main chat in use the line comes and is not lost", async () => {
+  await fixture(async f => {
+    await useDeepSeek(f);
+    await turnLine(f);
+    expect((await f.json<any>("/api/conversations/main")).id).toBeNull();
+    const id = await scheduled(f, "Before any Main chat");
+    expect((await ranNow(f, id)).lastOutcome).toBe("succeeded");
+    await settled();
+    expect((await f.json<any>("/api/conversations/main")).id).toBeNull();
+    expect(problems(f)).toEqual([]);
+  }, on, alone);
+  await fixture(async f => {
+    const { say } = await useDeepSeek(f);
+    const main = await mainID(f);
+    await turnLine(f);
+    say((request, hit) => said(request).includes("long story") ? held(request, hit) : completions(reply));
+    await f.json(`/api/conversations/${main}/messages`, "POST", { text: "Tell me a long story" });
+    await f.until(() => mainChat(f), chat => !!chat?.busy);
+    const id = await scheduled(f, "While the Main chat is busy");
+    expect((await ranNow(f, id)).lastOutcome).toBe("succeeded");
+    await f.json(`/api/conversations/${main}/stop`, "POST", {});
+    await f.until(() => mainChat(f), chat => !chat?.busy);
+    const found = await f.until(() => linesIn(f, main), lines => lines.length > 0);
+    await settled();
+    expect((await linesIn(f, main)).map(line => line.name)).toEqual(["While the Main chat is busy"]);
+    expect(found).toHaveLength(1);
+    expect(problems(f)).toEqual([]);
+  }, on, alone);
+}, 120_000);

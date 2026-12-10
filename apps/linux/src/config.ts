@@ -19,6 +19,8 @@ export interface HostSettings {
   quietDiscovery?: boolean;
   /** Decision 0094: what the person chose for each routine of the agent's own messages (the schedule itself holds the time). */
   routines?: { "morning-note"?: { city?: string; language?: "en" | "zh-Hans"; time?: string; enabledAt?: number } };
+  /** Decision 0097: a line in the Main chat when a task the person scheduled finishes. Off until the person turns it on, and only where the agent's own messages are on. */
+  finishedLine?: boolean;
   /** Rich pages: the speech voice Read aloud uses (a media-service voice id). */
   speechVoice?: string | null;
   /** Decision 0049: paired devices may see and control this computer's screen; turned on at the Host computer. */
@@ -164,6 +166,8 @@ export const nativePushEnabled = () => {
 const milliseconds = (name: string, fallback: number) => { const value = process.env[name] ? Number(process.env[name]) : NaN; return Number.isFinite(value) && value >= 0 ? value : fallback; };
 export const routineRetryMs = () => milliseconds("OPENOX_ROUTINE_RETRY_MS", 5 * 60_000);
 export const routinePatienceMs = () => milliseconds("OPENOX_ROUTINE_PATIENCE_MS", 60 * 60_000);
+/** Decision 0097: the day over which at most ten finished-task lines are written; `OPENOX_FINISHED_LINE_WINDOW_MS` shortens it in tests. */
+export const finishedLineWindowMs = () => milliseconds("OPENOX_FINISHED_LINE_WINDOW_MS", 24 * 60 * 60_000);
 export const quietDiscoveryAvailable = () => proactiveAgentEnabled() && !evidenceOnlyEnabled();
 export const quietDiscoveryEnabled = (settings: Pick<HostSettings, "quietDiscovery">) => quietDiscoveryAvailable() && (settings.quietDiscovery ?? true);
 export const vertexADCEnabled = () => process.env.OPENOX_VERTEX_ADC === "1";
@@ -241,6 +245,7 @@ export async function loadSettings(paths: HostPaths): Promise<HostSettings> {
   if (stored.macUnlock !== undefined && stored.macUnlock !== "manual") delete stored.macUnlock;
   if (stored.appNavigation !== undefined && !appNavigationOf(stored.appNavigation)) delete stored.appNavigation;
   if (stored.keepAwakeOnPower !== undefined && typeof stored.keepAwakeOnPower !== "boolean") delete stored.keepAwakeOnPower;
+  if (stored.finishedLine !== undefined && typeof stored.finishedLine !== "boolean") delete stored.finishedLine;
   for (const key of ["phoneCapabilityShown", "phoneRunReminders", "phoneHeldReminders", "phoneMovedReminders"] as const) {
     if (stored[key] !== undefined && (!Array.isArray(stored[key]) || !stored[key]!.every(value => typeof value === "string" && value.length <= 100))) delete stored[key];
   }

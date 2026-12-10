@@ -31,11 +31,11 @@ const services = [/^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
 const clip = (text: string, limit: number) => { const characters = Array.from(text); return characters.length > limit ? `${characters.slice(0, limit - 1).join("").trimEnd()}…` : text; };
 
-export function preview(text: string) {
+export function plainReply(text: string) {
   const literal: string[] = [];
   const cards = (json: string) => { try { return (JSON.parse(json) as { items: { t: string }[] }).items.map(item => item.t).join(", "); } catch { return ""; } };
   const named = (json: string, pick: (data: { g?: string; items?: { t: string }[] }) => string) => { try { return pick(JSON.parse(json)); } catch { return ""; } };
-  const plain = text.replace(/```ox-cards\n([^\n]*)\n```/g, (_, json: string) => cards(json))
+  return text.replace(/```ox-cards\n([^\n]*)\n```/g, (_, json: string) => cards(json))
     .replace(/```ox-table\n([^\n]*)\n```/g, (_, json: string) => named(json, data => data.g ?? ""))
     .replace(/```ox-choices\n([^\n]*)\n```/g, (_, json: string) => { try { const options = JSON.parse(json) as unknown; return Array.isArray(options) ? options.filter(option => typeof option === "string").join(" / ") : ""; } catch { return ""; } })
     .replace(/```ox-timeline\n([^\n]*)\n```/g, (_, json: string) => named(json, data => (data.items ?? []).map(item => item.t).join(", "))).replace(/\\([\\`*_{}[\]()#+\-.!|~>"'])/g, (_, char: string) => `\u0000${literal.push(char) - 1}\u0000`)
@@ -43,7 +43,24 @@ export function preview(text: string) {
     .replace(/(^|\s)(_{1,2})([^_\n]+)\2(?=\W|$)/g, "$1$3")
     .replace(/^[ \t]{0,3}>+[ \t]*/gm, "").replace(/^[ \t]*[-*+][ \t]+/gm, "")
     .replace(/\u0000(\d+)\u0000/g, (_, index: string) => literal[Number(index)]!).replace(/[`*~#|]+/g, "").replace(/\s+/g, " ").trim();
+}
+
+export function preview(text: string) {
+  const plain = plainReply(text);
   return plain.length > 180 ? `${plain.slice(0, 179).trimEnd()}…` : plain;
+}
+
+/** Decision 0097: the start of a reply for a line in the Main chat: the same plain text as `preview`, up to `limit` characters, cut at a whole word. */
+export function replyStart(text: string, limit = 240) {
+  const characters = Array.from(plainReply(text));
+  if (characters.length <= limit) return characters.join("");
+  let room = characters.slice(0, limit - 1);
+  // A cut inside a word goes back to the space before it, unless the last 40 characters have none (text written without spaces is cut where it falls).
+  if (characters[limit - 1] !== " ") {
+    const space = room.lastIndexOf(" ");
+    if (space > 0 && room.length - space <= 40) room = room.slice(0, space);
+  }
+  return `${room.join("").trimEnd()}…`;
 }
 
 export class Notifications {

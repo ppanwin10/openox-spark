@@ -3033,6 +3033,16 @@ const en = {
   dailyNoteWaiting: "Waiting for your Main chat to be free.",
   dailyNoteFailed: "The last note couldn't be written: {reason}",
   dailyNoteWhere: "To write it, your agent reads your todos, goals, Feed and Ideas (read only); turning this on allows that. The note appears in your Main chat and in the Inbox, and browsers you've turned notifications on for are told too. Your computer has to be on and awake at that time; if it was asleep, the note arrives when it wakes.",
+  finishedLine: "Finished tasks",
+  finishedLineTitle: "Line in your Main chat",
+  finishedLineOffBody: "Off. Turn it on to get a line in your Main chat when a task you scheduled finishes.",
+  finishedLineOnBody: "When a task you scheduled finishes, a line with its result is added to your Main chat. Tasks that repeat more often than daily keep their results in the Inbox.",
+  finishedLineOn: "Finished tasks on",
+  finishedLineOff: "Finished tasks off",
+  finishedLineWhere: "Each line shows the start of the result and opens the chat the task ran in. The Inbox gets the same result as before. At most ten lines a day.",
+  followFinishedEmpty: "Done.",
+  followFinishedLabel: "Finished: ",
+  followOpenTask: "Open {name}",
 };
 type Strings = typeof en;
 
@@ -6057,6 +6067,16 @@ const zh: Strings = {
   dailyNoteWaiting: "正在等主聊天空闲。",
   dailyNoteFailed: "上一条简报没能写出来：{reason}",
   dailyNoteWhere: "写简报时，助手会查看你的待办、目标、动态和灵感（只读）；打开开关即表示允许。简报会出现在主聊天和收件箱里，已开启通知的浏览器也会收到提醒。那个时间你的电脑需要开着且没有休眠；如果它休眠了，简报会在唤醒后送到。",
+  finishedLine: "任务完成提示",
+  finishedLineTitle: "在主聊天里留一行",
+  finishedLineOffBody: "已关闭。打开后，你安排的任务完成时，主聊天里会留下一行结果。",
+  finishedLineOnBody: "你安排的任务完成时，主聊天里会留下一行结果。比每天更频繁重复的任务，结果只放在收件箱里。",
+  finishedLineOn: "任务完成提示已打开",
+  finishedLineOff: "任务完成提示已关闭",
+  finishedLineWhere: "每一行会显示结果的开头，点开可进入任务运行时的聊天。收件箱里的提醒和以前一样。每天最多十行。",
+  followFinishedEmpty: "已完成。",
+  followFinishedLabel: "已完成：",
+  followOpenTask: "打开 {name}",
 };
 
 const savedLanguage = (() => { try { return localStorage.getItem("ox.language"); } catch { return null; } })();

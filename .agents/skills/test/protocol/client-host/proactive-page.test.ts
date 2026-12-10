@@ -5,13 +5,14 @@ import { completions } from "./fixtures/provider-fakes";
 
 // Decision 0094 (PM-20–PM-22): Settings › General › Daily note on the Mac browser and a paired phone, at 1280 and 390, English light and Chinese dark,
 // with a fake provider as the scripted model. What is written, where it appears and what the person can see about it.
+// Decision 0097 (FL-08, FL-09): the Finished tasks switch beside it, and the line a finished task leaves in the Main chat.
 const on = { OPENOX_PROACTIVE_MESSAGES: "1" };
 const deepseekChat = "https://api.deepseek.com/chat/completions";
 const reply = "Good morning. Nothing needs you today.";
 
-const useDeepSeek = async (f: Fixture) => {
+const useDeepSeek = async (f: Fixture, answer = reply) => {
   const requests: any[] = [];
-  f.on(deepseekChat, hit => { requests.push(JSON.parse(hit.body)); return completions(reply); });
+  f.on(deepseekChat, hit => { requests.push(JSON.parse(hit.body)); return completions(answer); });
   expect((await f.api("/api/settings/providers/deepseek/key", "PUT", { key: "sk-test-abcd1234" })).status).toBe(200);
   const model = (await f.json<any>("/api/settings")).providers.find((entry: any) => entry.id === "deepseek").models[0].id as string;
   await f.json("/api/settings/default-model", "PUT", { provider: "deepseek", modelId: model });
@@ -188,8 +189,151 @@ test("PM-22 with the gate off General has no Daily note and no routine is asked 
     await page.reload();
     await page.getByTestId("muse-advanced-models").waitFor();
     expect(await page.getByTestId("daily-note").count()).toBe(0);
+    expect(await page.getByTestId("finished-line").count()).toBe(0);
     expect(asked).toEqual([]);
     expect((await f.api("/api/routines")).status).toBe(404);
     await page.context().close();
   }, { OPENOX_PROACTIVE_MESSAGES: "0" });
 }, 60_000);
+
+const lineOn = async (f: Fixture) => (await f.json<any>("/api/routines")).finishedLine.enabled as boolean;
+
+test("FL-08 Settings › General has Finished tasks beside the Daily note: off until the person turns it on, saved on the Host, a refused save is told, in both languages with every control named", async () => {
+  await fixture(async f => {
+    await useDeepSeek(f);
+    const page = await general(f, f.mac, 1280);
+    await page.getByTestId("finished-line").waitFor();
+    // Its own group, after the Daily note's, and the Daily note is as it was.
+    expect(await page.evaluate(() => [...document.querySelectorAll('[data-testid="daily-note"], [data-testid="finished-line"]')].map(node => node.getAttribute("data-testid")))).toEqual(["daily-note", "finished-line"]);
+    expect(await text(page, "daily-note-title")).toBe("Morning note");
+    expect(await page.getByTestId("finished-line").locator("h3").innerText()).toBe("Finished tasks");
+    expect(await text(page, "finished-line-title")).toBe("Line in your Main chat");
+    expect(await page.getByTestId("finished-line-switch").isChecked()).toBe(false);
+    expect(await text(page, "finished-line-status")).toBe("Off. Turn it on to get a line in your Main chat when a task you scheduled finishes.");
+    expect(await text(page, "finished-line-where")).toBe("Each line shows the start of the result and opens the chat the task ran in. The Inbox gets the same result as before. At most ten lines a day.");
+    expect(await lineOn(f)).toBe(false);
+    await shot(page, "finished-line-off-en-1280");
+    await page.getByTestId("finished-line-switch").click();
+    await toast(page, "Finished tasks on");
+    await page.getByTestId("finished-line-status").filter({ hasText: "a line with its result is added to your Main chat" }).waitFor();
+    expect(await text(page, "finished-line-status")).toContain("Tasks that repeat more often than daily keep their results in the Inbox.");
+    expect(await page.getByTestId("finished-line-switch").isChecked()).toBe(true);
+    expect(await lineOn(f)).toBe(true);
+    await shot(page, "finished-line-on-en-1280");
+    // The Daily note's switch is its own: turning it on leaves this one on, and it is still on after a reload.
+    await page.getByTestId("daily-note-switch").click();
+    await page.getByTestId("daily-note-time").waitFor();
+    expect(await page.getByTestId("finished-line-switch").isChecked()).toBe(true);
+    await page.reload();
+    await page.getByTestId("finished-line").waitFor();
+    expect(await page.getByTestId("finished-line-switch").isChecked()).toBe(true);
+    // Off says so, and the Host has it.
+    await page.getByTestId("finished-line-switch").click();
+    await toast(page, "Finished tasks off");
+    await page.getByTestId("finished-line-status").filter({ hasText: "Off." }).waitFor();
+    expect(await lineOn(f)).toBe(false);
+    // A save the Host does not take is told, and the switch is what the Host has.
+    await page.route("**/api/routines/finished-line", route => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "The Host could not save that." }) }));
+    await page.getByTestId("finished-line-switch").click();
+    await page.getByTestId("toast-error").first().waitFor();
+    await page.waitForFunction(() => (document.querySelector('[data-testid="finished-line-switch"]') as HTMLInputElement | null)?.checked === false);
+    expect(await lineOn(f)).toBe(false);
+    await page.context().close();
+
+    // The same on a paired phone, in Chinese, dark: native copy, everything named, nothing wider than the screen.
+    const phone = await general(f, f.phone, 390, { language: "zh", dark: true, touch: true });
+    await phone.getByTestId("finished-line").waitFor();
+    expect(await phone.getByTestId("finished-line").locator("h3").innerText()).toBe("任务完成提示");
+    expect(await text(phone, "finished-line-title")).toBe("在主聊天里留一行");
+    expect(await text(phone, "finished-line-status")).toBe("已关闭。打开后，你安排的任务完成时，主聊天里会留下一行结果。");
+    await phone.getByTestId("finished-line-switch").tap();
+    await toast(phone, "任务完成提示已打开");
+    await phone.getByTestId("finished-line-status").filter({ hasText: "主聊天里会留下一行结果" }).waitFor();
+    expect(await text(phone, "finished-line-status")).toBe("你安排的任务完成时，主聊天里会留下一行结果。比每天更频繁重复的任务，结果只放在收件箱里。");
+    expect(await text(phone, "finished-line-where")).toBe("每一行会显示结果的开头，点开可进入任务运行时的聊天。收件箱里的提醒和以前一样。每天最多十行。");
+    expect(await lineOn(f)).toBe(true);
+    expect(await unnamed(phone, '[data-testid="finished-line"]')).toEqual([]);
+    expect(await noSideScroll(phone)).toBe(true);
+    // The picture is taken once the toast has gone, with the group in view.
+    await phone.getByTestId("toast-info").first().waitFor({ state: "detached", timeout: 15_000 });
+    await phone.getByTestId("finished-line").scrollIntoViewIfNeeded();
+    await shot(phone, "finished-line-on-zh-390");
+    await phone.context().close();
+  }, on);
+}, 240_000);
+
+test("FL-09 a finished task's line arrives in the Main chat while it is open, stays after a reload, names the task, shows the start of its result and opens the chat it ran in; long text stays on the screen in both languages", async () => {
+  const long = `Tide table https://example.com/${"a".repeat(200)} then ${Array.from({ length: 40 }, (_, index) => `word${index}`).join(" ")}`;
+  const fits = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll<HTMLElement>('[data-testid="follow-note"]')]
+    .every(card => card.scrollWidth <= card.clientWidth && card.getBoundingClientRect().right <= innerWidth + 0.5));
+  await fixture(async f => {
+    await useDeepSeek(f, long);
+    const main = (await f.json<{ id: number }>("/api/conversations/main", "POST", {})).id;
+    await f.json("/api/routines/finished-line", "PUT", { enabled: true });
+    const page = await f.open(f.mac, 1280, { hash: `#/c/${main}` });
+    await page.getByTestId("composer-input").waitFor();
+    expect(await page.getByTestId("follow-note").count()).toBe(0);
+    const made = await f.json<any>("/api/schedules", "POST", { name: "Check the tide table", prompt: "Look into the tide table", recurrence: { type: "once", fireAt: Date.now() + 86_400_000 }, enabled: true },
+      { "idempotency-key": crypto.randomUUID() });
+    await f.json(`/api/schedules/${made.schedule.id}/run`, "POST", {});
+    // It arrives by itself, in the chat that is open: the task's name, the start of its result and a way to the chat it ran in.
+    const card = page.getByTestId("follow-note");
+    await card.waitFor({ timeout: 20_000 });
+    expect(await card.getAttribute("data-kind")).toBe("finished");
+    expect(await card.locator(".follow-note-name > span:not(.visually-hidden)").innerText()).toBe("Check the tide table");
+    // A screen reader hears that it is a finished task: the check mark alone says so only to the eye.
+    expect(await card.locator(".follow-note-name .visually-hidden").textContent()).toBe("Finished: ");
+    expect(await card.locator(".follow-note-text").innerText()).toStartWith("Tide table https://example.com/");
+    expect(await card.getByTestId("follow-open").innerText()).toBe("Open");
+    expect(await card.getByTestId("follow-open").getAttribute("aria-label")).toBe("Open Check the tide table");
+    expect(await unnamed(page, '[data-testid="follow-note"]')).toEqual([]);
+    expect(await fits(page)).toBe(true);
+    await shot(page, "finished-line-card-en-1280");
+    // Still there after a reload, once.
+    await page.reload();
+    await page.getByTestId("follow-note").waitFor();
+    expect(await page.getByTestId("follow-note").count()).toBe(1);
+    // Open goes to the chat the task ran in, where its whole result is.
+    const run = ((await f.json<any>("/api/schedules")).schedules as any[]).find(row => row.id === made.schedule.id).conversationId as number;
+    expect(run).not.toBe(main);
+    await page.getByTestId("follow-open").click();
+    await page.waitForFunction(id => location.hash.startsWith(`#/c/${id}`), run);
+    await page.getByTestId("agent-message").filter({ hasText: "Tide table https://example.com/" }).waitFor();
+    await page.context().close();
+
+    // On a phone, in Chinese, dark: the same line, and one with no words of its own, which says it is done.
+    const phone = await f.open(f.phone, 390, { language: "zh", dark: true, touch: true, hash: `#/c/${main}` });
+    await phone.getByTestId("follow-note").waitFor();
+    expect(await phone.getByTestId("follow-open").innerText()).toBe("打开");
+    expect(await phone.getByTestId("follow-open").getAttribute("aria-label")).toBe("打开 Check the tide table");
+    await f.host.profile.postNotice(main, { kind: "finished", schedule: made.schedule.id, name: "没有文字的任务", at: Date.now(), chat: run });
+    await phone.waitForFunction(() => document.querySelectorAll('[data-testid="follow-note"]').length === 2);
+    expect(await phone.getByTestId("follow-note").nth(1).locator(".follow-note-text").innerText()).toBe("已完成。");
+    expect(await phone.getByTestId("follow-note").nth(1).locator(".follow-note-name .visually-hidden").textContent()).toBe("已完成：");
+    for (const index of [0, 1]) expect(await unnamed(phone, `[data-testid="follow-note"] >> nth=${index}`)).toEqual([]);
+    expect(await fits(phone)).toBe(true);
+    await shot(phone, "finished-line-card-zh-390");
+    await phone.context().close();
+  }, on);
+}, 240_000);
+
+test("FL-09b a finished task's line after an ended wait leaves Keep waiting where it was", async () => {
+  await fixture(async f => {
+    await useDeepSeek(f);
+    const main = (await f.json<{ id: number }>("/api/conversations/main", "POST", {})).id;
+    // The Host's own line for a wait that ran out, then a finished task's line after it.
+    await f.host.profile.postNotice(main, { kind: "expired", schedule: "WAIT-1", name: "Wait for the tide", at: Date.now() });
+    await f.host.profile.postNotice(main, { kind: "finished", schedule: "TASK-1", name: "Check the tide table", at: Date.now() + 1, chat: main, summary: "Low tide at 4:12 PM." }, { keepRead: true });
+    const page = await f.open(f.mac, 1280, { hash: `#/c/${main}` });
+    // The Host says that wait can start again.
+    const row = { id: "WAIT-1", name: "Wait for the tide", prompt: "Tell me", recurrence: { type: "interval", seconds: 60 }, summary: "Every minute", state: "expired", nextFireAt: null, lastRunAt: null,
+      lastOutcome: null, conversationId: main, condition: "The tide is high", deadline: Date.now() - 1_000, followThrough: { blocked: null, computer: false, finishing: false }, renewable: true };
+    await page.route("**/api/schedules", route => route.request().method() === "GET" ? route.fulfill({ json: { schedules: [row] } }) : route.continue());
+    await page.reload();
+    await page.getByTestId("follow-note").first().waitFor();
+    expect(await page.locator('[data-testid="follow-note"]').evaluateAll(cards => cards.map(card => card.getAttribute("data-kind")))).toEqual(["expired", "finished"]);
+    await page.getByTestId("follow-keep-waiting").waitFor();
+    expect(await page.getByTestId("follow-keep-waiting").count()).toBe(1);
+    await page.context().close();
+  }, on);
+}, 90_000);

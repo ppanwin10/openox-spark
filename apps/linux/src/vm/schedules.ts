@@ -5,10 +5,10 @@ import { conversationUUID } from "./conversations";
 import { hostTimeZone, isoDate, nextOccurrence, parseISODate, recurrenceSummary, validRecurrence, validTimeZone, weekdays, type Recurrence } from "./schedules-recurrence";
 import { scheduleErrors, ScheduleStore, type Schedule, type ScheduleEdit, type ScheduleOutcome } from "./schedules-store";
 import { FunctionApprovals } from "./skills-approval";
-import { attentionTitle, preview } from "../notifications";
+import { attentionTitle, preview, replyStart } from "../notifications";
 import { alwaysOnEnabled, assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, followThroughUntilDoneEnabled, goalSoftBudgetEnabled, macUnlockEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
 import { isDesktopKey } from "../computer";
-import { proactiveMessagesEnabled, remoteAccessScreenEnabled, routinePatienceMs, routineRetryMs } from "../config";
+import { finishedLineWindowMs, proactiveMessagesEnabled, remoteAccessScreenEnabled, routinePatienceMs, routineRetryMs } from "../config";
 import { defaultRoutineTime, morningNotePrompt, parseTime, routineId, routineKindOf, routineKinds, routineName, skippedNotice, timeOf, validCity, type RoutineKind, type RoutineLanguage } from "./routines";
 import { FollowThroughRuns, noticeBody, sameAskedStep, type AskedStep, type Blocker, type FollowNotice } from "./follow-through";
 import { Approvals } from "./approvals";
@@ -27,6 +27,8 @@ const describe = (error: unknown) => error instanceof Error ? error.message : St
 const failed = (message: string): ScheduleOutcome => ({ kind: "failed", message });
 const timing = (message: string) => new OxError("invalid_argument", message, "Read ox.schedule.create.help() and retry with valid timing.");
 const statuses: Record<string, number> = { not_found: 404, conflict: 409, unavailable: 503, limit_exceeded: 409 };
+/** Decision 0097: at most this many finished-task lines in any 24 hours on one Host. */
+const finishedLinesPerDay = 10;
 
 function goalProgressPreview(previous: Goal, current: Goal) {
   if (current.revision === previous.revision + 1 && previous.notes && current.notes.startsWith(previous.notes)) {
@@ -129,6 +131,10 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   };
   const permissions = Approvals.for(context.paths.state);
   const runs = new Map<number, { id: string; token: string; space?: SpaceScheduleBinding; goal?: GoalRun; follow?: { met: boolean } }>();
+  /** Decision 0097: the reply of a plain task's run, held from the end of the run until the run is recorded, for the line in the Main chat. */
+  const replies = new Map<string, string>();
+  /** Decision 0097: when the finished-task lines of the last day were written (kept in memory: a restarted Host counts from nothing). */
+  const lineTimes: number[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let work: Promise<void> | undefined;
   let active: { id: string; conversationId?: number; stopped?: boolean } | undefined;
@@ -412,7 +418,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       }
       if (value.outcome !== "completed") return value.outcome === "cancelled" ? { kind: "cancelled" } : failed(value.error || "The scheduled check failed.");
       if (goal) return await finishGoal(schedule, goal);
-      if (!schedule.space) return { kind: "succeeded" };
+      if (!schedule.space) { replies.set(schedule.id, value.text ?? ""); return { kind: "succeeded" }; }
       const current = await profile.spaceData(schedule.space), receipt = current.document.receipts.find(receipt =>
         receipt.source?.kind === "schedule" && receipt.source.submissionId === submissionId && receipt.source.scheduleId === schedule.id);
       if (!receipt) return failed("This scheduled attempt produced no original Space data commit. Model text is not an update proof.");
@@ -556,6 +562,25 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     } catch (error) { return { outcome: failed(describe(error)), conversationId }; }
   }
 
+  /** Decision 0097: with the person's switch on, a plain task that finished leaves one line in the Main chat: its name, the start of its reply and the chat it ran in. No model call and no second notification. */
+  async function finishedLine(schedule: Schedule, chat: number | undefined, reply: string) {
+    const { recurrence } = schedule;
+    // A task that repeats more often than daily keeps its results for the Inbox: a line every few minutes would bury the chat.
+    // A watch with a stop condition is a poll until it completes: only the run that meets the condition and completes the schedule is a finished task, the checks before it find nothing.
+    if (closed || context.contentBlocked?.() || !proactiveMessagesEnabled() || context.settings().finishedLine !== true || chat === undefined || recurrence.type === "interval" && recurrence.seconds < 86_400
+      || schedule.condition !== null && schedule.state !== "completed") return;
+    const main = (await context.profile().mainConversation()).id;
+    // With no Main chat there is nowhere to say it (none is made for this), and a task that ran in the Main chat has its result there already.
+    if (main === null || main === chat) return;
+    const now = Date.now();
+    while (lineTimes.length && now - lineTimes[0]! >= finishedLineWindowMs()) lineTimes.shift();
+    if (lineTimes.length >= finishedLinesPerDay) { context.logs.info("schedules", `finished line skipped id=${schedule.id}: ${finishedLinesPerDay} written in a day`); return; }
+    lineTimes.push(now);
+    const summary = replyStart(reply);
+    await context.chatNotice?.(main, { kind: "finished", schedule: schedule.id, name: schedule.name, at: now, chat, ...summary ? { summary } : {} }, { keepRead: true });
+    context.logs.info("schedules", `finished line id=${schedule.id} chat=${chat} in=${main}`);
+  }
+
   async function process() {
     for (const due of store.due(Date.now())) {
       if (closed || context.contentBlocked?.()) return;
@@ -589,6 +614,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       try { token = await store.claim(due.id, Date.now()); }
       catch (error) { active = undefined; log(error); continue; }
       const { outcome, conversationId, detached, busy } = await execute(store.get(due.id) ?? due, token);
+      const reply = replies.get(due.id);
+      replies.delete(due.id);
       active = undefined;
       if (closed) return;
       if (detached) continue;
@@ -615,6 +642,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         context.notify({ tag: `schedule-${due.id}`, url: conversationId === undefined ? "/#/schedules" : `/#/c/${conversationId}`, urgency: "normal",
           title: language => attentionTitle(language, name), body: () => message });
       }
+      // Decision 0097: a plain task that finished leaves one line in the Main chat, if the person turned that on; it is written beside the engine's work, not in its way.
+      if (outcome.kind === "succeeded" && reply !== undefined && recorded && !routine) void finishedLine(recorded, conversationId, reply).catch(log);
     }
   }
 
@@ -1026,7 +1055,15 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         try {
           if (!proactiveMessagesEnabled()) throw new HTTPError(404, "The agent's own messages are not enabled on this Host.");
           ready();
-          if (!parts.length && request.method === "GET") return json({ routines: routineKinds.map(routineRow) });
+          if (!parts.length && request.method === "GET") return json({ routines: routineKinds.map(routineRow), finishedLine: { enabled: context.settings().finishedLine === true } });
+          // Decision 0097: the one switch here that is not a routine: a line in the Main chat when a task finishes.
+          if (parts.length === 1 && parts[0] === "finished-line" && request.method === "PUT") {
+            const body = await payload<unknown>(request);
+            if (!isObject(body) || Object.keys(body).length !== 1 || typeof body.enabled !== "boolean") throw new HTTPError(400, "Send enabled: true or false.");
+            await context.updateSettings({ finishedLine: body.enabled });
+            context.logs.info("schedules", `finished line enabled=${body.enabled}`);
+            return json({ enabled: body.enabled });
+          }
           const kind = routineKinds.find(item => item === parts[0]);
           if (!kind) throw new HTTPError(404, "Not found");
           if (parts.length === 1 && request.method === "PUT") {

@@ -67,8 +67,8 @@ export interface VMContext {
   relayClear?(taskId: string): void;
   /** Decision 0057: a follow-through's step as a hidden-prompt turn in the user's chat, with the rules of the user's own turn. */
   continueChat?(id: number, text: string, options: { title: string }): ReturnType<LinuxProfile["send"]>;
-  /** Decision 0057: a message from the Host in a chat (a follow-through is blocked or ended); shown, not part of the model's context. */
-  chatNotice?(id: number, notice: Record<string, string | number>): Promise<void>;
+  /** Decision 0057: a message from the Host in a chat (a follow-through is blocked or ended); shown, not part of the model's context. `keepRead` (decision 0097): a chat that was read stays read. */
+  chatNotice?(id: number, notice: Record<string, string | number>, options?: { keepRead?: boolean }): Promise<void>;
   /** Decision 0082 (12b): on This iPhone, hands the app the pending reminders to schedule as local notifications; says whether notifications are allowed. */
   deviceReminders?(): Promise<"allowed" | "denied" | "unknown">;
   /** Decision 0085: on an away space's core, the computer it stands in for (null on This iPhone itself). */

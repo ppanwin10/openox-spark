@@ -13,7 +13,7 @@ import { openProfileRuntime, type ConversationUpdate, type ProfileRuntime } from
 import { conversationEvents, type ConversationEvent } from "../../profile/conversation-events";
 import { ApplicationPresentation } from "../../profile/presentation";
 import { ConversationApplicationMetadata } from "../../profile/install";
-import { ConversationPresentation, type ConversationReference } from "../../profile/conversations";
+import { ConversationPresentation, ConversationReadState, type ConversationReference } from "../../profile/conversations";
 import type { ConversationIndexCursor } from "../../profile/conversation-index";
 import { profileMounts } from "../../profile/filesystem";
 import { conversationRecordPath, publicDocument, removableProfileFile } from "../../profile/file-store";
@@ -2051,10 +2051,24 @@ export class LinuxProfile {
     await conversation.submit({ type: "write", requestId: crypto.randomUUID(), entry: { kind: stopMarkKind, data: { at: Date.now() } } }, context);
   }
 
-  /** Decision 0057: a message from the Host (a follow-through is blocked or ended), shown in the chat but not part of the model's context. */
-  async postNotice(id: number, notice: Record<string, string | number>) {
+  /** Decision 0057: a message from the Host (a follow-through is blocked or ended), shown in the chat but not part of the model's context.
+   * Decision 0097: with `keepRead`, a chat that was read stays read, so a line the person did not ask to be told about is not a new message. It is decided and written in one step,
+   * so a reply that lands meanwhile is never marked read without being seen. */
+  async postNotice(id: number, notice: Record<string, string | number>, options: { keepRead?: boolean } = {}) {
     const conversation = await this.handle(id);
-    await conversation.submit({ type: "write", requestId: crypto.randomUUID(), entry: { kind: followNoticeKind, data: { followThrough: notice } } }, context);
+    const entry = { kind: followNoticeKind, data: { followThrough: notice } };
+    if (options.keepRead !== true) await conversation.submit({ type: "write", requestId: crypto.randomUUID(), entry }, context);
+    else {
+      await conversation.commit(async tx => {
+        // What the person can see, as the chat's unread mark counts it: a summary or a reset placed after they read the chat is nothing new.
+        const hidden = (record: { kind: string }) => record.kind === "pi.compaction" || record.kind === "pi.reset";
+        const shown = (await tx.scanEntries({ conversationId: id as ConversationId }, 8)).items.find(record => !hidden(record));
+        const read = await tx.doc(ConversationReadState, id as ConversationId);
+        const wasRead = !shown || (read.lastReadEntryID ?? -1) >= shown.id;
+        const appended = await tx.appendEntry(id as ConversationId, entry);
+        if (wasRead) read.lastReadEntryID = appended.id;
+      }, context);
+    }
     this.changed(id);
   }
 
