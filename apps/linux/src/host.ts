@@ -5,7 +5,9 @@ import { Logger } from "./logs";
 import { Providers, customProviderID, localMachines, machinePrefix, withSendTimes, withoutMachine } from "./providers";
 import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
-import { providerSignInEnabled } from "./config";
+import { modelUsageEnabled, providerSignInEnabled } from "./config";
+import { UsageLedger } from "./model-usage";
+import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
 import { Notifications, noticeText, preview, type Notice } from "./notifications";
 import { Inbox } from "./inbox";
@@ -98,6 +100,8 @@ export class Host {
   readonly paths: HostPaths;
   readonly logs: Logger;
   readonly providers: Providers;
+  /** Decision 0090 (`OPENOX_MODEL_USAGE`): what this computer counted of each connection's and model's replies. */
+  usage?: UsageLedger;
   readonly devices: Devices;
   readonly hostID: string;
   readonly version: string;
@@ -189,6 +193,10 @@ export class Host {
     const devices = await Devices.open(paths);
     if (localHostEntryEnabled()) await devices.ensureLocal(process.platform === "darwin" ? "This Mac (Host)" : "This computer (Host)");
     const host = new Host(options, paths, logs, settings, providers, devices);
+    if (modelUsageEnabled()) {
+      host.usage = await UsageLedger.open(join(paths.data, "model-usage.json"), hostTimeZone, error => logs.warning("usage", describe(error)));
+      providers.counting(message => host.usage?.record(message));
+    }
     // Decision 0064: with the app shell, the Mac app's bridge also brings the Mac's sleep notice and its Keep awake switch.
     if (remoteControlEnabled() || computerUseEnabled() || appShellEnabled() && process.platform === "darwin") host.computer = await Computer.open(host, paths.data);
     else await Computer.close(paths.data);
@@ -684,6 +692,7 @@ export class Host {
     this.dataControls.close();
     await this.profile?.close();
     await this.browser?.shutdown();
+    await this.usage?.flush();
     await this.logs.flush();
   }
 }

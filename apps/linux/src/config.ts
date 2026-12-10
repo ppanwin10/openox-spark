@@ -61,6 +61,8 @@ export const providerSignInEnabled = () => process.env.OPENOX_PROVIDER_SIGNIN ==
 export const copilotSignInEnabled = () => providerSignInEnabled() && process.env.OPENOX_COPILOT_SIGNIN === "1";
 /** Decision 0090: one model picker that groups by connection and maker, with a Reasoning control that offers only the levels each model supports. */
 export const modelChoiceEnabled = () => process.env.OPENOX_MODEL_CHOICE === "1";
+/** Decision 0090: this computer counts the tokens each connection and model reports, and a Usage page shows them. */
+export const modelUsageEnabled = () => process.env.OPENOX_MODEL_USAGE === "1";
 /** Decision 0060: open pages learn the Host's web build and reload into a newer one at a safe moment. */
 export const clientRefreshEnabled = () => process.env.OPENOX_CLIENT_REFRESH === "1";
 /** Decision 0042: the Host machine has its own fixed, non-revocable entry. */

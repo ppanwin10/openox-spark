@@ -1,4 +1,4 @@
-import { clampThinkingLevel, createProvider, getSupportedThinkingLevels, type Credential, type CredentialInfo, type CredentialStore, type Context, type Message, type Model, type Models, type Api, type MutableModels, type Provider } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, createProvider, getSupportedThinkingLevels, type AssistantMessage, type Credential, type CredentialInfo, type CredentialStore, type Context, type Message, type Model, type Models, type Api, type MutableModels, type Provider } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { dirname, join } from "node:path";
@@ -6,7 +6,7 @@ import { lstatSync } from "node:fs";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { OxError, type ModelChoice } from "@openox/agent/linux";
-import { copilotSignInEnabled, modelChoiceEnabled, providerSignInEnabled, readJSON, writeJSON, type HostSettings, type LocalMachine } from "./config";
+import { copilotSignInEnabled, modelChoiceEnabled, modelUsageEnabled, providerSignInEnabled, readJSON, writeJSON, type HostSettings, type LocalMachine } from "./config";
 import { definitionProvider, hostSupport, validateDefinition, type ProviderDefinition } from "./vm/models-definitions";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 
@@ -100,6 +100,21 @@ export function withSendTimes<T extends Models>(models: T): T {
     return (model: Model<Api>, context: Context, ...rest: unknown[]) => {
       const prefix = sentAt(hostTimeZone());
       return value.call(target, model, { ...context, messages: context.messages.map(message => stamped(message, prefix)) }, ...rest);
+    };
+  } });
+}
+
+/** Decision 0090: every request the Host makes through its one Models object is counted when it returns its message, whoever asked (a chat, a background run, a provider function). */
+export function withUsage<T extends Models>(models: T, count: (message: AssistantMessage) => void): T {
+  const counted = (message: AssistantMessage) => { try { count(message); } catch {} return message; };
+  return new Proxy(models, { get(target, key) {
+    const value = Reflect.get(target, key, target);
+    if (typeof value !== "function") return value;
+    if (!requests.has(key)) return value.bind(target);
+    return (...args: unknown[]) => {
+      const result = value.apply(target, args);
+      if (typeof result?.result === "function") { void Promise.resolve(result.result()).then(counted, () => {}); return result; }
+      return typeof result?.then === "function" ? result.then(counted) : result;
     };
   } });
 }
@@ -244,12 +259,17 @@ export class Providers {
   private builtins: ReadonlyMap<string, Provider>;
   private saved = new Map<string, ProviderDefinition>();
   private definitionsPath = "";
+  private counted: ((message: AssistantMessage) => void) | undefined;
 
   private constructor(credentials: FileCredentials) {
     this.credentials = credentials;
-    this.models = builtinModels({ credentials, authContext: { env: async () => undefined, fileExists: async path => credentials.adcFileExists(path) } });
-    this.builtins = new Map(this.models.getProviders().map(provider => [provider.id, provider]));
+    const models = builtinModels({ credentials, authContext: { env: async () => undefined, fileExists: async path => credentials.adcFileExists(path) } });
+    this.models = modelUsageEnabled() ? withUsage(models, message => this.counted?.(message)) : models;
+    this.builtins = new Map(models.getProviders().map(provider => [provider.id, provider]));
   }
+
+  /** Decision 0090: where each request's reply is counted (the Host's usage ledger). */
+  counting(record: ((message: AssistantMessage) => void) | undefined) { this.counted = record; }
 
   static async open(path: string, machines: readonly LocalMachine[] = [], options: { vertexADC?: boolean } = {}) {
     const credentials = new FileCredentials(path, options.vertexADC ? join(dirname(path), "google-adc", "application_default_credentials.json") : undefined);

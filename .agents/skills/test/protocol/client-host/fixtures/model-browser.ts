@@ -12,8 +12,8 @@ export type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: strin
 export type Fixture = {
   host: Host; origin: string; mac: string; phone: string; opened: string[]; hits: { url: string; method: string; body: string }[];
   on(url: string, handler: Handler): void;
-  api(path: string, method?: string, body?: unknown): Promise<Response>;
-  json<T = any>(path: string, method?: string, body?: unknown): Promise<T>;
+  api(path: string, method?: string, body?: unknown, headers?: Record<string, string>): Promise<Response>;
+  json<T = any>(path: string, method?: string, body?: unknown, headers?: Record<string, string>): Promise<T>;
   open(cookie: string, width: number, options?: OpenOptions): Promise<Page>;
   browse(link: string, extra?: Record<string, string>): Promise<Response>;
   until<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T>;
@@ -47,10 +47,10 @@ export async function fixture(work: (fixture: Fixture) => Promise<void>, extra: 
     await start();
     const origin = `http://127.0.0.1:${server!.port}`;
     const { token } = await host!.devices.add("Fixture reader", "cli");
-    const api = (path: string, method = "GET", body?: unknown) => native(`${origin}${path}`, { method,
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    const json = async <T,>(path: string, method = "GET", body?: unknown) => {
-      const response = await api(path, method, body);
+    const api = (path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) => native(`${origin}${path}`, { method,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const json = async <T,>(path: string, method = "GET", body?: unknown, headers?: Record<string, string>) => {
+      const response = await api(path, method, body, headers);
       if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status}: ${await response.text()}`);
       return await response.json() as T;
     };

@@ -5,6 +5,7 @@ import { h, icon, type IconName } from "./dom";
 import { appShellOn, dragToClose, slideAway } from "./app-shell";
 import { hostText, languagePreference, locale, spacedLatin, t, type StringKey } from "./i18n";
 import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
+import { usageLink, usagePage } from "./model-usage";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
 import { webSearchSettings } from "./web-search";
@@ -31,6 +32,8 @@ export type Settings = { host: { id: string; version: string; platform?: string 
   providerSignIn?: boolean;
   /** Decision 0090: one model picker with a Reasoning control, grouped by connection and maker. */
   modelChoice?: boolean;
+  /** Decision 0090: this computer counts what each connection and model reports, and Models and General open a Usage page. */
+  modelUsage?: boolean;
   /** Decision 0062: the app shell's Tabs and the rest, kept on the Host (null before the first one). */
   appNavigation?: { tabs: string[]; others: string[] } | null;
   features?: { /** Decision 0082: This iPhone's own core. */ phone?: boolean; /** Decision 0085: an away space's core, and the computer it stands in for. */ away?: AwaySpace; /** Decision 0083: other devices' OpenOx can join this computer. */ combine?: boolean; folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; /** Decision 0088. */ simpleComputerPage?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean } };
@@ -237,6 +240,7 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
   permissionView = { level: "root" };
   serviceView = null;
   deviceView = null;
+  usageFrom = null;
   void loadSummaries();
   if (!dialog) {
     const own: HTMLDialogElement = h("dialog", { className: "settings-dialog", "aria-label": t("settings"), "data-testid": "settings", "data-kit": "sheet" });
@@ -342,11 +346,18 @@ function render() {
 
 // Sub-pages that belong to a page other than General (rich pages).
 const subPageParents: Partial<Record<SettingsTab, SettingsTab>> = { websearch: "browser", shopping: "browser", voiceinput: "voice" };
+/** Decision 0090: the Usage page is a view of Models; the tab it was opened from (Models or General) is where Back returns to. */
+let usageFrom: SettingsTab | null = null;
+async function usageView(target: HTMLElement, settings: Settings, live: () => boolean) {
+  heading(t("usageTitle"), true);
+  const nodes = await usagePage({ settings, live, rerender: () => void renderBody() });
+  if (nodes && live()) swap(target, ...nodes);
+}
 function tabButton(id: SettingsTab) {
   const parent = current && richSettings() ? subPageParents[current] : undefined;
   const selected = id === current || id === parent || museSettings() && id === "general" && advanced(current) && !parent;
   return h("button", { type: "button", className: "settings-tab", "aria-current": selected ? "page" : null, "aria-selected": String(selected), "data-testid": `settings-tab-${id}`,
-    onclick: () => { permissionAdvanced = false; permissionView = { level: "root" }; serviceView = null; deviceView = null; voiceList = false; host.show(id); } }, icon(museSettings() ? museIcons[id] ?? tabs[id].icon : tabs[id].icon, 18), h("span", {}, tabLabel(id)),
+    onclick: () => { permissionAdvanced = false; permissionView = { level: "root" }; serviceView = null; deviceView = null; voiceList = false; usageFrom = null; host.show(id); } }, icon(museSettings() ? museIcons[id] ?? tabs[id].icon : tabs[id].icon, 18), h("span", {}, tabLabel(id)),
     h("span", { className: "settings-tab-value", "data-tab-value": id }, summaries[id] ?? ""), h("span", { className: "chevron" }, icon("chevron", 16)));
 }
 
@@ -486,6 +497,7 @@ function museGeneral(target: HTMLElement, settings: Settings, live: () => boolea
     // Decision 0082: on This iPhone, browser notifications and repositories need a computer.
     richSettings() && !phone ? group(null, drill(t("notificationsThisDevice"), "", () => openNotifications(), "notifications-row")) : null,
     group(t("museAdvanced"), drill(t("models"), phone ? phoneModelLabel(settings) : settings.defaultModel?.modelId ?? "", () => host.show("models"), "muse-advanced-models"),
+      settings.modelUsage ? drill(t("usageTitle"), "", () => { host.show("models"); usageFrom = "general"; void renderBody(); }, "muse-advanced-usage") : null,
       drill(t(phone ? "whereRunsTitle" : "hostConnections"), "", () => host.show("connections"), "muse-advanced-host"),
       drill(t("settingsProfile"), "", () => host.show("profile"), "muse-advanced-profile"),
       phone ? null : drill(t("repositories"), "", () => host.show("repositories"), "muse-advanced-repositories"),
@@ -1230,8 +1242,9 @@ async function modelDoors(target: HTMLElement, settings: Settings, live: () => b
     node.dataset.testid = testID;
     return node;
   };
+  const usageNode = settings.modelUsage ? usageLink(() => { usageFrom = "models"; void renderBody(); }) : null;
   swap(target, ...order(connected.length ? null : h("p", { className: "settings-intro", "data-testid": "doors-start" }, t("doorsStart")), defaults,
-    connected.length ? group(t("doorsConnected"), ...connected) : null,
+    connected.length ? group(t("doorsConnected"), ...connected, usageNode) : usageNode ? group(null, usageNode) : null,
     h("h3", { className: "doors-title", "data-testid": "doors-add" }, t("doorsAdd")),
     doorGroup(t("doorAccount"), "door-account", ...accountRows), doorGroup(t("doorKey"), "door-key", ...keyRows, moreRow),
     computer, group(t(rich ? "localFeaturesShort" : "localFeatures"), ...featureRowsOf(served.media, rich))));
@@ -1239,6 +1252,10 @@ async function modelDoors(target: HTMLElement, settings: Settings, live: () => b
 }
 
 async function models(target: HTMLElement, settings: Settings, live: () => boolean) {
+  if (settings.modelUsage) {
+    if (usageFrom !== null) return usageView(target, settings, live);
+    heading(tabLabel("models"), false);
+  }
   const guarded = museSettings();
   const valid = () => !guarded || body === target && !!dialog?.open && current === "models" && host.settings()?.profile.id === settings.profile.id && host.settings()?.contentEpoch === settings.contentEpoch;
   // Settings design: on rich pages the scope is a short footer line, not an intro paragraph.
@@ -1269,6 +1286,7 @@ async function models(target: HTMLElement, settings: Settings, live: () => boole
   const pair = rich ? row({ title: t("pairMachine"), description: t("pairMachineShort"), control: button(t("add"), "machine-pair", () => void pairDialog(valid)) })
     : h("div", { className: "setting-actions" }, h("button", { type: "button", className: "button secondary small", "data-testid": "machine-pair", onclick: () => void pairDialog(valid) },
       icon("plus", 16), h("span", {}, t("pairMachine"))));
+  const usageGroup = settings.modelUsage ? group(null, usageLink(() => { usageFrom = "models"; void renderBody(); })) : null;
   const layout = (...groups: (Node | null)[]) => rich ? [start, ...groups, scope()] : [scope(), ...groups];
   // Decision 0082: on This iPhone, the app's sheet chooses the model (it has Apple's on-device model); no model servers or media features to show.
   if (settings.features?.phone) {
@@ -1279,14 +1297,14 @@ async function models(target: HTMLElement, settings: Settings, live: () => boole
     return;
   }
   if (settings.providerSignIn) { await modelDoors(target, settings, live, valid, rich, defaults, scope); return; }
-  if (!target.querySelector(".settings-group")) swap(target, ...layout(defaults, group(t("localMachines"), row({ title: "…", muted: true }), pair), providers));
+  if (!target.querySelector(".settings-group")) swap(target, ...layout(defaults, group(t("localMachines"), row({ title: "…", muted: true }), pair), providers, usageGroup));
   const served = await api<Served>("/api/settings/models");
   if (!live()) return;
   const machines = served.machines.flatMap(machine => machineRows(machine, settings, valid));
   const featureRows = featureRowsOf(served.media, rich);
   const empty = rich ? [] : [row({ title: t("noMachines"), description: t("noMachinesBody"), muted: true, testID: "machines-empty" })];
   swap(target, ...layout(defaults, group(t("localMachines"), ...(machines.length ? machines : empty), pair),
-    group(t(rich ? "localFeaturesShort" : "localFeatures"), ...featureRows), rich ? providersRich() : providers));
+    group(t(rich ? "localFeaturesShort" : "localFeatures"), ...featureRows), rich ? providersRich() : providers, usageGroup));
 }
 
 async function profile(target: HTMLElement, settings: Settings, live: () => boolean) {
@@ -1395,6 +1413,7 @@ function drill(title: string, value: string, open: () => void, testID: string) {
 }
 
 function goBack() {
+  if (usageFrom !== null && current === "models") { const from = usageFrom; usageFrom = null; if (from === "models") void renderBody(); else host.show(from); return; }
   if (current === "browser") return host.show(null);
   if (richSettings() && current === "data" && dataPage?.back()) return;
   if (richSettings() && (current === "websearch" || current === "shopping")) return host.show("browser");

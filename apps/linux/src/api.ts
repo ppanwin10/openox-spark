@@ -5,6 +5,7 @@ import type { Host } from "./host";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
+import { periods, type Period } from "./model-usage";
 import { machineURL } from "./host";
 import { HTTPError, json, payload, bodyBytes, bodyChunks } from "./http";
 import { pagesRoute } from "./pages";
@@ -229,6 +230,7 @@ async function settings(host: Host) {
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
+    ...(host.usage ? { modelUsage: true } : {}),
     defaultModel: host.defaultModel() ?? null, providers: host.providers.catalog(), custom: host.settings.custom ?? null,
     customKey: host.providers.hasKey(customProviderID),
     machines: localMachines(host.settings).map(machine => ({ id: machine.id, name: machine.name ?? null, baseUrl: machine.baseUrl, models: machine.models, images: !!machine.images,
@@ -547,6 +549,14 @@ async function settingsRoute(host: Host, request: Request, parts: string[], owne
     return json({ appNavigation: host.settings.appNavigation });
   }
   if (parts[0] === "models" && parts.length === 1 && method === "GET") return json(await host.servedModels());
+  if (parts[0] === "usage" && parts.length === 1 && host.usage) {
+    if (method === "GET") {
+      const period = new URL(request.url).searchParams.get("period") ?? "all";
+      if (!(periods as readonly string[]).includes(period)) throw new HTTPError(400, "Choose today, week, month or all.");
+      return json(host.usage.summary(period as Period));
+    }
+    if (method === "DELETE") { await host.usage.clear(); return json(host.usage.summary("all")); }
+  }
   if (parts[0] === "default-model" && method === "PUT") {
     await host.updateSettings({ defaultModel: host.providers.choose(await payload(request), host.settings.defaultModel) });
     return json(await settings(host));

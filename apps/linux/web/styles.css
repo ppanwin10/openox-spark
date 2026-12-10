@@ -3785,4 +3785,7 @@ button.away-banner-text { cursor: pointer; }
 .model-row > svg { flex: none; color: var(--focus); }
 .model-showall { display: block; width: 100%; margin: 4px 0 0; padding: 10px 4px; border: 0; background: none; color: var(--focus); font: 500 14px/20px var(--font); text-align: left; cursor: pointer; }
 .model-picker .model-empty { margin: 16px 4px; color: var(--text-secondary); text-align: center; }
+/* Decision 0090: the Usage page's period buttons. */
+.usage-periods { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.usage-total .setting-title { font-weight: 600; }
 

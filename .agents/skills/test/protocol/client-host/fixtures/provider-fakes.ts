@@ -5,9 +5,13 @@ export type Hit = { method: string; url: string; headers: Headers; body: string 
 export type Handler = (hit: Hit) => Response | Promise<Response>;
 
 export const native = globalThis.fetch;
-const chunk = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
+export const chunk = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
   choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
-export const completions = (text: string) => new Response(chunk({ role: "assistant", content: text }) + chunk({}, "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+/** What an OpenAI-compatible server reports in the usage chunk of a stream (decision 0090: only this is counted). */
+export type Reported = { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; completion_tokens_details?: { reasoning_tokens?: number } };
+export const usageChunk = (usage: Reported) => `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [], usage })}\n\n`;
+export const completions = (text: string, usage?: Reported) => new Response(chunk({ role: "assistant", content: text }) + chunk({}, "stop") + (usage ? usageChunk(usage) : "") + "data: [DONE]\n\n",
+  { headers: { "content-type": "text/event-stream" } });
 export const responses = (text: string) => {
   const message = (status: string) => ({ type: "message", id: "msg_1", status, role: "assistant", content: status === "completed" ? [{ type: "output_text", text, annotations: [] }] : [] });
   const events = [
