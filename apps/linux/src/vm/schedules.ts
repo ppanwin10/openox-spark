@@ -232,6 +232,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   const profileId = () => context.settings().profile.id;
   /** The routines whose chat was in use at their time, by when they first waited. */
   const postponed = new Map<string, number>();
+  /** When the person last turned each routine on, since this Host started: three failures in a row stop a routine only if they came after it. */
+  const enabledSince = new Map<string, number>();
   const live = (schedule: Schedule | undefined) => !!schedule && (schedule.state === "active" || schedule.state === "running");
   /** Turning a task on from the person's own page is their consent for it to run by itself, unless they have made a rule of their own for it. */
   const consent = async (id: string) => {
@@ -244,7 +246,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     return { kind, name: routineName[kind], enabled, time: daily ? timeOf(daily.hour, daily.minute) : chosen.time ?? defaultRoutineTime, timeZone: daily?.timeZone ?? hostTimeZone(),
       city: chosen.city ?? null, language: chosen.language ?? "en", scheduleId: schedule?.id ?? null, conversationId: schedule?.conversationId ?? null,
       nextFireAt: enabled ? schedule!.nextFireAt : null, lastRunAt: schedule?.lastRunAt ?? null, lastOutcome: schedule?.lastOutcome?.kind ?? null,
-      lastError: schedule?.lastOutcome?.kind === "failed" ? schedule.lastOutcome.message : null, waiting: postponed.has(id) };
+      lastError: schedule?.lastOutcome?.kind === "failed" ? schedule.lastOutcome.message : null, waiting: enabled && postponed.has(id) };
   };
   /** Changes to a routine are applied one after another: each starts from what the one before saved, so two sent together (one page's time and city, or two devices) all stay. */
   let routineWrites: Promise<unknown> = Promise.resolve();
@@ -253,6 +255,19 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     routineWrites = done.catch(() => undefined);
     return done;
   };
+  /** Decision 0094: a routine keeps its time of day in the Host's own time zone, so when the Host's zone changes (a laptop that travelled, then started again) the time of day moves with it. */
+  async function alignRoutines() {
+    const zone = hostTimeZone();
+    for (const kind of routineKinds) {
+      const schedule = store.get(routineId(profileId(), kind));
+      if (!schedule || schedule.state === "running" || schedule.recurrence.type !== "daily" || schedule.recurrence.timeZone === zone) continue;
+      try {
+        await store.update(schedule.id, { name: schedule.name, prompt: schedule.prompt, condition: schedule.condition, deadline: schedule.deadline, recurrence: { ...schedule.recurrence, timeZone: zone } }, Date.now());
+        postponed.delete(schedule.id);
+        context.logs.info("schedules", `routine ${kind} moved to the Host's time zone ${zone}`);
+      } catch (error) { log(error); }
+    }
+  }
   async function putRoutine(kind: RoutineKind, body: Record<string, unknown>) {
     if (!isObject(body) || Object.keys(body).some(key => !["enabled", "time", "city", "language"].includes(key)) || body.enabled !== undefined && typeof body.enabled !== "boolean") {
       throw new HTTPError(400, "Send enabled, time, city and language.");
@@ -260,11 +275,15 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     if (body.time !== undefined && !parseTime(body.time)) throw new HTTPError(400, "Choose a time such as 07:30.");
     if (body.city !== undefined && body.city !== null && body.city !== "" && !validCity(body.city)) throw new HTTPError(400, "Enter a place name, such as Portland or Lisbon, Portugal.");
     if (body.language !== undefined && body.language !== "en" && body.language !== "zh-Hans") throw new HTTPError(400, "Choose English or Chinese.");
-    const id = routineId(profileId(), kind), current = store.get(id), chosen = { ...context.settings().routines?.[kind] };
+    const id = routineId(profileId(), kind), current = store.get(id), previous = context.settings().routines?.[kind] ?? {}, chosen = { ...previous };
+    // The time the page shows is the schedule's own (the Scheduled page can change it too), so that is what a change is measured against.
+    const shown = current?.recurrence.type === "daily" ? timeOf(current.recurrence.hour, current.recurrence.minute) : previous.time ?? defaultRoutineTime;
+    if (current?.recurrence.type === "daily") chosen.time = shown;
     if (body.time !== undefined) chosen.time = body.time as string;
     if (body.city !== undefined) { const city = typeof body.city === "string" ? body.city.trim() : ""; if (city) chosen.city = city; else delete chosen.city; }
     if (body.language !== undefined) chosen.language = body.language as RoutineLanguage;
     const enabled = typeof body.enabled === "boolean" ? body.enabled : live(current);
+    const timeChanged = body.time !== undefined && body.time !== shown, promptChanged = (chosen.city ?? null) !== (previous.city ?? null) || (chosen.language ?? "en") !== (previous.language ?? "en");
     const at = parseTime(chosen.time ?? defaultRoutineTime)!;
     const recurrence: Recurrence = { type: "daily", hour: at.hour, minute: at.minute, timeZone: hostTimeZone() };
     const prompt = morningNotePrompt({ ...chosen.city ? { city: chosen.city } : {}, language: chosen.language ?? "en" });
@@ -274,9 +293,19 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       const choice = context.defaultModel(), main = await context.profile().mainConversation(choice ? { createWith: choice } : {});
       if (main.id === null) throw new HTTPError(400, "Choose a default model in Settings so the note can be written.");
       await store.create({ name: routineName[kind], prompt, services: [], condition: null, deadline: null, conversationId: main.id, recurrence }, Date.now(), { key: `routine:${kind}:${crypto.randomUUID()}`, enabled: true, id });
+      postponed.delete(id);
+      enabledSince.set(id, Date.now());
     } else {
-      await store.update(id, { name: routineName[kind], prompt, condition: null, deadline: null, recurrence }, Date.now());
-      if (live(store.get(id)) !== enabled) await store.setEnabled(id, enabled, Date.now());
+      // Only what changed is written: a time or words the person set on the Scheduled page stay until Settings changes them, and a save that changes nothing leaves a wait for the chat alone.
+      if (timeChanged || promptChanged) {
+        await store.update(id, { name: routineName[kind], prompt: promptChanged ? prompt : current.prompt, condition: null, deadline: null, recurrence: timeChanged ? recurrence : current.recurrence }, Date.now(), !timeChanged);
+        if (timeChanged) postponed.delete(id);
+      }
+      if (live(store.get(id)) !== enabled) {
+        await store.setEnabled(id, enabled, Date.now());
+        postponed.delete(id);
+        if (enabled) enabledSince.set(id, Date.now());
+      }
     }
     if (enabled) await consent(id);
     await context.updateSettings({ routines: { ...context.settings().routines, [kind]: chosen } });
@@ -476,7 +505,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     }
   }
 
-  async function execute(schedule: Schedule, token: string): Promise<{ outcome: ScheduleOutcome; conversationId?: number; detached?: true }> {
+  async function execute(schedule: Schedule, token: string): Promise<{ outcome: ScheduleOutcome; conversationId?: number; detached?: true; busy?: true }> {
     const profile = context.profile();
     let conversationId: number | undefined;
     if (following(schedule)) {
@@ -500,7 +529,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       if (schedule.conversationId !== null) {
         if (!await profile.summary(schedule.conversationId).then(() => true, () => false)) return { outcome: failed("The schedule's conversation is unavailable.") };
         conversationId = schedule.conversationId;
-        if (profile.busy(conversationId) || runs.has(conversationId)) return { outcome: failed("The schedule's conversation is busy. Resume the schedule when it is ready."), conversationId };
+        if (profile.busy(conversationId) || runs.has(conversationId)) return { outcome: failed("The schedule's conversation is busy. Resume the schedule when it is ready."), conversationId, busy: true };
       } else {
         const choice = schedule.goal?.model ?? context.defaultModel();
         if (!choice) return { outcome: failed("Choose a default model in Settings so this schedule can run.") };
@@ -550,17 +579,24 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       let token: string;
       try { token = await store.claim(due.id, Date.now()); }
       catch (error) { active = undefined; log(error); continue; }
-      const { outcome, conversationId, detached } = await execute(store.get(due.id) ?? due, token);
+      const { outcome, conversationId, detached, busy } = await execute(store.get(due.id) ?? due, token);
       active = undefined;
       if (closed) return;
       if (detached) continue;
-      const at = Date.now(), ran = store.get(due.id);
+      // Decision 0094: a message that landed after the routine's chat was looked at still means the chat is in use: it waits again, as at the first look, rather than fail.
+      if (busy && routine) {
+        postponed.set(due.id, postponed.get(due.id) ?? Date.now());
+        await store.release(due.id, token, Date.now() + routineRetryMs()).catch(log);
+        continue;
+      }
+      const at = Date.now(), ran = store.get(due.id), mine = ran?.state === "running" && ran.token === token;
       const gap = followThroughUntilDoneEnabled() && following(ran) && at - ran!.createdAt > followLimits.slowAfter ? followLimits.slowGap : 0;
       await store.record(due.id, token, outcome, conversationId ?? null, at, gap, asleepAt).catch(log);
       context.logs.info("schedules", `run id=${due.id} conversation=${conversationId ?? "none"} outcome=${outcome.kind}`);
-      // Decision 0094: one failed note does not turn the routine off; it tries again tomorrow, unless the last three all failed.
-      const recent = (store.get(due.id)?.runs ?? []).slice(0, 3);
-      if (routine && outcome.kind === "failed" && store.get(due.id)?.state === "paused" && !(recent.length === 3 && recent.every(run => run.outcome === "failed"))) await store.setEnabled(due.id, true, Date.now()).catch(log);
+      // Decision 0094: one note that failed or was stopped does not turn the routine off; it tries again tomorrow, unless the last three since the person turned it on all failed.
+      // A routine the person paused meanwhile stays paused.
+      const since = enabledSince.get(due.id) ?? 0, recent = (store.get(due.id)?.runs ?? []).filter(run => run.at >= since).slice(0, 3);
+      if (routine && mine && outcome.kind !== "succeeded" && store.get(due.id)?.state === "paused" && !(recent.length === 3 && recent.every(run => run.outcome === "failed"))) await store.setEnabled(due.id, true, Date.now()).catch(log);
       const recorded = store.get(due.id);
       if (following(recorded) && outcome.kind === "failed") { await tell(recorded!, { kind: "failed", message: outcome.message }); continue; }
       if (following(recorded) && recorded!.state === "expired") { await tell(recorded!, { kind: "expired" }); continue; }
@@ -575,6 +611,11 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
 
   async function update() {
     if (!started || closed || store.failure || context.contentBlocked?.()) return;
+    if (proactiveMessagesEnabled()) {
+      await alignRoutines();
+      // A wait belongs to a routine that is still on and waiting; one that was turned off, deleted or changed by any route is not waiting any more.
+      for (const id of [...postponed.keys()]) if (store.get(id)?.state !== "active") postponed.delete(id);
+    }
     const expiring = store.list().filter(schedule => following(schedule) && schedule.state === "active" && schedule.deadline !== null && schedule.deadline <= Date.now());
     await store.expire(Date.now()).catch(log);
     for (const schedule of expiring) if (store.get(schedule.id)?.state === "expired") await tell(schedule, { kind: "expired" });
@@ -923,6 +964,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
           }
           if (parts.length === 2 && parts[1] === "run" && request.method === "POST") {
             relayed();
+            postponed.delete(id);
             await store.fireNow(id, Date.now());
             context.logs.info("schedules", `run now id=${id} by=web`);
             void refresh();
@@ -933,6 +975,9 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
             const body = await payload<{ enabled?: unknown }>(request);
             if (typeof body.enabled !== "boolean") throw new HTTPError(400, "Expected enabled: true or false");
             const updated = await store.setEnabled(id, body.enabled, Date.now());
+            // Decision 0094: a task switched on or off by the person starts any wait for its chat afresh; a routine's failures count from now.
+            postponed.delete(id);
+            if (body.enabled && routineKindOf(profileId(), id)) enabledSince.set(id, Date.now());
             if (proactiveMessagesEnabled() && body.enabled) await consent(id);
             context.logs.info("schedules", `enable id=${id} enabled=${body.enabled} by=web`);
             void refresh();
@@ -941,6 +986,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
           if (parts.length === 1 && request.method === "PATCH") {
             relayed();
             const updated = await store.update(id, editOf(await payload<Record<string, unknown>>(request)), Date.now());
+            postponed.delete(id);
             context.logs.info("schedules", `edit id=${id} frequency=${updated.recurrence.type} conditional=${updated.condition !== null} by=web`);
             void refresh();
             return json(row(updated));
@@ -948,6 +994,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
           if (parts.length === 1 && request.method === "DELETE") {
             owned(id);
             await store.delete(id);
+            postponed.delete(id);
             context.logs.info("schedules", `delete id=${id} by=web`);
             void refresh();
             return json({ deleted: true });
@@ -971,6 +1018,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
           if (parts.length === 2 && parts[1] === "run" && request.method === "POST") {
             const id = routineId(profileId(), kind);
             if (store.get(id)?.state !== "active") throw new HTTPError(409, "Turn it on first; one is being written if it is already on.");
+            postponed.delete(id);
             await store.fireNow(id, Date.now());
             context.logs.info("schedules", `routine ${kind} run now by=web`);
             void refresh();
@@ -985,8 +1033,11 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       follows.spent = spend;
       try {
         await store.load();
+        // Decision 0094: a note that was being written when the Host stopped is paused with the rest, as interrupted; the routine is put back, for tomorrow.
+        const unfinished = proactiveMessagesEnabled() ? routineKinds.map(kind => routineId(profileId(), kind)).filter(id => store.get(id)?.state === "running") : [];
         const recovered = await store.recover(followThroughEnabled());
         if (recovered) context.logs.warning("schedules", `recovered ${recovered} interrupted scheduled check(s)`);
+        for (const id of unfinished) if (store.get(id)?.state === "paused") await store.setEnabled(id, true, Date.now());
         for (const schedule of store.list()) {
           if (!following(schedule) || schedule.state !== "paused" || !schedule.followThrough!.finishing) continue;
           await tell(schedule, { kind: "interrupted" });

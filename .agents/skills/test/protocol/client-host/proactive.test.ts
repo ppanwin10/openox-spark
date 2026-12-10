@@ -4,7 +4,7 @@ import { fixture, type Fixture } from "./fixtures/model-browser";
 import { chunk, completions, type Hit } from "./fixtures/provider-fakes";
 import { Approvals } from "../../../../../apps/linux/src/vm/approvals";
 
-// Decision 0094: the agent's own messages (PM-01–PM-11, Host). Isolated Hosts in one process with a fake provider as the scripted model;
+// Decision 0094: the agent's own messages (PM-01–PM-14, Host). Isolated Hosts in one process with a fake provider as the scripted model;
 // scheduled runs go through the real agent loop and the real schedule engine, and the Inbox is read as a client reads it.
 const alone = { browser: false, name: "proactive" };
 const on = { OPENOX_PROACTIVE_MESSAGES: "1", OPENOX_ROUTINE_RETRY_MS: "150", OPENOX_ROUTINE_PATIENCE_MS: "2500" };
@@ -189,6 +189,8 @@ test("PM-04 a change of time, city or language is kept in the schedule and in th
       expect(response.status).toBe(400);
     }
     expect((await f.api("/api/routines/evening-wrap", "PUT", { enabled: true })).status).toBe(404);
+    // Places written in other scripts, and a letter with its accent as a separate mark, are places too.
+    for (const good of ["दिल्ली", "กรุงเทพมหานคร", "Zu\u0308rich", "São Paulo", "東京"]) expect([good, (await f.api("/api/routines/morning-note", "PUT", { city: good })).status]).toEqual([good, 200]);
     expect(await schedules(f)).toHaveLength(1);
   }, on, alone);
 }, 120_000);
@@ -322,5 +324,166 @@ test("PM-09 a note is an Inbox entry the person can read once and it stays read;
     expect(entry.delivery).toMatchObject({ status: "in_app", attempts: {} });
     expect((await f.api(`/api/notifications/${entry.id}/read`, "PUT", {})).status).toBeLessThan(300);
     expect((await notices(f)).find(item => item.id === entry.id)!.readAt).not.toBeNull();
+  }, on, alone);
+}, 60_000);
+
+test("PM-10 a change in Settings while the note waits for its chat keeps the wait and today's note; turning it off, on again or deleting it ends the wait, and the next one starts afresh", async () => {
+  await fixture(async f => {
+    const { requests, say } = await useDeepSeek(f);
+    const main = (await turnOn(f)).conversationId as number;
+    say(held);
+    await f.json(`/api/conversations/${main}/messages`, "POST", { text: "Tell me a long story" });
+    await f.until(() => mainChat(f), value => !!value?.busy);
+    await runNow(f);
+    await f.until(() => note(f), value => value.waiting === true);
+    // A new city and language are not a new time: it goes on waiting for the chat, and the note is still today's.
+    const saved = await turnOn(f, { city: "Lisbon, Portugal", language: "zh-Hans" });
+    expect(saved).toMatchObject({ waiting: true, city: "Lisbon, Portugal", language: "zh-Hans" });
+    expect(saved.nextFireAt - Date.now()).toBeLessThan(10_000);
+    say(() => completions(reply));
+    await f.json(`/api/conversations/${main}/stop`, "POST", {});
+    expect(await wrote(f)).toMatchObject({ lastOutcome: "succeeded", waiting: false });
+    expect(said(requests.at(-1))).toContain("in Simplified Chinese");
+    expect(said(requests.at(-1))).toContain("Lisbon");
+  }, on, alone);
+  await fixture(async f => {
+    const { say } = await useDeepSeek(f);
+    const turned = await turnOn(f), main = turned.conversationId as number;
+    say(held);
+    await f.json(`/api/conversations/${main}/messages`, "POST", { text: "Tell me a long story" });
+    await f.until(() => mainChat(f), value => !!value?.busy);
+    await runNow(f);
+    await f.until(() => note(f), value => value.waiting === true);
+    // Turning it off ends the wait, and the wait of the next time starts afresh: with the old one kept (older than the 2.5 s patience here) the day would be given up at once.
+    expect(await f.json<any>("/api/routines/morning-note", "PUT", { enabled: false })).toMatchObject({ enabled: false, waiting: false });
+    await Bun.sleep(2_800);
+    expect((await turnOn(f)).waiting).toBe(false);
+    await runNow(f);
+    await f.until(() => note(f), value => value.waiting === true);
+    await Bun.sleep(700);
+    expect((await notices(f)).filter(item => item.tag === "routine-morning-note")).toHaveLength(0);
+    expect((await note(f)).waiting).toBe(true);
+    // Deleting it on the Scheduled page ends the wait too, and is not shown as waiting.
+    await f.json(`/api/schedules/${turned.scheduleId}`, "DELETE");
+    expect(await note(f)).toMatchObject({ enabled: false, waiting: false });
+    await f.json(`/api/conversations/${main}/stop`, "POST", {});
+  }, on, alone);
+}, 120_000);
+
+test("PM-11 a note the person stops, or one cut short by a restart, does not turn the routine off; three failures since the person last turned it on do", async () => {
+  await fixture(async f => {
+    const { say } = await useDeepSeek(f);
+    const turned = await turnOn(f), main = turned.conversationId as number;
+    // Stopped by the person in the Main chat: that note is over, tomorrow's is not.
+    say(held);
+    await runNow(f);
+    await f.until(() => mainChat(f), value => !!value?.busy);
+    await f.json(`/api/conversations/${main}/stop`, "POST", {});
+    const stopped = await wrote(f);
+    expect(stopped).toMatchObject({ lastOutcome: "cancelled", enabled: true });
+    expect(stopped.nextFireAt).toBe(turned.nextFireAt);
+    // Cut short by a restart while it is being written: the Host pauses what was running, and puts the routine back. (A run, while it lasts, is written in the file as running; a model
+    // reply held for the restart would never let the Host stop, so the file says it.)
+    const file = join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state/schedules.json");
+    const stored = JSON.parse(await Bun.file(file).text());
+    Object.assign(stored.schedules.find((entry: any) => entry.id === turned.scheduleId), { state: "running", token: "cut-short" });
+    await Bun.write(file, `${JSON.stringify(stored, null, 2)}\n`);
+    await f.restart();
+    const back = await note(f);
+    expect(back).toMatchObject({ enabled: true, scheduleId: turned.scheduleId, lastOutcome: "failed" });
+    expect(back.lastError).toContain("interrupted");
+    // Three failures since the person last turned it on stop it; the failures of an earlier time do not count after they turn it on again.
+    say(refused);
+    let previous = (await note(f)).lastRunAt ?? 0;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await runNow(f);
+      const failed = await wrote(f, previous);
+      previous = failed.lastRunAt;
+      expect([attempt, failed.lastOutcome, failed.enabled]).toEqual([attempt, "failed", attempt < 3]);
+    }
+    expect((await turnOn(f)).enabled).toBe(true);
+    await runNow(f);
+    previous = (await wrote(f, previous)).lastRunAt;
+    expect((await note(f))).toMatchObject({ lastOutcome: "failed", enabled: true });
+    // Turned off by the person while a note is being written: that stays off, whatever the note's end is.
+    say(held);
+    await runNow(f);
+    await f.until(() => mainChat(f), value => !!value?.busy);
+    expect(await f.json<any>("/api/routines/morning-note", "PUT", { enabled: false })).toMatchObject({ enabled: false });
+    await wrote(f, previous);
+    expect(await note(f)).toMatchObject({ enabled: false });
+    await f.json(`/api/conversations/${main}/stop`, "POST", {});
+  }, on, alone);
+}, 150_000);
+
+test("PM-12 a message that lands after the Main chat was looked at still makes the note wait, not fail", async () => {
+  await fixture(async f => {
+    const { say } = await useDeepSeek(f);
+    const main = (await turnOn(f)).conversationId as number;
+    say(held);
+    // The person's message arrives between the engine's look at the chat and its start of the note: at the first time the chat's summary is read after this point.
+    const profile = f.host.profile as any, real = profile.summary.bind(profile);
+    let armed = true;
+    profile.summary = async (id: number) => {
+      if (armed && id === main) {
+        armed = false;
+        await f.json(`/api/conversations/${main}/messages`, "POST", { text: "Tell me a long story" });
+        await f.until(async () => profile.busy(main) as boolean, busy => busy);
+      }
+      return real(id);
+    };
+    await runNow(f);
+    const waiting = await f.until(() => note(f), value => value.waiting === true || !!value.lastOutcome);
+    expect(waiting).toMatchObject({ waiting: true, lastOutcome: null, lastRunAt: null, enabled: true });
+    expect((await notices(f)).filter(item => String(item.tag).startsWith("schedule-"))).toHaveLength(0);
+    // The chat is free again: the note is written, today.
+    say(() => completions(reply));
+    await f.json(`/api/conversations/${main}/stop`, "POST", {});
+    expect(await wrote(f)).toMatchObject({ lastOutcome: "succeeded", waiting: false });
+  }, on, alone);
+}, 60_000);
+
+test("PM-13 when the Host's time zone changes, the note keeps its time of day in the new one", async () => {
+  const saved = process.env.TZ;
+  await fixture(async f => {
+    await useDeepSeek(f);
+    const turned = await turnOn(f);
+    const other = turned.timeZone === "Asia/Tokyo" ? "Europe/Paris" : "Asia/Tokyo";
+    process.env.TZ = other;
+    try {
+      await f.restart();
+      const moved = await f.until(() => note(f), value => value.timeZone === other);
+      expect(moved.timeZone).toBe(other);
+      expect(clock(moved.nextFireAt, other)).toBe("07:30");
+      expect((await schedules(f))[0].recurrence).toMatchObject({ type: "daily", hour: 7, minute: 30, timeZone: other });
+    } finally { if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved; }
+  }, on, alone);
+}, 90_000);
+
+test("PM-14 what the person changed on the Scheduled page stays when Settings saves something else, and a plain switch changes nothing but the switch", async () => {
+  await fixture(async f => {
+    await useDeepSeek(f);
+    const turned = await turnOn(f);
+    // Moved to 08:15 and put in their own words on the Scheduled page.
+    const edited = await f.json<any>(`/api/schedules/${turned.scheduleId}`, "PATCH", { name: "Morning note", prompt: "My own words for the note", condition: null, deadline: null,
+      recurrence: { type: "daily", hour: 8, minute: 15, timeZone: turned.timeZone } });
+    expect(edited.recurrence).toMatchObject({ hour: 8, minute: 15 });
+    expect(await note(f)).toMatchObject({ time: "08:15" });
+    const kept = async () => (await schedules(f))[0];
+    // Settings sends its language with every change; the same values, a switch off and on, change neither the time nor the words.
+    await f.json("/api/routines/morning-note", "PUT", { language: "en", city: "Portland" });
+    expect(await kept()).toMatchObject({ prompt: "My own words for the note", recurrence: { hour: 8, minute: 15 } });
+    await f.json("/api/routines/morning-note", "PUT", { enabled: false, language: "en" });
+    await f.json("/api/routines/morning-note", "PUT", { enabled: true, language: "en" });
+    expect(await kept()).toMatchObject({ state: "active", prompt: "My own words for the note", recurrence: { hour: 8, minute: 15 } });
+    expect(clock((await note(f)).nextFireAt, turned.timeZone)).toBe("08:15");
+    // A new city is a change to the note's words, so they are made again, at the time the page shows.
+    await f.json("/api/routines/morning-note", "PUT", { city: "Lisbon, Portugal", language: "en" });
+    const after = await kept();
+    expect(after.recurrence).toMatchObject({ hour: 8, minute: 15 });
+    expect(after.prompt).toContain("Lisbon");
+    // Settings follows what the page shows: deleted on the Scheduled page, the note reads off at the time it had.
+    await f.json(`/api/schedules/${turned.scheduleId}`, "DELETE");
+    expect(await note(f)).toMatchObject({ enabled: false, time: "08:15", city: "Lisbon, Portugal" });
   }, on, alone);
 }, 60_000);

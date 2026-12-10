@@ -21,8 +21,8 @@ export function parseTime(text: unknown) {
 }
 export const timeOf = (hour: number, minute: number) => `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 
-/** A place name for the weather: letters, numbers and the punctuation a place has, on one line, so it cannot carry an instruction. */
-export const validCity = (text: unknown): text is string => typeof text === "string" && /^[\p{L}\p{N} ,.'’()-]{1,80}$/u.test(text.trim()) && text.trim().length > 0;
+/** A place name for the weather: letters (with their marks), numbers and the punctuation a place has, on one line, so it cannot carry an instruction. */
+export const validCity = (text: unknown): text is string => typeof text === "string" && /^[\p{L}\p{M}\p{N} ,.'’()-]{1,80}$/u.test(text.trim()) && /[\p{L}\p{N}]/u.test(text);
 
 /** What the agent is asked each morning. The date and time zone come with the turn itself; the city is only what the person typed. */
 export function morningNotePrompt(options: { city?: string; language: RoutineLanguage }) {

@@ -214,7 +214,8 @@ export class ScheduleStore {
     });
   }
 
-  update(id: string, edit: ScheduleEdit, now: number) {
+  /** `keepNext`: the time of day is unchanged, so a task that is waiting for its next turn (or for a retry) keeps that turn rather than the next one after it. */
+  update(id: string, edit: ScheduleEdit, now: number, keepNext = false) {
     return this.mutate(async schedules => {
       const schedule = ScheduleStore.find(schedules, id);
       if (schedule.state === "running") throw scheduleErrors.running();
@@ -224,7 +225,7 @@ export class ScheduleStore {
       if (condition !== null && (edit.recurrence.type === "once" || edit.deadline === null)) throw scheduleErrors.conditional();
       const next = nextOccurrence(edit.recurrence, now);
       if (next === undefined || (edit.deadline !== null && edit.deadline <= next)) throw scheduleErrors.future();
-      Object.assign(schedule, { name, prompt, condition, deadline: edit.deadline, recurrence: edit.recurrence, nextFireAt: next,
+      Object.assign(schedule, { name, prompt, condition, deadline: edit.deadline, recurrence: edit.recurrence, nextFireAt: keepNext && schedule.state === "active" && schedule.nextFireAt !== null ? schedule.nextFireAt : next,
         state: schedule.state === "paused" ? "paused" : "active", token: null });
       await this.save(schedules);
       return structuredClone(schedule);
@@ -320,6 +321,16 @@ export class ScheduleStore {
       const schedule = ScheduleStore.find(schedules, id);
       if (schedule.state !== "active") return;
       schedule.nextFireAt = until;
+      await this.save(schedules);
+    });
+  }
+
+  /** Decision 0094: a claimed run that could not start, because its chat was taken in the meantime, is given back to be tried again at `until`; no run is recorded. */
+  release(id: string, token: string, until: number) {
+    return this.mutate(async schedules => {
+      const schedule = schedules.find(entry => entry.id === id);
+      if (!schedule || schedule.state !== "running" || schedule.token !== token) return;
+      Object.assign(schedule, { state: "active", token: null, nextFireAt: until });
       await this.save(schedules);
     });
   }
