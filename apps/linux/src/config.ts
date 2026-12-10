@@ -14,6 +14,8 @@ export interface HostSettings {
   machines?: LocalMachine[];
   connections?: { outside: OutsideConnection | null };
   defaultReminderTime?: string | null;
+  /** Decision 0089: the stable installation ID this Host introduces itself with when an account signs in (OpenAI's agent host ID); made on first use. */
+  providerDeviceId?: string;
   quietDiscovery?: boolean;
   /** Rich pages: the speech voice Read aloud uses (a media-service voice id). */
   speechVoice?: string | null;
@@ -53,6 +55,8 @@ export const macUnlockEnabled = () => computerUseEnabled() && process.env.OPENOX
 export const computerPageEnabled = () => process.env.OPENOX_COMPUTER_PAGE === "1";
 /** Decision 0088: the Computer page from where it's opened: the screen first with a tap to control, plain words, and details under a closed Advanced. */
 export const simpleComputerPageEnabled = () => computerPageEnabled() && process.env.OPENOX_SIMPLE_COMPUTER_PAGE === "1";
+/** Decisions 0087 and 0089: one place to add a model (an account, a key, or a model on this computer); sign-in runs on the Host. */
+export const providerSignInEnabled = () => process.env.OPENOX_PROVIDER_SIGNIN === "1";
 /** Decision 0060: open pages learn the Host's web build and reload into a newer one at a safe moment. */
 export const clientRefreshEnabled = () => process.env.OPENOX_CLIENT_REFRESH === "1";
 /** Decision 0042: the Host machine has its own fixed, non-revocable entry. */

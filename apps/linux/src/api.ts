@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
-import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
+import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { machineURL } from "./host";
@@ -36,6 +36,38 @@ const inline = new Set([...media, ".txt", ".md", ".csv", ".json", ".svg", ".png"
   ".js", ".ts", ".py", ".xml", ".yaml", ".yml", ".log"]);
 
 const problem = (status: number, message: string, code?: string) => json({ error: message, ...(code ? { code } : {}) }, { status });
+
+/** Decision 0089: with the gate on, a Gemini key is checked with Google before it is saved. */
+async function verifyGeminiKey(key: string) {
+  let response: Response;
+  try { response = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", { headers: { "x-goog-api-key": key }, signal: AbortSignal.timeout(8_000) }); }
+  catch { throw new HTTPError(502, "Couldn't reach Google to check the key", "key_unverified"); }
+  if (response.ok) return;
+  if ([400, 401, 403].includes(response.status)) throw new HTTPError(400, "That key wasn't accepted", "key_rejected");
+  throw new HTTPError(502, "Couldn't reach Google to check the key", "key_unverified");
+}
+
+/** Decisions 0087 and 0089: account sign-in, sign-out and the model servers found on this computer; each answers 404 unless the gate is on. */
+async function signInRoute(host: Host, request: Request, parts: string[], owner: string): Promise<Response | undefined> {
+  const method = request.method;
+  if (parts[0] === "local-servers" && parts.length === 1 && method === "GET") return json({ servers: await host.localServers() });
+  if (parts[0] !== "providers" || !parts[1]) return undefined;
+  if (parts.length === 3 && parts[2] === "sign-in" && method === "POST") return json(await host.signIns.start(owner, parts[1]), { status: 201 });
+  if (parts[1] === "sign-in" && parts[2]) {
+    if (parts.length === 3 && method === "GET") return json(host.signIns.get(owner, parts[2]));
+    if (parts.length === 3 && method === "DELETE") return json(host.signIns.cancel(owner, parts[2]));
+    if (parts.length === 4 && parts[3] === "code" && method === "POST") {
+      const body = await payload<{ value?: unknown }>(request);
+      return json(host.signIns.code(owner, parts[2], typeof body.value === "string" ? body.value : ""));
+    }
+  }
+  if (parts.length === 3 && parts[2] === "account" && method === "DELETE") {
+    const revocation = await host.signIns.signOut(parts[1]);
+    if (host.settings.defaultModel?.provider === parts[1] && !host.providers.configured(parts[1])) await host.updateSettings({ defaultModel: undefined });
+    return json({ ...(await settings(host)), revocation });
+  }
+  return undefined;
+}
 function clientTimeZone(request: Request) {
   if (!proactiveAgentEnabled()) return undefined;
   const zone = request.headers.get("x-openox-time-zone");
@@ -195,6 +227,7 @@ async function settings(host: Host) {
       ...(combineEnabled() ? { combine: true } : {}),
       ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
+    ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     defaultModel: host.defaultModel() ?? null, providers: host.providers.catalog(), custom: host.settings.custom ?? null,
     customKey: host.providers.hasKey(customProviderID),
     machines: localMachines(host.settings).map(machine => ({ id: machine.id, name: machine.name ?? null, baseUrl: machine.baseUrl, models: machine.models, images: !!machine.images,
@@ -478,9 +511,13 @@ async function files(host: Host, request: Request, url: URL, parts: string[], de
   throw new HTTPError(404, "Not found");
 }
 
-async function settingsRoute(host: Host, request: Request, parts: string[]) {
+async function settingsRoute(host: Host, request: Request, parts: string[], owner: string) {
   const method = request.method;
   if (parts.length === 0 && method === "GET") return json(await settings(host));
+  if (providerSignInEnabled()) {
+    const handled = await signInRoute(host, request, parts, owner);
+    if (handled) return handled;
+  }
   if (parts.length === 1 && parts[0] === "quiet-discovery" && method === "PUT") {
     if (!quietDiscoveryAvailable()) throw new HTTPError(503, "Quiet discovery is unavailable on this Host.");
     const body = await payload<{ enabled?: unknown }>(request);
@@ -571,6 +608,7 @@ async function settingsRoute(host: Host, request: Request, parts: string[]) {
   if (parts[0] === "providers" && parts[1] && parts[2] === "key") {
     if (method === "PUT") {
       const body = await payload<{ key?: unknown }>(request);
+      if (providerSignInEnabled() && parts[1] === "google" && typeof body.key === "string" && body.key.trim()) await verifyGeminiKey(body.key.trim());
       await host.providers.setKey(parts[1], typeof body.key === "string" ? body.key : "");
     } else if (method === "DELETE") await host.providers.setKey(parts[1], null);
     else throw new HTTPError(405, "Method not allowed");
@@ -778,7 +816,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     if (group === "search") return await host.globalSearch.route(request, url, rest, device.id);
     if (group === "files") return await files(host, request, url, rest, device);
     if (group === "canvas") return await canvas(host, request, rest, device);
-    if (group === "settings") return await settingsRoute(host, request, rest);
+    if (group === "settings") return await settingsRoute(host, request, rest, device.id);
     if (group === "devices") return await devices(host, request, rest, device);
     if (group === "product-image" && !rest.length && request.method === "GET" && assistantVoiceEnabled()) return await productImage(url.searchParams.get("u") ?? "");
     if (group === "pages") return await pagesRoute(host, request, url, rest);

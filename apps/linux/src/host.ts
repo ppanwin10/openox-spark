@@ -3,6 +3,9 @@ import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall,
 import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, localMachines, machinePrefix, withSendTimes, withoutMachine } from "./providers";
+import { SignIns } from "./sign-in";
+import { findLocalServers, normalAddress } from "./local-servers";
+import { providerSignInEnabled } from "./config";
 import { MediaClient } from "./media";
 import { Notifications, noticeText, preview, type Notice } from "./notifications";
 import { Inbox } from "./inbox";
@@ -139,6 +142,8 @@ export class Host {
     if (await child.exited) throw new Error("Could not open the workspace on this computer");
   };
   readonly media = new MediaClient();
+  /** Decisions 0087 and 0089: account sign-in to a model provider, run here and finished on this computer. */
+  readonly signIns: SignIns;
   notifications!: Notifications;
   private inbox?: Inbox;
   readonly pageCalls = new PageCalls({ handler: name => this.vm?.functions.handlers[name], profile: () => this.profile,
@@ -171,6 +176,7 @@ export class Host {
     this.version = options.version;
     this.browserCookieName = options.browserCookieName ?? cookieName;
     this.dataControls = new DataControls(this);
+    this.signIns = new SignIns({ providers, logs, openURL: url => this.openURL(url), deviceID: () => this.providerDeviceId(), changed: () => this.emit({ type: "settings" }) });
   }
 
   static async open(options: HostOptions) {
@@ -410,7 +416,21 @@ export class Host {
     void this.inbox.publish({ ...notice, id: notice.id ?? crypto.randomUUID() }).catch(error => this.inbox?.report(error));
   }
 
+  /** Decision 0089: a run on a provider signed in with an account that was refused for its sign-in marks the account "Sign in again"; a run that completes clears it. */
+  private async accountRun(id: number, outcome: RunOutcome) {
+    try {
+      const provider = (await this.profile.summary(id)).model?.provider;
+      if (!provider || !this.providers.account(provider)) return;
+      if (outcome.outcome === "completed") this.providers.clearSignInAgain(provider);
+      else if (outcome.outcome === "failed" && /\b401\b|\b403\b|unauthori[sz]ed|invalid[ _-]?(?:api[ _-]?key|token|grant)|authentication|sign in again|token (?:expired|revoked)/i.test(outcome.error ?? "")) {
+        this.providers.markSignInAgain(provider);
+        this.emit({ type: "settings" });
+      }
+    } catch (error) { this.logs.warning("sign-in", describe(error)); }
+  }
+
   finished(id: number, outcome: RunOutcome, requestID?: string, request?: string) {
+    if (providerSignInEnabled()) void this.accountRun(id, outcome);
     // Decision 0082 (12b): This iPhone's cards after the reply, and its proposals for models without tools.
     void this.vm?.requestSettled(id, outcome.outcome, requestID, request).catch(error => this.logs.warning("phone", describe(error)));
     if (this.vm?.goalTask(id) || this.vm?.quietRun(id)) return;
@@ -572,6 +592,21 @@ export class Host {
     return write;
   }
 
+  /** Decision 0089: the stable installation ID this Host gives a provider when an account signs in, made on first use. */
+  async providerDeviceId() {
+    const existing = this.settings.providerDeviceId;
+    if (existing) return existing;
+    const id = crypto.randomUUID();
+    await this.updateSettings({ providerDeviceId: id });
+    return this.settings.providerDeviceId ?? id;
+  }
+
+  /** Decision 0089: the model servers running on this computer's loopback, and which of them are already connected. Looks only. */
+  async localServers() {
+    const connected = new Set(localMachines(this.settings).map(machine => normalAddress(machine.baseUrl)));
+    return findLocalServers(address => connected.has(address));
+  }
+
   async servedModels() {
     const machines = await Promise.all(localMachines(this.settings).map(async machine => {
       try {
@@ -639,6 +674,7 @@ export class Host {
 
   async close() {
     this.answersClosed = true;
+    this.signIns.close();
     if (this.timer) clearTimeout(this.timer);
     if (this.watcher) clearInterval(this.watcher);
     if (this.skillReview) clearTimeout(this.skillReview);

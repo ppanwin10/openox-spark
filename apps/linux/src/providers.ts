@@ -6,7 +6,7 @@ import { lstatSync } from "node:fs";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { OxError, type ModelChoice } from "@openox/agent/linux";
-import { readJSON, writeJSON, type HostSettings, type LocalMachine } from "./config";
+import { providerSignInEnabled, readJSON, writeJSON, type HostSettings, type LocalMachine } from "./config";
 import { definitionProvider, hostSupport, validateDefinition, type ProviderDefinition } from "./vm/models-definitions";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 
@@ -105,11 +105,16 @@ export function withSendTimes<T extends Models>(models: T): T {
 }
 
 const excluded = new Set(["github-copilot", "openai-codex", "radius", "typesafe"]);
+/** Decisions 0087 and 0089: the providers a person can sign in to with an account (ChatGPT plan usage through OpenAI, and OpenRouter). */
+export const accountLogins = new Set(["openai", "openrouter"]);
+const authRejected = (error: unknown) => /\((?:400|401|403)\)|invalid_grant|invalid_token|reconnect|unauthori[sz]ed/i.test(error instanceof Error ? error.message : String(error));
 const preferred = ["anthropic", "openai", "google", "openrouter", "deepseek", "xai", "mistral", "moonshotai", "zai", "groq"];
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export interface ModelInfo { id: string; name: string; contextWindow: number; maxTokens: number; reasoning: boolean; input: string[]; api: string }
-export interface ProviderInfo { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[]; adc?: VertexADCInfo }
+export interface ProviderInfo { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[]; adc?: VertexADCInfo;
+  /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held (`signInAgain`: the last refresh was refused). */
+  signIn?: true; account?: "signedIn" | "signInAgain" }
 
 /** Decision 0082: on This iPhone, provider keys are kept in the Keychain (this device only) through the app, never in a file. */
 type PhoneKeychain = { get(name: string): string | null; set(name: string, value: string): void };
@@ -120,6 +125,7 @@ class FileCredentials implements CredentialStore {
   readonly adcFile: string | undefined;
   private values: Record<string, Credential> = {};
   private tail: Promise<unknown> = Promise.resolve();
+  private needsSignIn = new Set<string>();
   constructor(path: string, adcFile?: string) { this.path = path; this.adcFile = adcFile; }
   async load() {
     const keychain = phoneKeychain();
@@ -151,12 +157,16 @@ class FileCredentials implements CredentialStore {
   async list(): Promise<readonly CredentialInfo[]> { return Object.entries(this.current()).map(([providerId, value]) => ({ providerId, type: value.type })); }
   modify(providerId: string, change: (current: Credential | undefined) => Promise<Credential | undefined>) {
     const next = this.tail.then(async () => {
-      const updated = await change(await this.read(providerId));
+      const before = await this.read(providerId);
+      let updated: Credential | undefined;
+      try { updated = await change(before); }
+      catch (error) { if (before?.type === "oauth" && authRejected(error)) this.needsSignIn.add(providerId); throw error; }
       if (updated === undefined) return this.read(providerId);
       if (providerId === vertexProviderID && !this.adcBinding(updated)) throw new OxError("invalid_argument", "Configure the explicit Host ADC connection in Models settings.");
       const next = { ...this.current(), [providerId]: updated };
       await this.write(next);
       this.values = next;
+      this.needsSignIn.delete(providerId);
       return structuredClone(updated);
     });
     this.tail = next.catch(() => {});
@@ -165,6 +175,7 @@ class FileCredentials implements CredentialStore {
   delete(providerId: string) {
     const next = this.tail.then(async () => {
       const values = this.current();
+      this.needsSignIn.delete(providerId);
       if (!(providerId in values)) return;
       const { [providerId]: _, ...rest } = values;
       await this.write(rest);
@@ -174,6 +185,12 @@ class FileCredentials implements CredentialStore {
     return next;
   }
   has(providerId: string) { const value = this.current()[providerId]; return value?.type === "api_key" && !!value.key; }
+  /** Decision 0089: an account (an OAuth sign-in) is held for this provider; `signInAgain` once a refresh was refused. */
+  account(providerId: string): "signedIn" | "signInAgain" | undefined {
+    return this.current()[providerId]?.type !== "oauth" ? undefined : this.needsSignIn.has(providerId) ? "signInAgain" : "signedIn";
+  }
+  markSignInAgain(providerId: string) { if (this.current()[providerId]?.type === "oauth") this.needsSignIn.add(providerId); }
+  clearSignInAgain(providerId: string) { this.needsSignIn.delete(providerId); }
   private adcBinding(value?: Credential) {
     const env = value?.env;
     if (!this.adcFile || value?.type !== "api_key" || value.key !== undefined || !env || typeof env !== "object" || Array.isArray(env)
@@ -326,8 +343,20 @@ export class Providers {
       return !!info?.project && !!info.location && info.credentialState === "available";
     }
     if (this.saved.has(providerId)) return this.authKind(providerId) !== "required" || this.credentials.has(providerId);
-    return isLocalProvider(providerId) ? this.machines.has(providerId) : this.credentials.has(providerId);
+    return isLocalProvider(providerId) ? this.machines.has(providerId) : this.credentials.has(providerId) || this.credentials.account(providerId) !== undefined;
   }
+
+  /** Decision 0089: how an account stands for this provider; undefined when none is held. */
+  account(providerId: string) { return this.credentials.account(providerId); }
+  /** The stored OAuth credential, for the Host's own sign-out and revocation. Never sent to a client. */
+  async accountCredential(providerId: string) {
+    const credential = await this.credentials.read(providerId);
+    return credential?.type === "oauth" ? credential : undefined;
+  }
+  removeAccount(providerId: string) { return this.credentials.delete(providerId); }
+  /** A run on an account's provider was refused for its sign-in (a refused refresh is noticed by the store itself). */
+  markSignInAgain(providerId: string) { this.credentials.markSignInAgain(providerId); }
+  clearSignInAgain(providerId: string) { this.credentials.clearSignInAgain(providerId); }
 
   catalog(): ProviderInfo[] {
     const rank = (id: string) => { const index = preferred.indexOf(id); return index < 0 ? preferred.length : index; };
@@ -335,7 +364,8 @@ export class Providers {
       .map(provider => ({ id: provider.id, name: provider.name, configured: this.configured(provider.id), custom: isLocalProvider(provider.id),
         baseUrl: this.usesADC(provider.id) ? "https://aiplatform.googleapis.com" : provider.baseUrl ?? "",
         models: this.configured(provider.id) ? this.models.getModels(provider.id).map(information) : [],
-        ...(this.usesADC(provider.id) ? { adc: this.credentials.adcInfo() } : {}) }))
+        ...(this.usesADC(provider.id) ? { adc: this.credentials.adcInfo() } : {}),
+        ...(providerSignInEnabled() && accountLogins.has(provider.id) ? { signIn: true as const, ...(this.account(provider.id) ? { account: this.account(provider.id)! } : {}) } : {}) }))
       .sort((a, b) => Number(b.custom) - Number(a.custom) || rank(a.id) - rank(b.id) || a.name.localeCompare(b.name));
   }
 
