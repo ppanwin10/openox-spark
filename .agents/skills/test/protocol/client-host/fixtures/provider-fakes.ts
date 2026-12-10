@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 /** Decisions 0087 and 0089: fake provider endpoints for the sign-in tests. Nothing here reaches a real provider: the stubbed `fetch` refuses any host it was not told about. */
-export type Hit = { method: string; url: string; headers: Headers; body: string };
+export type Hit = { method: string; url: string; headers: Headers; body: string; signal: AbortSignal };
 export type Handler = (hit: Hit) => Response | Promise<Response>;
 
 export const native = globalThis.fetch;
@@ -61,7 +61,7 @@ export function fakeProviders() {
     const url = new URL(request.url);
     if (url.hostname === "127.0.0.1") return native(input, init);
     if (url.hostname === "local-media.invalid") return new Response(null, { status: 503 });
-    const hit: Hit = { method: request.method, url: url.href, headers: request.headers, body: await request.text() };
+    const hit: Hit = { method: request.method, url: url.href, headers: request.headers, body: await request.text(), signal: request.signal };
     hits.push(hit);
     const handler = handlers.get(`${url.origin}${url.pathname}`);
     if (!handler) throw new Error(`Unplanned test request: ${url.origin}${url.pathname}`);

@@ -2980,6 +2980,15 @@ const en = {
   usageCleared: "Usage cleared",
   usageEmpty: "Nothing counted yet. Counting starts with the next reply.",
   usageEmptyPeriod: "Nothing counted in this period.",
+  stateWorking: "Working · {time}",
+  stateKeyRefused: "Key refused",
+  stateUnreachable: "Can't reach {name}",
+  stateLimit: "Limit reached",
+  stateServerDown: "Server not running",
+  stateNotChecked: "Not checked yet",
+  checkNow: "Check now",
+  checkedNow: "Checked just now",
+  usageTodayShort: "{tokens} tokens today",
 };
 type Strings = typeof en;
 
@@ -5951,6 +5960,15 @@ const zh: Strings = {
   usageCleared: "已清除用量",
   usageEmpty: "还没有统计数据，下一条回复开始计数。",
   usageEmptyPeriod: "这段时间内没有统计数据。",
+  stateWorking: "正常 · {time}",
+  stateKeyRefused: "密钥被拒绝",
+  stateUnreachable: "连不上 {name}",
+  stateLimit: "已达上限",
+  stateServerDown: "服务没有运行",
+  stateNotChecked: "还没检查过",
+  checkNow: "立即检查",
+  checkedNow: "刚刚检查过",
+  usageTodayShort: "今天 {tokens} tokens",
 };
 
 const savedLanguage = (() => { try { return localStorage.getItem("ox.language"); } catch { return null; } })();

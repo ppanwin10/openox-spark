@@ -6,6 +6,7 @@ import { appShellOn, dragToClose, slideAway } from "./app-shell";
 import { hostText, languagePreference, locale, spacedLatin, t, type StringKey } from "./i18n";
 import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
 import { usageLink, usagePage } from "./model-usage";
+import { nameWithPlan, stateText, statusLines, todayText, tokensToday } from "./model-status";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
 import { webSearchSettings } from "./web-search";
@@ -24,7 +25,9 @@ export type ModelInfo = { id: string; name: string; /** Decision 0090 (gate on):
 export type Provider = { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[];
   adc?: { project: string | null; location: string | null; credentialState: "available" | "missing" | "insecure" | "unavailable" | "invalid" };
   /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held. `accountOnly` (decision 0091): it takes no pasted key. */
-  signIn?: true; account?: "signedIn" | "signInAgain"; accountOnly?: true };
+  signIn?: true; account?: "signedIn" | "signInAgain"; accountOnly?: true;
+  /** Decision 0090 (gate on): the last evidence about it, its plan where one is reported, and which one it is (a key's last four characters, an email masked). */
+  status?: { state: string; at: number }; plan?: string; label?: string; checkable?: true };
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string; platform?: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
@@ -1070,13 +1073,17 @@ function adcControl(provider: Provider, live: () => boolean) {
   ]) : button(t("adcConfigure"), "provider-adc-configure", () => void adcDialog(provider, live));
 }
 
-function machineRows(machine: ServedMachine, settings: Settings, live: () => boolean) {
+function machineRows(machine: ServedMachine, settings: Settings, live: () => boolean, today: Map<string, number> = new Map()) {
   const saved = settings.machines.find(entry => entry.id === machine.id);
   const name = machine.name || new URL(machine.baseUrl).host;
+  // Decision 0090 (slice C, gate on): the address, then one state from the probe made as this page opened, and today's tokens; Check now in the menu.
+  const rich = settings.modelChoice === true;
   const rows: Node[] = [row({ testID: "machine-row",
     title: h("span", { className: "name-line" }, h("strong", {}, name), machine.local ? tag(t("thisMachine"), true) : null),
-    description: machine.error ? h("span", {}, h("span", { className: "mono" }, machine.baseUrl), h("br"), hostText(machine.error)) : machine.baseUrl, mono: !machine.error,
-    control: h("span", { className: "setting-controls" }, tag(t(machine.error ? "machineOffline" : museSettings() ? "machineListed" : "machineOnline"), true), saved ? more(name, "machine-menu", () => [
+    description: rich ? statusLines(machine.baseUrl, machine.error ? t("stateServerDown") : stateText({ status: { state: "working", at: Date.now() }, name }), todayText(today.get(machine.id)), machine.error ? hostText(machine.error) : undefined)
+      : machine.error ? h("span", {}, h("span", { className: "mono" }, machine.baseUrl), h("br"), hostText(machine.error)) : machine.baseUrl, mono: !rich && !machine.error,
+    control: h("span", { className: "setting-controls" }, rich ? null : tag(t(machine.error ? "machineOffline" : museSettings() ? "machineListed" : "machineOnline"), true), saved ? more(name, "machine-menu", () => [
+      ...rich ? [{ label: t("checkNow"), icon: "reload" as const, testID: "machine-check", run: () => void checkNow(machine.id, live) }] : [],
       { label: t("edit"), icon: "pencil", testID: "machine-edit", run: () => void machineDialog(saved, live) },
       { label: t("removeMachine"), icon: "trash", destructive: true, testID: "machine-remove", run: async () => {
         if (await ask({ title: t("removeMachineTitle", { name }), message: t("removeMachineBody"), confirm: t("remove"), destructive: true }) !== "confirm" || !live()) return;
@@ -1115,8 +1122,16 @@ function featureRowsOf(media: Served["media"], rich: boolean) {
   }) : [rich ? row({ title: t("mediaFeatures"), description: t("mediaNotRunning"), testID: "media-offline" }) : row({ title: t("mediaOffline"), muted: true, testID: "media-offline" })];
 }
 
+/** Decision 0090 (slice C, gate on): Check now for a key or a server: the Host asks for its model list and nothing else, then the page reads what it found. */
+async function checkNow(id: string, valid: () => boolean) {
+  const done = await saved(api(`/api/settings/connections/${encodeURIComponent(id)}/check`, { method: "POST", json: {} }).then(() => api<Settings>("/api/settings")), false, valid)
+    .catch(error => { if (valid()) failed(error); return false; });
+  if (done && valid()) toast(t("checkedNow"));
+}
+
 function keyMenuItems(provider: Provider, valid: () => boolean): MenuItem[] {
-  return [{ label: t("replaceKey"), icon: "key", testID: "provider-key-replace", run: () => void keyDialog(provider, valid) },
+  return [...host.settings()?.modelChoice && provider.checkable ? [{ label: t("checkNow"), icon: "reload" as const, testID: "provider-check", run: () => void checkNow(provider.id, valid) }] : [],
+    { label: t("replaceKey"), icon: "key", testID: "provider-key-replace", run: () => void keyDialog(provider, valid) },
     { label: t("removeKey"), icon: "trash", testID: "provider-key-remove", destructive: true, run: async () => {
       if (await ask({ title: t("removeKeyTitle", { name: provider.name }), message: t("removeKeyBody"), confirm: t("removeKey"), destructive: true }) !== "confirm" || !valid()) return;
       await saved(api(`/api/settings/providers/${encodeURIComponent(provider.id)}/key`, { method: "DELETE" }), false, valid).catch(error => { if (valid()) failed(error); });
@@ -1155,7 +1170,7 @@ function moreServices(providers: Provider[], valid: () => boolean) {
 async function modelDoors(target: HTMLElement, settings: Settings, live: () => boolean, valid: () => boolean, rich: boolean, defaults: Node, scope: () => Node) {
   const order = (...groups: (Node | null)[]) => rich ? [...groups, scope()] : [scope(), ...groups];
   if (!target.querySelector(".settings-group")) swap(target, ...order(defaults));
-  const [served, people] = await Promise.all([api<Served>("/api/settings/models"), api<{ devices: Device[]; current: string }>("/api/devices").catch(() => null)]);
+  const [served, people, today] = await Promise.all([api<Served>("/api/settings/models"), api<{ devices: Device[]; current: string }>("/api/devices").catch(() => null), tokensToday(settings)]);
   if (!live()) return;
   const here = people?.devices.find(device => device.id === people.current)?.kind === "local";
   const guarded = museSettings();
@@ -1186,16 +1201,18 @@ async function modelDoors(target: HTMLElement, settings: Settings, live: () => b
   };
   const connectedRow = (provider: Provider) => {
     const name = provider.account ? accountName(provider) : provider.name;
-    const entry = provider.account ? row({ title: name, description: t(provider.account === "signInAgain" ? "doorSignInAgain" : "doorSignedIn"), testID: `provider-${provider.id}`,
+    // Decision 0090 (slice C, gate on): the name with its plan, then which one it is, one state and today's tokens.
+    const lines = settings.modelChoice && !provider.adc ? statusLines(provider.label, stateText({ account: provider.account, status: provider.status, name }), todayText(today.get(provider.id))) : null;
+    const entry = provider.account ? row({ title: lines ? nameWithPlan(name, provider.plan) : name, description: lines ?? t(provider.account === "signInAgain" ? "doorSignInAgain" : "doorSignedIn"), testID: `provider-${provider.id}`,
       control: h("span", { className: "setting-controls" }, provider.account === "signInAgain" ? button(t("signIn"), `account-sign-in-${provider.id}`, () => startSignIn(provider)) : null,
         more(name, "provider-menu", () => [{ label: t("doorSignOut"), icon: "trash", testID: "provider-sign-out", destructive: true, run: () => void signOut(provider) }])) })
-      : row({ title: provider.name, testID: `provider-${provider.id}`, description: provider.adc ? adcDescription(provider.adc) : t("providerConfigured"),
+      : row({ title: lines ? nameWithPlan(name, provider.plan) : provider.name, testID: `provider-${provider.id}`, description: lines ?? (provider.adc ? adcDescription(provider.adc) : t("providerConfigured")),
         control: provider.adc ? adcControl(provider, valid) : more(provider.name, "provider-menu", () => keyMenuItems(provider, valid)) });
     if (guarded) entry.dataset.provider = provider.id;
     return entry;
   };
   const connected = [...settings.providers.filter(provider => !provider.custom && (provider.account || keyHeld(provider))).map(connectedRow),
-    ...served.machines.flatMap(machine => machineRows(machine, settings, valid))];
+    ...served.machines.flatMap(machine => machineRows(machine, settings, valid, today))];
   const accountRows = settings.providers.filter(provider => provider.signIn && !provider.account).sort((a, b) => accountRank(a) - accountRank(b)).map(provider => row({ title: accountName(provider), testID: `door-account-${provider.id}`,
     description: doorUses[provider.id] ? t(doorUses[provider.id]!) : null, control: button(t("signIn"), `door-sign-in-${provider.id}`, () => startSignIn(provider)) }));
   const keyRows = keyDoors.map(id => settings.providers.find(provider => provider.id === id)).filter((provider): provider is Provider => !!provider && !keyHeld(provider)).map(provider =>

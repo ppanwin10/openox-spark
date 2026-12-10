@@ -3788,6 +3788,9 @@ button.away-banner-text { cursor: pointer; }
 /* Decision 0090: the Usage page's period buttons. */
 .usage-periods { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
 .usage-total .setting-title { font-weight: 600; }
+/* Decision 0090 (slice C): a connection's label and state, one under the other and never wider than the row. */
+.status-lines { display: block; }
+.status-line { display: block; overflow-wrap: anywhere; }
 
 
 /* Decision 0092: a chat's computer icon on a paired phone, in the header's right slot, with a dot while the agent uses the computer. */

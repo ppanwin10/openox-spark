@@ -65,6 +65,8 @@ export const copilotSignInEnabled = () => providerSignInEnabled() && process.env
 export const modelChoiceEnabled = () => process.env.OPENOX_MODEL_CHOICE === "1";
 /** Decision 0090: this computer counts the tokens each connection and model reports, and a Usage page shows them. */
 export const modelUsageEnabled = () => process.env.OPENOX_MODEL_USAGE === "1";
+/** Decision 0090 (slice C): the shortest time between two Check now requests for one connection. */
+export const connectionCheckMs = () => { const value = process.env.OPENOX_CONNECTION_CHECK_MS ? Number(process.env.OPENOX_CONNECTION_CHECK_MS) : NaN; return Number.isFinite(value) && value >= 0 ? value : 10_000; };
 /** Decision 0060: open pages learn the Host's web build and reload into a newer one at a safe moment. */
 export const clientRefreshEnabled = () => process.env.OPENOX_CLIENT_REFRESH === "1";
 /** Decision 0042: the Host machine has its own fixed, non-revocable entry. */

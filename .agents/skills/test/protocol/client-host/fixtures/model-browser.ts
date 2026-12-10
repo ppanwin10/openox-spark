@@ -5,12 +5,12 @@ import { ROOT } from "../../../../../lib.ts";
 import { Host } from "../../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../../apps/linux/src/server";
 import type { Browser, Page } from "../../../../../../apps/linux/node_modules/playwright-core";
-import { browse, fakeProviders, native, probes, type Handler } from "./provider-fakes";
+import { browse, fakeProviders, native, probes, type Handler, type Hit } from "./provider-fakes";
 
 /** Decisions 0089 and 0090: an isolated Host in one process with fake providers, the Mac browser's and a paired phone's cookies, and (unless told otherwise) Chromium. */
 export type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; touch?: boolean };
 export type Fixture = {
-  host: Host; origin: string; mac: string; phone: string; opened: string[]; hits: { url: string; method: string; body: string }[];
+  host: Host; origin: string; mac: string; phone: string; opened: string[]; hits: Hit[];
   on(url: string, handler: Handler): void;
   api(path: string, method?: string, body?: unknown, headers?: Record<string, string>): Promise<Response>;
   json<T = any>(path: string, method?: string, body?: unknown, headers?: Record<string, string>): Promise<T>;

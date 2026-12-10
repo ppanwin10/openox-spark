@@ -557,6 +557,8 @@ async function settingsRoute(host: Host, request: Request, parts: string[], owne
     }
     if (method === "DELETE") { await host.usage.clear(); return json(host.usage.summary("all")); }
   }
+  // Decision 0090 (slice C): Check now for a key or a server.
+  if (parts[0] === "connections" && parts.length === 3 && parts[2] === "check" && method === "POST" && modelChoiceEnabled()) return json(await host.checkConnection(decodeURIComponent(parts[1]!)));
   if (parts[0] === "default-model" && method === "PUT") {
     await host.updateSettings({ defaultModel: host.providers.choose(await payload(request), host.settings.defaultModel) });
     return json(await settings(host));

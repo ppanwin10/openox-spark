@@ -127,7 +127,32 @@ export const accountLogin = (providerId: string) => accountLogins.has(providerId
 /** Decision 0091: GitHub Copilot's token comes from an exchange at GitHub, so a pasted key cannot stand in for the sign-in. */
 const accountOnly = (providerId: string) => providerId === copilotProviderID;
 const authRejected = (error: unknown) => /\((?:400|401|403)\)|invalid_grant|invalid_token|reconnect|unauthori[sz]ed/i.test(error instanceof Error ? error.message : String(error));
+
+/** Decision 0090 (slice C): what the evidence says about a connection. Only what a reply, Check now or a server's own answer showed; never a guess and never from a timer. */
+export type ConnectionState = "working" | "keyRefused" | "unreachable" | "limit" | "serverDown";
+export type ConnectionStatus = { state: ConnectionState; at: number };
+/** What a failed reply's or request's own words say. */
+export const failureState = (text: string): "keyRefused" | "limit" | "unreachable" | undefined =>
+  /\b401\b|\b403\b|unauthori[sz]ed|authentication|invalid[ _-]?(?:api[ _-]?)?key|incorrect api key|api key (?:is )?(?:invalid|not valid|missing)/i.test(text) ? "keyRefused"
+    : /\b402\b|\b429\b|rate.?limit|quota|insufficient|credit balance|billing|too many requests/i.test(text) ? "limit"
+      : /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|network|socket|unable to connect|connection (?:refused|reset|error)|getaddrinfo|timed? ?out/i.test(text) ? "unreachable" : undefined;
+/** A bad key gets 401 or 403, and from Google and xAI a 400 (a plain list request has nothing else to be wrong). */
+export const httpState = (status: number): ConnectionState => status === 400 || status === 401 || status === 403 ? "keyRefused" : status === 402 || status === 429 ? "limit" : "unreachable";
+/** The email an account's token gives, with all but its first letter hidden. */
+const maskedEmail = (email: string) => { const [name, domain] = email.split("@"); return name && domain ? `${name[0]}•••@${domain}` : undefined; };
+/** ChatGPT's plan and email, only where its access token carries them as claims (pi keeps no ID token, so the first real sign-in settles whether it does). */
+function chatgptClaims(credential: Credential | undefined): { plan?: string; label?: string } {
+  if (credential?.type !== "oauth") return {};
+  try {
+    const claims = JSON.parse(Buffer.from(String(credential.access).split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, any>;
+    const plan = claims["https://api.openai.com/auth"]?.chatgpt_plan_type, email = claims["https://api.openai.com/profile"]?.email ?? claims.email;
+    const label = typeof email === "string" ? maskedEmail(email) : undefined;
+    return { ...typeof plan === "string" && plan ? { plan: plan[0]!.toUpperCase() + plan.slice(1) } : {}, ...label ? { label } : {} };
+  } catch { return {}; }
+}
 const preferred = ["anthropic", "openai", "google", "openrouter", "deepseek", "xai", "mistral", "moonshotai", "zai", "groq"];
+/** Providers whose model list answers without a key (found by asking each with none): it cannot tell a good key from a bad one. */
+const publicLists = new Set(["huggingface", "nvidia", "vercel-ai-gateway"]);
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export interface ModelInfo { id: string; name: string; contextWindow: number; maxTokens: number; reasoning: boolean; input: string[]; api: string;
@@ -135,7 +160,9 @@ export interface ModelInfo { id: string; name: string; contextWindow: number; ma
   thinkingLevels?: string[] }
 export interface ProviderInfo { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[]; adc?: VertexADCInfo;
   /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held (`signInAgain`: the last refresh was refused). `accountOnly` (0091): it takes no pasted key. */
-  signIn?: true; account?: "signedIn" | "signInAgain"; accountOnly?: true }
+  signIn?: true; account?: "signedIn" | "signInAgain"; accountOnly?: true;
+  /** Decision 0090 (gate on): the last evidence about it; its plan where the provider or token reports one; and which one it is (a key's last four characters, an email masked). `checkable`: a held key whose provider has a request that tells a good key from a bad one. */
+  status?: ConnectionStatus; plan?: string; label?: string; checkable?: true }
 
 /** Decision 0082: on This iPhone, provider keys are kept in the Keychain (this device only) through the app, never in a file. */
 type PhoneKeychain = { get(name: string): string | null; set(name: string, value: string): void };
@@ -260,6 +287,7 @@ export class Providers {
   private saved = new Map<string, ProviderDefinition>();
   private definitionsPath = "";
   private counted: ((message: AssistantMessage) => void) | undefined;
+  private statuses = new Map<string, ConnectionStatus>();
 
   private constructor(credentials: FileCredentials) {
     this.credentials = credentials;
@@ -393,10 +421,35 @@ export class Providers {
     const credential = await this.credentials.read(providerId);
     return credential?.type === "oauth" ? credential : undefined;
   }
-  removeAccount(providerId: string) { return this.credentials.delete(providerId); }
+  removeAccount(providerId: string) { this.statuses.delete(providerId); return this.credentials.delete(providerId); }
   /** A run on an account's provider was refused for its sign-in (a refused refresh is noticed by the store itself). */
   markSignInAgain(providerId: string) { this.credentials.markSignInAgain(providerId); }
   clearSignInAgain(providerId: string) { this.credentials.clearSignInAgain(providerId); }
+
+  /** Decision 0090 (gate on): what the evidence last said about a connection, in memory only: after a restart a key is Not checked yet. */
+  status(id: string) { return this.statuses.get(id); }
+  setStatus(id: string, state: ConnectionState, at = Date.now()) { this.statuses.set(id, { state, at }); }
+  /** The one request that proves a key works: the provider's model list by its own kind of API. Nothing where the list answers without a key (it cannot tell a good key from a bad one) or where a lookalike API's own header is not known; OpenRouter's own key request stands in for its public list. */
+  checkRequest(id: string, key: string): { url: string; headers: Record<string, string> } | undefined {
+    const model = this.models.getModels(id)[0];
+    const base = model?.baseUrl.replace(/\/+$/, "");
+    if (!model || !base || /[{}]/.test(base) || publicLists.has(id)) return undefined;
+    if (id === "openrouter") return { url: `${base}/v1/key`, headers: { authorization: `Bearer ${key}` } };
+    switch (model.api) {
+      case "openai-completions": case "openai-responses": return { url: `${base}/models`, headers: { authorization: `Bearer ${key}` } };
+      case "anthropic-messages": return id === "anthropic" ? { url: `${base}/v1/models`, headers: { "x-api-key": key, "anthropic-version": "2023-06-01" } } : undefined;
+      case "google-generative-ai": return { url: `${base}/models?pageSize=1`, headers: { "x-goog-api-key": key } };
+      case "mistral-conversations": return { url: `${base}/v1/models`, headers: { authorization: `Bearer ${key}` } };
+      default: return undefined;
+    }
+  }
+  private describe(id: string) {
+    const status = this.statuses.get(id), credential = this.credentials.peek(id);
+    const own = id === "openai" ? chatgptClaims(credential) : {};
+    const label = credential?.type === "api_key" && credential.key ? `…${credential.key.slice(-4)}` : own.label;
+    return { ...status ? { status } : {}, ...label ? { label } : {}, ...own.plan ? { plan: own.plan } : {},
+      ...credential?.type === "api_key" && credential.key && this.checkRequest(id, "") ? { checkable: true as const } : {} };
+  }
 
   catalog(): ProviderInfo[] {
     const rank = (id: string) => { const index = preferred.indexOf(id); return index < 0 ? preferred.length : index; };
@@ -406,7 +459,8 @@ export class Providers {
         models: this.configured(provider.id) ? this.offered(provider.id).map(information) : [],
         ...(this.usesADC(provider.id) ? { adc: this.credentials.adcInfo() } : {}),
         ...(providerSignInEnabled() && accountLogin(provider.id) ? { signIn: true as const, ...(this.account(provider.id) ? { account: this.account(provider.id)! } : {}),
-          ...(accountOnly(provider.id) ? { accountOnly: true as const } : {}) } : {}) }))
+          ...(accountOnly(provider.id) ? { accountOnly: true as const } : {}) } : {}),
+        ...(modelChoiceEnabled() ? this.describe(provider.id) : {}) }))
       .sort((a, b) => Number(b.custom) - Number(a.custom) || rank(a.id) - rank(b.id) || a.name.localeCompare(b.name));
   }
 
@@ -444,9 +498,10 @@ export class Providers {
     const provider = this.models.getProvider(providerId);
     if (!provider || !this.eligible(provider)) throw new Error("Unknown provider");
     if (accountOnly(providerId)) throw new Error("GitHub Copilot signs in with your GitHub account, not a key");
-    if (key === null) { await this.credentials.delete(providerId); return; }
+    if (key === null) { this.statuses.delete(providerId); await this.credentials.delete(providerId); return; }
     const trimmed = key.trim();
     if (!trimmed || trimmed.length > 4_096 || /\s/.test(trimmed)) throw new Error("Enter the provider's API key");
+    this.statuses.delete(providerId);
     await this.credentials.modify(providerId, async () => ({ type: "api_key", key: trimmed }));
   }
 

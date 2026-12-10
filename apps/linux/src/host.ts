@@ -2,10 +2,10 @@ import { join } from "node:path";
 import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunOutcome, type StreamUpdate } from "@openox/agent/linux";
 import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
-import { Providers, customProviderID, localMachines, machinePrefix, withSendTimes, withoutMachine } from "./providers";
+import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
 import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
-import { modelUsageEnabled, providerSignInEnabled } from "./config";
+import { connectionCheckMs, modelChoiceEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
@@ -437,8 +437,24 @@ export class Host {
     } catch (error) { this.logs.warning("sign-in", describe(error)); }
   }
 
+  /** Decision 0090 (gate on): a finished reply is evidence about its connection: completed, it is working; refused, rate-limited or unreachable, it says so. A stopped one says nothing. */
+  private async connectionRun(id: number, outcome: RunOutcome) {
+    try {
+      const provider = (await this.profile.summary(id)).model?.provider;
+      if (!provider) return;
+      const before = this.providers.status(provider)?.state;
+      if (outcome.outcome === "completed") this.providers.setStatus(provider, "working");
+      else if (outcome.outcome === "failed") {
+        const state = failureState(outcome.error ?? "");
+        if (state) this.providers.setStatus(provider, state === "unreachable" && isLocalProvider(provider) ? "serverDown" : state);
+      }
+      if (this.providers.status(provider)?.state !== before) this.emit({ type: "settings" });
+    } catch (error) { this.logs.warning("status", describe(error)); }
+  }
+
   finished(id: number, outcome: RunOutcome, requestID?: string, request?: string) {
     if (providerSignInEnabled()) void this.accountRun(id, outcome);
+    if (modelChoiceEnabled()) void this.connectionRun(id, outcome);
     // Decision 0082 (12b): This iPhone's cards after the reply, and its proposals for models without tools.
     void this.vm?.requestSettled(id, outcome.outcome, requestID, request).catch(error => this.logs.warning("phone", describe(error)));
     if (this.vm?.goalTask(id) || this.vm?.quietRun(id)) return;
@@ -621,10 +637,41 @@ export class Host {
     const machines = await Promise.all(localMachines(this.settings).map(async machine => {
       try {
         const groups = weightGroups(await listedModels(machine.baseUrl, await this.providers.key(machine.id)));
+        if (modelChoiceEnabled()) this.providers.setStatus(machine.id, "working");
         return { ...this.machineSummary(machine), error: null, served: groups.map(group => ({ ...group, added: group.ids.filter(id => machine.models.includes(id)) })) };
-      } catch (failure) { return { ...this.machineSummary(machine), error: unreachable(new URL(machine.baseUrl).host, failure), served: [] }; }
+      } catch (failure) {
+        if (modelChoiceEnabled()) this.providers.setStatus(machine.id, "serverDown");
+        return { ...this.machineSummary(machine), error: unreachable(new URL(machine.baseUrl).host, failure), served: [] };
+      }
     }));
     return { machines, media: await this.media.health() };
+  }
+
+  private checkedAt = new Map<string, number>();
+  /** Decision 0090 (gate on): Check now for a key or a server: one request that lists its models, never a model call. Within the interval it asks nothing and returns what is known. */
+  async checkConnection(id: string): Promise<ProviderInfo> {
+    const info = () => this.providers.catalog().find(entry => entry.id === id);
+    const known = info();
+    if (!known) throw new HTTPError(404, "No such connection.");
+    if (Date.now() - (this.checkedAt.get(id) ?? 0) < connectionCheckMs()) return known;
+    const machine = localMachines(this.settings).find(entry => entry.id === id);
+    if (machine) {
+      this.checkedAt.set(id, Date.now());
+      try { await listedModels(machine.baseUrl, await this.providers.key(id)); this.providers.setStatus(id, "working"); }
+      catch { this.providers.setStatus(id, "serverDown"); }
+    } else {
+      if (known.account) throw new HTTPError(400, "Check now is for keys and servers.");
+      const key = known.configured ? await this.providers.key(id) : undefined, request = key ? this.providers.checkRequest(id, key) : undefined;
+      if (!request) throw new HTTPError(400, known.configured ? "This connection can't be checked." : "Add a key first.");
+      this.checkedAt.set(id, Date.now());
+      try {
+        const response = await fetch(request.url, { headers: request.headers, redirect: "error", signal: AbortSignal.timeout(8_000) });
+        await response.arrayBuffer().catch(() => undefined);
+        this.providers.setStatus(id, response.ok ? "working" : httpState(response.status));
+      } catch { this.providers.setStatus(id, "unreachable"); }
+    }
+    this.emit({ type: "settings" });
+    return info()!;
   }
 
   private machineSummary(machine: LocalMachine) {
