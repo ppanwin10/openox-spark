@@ -5,7 +5,7 @@ import { h, icon, type IconName } from "./dom";
 import { appShellOn, dragToClose, slideAway } from "./app-shell";
 import { hostText, languagePreference, locale, spacedLatin, t, type StringKey } from "./i18n";
 import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
-import { usageLink, usagePage } from "./model-usage";
+import { usageLink, usageOpened, usagePage } from "./model-usage";
 import { nameWithPlan, stateText, statusLines, todayText, tokensToday } from "./model-status";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
@@ -27,7 +27,7 @@ export type Provider = { id: string; name: string; configured: boolean; custom: 
   /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held. `accountOnly` (decision 0091): it takes no pasted key. */
   signIn?: true; account?: "signedIn" | "signInAgain"; accountOnly?: true;
   /** Decision 0090 (gate on): the last evidence about it, its plan where one is reported, and which one it is (a key's last four characters, an email masked). */
-  status?: { state: string; at: number }; plan?: string; label?: string; checkable?: true };
+  status?: { state: string; at: number }; plan?: string; label?: string; checkable?: true; reports?: true };
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string; platform?: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
@@ -500,7 +500,7 @@ function museGeneral(target: HTMLElement, settings: Settings, live: () => boolea
     // Decision 0082: on This iPhone, browser notifications and repositories need a computer.
     richSettings() && !phone ? group(null, drill(t("notificationsThisDevice"), "", () => openNotifications(), "notifications-row")) : null,
     group(t("museAdvanced"), drill(t("models"), phone ? phoneModelLabel(settings) : settings.defaultModel?.modelId ?? "", () => host.show("models"), "muse-advanced-models"),
-      settings.modelUsage ? drill(t("usageTitle"), "", () => { host.show("models"); usageFrom = "general"; void renderBody(); }, "muse-advanced-usage") : null,
+      settings.modelUsage ? drill(t("usageTitle"), "", () => { host.show("models"); usageFrom = "general"; usageOpened(); void renderBody(); }, "muse-advanced-usage") : null,
       drill(t(phone ? "whereRunsTitle" : "hostConnections"), "", () => host.show("connections"), "muse-advanced-host"),
       drill(t("settingsProfile"), "", () => host.show("profile"), "muse-advanced-profile"),
       phone ? null : drill(t("repositories"), "", () => host.show("repositories"), "muse-advanced-repositories"),

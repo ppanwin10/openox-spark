@@ -553,9 +553,9 @@ async function settingsRoute(host: Host, request: Request, parts: string[], owne
     if (method === "GET") {
       const period = new URL(request.url).searchParams.get("period") ?? "all";
       if (!(periods as readonly string[]).includes(period)) throw new HTTPError(400, "Choose today, week, month or all.");
-      return json(host.usage.summary(period as Period));
+      return json({ ...host.usage.summary(period as Period), reported: host.providers.reports() });
     }
-    if (method === "DELETE") { await host.usage.clear(); return json(host.usage.summary("all")); }
+    if (method === "DELETE") { await host.usage.clear(); return json({ ...host.usage.summary("all"), reported: host.providers.reports() }); }
   }
   // Decision 0090 (slice C): Check now for a key or a server.
   if (parts[0] === "connections" && parts.length === 3 && parts[2] === "check" && method === "POST" && modelChoiceEnabled()) return json(await host.checkConnection(decodeURIComponent(parts[1]!)));

@@ -666,9 +666,11 @@ export class Host {
       this.checkedAt.set(id, Date.now());
       try {
         const response = await fetch(request.url, { headers: request.headers, redirect: "error", signal: AbortSignal.timeout(8_000) });
-        await response.arrayBuffer().catch(() => undefined);
+        // A reporting provider's answer says more than whether the key works; any other body is dropped unread.
+        const body = response.ok && this.providers.reporting(id) ? await response.json().catch(() => undefined) : await response.arrayBuffer().then(() => undefined, () => undefined);
         this.providers.setStatus(id, response.ok ? "working" : httpState(response.status));
-      } catch { this.providers.setStatus(id, "unreachable"); }
+        if (this.providers.reporting(id)) this.providers.readReport(id, body);
+      } catch { this.providers.setStatus(id, "unreachable"); this.providers.staleReport(id); }
     }
     this.emit({ type: "settings" });
     return info()!;

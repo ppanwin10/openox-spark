@@ -36,8 +36,11 @@ export async function tokensToday(settings: Settings) {
   return found;
 }
 
+/** The plan in this language: OpenRouter's Free and Paid are ours to translate; a provider's own tier name (Plus, Pro) is kept as it gave it. */
+export const planText = (plan: string) => plan === "Free" ? t("planFree") : plan === "Paid" ? t("planPaid") : plan;
+
 /** The name, with the plan beside it where the provider or the token reported one. */
-export const nameWithPlan = (name: string, plan?: string) => h("span", { className: "name-line" }, h("strong", {}, name), plan ? h("span", { className: "tag subtle", "data-testid": "connection-plan" }, plan) : null);
+export const nameWithPlan = (name: string, plan?: string) => h("span", { className: "name-line" }, h("strong", {}, name), plan ? h("span", { className: "tag subtle", "data-testid": "connection-plan" }, planText(plan)) : null);
 
 /** Under the name: which one it is, then the state and, where this computer counted some, today's tokens. `detail` is the longer reason, kept for a tooltip. */
 export function statusLines(label: string | undefined, state: string, today: string | null, detail?: string) {

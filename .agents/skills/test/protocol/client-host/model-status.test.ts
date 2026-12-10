@@ -207,6 +207,74 @@ test("MC-18 a model server that is stopped reads Server not running, and Working
   } finally { server.stop(true); again?.stop(true); }
 }, 90_000);
 
+test("MC-19 OpenRouter's key request also reports its plan and what it knows of use and limits, only as reported; a failed read keeps the last report and says it is out of date", async () => {
+  const url = "https://openrouter.ai/api/v1/key", secret = "sk-or-v1-fixture-9f3a";
+  // What OpenRouter answers carries more than is kept: the key's own label and the account and workspace it belongs to must never reach a page.
+  const info = (data: object) => Response.json({ data: { label: "sk-or-v1-au7...890", creator_user_id: "user_2dHFtVWx2n56w6HkM0000000000", workspace_id: "0df9e665-d932-5740-b2c7-b52af166bc11", ...data } });
+  const full = { is_free_tier: false, limit: 100, limit_remaining: 74.5, limit_reset: "monthly", usage: 25.5, usage_daily: 1.25, usage_weekly: 5, usage_monthly: 20.25,
+    free_model_daily_requests: { limit: 50, remaining: 38, used: 12 } };
+  const reports = async (f: Fixture) => (await f.json<any>("/api/settings/usage?period=all")).reported as any[];
+  await fixture(async f => {
+    let answer: () => Response = () => info(full);
+    f.on(url, () => answer());
+    await key(f, "openrouter", secret);
+    await key(f, "deepseek");
+    expect(await reports(f)).toEqual([]);
+    expect(providerOf(await settings(f), "openrouter").plan).toBeUndefined();
+    expect(providerOf(await settings(f), "openrouter").reports).toBe(true);
+    expect(providerOf(await settings(f), "deepseek").reports).toBeUndefined();
+    await check(f, "openrouter");
+    const [first] = await reports(f);
+    expect(first).toEqual({ id: "openrouter", at: expect.any(Number), plan: "Paid", monthUsd: 20.25, limitUsd: 100, leftUsd: 74.5, resets: "monthly", free: { left: 38, limit: 50 } });
+    expect(providerOf(await settings(f), "openrouter").plan).toBe("Paid");
+    // Fewer fields: a missing or unusable one is absent, never zero.
+    answer = () => info({ is_free_tier: true, limit: null, limit_remaining: "lots", limit_reset: "yearly", usage_monthly: null, free_model_daily_requests: { limit: 50 } });
+    await wait();
+    await check(f, "openrouter");
+    const [fewer] = await reports(f);
+    expect(fewer).toEqual({ id: "openrouter", at: expect.any(Number), plan: "Free" });
+    expect(providerOf(await settings(f), "openrouter").plan).toBe("Free");
+    // A read that fails keeps the last report with its own time and says it could not refresh; the connection's state says what the failure was:
+    // a 500 or no answer can't be reached, a 200 nobody can read still means the key was accepted. Each starts from a read that worked, which clears the note.
+    for (const [bad, state] of [[() => new Response("overloaded", { status: 500 }), "unreachable"], [() => new Response("<html>not json</html>", { status: 200 }), "working"],
+      [(): Response => { throw new TypeError("fetch failed"); }, "unreachable"]] as const) {
+      answer = () => info(full);
+      await wait();
+      await check(f, "openrouter");
+      const [good] = await reports(f);
+      expect(good.stale).toBeUndefined();
+      answer = bad;
+      await wait();
+      await check(f, "openrouter");
+      expect(await reports(f)).toEqual([{ ...good, stale: true }]);
+      expect(providerOf(await settings(f), "openrouter").status).toMatchObject({ state });
+    }
+    expect(providerOf(await settings(f), "openrouter").plan).toBe("Paid");
+    answer = () => info(full);
+    await wait();
+    await check(f, "openrouter");
+    // Never the label, the account, the workspace or the key.
+    const text = JSON.stringify([await reports(f), await settings(f)]);
+    for (const hidden of ["sk-or-v1-au7", "user_2dHFtVW", "0df9e665", secret]) expect(text).not.toContain(hidden);
+    // A replaced or a removed key starts again from nothing.
+    await key(f, "openrouter", "sk-or-v1-fixture-other");
+    expect(await reports(f)).toEqual([]);
+    expect(providerOf(await settings(f), "openrouter").plan).toBeUndefined();
+    await wait();
+    await check(f, "openrouter");
+    expect(await reports(f)).toHaveLength(1);
+    expect((await f.api("/api/settings/providers/openrouter/key", "DELETE")).status).toBe(200);
+    expect(await reports(f)).toEqual([]);
+  }, { ...on, OPENOX_MODEL_USAGE: "1" }, alone);
+  // With the gate off nothing is read or reported.
+  await fixture(async f => {
+    await key(f, "openrouter", secret);
+    expect((await f.api("/api/settings/connections/openrouter/check", "POST", {})).status).toBe(404);
+    expect(await reports(f)).toEqual([]);
+    expect("reports" in providerOf(await settings(f), "openrouter")).toBe(false);
+  }, { OPENOX_MODEL_CHOICE: "0", OPENOX_MODEL_USAGE: "1" }, alone);
+}, 120_000);
+
 test("MC-20 ChatGPT's plan and a masked label show only when the token carries them", async () => {
   const signIn = async (f: Fixture, access: string) => {
     f.on(openai.token, () => tokens(access, "refresh-1"));

@@ -140,6 +140,23 @@ export const failureState = (text: string): "keyRefused" | "limit" | "unreachabl
 export const httpState = (status: number): ConnectionState => status === 400 || status === 401 || status === 403 ? "keyRefused" : status === 402 || status === 429 ? "limit" : "unreachable";
 /** The email an account's token gives, with all but its first letter hidden. */
 const maskedEmail = (email: string) => { const [name, domain] = email.split("@"); return name && domain ? `${name[0]}•••@${domain}` : undefined; };
+
+/** Decision 0090 (slice C2): what a provider itself says about a key's plan, use and limits, only the fields it gave and in its own unit (USD). Never a label, account or workspace. */
+export type ProviderReport = { at: number; plan?: "Free" | "Paid"; monthUsd?: number; limitUsd?: number; leftUsd?: number; resets?: "daily" | "weekly" | "monthly"; free?: { left: number; limit: number }; stale?: true };
+const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : undefined;
+/** OpenRouter's key request answers `{ data }`. A missing or unusable field is left out, never made zero. */
+export function openRouterReport(body: unknown, at: number): ProviderReport | undefined {
+  const data = (body as { data?: Record<string, unknown> } | null)?.data;
+  if (!data || typeof data !== "object") return undefined;
+  const free = data.free_model_daily_requests as Record<string, unknown> | null | undefined, left = finite(free?.remaining), cap = finite(free?.limit);
+  const monthUsd = finite(data.usage_monthly), limitUsd = finite(data.limit), leftUsd = finite(data.limit_remaining);
+  const resets = data.limit_reset === "daily" || data.limit_reset === "weekly" || data.limit_reset === "monthly" ? data.limit_reset : undefined;
+  return { at, ...typeof data.is_free_tier === "boolean" ? { plan: data.is_free_tier ? "Free" as const : "Paid" as const } : {},
+    ...monthUsd !== undefined ? { monthUsd } : {}, ...limitUsd !== undefined ? { limitUsd } : {}, ...leftUsd !== undefined ? { leftUsd } : {}, ...resets ? { resets } : {},
+    ...left !== undefined && cap !== undefined ? { free: { left, limit: cap } } : {} };
+}
+/** The providers whose check request also tells a key's plan and use. */
+const reportParsers: Record<string, (body: unknown, at: number) => ProviderReport | undefined> = { openrouter: openRouterReport };
 /** ChatGPT's plan and email, only where its access token carries them as claims (pi keeps no ID token, so the first real sign-in settles whether it does). */
 function chatgptClaims(credential: Credential | undefined): { plan?: string; label?: string } {
   if (credential?.type !== "oauth") return {};
@@ -161,8 +178,8 @@ export interface ModelInfo { id: string; name: string; contextWindow: number; ma
 export interface ProviderInfo { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[]; adc?: VertexADCInfo;
   /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held (`signInAgain`: the last refresh was refused). `accountOnly` (0091): it takes no pasted key. */
   signIn?: true; account?: "signedIn" | "signInAgain"; accountOnly?: true;
-  /** Decision 0090 (gate on): the last evidence about it; its plan where the provider or token reports one; and which one it is (a key's last four characters, an email masked). `checkable`: a held key whose provider has a request that tells a good key from a bad one. */
-  status?: ConnectionStatus; plan?: string; label?: string; checkable?: true }
+  /** Decision 0090 (gate on): the last evidence about it; its plan where the provider or token reports one; and which one it is (a key's last four characters, an email masked). `checkable`: a held key whose provider has a request that tells a good key from a bad one. `reports`: that request also says its plan and use (OpenRouter), kept as a report. */
+  status?: ConnectionStatus; plan?: string; label?: string; checkable?: true; reports?: true }
 
 /** Decision 0082: on This iPhone, provider keys are kept in the Keychain (this device only) through the app, never in a file. */
 type PhoneKeychain = { get(name: string): string | null; set(name: string, value: string): void };
@@ -288,6 +305,7 @@ export class Providers {
   private definitionsPath = "";
   private counted: ((message: AssistantMessage) => void) | undefined;
   private statuses = new Map<string, ConnectionStatus>();
+  private reported = new Map<string, ProviderReport>();
 
   private constructor(credentials: FileCredentials) {
     this.credentials = credentials;
@@ -421,7 +439,7 @@ export class Providers {
     const credential = await this.credentials.read(providerId);
     return credential?.type === "oauth" ? credential : undefined;
   }
-  removeAccount(providerId: string) { this.statuses.delete(providerId); return this.credentials.delete(providerId); }
+  removeAccount(providerId: string) { this.forget(providerId); return this.credentials.delete(providerId); }
   /** A run on an account's provider was refused for its sign-in (a refused refresh is noticed by the store itself). */
   markSignInAgain(providerId: string) { this.credentials.markSignInAgain(providerId); }
   clearSignInAgain(providerId: string) { this.credentials.clearSignInAgain(providerId); }
@@ -429,6 +447,17 @@ export class Providers {
   /** Decision 0090 (gate on): what the evidence last said about a connection, in memory only: after a restart a key is Not checked yet. */
   status(id: string) { return this.statuses.get(id); }
   setStatus(id: string, state: ConnectionState, at = Date.now()) { this.statuses.set(id, { state, at }); }
+  /** A replaced or removed key, or a sign-out, starts again from nothing. */
+  private forget(id: string) { this.statuses.delete(id); this.reported.delete(id); }
+  /** Decision 0090 (slice C2): what a provider reported of a key's plan and use, as of the last read that worked. */
+  reports() { return [...this.reported].map(([id, report]) => ({ id, ...report })); }
+  /** A check answered: the provider's own parser reads the report from the body. Where there is no usable one, the last report stays and is marked out of date. */
+  readReport(id: string, body: unknown, at = Date.now()) {
+    const report = reportParsers[id]?.(body, at);
+    if (report) this.reported.set(id, report); else this.staleReport(id);
+  }
+  staleReport(id: string) { const last = this.reported.get(id); if (last && !last.stale) this.reported.set(id, { ...last, stale: true }); }
+  reporting(id: string) { return id in reportParsers; }
   /** The one request that proves a key works: the provider's model list by its own kind of API. Nothing where the list answers without a key (it cannot tell a good key from a bad one) or where a lookalike API's own header is not known; OpenRouter's own key request stands in for its public list. */
   checkRequest(id: string, key: string): { url: string; headers: Record<string, string> } | undefined {
     const model = this.models.getModels(id)[0];
@@ -447,8 +476,9 @@ export class Providers {
     const status = this.statuses.get(id), credential = this.credentials.peek(id);
     const own = id === "openai" ? chatgptClaims(credential) : {};
     const label = credential?.type === "api_key" && credential.key ? `…${credential.key.slice(-4)}` : own.label;
-    return { ...status ? { status } : {}, ...label ? { label } : {}, ...own.plan ? { plan: own.plan } : {},
-      ...credential?.type === "api_key" && credential.key && this.checkRequest(id, "") ? { checkable: true as const } : {} };
+    const held = credential?.type === "api_key" && !!credential.key, plan = own.plan ?? this.reported.get(id)?.plan;
+    return { ...status ? { status } : {}, ...label ? { label } : {}, ...plan ? { plan } : {},
+      ...held && this.checkRequest(id, "") ? { checkable: true as const } : {}, ...held && this.reporting(id) ? { reports: true as const } : {} };
   }
 
   catalog(): ProviderInfo[] {
@@ -498,10 +528,10 @@ export class Providers {
     const provider = this.models.getProvider(providerId);
     if (!provider || !this.eligible(provider)) throw new Error("Unknown provider");
     if (accountOnly(providerId)) throw new Error("GitHub Copilot signs in with your GitHub account, not a key");
-    if (key === null) { this.statuses.delete(providerId); await this.credentials.delete(providerId); return; }
+    if (key === null) { this.forget(providerId); await this.credentials.delete(providerId); return; }
     const trimmed = key.trim();
     if (!trimmed || trimmed.length > 4_096 || /\s/.test(trimmed)) throw new Error("Enter the provider's API key");
-    this.statuses.delete(providerId);
+    this.forget(providerId);
     await this.credentials.modify(providerId, async () => ({ type: "api_key", key: trimmed }));
   }
 
