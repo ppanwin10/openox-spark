@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunOutcome, type StreamUpdate } from "@openox/agent/linux";
-import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
-import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
+import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, signInRefused, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
 import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
 import { computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
@@ -11,7 +11,7 @@ import { proactiveMessagesEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
-import { Notifications, noticeText, preview, type Notice } from "./notifications";
+import { Notifications, noticeText, preview, type Notice, type NoticeText } from "./notifications";
 import { NativePush } from "./native-push";
 import { nativePushEnabled, remoteAccessEnabled } from "./config";
 import { RelayChats } from "./remote-access/relay-chats";
@@ -453,9 +453,9 @@ export class Host {
     }
   }
 
-  private notify(notice: Notice) {
+  private notify(notice: Notice, kind?: "completed" | "needsAttention" | "failed") {
     // Decision 0086: a registered phone with its app closed hears of it too; one looking at the app does not.
-    this.nativePush?.send(notice.urgency === "high" ? "needsAttention" : "completed", notice, owner => this.notifications.visible(owner));
+    this.nativePush?.send(kind ?? (notice.urgency === "high" ? "needsAttention" : "completed"), notice, owner => this.notifications.visible(owner));
     if (!this.inbox) { this.notifications.notify(notice); return; }
     void this.inbox.publish({ ...notice, id: notice.id ?? crypto.randomUUID() }).catch(error => this.inbox?.report(error));
   }
@@ -466,7 +466,7 @@ export class Host {
       const provider = (await this.profile.summary(id)).model?.provider;
       if (!provider || !this.providers.account(provider)) return;
       if (outcome.outcome === "completed") this.providers.clearSignInAgain(provider);
-      else if (outcome.outcome === "failed" && /\b401\b|\b403\b|unauthori[sz]ed|invalid[ _-]?(?:api[ _-]?key|token|grant)|authentication|sign in again|token (?:expired|revoked)/i.test(outcome.error ?? "")) {
+      else if (outcome.outcome === "failed" && signInRefused(outcome.error ?? "")) {
         this.providers.markSignInAgain(provider);
         this.emit({ type: "settings" });
       }
@@ -498,7 +498,10 @@ export class Host {
     if (modelChoiceEnabled()) void this.connectionRun(id, outcome);
     // Decision 0082 (12b): This iPhone's cards after the reply, and its proposals for models without tools.
     void this.vm?.requestSettled(id, outcome.outcome, requestID, request).catch(error => this.logs.warning("phone", describe(error)));
-    if (this.vm?.goalTask(id) || this.vm?.quietRun(id)) return;
+    if (this.vm?.goalTask(id) || this.vm?.quietRun(id)) { if (requestID) this.personal.delete(requestID); return; }
+    // Decision 0099: a request the person made that fails tells them once (a stop does not: it is their own doing).
+    const mine = requestID !== undefined && this.personal.delete(requestID);
+    if (outcome.outcome === "failed" && !outcome.stopped && mine && runSignalsEnabled()) void this.failedNotice(id, outcome, requestID, request);
     if (outcome.outcome !== "completed") return;
     const body = preview(outcome.text ?? ""), named = requestID ? this.followTitles.get(requestID) : undefined, routineTitled = requestID ? this.routineTitles.get(requestID) : undefined;
     void this.profile.summary(id).then(summary => {
@@ -506,6 +509,18 @@ export class Host {
         // The Main chat's own title is its first message, so its updates are named by the request they answer.
         title: language => routineTitled?.(language) ?? named ?? (summary.mainChat && request?.trim() ? preview(request) : summary.title), body: language => body || noticeText(language, "finished") });
     }, error => this.logs.warning("notifications", describe(error)));
+  }
+
+  /** Decision 0099: one notice for a request that failed: the chat's title and a sentence about why that has none of the provider's own words. */
+  private async failedNotice(id: number, outcome: RunOutcome, requestID?: string, request?: string) {
+    try {
+      const summary = await this.profile.summary(id);
+      if (summary.temporary) return;
+      const named = requestID ? this.followTitles.get(requestID) : undefined, cause = signInRefused(outcome.error ?? "") ? "keyRefused" : failureState(outcome.error ?? "");
+      const sentence: NoticeText = cause === "keyRefused" ? "failedKey" : cause === "limit" ? "failedLimit" : cause === "unreachable" ? "failedUnreachable" : "failedOther";
+      this.notify({ ...(this.inbox && requestID ? { id: stableID(`notification:${this.profile.id}:${id}:${requestID}:failed`) } : {}), tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "high",
+        title: () => named ?? (summary.mainChat && request?.trim() ? preview(request) : summary.title), body: language => noticeText(language, sentence) }, "failed");
+    } catch (error) { this.logs.warning("notifications", describe(error)); }
   }
 
   /** Decision 0098: a message the person sent to a working chat waits here. It goes, as their own message, once the chat is free. */
@@ -650,12 +665,16 @@ export class Host {
   }
   /** Decision 0057: a follow-through's step runs with the rules of the user's own turn, and its notification is named by the follow-through. */
   private readonly followTitles = new Map<string, string>();
+  /** Decision 0099: the requests the person made (typed, or a turn that carries theirs on), so that only those tell them of a failure. */
+  private readonly personal = new Set<string>();
   /** Decision 0094: a routine's note is announced by the routine's name, not by the prompt it was written from. */
   private readonly routineTitles = new Map<string, (language: "en" | "zh-Hans") => string>();
   private submitTask(foreground: boolean, id: number, text: string, attachments: string[] = [], origin?: Parameters<LinuxProfile["send"]>[3], requestID: string = crypto.randomUUID(),
     schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string,
     follow?: { trusted: true; title: string }) {
     const approvals = Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state"));
+    // Decision 0099: a follow-through's own final step is a scheduled run that tells of its own failure; the turn an answer to a waiting card starts is the person's.
+    if (runSignalsEnabled() && !schedule && (foreground || follow?.trusted && origin && "handoff" in origin)) this.personal.add(requestID);
     const lookup = foreground && !schedule && !origin && !attachments.length && !submission?.reply ? requestedPublicLookup(text) : undefined;
     const ordinary = foreground && !origin && !schedule && !attachments.length && !submission?.reply;
     const chatOnly = ordinary && requestsChatOnly(text);
@@ -675,6 +694,8 @@ export class Host {
       return result;
     }, lookup,
       ordinary && !chatOnly || !!follow?.trusted, namedSources, foreground && !(origin && "continuation" in origin));
+    // A start that is refused (a chat already working) never reaches `finished`, where the request goes from the set.
+    void task.catch(() => this.personal.delete(requestID));
     if (follow) {
       this.followTitles.set(requestID, follow.title);
       const forget = () => { setTimeout(() => this.followTitles.delete(requestID), 5_000); };

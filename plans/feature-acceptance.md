@@ -3143,6 +3143,27 @@ While a chat works, the composer takes a message: the Host keeps it in a small f
 | SW-P9 | A message written while the Host was away, still waiting on the device; then a new one | The new one does not jump ahead of it into the Host's line; the device's own order is kept |
 | SW-S1 (manual, iPhone app) | The iPhone app on a simulator against an isolated Host with the gate on: type while it works, the bubble, Cancel, a message that goes after the run | As in the browser. Driven by hand with `idb`, not a repeatable test |
 
+## Run-signals packet RS (decision 0099; gate `OPENOX_RUN_SIGNALS`, default off, needs `OPENOX_CLEAR_STATUS`)
+
+The line under the agent's name says "Running a command" for a command step and adds how long the request has worked ("· 12 min"), and a request the person made that fails raises one notice (Inbox, Web Push, native push `failed`) with a fixed sentence by cause. The stuck signal, budgets, keep-awake and the Run card are not part of it.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| RS-01 | Gate off; gate on without clear status | The view has no `runStartedAt`, the settings no feature, and a failed request raises no notice |
+| RS-02 | A working chat; the request ends; a stop; the next request | `runStartedAt` is the request's start while it works and stays the same; absent once it ended or was stopped; the next request has its own |
+| RS-03 | A request whose key is refused | One notice with the chat's title and the sentence in both languages, opening the chat; none of the provider's words, keys or paths; one per failed request |
+| RS-04 | A limit, an unreachable server and any other failure | Each has its own fixed sentence in both languages and none of the provider's words |
+| RS-05 | A stop; a completed request; a temporary chat | No failure notice for a stop or a temporary chat; a completed request raises the finished notice, not a failure |
+| RS-06 | A routine's note that fails | No failure notice: the Scheduled page and the note's own retries are where that is told |
+| RS-07 | The Main chat's request fails | The notice is titled by the request, as a finish is |
+| RS-08 | A follow-through's own final step fails; the turn an answer to a waiting card starts fails | No second notice for the follow-through's step (it tells of its own failure); one for the person's answer turn, named by the card |
+| RS-09 | An account's token that cannot be refreshed (`invalid_grant`, `invalid_token`, "sign in again") | The sentence for a refused sign-in, not "something went wrong", and none of the provider's words |
+| RS-10 | A start refused in a working chat, three times | Nothing is kept for the refused requests; the working request's own is removed when it ends |
+| RS-P1 | Mac 1280 English light, paired phone 390 Chinese dark: a step that runs a command | "Running a command" / 正在运行命令; "Thinking" without the gate |
+| RS-P2 | A request that works for a minute, an hour and more; a card waiting | The time is added from the first full minute (60 s), updates itself at the minute with no new read, shows hours and minutes; nothing while a card waits |
+| RS-P3 | A long status with its time at 390 | One status element a screen reader hears whole; it stays inside the header |
+| RS-S1 (manual, iPhone app) | The iPhone app on a simulator against an isolated Host with the gate on: a command step with its time | As in the browser. Driven by hand with `idb`, not a repeatable test |
+
 ## Personal notification inbox packet PN
 
 The same opt-in preview owns one persistent inbox per selected Profile, not a separate user account system. A delivery receipt, fetch or popup is not a read receipt.

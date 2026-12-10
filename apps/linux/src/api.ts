@@ -4,7 +4,7 @@ import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, notice
 import type { Host } from "./host";
 import { queueID } from "./message-queue";
 import { proactiveMessagesEnabled } from "./config";
-import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
+import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { periods, type Period } from "./model-usage";
@@ -82,8 +82,10 @@ function clientTimeZone(request: Request) {
 }
 async function conversationView(host: Host, id: number) {
   const profileView = await host.profile.view(id);
-  // Decision 0098: the messages waiting for this chat, oldest first.
-  const view = sendWhileWorkingEnabled() ? { ...profileView, queued: host.queue.list(id).map(({ id: message, text, files, at, held }) => ({ id: message, text, files, at, ...held ? { held: true as const } : {} })) } : profileView;
+  // Decision 0098: the messages waiting for this chat, oldest first. Decision 0099: when the request now working began.
+  const started = runSignalsEnabled() ? host.profile.runStartedAt(id) : undefined;
+  const view = { ...profileView, ...sendWhileWorkingEnabled() ? { queued: host.queue.list(id).map(({ id: message, text, files, at, held }) => ({ id: message, text, files, at, ...held ? { held: true as const } : {} })) } : {},
+    ...started !== undefined && profileView.busy ? { runStartedAt: started } : {} };
   if (!proactiveAgentEnabled()) return view;
   const [todos, notices, watches] = await Promise.allSettled([host.profile.todos.list(), host.profile.inbox.list(), host.conversationWatches(id)]);
   let proactive: ProactiveConversation;
@@ -251,7 +253,7 @@ async function settings(host: Host) {
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
       ...(combineEnabled() ? { combine: true } : {}),
-      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}) } } : {}),
+      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),

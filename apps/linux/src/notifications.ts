@@ -6,7 +6,7 @@ import { createPushKeys, sendPush, validClientKeys, type PushKeys, type PushTarg
 import type { PushResult } from "@openox/agent/linux";
 
 export type NoticeLanguage = "en" | "zh-Hans";
-export type NoticeText = "finished" | "approval" | "input" | "login";
+export type NoticeText = "finished" | "approval" | "input" | "login" | "failedKey" | "failedLimit" | "failedUnreachable" | "failedOther";
 export interface Notice {
   id?: string;
   tag: string;
@@ -20,8 +20,13 @@ interface PushFile { format: 1; keys?: PushKeys; devices: Record<string, Subscri
 
 const texts: Record<NoticeLanguage, Record<NoticeText, string> & { attention(name: string): string }> = {
   en: { finished: "Your conversation finished while you were away.", approval: "Ox needs your approval", input: "Ox needs your input", login: "Log in to continue",
+    // Decision 0099: why a request failed, in a sentence that carries none of the provider's own words.
+    failedKey: "Your model sign-in or key was refused. Open Models to sign in again.", failedLimit: "The model is over its limit or busy.",
+    failedUnreachable: "Couldn't reach the model.", failedOther: "Something went wrong. Open the chat to see what.",
     attention: name => `${name} needs attention` },
   "zh-Hans": { finished: "你离开时，对话已完成。", approval: "Ox 需要你的批准", input: "Ox 需要你的输入", login: "登录以继续",
+    failedKey: "模型的登录或密钥被拒绝了。请打开“模型”重新登录。", failedLimit: "模型已超出用量上限，或正忙。",
+    failedUnreachable: "连不上模型。", failedOther: "出了点问题。请打开对话查看。",
     attention: name => `“${name}”需要你处理` },
 };
 export const noticeText = (language: NoticeLanguage, key: NoticeText) => texts[language][key];

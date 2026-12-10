@@ -136,6 +136,8 @@ export const failureState = (text: string): "keyRefused" | "limit" | "unreachabl
   /\b401\b|\b403\b|unauthori[sz]ed|authentication|invalid[ _-]?(?:api[ _-]?)?key|incorrect api key|api key (?:is )?(?:invalid|not valid|missing)/i.test(text) ? "keyRefused"
     : /\b402\b|\b429\b|rate.?limit|quota|insufficient|credit balance|billing|too many requests/i.test(text) ? "limit"
       : /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|network|socket|unable to connect|connection (?:refused|reset|error)|getaddrinfo|timed? ?out/i.test(text) ? "unreachable" : undefined;
+/** A sign-in or key the provider refused, including an account's token that could not be refreshed: one meaning for "Sign in again" (Models) and for the notice of a failed request. */
+export const signInRefused = (text: string) => /\b401\b|\b403\b|unauthori[sz]ed|invalid[ _-]?(?:api[ _-]?key|token|grant)|authentication|sign in again|token (?:expired|revoked)/i.test(text);
 /** A bad key gets 401 or 403, and from Google and xAI a 400 (a plain list request has nothing else to be wrong). */
 export const httpState = (status: number): ConnectionState => status === 400 || status === 401 || status === 403 ? "keyRefused" : status === 402 || status === 429 ? "limit" : "unreachable";
 /** The email an account's token gives, with all but its first letter hidden. */

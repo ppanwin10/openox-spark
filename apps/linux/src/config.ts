@@ -123,6 +123,8 @@ export const clearStatusEnabled = () => appShellEnabled() && process.env.OPENOX_
 export const nonblockingHandoffsEnabled = () => clearStatusEnabled() && process.env.OPENOX_NONBLOCKING_HANDOFFS === "1";
 /** Decision 0098: a message sent while the chat works waits for the run's next step (the person can take it back until then), instead of the Host refusing it. */
 export const sendWhileWorkingEnabled = () => clearStatusEnabled() && process.env.OPENOX_SEND_WHILE_WORKING === "1";
+/** Decision 0099: a long run's status line names a command and says for how long the request has worked, and a request that fails tells the person. */
+export const runSignalsEnabled = () => clearStatusEnabled() && process.env.OPENOX_RUN_SIGNALS === "1";
 export const agentPresenceEnabled = () => museParityEnabled() && process.env.OPENOX_AGENT_PRESENCE === "1";
 export const assistantVoiceEnabled = () => museParityEnabled() && process.env.OPENOX_ASSISTANT_VOICE === "1";
 export const learnedSkillsEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_LEARNED_SKILLS === "1";

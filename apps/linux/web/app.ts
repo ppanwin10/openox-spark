@@ -94,7 +94,8 @@ type Kind = { type: string; [key: string]: unknown };
 type Block = { id: string; createdAt: number; kind: Kind };
 type Prompt = { id: string; prompt: string; options: string[]; handedOff?: true };
 type View = { summary: Summary; blocks: Block[]; busy: boolean; pendingPrompt?: Prompt; follow: { label: string; message: string }[]; error: string | null; messageActions?: MessageActionsView; proactive?: ProactiveConversation;
-  /** Decision 0098: what the person sent while the chat worked, oldest first; `held` after a stop. */ queued?: { id: string; text: string; files: string[]; at: number; held?: true }[] };
+  /** Decision 0098: what the person sent while the chat worked, oldest first; `held` after a stop. */ queued?: { id: string; text: string; files: string[]; at: number; held?: true }[];
+  /** Decision 0099: when the request now working began (epoch ms), if the Host started it. */ runStartedAt?: number };
 type Entry = { path: string; name: string; kind: "file" | "directory"; size: number; modified: number };
 type Invocation = { id: string; name: string; purpose: string; args: { source?: string; path?: string; from?: string }; outcome: Record<string, { _0?: unknown }> };
 type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "space"; id: string } | { name: "goals" | "feed" | "ideas"; id: string | null };
@@ -170,6 +171,8 @@ const clearStatus = () => appShell() && state.settings?.features?.clearStatus ==
 const handoffs = () => clearStatus() && state.settings?.features?.handoffs === true;
 /** Decision 0098: a message sent while the chat works waits in line (kept by the Host) and goes next. */
 const sendWhileWorking = () => clearStatus() && state.settings?.features?.sendWhileWorking === true;
+/** Decision 0099: the status line names a command and says for how long the request has worked. */
+const runSignals = () => clearStatus() && state.settings?.features?.runSignals === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
 /** Decision 0080: where OpenOx runs and whether it keeps working while the person is away. */
@@ -2332,6 +2335,11 @@ const richPagesOn = () => document.documentElement.hasAttribute("data-rich-pages
 function shortStatus(step: { name: string; args?: unknown }) {
   const name = step.name.replace(/^ox[._]/, "").replace(/_/g, ".");
   let site = "";
+  // Decision 0099: a step that runs a command in a shared folder says so (the agent's code names the call in its own words).
+  if (runSignals()) {
+    const code = step.args && typeof step.args === "object" ? (step.args as { source?: unknown }).source : undefined;
+    if (/^code\./.test(name) || name === "execute" && typeof code === "string" && /\box\.code\.run\s*\(/.test(code)) return t("statusCommand");
+  }
   try {
     const raw = step.args && typeof step.args === "object" ? (step.args as Record<string, unknown>) : {};
     const source = typeof raw.source === "string" ? JSON.parse(raw.source) as Record<string, unknown> : raw;
@@ -2350,7 +2358,7 @@ function shortStatus(step: { name: string; args?: unknown }) {
 }
 function updatePresence(view: View | null) {
   if (!stageStatus?.isConnected) return;
-  let label = "";
+  let label = "", timed: number | undefined;
   // Decision 0064 (C6): while the Host is away the header says so, never "Thinking".
   const away = hostAway();
   stageStatus.toggleAttribute("data-away", away);
@@ -2360,12 +2368,34 @@ function updatePresence(view: View | null) {
     label = running ? (richPagesOn() ? shortStatus(running) : running.purpose || running.name) : t(richPagesOn() ? "statusThinking" : "museAgentWorking");
     // Decision 0074: a card waits for the person (decision 0076: one waiting on its own doesn't stop the agent working on something else).
     if (clearStatus() && view.pendingPrompt && !view.pendingPrompt.handedOff) label = t("statusWaitingForYou");
+    // Decision 0099: how long the request has worked, from the first minute (nothing while a card waits for the person).
+    else if (runSignals() && typeof view.runStartedAt === "number") {
+      timed = view.runStartedAt;
+      const time = elapsedText(Date.now() - timed);
+      if (time) label = t("statusElapsed", { status: label, time });
+    }
   }
   // Decision 0076: a card the person hands back waits after the agent's turn has ended.
   else if (clearStatus() && view?.pendingPrompt) label = t("statusWaitingForYou");
   const text = stageStatus.lastElementChild!;
   if (text.textContent !== label) text.textContent = label;
   if (stageStatus.hidden !== !label) stageStatus.hidden = !label;
+  scheduleElapsed(timed);
+}
+/** Decision 0099: whole minutes from the first, then hours and minutes ("3 min", "1 h 5 min", "2 h"); nothing under a minute. */
+function elapsedText(ms: number) {
+  const minutes = Math.floor(ms / 60_000);
+  if (!(minutes >= 1)) return "";
+  const hours = Math.floor(minutes / 60), rest = minutes % 60;
+  return hours ? t(rest ? "elapsedHoursMinutes" : "elapsedHours", { h: hours, m: rest }) : t("elapsedMinutes", { n: minutes });
+}
+/** The line changes at each minute of the request by itself: one timer, set for the next minute and set again whenever the line is drawn. */
+let elapsedTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleElapsed(startedAt: number | undefined) {
+  clearTimeout(elapsedTimer);
+  elapsedTimer = undefined;
+  if (startedAt === undefined) return;
+  elapsedTimer = setTimeout(() => { elapsedTimer = undefined; updatePresence(state.view); }, 60_000 - ((Date.now() - startedAt) % 60_000) + 50);
 }
 
 function clearChatView() {
