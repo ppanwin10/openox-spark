@@ -480,7 +480,8 @@ export class LinuxProfile {
     ];
   }
   private evidenceBound(id: number) {
-    return this.options.evidenceOnly === true && !(this.options.evidenceGoalChecks && this.options.functions?.goalTask?.(id));
+    // Decision 0094: a routine's own note is not a request to classify; it reads the person's own plans, which the routing would have it refuse as not public.
+    return this.options.evidenceOnly === true && !(this.options.evidenceGoalChecks && this.options.functions?.goalTask?.(id)) && !this.options.functions?.routineTask?.(id);
   }
   async capturePublicEvidence(id: number, source: Parameters<PublicEvidence["capture"]>[1], signal: AbortSignal, execution?: object) {
     if (!this.options.evidenceOnly) return;
@@ -1166,6 +1167,8 @@ export class LinuxProfile {
     return defineExtension({ name: "ox-linux", sections, tools: [...this.directNames.map(name => native(name)), ...(this.options.phone ? [] : [execute]), ...evidence, ...react],
       ...(this.options.evidenceOnly || this.options.planning || this.options.publicLookup ? { hooks: [hook(GenerationTask, {
         beforeRequest: (request, api) => {
+          // Decision 0094: a routine's own note is not routed: the evidence tools are not offered for it, so it is answered as the request about the person's own matters that it is.
+          if (this.options.evidenceOnly && this.options.functions?.routineTask?.(api.conversationId)) return withoutTools(request.messages, [...Object.values(evidenceTools), ...evidenceReadNames.values()]);
           const lookup = this.options.publicLookup?.(api.conversationId);
           if (!lookup) return;
           let index = request.messages.length - 1;

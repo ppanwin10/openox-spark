@@ -236,9 +236,13 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   const enabledSince = new Map<string, number>();
   const live = (schedule: Schedule | undefined) => !!schedule && (schedule.state === "active" || schedule.state === "running");
   /** Turning a task on from the person's own page is their consent for it to run by itself, unless they have made a rule of their own for it. */
+  const routineReads = ["ox.goal.list", "ox.feed.list", "ox.idea.list"];
   const consent = async (id: string) => {
     const action = `ox.schedule.execute:${id}`;
     if (permissions.stored().actions[action] === undefined) await permissions.set(action, "allow");
+    // Decision 0094: the note's switch is also consent for what the note reads: the person's goals, Feed and Ideas, read only and shared with their selected model, so nobody is asked at 07:30.
+    // The person's own rule for any of them is kept; nothing that writes is allowed.
+    if (routineKindOf(profileId(), id)) for (const read of routineReads) if (permissions.stored().actions[read] === undefined) await permissions.set(read, "allow");
   };
   const routineRow = (kind: RoutineKind) => {
     const id = routineId(profileId(), kind), schedule = store.get(id), chosen = context.settings().routines?.[kind] ?? {};
@@ -896,6 +900,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     conversationReplaced: async (source, replacement) => { await store.rebind(source, replacement); },
     conversationArchived: async (id, main) => { await store.moveRecurring(id, main); },
     quietRun: (id: number) => follows.check(id),
+    routineTask: (id: number) => { const run = proactiveMessagesEnabled() ? runs.get(id) : undefined; return run !== undefined && routineKindOf(profileId(), run.id) !== undefined; },
     permissionSchedules: async () => { ready(); return store.list().map(schedule => ({ id: schedule.id, name: schedule.name })); },
     conversationWatches: async id => {
       ready();
@@ -1038,6 +1043,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         const recovered = await store.recover(followThroughEnabled());
         if (recovered) context.logs.warning("schedules", `recovered ${recovered} interrupted scheduled check(s)`);
         for (const id of unfinished) if (store.get(id)?.state === "paused") await store.setEnabled(id, true, Date.now());
+        // Decision 0094: a routine turned on before its switch also stood for what the note reads has that consent from this start on (the person's own rules are kept).
+        if (proactiveMessagesEnabled()) for (const kind of routineKinds) { const id = routineId(profileId(), kind); if (live(store.get(id))) await consent(id).catch(log); }
         for (const schedule of store.list()) {
           if (!following(schedule) || schedule.state !== "paused" || !schedule.followThrough!.finishing) continue;
           await tell(schedule, { kind: "interrupted" });

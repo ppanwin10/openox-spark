@@ -3029,7 +3029,7 @@ const en = {
   dailyNoteOffBody: "Off. Turn it on to get a note each morning.",
   dailyNoteWaiting: "Waiting for your Main chat to be free.",
   dailyNoteFailed: "The last note couldn't be written: {reason}",
-  dailyNoteWhere: "The note appears in your Main chat and in the Inbox, and browsers you've turned notifications on for are told too. Your computer has to be on and awake at that time; if it was asleep, the note arrives when it wakes.",
+  dailyNoteWhere: "To write it, your agent reads your todos, goals, Feed and Ideas (read only); turning this on allows that. The note appears in your Main chat and in the Inbox, and browsers you've turned notifications on for are told too. Your computer has to be on and awake at that time; if it was asleep, the note arrives when it wakes.",
 };
 type Strings = typeof en;
 
@@ -6050,7 +6050,7 @@ const zh: Strings = {
   dailyNoteOffBody: "已关闭。打开后每天早上会收到一条简报。",
   dailyNoteWaiting: "正在等主聊天空闲。",
   dailyNoteFailed: "上一条简报没能写出来：{reason}",
-  dailyNoteWhere: "简报会出现在主聊天和收件箱里，已开启通知的浏览器也会收到提醒。那个时间你的电脑需要开着且没有休眠；如果它休眠了，简报会在唤醒后送到。",
+  dailyNoteWhere: "写简报时，助手会查看你的待办、目标、动态和灵感（只读）；打开开关即表示允许。简报会出现在主聊天和收件箱里，已开启通知的浏览器也会收到提醒。那个时间你的电脑需要开着且没有休眠；如果它休眠了，简报会在唤醒后送到。",
 };
 
 const savedLanguage = (() => { try { return localStorage.getItem("ox.language"); } catch { return null; } })();

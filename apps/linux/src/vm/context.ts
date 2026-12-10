@@ -114,6 +114,7 @@ export interface VMModule {
   spaceConnectionProof?(domain: string): Promise<SpaceConnectionProof>;
   spaceTask?(call: FunctionCall): SpaceScheduleBinding | undefined;
   goalTask?(conversationId: number): GoalTaskBinding | undefined;
+  routineTask?(conversationId: number): boolean;
   /** A run nobody sees (a follow-through check): no notification when it finishes. */
   quietRun?(conversationId: number): boolean;
   beforeFunction?(call: FunctionCall): Promise<void>;

@@ -32,6 +32,7 @@ test("PM-20 Settings › General has a Daily note: off until the person turns it
     expect(await text(page, "daily-note-status")).toBe("Off. Turn it on to get a note each morning.");
     for (const id of ["daily-note-time", "daily-note-city", "daily-note-send"]) expect(await page.getByTestId(id).count()).toBe(0);
     expect(await text(page, "daily-note-where")).toContain("your Main chat and in the Inbox");
+    expect(await text(page, "daily-note-where")).toContain("reads your todos, goals, Feed and Ideas (read only); turning this on allows that");
     expect(await text(page, "daily-note-where")).toContain("has to be on and awake");
     await shot(page, "daily-note-off-en-1280");
     // On: the fields, the status and the button; the Host has the schedule.
@@ -86,6 +87,7 @@ test("PM-20 Settings › General has a Daily note: off until the person turns it
     expect(await text(phone, "daily-note-status")).toMatch(/^下一条：/);
     expect(await note(f)).toMatchObject({ enabled: true, language: "zh-Hans" });
     expect(await text(phone, "daily-note-where")).toContain("主聊天和收件箱");
+    expect(await text(phone, "daily-note-where")).toContain("待办、目标、动态和灵感（只读）");
     await phone.getByTestId("daily-note-city").fill("杭州");
     await phone.getByTestId("daily-note-city").blur();
     expect((await f.until(() => note(f), value => value.city === "杭州")).city).toBe("杭州");

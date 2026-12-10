@@ -61,6 +61,8 @@ export interface HostFunctions {
   conversationArchived?(conversationId: number, mainChat: () => Promise<number | null>): Promise<void>;
   spaceTask?(call: FunctionCall): SpaceScheduleBinding | undefined;
   goalTask?(conversationId: number): GoalTaskBinding | undefined;
+  /** Decision 0094: the chat's current run is a routine's own scheduled one (the agent's note to the person), which the evidence-only mode does not route: it is not a request to classify. */
+  routineTask?(conversationId: number): boolean;
   beforeFunction?(call: FunctionCall): Promise<void>;
   afterFunction?(call: FunctionCall, result: unknown): Promise<void>;
   beforeModelRequest?(conversationId: number): Promise<void>;

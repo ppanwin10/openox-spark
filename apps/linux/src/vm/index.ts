@@ -68,6 +68,7 @@ export async function createVM(context: VMContext, factories: readonly VMFactory
     conversationArchived: async (id, main) => { await Promise.all(modules.map(module => module.conversationArchived?.(id, main))); },
     spaceTask: call => modules.map(module => module.spaceTask?.(call)).find(Boolean),
     goalTask: id => modules.map(module => module.goalTask?.(id)).find(Boolean),
+    routineTask: id => modules.some(module => module.routineTask?.(id) === true),
     ...(modules.some(module => module.beforeFunction) ? { beforeFunction: async (call: FunctionCall) => { for (const module of modules) await module.beforeFunction?.(call); } } : {}),
     ...(modules.some(module => module.afterFunction) ? { afterFunction: async (call: FunctionCall, result: unknown) => { for (const module of modules) await module.afterFunction?.(call, result); } } : {}),
     ...(modules.some(module => module.beforeModelRequest) ? { beforeModelRequest: async (id: number) => { for (const module of modules) await module.beforeModelRequest?.(id); } } : {}),

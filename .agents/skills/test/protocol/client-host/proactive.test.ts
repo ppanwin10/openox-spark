@@ -487,3 +487,93 @@ test("PM-14 what the person changed on the Scheduled page stays when Settings sa
     expect(await note(f)).toMatchObject({ enabled: false, time: "08:15", city: "Lisbon, Portugal" });
   }, on, alone);
 }, 60_000);
+
+const callTool = (name: string, args: object) => new Response(chunk({ role: "assistant", tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, null)
+  + chunk({}, "tool_calls") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+const toolNames = (request: any) => (request.tools ?? []).map((tool: any) => tool.function.name) as string[];
+
+test("PM-15 with the Host answering only from evidence, the note's run is not sent through the source-scope routing, so it can use the person's own plans; a message of the person still is", async () => {
+  await fixture(async f => {
+    const requests: any[] = [];
+    f.on(deepseekChat, hit => {
+      const request = JSON.parse(hit.body);
+      requests.push(request);
+      // What a model does when the Host asks it to classify a request: this one is the person's own matter.
+      return toolNames(request).length === 1 && toolNames(request)[0] === "ox_evidence_route" ? callTool("ox_evidence_route", { kind: "direct", language: "en" }) : completions(reply);
+    });
+    expect((await f.api("/api/settings/providers/deepseek/key", "PUT", { key: "sk-test-abcd1234" })).status).toBe(200);
+    const model = (await f.json<any>("/api/settings")).providers.find((entry: any) => entry.id === "deepseek").models[0].id as string;
+    await f.json("/api/settings/default-model", "PUT", { provider: "deepseek", modelId: model });
+    const main = (await turnOn(f)).conversationId as number;
+    await runNow(f);
+    expect(await wrote(f)).toMatchObject({ lastOutcome: "succeeded" });
+    // The note is written in the Main chat as the agent's own words.
+    const view = await f.json<any>(`/api/conversations/${main}`);
+    expect(view.blocks.filter((block: any) => block.kind.type === "agentContent").at(-1).kind.items.map((item: any) => item.text).join(" ")).toContain(reply);
+    // The note's request already had the ordinary tools (the person's todos and goals among them), with no classifying step before it.
+    expect(requests).toHaveLength(1);
+    // Nor is the model made to call a tool at every step, as a request to classify is: the note can finish in words.
+    expect(requests[0].tool_choice).not.toBe("required");
+    expect(toolNames(requests[0])).toEqual(expect.arrayContaining(["ox_todo_list", "ox_goal_list", "ox_web_search"]));
+    expect(toolNames(requests[0])).not.toContain("ox_evidence_route");
+    // A message the person sends in the same chat is still classified first, as before.
+    await f.json(`/api/conversations/${main}/messages`, "POST", { text: "Good morning to you too" });
+    await f.until(async () => requests.length, count => count >= 3);
+    expect(requests.slice(1).some(request => toolNames(request).length === 1 && toolNames(request)[0] === "ox_evidence_route")).toBe(true);
+  }, { ...on, OPENOX_EVIDENCE_ONLY: "1", OPENOX_PUBLIC_LOOKUP: "1", OPENOX_PROACTIVE_AGENT: "1" }, alone);
+}, 60_000);
+
+test("PM-16 the switch is also consent for what the note reads, so nobody is asked at 07:30: the person's goals, Feed and Ideas, read only; a rule of their own is kept; nothing is allowed before it is turned on", async () => {
+  const source = `const out = {}; const reads = { todos: () => ox.todo.list({ purpose: "List todos" }), goals: () => ox.goal.list({ purpose: "List goals" }), feed: () => ox.feed.list({ purpose: "List the feed" }), `
+    + `ideas: () => ox.idea.list({ purpose: "List ideas" }) }; for (const [name, run] of Object.entries(reads)) { try { await run(); out[name] = "read"; } catch (error) { out[name] = "ERROR " + String(error && error.message ? error.message : error).slice(0, 120); } } return out;`;
+  const stored = (f: Fixture) => Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state")).stored().actions;
+  const reads = ["ox.goal.list", "ox.feed.list", "ox.idea.list"];
+  const asked = async (f: Fixture, rule?: Record<string, "allow" | "ask" | "block">) => {
+    const requests: any[] = [];
+    f.on(deepseekChat, hit => { const request = JSON.parse(hit.body); requests.push(request); return request.messages.at(-1).role === "tool" ? completions(reply) : callTool("execute", { purpose: "Look at what needs the person today", source }); });
+    expect((await f.api("/api/settings/providers/deepseek/key", "PUT", { key: "sk-test-abcd1234" })).status).toBe(200);
+    const model = (await f.json<any>("/api/settings")).providers.find((entry: any) => entry.id === "deepseek").models[0].id as string;
+    await f.json("/api/settings/default-model", "PUT", { provider: "deepseek", modelId: model });
+    for (const [action, policy] of Object.entries(rule ?? {})) await Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state")).set(action, policy);
+    return requests;
+  };
+  const found = (requests: any[]) => JSON.parse(String(requests[1]?.messages.at(-1).content).replace(/^[^{]*/, "").replace(/[^}]*$/, "")) as Record<string, string>;
+  await fixture(async f => {
+    const requests = await asked(f);
+    expect(reads.map(read => stored(f)[read])).toEqual([undefined, undefined, undefined]);
+    // An ordinary task the person switches on has its own consent to start, and none of this.
+    await f.json("/api/schedules", "POST", { name: "By hand", prompt: "Say hello", recurrence: { type: "once", fireAt: Date.now() + 86_400_000 }, enabled: true }, { "idempotency-key": crypto.randomUUID() });
+    expect(reads.map(read => stored(f)[read])).toEqual([undefined, undefined, undefined]);
+    await turnOn(f);
+    expect(reads.map(read => stored(f)[read])).toEqual(["allow", "allow", "allow"]);
+    await runNow(f);
+    expect(await wrote(f)).toMatchObject({ lastOutcome: "succeeded", lastError: null });
+    expect(found(requests)).toEqual({ todos: "read", goals: "read", feed: "read", ideas: "read" });
+    // It is the reads, and only the reads: nothing that writes is allowed by it.
+    expect(Object.keys(stored(f)).filter(action => /create|update|delete|publish|remember|propose|capture/.test(action))).toEqual([]);
+    // A routine turned on before this consent existed has it from the next start; one that is off has none.
+    const policy = () => Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state"));
+    for (const read of reads) await policy().set(read, undefined);
+    await f.restart();
+    expect(reads.map(read => stored(f)[read])).toEqual(["allow", "allow", "allow"]);
+    await f.json("/api/routines/morning-note", "PUT", { enabled: false });
+    for (const read of reads) await policy().set(read, undefined);
+    await f.restart();
+    expect(reads.map(read => stored(f)[read])).toEqual([undefined, undefined, undefined]);
+  }, { ...on, OPENOX_PROACTIVE_AGENT: "1" }, alone);
+  // A rule of their own for one of them is kept (here Block), and the note goes on without it; the others are allowed.
+  await fixture(async f => {
+    const requests = await asked(f, { "ox.idea.list": "block" });
+    await turnOn(f);
+    expect(reads.map(read => stored(f)[read])).toEqual(["allow", "allow", "block"]);
+    await runNow(f);
+    expect(await wrote(f)).toMatchObject({ lastOutcome: "succeeded" });
+    expect(found(requests)).toMatchObject({ todos: "read", goals: "read", feed: "read", ideas: expect.stringContaining("ERROR") });
+  }, { ...on, OPENOX_PROACTIVE_AGENT: "1" }, alone);
+  // With the gate off a routine does not exist, and nothing is allowed for it.
+  await fixture(async f => {
+    await asked(f);
+    expect((await f.api("/api/routines/morning-note", "PUT", { enabled: true })).status).toBe(404);
+    expect(reads.map(read => stored(f)[read])).toEqual([undefined, undefined, undefined]);
+  }, { OPENOX_PROACTIVE_MESSAGES: "0", OPENOX_PROACTIVE_AGENT: "1" }, alone);
+}, 90_000);
