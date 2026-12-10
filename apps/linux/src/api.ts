@@ -8,7 +8,7 @@ import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDevice
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { periods, type Period } from "./model-usage";
 import { machineURL } from "./host";
-import { HTTPError, json, payload, bodyBytes, bodyChunks } from "./http";
+import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./http";
 import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
@@ -315,9 +315,14 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     throw new HTTPError(404, "Not found");
   }
   const id = conversationID(parts[0]!);
-  // Decision 0084: a change made through the relay makes this chat's work relay work, which cannot use the computer; one made at home or at the computer makes it the person's own again.
-  if (method !== "GET" && method !== "HEAD") { if (requestChannels.has(request)) host.relayChats.add(id); else host.relayChats.delete(id); }
   const action = parts[1];
+  // Decision 0084: what the person sends through the relay (a message, an answered card, an edited message run again) makes this chat's work relay work, which cannot use the computer;
+  // a message they send at home or at the computer makes it their own again. Opening, reading, renaming or stopping a chat does neither.
+  const relayed = requestChannels.has(request);
+  if (method === "POST" && (action === "messages" || action === "rerun" || action === "respond")) {
+    if (relayed) host.relayChats.add(id);
+    else if (action === "messages") host.relayChats.delete(id);
+  }
   if (["message-source", "reactions", "submissions"].includes(action ?? "")) return messageActionRoute(host, request, url, id, parts.slice(1), owner);
   if (method === "GET" && action === "export" && parts.length === 2) {
     if (host.profile.busy(id)) throw new HTTPError(409, "This conversation is still working");
@@ -382,11 +387,15 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     if (host.profile.busy(id)) throw new HTTPError(409, "This conversation is still working");
     if (action === "branch") {
       const created = await host.profile.branch(id, body.entry);
+      // A chat made from another starts as that one is, or as the relay made it.
+      if (relayed || host.relayChats.has(id)) host.relayChats.add(created);
       host.logs.info("conversation", `branch conversation=${id} entry=${body.entry} into=${created}`);
       return json({ id: created }, { status: 201 });
     }
     const timeZone = clientTimeZone(request);
     const rerun = await host.profile.rerun(id, body.entry, body.text as string | undefined);
+    // The new chat starts as the old one was, unless the person typed the new words themselves, at home.
+    if (relayed || host.relayChats.has(id) && body.text === undefined) host.relayChats.add(rerun.id);
     host.logs.info("conversation", `rerun conversation=${id} entry=${body.entry} into=${rerun.id} edited=${body.text !== undefined}`);
     host.submit(rerun.id, rerun.text, rerun.files, rerun.origin, undefined, undefined, undefined, timeZone).then(result => {
       if (result.outcome === "failed") host.logs.warning("conversation", `run failed conversation=${rerun.id}: ${result.error}`);
@@ -746,7 +755,7 @@ const phoneNone: Record<string, unknown> = { pages: { pages: [] }, services: { s
 /** Decision 0083 (part 2b): what This iPhone put away still takes: its Export, and the app's reminder actions (hold, release, moved, return). */
 const readOnlyTakes = (method: string, parts: string[]) => method === "POST" && ["data-controls/exports", "combine/package/reminders"].includes(parts.join("/"));
 export async function handleAPI(host: Host, request: Request, url: URL) {
-  const parts = url.pathname.slice(5).split("/").filter(Boolean).map(decodeURIComponent);
+  const parts = apiParts(url.pathname);
   const [group, ...rest] = parts;
   try {
     if (group === "health" && request.method === "GET") return json({ ok: true });

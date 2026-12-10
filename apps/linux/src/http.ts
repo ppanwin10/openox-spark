@@ -8,6 +8,10 @@ export class HTTPError extends Error {
 }
 export const json = (value: unknown, init: ResponseInit = {}) => Response.json(value, { ...init, headers: { "cache-control": "no-store", ...init.headers } });
 
+/** The segments of an API path as the Host dispatches on them: after `/api/`, empty segments dropped, each decoded. The relay's list decides on the same group, so no spelling gets a request
+ * past a decision the Host would read differently. Throws on a malformed escape. */
+export const apiParts = (pathname: string) => pathname.slice(5).split("/").filter(Boolean).map(decodeURIComponent);
+
 export async function bodyBytes(request: Request, limit: number, message = "Request is too large") {
   if (Number(request.headers.get("content-length") ?? 0) > limit) throw new HTTPError(413, message);
   if (!request.body) return new Uint8Array();

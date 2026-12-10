@@ -1,6 +1,7 @@
 /** Decision 0084, hardening H1: what the relay channel serves. One file, default deny: a route or method that is not here answers 404 on the relay, as if it did not exist,
  * until it is added in the same change. Refused groups answer 403 so that a page can say it is not available from here. */
 import { remoteAccessPairingEnabled, remoteAccessScreenEnabled } from "../config";
+import { apiParts } from "../http";
 const any = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 
 /** The API groups the pilot serves: chat and the workspace. */
@@ -23,11 +24,15 @@ export type Decision = "allow" | 403 | 404;
 
 /** What the relay does with a request: serve it, say it is not available from here (403), or know nothing of it (404). */
 export function relayDecision(method: string, pathname: string, upgrade: boolean): Decision {
-  if (upgrade || pathname === "/rpc" || pathname.startsWith("/oauth/") || pathname === "/api/computer/bridge") return 404;
+  if (upgrade || pathname === "/rpc" || pathname.startsWith("/oauth/")) return 404;
   if (!pathname.startsWith("/api/")) return method === "GET" || method === "HEAD" ? "allow" : 404;
-  let group = "";
-  try { group = decodeURIComponent(pathname.slice(5).split("/")[0] ?? ""); } catch { return 404; }
-  const methods = relayRoutes[group];
+  let parts: string[];
+  try { parts = apiParts(pathname); } catch { return 404; }
+  const group = parts[0] ?? "";
+  // The Mac app's bridge is for this computer's own loopback, by whatever spelling.
+  if (group === "computer" && parts[1] === "bridge") return 404;
+  // Own properties only: a group named constructor or __proto__ is not a group.
+  const methods = Object.hasOwn(relayRoutes, group) ? relayRoutes[group] : undefined;
   if (methods) return methods.includes(method === "HEAD" ? "GET" : method) ? "allow" : 403;
   if (group === "computer" && remoteAccessScreenEnabled()) return "allow";
   if (group === "pair") return method === "POST" && remoteAccessPairingEnabled() ? "allow" : 403;

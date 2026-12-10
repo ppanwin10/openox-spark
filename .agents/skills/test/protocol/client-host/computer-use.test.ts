@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
-import { encryptedTransport } from "../../../../../apps/linux/src/auth";
+import { encryptedTransport, requestChannels } from "../../../../../apps/linux/src/auth";
 import { FollowThroughRuns } from "../../../../../apps/linux/src/vm/follow-through";
 
 // Decision 0049, computer use C1–C3 (CU-01–14): an in-process Host, the scripted model and a synthetic bridge with a fixture desktop.
@@ -1156,6 +1156,85 @@ test("Follow-through FT-03/04/05/09 a check is quiet and only looks; when the co
     expect((await rowOf(api, parsed(quiet.results[0]!).id)).followThrough).toMatchObject({ computer: false });
     await Bun.sleep(300);
     expect(awake().at(-1)).toEqual({ type: "awake", on: false });
+  });
+}, 90_000);
+
+test("RA-53d (decision 0084) a follow-through set up in a chat that came through the relay looks at nothing and does nothing at the Mac, in its checks and in its step", async () => {
+  await fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, bridge, chat }) => {
+    const mac = await bridge();
+    const refusal = "can't be used from this connection";
+    const check = encoded({ nonce: "check-relay", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false })], when: "done", then: [scheduleCall("complete")] });
+    const final = encoded({ nonce: "final-relay", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })] });
+    const away = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+    const made = await chat([followThrough({ condition: `${check} The Terminal agent has finished`, prompt: `${final} Type Buy milk into QA Notes` })], { conversation: away });
+    // The chat is a relay chat from here on (the fixture's own messages are sent at home, which would have made it the person's own).
+    host.relayChats.add(away);
+    const id = parsed(made.results[0]!).id as string;
+    const before = mac.commands.length;
+    await runNow(api, id);
+    await poll(() => rowOf(api, id), row => row.runs.length === 1 && row.state === "active", "the first check");
+    // The check, which runs in a chat of its own, is as the chat it belongs to: it saw nothing, and the Mac was not asked.
+    const looked = toolResults(requests, check);
+    expect(looked).toHaveLength(2);
+    for (const result of looked) expect(result).toContain(refusal);
+    expect(mac.commands.slice(before)).toEqual([]);
+    // Met: the step in the chat is refused too, and nothing was typed.
+    flags.add("done");
+    await runNow(api, id);
+    await poll(() => rowOf(api, id), row => row.state === "completed", "the final step");
+    await poll(() => viewOf(api, away), view => !view.busy && plain(view.messages.at(-1)?.content).startsWith("RESULT final-relay "), "the step's reply");
+    const step = toolResults(requests, final);
+    expect(step).toHaveLength(2);
+    for (const result of step) expect(result).toContain(refusal);
+    expect(acts(mac)).toEqual([]);
+  });
+}, 90_000);
+
+test("RA-53f (decision 0084) a chat that came through the relay can't set up a follow-through step that runs without asking; a follow-through whose step asks as usual, or one made at home, can", async () => {
+  await fixture({ rich: true, follow: true, until: true, planning: true }, async ({ host, api, chat }) => {
+    const id = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+    // The fixture's messages are sent at home, which makes a chat the person's own; the chat is made a relay chat while its first model reply is still being waited for.
+    const setUp = async (args: Record<string, unknown>, viaRelay: boolean) => {
+      const running = chat([followThrough(args)], { conversation: id, waits: { 0: 400 } });
+      await Bun.sleep(150);
+      if (viaRelay) host.relayChats.add(id);
+      return parsed((await running).results[0]!);
+    };
+    const refused = await setUp({ asked: askedStep, prompt: askedPrompt }, true);
+    expect(refused.error).toContain("can't be set up from outside the home network");
+    expect(((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules).toHaveLength(0);
+    // The same wait with no named step is made, and its step will ask as it always does.
+    expect(await setUp({}, true)).toMatchObject({ status: "active", followThrough: true });
+    // At home the named step is the person's own and is made.
+    expect(await setUp({ asked: askedStep, prompt: askedPrompt }, false)).toMatchObject({ status: "active", followThrough: true });
+    expect(((await (await api("/api/schedules")).json()) as { schedules: Row[] }).schedules).toHaveLength(2);
+  });
+}, 90_000);
+
+test("RA-53e (decision 0084) a follow-through of a chat that is rewritten, run or switched through the relay makes that chat relay work; at home nothing is marked", async () => {
+  await fixture({ rich: true, follow: true, planning: true }, async ({ host, api, chat }) => {
+    const never = encoded({ nonce: "never-relay", calls: [] });
+    const made = await chat([followThrough({ condition: `${never} Never` })]);
+    const id = parsed(made.results[0]!).id as string, path = `/api/schedules/${encodeURIComponent(id)}`;
+    // As the relay's listener hands a request to the Host: the same routes, with the channel it came by recorded.
+    const relayed = (method: string, parts: string[], body?: object) => {
+      const request = new Request(`https://relay.test/api/schedules/${parts.join("/")}`, { method, headers: { "content-type": "application/json" }, ...body ? { body: JSON.stringify(body) } : {} });
+      requestChannels.set(request, { hostname: "relay.test", client: "203.0.113.5" });
+      return host.vm!.routes.schedules!(request, new URL(request.url), parts);
+    };
+    for (const [method, body] of [["PUT", { enabled: false }], ["PUT", { enabled: true }], ["POST", {}]] as const) {
+      expect([method, (await api(method === "POST" ? `${path}/run` : path, method, body)).status]).toEqual([method, 200]);
+    }
+    await poll(() => rowOf(api, id), row => row.runs.length === 1 && row.state === "active", "the check run at home");
+    expect(host.relayChats.has(made.id)).toBe(false);
+    const edit = { name: "Renamed", prompt: "Type something else", condition: "Ready", deadline: Date.now() + 3_600_000, recurrence: { type: "interval", seconds: 60 } };
+    for (const [method, parts, body] of [["PUT", [id], { enabled: false }], ["PUT", [id], { enabled: true }], ["PATCH", [id], edit], ["POST", [id, "run"], undefined]] as const) {
+      host.relayChats.delete(made.id);
+      const reply = await relayed(method, [...parts], body);
+      expect([method, parts.length, reply.status]).toEqual([method, parts.length, 200]);
+      expect([method, parts.length, host.relayChats.has(made.id)]).toEqual([method, parts.length, true]);
+    }
+    await poll(() => rowOf(api, id), row => row.runs.length === 2 && row.state === "active", "the check run through the relay");
   });
 }, 90_000);
 

@@ -8,7 +8,7 @@ import { FunctionApprovals } from "./skills-approval";
 import { attentionTitle, preview } from "../notifications";
 import { alwaysOnEnabled, assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, followThroughUntilDoneEnabled, goalSoftBudgetEnabled, macUnlockEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
 import { isDesktopKey } from "../computer";
-import { proactiveMessagesEnabled, routinePatienceMs, routineRetryMs } from "../config";
+import { proactiveMessagesEnabled, remoteAccessScreenEnabled, routinePatienceMs, routineRetryMs } from "../config";
 import { defaultRoutineTime, morningNotePrompt, parseTime, routineId, routineKindOf, routineKinds, routineName, skippedNotice, timeOf, validCity, type RoutineKind, type RoutineLanguage } from "./routines";
 import { FollowThroughRuns, noticeBody, sameAskedStep, type AskedStep, type Blocker, type FollowNotice } from "./follow-through";
 import { Approvals } from "./approvals";
@@ -400,6 +400,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     const model = summary.model ?? context.defaultModel();
     if (!model) return { outcome: failed("Choose a default model in Settings so this follow-through can check."), conversationId: chat };
     const conversationId = await profile.create(model, { temporary: true });
+    // Decision 0084: a check made for a relay chat's follow-through is relay work, so it can't look at the screen on the relay's behalf.
+    context.relayInherit?.(chat, conversationId);
     const run = follows.begin(conversationId, { schedule: schedule.id, chat, phase: "check" }), state = { met: false };
     let outcome: Awaited<ReturnType<typeof settled>>;
     try {
@@ -683,6 +685,10 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         // Decision 0073: the step the person's own message asked for, named exactly (its text is in the step), only for a follow-through set up in their turn.
         const asked = input.asked === undefined ? undefined : { app: String(input.asked.app ?? "").trim(), text: String(input.asked.text ?? ""), key: keyName(String(input.asked.key ?? "")) };
         if (asked) {
+          // Decision 0084: a step that runs without asking is the person's own, at home or at the computer; a chat that came through the relay can't set one up, so the step asks as usual.
+          if (context.relayOrigin?.(call.conversationId) && !remoteAccessScreenEnabled()) {
+            throw new OxError("permission_denied", "A step that runs without asking can't be set up from outside the home network.", "Set it up without asked; the step will ask as usual.");
+          }
           // Only a turn the person sent: not a check, the final step, a continuation, a Feed or scheduled run, or a chat the agent started.
           if (!followThroughUntilDoneEnabled() || !followThrough || !permissions.byPerson(call)) {
             throw new OxError("permission_denied", "Only a follow-through set up in the person's own turn can name a step that runs without asking.",
@@ -903,9 +909,12 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
             return json({ schedule: row(created.schedule), replayed: created.replayed }, { status: created.replayed ? 200 : 201 });
           }
           const id = parts[0] ?? "";
+          // Decision 0084: a change to a follow-through that arrives through the relay makes its chat relay work, as a message from there does; the chat's own steps then can't use the computer.
+          const relayed = () => { const schedule = owned(id); if (schedule.followThrough) context.relayWork?.(request, schedule.conversationId); };
           // Decision 0073: Keep waiting on a follow-through that ran out of time.
           if (parts.length === 2 && parts[1] === "renew" && request.method === "POST") {
             if (!followThroughUntilDoneEnabled()) throw new HTTPError(404, "Follow-throughs can't wait again on this Host.");
+            relayed();
             if (superseded(owned(id))) throw new HTTPError(409, "This wait was set up again in its chat.");
             const now = Date.now(), renewed = await store.renew(id, now + followBounds.window, now).catch(() => { throw new HTTPError(409, "This follow-through isn't waiting to be renewed."); });
             context.logs.info("schedules", `renew id=${id} by=web`);
@@ -913,14 +922,14 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
             return json(row(renewed));
           }
           if (parts.length === 2 && parts[1] === "run" && request.method === "POST") {
-            owned(id);
+            relayed();
             await store.fireNow(id, Date.now());
             context.logs.info("schedules", `run now id=${id} by=web`);
             void refresh();
             return json({ started: true });
           }
           if (parts.length === 1 && request.method === "PUT") {
-            owned(id);
+            relayed();
             const body = await payload<{ enabled?: unknown }>(request);
             if (typeof body.enabled !== "boolean") throw new HTTPError(400, "Expected enabled: true or false");
             const updated = await store.setEnabled(id, body.enabled, Date.now());
@@ -930,7 +939,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
             return json(row(updated));
           }
           if (parts.length === 1 && request.method === "PATCH") {
-            owned(id);
+            relayed();
             const updated = await store.update(id, editOf(await payload<Record<string, unknown>>(request)), Date.now());
             context.logs.info("schedules", `edit id=${id} frequency=${updated.recurrence.type} conditional=${updated.condition !== null} by=web`);
             void refresh();

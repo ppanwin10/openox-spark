@@ -13,9 +13,10 @@ import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
 import { Notifications, noticeText, preview, type Notice } from "./notifications";
 import { NativePush } from "./native-push";
-import { nativePushEnabled } from "./config";
+import { nativePushEnabled, remoteAccessEnabled } from "./config";
+import { RelayChats } from "./remote-access/relay-chats";
 import { Inbox } from "./inbox";
-import { cookieName, Devices } from "./auth";
+import { cookieName, Devices, requestChannels } from "./auth";
 import { BrowserExtensions } from "./vm/browser/extensions";
 import { BrowserManager } from "./vm/browser/manager";
 import type { VMContext, VMEvent } from "./vm/context";
@@ -121,7 +122,7 @@ export class Host {
   localPort: number | null = null;
   /** Decision 0084: the relay channel while remote access is on, and the chats whose work came through it (the agent may not use the computer there unless the screen gate is on). */
   relayChannel: { hostname: string } | null = null;
-  readonly relayChats = new Set<number>();
+  relayChats = RelayChats.unused();
   /** Looks for the Tailscale address again when none is configured, after the owner may have just set Tailscale up. */
   refreshPublicOrigin: (() => Promise<void>) | null = null;
   /** Decision 0049: the computer bridge, for remote control (OPENOX_REMOTE_CONTROL) and computer use (OPENOX_COMPUTER_USE). */
@@ -211,6 +212,7 @@ export class Host {
     else await Computer.close(paths.data);
     host.notifications = await Notifications.open(join(paths.data, "push.json"), logs, (process.env.OX_HOST_TEST_PUSH ?? "").split(",").map(origin => origin.trim()).filter(Boolean));
     if (nativePushEnabled()) host.nativePush = await NativePush.open(paths.data, process.env.OPENOX_PUSH_RELAY_URL!, logs);
+    if (remoteAccessEnabled()) host.relayChats = await RelayChats.open(join(paths.data, "relay-chats.json"), settings.profile.id, message => logs.warning("relay", message));
     if (personalAgentEnabled()) host.inbox = new Inbox(() => host.profile.inbox, host.notifications, logs, () => host.emit({ type: "notifications" }));
     await host.notifications.keep(new Set((await devices.list()).map(device => device.id)));
     await host.nativePush?.keep(new Set((await devices.list()).map(device => device.id)));
@@ -258,6 +260,8 @@ export class Host {
       spaceTask: call => host.vm!.spaceTask(call),
       goalTask: id => host.vm!.goalTask(id),
       computer: () => host.computer, relayOrigin: id => host.relayChats.has(id),
+      relayWork: (request, id) => { if (id !== null && requestChannels.has(request)) host.relayChats.add(id); },
+      relayInherit: (from, to) => host.relayChats.inherit(from, to),
       continueChat: (id, text, follow) => host.submitTask(false, id, text, [], { continuation: true }, crypto.randomUUID(), undefined, undefined, undefined, { trusted: true, title: follow.title }),
       chatNotice: (id, notice) => host.profile.postNotice(id, notice),
       ...(phoneHostEnabled() ? { deviceReminders: () => phoneReminders(host.profile, host.settings), away: () => host.away } : {}),
@@ -765,6 +769,7 @@ export class Host {
     await this.profile?.close();
     await this.browser?.shutdown();
     await this.usage?.flush();
+    await this.relayChats.flush();
     await this.logs.flush();
   }
 }

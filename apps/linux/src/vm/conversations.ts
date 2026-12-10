@@ -115,6 +115,8 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
         if (!choice) throw new OxError("unavailable", "ox.conversation.start: no default model is configured.", "Ask the user to add a model provider in Settings.");
         const profile = call.profile;
         const id = await profile.create(choice);
+        // Decision 0084: what a relay chat's agent starts is relay work too, and cannot use the computer.
+        context.relayInherit?.(call.conversationId, id);
         if (title?.trim()) await profile.rename(id, title.trim());
         context.logs.info("conversation", `start caller=${call.conversationId} target=${id}`);
         context.submit(id, prompt).then(result => {

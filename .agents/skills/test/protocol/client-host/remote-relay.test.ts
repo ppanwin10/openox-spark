@@ -10,7 +10,9 @@ import { fixture, type Fixture } from "./fixtures/model-browser";
 import { chunk, completions } from "./fixtures/provider-fakes";
 import { proxyHeader, relayCertificate } from "./fixtures/relay-tunnel";
 import { startRelayChannel, type RelayChannel } from "../../../../../apps/linux/src/remote-access/relay-channel";
+import { RelayChats } from "../../../../../apps/linux/src/remote-access/relay-chats";
 import { relayRefused, relayRoutes } from "../../../../../apps/linux/src/remote-access/relay-list";
+import { admitRelay, relayPolicy } from "../../../../../apps/linux/src/remote-access/relay-policy";
 
 // Decision 0084 (RA-45–RA-53, RA-55, RA-64, Host): the relay channel on an isolated Host. A fixture tunnel connects to the channel's Unix socket, sends a PROXY v2 header for a
 // client address, then speaks TLS to the name the Host answers to, with a certificate made for the test and trusted by that one connection alone.
@@ -123,6 +125,23 @@ test("RA-45 through the relay only what is on its list is served; the bridge, th
   });
 }, 120_000);
 
+test("RA-45b a group named like an object property is simply not there (never a crash), and a group written another way is decided as the Host reads it", async () => {
+  await withRelay(async r => {
+    for (const name of ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf"]) {
+      const reply = await r.get(`/api/${name}`, { token: true });
+      expect([name, reply.status, reply.body.includes("TypeError")]).toEqual([name, 404, false]);
+    }
+    // The Host takes the group from the first segment that is not empty, decoded; the relay decides on that same group, so no spelling gets past a refusal.
+    for (const path of ["/api//computer", "/api/%63omputer", "/api/computer/", "/api//%63omputer/x", "/api/./computer"]) {
+      const reply = await r.get(path, { token: true });
+      expect([path, reply.status, reply.json().error]).toEqual([path, 403, "not_available_remotely"]);
+    }
+    expect((await r.get("/api/%E0%A4%A", { token: true })).status).toBe(404);
+    // A route that is served stays served by every spelling that reaches it.
+    expect((await r.get("/api//conversations", { token: true })).status).toBe(200);
+  });
+}, 60_000);
+
 test("RA-46 a request through the relay is seen at the address the tunnel reported, never as local; a loopback or unusable address is refused", async () => {
   await withRelay(async r => {
     const through = await r.get("/api/remote-access", { token: true, client: "203.0.113.7" });
@@ -184,6 +203,27 @@ test("RA-47 the stage fails closed: a direct connection, bad or forged headers, 
     expect((await stat(join(r.channel.socket, ".."))).mode & 0o777).toBe(0o700);
   });
 }, 120_000);
+
+test("RA-47b only the stage's own connection can borrow a mapping: the listener's peer must be the loopback address the stage connects from", async () => {
+  await withRelay(async r => {
+    const { policy } = r.channel;
+    policy.clients.set(40_001, "203.0.113.9");
+    const ask = (address: string, port = 40_001) => admitRelay(r.f.host, policy, new Request(`https://${hostname}/api/health`, { headers: { host: hostname } }),
+      { requestIP: () => ({ address, port, family: "IPv4" }) } as never);
+    expect(await ask("127.0.0.1")).toBeUndefined();
+    // The same port number from another address (a local process on 127.0.0.2, or anything else) does not inherit the mapped client.
+    for (const address of ["127.0.0.2", "127.8.8.8", "192.168.1.5", "::1"]) expect([address, (await ask(address))?.status]).toEqual([address, 403]);
+    expect((await ask("127.0.0.1", 40_002))?.status).toBe(403);
+    // Anything that goes wrong in the decision refuses the request and says nothing of it.
+    const devices = r.f.host.devices as any, authenticate = devices.authenticate;
+    devices.authenticate = async () => { throw new Error("boom: a detail that must not leave"); };
+    try {
+      const failed = await r.get("/api/health");
+      expect([failed.status, failed.body.includes("boom")]).toEqual([500, false]);
+    } finally { devices.authenticate = authenticate; }
+    expect((await r.get("/api/health")).status).toBe(200);
+  });
+}, 60_000);
 
 test("RA-49 the relay answers only to its own name and its own page: a wrong Host, a foreign Origin, forwarded headers, a cookie alone and the cookie's name", async () => {
   await withRelay(async r => {
@@ -257,6 +297,24 @@ test("RA-51 with pairing through the relay turned on it is throttled, a wrong tr
   }, { OPENOX_REMOTE_ACCESS_PAIRING: "1" }, undefined, 250);
 }, 60_000);
 
+test("RA-51b the pairing throttle holds however the pairing path is written", async () => {
+  await withRelay(async r => {
+    await r.f.json("/api/devices/pairing", "POST");
+    const pair = (path: string, client: string) => r.send({ method: "POST", path, headers: { origin: own }, body: JSON.stringify({ code: "WRNG-CODE", name: "Phone" }), client });
+    const variants = ["/api/pair/", "/api/pair/x", "/api/%70air", "/api//pair"];
+    // One try a second for the whole Host, whatever the spelling.
+    expect((await pair("/api/pair", "203.0.113.1")).status).toBe(403);
+    for (const path of variants) expect([path, (await pair(path, "203.0.113.2")).status]).toEqual([path, 429]);
+    // Five tries an address, counted across spellings; the sixth is told to stop.
+    r.channel.policy.pairing.intervalMs = 100;
+    const tries: number[] = [];
+    for (const path of ["/api/pair", ...variants]) { await Bun.sleep(120); tries.push((await pair(path, "203.0.113.3")).status); }
+    expect(tries).toEqual([403, 403, 403, 403, 403]);
+    await Bun.sleep(120);
+    expect((await pair("/api/pair/x", "203.0.113.3")).status).toBe(429);
+  }, { OPENOX_REMOTE_ACCESS_PAIRING: "1" }, undefined, 1_500);
+}, 60_000);
+
 test("RA-52 a client address that asks more than 30 times a minute without credentials is told to slow down; others and signed-in clients are not", async () => {
   await withRelay(async r => {
     for (let index = 0; index < 30; index++) expect((await r.get("/api/health", { client: "203.0.113.50" })).status).toBe(200);
@@ -269,32 +327,62 @@ test("RA-52 a client address that asks more than 30 times a minute without crede
   });
 }, 90_000);
 
+test("RA-52b what is kept for an address without credentials stays small however often it asks, one warning is logged for it, and only so many addresses are kept", async () => {
+  await withRelay(async r => {
+    for (let index = 0; index < 70; index++) await r.get("/api/health", { client: "203.0.113.60" });
+    // 30 were served and 40 told to slow down; the count never holds more than the limit and one, and the warning is logged once, not forty times.
+    expect(r.channel.policy.unauthenticated.get("203.0.113.60")!.times.length).toBeLessThanOrEqual(31);
+    expect(r.f.host.logs.page({ category: "relay", query: "too many requests" }).logs).toHaveLength(1);
+    // However many addresses ask, only so many are kept, so a flood of addresses cannot grow the Host or make each request scan them all.
+    const policy = relayPolicy(hostname, 30, 1_000, 100);
+    for (let index = 0; index < 1_500; index++) {
+      policy.clients.set(50_000 + index, `2001:db8::${index.toString(16)}`);
+      const stub = { requestIP: () => ({ address: "127.0.0.1", port: 50_000 + index, family: "IPv4" }) } as never;
+      await admitRelay(r.f.host, policy, new Request(`https://${hostname}/api/health`, { headers: { host: hostname } }), stub);
+    }
+    expect(policy.unauthenticated.size).toBeLessThanOrEqual(100);
+    // The newest addresses are the ones kept.
+    expect(policy.unauthenticated.has(`2001:db8::${(1_499).toString(16)}`)).toBe(true);
+    expect(policy.unauthenticated.has("2001:db8::0")).toBe(false);
+  });
+}, 90_000);
+
 const deepseekChat = "https://api.deepseek.com/chat/completions";
-const observe = () => new Response(chunk({ role: "assistant", tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: "ox_computer_observe", arguments: JSON.stringify({ purpose: "Look at the screen" }) } }] }, null)
+type Wire = { role: string; content: unknown };
+const textOf = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value);
+const callTool = (name: string, args: object) => new Response(chunk({ role: "assistant", tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, null)
   + chunk({}, "tool_calls") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+const observe = () => callTool("ox_computer_observe", { purpose: "Look at the screen" });
+
+/** A scripted model for chats that look at the screen and say what the tool answered, and the helpers to speak to a chat from home or through the relay. `plan` may answer first. */
+async function screenChats(r: Relay, plan?: (messages: Wire[]) => Response | undefined) {
+  const { f } = r;
+  f.on(deepseekChat, hit => {
+    const messages = JSON.parse(hit.body).messages as Wire[], last = messages.at(-1)!;
+    return plan?.(messages) ?? (last.role === "tool" ? completions(`TOOL SAID ${textOf(last.content)}`) : observe());
+  });
+  expect((await f.api("/api/settings/providers/deepseek/key", "PUT", { key: "sk-test-abcd1234" })).status).toBe(200);
+  const model = (await f.json<any>("/api/settings")).providers.find((entry: any) => entry.id === "deepseek").models[0].id as string;
+  await f.json("/api/settings/default-model", "PUT", { provider: "deepseek", modelId: model });
+  await f.host.updateSettings({ computerUse: true });
+  const answers = (view: unknown) => [...JSON.stringify(view).matchAll(/TOOL SAID ((?:[^"\\]|\\.)*)/g)].map(match => match[1]!);
+  const turns = async (id: number, count: number) => answers(await f.until(() => f.json<any>(`/api/conversations/${id}`), value => !value.busy && answers(value).length >= count));
+  const begin = async (viaRelay: boolean) => {
+    const made = viaRelay ? (await r.send({ method: "POST", path: "/api/conversations", token: true, body: "{}" })).json() : await f.json<any>("/api/conversations", "POST", {});
+    return made.id as number;
+  };
+  const speak = async (id: number, viaRelay: boolean, text: string) => {
+    if (viaRelay) expect((await r.send({ method: "POST", path: `/api/conversations/${id}/messages`, token: true, body: JSON.stringify({ text }) })).status).toBeLessThan(300);
+    else await f.json(`/api/conversations/${id}/messages`, "POST", { text });
+  };
+  /** The first message the person sent in a chat, as the message actions name it. */
+  const firstEntry = async (id: number) => (await f.json<any>(`/api/conversations/${id}`)).blocks.find((block: any) => block.kind.type === "userText").kind.entry as number;
+  return { answers, turns, begin, speak, firstEntry, refusal: "can't be used from this connection" };
+}
 
 test("RA-53 a chat started through the relay cannot use the computer, though computer use is on, and it is the person's own again when they speak at home", async () => {
   await withRelay(async r => {
-    const { f } = r;
-    f.on(deepseekChat, hit => {
-      const messages = JSON.parse(hit.body).messages as { role: string; content: unknown }[], last = messages.at(-1)!;
-      return last.role === "tool" ? completions(`TOOL SAID ${typeof last.content === "string" ? last.content : JSON.stringify(last.content)}`) : observe();
-    });
-    expect((await f.api("/api/settings/providers/deepseek/key", "PUT", { key: "sk-test-abcd1234" })).status).toBe(200);
-    const model = (await f.json<any>("/api/settings")).providers.find((entry: any) => entry.id === "deepseek").models[0].id as string;
-    await f.json("/api/settings/default-model", "PUT", { provider: "deepseek", modelId: model });
-    await f.host.updateSettings({ computerUse: true });
-    const answers = (view: unknown) => [...JSON.stringify(view).matchAll(/TOOL SAID ((?:[^"\\]|\\.)*)/g)].map(match => match[1]!);
-    const turns = async (id: number, count: number) => answers(await f.until(() => f.json<any>(`/api/conversations/${id}`), value => !value.busy && answers(value).length >= count));
-    const begin = async (viaRelay: boolean) => {
-      const made = viaRelay ? (await r.send({ method: "POST", path: "/api/conversations", token: true, body: "{}" })).json() : await f.json<any>("/api/conversations", "POST", {});
-      return made.id as number;
-    };
-    const speak = async (id: number, viaRelay: boolean, text: string) => {
-      if (viaRelay) expect((await r.send({ method: "POST", path: `/api/conversations/${id}/messages`, token: true, body: JSON.stringify({ text }) })).status).toBeLessThan(300);
-      else await f.json(`/api/conversations/${id}/messages`, "POST", { text });
-    };
-    const refusal = "can't be used from this connection";
+    const { turns, begin, speak, refusal } = await screenChats(r);
     // Started through the relay: refused at the action boundary with a reason the agent can say.
     const away = await begin(true);
     await speak(away, true, "Please look at my screen.");
@@ -323,10 +411,102 @@ test("RA-53 a chat started through the relay cannot use the computer, though com
   });
 }, 180_000);
 
+test("RA-53b work a relay chat starts somewhere else is relay work too: a chat its agent starts, a rerun of its message, and a branch of it", async () => {
+  await withRelay(async r => {
+    const { f } = r;
+    const { turns, begin, speak, firstEntry, refusal } = await screenChats(r, messages => {
+      const asked = messages.some(message => message.role === "user" && textOf(message.content).includes("start another chat"));
+      if (!asked) return undefined;
+      return messages.at(-1)!.role === "tool" ? completions("STARTED")
+        : callTool("execute", { purpose: "Start a chat", source: `return await ox.conversation.start({ purpose: "Start a chat", prompt: "Please look at my screen." });` });
+    });
+    const known = new Set<number>();
+    const another = async () => (await f.until(async () => ((await f.json<any>("/api/conversations")).items as { id: number }[]).find(item => !known.has(item.id)), value => !!value))!.id;
+    // The agent in a relay chat starts another chat: that chat's work is relay work, and cannot use the computer.
+    const away = await begin(true);
+    known.add(away);
+    await speak(away, true, "Please start another chat for me.");
+    const started = await another();
+    expect((await turns(started, 1))[0]).toContain(refusal);
+    expect(f.host.relayChats.has(started)).toBe(true);
+    // The same agent at home: the chat it starts is not marked, and is not refused for where it came from.
+    const home = await begin(false);
+    known.add(started).add(home);
+    await speak(home, false, "Please start another chat for me, from home.");
+    const fromHome = await another();
+    expect((await turns(fromHome, 1))[0]).not.toContain(refusal);
+    expect(f.host.relayChats.has(fromHome)).toBe(false);
+    // Edited and run again through the relay, a home chat's message lands in a new chat, which is relay work.
+    const plain = await begin(false);
+    await speak(plain, false, "Please look at my screen.");
+    expect((await turns(plain, 1))[0]).not.toContain(refusal);
+    const rerun = await r.send({ method: "POST", path: `/api/conversations/${plain}/rerun`, token: true, body: JSON.stringify({ entry: await firstEntry(plain), text: "Please look at my screen, from outside." }) });
+    expect(rerun.status).toBe(202);
+    expect((await turns(rerun.json().id, 1))[0]).toContain(refusal);
+    // A branch made through the relay is relay work from the start.
+    const other = await begin(false);
+    await speak(other, false, "Please look at my screen.");
+    await turns(other, 1);
+    const branch = await r.send({ method: "POST", path: `/api/conversations/${other}/branch`, token: true, body: JSON.stringify({ entry: await firstEntry(other) }) });
+    expect(branch.status).toBe(201);
+    expect(f.host.relayChats.has(branch.json().id)).toBe(true);
+  });
+}, 240_000);
+
+test("RA-53c only an instruction the person sends marks or clears a chat, a rerun starts as its parent was unless the person typed it at home, and the marks survive a restart", async () => {
+  await withRelay(async r => {
+    const { f } = r;
+    const { begin, speak, turns, firstEntry } = await screenChats(r);
+    const marked = (id: number) => f.host.relayChats.has(id);
+    const through = (method: string, path: string, body: object = {}) => r.send({ method, path, token: true, body: JSON.stringify(body) });
+    const home = await begin(false);
+    await speak(home, false, "Please look at my screen.");
+    await turns(home, 1);
+    // Opening, reading, favouriting or stopping a chat through the relay hands the agent nothing, so the chat stays the person's own.
+    for (const [method, path, body] of [["POST", `/api/conversations/${home}/read`, {}], ["PATCH", `/api/conversations/${home}`, { favorite: true }], ["POST", `/api/conversations/${home}/stop`, {}]] as const) {
+      await through(method, path, body);
+      expect([path, marked(home)]).toEqual([path, false]);
+    }
+    // A card answered through the relay is the relay's instruction to the agent; so is a message.
+    await through("POST", `/api/conversations/${home}/respond`, { promptId: "none", answer: "yes" });
+    expect(marked(home)).toBe(true);
+    // At home, the same things do not hand it back: only the person's own message there does (the web page reads a chat as it opens it).
+    await f.api(`/api/conversations/${home}/read`, "POST", {});
+    await f.api(`/api/conversations/${home}`, "PATCH", { favorite: true });
+    await f.api(`/api/conversations/${home}/respond`, "POST", { promptId: "none", answer: "yes" });
+    expect(marked(home)).toBe(true);
+    // A rerun at home starts as its parent was, unless the person typed the new words themselves.
+    const kept = await f.json<any>(`/api/conversations/${home}/rerun`, "POST", { entry: await firstEntry(home) });
+    expect(marked(kept.id)).toBe(true);
+    await turns(kept.id, 1);
+    const away = await begin(true);
+    await speak(away, true, "Please look at my screen.");
+    await turns(away, 1);
+    expect(marked(away)).toBe(true);
+    const typed = await f.json<any>(`/api/conversations/${away}/rerun`, "POST", { entry: await firstEntry(away), text: "Please look at my screen, typed at home." });
+    expect(marked(typed.id)).toBe(false);
+    await turns(typed.id, 1);
+    // A message at home clears the chat it is sent in, and nothing else; a restart keeps all of this.
+    expect(marked(kept.id)).toBe(true);
+    await speak(kept.id, false, "Please look at my screen, from home.");
+    expect(marked(kept.id)).toBe(false);
+    await turns(kept.id, 2);
+    await f.host.relayChats.flush();
+    expect((await stat(join(f.host.paths.data, "relay-chats.json"))).mode & 0o777).toBe(0o600);
+    await f.restart();
+    expect([marked(home), marked(away), marked(kept.id), marked(typed.id)]).toEqual([true, true, false, false]);
+    // Chat numbers belong to a Profile: another Profile's file is not read as this one's.
+    const file = join(f.host.paths.data, "relay-chats.json");
+    expect((await RelayChats.open(file, "another-profile", () => {})).has(home)).toBe(false);
+    expect((await RelayChats.open(file, f.host.settings.profile.id, () => {})).has(home)).toBe(true);
+  });
+}, 240_000);
+
 test("RA-64 with the gate off nothing listens, nothing is made, and the session and the status route are as before", async () => {
   await fixture(async f => {
     expect((await f.api("/api/remote-access")).status).toBe(404);
     expect(await readdir(f.host.paths.data)).not.toContain("remote-access");
+    expect(await readdir(f.host.paths.data)).not.toContain("relay-chats.json");
     expect(Object.keys(await (await fetch(`${f.origin}/api/session`)).json())).toEqual(expect.arrayContaining(["paired", "host"]));
     expect(f.host.relayChannel).toBeNull();
   }, { OPENOX_REMOTE_ACCESS: "0" }, alone);
