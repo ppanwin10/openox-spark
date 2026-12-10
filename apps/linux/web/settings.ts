@@ -1,9 +1,10 @@
 import { awayAvailable, awayChooseModel, awayNow, awayState, onAwayChange, setAway, type AwaySpace } from "./away";
 import { awayLine, richDescribe, explain, sentence } from "./explain";
-import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, nativeShell, openHostConsole, readOnly, relativeTime, returnFocus, toast, type MenuItem, placeToasts } from "./client";
+import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, nativeShell, openHostConsole, readOnly, relativeTime, returnFocus, sheet, toast, type MenuItem, placeToasts } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { appShellOn, dragToClose, slideAway } from "./app-shell";
-import { hostText, languagePreference, locale, spacedLatin, t } from "./i18n";
+import { hostText, languagePreference, locale, spacedLatin, t, type StringKey } from "./i18n";
+import { accountName, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
 import { webSearchSettings } from "./web-search";
@@ -20,10 +21,14 @@ import { mountPermissions } from "./permissions";
 export type ModelChoice = { provider: string; modelId: string; thinkingLevel?: string };
 export type ModelInfo = { id: string; name: string };
 export type Provider = { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[];
-  adc?: { project: string | null; location: string | null; credentialState: "available" | "missing" | "insecure" | "unavailable" | "invalid" } };
+  adc?: { project: string | null; location: string | null; credentialState: "available" | "missing" | "insecure" | "unavailable" | "invalid" };
+  /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held. */
+  signIn?: true; account?: "signedIn" | "signInAgain" };
 export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string; platform?: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
+  /** Decision 0089: Models adds a model by account, by key or from a server on the computer. */
+  providerSignIn?: boolean;
   /** Decision 0062: the app shell's Tabs and the rest, kept on the Host (null before the first one). */
   appNavigation?: { tabs: string[]; others: string[] } | null;
   features?: { /** Decision 0082: This iPhone's own core. */ phone?: boolean; /** Decision 0085: an away space's core, and the computer it stands in for. */ away?: AwaySpace; /** Decision 0083: other devices' OpenOx can join this computer. */ combine?: boolean; folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; /** Decision 0088. */ simpleComputerPage?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean } };
@@ -1088,6 +1093,143 @@ function phoneModelLabel(settings: Settings) {
   return provider?.custom && provider.models.length === 1 ? provider.name : `${provider?.name ?? choice.provider} · ${choice.modelId}`;
 }
 
+function featureRowsOf(media: Served["media"], rich: boolean) {
+  return media.reachable ? features.map(feature => {
+    const entry = media.capabilities.find(item => item.id === feature.id);
+    const state = entry?.state ?? "not_installed";
+    return row({ title: feature.label(), description: entry?.model || null, testID: `feature-${feature.id}`, control: tag((stateLabels[state] ?? stateLabels.not_installed!)(), state !== "ready") });
+  }) : [rich ? row({ title: t("mediaFeatures"), description: t("mediaNotRunning"), testID: "media-offline" }) : row({ title: t("mediaOffline"), muted: true, testID: "media-offline" })];
+}
+
+function keyMenuItems(provider: Provider, valid: () => boolean): MenuItem[] {
+  return [{ label: t("replaceKey"), icon: "key", testID: "provider-key-replace", run: () => void keyDialog(provider, valid) },
+    { label: t("removeKey"), icon: "trash", testID: "provider-key-remove", destructive: true, run: async () => {
+      if (await ask({ title: t("removeKeyTitle", { name: provider.name }), message: t("removeKeyBody"), confirm: t("removeKey"), destructive: true }) !== "confirm" || !valid()) return;
+      await saved(api(`/api/settings/providers/${encodeURIComponent(provider.id)}/key`, { method: "DELETE" }), false, valid).catch(error => { if (valid()) failed(error); });
+    } }];
+}
+
+const keyDoors = ["google", "openai", "anthropic"];
+const accountUses: Record<string, StringKey> = { openai: "acctUsesChatGPT", openrouter: "acctUsesOpenRouter" };
+const doorUses: Record<string, StringKey> = { openai: "doorChatGPTUses", openrouter: "doorOpenRouterUses" };
+const keyHeld = (provider: Provider) => provider.adc ? !!provider.adc.project : provider.configured && !provider.account;
+
+/** Decision 0089: a key takes the place of an account's sign-in on the same provider, so it says so first. */
+async function addKey(provider: Provider, valid: () => boolean) {
+  if (provider.account && await ask({ title: t("doorKeyReplacesTitle"), message: t("doorKeyReplacesBody", { name: accountName(provider) }), confirm: t("addKey"), testID: "key-replaces-confirm" }) !== "confirm") return;
+  if (valid()) await keyDialog(provider, valid);
+}
+
+function moreServices(providers: Provider[], valid: () => boolean) {
+  const view = sheet({ testID: "more-services-sheet", className: "signin-sheet", label: t("doorMore") });
+  const rows = providers.map(provider => row({ title: provider.name, testID: `more-${provider.id}`,
+    description: provider.adc ? adcDescription(provider.adc) : provider.account ? t(provider.account === "signInAgain" ? "doorSignInAgain" : "doorSignedIn") : t("keyNotSet"),
+    control: button(t(provider.adc ? "adcConfigure" : "addKey"), provider.adc ? "provider-adc-configure" : `provider-add-${provider.id}`,
+      () => { view.close(); void (provider.adc ? adcDialog(provider, valid) : addKey(provider, valid)); }) }));
+  view.dialog.append(h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, t("doorMore")),
+    h("div", { className: "sheet-tools" }, h("button", { type: "button", className: "icon-button", "aria-label": t("close"), title: t("close"), "data-testid": "more-services-close", onclick: () => void view.attempt() }, icon("close", 20)))),
+  h("div", { className: "sheet-body" }, group(null, ...rows)));
+}
+
+/** Decisions 0087 and 0089 (gate on): one page to add a model: sign in with an account, use your own key, or use a model on the computer. */
+async function modelDoors(target: HTMLElement, settings: Settings, live: () => boolean, valid: () => boolean, rich: boolean, defaults: Node, scope: () => Node) {
+  const order = (...groups: (Node | null)[]) => rich ? [...groups, scope()] : [scope(), ...groups];
+  if (!target.querySelector(".settings-group")) swap(target, ...order(defaults));
+  const [served, people] = await Promise.all([api<Served>("/api/settings/models"), api<{ devices: Device[]; current: string }>("/api/devices").catch(() => null)]);
+  if (!live()) return;
+  const here = people?.devices.find(device => device.id === people.current)?.kind === "local";
+  const guarded = museSettings();
+  const refresh = async () => {
+    if (!valid()) return;
+    try { await saved(api<Settings>("/api/settings"), false, valid); } catch (error) { if (valid()) failed(error); }
+  };
+  const startSignIn = (provider: Provider) => {
+    if (!valid()) return;
+    const uses = accountUses[provider.id];
+    openSignInSheet({ provider: provider.id, name: accountName(provider), uses: uses ? t(uses) : "", replaces: provider.configured && !provider.account ? provider.name : null, onComputer: here, done: refresh });
+  };
+  const signOut = async (provider: Provider) => {
+    const name = accountName(provider), keys = provider.id === "openrouter";
+    const choice = await ask({ title: t("doorSignOutTitle", { name }), message: t(keys ? "doorSignOutOpenRouter" : "doorSignOutChatGPT"), confirm: t("doorSignOut"), destructive: true, testID: "signout-confirm",
+      ...(keys ? { body: h("a", { href: "https://openrouter.ai/settings/keys", target: "_blank", rel: "noopener noreferrer", className: "link-button", "data-testid": "signout-keys-link" }, t("doorOpenKeys")) } : {}) });
+    if (choice !== "confirm" || !valid()) return;
+    let revocation: Revocation | undefined;
+    const work = api<Settings & { revocation: Revocation }>(`/api/settings/providers/${encodeURIComponent(provider.id)}/account`, { method: "DELETE" }).then(result => { revocation = result.revocation; return result; });
+    try { if (await saved(work, false, valid)) toast(t(revocation === "pending" ? "doorSignedOutPending" : "doorSignedOut", { name })); } catch (error) { if (valid()) failed(error); }
+  };
+  const use = (server: LocalServer) => {
+    if (!valid()) return;
+    let paired: { name: string; models: string[] } | undefined;
+    const work = api<Settings & { paired: { name: string; models: string[] } }>("/api/settings/machines", { method: "POST", json: { address: server.baseUrl, name: server.name } })
+      .then(result => { paired = result.paired; return result; });
+    void saved(work, false, valid).then(done => { if (done && paired) toast(t("machinePaired", { name: paired.name, count: paired.models.length })); }, error => { if (valid()) failed(error); });
+  };
+  const connectedRow = (provider: Provider) => {
+    const name = provider.account ? accountName(provider) : provider.name;
+    const entry = provider.account ? row({ title: name, description: t(provider.account === "signInAgain" ? "doorSignInAgain" : "doorSignedIn"), testID: `provider-${provider.id}`,
+      control: h("span", { className: "setting-controls" }, provider.account === "signInAgain" ? button(t("signIn"), `account-sign-in-${provider.id}`, () => startSignIn(provider)) : null,
+        more(name, "provider-menu", () => [{ label: t("doorSignOut"), icon: "trash", testID: "provider-sign-out", destructive: true, run: () => void signOut(provider) }])) })
+      : row({ title: provider.name, testID: `provider-${provider.id}`, description: provider.adc ? adcDescription(provider.adc) : t("providerConfigured"),
+        control: provider.adc ? adcControl(provider, valid) : more(provider.name, "provider-menu", () => keyMenuItems(provider, valid)) });
+    if (guarded) entry.dataset.provider = provider.id;
+    return entry;
+  };
+  const connected = [...settings.providers.filter(provider => !provider.custom && (provider.account || keyHeld(provider))).map(connectedRow),
+    ...served.machines.flatMap(machine => machineRows(machine, settings, valid))];
+  const accountRows = settings.providers.filter(provider => provider.signIn && !provider.account).map(provider => row({ title: accountName(provider), testID: `door-account-${provider.id}`,
+    description: doorUses[provider.id] ? t(doorUses[provider.id]!) : null, control: button(t("signIn"), `door-sign-in-${provider.id}`, () => startSignIn(provider)) }));
+  const keyRows = keyDoors.map(id => settings.providers.find(provider => provider.id === id)).filter((provider): provider is Provider => !!provider && !keyHeld(provider)).map(provider =>
+    provider.id === "google" ? row({ title: provider.name, description: t("doorGeminiUses"), testID: "door-key-google", control: button(t("doorGetFreeKey"), "door-gemini", () => { if (valid()) openGeminiSheet({ done: refresh }); }) })
+      : row({ title: provider.name, description: t("doorKeyUses"), testID: `door-key-${provider.id}`, control: button(t("addKey"), `provider-add-${provider.id}`, () => void addKey(provider, valid)) }));
+  const others = settings.providers.filter(provider => !provider.custom && !keyDoors.includes(provider.id) && !keyHeld(provider));
+  const moreRow = others.length ? h("button", { type: "button", className: "setting-row link-row", "data-testid": "door-more", onclick: () => { if (valid()) moreServices(others, valid); } },
+    h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, t("doorMore")), h("div", { className: "setting-description" }, t("doorMoreBody"))), icon("chevron", 16)) : null;
+  const link = (href: string, name: string, label: StringKey, testID: string) =>
+    h("a", { href, target: "_blank", rel: "noopener noreferrer", className: "link-button", "aria-label": t(label), "data-testid": testID }, name);
+  const noneBody = (key: StringKey) => {
+    const links: Record<string, Node> = { ollama: link("https://ollama.com/download", "Ollama", "doorGetOllama", "local-get-ollama"),
+      lmstudio: link("https://lmstudio.ai", "LM Studio", "doorGetLMStudio", "local-get-lmstudio") };
+    return h("span", {}, ...t(key, { ollama: "{ollama}", lmstudio: "{lmstudio}" }).split(/(\{\w+\})/).map(part => links[/^\{(\w+)\}$/.exec(part)?.[1] ?? ""] ?? part));
+  };
+  const modelList = (names: string[]) => `${names.slice(0, 3).join(locale === "zh-Hans" ? "、" : ", ")}${names.length > 3 ? ` +${names.length - 3}` : ""}`;
+  let looks = 0;
+  const computerGroup = (servers: LocalServer[] | null) => {
+    const open = (servers ?? []).filter(server => !server.connected), none = servers !== null && !servers.length;
+    const rows = servers === null ? [row({ title: t("doorLooking"), muted: true, testID: "local-looking" })]
+      : open.length ? open.map(server => row({ title: server.name, testID: "local-server", description: `${t(here ? "doorFound" : "doorFoundDevice")} · ${modelList(server.models)}`,
+        control: button(t("doorUse"), "local-use", () => use(server)) }))
+        : none ? [row({ title: t("doorNoneTitle"), description: noneBody(here ? "doorNoneBody" : "doorNoneBodyDevice"), testID: "local-none",
+          control: button(t("doorLookAgain"), "local-look-again", () => look()) })] : [];
+    const node = group(t(here ? "doorComputer" : "doorComputerDevice"), ...rows,
+      row({ title: t("doorAddress"), description: t("doorAddressBody"), testID: "local-address", control: button(t("add"), "machine-pair", () => void pairDialog(valid)) }));
+    node.dataset.testid = "door-computer";
+    return node;
+  };
+  let computer = computerGroup(null);
+  const look = () => {
+    const mine = ++looks, waiting = computerGroup(null), refocus = computer.contains(document.activeElement);
+    computer.replaceWith(waiting); computer = waiting;
+    void api<{ servers: LocalServer[] }>("/api/settings/local-servers").then(result => result.servers, () => [] as LocalServer[]).then(servers => {
+      if (mine !== looks || !waiting.isConnected) return;
+      const next = computerGroup(servers);
+      waiting.replaceWith(next); computer = next;
+      if (refocus) next.querySelector<HTMLElement>('[data-testid="local-look-again"]')?.focus({ preventScroll: true });
+    });
+  };
+  const doorGroup = (title: string, testID: string, ...rows: (Node | null)[]) => {
+    if (!rows.some(Boolean)) return null;
+    const node = group(title, ...rows);
+    node.dataset.testid = testID;
+    return node;
+  };
+  swap(target, ...order(connected.length ? null : h("p", { className: "settings-intro", "data-testid": "doors-start" }, t("doorsStart")), defaults,
+    connected.length ? group(t("doorsConnected"), ...connected) : null,
+    h("h3", { className: "doors-title", "data-testid": "doors-add" }, t("doorsAdd")),
+    doorGroup(t("doorAccount"), "door-account", ...accountRows), doorGroup(t("doorKey"), "door-key", ...keyRows, moreRow),
+    computer, group(t(rich ? "localFeaturesShort" : "localFeatures"), ...featureRowsOf(served.media, rich))));
+  look();
+}
+
 async function models(target: HTMLElement, settings: Settings, live: () => boolean) {
   const guarded = museSettings();
   const valid = () => !guarded || body === target && !!dialog?.open && current === "models" && host.settings()?.profile.id === settings.profile.id && host.settings()?.contentEpoch === settings.contentEpoch;
@@ -1109,11 +1251,8 @@ async function models(target: HTMLElement, settings: Settings, live: () => boole
   const providerRows = () => settings.providers.filter(provider => !provider.custom).map(provider => {
     const entry = row({ title: provider.name, testID: `provider-${provider.id}`,
     description: provider.adc ? adcDescription(provider.adc) : provider.configured ? t("providerConfigured") : t("keyNotSet"),
-    control: provider.adc ? adcControl(provider, valid) : provider.configured ? more(provider.name, "provider-menu", () => [{ label: t("replaceKey"), icon: "key", testID: "provider-key-replace", run: () => void keyDialog(provider, valid) },
-      { label: t("removeKey"), icon: "trash", testID: "provider-key-remove", destructive: true, run: async () => {
-        if (await ask({ title: t("removeKeyTitle", { name: provider.name }), message: t("removeKeyBody"), confirm: t("removeKey"), destructive: true }) !== "confirm" || !valid()) return;
-        await saved(api(`/api/settings/providers/${encodeURIComponent(provider.id)}/key`, { method: "DELETE" }), false, valid).catch(error => { if (valid()) failed(error); });
-      } }]) : button(t("addKey"), `provider-add-${provider.id}`, () => void keyDialog(provider, valid)) });
+    control: provider.adc ? adcControl(provider, valid) : provider.configured ? more(provider.name, "provider-menu", () => keyMenuItems(provider, valid))
+      : button(t("addKey"), `provider-add-${provider.id}`, () => void keyDialog(provider, valid)) });
     if (guarded) entry.dataset.provider = provider.id;
     return entry;
   });
@@ -1131,16 +1270,12 @@ async function models(target: HTMLElement, settings: Settings, live: () => boole
     configured ? defaults : null, rich ? providersRich() : providers);
     return;
   }
+  if (settings.providerSignIn) { await modelDoors(target, settings, live, valid, rich, defaults, scope); return; }
   if (!target.querySelector(".settings-group")) swap(target, ...layout(defaults, group(t("localMachines"), row({ title: "…", muted: true }), pair), providers));
   const served = await api<Served>("/api/settings/models");
   if (!live()) return;
   const machines = served.machines.flatMap(machine => machineRows(machine, settings, valid));
-  const media = served.media;
-  const featureRows = media.reachable ? features.map(feature => {
-    const entry = media.capabilities.find(item => item.id === feature.id);
-    const state = entry?.state ?? "not_installed";
-    return row({ title: feature.label(), description: entry?.model || null, testID: `feature-${feature.id}`, control: tag((stateLabels[state] ?? stateLabels.not_installed!)(), state !== "ready") });
-  }) : [rich ? row({ title: t("mediaFeatures"), description: t("mediaNotRunning"), testID: "media-offline" }) : row({ title: t("mediaOffline"), muted: true, testID: "media-offline" })];
+  const featureRows = featureRowsOf(served.media, rich);
   const empty = rich ? [] : [row({ title: t("noMachines"), description: t("noMachinesBody"), muted: true, testID: "machines-empty" })];
   swap(target, ...layout(defaults, group(t("localMachines"), ...(machines.length ? machines : empty), pair),
     group(t(rich ? "localFeaturesShort" : "localFeatures"), ...featureRows), rich ? providersRich() : providers));

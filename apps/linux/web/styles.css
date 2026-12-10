@@ -3751,4 +3751,16 @@ button.away-banner-text { cursor: pointer; }
 .task-runs-on { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
 .dialog.sheet.task-dialog .task-runs-on { margin: -10px 0 16px; }
 .muse-task-list .task-runs-on { padding: 6px 12px 2px; }
+/* Decision 0089: Models adds a model in three ways; the sign-in and Gemini key sheets. */
+.doors-title { margin: 28px 20px 10px; color: var(--text); font: 600 17px/22px var(--font); }
+.muse-settings .doors-title { margin-inline: 0; }
+.signin-sheet .signin-body { display: grid; gap: 16px; align-content: start; padding-top: 4px; }
+.signin-sheet .signin-body > p { margin: 0; }
+.signin-trouble { border-radius: 16px; background: var(--surface); }
+.signin-trouble > summary { padding: 12px 16px; color: var(--text-secondary); font-size: 14px; line-height: 20px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.signin-trouble-body { display: grid; gap: 12px; padding: 0 16px 16px; }
+.signin-trouble-body > p { margin: 0; font-size: 14px; line-height: 20px; }
+.signin-sheet .signin-note { color: var(--text-tertiary); font-size: 13px; line-height: 18px; }
+.signin-sheet .dialog-actions { flex-wrap: wrap; }
+.signin-sheet .dialog-actions.start { justify-content: flex-start; }
 

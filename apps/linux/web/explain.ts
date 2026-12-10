@@ -78,8 +78,9 @@ export function causeOf(error: unknown): Cause {
   return "generic";
 }
 
-/** A plain explanation of `error`. A specific, readable Host message (for example a form validation) is kept as the body. */
-export function explain(error: unknown): Explained {
+/** A plain explanation of `error`. A specific, readable Host message (for example a form validation) is kept as the body.
+ * Decision 0089: with `account` (an account-signed-in provider's name for the failing model), a refused sign-in reads as signing in to it again. */
+export function explain(error: unknown, options: { account?: string } = {}): Explained {
   const raw = error instanceof Error ? error.message : String(error ?? ""), cause = causeOf(error);
   // Decision 0064 (C4, C10): while the Host is away, the status at the top has the cause and the fix; this only says what it means here, with no raw text.
   const away = document.documentElement.dataset.hostAway;
@@ -87,6 +88,8 @@ export function explain(error: unknown): Explained {
     const machine = t(away === "mac" ? "connMachineMac" : "connMachineComputer");
     return { cause: "offline", title: t("errHostAwayTitle"), body: spacedLatin(t("errHostAwayBody", { machine })), detail: "" };
   }
+  if (options.account && (cause === "keyRejected" || /invalid_grant|invalid_token|sign in again|token (?:expired|revoked)/i.test(raw)))
+    return { cause: "keyRejected", title: t("errSignInTitle", { name: options.account }), body: t("errSignInBody", { name: options.account }), fix: "models", detail: raw };
   const [title, body, fix] = copy[cause], detail = hostText(raw);
   // Keep a Host sentence that already reads well in the user's language: it says more than a generic line.
   const readable = !!raw && raw.length <= 160 && !internal.test(raw) && (locale.startsWith("en") || detail !== raw);

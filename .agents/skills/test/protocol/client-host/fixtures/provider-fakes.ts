@@ -1,0 +1,67 @@
+import { createHash } from "node:crypto";
+
+/** Decisions 0087 and 0089: fake provider endpoints for the sign-in tests. Nothing here reaches a real provider: the stubbed `fetch` refuses any host it was not told about. */
+export type Hit = { method: string; url: string; headers: Headers; body: string };
+export type Handler = (hit: Hit) => Response | Promise<Response>;
+
+export const native = globalThis.fetch;
+const chunk = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
+  choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+export const completions = (text: string) => new Response(chunk({ role: "assistant", content: text }) + chunk({}, "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+export const responses = (text: string) => {
+  const message = (status: string) => ({ type: "message", id: "msg_1", status, role: "assistant", content: status === "completed" ? [{ type: "output_text", text, annotations: [] }] : [] });
+  const events = [
+    { type: "response.created", response: { id: "resp_1", object: "response", status: "in_progress", output: [] } },
+    { type: "response.output_item.added", output_index: 0, item: message("in_progress") },
+    { type: "response.content_part.added", item_id: "msg_1", output_index: 0, content_index: 0, part: { type: "output_text", text: "", annotations: [] } },
+    { type: "response.output_text.delta", item_id: "msg_1", output_index: 0, content_index: 0, delta: text },
+    { type: "response.output_text.done", item_id: "msg_1", output_index: 0, content_index: 0, text },
+    { type: "response.content_part.done", item_id: "msg_1", output_index: 0, content_index: 0, part: { type: "output_text", text, annotations: [] } },
+    { type: "response.output_item.done", output_index: 0, item: message("completed") },
+    { type: "response.completed", response: { id: "resp_1", object: "response", status: "completed", output: [message("completed")],
+      usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } } },
+  ];
+  return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+};
+export const form = (body: string) => Object.fromEntries(new URLSearchParams(body));
+export const challenge = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
+
+export const openrouter = { auth: "https://openrouter.ai/auth", keys: "https://openrouter.ai/api/v1/auth/keys", chat: "https://openrouter.ai/api/v1/chat/completions", key: "sk-or-v1-FIXTURE-KEY" };
+export const openai = { authorize: "https://auth.openai.com/api/accounts/authorize", token: "https://auth.openai.com/api/accounts/oauth/token",
+  configuration: "https://auth.openai.com/.well-known/openid-configuration", revoke: "https://auth.openai.com/oauth/revoke", responses: "https://api.openai.com/v1/responses" };
+export const scope = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+export const tokens = (access: string, refresh: string, expiresIn = 3600, granted = scope) => Response.json({ access_token: access, refresh_token: refresh, id_token: "id.token.fixture", scope: granted, expires_in: expiresIn, token_type: "Bearer" });
+export const google = "https://generativelanguage.googleapis.com/v1beta/models";
+
+/** Replaces `fetch`: loopback goes through, the media service is down, and every other host needs a handler (an unplanned one throws). */
+export function fakeProviders() {
+  const handlers = new Map<string, Handler>(), hits: Hit[] = [];
+  globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input instanceof Request ? input.clone() : String(input instanceof URL ? input.href : input), init);
+    const url = new URL(request.url);
+    if (url.hostname === "127.0.0.1") return native(input, init);
+    if (url.hostname === "local-media.invalid") return new Response(null, { status: 503 });
+    const hit: Hit = { method: request.method, url: url.href, headers: request.headers, body: await request.text() };
+    hits.push(hit);
+    const handler = handlers.get(`${url.origin}${url.pathname}`);
+    if (!handler) throw new Error(`Unplanned test request: ${url.origin}${url.pathname}`);
+    return handler(hit);
+  }, { preconnect: native.preconnect });
+  return { handlers, hits, on: (url: string, handler: Handler) => { handlers.set(url, handler); }, restore: () => { globalThis.fetch = native; } };
+}
+
+/** Plays the person's browser: the sign-in page's final redirect back to the Host's loopback callback. */
+export function browse(link: string, more: Record<string, string> = {}) {
+  const page = new URL(link);
+  if (page.hostname === "openrouter.ai") return native(`${page.searchParams.get("callback_url")}?${new URLSearchParams({ code: "OR-CODE", ...more })}`);
+  const query = { code: "GPT-CODE", state: page.searchParams.get("state") ?? "", client_id: "client_issued_1", ...more };
+  return native(`${page.searchParams.get("redirect_uri")}?${new URLSearchParams(query)}`);
+}
+
+export const modelServer = (models: string[], reply = "Hello from this computer") => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const path = new URL(request.url).pathname;
+  if (path.endsWith("/models")) return Response.json({ object: "list", data: models.map(id => ({ id, object: "model" })) });
+  if (path.endsWith("/chat/completions")) return completions(reply);
+  return new Response("Not found", { status: 404 });
+} });
+export const probes = (servers: Record<string, string>) => Object.entries(servers).map(([name, base]) => `${name}=${base}`).join(";");

@@ -4,6 +4,7 @@ import { connectionCard, interruptionLine, renderPill, say, type ConnectionEnv }
 import { h, icon, loader, type IconName } from "./dom";
 import { closeOpen, copyText, patchMarkdown, type Resolve } from "./markdown";
 import { firstRun } from "./onboarding";
+import { accountName } from "./model-sign-in";
 import { awayActive, awayAvailable, awayBack, awayBanner, awayCardBlock, awaySend, awaySpaceBanner, awayState, drawAwayLine, onAwayChange, reportAway, type AwaySpace } from "./away";
 import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOfflinePage, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
@@ -4630,8 +4631,9 @@ function downloadedTextCard(path: string) {
 
 function runFailure(message: string) {
   const unverified = message.includes("No source-bound reply was finalized");
+  const provider = state.settings?.providerSignIn ? state.settings.providers.find(item => item.account && item.id === chatModel().current?.provider) : undefined;
   // Rich pages: a recognised model problem says what it is and offers its fix (Open Models).
-  const known = !unverified && richPagesOn() ? explain(new Error(message)) : undefined;
+  const known = !unverified && richPagesOn() ? explain(new Error(message), provider ? { account: accountName(provider) } : {}) : undefined;
   const model = known && ["modelMissing", "keyRejected", "rateLimited", "modelOffline"].includes(known.cause) ? known : undefined;
   return h("div", { className: "muse-run-problem", "data-testid": "run-error", role: "alert" },
     h("p", { className: "request-title", "data-testid": "run-error-title" }, model ? model.title : t(unverified ? "sourceUnverifiedTitle" : "replyFailedTitle")),
