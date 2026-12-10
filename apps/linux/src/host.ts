@@ -506,6 +506,8 @@ export class Host {
     this.answers.set(id, queue);
     if (queue.length === 1) void this.answerTurns(id);
   }
+  /** Decision 0092: an answer to a card that waited on its own has its turn waiting or running in this chat. */
+  answersWaiting(id: number) { return this.answers.has(id); }
   private async answerTurns(id: number) {
     for (let next = this.answers.get(id)?.[0]; next && !this.answersClosed; next = this.answers.get(id)?.[0]) {
       while (this.profile.busy(id) && !this.answersClosed) await Bun.sleep(250);

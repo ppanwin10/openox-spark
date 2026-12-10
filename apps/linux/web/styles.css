@@ -3789,3 +3789,27 @@ button.away-banner-text { cursor: pointer; }
 .usage-periods { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
 .usage-total .setting-title { font-weight: 600; }
 
+
+/* Decision 0092: a chat's computer icon on a paired phone, in the header's right slot, with a dot while the agent uses the computer. */
+:root[data-app-shell] .shell.app-shell > .app-header > .app-computer-button { position: relative; grid-column: 3; justify-self: end; }
+:root[data-app-shell] .app-computer-button[hidden] { display: none; }
+.app-computer-dot { position: absolute; top: 9px; right: 9px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent);
+  box-shadow: 0 0 0 2px light-dark(#fff, #2e2e32); pointer-events: none; }
+.app-computer-dot[hidden] { display: none; }
+/* Decision 0092: the line at the top of full-screen control while the agent has a computer task: what's happening, and Take over or Hand back. */
+.control-agent { position: absolute; top: calc(env(safe-area-inset-top) + 10px); left: 50%; z-index: 7; width: min(560px, calc(100% - 24px)); transform: translateX(-50%);
+  display: grid; gap: 4px; box-sizing: border-box; padding: 8px 8px 8px 14px; border-radius: 22px; background: rgb(28 28 30 / 0.88);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6); backdrop-filter: blur(20px) saturate(1.6); border: 0.5px solid rgb(255 255 255 / 0.12);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.4); color: #fff; }
+.control-agent[hidden] { display: none; }
+.control-agent-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.control-agent-text { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 14px; line-height: 19px; overflow-wrap: anywhere; }
+.control-agent-action { flex: none; min-height: 36px; max-width: 48%; padding: 0 14px; border: 0; border-radius: 18px; background: #fff; color: #000; font: inherit;
+  font-size: 14px; font-weight: 600; line-height: 17px; cursor: pointer; }
+.control-agent[data-state="working"] .control-agent-action { background: #0a84ff; color: #fff; }
+.control-agent-action:focus-visible { outline: 3px solid #0a84ff; outline-offset: 2px; }
+.control-agent-hint { margin: 0 0 2px; font-size: 13px; line-height: 17px; color: rgb(255 255 255 / 0.72); }
+.control-agent-hint[hidden] { display: none; }
+.control-view[data-watching] :is(.control-item, .control-tool):disabled { opacity: 0.35; cursor: default; }
+/* Decision 0092: the lock bar sits under the line about the agent (the line starts 10px below the view's top, which the bar's stage starts at). */
+.control-view[data-agent-line] .desktop-lock-bar { top: calc(var(--control-agent-space, 56px) + 18px); }

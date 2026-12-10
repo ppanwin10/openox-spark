@@ -1,5 +1,5 @@
 import { api, APIError, failed, formDialog, privateConnection, revealButton, toast } from "./client";
-import { ControlView, type ControlInput } from "./control-view";
+import { ControlView, type AgentLine, type ControlInput } from "./control-view";
 import type { PageHost } from "./capabilities";
 import { callout, cardChip, cardHead, setChip } from "./computer-card";
 import { DesktopDisplays } from "./desktop-displays";
@@ -16,7 +16,8 @@ import { bindPointer, type PointerInput, type Zoom } from "./stage-input";
 export type DesktopDisplay = { id: number; name: string; x: number; y: number; width: number; height: number; main: boolean };
 export type DesktopStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean;
   display: { width: number; height: number } | null; displays?: DesktopDisplay[]; local: boolean; sessions: { device: string; since: string; you: boolean }[];
-  agent?: { chat: string; mainChat?: true; state: "working" | "paused" | "stopped" } | null;
+  /** `by` (decision 0092): what a paused agent waits for: a device in control, or someone at the computer itself. */
+  agent?: { chat: string; mainChat?: true; state: "working" | "paused" | "stopped"; by?: "control" | "local" } | null;
   /** Decision 0059: a locked Mac can be unlocked from the screen's lock panel. */
   unlock?: boolean };
 export type DesktopFrame = { data: string; width: number; height: number; display?: number };
@@ -39,9 +40,11 @@ export function desktopAway(note: string | null) { awayNote = note; view?.away(n
  * which shows the title and what OpenOx is doing on the Mac itself. */
 /** Decision 0088: the Computer page's screen, where the page is from the device's point of view: the agent's name for the lines under it, and its Activity. */
 export type SimpleScreen = { agent(): string; openActivity(): void };
-export function renderDesktop(context: PageHost, control = false, section?: HTMLElement, simple?: SimpleScreen) {
+/** Decision 0092: taking over from the agent: its name, the kind of computer, and where Done goes when control was opened from a chat. */
+export type TakeOver = { agent(): string; mac: boolean; leave?(): void };
+export function renderDesktop(context: PageHost, control = false, section?: HTMLElement, simple?: SimpleScreen, takeOver?: TakeOver) {
   closeDesktopView();
-  view = new DesktopView(context, control && !awayNote, section, simple);
+  view = new DesktopView(context, control && !awayNote, section, simple, takeOver);
   // Opened while the Host can't be reached, it starts paused (and loads once it's back).
   if (awayNote) view.away(awayNote);
   else void view.start();
@@ -136,6 +139,14 @@ class DesktopView {
   private readonly cards: boolean;
   // Decision 0088: the simple page's screen on a paired device: a tap opens control, a hint says so, and the agent's task sits under it.
   private readonly simple?: SimpleScreen;
+  private readonly takeOver?: TakeOver;
+  /** Decision 0092: full-screen control is open but the agent has the computer: nothing is sent until Take over. */
+  private watchingAgent = false;
+  /** Decision 0092: the line's take action while watching (Take over, or Take control once the agent isn't using the computer). */
+  private watchAction?: string;
+  /** Decision 0092: a Hand back on its way: nothing but releases goes to the computer meanwhile. */
+  private handingBack = false;
+  private leaveTo?: () => void;
   private readonly section?: HTMLElement;
   private readonly tapHint: HTMLElement;
   private readonly agentNow: HTMLElement;
@@ -209,9 +220,11 @@ class DesktopView {
   private readonly onResize = () => { clearTimeout(this.resizing); this.resizing = setTimeout(() => { if (this.events && this.resized()) this.connect(true); }, 400); };
   private requested?: { width: number; height: number };
 
-  constructor(context: PageHost, control: boolean, section?: HTMLElement, simple?: SimpleScreen) {
+  constructor(context: PageHost, control: boolean, section?: HTMLElement, simple?: SimpleScreen, takeOver?: TakeOver) {
     this.context = context;
     this.wantControl = control;
+    this.takeOver = takeOver;
+    this.leaveTo = takeOver?.leave;
     this.cards = !!section;
     this.simple = section ? simple : undefined;
     this.section = section;
@@ -256,8 +269,9 @@ class DesktopView {
     this.controlButton = h("button", { type: "button", className: "button primary", "data-testid": "desktop-control", onclick: () => this.setControl(!this.control) }, t("desktopControl"));
     // Decision 0055: Control opens the full-screen view, which has the keys, the keyboard and the ways around the Mac.
     this.controlView = new ControlView({ name: () => this.current?.name ?? "", stage: this.stage, displays: () => this.screens.displays,
-      zoomed: () => this.screens.zoom, zoom: id => this.zoom(id), send: input => this.send(input), release: () => this.release(), end: () => this.setControl(false),
-      zoomLevel: () => this.screens.magnification, zoomToggle: () => this.zoomToggle(), wayChanged: way => this.wayChanged(way), pickScreens: () => this.screens.pickable });
+      zoomed: () => this.screens.zoom, zoom: id => this.zoom(id), send: input => this.send(input), release: () => this.release(), end: () => void this.leaveControl(),
+      zoomLevel: () => this.screens.magnification, zoomToggle: () => this.zoomToggle(), wayChanged: way => this.wayChanged(way), pickScreens: () => this.screens.pickable,
+      touched: () => this.noteWatching() });
     // Decision 0070: watching a locked Mac, Unlock from here sits beside Control; in control, it's on the bar over the lock screen.
     this.barUnlock = h("button", { type: "button", className: "button secondary", hidden: true, "data-testid": "desktop-bar-unlock",
       onclick: () => void unlockFromHere(this.current?.name ?? "") }, t("lockBarUnlock")) as HTMLButtonElement;
@@ -363,7 +377,8 @@ class DesktopView {
   /** A tap, a click, or Enter or Space opens control: only while the screen shows (not the lock panel, where control could send nothing), can be
    * controlled and isn't being controlled. */
   private tappable() {
-    return this.client() && !this.control && !this.stage.hidden && this.lock.hidden && !this.pausedNote && this.current?.accessibility === true && !this.unlocking;
+    return this.client() && !this.control && !this.controlView.open && !this.stage.hidden && this.lock.hidden && !this.pausedNote && this.current?.accessibility === true
+      && !this.unlocking;
   }
 
   private bindTap() {
@@ -436,11 +451,17 @@ class DesktopView {
   private renderAgentNow(agent: DesktopStatus["agent"] | null) {
     const chat = agent ? agent.mainChat ? t("museMainChat") : agent.chat || t("untitled") : "";
     // Drawn again only when what it says changes: the Host's updates come every step, and the button must stay put under a finger or the focus.
-    const key = agent ? JSON.stringify([agent.state, chat, this.simple!.agent()]) : "";
+    const key = agent ? JSON.stringify([agent.state, chat, this.simple!.agent(), !!this.takeOver]) : "";
     if (key === this.agentShown) return;
     this.agentShown = key;
     this.agentNow.hidden = !agent;
     if (!agent) { this.agentNow.replaceChildren(); return; }
+    // Decision 0092: a paused agent waits for the computer to be handed back, here as anywhere.
+    if (this.takeOver && agent.state === "paused") {
+      this.agentNow.replaceChildren(h("span", {}, spacedLatin(t("computerAgentWaiting", { agent: this.simple!.agent() }))), " ",
+        h("button", { type: "button", className: "link-button", "data-testid": "computer-agent-now-hand-back", onclick: () => void this.handBack() }, t("takeOverHandBack")));
+      return;
+    }
     this.agentNow.replaceChildren(h("span", {}, spacedLatin(t(agent.state === "paused" ? "computerAgentPausedNow" : "computerAgentUsing", { agent: this.simple!.agent(), chat }))), " ",
       h("button", { type: "button", className: "link-button", "data-testid": "computer-agent-now-activity", onclick: () => this.simple!.openActivity() }, t("computerSeeActivity")));
   }
@@ -475,6 +496,7 @@ class DesktopView {
     if (!status.local) this.preview.hidden = true;
     if (!showStage) this.setControl(false);
     this.renderTap();
+    this.renderTakeOver();
     if (this.cards) this.renderCard(status, ended);
     if (ended) {
       this.status.textContent = this.say(ended === "stopped" ? "desktopStopped" : ended === "off" ? "desktopTurnedOff" : ended === "revoked" ? "desktopRevoked" : "desktopNoBridge", name);
@@ -507,9 +529,12 @@ class DesktopView {
     return this.say(status.accessibility ? "desktopLockedScreen" : "desktopLockTitle", status.name);
   }
 
-  /** Decision 0070: in control, the bar over the lock screen; watching, Unlock from here beside Control (the line above says how to type at it). */
+  /** Decision 0070: in control, the bar over the lock screen; watching, Unlock from here beside Control (the line above says how to type at it).
+   * Decision 0092: watching the agent in full-screen control, the bar says it's locked, with Unlock from here (typing at it needs control). */
   private syncLock() {
-    this.lockBar.hidden = !this.control || this.lockView !== "picture";
+    const watching = this.watchingAgent && this.controlView.open;
+    this.lockBar.hidden = !(this.control || watching) || this.lockView !== "picture";
+    this.lockBar.querySelector(".desktop-lock-bar-text")!.textContent = t(watching ? "lockBarWatching" : "lockBarText");
     this.barUnlock.hidden = this.control || (this.lockView !== "waiting" && this.lockView !== "picture") || !this.current?.accessibility;
     if (this.client()) this.syncBar();
   }
@@ -565,7 +590,6 @@ class DesktopView {
           if (opening && this.cards) for (const delay of [0, 400]) setTimeout(() => { if (this.lockView === "waiting" || this.lockView === "picture") this.bar.scrollIntoView({ block: "nearest" }); }, delay);
         }
         if (this.lockBar.parentElement !== this.stage) this.stage.append(this.lockBar);
-        this.lockBar.querySelector(".desktop-lock-bar-text")!.textContent = t("lockBarText");
         this.syncLock();
         // The lock screen takes input like the Mac's own; waiting or behind the panel, nothing goes.
         this.stage.toggleAttribute("data-locked", this.lockView !== "picture");
@@ -845,6 +869,9 @@ class DesktopView {
     events.addEventListener("status", event => {
       if (this.events !== events) return;
       this.current = JSON.parse((event as MessageEvent).data) as DesktopStatus;
+      // Decision 0092: back after being away (hidden, or the stream dropped) once the agent was handed back elsewhere: watching, not control again,
+      // which would pause it. The agent at work means no device is in control.
+      if (first && !previous && this.takeOver && this.control && this.current.agent?.state === "working") this.controlEnded();
       this.render(this.current);
       this.tellControl();
       if (!first) return;
@@ -867,6 +894,10 @@ class DesktopView {
       screens.show(frame);
       if (locked) { this.lockCopies.set(frame.display ?? -1, frame.data); this.checkLock(); }
       if (first && !local && this.current) this.render(this.current);
+    });
+    events.addEventListener("control", event => {
+      if (this.events !== events) return;
+      if ((JSON.parse((event as MessageEvent).data) as { on?: boolean }).on === false) this.controlEnded();
     });
     events.addEventListener("end", event => {
       if (this.events !== events) return;
@@ -896,8 +927,13 @@ class DesktopView {
     for (let tries = 0; tries < 100 && (this.pumping || this.outbox.length); tries++) await new Promise(resolve => setTimeout(resolve, 20));
   }
 
-  private setControl(control: boolean) {
-    const changed = control !== this.control || control !== this.controlView.open;
+  /** `watchFirst` (decision 0092): opening control while the agent works watches it instead; Take over takes control. */
+  private setControl(control: boolean, watchFirst = true) {
+    if (control && watchFirst && !this.control && this.takeOver && this.current?.agent?.state === "working") { this.watchAgent(); return; }
+    const wasWatching = this.watchingAgent;
+    this.watchingAgent = false;
+    this.controlView.watching(false);
+    const changed = control !== this.control || control !== this.controlView.open || wasWatching;
     // Decision 0069: a drag under way when control ends is let go, behind whatever is already on its way.
     const release = control ? undefined : this.reader?.reset();
     if (release) this.send(release);
@@ -912,12 +948,93 @@ class DesktopView {
     if (this.current && !this.current.local && this.screens.live)
       this.status.textContent = this.lockView !== "none" ? this.lockedLine(this.current) : t(control ? "desktopInControl" : "desktopWatching", { name: this.current.name });
     this.renderTap();
-    if (control) { this.controlView.show(); if (this.reader && this.controlView.way === "trackpad") this.reader.centre(); }
+    if (control) { this.controlView.show(); if (wasWatching) this.controlView.firstTip(); if (this.reader && this.controlView.way === "trackpad") this.reader.centre(); }
     // With the gate on, releases already queued still go (a tap's up, a modifier let go); everything else is dropped.
     else this.outbox = this.reader ? this.outbox.filter(releases) : [];
     if (changed && this.reader) this.markZoom();
     // The screens change size with the view, so the stream asks for frames at the new size.
     if (changed) this.onResize();
+    this.renderTakeOver();
+  }
+
+  /** Decision 0092: full-screen control while the agent has the computer: the screens, and the line with Take over; nothing goes to the computer. */
+  private watchAgent() {
+    const opening = !this.controlView.open;
+    this.watchingAgent = true;
+    this.controlView.show(true);
+    this.controlView.watching(true);
+    this.page.dataset.mode = "watching";
+    this.syncLock();
+    this.renderTap();
+    this.renderTakeOver();
+    if (opening) { if (this.reader) this.markZoom(); this.onResize(); }
+  }
+
+  /** Decision 0092: the line at the top of full-screen control while the agent has a computer task. */
+  private renderTakeOver() {
+    const takeOver = this.takeOver;
+    if (!takeOver || !this.controlView.open) return;
+    const agent = this.current?.agent, name = takeOver.agent();
+    if (!agent || agent.state === "stopped") {
+      // Watching, the agent isn't using the computer now (done, or between its turns): control is the person's choice, never taken by itself, as the
+      // agent may come back to it at once.
+      this.watchAction = this.watchingAgent ? t("takeOverTakeControl") : undefined;
+      this.controlView.agentLine(this.watchingAgent ? { state: "idle", text: spacedLatin(t("takeOverIdle", { agent: name })), action: this.watchAction!,
+        run: () => this.setControl(true, false) } : null);
+      return;
+    }
+    const chat = agent.mainChat ? t("museMainChat") : agent.chat || t("untitled");
+    const handBack = { action: spacedLatin(t("takeOverHandBackTo", { agent: name })), run: () => void this.handBack() };
+    const line: AgentLine = this.control ? { state: "yours", text: spacedLatin(t("takeOverYours", { agent: name })), ...handBack }
+      : agent.state === "working" ? { state: "working", text: spacedLatin(t("takeOverWorking", { agent: name, chat })), action: t("takeOverTake"), run: () => this.setControl(true, false) }
+      : agent.by === "local" ? { state: "local", text: spacedLatin(t(takeOver.mac ? "takeOverSomeoneMac" : "takeOverSomeoneComputer", { agent: name })), ...handBack }
+      : { state: "waiting", text: spacedLatin(t("computerAgentWaiting", { agent: name })), ...handBack };
+    this.watchAction = !this.control && line.state === "working" ? line.action : undefined;
+    this.controlView.agentLine(line);
+  }
+
+  /** Decision 0092: gives the computer back to the agent: control ends on every device and the agent goes on (it looks at the screen again first). */
+  private async handBack() {
+    this.handingBack = true;
+    try { this.current = await api<DesktopStatus>("/api/computer/hand-back", { method: "POST" }); } catch (error) { failed(error); return; }
+    finally { this.handingBack = false; }
+    haptic("success");
+    this.controlEnded();
+    if (this.current) this.render(this.current);
+  }
+
+  /** Decision 0092: the Host ended this device's control (handed back here or elsewhere): full-screen control stays, watching the agent. */
+  private controlEnded() {
+    if (!this.control) return;
+    const release = this.reader?.reset();
+    if (release) this.send(release);
+    this.control = false;
+    this.told = false;
+    this.outbox = this.reader ? this.outbox.filter(releases) : [];
+    this.syncLock();
+    if (this.controlView.open) this.watchAgent();
+    else { this.page.dataset.mode = "watch"; this.renderTap(); }
+  }
+
+  /** Done in full-screen control. Decision 0092: leaving while the agent waits on this device asks to hand back first; then back where it was opened. */
+  private async leaveControl() {
+    const agent = this.current?.agent, takeOver = this.takeOver;
+    // Taking control pauses a working agent; its paused status may still be on its way.
+    if (takeOver && this.control && agent && agent.state !== "stopped") {
+      const name = takeOver.agent();
+      const back = await formDialog({ title: spacedLatin(t("takeOverAskTitle", { agent: name })), message: spacedLatin(t("takeOverAskBody", { agent: name })),
+        confirm: t("takeOverHandBack"), cancelLabel: t("takeOverNotYet"), testID: "hand-back-dialog" });
+      if (back) await this.handBack();
+    }
+    this.setControl(false);
+    const leave = this.leaveTo;
+    this.leaveTo = undefined;
+    leave?.();
+  }
+
+  /** Decision 0092: a touch or a key while watching the agent work says to take over first (waiting, the line offers Hand back instead). */
+  private noteWatching() {
+    if (this.watchingAgent && this.watchAction) this.controlView.agentNote(t(coarsePointer() ? "takeOverHintTap" : "takeOverHintClick", { action: this.watchAction }));
   }
 
   /** Decision 0055: lets go of held keys at the Host even after control has ended. */
@@ -928,11 +1045,19 @@ class DesktopView {
 
   private tellControl() {
     if (!this.events || this.current?.agent === undefined || this.told === this.control) return;
-    this.told = this.control;
-    void api("/api/computer/screen/control", { method: "PUT", json: { on: this.control } }).catch(() => {});
+    const on = this.control;
+    this.told = on;
+    // Decision 0092: after a hand back the Host takes nothing from input alone, so a request that didn't get through is asked again.
+    void api("/api/computer/screen/control", { method: "PUT", json: { on } }).catch(() => {
+      if (!this.takeOver || this.told !== on) return;
+      this.told = !on;
+      setTimeout(() => this.tellControl(), 1_000);
+    });
   }
 
   private send(input: Input) {
+    if (!this.control && this.watchingAgent && !releases(input)) { this.noteWatching(); return; }
+    if (this.handingBack && !releases(input)) return;
     // Decision 0059: nothing goes to a locked Mac's lock screen from the stage or the keys (its panel unlocks it), except releases, so nothing stays held.
     if (!this.control || this.closed || this.current?.unlock && this.current.locked && this.lockView !== "picture" && !releases(input)) return;
     const tail = this.outbox.at(-1);

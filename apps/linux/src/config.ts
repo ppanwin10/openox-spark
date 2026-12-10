@@ -55,6 +55,8 @@ export const macUnlockEnabled = () => computerUseEnabled() && process.env.OPENOX
 export const computerPageEnabled = () => process.env.OPENOX_COMPUTER_PAGE === "1";
 /** Decision 0088: the Computer page from where it's opened: the screen first with a tap to control, plain words, and details under a closed Advanced. */
 export const simpleComputerPageEnabled = () => computerPageEnabled() && process.env.OPENOX_SIMPLE_COMPUTER_PAGE === "1";
+/** Decision 0092: taking over the computer from the agent (watch first, Take over, Hand back), and the chat's computer icon on phones. */
+export const computerTakeOverEnabled = () => computerPageEnabled() && remoteControlEnabled() && appShellEnabled() && process.env.OPENOX_COMPUTER_TAKE_OVER === "1";
 /** Decisions 0087 and 0089: one place to add a model (an account, a key, or a model on this computer); sign-in runs on the Host. */
 export const providerSignInEnabled = () => process.env.OPENOX_PROVIDER_SIGNIN === "1";
 /** Decision 0091: GitHub Copilot joins the account sign-ins (GitHub's device flow, run by the Host); it needs 0089's gate. */

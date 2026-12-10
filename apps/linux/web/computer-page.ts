@@ -31,7 +31,8 @@ export type ComputerConnection = {
 export type ComputerPageOptions = { features: NonNullable<Settings["features"]>; control: boolean; pair: boolean; openActivity(): void; signedOut(): void;
   connection?: ComputerConnection;
   /** Decision 0088: the agent's name, as the header shows it, and whether the Host is a Mac. */
-  agent?: () => string | null; machine?: "mac" | "computer" };
+  agent?: () => string | null; machine?: "mac" | "computer";
+  /** Decision 0092: control was opened from a chat; Done goes back there. */ leave?(): void };
 type PowerStatus = { bridge: boolean; local?: boolean; power?: Power | null; keepAwake?: boolean; readiness?: Readiness };
 
 /** Decision 0054: the Computer page, the same on every device, in four section cards: this computer (its status and the address phones use),
@@ -95,7 +96,9 @@ class ComputerPage {
       : h("div", { className: "computer-content" }, this.title, options.connection ? this.connection : null, this.status, this.alwaysOn, screen, this.agent, this.devices);
     this.element = h("div", { className: "computer-page", "data-testid": "computer-page", ...this.simple ? { "data-simple": "true" } : {} }, this.content);
     context.main.replaceChildren(this.element);
-    if (screen) renderDesktop(context, options.control, screen, this.simple ? { agent: () => this.agentName(), openActivity: () => this.options.openActivity() } : undefined);
+    if (screen) renderDesktop(context, options.control, screen, this.simple ? { agent: () => this.agentName(), openActivity: () => this.options.openActivity() } : undefined,
+      // Decision 0092: watching the agent, Take over and Hand back.
+      options.features.computerTakeOver ? { agent: () => this.agentName(), mac: options.machine !== "computer", ...options.leave ? { leave: options.leave } : {} } : undefined);
     if (this.simple) addEventListener("ox-agent-identity", this.onIdentity);
     if (options.pair) this.pair();
     this.refresh();

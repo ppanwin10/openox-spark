@@ -2,7 +2,7 @@ import type { Space } from "@openox/agent/linux";
 import { menu, nativeShell, sheet, toast, type MenuItem } from "./client";
 import { appShellOn, haptic, liftMenu, type LiftChoice } from "./overlay-kit";
 import { h, icon, type IconName } from "./dom";
-import { t } from "./i18n";
+import { spacedLatin, t } from "./i18n";
 import { spaceIcon } from "./space-icon";
 
 /** Decision 0056: the Muse app shell. One sidebar (Tabs, then the rest of the pages and the Spaces, then Side chats) and a floating tab bar on every client. Decision 0063:
@@ -56,6 +56,8 @@ export type PageKey = "feed" | "ideas" | "goals" | "computer" | "connectors" | "
 export type Where = { chat: boolean; page: PageKey | null; space: string | null };
 export interface ShellHost {
   agentName(): string;
+  /** Decision 0092: the chat's computer icon was tapped. */
+  openComputer?(): void;
   /** Decision 0080: the line under the agent's name saying where OpenOx runs; null when there's nothing to say. */
   whereLine?(): Node | null;
   avatar(): string;
@@ -493,12 +495,17 @@ export function appHeader(host: ShellHost) {
   const toggle: HTMLButtonElement = h("button", { type: "button", className: "app-glass app-circle app-menu-button", "data-testid": "app-menu-button",
     onclick: () => { haptic("light"); const back = host.back?.(); if (back) back.run(); else host.toggleSidebar(); } }, icon("menu", 20));
   const status = h("span", { className: "agent-presence-status", "data-testid": "agent-presence-status", hidden: true }, icon("tools", 14), h("span", {}));
+  // Decision 0092: a chat's computer icon on a paired phone, in the header's right slot: full-screen control of the computer the agent uses, with a dot while
+  // the agent is using it.
+  const computerDot = h("span", { className: "app-computer-dot", "data-testid": "app-computer-dot", "aria-hidden": "true", hidden: true });
+  const computer: HTMLButtonElement = h("button", { type: "button", className: "app-glass app-circle app-computer-button", "data-testid": "app-computer", hidden: true,
+    "aria-label": t("takeOverIcon"), title: t("takeOverIcon"), onclick: () => { haptic("light"); host.openComputer?.(); } }, icon("monitor", 20), computerDot);
   const element = h("div", { className: "app-header", "data-testid": "app-header" }, toggle,
     h("div", { className: "app-presence" },
       h("button", { type: "button", className: "app-avatar", "data-testid": "agent-presence-avatar", "aria-label": t("museOpenAgent"), title: t("museOpenAgent"),
         onclick: () => { haptic("light"); host.openAgent(); } }, h("img", { src: host.avatar(), alt: "", width: 52, height: 52, "data-muse-avatar": "" })),
       h("div", { className: "app-glass app-name-pill", role: "status" },
-        h("span", { className: "agent-presence-name", "data-testid": "agent-presence-name", "data-muse-agent-name": "" }, host.agentName()), status)));
+        h("span", { className: "agent-presence-name", "data-testid": "agent-presence-name", "data-muse-agent-name": "" }, host.agentName()), status)), computer);
   const update = () => {
     const back = host.back?.() ?? null;
     if (toggle.dataset.back !== String(!!back)) { toggle.dataset.back = String(!!back); toggle.replaceChildren(icon(back ? "back" : "menu", 20)); }
@@ -513,7 +520,14 @@ export function appHeader(host: ShellHost) {
     toggle.setAttribute("aria-expanded", String(shown));
   };
   update();
-  return { element, status, update };
+  /** Decision 0092: the icon shows (or not), and says whether the agent is using the computer now. */
+  const setComputer = (shown: { busy: boolean; agent: string } | null) => {
+    computer.hidden = !shown;
+    computerDot.hidden = !shown?.busy;
+    if (shown?.busy) computer.setAttribute("aria-description", spacedLatin(t("takeOverIconBusy", { agent: shown.agent })));
+    else computer.removeAttribute("aria-description");
+  };
+  return { element, status, update, setComputer };
 }
 
 /** Phones: swipe the open sidebar's page card to the left to close it, or from the screen's left edge to open it. The card, the sidebar's list and a thin

@@ -1,5 +1,5 @@
 import { OxError, type FunctionCall, type PromptAnswer, type PromptRequest } from "@openox/agent/linux";
-import { clearStatusEnabled, computerPageEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
+import { clearStatusEnabled, computerPageEnabled, computerTakeOverEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
@@ -177,16 +177,19 @@ export const computerUseModule: VMFactory = context => {
     log(call, "stopped", front.app, ` by=${off ? "off" : "mac"}`);
     return { stopped: true };
   };
-  const ask = async (call: FunctionCall, task: AgentTask, request: PromptRequest, action?: string) => {
+  /** `handBack` (decision 0092): the answer that gives the computer back; the Host gives it for the person who hands back elsewhere. */
+  const ask = async (call: FunctionCall, task: AgentTask, request: PromptRequest, action?: string, handBack?: string) => {
     task.asking++;
     const before = call.profile.pendingPrompt(call.conversationId)?.id;
     const reply = action ? approvalAnswer(call, action, "once", request) : call.untimed(() => call.ask(request));
     const prompt = call.profile.pendingPrompt(call.conversationId)?.id;
+    if (handBack && prompt && prompt !== before) task.waitingCard = { id: prompt, answer: handBack };
     const withdraw = () => { if (prompt && prompt !== before) call.profile.cancelPrompt(call.conversationId, prompt); };
     if (task.stopped.aborted) withdraw();
     else task.stopped.addEventListener("abort", withdraw, { once: true });
     try { return await reply; }
     finally {
+      if (handBack) task.waitingCard = undefined;
       task.asking--;
       task.quietUntil = Date.now() + quiet;
       task.stopped.removeEventListener("abort", withdraw);
@@ -200,20 +203,35 @@ export const computerUseModule: VMFactory = context => {
       const controllers = computer.controllers;
       if (task.stopped.aborted) return halted(call, task);
       if (task.state.kind !== "paused" && !controllers.length) {
-        if (paused) computer.recordAgent(call.conversationId, app, "paused");
-        return paused ? { paused: true } : undefined;
+        // Decision 0092: handed back before its card came, it still says paused, so the agent looks at the screen again first.
+        const handed = task.handedBack === true;
+        task.handedBack = false;
+        if (handed && !paused) { forget(call.conversationId); log(call, "paused", app, " by=hand-back"); }
+        if (paused || handed) computer.recordAgent(call.conversationId, app, "paused");
+        return paused || handed ? { paused: true } : undefined;
       }
       // Nobody sees a quiet check, so it doesn't wait on a card: it ends, and the next check tries again.
       if (follows.check(call.conversationId)) { log(call, "paused", app, " by=check"); return { paused: true }; }
       paused = true;
-      const by = controllers.length ? "control" : "local";
-      task.state = { kind: "paused", by };
-      const answer = await ask(call, task, { kind: "page", title: "Paused while you use the Mac", page: "desktop", done: "Continue",
-        body: controllers.length ? `${controllers[0]} is in control of ${host}. End control on ${screenPage()}, then choose Continue.`
-          : `Someone is using the mouse or keyboard on ${host}. When you're done, choose Continue and OpenOx looks at the screen again before its next step.` });
+      // Decision 0092: who paused it is kept (the device that took control, after it has let go), so the card says what happened.
+      const before = computerTakeOverEnabled() && task.state.kind === "paused" ? task.state : undefined;
+      const by = controllers.length ? "control" : before?.by ?? "local", device = controllers[0] ?? (by === "control" ? before?.device : undefined);
+      task.state = { kind: "paused", by, ...device ? { device } : {} };
+      // Decision 0092: the card names the agent and hands back; answered anywhere (the card, full-screen control, the Computer page), the agent goes on.
+      const agent = computerTakeOverEnabled() ? await context.profile().identity.get().then(identity => identity.name || "OpenOx", () => "OpenOx") : "";
+      const handBack = `Hand back to ${agent}`;
+      const answer = await ask(call, task, agent ? { kind: "page", title: "You're using the computer", page: "desktop", done: handBack,
+        body: by === "control" && device ? `${agent} paused while you control ${host} from ${device}. Hand it back when you're done; it looks at the screen again first.`
+          : `Someone is using the mouse or keyboard on ${host}. ${agent} is waiting; hand it back when you're done.` }
+        : { kind: "page", title: "Paused while you use the Mac", page: "desktop", done: "Continue",
+          body: controllers.length ? `${controllers[0]} is in control of ${host}. End control on ${screenPage()}, then choose Continue.`
+            : `Someone is using the mouse or keyboard on ${host}. When you're done, choose Continue and OpenOx looks at the screen again before its next step.` }, undefined, agent ? handBack : undefined);
       log(call, "paused", app, ` by=${by} answer=${JSON.stringify(answer.kind === "answer" ? answer.text : "cancelled")}`);
       if (task.stopped.aborted) return halted(call, task);
       if (answer.kind !== "answer") throw new OxError("cancelled", "The user stopped this computer task. Nothing more was sent.", "Stop. Don't use the computer again unless the user asks.");
+      // Decision 0092: handing back ends control on any device still holding it (it goes back to watching), so the agent can go on.
+      if (agent) computer.endControl();
+      if (agent && call.handedOff !== undefined) task.resuming = Date.now();
       task.state = { kind: "working" };
       forget(call.conversationId);
     }

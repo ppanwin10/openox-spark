@@ -454,7 +454,8 @@ export function revealButton(input: HTMLInputElement, testID: string) {
 }
 
 export function formDialog(options: { title: string; message?: string; content?: Node; fields?: FormField[]; confirm?: string | (() => string); destructive?: boolean;
-  cancel?: boolean; testID?: string; protectDraft?: boolean; startAtTop?: boolean; restoreFocus?(): boolean; submit?(values: Record<string, string | boolean>): Promise<void> }) {
+  cancel?: boolean; /** The cancel button's word, when it isn't Cancel. */ cancelLabel?: string; testID?: string; protectDraft?: boolean; startAtTop?: boolean; restoreFocus?(): boolean;
+  submit?(values: Record<string, string | boolean>): Promise<void> }) {
   return new Promise<boolean>(resolve => {
     const muse = document.documentElement.hasAttribute("data-muse"), guarded = options.protectDraft || muse;
     if (muse) clearInfoToasts();
@@ -505,7 +506,8 @@ export function formDialog(options: { title: string; message?: string; content?:
     };
     const confirmText = () => typeof options.confirm === "function" ? options.confirm() : options.confirm ?? t("save");
     const confirm = h("button", { type: "submit", className: `button ${options.destructive ? "danger" : "primary"}`, "data-testid": "dialog-confirm" }, confirmText());
-    const cancel = options.cancel === false ? null : h("button", { type: "button", className: "button secondary", "data-testid": "dialog-cancel", onclick: () => void attempt() }, t("cancel"));
+    const cancel = options.cancel === false ? null : h("button", { type: "button", className: "button secondary", "data-testid": "dialog-cancel", onclick: () => void attempt() },
+      options.cancelLabel ?? t("cancel"));
     const progress = muse ? h("p", { className: "dialog-progress", role: "status", hidden: true, "data-testid": "dialog-progress" }, loader(16), t("dialogSubmitting")) : null;
     const saving = (value: boolean) => {
       pending = value; confirm.disabled = value;

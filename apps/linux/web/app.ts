@@ -1804,7 +1804,7 @@ function connectEvents() {
   events.addEventListener("library", () => { refreshPins(); refreshLibrary(); refreshDiscovery(); if (museMode()) { refreshMuseAgent(); window.dispatchEvent(new Event("ox-search-changed")); } });
   events.addEventListener("identity", () => { if (museMode()) refreshMuseAgent(); });
   events.addEventListener("approvalHistory", () => { if (museMode()) refreshMuseAgent(); });
-  events.addEventListener("computer", () => { macUnlock = undefined; if (museMode() && state.agent === "activity") refreshMuseAgent(); refreshComputerPage("agent"); });
+  events.addEventListener("computer", () => { macUnlock = undefined; if (museMode() && state.agent === "activity") refreshMuseAgent(); refreshComputerPage("agent"); readChatComputer(); });
   events.addEventListener("discovery", refreshDiscovery);
   events.addEventListener("notifications", refreshPersonal);
   events.addEventListener("notifications", () => { refreshNoticeDetails(); if (state.route.name === "chat" && state.route.id !== null && visibleChat(state.route.id)) scheduleView(); });
@@ -2329,7 +2329,9 @@ function showComputerPage(pair: boolean) {
   state.route = { name: "computer" };
   if (location.hash !== "#/computer") history.replaceState(null, "", "#/computer");
   const env = connectionEnv();
-  renderComputerPage(pageHost, { features: state.settings.features, control: desktopControlRequested, pair,
+  const back = desktopControlRequested ? computerReturn : null;
+  computerReturn = null;
+  renderComputerPage(pageHost, { features: state.settings.features, control: desktopControlRequested, pair, ...back ? { leave: () => go(back) } : {},
     openActivity: () => museHost.openAgent("activity", true),
     // Decision 0088: the simple page names the agent as the header does, and says "Mac" only for a Mac Host.
     agent: () => museAgentKnown(museHost) || !museHost.identityAvailable() ? museAgentName(museHost) : null, machine: env.machine,
@@ -2595,6 +2597,35 @@ const museHost: MuseHost = {
   newChat: async () => { const { id } = await api<{ id: number }>("/api/conversations", { method: "POST", json: {} }); scheduleList(); return id; },
 };
 
+// Decision 0092: the chat's computer icon on a paired phone: full-screen control of the computer the agent uses, or the Computer page when that isn't
+// possible right now; Done comes back to the chat.
+type ChatComputer = { local: boolean; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; agent?: { state: string } | null };
+let chatComputer: ChatComputer | null = null, chatComputerReading: Promise<void> | null = null, chatComputerAgain = false, computerReturn: string | null = null;
+const takeOverOn = () => appShell() && state.paired && state.settings?.features?.computerTakeOver === true && !state.settings.features.phone && !awaySpace();
+function drawChatComputer() {
+  const shown = takeOverOn() && state.route.name === "chat" && !contextRoute() && !wide.matches && !!chatComputer && !chatComputer.local;
+  shellHeader?.setComputer(shown ? { busy: !!chatComputer?.agent && chatComputer.agent.state !== "stopped", agent: museAgentName(museHost) } : null);
+  if (takeOverOn() && !chatComputer) readChatComputer();
+}
+function readChatComputer() {
+  if (!takeOverOn()) { chatComputer = null; return; }
+  // A change while a read is on its way is read again after it.
+  if (chatComputerReading) { chatComputerAgain = true; return; }
+  chatComputerReading = api<ChatComputer>("/api/computer").then(status => { chatComputer = status; }, () => {}).finally(() => {
+    chatComputerReading = null;
+    if (chatComputer) drawChatComputer();
+    if (chatComputerAgain) { chatComputerAgain = false; readChatComputer(); }
+  });
+}
+async function openChatComputer() {
+  const status = await api<ChatComputer>("/api/computer").catch(() => null);
+  if (status) chatComputer = status;
+  const ready = !!status && status.enabled && status.bridge && status.screen && status.accessibility && !hostAway();
+  computerReturn = ready ? location.hash : null;
+  desktopControlRequested = ready;
+  go("#/computer");
+}
+
 // Decision 0056: the Muse app shell's header, tab bar and sidebar sections.
 let shellHeader: ReturnType<typeof appHeader> | undefined, shellTabbar: HTMLElement | undefined;
 let shellSignature = "";
@@ -2615,6 +2646,7 @@ function refreshAppShell(force = false) {
   const where = shellWhere();
   if (shellTabbar) updateTabbar(shellTabbar, shellHost, where);
   shellHeader?.update();
+  drawChatComputer();
   if (state.route.name !== "chat") updatePresence(null);
   if (!sidebar) return;
   const ready = alwaysOn() ? readiness() : null, connection = monitor.snapshot();
@@ -2631,6 +2663,7 @@ function refreshAppShell(force = false) {
 }
 const shellHost: ShellHost = {
   agentName: () => museAgentName(museHost),
+  openComputer: () => void openChatComputer(),
   whereLine: () => {
     // Decision 0082 (12b): on This iPhone, the line opens the Computer tab, "Set up a computer".
     if (state.settings?.features?.phone) return phoneLine(() => { haptic("selection"); if (!wide.matches) closeDrawer(); go("#/computer"); });

@@ -25,7 +25,12 @@ type Options = {
   wayChanged?(way: PointerWay): void;
   /** Whether one of several displays can be shown alone here (a phone); the Mac sheet offers Screens only then. */
   pickScreens?(): boolean;
+  /** Decision 0092: a touch on the screens (watching while the agent works, a touch says to take over first). */
+  touched?(): void;
 };
+
+/** Decision 0092: the line at the top while the agent has a computer task: what's happening, and the one thing to do (Take over, or Hand back). */
+export type AgentLine = { state: "working" | "idle" | "yours" | "local" | "waiting"; text: string; action: string; run(): void };
 
 const specialKeys = new Set(["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Delete", "Home", "End", "PageUp", "PageDown"]);
 const codeKeys: Record<string, string> = { Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", Backquote: "`", Backslash: "\\" };
@@ -111,6 +116,13 @@ export class ControlView {
   private rowFn?: HTMLElement;
   private fnButton?: HTMLButtonElement;
   private tip?: HTMLElement;
+  private macButton?: HTMLButtonElement;
+  private readonly agentElement: HTMLElement;
+  private readonly agentText: HTMLElement;
+  private readonly agentAction: HTMLButtonElement;
+  private readonly agentHint: HTMLElement;
+  private agentRun?: () => void;
+  private hintTimer?: ReturnType<typeof setTimeout>;
   private tipTimer?: ReturnType<typeof setTimeout>;
   private readonly locked = new Set<Modifier>();
   private readonly tapped = new Map<Modifier, number>();
@@ -151,7 +163,7 @@ export class ControlView {
       this.zoomButton = item("zoomIn", t("screenZoom"), "control-zoom", () => this.options.zoomToggle?.());
       toolbar = h("div", { className: "control-bar", role: "toolbar", "aria-label": t("controlToolbar"), "data-testid": "control-bar" },
         item("close", t("screenDone"), "control-done", () => this.options.end(), " done"), h("span", { className: "control-bar-gap", "aria-hidden": "true" }),
-        this.wayButton, this.keyboardButton, this.zoomButton, item("laptop", t("screenMac"), "control-mac", button => this.macMenu(button)));
+        this.wayButton, this.keyboardButton, this.zoomButton, this.macButton = item("laptop", t("screenMac"), "control-mac", button => this.macMenu(button)));
       this.renderWay();
     } else toolbar = h("div", { className: "control-toolbar", role: "toolbar", "aria-label": t("controlToolbar") },
       tool("close", t("controlEnd"), "control-end", () => this.options.end()),
@@ -209,11 +221,19 @@ export class ControlView {
       // A touch on the screens puts a passing tip away.
       this.area.addEventListener("pointerdown", () => { if (this.tip && !this.tip.hidden && this.tip.dataset.lasting === undefined) this.hideTip(); });
     }
+    this.agentText = h("p", { className: "control-agent-text", "data-testid": "control-agent-text" });
+    this.agentAction = h("button", { type: "button", className: "control-agent-action", "data-testid": "control-agent-action", onclick: () => this.agentRun?.() });
+    this.agentHint = h("p", { className: "control-agent-hint", role: "status", "data-testid": "control-agent-hint", hidden: true });
+    this.agentElement = h("div", { className: "control-agent", role: "status", "data-testid": "control-agent", hidden: true },
+      h("div", { className: "control-agent-row" }, this.agentText, this.agentAction), this.agentHint);
+    this.area.addEventListener("pointerdown", () => this.options.touched?.());
     this.element = h("div", { className: "control-view", role: "dialog", "aria-modal": "true", "data-testid": "control-view", tabindex: -1 },
-      this.area, this.tip ?? null, keys, toolbar, this.typing);
+      this.area, this.agentElement, this.tip ?? null, keys, toolbar, this.typing);
+    // Decision 0092: what sits at the top of the screen (the lock bar) goes under the line about the agent, however tall it is.
+    new ResizeObserver(() => this.element.style.setProperty("--control-agent-space", `${this.agentElement.offsetHeight}px`)).observe(this.agentElement);
     // Buttons never take focus from the typing field: the device keyboard stays up for ⌘ then a letter, and iOS doesn't swallow the tap
     // that would otherwise only close the keyboard.
-    this.element.addEventListener("pointerdown", event => { if ((event.target as HTMLElement).closest(".control-tool, .control-key, .control-item, .control-tip-ok")) event.preventDefault(); });
+    this.element.addEventListener("pointerdown", event => { if ((event.target as HTMLElement).closest(".control-tool, .control-key, .control-item, .control-tip-ok, .control-agent-action")) event.preventDefault(); });
     this.element.addEventListener("keydown", event => this.keyDown(event));
     this.element.addEventListener("keyup", event => this.keyUp(event));
     this.element.addEventListener("paste", event => {
@@ -224,8 +244,35 @@ export class ControlView {
 
   get open() { return this.opened; }
 
+  /** Decision 0092: the line about the agent, or none. Its button keeps its place while only the words change, so a finger on it isn't moved. */
+  agentLine(line: AgentLine | null) {
+    this.agentElement.hidden = !line;
+    this.element.toggleAttribute("data-agent-line", !!line);
+    if (!line) { this.agentRun = undefined; this.agentElement.removeAttribute("data-state"); this.agentHint.hidden = true; return; }
+    this.agentElement.dataset.state = line.state;
+    if (this.agentText.textContent !== line.text) this.agentText.textContent = line.text;
+    if (this.agentAction.textContent !== line.action) this.agentAction.textContent = line.action;
+    this.agentRun = line.run;
+    if (line.state !== "working" && line.state !== "idle") this.agentHint.hidden = true;
+  }
+
+  /** Decision 0092: a passing word under the line (a touch while watching). */
+  agentNote(text: string) {
+    this.agentHint.textContent = text;
+    this.agentHint.hidden = false;
+    clearTimeout(this.hintTimer);
+    this.hintTimer = setTimeout(() => { this.agentHint.hidden = true; }, 2_500);
+  }
+
+  /** Decision 0092: watching the agent, the tools that would send something wait for Take over; Done and Zoom stay. */
+  watching(on: boolean) {
+    this.element.toggleAttribute("data-watching", on);
+    for (const button of [this.keyboardButton, this.wayButton, this.macButton, this.keysButton, this.screensButton]) if (button) button.disabled = on;
+    if (on) { this.typing.blur(); if (this.shell) this.showRow(false); this.hideTip(); }
+  }
+
   /** Moves the screens into the full-screen view; the page's own place for them is kept for when control ends. */
-  show() {
+  show(watching = false) {
     if (this.opened) return;
     this.opened = true;
     this.options.stage.before(this.anchor);
@@ -244,16 +291,22 @@ export class ControlView {
     this.fit();
     nativeShell()?.fullControl?.(true);
     this.element.focus({ preventScroll: true });
-    if (this.shell && touchScreen()) {
-      let seen = false;
-      try { seen = localStorage.getItem(tipKey) === "seen"; } catch {}
-      if (!seen) this.showTip(true);
-    }
+    if (!watching) this.firstTip();
+  }
+
+  /** Decision 0069: the first time control starts on a touch screen, how a finger works here. Decision 0092: after watching the agent, that's at Take over. */
+  firstTip() {
+    if (!this.shell || !touchScreen()) return;
+    let seen = false;
+    try { seen = localStorage.getItem(tipKey) === "seen"; } catch {}
+    if (!seen) this.showTip(true);
   }
 
   /** Lets go of every held key, leaves full screen and puts the screens back on the page. */
   hide() {
     if (!this.opened) return;
+    this.watching(false);
+    this.agentLine(null);
     this.flush();
     if (this.panelHeld.size || this.hardwareHeld.size || this.sentHeld) { this.panelHeld.clear(); this.hardwareHeld.clear(); this.sentHeld = ""; this.options.release(); }
     this.opened = false;

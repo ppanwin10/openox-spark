@@ -23,13 +23,18 @@ type Prompt = { id: string; prompt: string; options: string[] };
 type View = { busy: boolean; error?: string | null; pendingPrompt?: Prompt; messages: { role: string; content: unknown }[] };
 type Paired = { id: string; cookie: string };
 type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; /** The iPhone or Mac app's bridge. */ native?: "ios" | "macos"; touch?: boolean;
+  /** The page's event streams are kept in `window.streams`, so a test can make one fail. */ streams?: boolean;
   /** The agent's identity is read only once this settles. */ hold?: Promise<void> };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; phone: Paired;
   api(path: string, method?: string, body?: unknown): Promise<Response>; as(cookie: string, path: string, method?: string): Promise<Response>;
   pair(name: string): Promise<Paired>; open(cookie: string | null, width: number, options?: OpenOptions): Promise<Page>; send(message: object): void;
   /** The Mac app's bridge goes away. */ drop(): void;
   /** The Mac app's frames stop (a display asleep), or come again. */ frames(on: boolean): void;
-  chat(id: number, calls: Call[], answer: (prompt: Prompt) => Promise<string>): Promise<string[]> };
+  /** The Mac app holds its answers to an operation until released (the agent stays in the middle of a step). */ hold(op: string): () => void;
+  /** The input events the Mac app was sent so far. */ inputs(): { type: string; kind?: string; held?: string[] }[];
+  /** The model thinks in the next turn a card's answer starts until released, as a real one takes a while before its first step. */ holdThinking(): () => void;
+  /** Answers each card; `null` when the test answered it some other way (a button on a page). */
+  chat(id: number, calls: Call[], answer: (prompt: Prompt) => Promise<string | null>): Promise<string[]> };
 
 const plain = (content: unknown): string => typeof content === "string" ? content
   : Array.isArray(content) ? content.map(part => typeof part === "string" ? part : (part as { text?: string }).text ?? "").join("") : JSON.stringify(content ?? "");
@@ -60,12 +65,19 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
     throw new Error(`Unplanned test request: ${url.href}`);
   }, { preconnect: native.preconnect });
   const data = await mkdtemp(join(tmpdir(), "ox-computer-page-"));
+  let thinking: Promise<void> | undefined;
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
     const body = await request.json() as { messages: { role: string; content: unknown }[] };
     const index = body.messages.findLastIndex(message => message.role === "user" && plain(message.content).includes("SCRIPT:"));
     const script = JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}") as { nonce?: string; calls?: Call[] };
     const results = body.messages.slice(index + 1).filter(message => message.role === "tool").map(message => plain(message.content));
+    // With OPENOX_NONBLOCKING_HANDOFFS a card left waiting ends the turn, as its note asks; the turn its answer starts goes on with the script.
+    const last = body.messages.at(-1);
+    if (thinking && last?.role === "user" && plain(last.content).includes("<user_interaction>")) await thinking;
+    if (last?.role === "tool" && plain(last.content).includes('"awaiting_user"'))
+      return new Response(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta: { role: "assistant", content: `WAITING ${script.nonce}` }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { "content-type": "text/event-stream" } });
     const next = script.calls?.[results.length];
     const delta = next ? { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: next.name, arguments: JSON.stringify(next.arguments) } }] }
       : { content: `RESULT ${script.nonce} ${JSON.stringify(results)}` };
@@ -76,6 +88,7 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const browser = await chromium.launch({ headless: true });
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined, socket: WebSocket | undefined, streaming: ReturnType<typeof setInterval> | undefined;
+  let closed = false;
   try {
     const painter = await browser.newPage();
     const picture = async (label: string, color: string, width: number, height: number) => {
@@ -111,11 +124,15 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
     const { secret } = JSON.parse(await readFile(join(data, "computer-bridge.json"), "utf8")) as { secret: string };
     const bridge = new WebSocket(`ws://127.0.0.1:${port}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
     socket = bridge;
-    const messages: { type: string; id?: string; op?: string; on?: boolean; displays?: { id: number }[] }[] = [];
+    const messages: { type: string; id?: string; op?: string; on?: boolean; displays?: { id: number }[]; event?: { type: string; kind?: string; held?: string[] } }[] = [];
+    const holds = new Map<string, (() => void)[]>();
     bridge.addEventListener("message", event => {
       const message = JSON.parse(String(event.data)) as (typeof messages)[number];
       messages.push(message);
-      if (message.type === "command") bridge.send(JSON.stringify({ type: "result", id: message.id, ...answerStep(message as { op: string }) }));
+      if (message.type !== "command") return;
+      const reply = () => bridge.send(JSON.stringify({ type: "result", id: message.id, ...answerStep(message as { op: string }) }));
+      const held = holds.get(message.op ?? "");
+      if (held) held.push(reply); else reply();
     });
     await new Promise<void>((resolve, reject) => { bridge.addEventListener("open", () => resolve()); bridge.addEventListener("error", () => reject(new Error("bridge refused"))); });
     bridge.send(JSON.stringify(hello));
@@ -138,6 +155,10 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform, version: "0.1.0", showHosts() {}, fullControl() {}, haptic() {}, edgeToEdge() {},
           probe: () => Promise.resolve(null) }), writable: false, configurable: false });
       }, options.native);
+      if (options.streams) await context.addInitScript(() => {
+        const Native = EventSource, streams: EventSource[] = [];
+        Object.assign(window, { streams, EventSource: class extends Native { constructor(url: string | URL, init?: EventSourceInit) { super(url, init); streams.push(this); } } });
+      });
       const page = await context.newPage();
       await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
       const hold = options.hold;
@@ -145,16 +166,19 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
       await page.goto(`${origin}/${options.hash ?? "#/main"}`);
       return page;
     };
-    const chat = async (id: number, calls: Call[], answer: (prompt: Prompt) => Promise<string>) => {
+    const chat = async (id: number, calls: Call[], answer: (prompt: Prompt) => Promise<string | null>) => {
       const nonce = crypto.randomUUID().slice(0, 8), script = Buffer.from(JSON.stringify({ nonce, calls })).toString("base64");
       expect((await api(`/api/conversations/${id}/messages`, "POST", { text: `SCRIPT:${script}`, requestId: crypto.randomUUID() })).status).toBe(202);
       const seen = new Set<string>();
       for (const deadline = Date.now() + 90_000; Date.now() < deadline; await Bun.sleep(40)) {
+        if (closed) return [];
         const view = await (await api(`/api/conversations/${id}`)).json() as View;
+        if (closed) return [];
         const pending = view.pendingPrompt;
         if (pending && !seen.has(pending.id)) {
           seen.add(pending.id);
-          expect((await api(`/api/conversations/${id}/respond`, "POST", { promptId: pending.id, answer: await answer(pending) })).status).toBe(200);
+          const reply = await answer(pending);
+          if (reply !== null) expect((await api(`/api/conversations/${id}/respond`, "POST", { promptId: pending.id, answer: reply })).status).toBe(200);
         } else if (!view.busy && !pending) {
           const reply = plain(view.messages.at(-1)?.content);
           if (reply.startsWith(`RESULT ${nonce} `)) return JSON.parse(reply.slice(`RESULT ${nonce} `.length)) as string[];
@@ -164,8 +188,11 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
       throw new Error("The chat turn did not finish");
     };
     await work({ host, origin, browser, mac, phone, api, as, pair, open, chat, send: message => bridge.send(JSON.stringify(message)), drop: () => { clearInterval(streaming); bridge.close(); },
-      frames: on => { framing = on; } });
+      frames: on => { framing = on; }, inputs: () => messages.flatMap(message => message.type === "input" && message.event ? [message.event] : []),
+      holdThinking: () => { let done!: () => void; thinking = new Promise(resolve => { done = resolve; }); return () => { thinking = undefined; done(); }; },
+      hold: op => { const queue: (() => void)[] = []; holds.set(op, queue); return () => { holds.delete(op); for (const reply of queue.splice(0)) reply(); }; } });
   } finally {
+    closed = true;
     clearInterval(streaming);
     socket?.close();
     await browser.close();
@@ -1109,3 +1136,482 @@ test("Computer page CP-19 (decision 0088) on the Host computer: one line naming 
     }
   }, true, simpleGates);
 }, 180_000);
+
+// Decision 0092 (TO-01–TO-11): taking over the computer from the agent, and the chat's computer icon, with the owner's gates.
+// The owner's Host hands cards back without blocking the turn (decision 0076); the blocking way is checked too.
+const takeOverGates = { ...simpleGates, OPENOX_COMPUTER_TAKE_OVER: "1", OPENOX_NONBLOCKING_HANDOFFS: "1" };
+const takeOverModes = [["handoffs", takeOverGates], ["blocking", { ...simpleGates, OPENOX_COMPUTER_TAKE_OVER: "1" }]] as const;
+/** The step the card paused: blocking, it waited for the answer and says paused; with handoffs (decision 0076) it handed the card off and the turn ended. */
+const pausedStep = (way: (typeof takeOverModes)[number][0], result: string | undefined) => way === "blocking"
+  ? expect(JSON.parse(result!)).toEqual({ paused: true })
+  : expect(JSON.parse(result!)).toMatchObject({ card: "You're using the computer", status: "awaiting_user" });
+const look = call("observe", { screenshot: false });
+const until = async (check: () => Promise<boolean> | boolean, what: string, timeout = 15_000) => {
+  for (const deadline = Date.now() + timeout; Date.now() < deadline; await Bun.sleep(50)) if (await check()) return;
+  throw new Error(`Timed out waiting for ${what}`);
+};
+const titled = async (api: Fixture["api"], title: string) => {
+  const id = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+  expect((await api(`/api/conversations/${id}`, "PATCH", { title })).status).toBe(200);
+  return id;
+};
+const agentOf = async (api: Fixture["api"]) => ((await (await api("/api/computer")).json()) as { agent?: { state: string; by?: string; chat?: string } | null }).agent ?? null;
+const modeOf = (page: Page) => page.getByTestId("desktop-page").getAttribute("data-mode");
+const lineOf = async (page: Page) => {
+  const line = page.getByTestId("control-agent");
+  return await line.isVisible() ? { state: await line.getAttribute("data-state"), text: await page.getByTestId("control-agent-text").innerText(),
+    action: await page.getByTestId("control-agent-action").innerText() } : null;
+};
+const watchTraffic = (page: Page) => {
+  const inputs: string[] = [], controls: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/computer/screen/input") inputs.push(request.postData() ?? "");
+    if (path === "/api/computer/screen/control") controls.push(request.postData() ?? "");
+  });
+  return { inputs, controls };
+};
+const tapStage = async (page: Page) => {
+  const box = (await page.getByTestId("desktop-stage").boundingBox())!;
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 3);
+};
+
+test("Computer page TO-01 (decision 0092) without OPENOX_COMPUTER_TAKE_OVER: no icon in the chat, and control opens at once while the agent works, with no line about it", async () => {
+  await fixture(true, async ({ phone, api, open, chat, hold }) => {
+    await nameAgent(api);
+    const id = await titled(api, "Tidy the desktop");
+    const release = hold("observe");
+    const run = chat(id, [look], async () => "Continue");
+    await until(async () => (await agentOf(api))?.state === "working", "the agent working");
+    const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true });
+    await page.getByTestId("app-header").waitFor();
+    await page.waitForTimeout(600);
+    expect(await page.getByTestId("app-computer").isVisible()).toBe(false);
+    await page.evaluate(() => { location.hash = "#/computer"; });
+    await live(page);
+    await tapStage(page);
+    await page.locator('[data-testid="desktop-page"][data-mode="control"]').waitFor({ state: "attached" });
+    expect(await page.getByTestId("control-agent").isVisible()).toBe(false);
+    await until(async () => (await agentOf(api))?.state === "paused", "the agent paused by control");
+    await endControl(page);
+    release();
+    await run;
+    await page.context().close();
+  }, true, simpleGates);
+}, 120_000);
+
+test("Computer page TO-02/03/04/05 (decision 0092) the chat's computer icon: on a paired phone's chats only; a tap opens control and Done comes back; it opens the Computer page when control isn't possible; a dot while the agent uses the computer", async () => {
+  await fixture(true, async ({ host, phone, mac, pair, api, open, chat, hold, send }) => {
+    await nameAgent(api);
+    const side = await titled(api, "Plan the week");
+    const laptop = await pair("QA laptop");
+    // TO-02: where it shows.
+    const page = await open(phone.cookie, 390, { hash: "#/main", native: "ios", touch: true });
+    const icon = page.getByTestId("app-computer");
+    await icon.waitFor();
+    expect(await icon.getAttribute("aria-label")).toBe("Control the computer");
+    const [menu, right] = await page.evaluate(() => ["app-menu-button", "app-computer"].map(id => document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect().left));
+    expect(right! > menu! + 250).toBe(true);
+    await shot(page, "to02-chat-icon-390");
+    for (const [hash, shown] of [[`#/c/${side}`, true], ["#/feed", false], ["#/computer", false], ["#/main", true]] as const) {
+      await page.evaluate(target => { location.hash = target; }, hash);
+      await until(async () => await icon.isVisible() === shown, `the icon ${shown ? "on" : "off"} at ${hash}`);
+    }
+    for (const [cookie, width] of [[laptop.cookie, 1280], [mac, 390]] as const) {
+      const other = await open(cookie, width, { hash: "#/main", touch: width < 600 });
+      await other.getByTestId("app-header").waitFor();
+      await other.waitForTimeout(800);
+      expect([width, await other.getByTestId("app-computer").isVisible()]).toEqual([width, false]);
+      await other.context().close();
+    }
+    // TO-03: a tap opens full-screen control; Done comes back to the chat.
+    await icon.tap();
+    await page.locator('[data-testid="desktop-page"][data-mode="control"]').waitFor({ state: "attached" });
+    await page.getByTestId("control-view").waitFor();
+    expect(await page.getByTestId("control-agent").isVisible()).toBe(false);
+    await endControl(page);
+    await until(async () => await page.evaluate(() => location.hash) === "#/main", "back at Main chat");
+    await icon.waitFor();
+    // TO-04: when control isn't possible, the Computer page says why.
+    const computerPage = async (what: string, meanwhile?: () => Promise<void>) => {
+      await icon.tap();
+      await until(async () => await page.evaluate(() => location.hash) === "#/computer", `the Computer page (${what})`);
+      await page.waitForTimeout(700);
+      expect([what, await page.getByTestId("control-view").count()]).toEqual([what, 0]);
+      await meanwhile?.();
+      await page.evaluate(() => { location.hash = "#/main"; });
+      await icon.waitFor();
+    };
+    send({ ...hello, type: "status", accessibility: false });
+    // Allowed again while the page is open, control doesn't open by itself: the tap asked for the page, not for control.
+    await computerPage("Accessibility missing", async () => {
+      send({ ...hello, type: "status" });
+      await page.waitForTimeout(1_000);
+      expect(await page.getByTestId("control-view").count()).toBe(0);
+    });
+    await host.updateSettings({ remoteControl: false });
+    await computerPage("sharing off");
+    await host.updateSettings({ remoteControl: true });
+    // TO-05: the dot while the agent uses the computer.
+    const dot = page.getByTestId("app-computer-dot");
+    expect(await dot.isVisible()).toBe(false);
+    const release = hold("observe");
+    const run = chat(side, [look], async () => "Continue");
+    await dot.waitFor({ timeout: 10_000 });
+    expect(await icon.getAttribute("aria-description")).toBe("Juniper is using it now");
+    await shot(page, "to05-chat-icon-dot-390");
+    release();
+    await run;
+    await dot.waitFor({ state: "hidden", timeout: 10_000 });
+    await page.context().close();
+  }, true, takeOverGates);
+}, 180_000);
+
+for (const [way, gates] of takeOverModes) test(`Computer page TO-06/07/08 (decision 0092, ${way}) while the agent works, control watches first with Take over; taking over pauses it with a card; Hand back in control lets it go on, looking again first, and never takes control by itself`, async () => {
+  await fixture(true, async ({ phone, api, open, chat, hold, inputs: bridged, holdThinking }) => {
+    await nameAgent(api);
+    const id = await titled(api, "Tidy the desktop");
+    const release = hold("observe");
+    const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true });
+    const { inputs, controls } = watchTraffic(page);
+    let card = "";
+    const run = chat(id, [look, look, look], async prompt => {
+      card = prompt.prompt;
+      // TO-08: Hand back in full-screen control answers the card; the agent's next look is held, so it's seen working again.
+      const again = hold("observe");
+      const think = holdThinking();
+      expect((await lineOf(page))?.action).toBe("Hand back to Juniper");
+      await page.getByTestId("control-agent-action").click();
+      await until(async () => (await lineOf(page))?.state === "working", "the agent working again");
+      // With handoffs the answer's turn is still thinking before its first step: the agent stays at work in between, never seen as done.
+      await page.waitForTimeout(1_200);
+      expect([(await agentOf(api))?.state, (await lineOf(page))?.state]).toEqual(["working", "working"]);
+      think();
+      expect(await modeOf(page)).toBe("watching");
+      expect(await page.getByTestId("control-view").isVisible()).toBe(true);
+      again();
+      return null;
+    });
+    await until(async () => (await agentOf(api))?.state === "working", "the agent working");
+    // TO-06: watching first.
+    await page.getByTestId("app-computer").tap();
+    await page.getByTestId("control-view").waitFor();
+    await until(async () => (await lineOf(page))?.state === "working", "the line about the agent");
+    expect(await lineOf(page)).toEqual({ state: "working", text: "Juniper is using this computer for “Tidy the desktop”.", action: "Take over" });
+    expect([await modeOf(page), await page.getByTestId("control-keyboard").isDisabled(), await page.getByTestId("control-tip").isVisible()]).toEqual(["watching", true, false]);
+    await live(page);
+    await shot(page, "to06-watching-390");
+    const hint = page.getByTestId("control-agent-hint");
+    await page.keyboard.press("a");
+    await hint.waitFor();
+    expect(await hint.innerText()).toBe("Tap Take over to use the computer.");
+    await hint.waitFor({ state: "hidden", timeout: 5_000 });
+    await tapStage(page);
+    await hint.waitFor();
+    await page.waitForTimeout(400);
+    expect([presses(inputs), controls, (await agentOf(api))?.state]).toEqual([[], [], "working"]);
+    // TO-07: Take over.
+    await page.getByTestId("control-agent-action").click();
+    await until(async () => (await agentOf(api))?.state === "paused", "the agent paused");
+    expect(await agentOf(api)).toMatchObject({ state: "paused", by: "control" });
+    expect(controls.map(body => JSON.parse(body))).toEqual([{ on: true }]);
+    await until(async () => (await lineOf(page))?.state === "yours", "the line in control");
+    expect(await lineOf(page)).toEqual({ state: "yours", text: "You're in control. Juniper is waiting.", action: "Hand back to Juniper" });
+    expect([await modeOf(page), await page.getByTestId("control-keyboard").isDisabled()]).toEqual(["control", false]);
+    // The first time in control, how a finger works (0069): watching showed none, so it comes at Take over.
+    expect(await page.getByTestId("control-tip").isVisible()).toBe(true);
+    await shot(page, "to07-in-control-390");
+    await page.getByTestId("control-tip-ok").click();
+    await tapStage(page);
+    await until(() => presses(inputs).length > 0, "a tap reaching the computer");
+    release();
+    const results = await run;
+    expect(card).toBe("You're using the computer\n\nJuniper paused while you control Computer page fixture from QA phone. Hand it back when you're done; it looks at the screen again first.");
+    expect(results.length).toBe(3);
+    pausedStep(way, results[1]);
+    expect(results[2]).not.toContain("paused");
+    // The agent done while watching: it says so, with Take control; nothing took control by itself after the hand back.
+    await until(async () => (await lineOf(page))?.state === "idle", "the line once the agent is done");
+    expect(await lineOf(page)).toEqual({ state: "idle", text: "Juniper isn't using the computer right now.", action: "Take control" });
+    expect([await modeOf(page), controls.map(body => JSON.parse(body))]).toEqual(["watching", [{ on: true }]]);
+    // Take control: the Host takes nothing from input alone after a hand back, so a request for control that didn't get through goes again.
+    let refused = false;
+    await page.route("**/api/computer/screen/control", route => { if (refused) return route.continue(); refused = true; return route.abort(); });
+    await page.getByTestId("control-agent-action").click();
+    await until(async () => await modeOf(page) === "control" && (await lineOf(page)) === null, "control taken");
+    await page.waitForTimeout(1_500);
+    const pressed = bridged().length;
+    await tapStage(page);
+    await until(() => bridged().slice(pressed).some(event => event.kind === "down"), "a tap reaching the computer");
+    expect(refused).toBe(true);
+    // Done goes back to the chat it came from.
+    await endControl(page);
+    await until(async () => await page.evaluate(() => location.hash) === `#/c/${id}`, "back in the chat");
+    await page.context().close();
+  }, true, gates);
+}, 180_000);
+
+for (const [way, gates] of takeOverModes) test(`Computer page TO-08b (decision 0092, ${way}) handed back before the agent's card came, it goes on without a card, its next step saying paused so it looks again; input arriving late takes nothing back: a release still reaches the computer, a press or a key held doesn't`, async () => {
+  await fixture(true, async ({ phone, api, open, chat, hold, inputs }) => {
+    await nameAgent(api);
+    const id = await titled(api, "Tidy the desktop");
+    const release = hold("observe");
+    const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true });
+    let cards = 0;
+    const run = chat(id, [look, look, look], async () => { cards++; return "Continue"; });
+    await until(async () => (await agentOf(api))?.state === "working", "the agent working");
+    await page.getByTestId("app-computer").tap();
+    await until(async () => (await lineOf(page))?.state === "working", "watching");
+    await page.getByTestId("control-agent-action").click();
+    await until(async () => (await agentOf(api))?.state === "paused", "the agent paused");
+    await until(async () => (await lineOf(page))?.state === "yours", "in control");
+    // A tap while the hand back is on its way presses nothing.
+    let handOver!: () => void;
+    const handing = new Promise<void>(resolve => { handOver = resolve; });
+    await page.route("**/api/computer/hand-back", async route => { await handing; await route.continue(); });
+    const sent = inputs().length;
+    await page.getByTestId("control-agent-action").click();
+    await tapStage(page);
+    await page.waitForTimeout(400);
+    expect(inputs().slice(sent).filter(event => event.kind !== "up")).toEqual([]);
+    handOver();
+    await until(async () => (await agentOf(api))?.state === "working" && await modeOf(page) === "watching", "handed back, watching");
+    // Input still on its way once control ended takes nothing back: a finger let go reaches the computer (nothing stays held); a press or a key held doesn't.
+    const before = inputs().length;
+    const late = (body: object) => page.evaluate(body => fetch("/api/computer/screen/input", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(body) }).then(response => response.status), body);
+    expect([await late({ type: "mouse", kind: "up", x: 0.5, y: 0.5, button: "left", clicks: 1, modifiers: 0 }),
+      await late({ type: "mouse", kind: "down", x: 0.5, y: 0.5, button: "left", clicks: 1, modifiers: 0 }),
+      await late({ type: "modifiers", held: ["Meta"] })]).toEqual([200, 200, 200]);
+    await page.waitForTimeout(400);
+    expect(inputs().slice(before).map(event => event.kind ?? event.type)).toEqual(["up"]);
+    expect(await agentOf(api)).toEqual({ chat: "Tidy the desktop", state: "working" });
+    expect(await modeOf(page)).toBe("watching");
+    release();
+    const results = await run;
+    expect([cards, JSON.parse(results[1]!)]).toEqual([0, { paused: true }]);
+    expect(results[2]).not.toContain("paused");
+    await page.context().close();
+  }, true, gates);
+}, 120_000);
+
+for (const [way, gates] of takeOverModes) test(`Computer page TO-10b (decision 0092, ${way}) a device in control whose screen stream dropped while the agent was handed back elsewhere comes back watching it, without taking control again`, async () => {
+  await fixture(true, async ({ phone, api, open, chat, hold }) => {
+    await nameAgent(api);
+    const id = await titled(api, "Tidy the desktop");
+    const release = hold("observe");
+    const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true, streams: true });
+    let cards = 0;
+    const run = chat(id, [look, look, look], async () => { cards++; return "Continue"; });
+    await until(async () => (await agentOf(api))?.state === "working", "the agent working");
+    await page.getByTestId("app-computer").tap();
+    await until(async () => (await lineOf(page))?.state === "working", "watching");
+    await page.getByTestId("control-agent-action").click();
+    await until(async () => (await agentOf(api))?.state === "paused", "the agent paused");
+    await until(async () => (await lineOf(page))?.state === "yours", "in control");
+    // The phone's screen stream drops (it reconnects 2 s later, still in control); the agent is handed back at the Mac meanwhile.
+    await page.evaluate(() => {
+      const streams = (window as unknown as { streams: EventSource[] }).streams.filter(stream => stream.url.includes("/api/computer/screen/stream") && stream.readyState !== 2);
+      streams.at(-1)!.dispatchEvent(new Event("error"));
+    });
+    await until(async () => (await (await api("/api/computer")).json() as { sessions?: unknown[] }).sessions?.length === 0, "the stream gone at the Host");
+    expect((await api("/api/computer/hand-back", "POST")).status).toBe(200);
+    await until(async () => (await agentOf(api))?.state === "working", "handed back at the Mac");
+    await until(async () => await modeOf(page) === "watching" && (await lineOf(page))?.state === "working", "back, watching the agent");
+    await page.waitForTimeout(800);
+    expect(await agentOf(api)).toEqual({ chat: "Tidy the desktop", state: "working" });
+    release();
+    const results = await run;
+    expect([cards, JSON.parse(results[1]!)]).toEqual([0, { paused: true }]);
+    await page.context().close();
+  }, true, gates);
+}, 120_000);
+
+for (const [way, gates] of takeOverModes) test(`Computer page TO-12 (decision 0092, ${way}) the computer locked while the agent works: Take over still pauses it, Unlock from here works in control as before, and Hand back after unlocking lets it go on`, async () => {
+  await fixture(true, async ({ phone, api, open, chat, hold, send }) => {
+    await nameAgent(api);
+    const id = await titled(api, "Tidy the desktop");
+    const release = hold("observe");
+    const page = await open(phone.cookie, 390, { hash: "#/computer", native: "ios", touch: true });
+    let cards = 0;
+    const run = chat(id, [look, look, look], async () => { cards++; return "Continue"; });
+    await until(async () => (await agentOf(api))?.state === "working", "the agent working");
+    await live(page);
+    await page.getByTestId("computer-agent-now").waitFor();
+    // The Mac locks while the agent is in the middle of a step; a tap on its lock screen then opens watching, which says so under the line about the
+    // agent, with Unlock from here.
+    send({ ...hello, type: "status", locked: true });
+    await page.getByTestId("desktop-bar-unlock").waitFor({ timeout: 10_000 });
+    await tapStage(page);
+    await until(async () => (await lineOf(page))?.state === "working", "watching");
+    const bar = page.getByTestId("desktop-lock-bar");
+    await bar.waitFor({ timeout: 10_000 });
+    const under = async () => { const line = (await page.getByTestId("control-agent").boundingBox())!, below = (await bar.boundingBox())!; return below.y >= line.y + line.height; };
+    expect([await page.getByTestId("desktop-lock-bar-text").innerText(), (await lineOf(page))?.state, await under()]).toEqual(["Locked.", "working", true]);
+    await shot(page, "to12-locked-watching-390");
+    // A touch while watching adds the hint under the line: the bar moves down with it.
+    await tapStage(page);
+    await page.getByTestId("control-agent-hint").waitFor();
+    await page.waitForTimeout(150);
+    expect(await under()).toBe(true);
+    // Take over: in control, 0070's bar over the lock screen, still under the line.
+    await page.getByTestId("control-agent-action").click();
+    await until(async () => (await agentOf(api))?.state === "paused", "the agent paused");
+    await until(async () => (await lineOf(page))?.state === "yours", "in control");
+    await page.waitForTimeout(300);
+    expect([await page.getByTestId("desktop-lock-bar-text").innerText(), await under()]).toEqual(["Locked. Type its password on the lock screen.", true]);
+    await shot(page, "to12-locked-in-control-390");
+    // Unlock from here (0059): the password goes once to the Mac app, which unlocks the Mac; control and the waiting agent stay as they were.
+    const typed = hold("unlock_with");
+    await page.getByTestId("desktop-lock-bar-unlock").click();
+    const dialog = page.getByTestId("unlock-here-dialog");
+    await dialog.getByTestId("unlock-here-password").fill("correct horse");
+    await dialog.getByTestId("dialog-confirm").click();
+    await page.waitForTimeout(500);
+    send({ ...hello, type: "status" });
+    typed();
+    await dialog.waitFor({ state: "hidden", timeout: 10_000 });
+    await bar.waitFor({ state: "hidden", timeout: 10_000 });
+    expect([await modeOf(page), (await lineOf(page))?.state, (await agentOf(api))?.state]).toEqual(["control", "yours", "paused"]);
+    await shot(page, "to12-unlocked-in-control-390");
+    // Hand back after unlocking: the agent goes on, looking again first.
+    await page.getByTestId("control-agent-action").click();
+    await until(async () => (await agentOf(api))?.state === "working" && await modeOf(page) === "watching", "handed back, watching");
+    release();
+    const results = await run;
+    expect([cards, JSON.parse(results[1]!)]).toEqual([0, { paused: true }]);
+    expect(results[2]).not.toContain("paused");
+    await page.context().close();
+  }, true, gates);
+}, 120_000);
+
+for (const [way, gates] of takeOverModes) test(`Computer page TO-09 (decision 0092, ${way}) leaving control while the agent waits asks to hand back: Not yet leaves it waiting, with Hand back on the chat's card and the Computer page; the sheet's Hand back lets it go on`, async () => {
+  await fixture(true, async ({ phone, api, open, chat, hold }) => {
+    await nameAgent(api);
+    const id = await titled(api, "Tidy the desktop");
+    const release = hold("observe");
+    const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true });
+    let cards = 0;
+    const sheet = page.getByTestId("hand-back-dialog");
+    const run = chat(id, [look, look], async prompt => {
+      cards++;
+      // The device let go without handing back: the card still says it was taken over from that device.
+      expect(prompt.prompt).toBe("You're using the computer\n\nJuniper paused while you control Computer page fixture from QA phone. Hand it back when you're done; it looks at the screen again first.");
+      await page.getByTestId("desktop-done").waitFor();
+      expect(await page.getByTestId("desktop-done").innerText()).toBe("Hand back to Juniper");
+      expect(await page.locator('[data-testid="pending-desktop"] .request-title').innerText()).toBe("You're using the computer");
+      await shot(page, "to09-card-390");
+      // The Computer page says the agent waits, with Hand back.
+      await page.evaluate(() => { location.hash = "#/computer"; });
+      const line = page.getByTestId("computer-agent-now");
+      await until(async () => (await line.innerText().catch(() => "")).startsWith("Juniper is waiting for you to hand back the computer."), "the waiting line");
+      expect(await page.getByTestId("computer-agent-now-hand-back").innerText()).toBe("Hand back");
+      await shot(page, "to09-computer-page-waiting-390");
+      // Back in the chat, the icon opens control at once (the agent waits); leaving asks again, and Hand back lets it go on.
+      await page.evaluate(target => { location.hash = target; }, `#/c/${id}`);
+      await page.getByTestId("app-computer").tap();
+      await until(async () => (await lineOf(page))?.state === "yours", "in control again");
+      await endControl(page);
+      await sheet.waitFor();
+      await sheet.getByTestId("dialog-confirm").click();
+      await until(async () => await page.evaluate(() => location.hash) === `#/c/${id}`, "back in the chat after handing back");
+      return null;
+    });
+    await until(async () => (await agentOf(api))?.state === "working", "the agent working");
+    await page.getByTestId("app-computer").tap();
+    await until(async () => (await lineOf(page))?.state === "working", "watching");
+    await page.getByTestId("control-agent-action").click();
+    await until(async () => (await lineOf(page))?.state === "yours", "in control");
+    await until(async () => (await agentOf(api))?.state === "paused", "the agent paused");
+    await endControl(page);
+    await sheet.waitFor();
+    expect(await sheet.innerText()).toContain("Hand back to Juniper?");
+    expect(await sheet.innerText()).toContain("Juniper looks at the screen again before going on.");
+    expect(await sheet.getByTestId("dialog-cancel").innerText()).toBe("Not yet");
+    await shot(page, "to09-sheet-390");
+    await sheet.getByTestId("dialog-cancel").click();
+    await until(async () => await page.evaluate(() => location.hash) === `#/c/${id}`, "back in the chat");
+    expect(await agentOf(api)).toMatchObject({ state: "paused", by: "control" });
+    release();
+    const results = await run;
+    expect([cards, results.length]).toEqual([1, 2]);
+    pausedStep(way, results[1]);
+    await page.context().close();
+  }, true, gates);
+}, 180_000);
+
+for (const [way, gates] of takeOverModes) test(`Computer page TO-10/11 (decision 0092, ${way}) another device taking over is said as waiting; Hand back on the chat's card ends control on the device holding it, which goes back to watching; someone at the Mac is said the same way, with Hand back on the Computer page`, async () => {
+  await fixture(true, async ({ phone, pair, api, open, chat, hold, send }) => {
+    await nameAgent(api);
+    const id = await titled(api, "Tidy the desktop");
+    const other = await pair("QA tablet");
+    // TO-10: the phone watches while the tablet takes over; Hand back on the chat's card.
+    let release = hold("observe");
+    const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true });
+    const tablet = await open(other.cookie, 390, { hash: "#/computer", touch: true, language: "zh", dark: true });
+    const run = chat(id, [look, look, look], async prompt => {
+      expect(prompt.prompt).toContain("from QA tablet");
+      const again = hold("observe");
+      const chatPage = await open(phone.cookie, 390, { hash: `#/c/${id}`, touch: true, language: "zh", dark: true });
+      await chatPage.getByTestId("desktop-done").waitFor();
+      expect(await chatPage.getByTestId("desktop-done").innerText()).toBe("交还给 Juniper");
+      expect(await chatPage.locator('[data-testid="pending-desktop"] .request-prompt').innerText())
+        .toBe("你正在用 QA tablet 控制 Computer page fixture，Juniper 已暂停。用完后交还给它，它会先重新看一遍屏幕。");
+      await shot(chatPage, "to10-card-390-zh-dark");
+      await chatPage.getByTestId("desktop-done").click();
+      await until(async () => await modeOf(tablet) === "watching" && (await lineOf(tablet))?.state === "working", "the tablet back to watching");
+      await until(async () => (await lineOf(page))?.state === "working", "the phone sees the agent working");
+      await chatPage.context().close();
+      again();
+      return null;
+    });
+    await until(async () => (await agentOf(api))?.state === "working", "the agent working");
+    await page.getByTestId("app-computer").tap();
+    await until(async () => (await lineOf(page))?.state === "working", "the phone watching");
+    await live(tablet);
+    // The tablet opened before the agent started: it taps once its page says the agent is at work.
+    await tablet.getByTestId("computer-agent-now").waitFor();
+    await tapStage(tablet);
+    await until(async () => (await lineOf(tablet))?.state === "working", "the tablet watching");
+    expect((await lineOf(tablet))?.text).toBe("Juniper 正在为“Tidy the desktop”使用这台电脑。");
+    await shot(tablet, "to10-watching-390-zh-dark");
+    await tablet.getByTestId("control-agent-action").click();
+    await until(async () => (await agentOf(api))?.state === "paused", "the agent paused");
+    await until(async () => (await lineOf(page))?.state === "waiting", "the phone told the agent waits");
+    expect(await lineOf(page)).toEqual({ state: "waiting", text: "Juniper is waiting for you to hand back the computer.", action: "Hand back to Juniper" });
+    release();
+    pausedStep(way, (await run)[1]);
+    await until(async () => (await lineOf(page))?.state === "idle", "the agent done");
+    await endControl(page);
+    await endControl(tablet);
+    await tablet.context().close();
+    // TO-11: someone at the Mac while the phone watches: a tap doesn't take control; Hand back on the Computer page.
+    release = hold("observe");
+    let card = "";
+    const local = chat(id, [look, look, look], async prompt => {
+      card = prompt.prompt;
+      const again = hold("observe");
+      expect(await lineOf(page)).toEqual({ state: "local", text: "Someone is using the Mac. Juniper is waiting.", action: "Hand back to Juniper" });
+      await endControl(page);
+      await until(async () => await page.evaluate(() => location.hash) === `#/c/${id}`, "back in the chat");
+      await page.evaluate(() => { location.hash = "#/computer"; });
+      await page.getByTestId("computer-agent-now-hand-back").click();
+      await until(async () => (await agentOf(api))?.state === "working", "the agent working again");
+      again();
+      return null;
+    });
+    await until(async () => (await agentOf(api))?.state === "working", "the agent working");
+    await page.getByTestId("app-computer").tap();
+    await until(async () => (await lineOf(page))?.state === "working", "watching");
+    send({ type: "local-input" });
+    await until(async () => (await lineOf(page))?.state === "local", "the line about someone at the Mac");
+    await shot(page, "to11-someone-at-the-mac-390");
+    await tapStage(page);
+    await page.waitForTimeout(500);
+    expect([await modeOf(page), (await agentOf(api))?.by]).toEqual(["watching", "local"]);
+    release();
+    pausedStep(way, (await local)[1]);
+    expect(card).toBe("You're using the computer\n\nSomeone is using the mouse or keyboard on Computer page fixture. Juniper is waiting; hand it back when you're done.");
+    await page.context().close();
+  }, true, gates);
+}, 240_000);

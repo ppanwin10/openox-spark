@@ -3,7 +3,7 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { encryptedTransport, localDeviceID, requestToken, type DeviceInfo } from "./auth";
-import { alwaysOnEnabled, appShellEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
+import { alwaysOnEnabled, appShellEnabled, computerTakeOverEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
 
@@ -64,13 +64,24 @@ export function readinessOf(computer: string, readings: Readings | null, keepAwa
 /** A preview is the Host computer's own view of its screens: no session, no input, about a frame a second. */
 type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since: number; width: number; height: number; preview: boolean; touch: Touch; control: boolean;
   held: Modifier[];
+  /** Decision 0092: the Host ended this device's control (handed back): until it asks for control again, input still on its way takes nothing. */
+  handedBack?: boolean;
   frame(frame: Frame): void; notice(event: string, data: unknown): void; end(reason: EndReason): void };
-type AgentState = { kind: "working" } | { kind: "paused"; by: "local" | "control" } | { kind: "stopped"; by: "mac" | "off" };
+/** `device` (decision 0092): the device that took control, still named once it has let go. */
+type AgentState = { kind: "working" } | { kind: "paused"; by: "local" | "control"; device?: string } | { kind: "stopped"; by: "mac" | "off" };
 export type ChatLabel = { chat: string; mainChat: boolean };
-export interface AgentTask extends ChatLabel { readonly conversation: number; readonly stopped: AbortSignal; state: AgentState; asking: number; quietUntil: number }
+export interface AgentTask extends ChatLabel { readonly conversation: number; readonly stopped: AbortSignal; state: AgentState; asking: number; quietUntil: number;
+  /** Decision 0092: the card the agent waits on while the person has the computer, and the answer that hands it back. */ waitingCard?: { id: string; answer: string };
+  /** Decision 0092: handed back before its card came: its next step says paused, so it looks again first. */ handedBack?: boolean;
+  /** Decision 0092: when its card, left waiting on its own (0076), was answered: the turn the answer starts goes on with this task. */ resuming?: number }
 type AgentApp = { name: string; bundleID: string };
 type AgentAction = { at: string; conversation: number; chat: string; mainChat?: true; app: AgentApp | null; action: string };
 const labelOf = (task: ChatLabel) => ({ chat: task.chat, ...task.mainChat ? { mainChat: true as const } : {} });
+/** Decision 0092: a mouse button or a touch let go takes nothing (it may arrive after control ended), as a release of every modifier already doesn't. */
+const releaseOnly = (body: Record<string, unknown>) => body.type === "mouse" ? body.kind === "up" || body.kind === "cancel"
+  : body.type === "touch" && Array.isArray(body.events) && body.events.every(event => isObject(event) && (event.kind === "end" || event.kind === "cancel"));
+/** Decision 0092: what the agent waits for while paused: a device in control, or someone at the Host computer itself. */
+const waitingOf = (task: AgentTask) => computerTakeOverEnabled() && task.state.kind === "paused" ? { by: task.state.by } : {};
 
 const encoder = new TextEncoder();
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -455,8 +466,16 @@ export class Computer {
   }
 
   private running(conversation: number) {
-    // Decision 0076: a card waiting for the person on its own still has the Mac (the step goes on once they answer).
-    try { return this.host.profile.busy(conversation) || this.host.profile.waitingOnPerson(conversation); } catch { return false; }
+    try {
+      // Decision 0076: a card waiting for the person on its own still has the Mac (the step goes on once they answer).
+      if (this.host.profile.busy(conversation) || this.host.profile.waitingOnPerson(conversation)) return true;
+      if (!computerTakeOverEnabled()) return false;
+      // Decision 0092: handed back on such a card, the agent goes on in the turn its answer starts, so the task lasts while that turn waits or runs, and in
+      // the moment before it's queued (the step finishing first): devices keep watching it at work, never seeing it done in between.
+      const task = this.task?.conversation === conversation ? this.task : undefined;
+      if (this.host.answersWaiting(conversation)) { if (task) task.resuming = undefined; return true; }
+      return task?.resuming !== undefined && Date.now() - task.resuming < 5_000;
+    } catch { return false; }
   }
 
   private endAgent() {
@@ -469,12 +488,12 @@ export class Computer {
     this.relock();
   }
 
-  private interrupt(by: "local" | "control") {
+  private interrupt(by: "local" | "control", device?: string) {
     // Someone at the Mac itself is using it, so it's theirs now: OpenOx won't lock it again. A device taking control doesn't count: it may not know the password.
     if (by === "local" && this.unlockedByOx) { this.unlockedByOx = false; clearTimeout(this.relockTimer); this.host.logs.info("computer", "no relock: someone is using the Mac"); }
     const task = this.task;
     if (!task || task.state.kind !== "working" || task.asking > 0 || Date.now() < task.quietUntil) return;
-    task.state = { kind: "paused", by };
+    task.state = { kind: "paused", by, ...device ? { device } : {} };
     this.host.logs.info("computer", `agent paused conversation=${task.conversation} by=${by}`);
     this.agentChanged();
   }
@@ -491,7 +510,7 @@ export class Computer {
 
   private agentStatus(device: DeviceInfo) {
     return { name: this.host.hostID, enabled: this.agentEnabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
-      local: device.id === localDeviceID, task: this.task && { conversation: this.task.conversation, ...labelOf(this.task), state: this.task.state.kind }, actions: [...this.actions].reverse(),
+      local: device.id === localDeviceID, task: this.task && { conversation: this.task.conversation, ...labelOf(this.task), state: this.task.state.kind, ...waitingOf(this.task) }, actions: [...this.actions].reverse(),
       ...macUnlockEnabled() ? { unlock: { saved: this.state.unlockSaved, choice: this.state.unlockSaved ? "saved" : this.host.settings.macUnlock ?? null } } : {} };
   }
 
@@ -647,7 +666,7 @@ export class Computer {
       display: this.state.display, displays: this.state.displays, local: device.id === localDeviceID,
       sessions: [...this.viewers.values()].filter(viewer => !viewer.preview)
         .map(viewer => ({ device: viewer.device.name, since: new Date(viewer.since).toISOString(), you: viewer.device.id === device.id })),
-      ...computerUseEnabled() ? { agent: this.task && { ...labelOf(this.task), state: this.task.state.kind } } : {},
+      ...computerUseEnabled() ? { agent: this.task && { ...labelOf(this.task), state: this.task.state.kind, ...waitingOf(this.task) } } : {},
       // Decision 0059: a locked Mac can be unlocked from the screen's lock panel.
       ...macUnlockEnabled() ? { unlock: true } : {},
       // Decision 0064: the last sleep and the keep-awake switch, for the Computer tab.
@@ -708,6 +727,10 @@ export class Computer {
     if (action === "screen" && sub === "stream" && request.method === "GET") return this.stream(request, url, device);
     if (action === "screen" && sub === "input" && request.method === "POST") return await this.input(request, device);
     if (action === "screen" && sub === "control" && request.method === "PUT" && computerUseEnabled()) return await this.control(request, device);
+    if (action === "hand-back" && !sub && request.method === "POST" && computerUseEnabled() && computerTakeOverEnabled()) {
+      this.handBack(device);
+      return json(this.status(device));
+    }
     throw new HTTPError(404, "Not found");
   }
 
@@ -849,16 +872,20 @@ export class Computer {
     const viewer = [...this.viewers.values()].filter(item => item.device.id === device.id && !item.preview).at(-1);
     if (!viewer || !this.bridge || !this.enabled) throw new HTTPError(409, "Open the Desktop page to control this computer.");
     if (!this.state.accessibility) throw new HTTPError(409, "Allow Accessibility for OpenOx on the Host computer.");
+    // Decision 0092: after a hand back only releases go through, so nothing stays held; the rest would take control back from the agent.
+    const handedBack = computerTakeOverEnabled() && viewer.handedBack === true && !viewer.control;
     if (body.type === "modifiers") {
       const held = heldOf(body.held);
       if (!held) throw new HTTPError(400, "Send the modifier keys held down: any of Meta, Control, Alt and Shift.");
+      if (handedBack && held.length) return json({ ok: true });
       viewer.held = held;
       if (held.length) this.take(viewer, true);
       this.sendHeld();
       return json({ ok: true });
     }
+    if (handedBack && !releaseOnly(body)) return json({ ok: true });
     const events = this.translate(viewer, body);
-    this.take(viewer, true);
+    if (!computerTakeOverEnabled() || !releaseOnly(body)) this.take(viewer, true);
     // Decision 0070: text for a locked Mac's own lock screen is marked so, and the Mac app types it with the keys of its layout (its password field takes
     // nothing else); only over an encrypted connection, as with its password (0059). Otherwise it goes as before, which the lock screen ignores.
     const lockScreen = this.state.locked && this.lockScreenShared() && encryptedTransport(request);
@@ -887,13 +914,44 @@ export class Computer {
     if (viewer.control === on || !computerUseEnabled()) return;
     viewer.control = on;
     this.host.logs.info("computer", `remote control ${on ? "taken" : "ended"} device=${viewer.device.id}`);
-    if (on) this.interrupt("control");
+    if (on) this.interrupt("control", viewer.device.name);
     // Decision 0058: the device may not know the Mac's password, so a Mac OpenOx unlocked is locked at once; the agent unlocks it again to go on, once control ends.
     if (on && viewer.device.id !== localDeviceID && this.unlockedByOx) {
       this.host.logs.info("computer", "locking: a device took control of a Mac OpenOx unlocked");
       void this.lockNow(true);
     }
     this.agentChanged();
+  }
+
+  /** Decision 0092: the person gives the computer back to the agent: no device keeps control, and the agent goes on, answering the card it waits on
+   * (or, before its card came, its next step says paused, so it looks again first). */
+  handBack(device: DeviceInfo) {
+    this.endControl();
+    const task = this.task;
+    if (!task || task.state.kind !== "paused") { this.agentChanged(); return; }
+    this.host.logs.info("computer", `agent handed back conversation=${task.conversation} device=${device.id}`);
+    const card = task.waitingCard;
+    if (card) {
+      try { this.host.profile.respond(task.conversation, card.id, card.answer); return; } catch (error) {
+        this.host.logs.warning("computer", `hand back couldn't answer the card: ${(error as Error).message}`);
+      }
+    }
+    task.state = { kind: "working" };
+    task.handedBack = true;
+    this.agentChanged();
+  }
+
+  /** Decision 0092: control ends on every device holding it; each hears so and goes back to watching. */
+  endControl() {
+    let held = false;
+    for (const viewer of this.viewers.values()) {
+      if (!viewer.control) continue;
+      this.take(viewer, false);
+      viewer.handedBack = true;
+      if (viewer.held.length) { viewer.held = []; held = true; }
+      viewer.notice("control", { on: false });
+    }
+    if (held) this.sendHeld();
   }
 
   /** The display that pointer input targets: none means the main display, and an ID must be one the bridge reported. */
