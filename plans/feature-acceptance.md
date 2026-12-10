@@ -2816,6 +2816,23 @@ all old backups/rollback artifacts stay untouched. The parent Muse program
 continues; this checkpoint does not promote an installed artifact or close
 Connectors/Permissions/full Search/Space/voice/integrations.
 
+## Remote access Host packet RA (decision 0084; gates `OPENOX_REMOTE_ACCESS` and `OPENOX_REMOTE_ACCESS_SCREEN`, default off)
+
+The Host side of managed remote access: a relay channel that serves requests arriving through a tunnel and treats none of them as local. The IDs are those of the business repository's remote-access test plan; only the Host cases that need no service, no AWS and no domain are here. Each runs an isolated Host, a self-made certificate trusted by the test client alone (never by the machine), and a fixture "tunnel" that connects to the channel's Unix socket and sends a PROXY v2 header, then speaks TLS. The loopback listener is checked in the same cases so that nothing changes for the home network. With the gate off nothing listens, every `/api/remote-access` call is 404, and no page changes (RA-64).
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| RA-44 | The real `serve` command with the gate on, and a name and a certificate given by hand (`OPENOX_RELAY_HOSTNAME`, `OPENOX_RELAY_CERT`, `OPENOX_RELAY_KEY`); then with the gate on and no certificate | The relay channel's socket appears in the data folder (mode 0600) and serves a request through the tunnel's PROXY header and TLS; stopping the Host removes it; with no certificate nothing starts and the Host serves at home |
+| RA-45 | Gate on; a computer-use Host with its bridge secret; a route that exists on the Host but is on neither list | Through the relay: `/api/computer/bridge` 404 with and without the secret; the probe route and any group on no list 404; a refused group (computer, passwords, secrets, connectors, data controls) 403 `not_available_remotely`; `/rpc`, a WebSocket upgrade and `/oauth/...` 404; every API group the web client calls is on the list, on the refused list or knowingly not there, or this test fails; from loopback every one is as before |
+| RA-46 | Send a request through the relay with a PROXY header for a public address | The Host sees the address from the header, never the tunnel's loopback address; the status route says so; a header naming a loopback or unspecified address is refused |
+| RA-47 | A direct connection to the relay listener; garbage, LOCAL-command, oversized and truncated headers; a header split into pieces; a forged header sent inside the TLS stream; 50 concurrent clients; quick reuse of ports | A direct connection gets nothing (no mapping); a bad header closes the connection and reaches nothing; a split header works; forged bytes are only data; each client sees its own address; no mapping is left behind; the socket is mode 0600 |
+| RA-49 | Mismatched `Host`; a mismatched or foreign `Origin` on a change; `X-Forwarded-Host` and `X-Forwarded-Proto` spoofed; a Bearer token with no `Origin`; a cookie alone with no `Origin` | 421; 403; the forwarded headers change nothing; the Bearer request is served; the cookie-only change is 403; the device cookie on this channel is `__Host-ox_device` and `Secure` |
+| RA-50 / RA-51 (typed code) | An active pairing code; many wrong and right pairing attempts through the relay | Pairing is not offered through the relay yet (403, no attempt counted): the active code stays valid for the person at the Host and for the home network's five-failure rule |
+| RA-52 | More than 30 requests without credentials in a minute from one address | 429 for that address; another address and a request with a Bearer token are served |
+| RA-53 | Computer use on, a bridge not connected; the agent asked to use the Mac from a chat started through the relay, from a chat started at home, and from a chat that moves from one to the other | The relay chat's computer tool is refused at the action boundary with a reason the agent can say, though computer use is on; the home chat reaches the boundary after it (the bridge answer); a home message in the relay chat makes it a home chat again; with `OPENOX_REMOTE_ACCESS_SCREEN` the relay chat is not refused |
+| RA-55 (part) | An unauthenticated call to the session route through the relay | No Host name, version or Profile in the answer, only that the device is not paired |
+| RA-64 | Gate off | No listener, no socket, `/api/remote-access` 404, and the session route as before |
+
 ## Pairing packet PA
 
 All cases use isolated Host data and an explicit client identity. Check the Host list and client screen together. Existing paired clients and Host history/files must remain unchanged unless the case explicitly revokes that fixture client.

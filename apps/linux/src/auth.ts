@@ -153,11 +153,13 @@ export class Devices {
     });
   }
 
-  pair(code: string, name: string, kind: DeviceKind) {
+  pair(code: string, name: string, kind: DeviceKind, keepCode = false) {
     return this.serialize(async () => {
       const pairing = await readJSON<Pairing | null>(this.paths.pairing, null);
       if (!pairing || Date.parse(pairing.expiresAt) < Date.now()) throw new AuthError("There is no active pairing code. Create a new code on a paired device or run openox-host pair on the Host.");
       if (digest(code.toUpperCase().replace(/[^A-Z0-9]/g, "")) !== pairing.hash) {
+        // Decision 0084, H4: a wrong try through the relay never uses the code up, or anyone who can reach the name could keep the owner from pairing; it is throttled before it gets here.
+        if (keepCode) throw new AuthError("That pairing code is not correct.");
         const failures = pairing.failures + 1;
         if (failures >= pairingAttempts) await rm(this.paths.pairing, { force: true });
         else await writeJSON(this.paths.pairing, { ...pairing, failures });
@@ -209,9 +211,15 @@ export class Devices {
   }
 }
 
+/** Decision 0084: a request that came through the relay channel, with the exact name it was addressed to and the client address the tunnel reported. The address is for limits and
+ * logs only: no privilege is ever given because of it. */
+export const requestChannels = new WeakMap<Request, { hostname: string; client: string }>();
+const relayCookie = "__Host-ox_device";
+
 export function requestToken(request: Request, name = cookieName) {
   const header = request.headers.get("authorization");
   if (header?.startsWith("Bearer ")) return header.slice(7).trim();
+  if (requestChannels.has(request)) name = relayCookie;
   for (const part of (request.headers.get("cookie") ?? "").split(";")) {
     const [key, ...value] = part.trim().split("=");
     if (key === name) return value.join("=");
@@ -222,11 +230,13 @@ export function requestToken(request: Request, name = cookieName) {
 export function sameOrigin(request: Request) {
   const origin = request.headers.get("origin");
   if (!origin) return true;
+  const relayed = requestChannels.get(request);
+  if (relayed) return origin === `https://${relayed.hostname}`;
   const hosts = [request.headers.get("x-forwarded-host"), request.headers.get("host")].filter(Boolean);
   try { return hosts.includes(new URL(origin).host); } catch { return false; }
 }
 
-const secure = (request: Request) => request.headers.get("x-forwarded-proto") === "https" || new URL(request.url).protocol === "https:";
+const secure = (request: Request) => requestChannels.has(request) || request.headers.get("x-forwarded-proto") === "https" || new URL(request.url).protocol === "https:";
 /** Each request's connection address, recorded by the server as it arrives. */
 export const requestAddresses = new WeakMap<Request, string | undefined>();
 const loopbackAddresses = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
@@ -234,8 +244,8 @@ const loopbackAddresses = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
  * and an SSH tunnel reach the Host (it listens only on loopback unless configured otherwise). */
 export const encryptedTransport = (request: Request, address = requestAddresses.get(request)) => secure(request) || !!address && loopbackAddresses.has(address);
 export function deviceCookie(request: Request, token: string, name = cookieName) {
-  return `${name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000${secure(request) ? "; Secure" : ""}`;
+  return `${requestChannels.has(request) ? relayCookie : name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000${secure(request) ? "; Secure" : ""}`;
 }
 export function clearedCookie(request: Request, name = cookieName) {
-  return `${name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure(request) ? "; Secure" : ""}`;
+  return `${requestChannels.has(request) ? relayCookie : name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure(request) ? "; Secure" : ""}`;
 }

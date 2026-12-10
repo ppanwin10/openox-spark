@@ -117,6 +117,9 @@ export class Host {
   publicOrigin: string | null = null;
   /** The Host's own loopback port, for the Tailscale setup command (decision 0047). */
   localPort: number | null = null;
+  /** Decision 0084: the relay channel while remote access is on, and the chats whose work came through it (the agent may not use the computer there unless the screen gate is on). */
+  relayChannel: { hostname: string } | null = null;
+  readonly relayChats = new Set<number>();
   /** Looks for the Tailscale address again when none is configured, after the owner may have just set Tailscale up. */
   refreshPublicOrigin: (() => Promise<void>) | null = null;
   /** Decision 0049: the computer bridge, for remote control (OPENOX_REMOTE_CONTROL) and computer use (OPENOX_COMPUTER_USE). */
@@ -248,7 +251,7 @@ export class Host {
       spaceConnectionProof: domain => host.vm!.spaceConnectionProof(domain),
       spaceTask: call => host.vm!.spaceTask(call),
       goalTask: id => host.vm!.goalTask(id),
-      computer: () => host.computer,
+      computer: () => host.computer, relayOrigin: id => host.relayChats.has(id),
       continueChat: (id, text, follow) => host.submitTask(false, id, text, [], { continuation: true }, crypto.randomUUID(), undefined, undefined, undefined, { trusted: true, title: follow.title }),
       chatNotice: (id, notice) => host.profile.postNotice(id, notice),
       ...(phoneHostEnabled() ? { deviceReminders: () => phoneReminders(host.profile, host.settings), away: () => host.away } : {}),

@@ -1,0 +1,35 @@
+/** Decision 0084, hardening H1: what the relay channel serves. One file, default deny: a route or method that is not here answers 404 on the relay, as if it did not exist,
+ * until it is added in the same change. Refused groups answer 403 so that a page can say it is not available from here. */
+import { remoteAccessPairingEnabled, remoteAccessScreenEnabled } from "../config";
+const any = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+
+/** The API groups the pilot serves: chat and the workspace. */
+export const relayRoutes: Readonly<Record<string, readonly string[]>> = {
+  session: ["GET"], health: ["GET"], events: ["GET"], presence: ["PUT"], logout: ["POST"], push: ["GET", "POST", "DELETE"], "remote-access": ["GET"],
+  conversations: any, files: any, canvas: any, search: any, media: any, "product-image": ["GET"], "voice-input": any, "web-search": any, identity: any, approvals: any, notifications: any,
+  todos: any, goals: any, spaces: any, feed: any, ideas: any, library: any, review: any, skills: any, pages: any, shopping: any, schedules: any, watches: any, routines: any, settings: any,
+  // The person's devices and rules can be read from anywhere but only changed at the computer.
+  devices: ["GET"], permissions: ["GET"],
+};
+
+/** Groups that need the computer, give the Host new reach or hold credentials: not served in the pilot, and said so. */
+export const relayRefused: ReadonlySet<string> = new Set([
+  "computer", "passwords", "secrets", "browser-data", "browser-extensions", "repositories", "folders", "services", "service-imports", "connectors", "data-controls", "combine", "phone",
+  // Pairing a new device through the relay waits for a long single-use link code; the typed code is not safe to offer on the internet.
+  "pair",
+]);
+
+export type Decision = "allow" | 403 | 404;
+
+/** What the relay does with a request: serve it, say it is not available from here (403), or know nothing of it (404). */
+export function relayDecision(method: string, pathname: string, upgrade: boolean): Decision {
+  if (upgrade || pathname === "/rpc" || pathname.startsWith("/oauth/") || pathname === "/api/computer/bridge") return 404;
+  if (!pathname.startsWith("/api/")) return method === "GET" || method === "HEAD" ? "allow" : 404;
+  let group = "";
+  try { group = decodeURIComponent(pathname.slice(5).split("/")[0] ?? ""); } catch { return 404; }
+  const methods = relayRoutes[group];
+  if (methods) return methods.includes(method === "HEAD" ? "GET" : method) ? "allow" : 403;
+  if (group === "computer" && remoteAccessScreenEnabled()) return "allow";
+  if (group === "pair") return method === "POST" && remoteAccessPairingEnabled() ? "allow" : 403;
+  return relayRefused.has(group) ? 403 : 404;
+}

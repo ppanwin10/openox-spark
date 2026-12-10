@@ -149,6 +149,11 @@ export const memoryRememberEnabled = () => museParityEnabled() && process.env.OP
 export const proactiveAgentEnabled = () => museParityEnabled() && process.env.OPENOX_PROACTIVE_AGENT === "1";
 /** Decision 0094: the agent's own messages, starting with a daily note the person turns on. `OPENOX_ROUTINE_RETRY_MS` and `OPENOX_ROUTINE_PATIENCE_MS` shorten the wait for a busy Main chat in tests. */
 export const proactiveMessagesEnabled = () => museParityEnabled() && process.env.OPENOX_PROACTIVE_MESSAGES === "1";
+/** Decision 0084: managed remote access, default off; with it off nothing listens, every route is 404 and no page changes. The screen gate is separate and needs the first. */
+export const remoteAccessEnabled = () => process.env.OPENOX_REMOTE_ACCESS === "1";
+export const remoteAccessScreenEnabled = () => remoteAccessEnabled() && process.env.OPENOX_REMOTE_ACCESS_SCREEN === "1";
+/** Decision 0084, hardening H4 for the manual proof: the typed pairing code through the relay, throttled and never used up by failures; the design's long link code replaces it before any tester. */
+export const remoteAccessPairingEnabled = () => remoteAccessEnabled() && process.env.OPENOX_REMOTE_ACCESS_PAIRING === "1";
 const milliseconds = (name: string, fallback: number) => { const value = process.env[name] ? Number(process.env[name]) : NaN; return Number.isFinite(value) && value >= 0 ? value : fallback; };
 export const routineRetryMs = () => milliseconds("OPENOX_ROUTINE_RETRY_MS", 5 * 60_000);
 export const routinePatienceMs = () => milliseconds("OPENOX_ROUTINE_PATIENCE_MS", 60 * 60_000);

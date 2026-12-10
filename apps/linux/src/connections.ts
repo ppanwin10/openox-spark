@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { readJSON, writeJSON } from "./config";
+import { requestChannels } from "./auth";
 
 export interface OutsideConnection { provider: "tailscale" | "https"; url: string }
 export interface LocalConnection {
@@ -158,6 +159,8 @@ export async function tailscaleServeAddress(port: number) {
 }
 
 export function connectionOrigin(request: Request) {
+  const relayed = requestChannels.get(request);
+  if (relayed) return `https://${relayed.hostname}`;
   const url = new URL(request.url);
   if (request.headers.get("x-forwarded-proto") === "https") url.protocol = "https:";
   return url.origin;

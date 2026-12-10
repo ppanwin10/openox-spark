@@ -4,7 +4,7 @@ import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, notice
 import type { Host } from "./host";
 import { proactiveMessagesEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
-import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestToken, sameOrigin, type DeviceInfo } from "./auth";
+import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { periods, type Period } from "./model-usage";
 import { machineURL } from "./host";
@@ -12,6 +12,7 @@ import { HTTPError, json, payload, bodyBytes, bodyChunks } from "./http";
 import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
+import { remoteAccessEnabled } from "./config";
 import { framePolicy, pagePolicy, preparePage, unavailablePage, type Unavailable } from "./file-page";
 import { pageCatalog, type PageFlow, type PageReply } from "./page-calls";
 import { conversationPackageLimits, conversationPackageType, discardConversationPackage, exportConversation, packageMessages, packageTitle, readConversationPackage,
@@ -294,6 +295,8 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     throw new HTTPError(404, "Not found");
   }
   const id = conversationID(parts[0]!);
+  // Decision 0084: a change made through the relay makes this chat's work relay work, which cannot use the computer; one made at home or at the computer makes it the person's own again.
+  if (method !== "GET" && method !== "HEAD") { if (requestChannels.has(request)) host.relayChats.add(id); else host.relayChats.delete(id); }
   const action = parts[1];
   if (["message-source", "reactions", "submissions"].includes(action ?? "")) return messageActionRoute(host, request, url, id, parts.slice(1), owner);
   if (method === "GET" && action === "export" && parts.length === 2) {
@@ -741,6 +744,8 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     if (group === "push" && rest.join("/") === "worker.js" && request.method === "GET") return pushWorker();
     const device = await host.devices.authenticate(requestToken(request, host.browserCookieName));
     if (group === "session" && request.method === "GET") {
+      // Decision 0084, H15: what answers anyone who can reach the relay's name says only that the device is not paired.
+      if (!device && requestChannels.has(request)) return json({ paired: false, device: null });
       // Decision 0042: on the Host's own workspace address, the pairing page can offer "Open on this Mac".
       const localEntry = !device && localHostEntryEnabled() && !!host.localWorkspaceOrigin && connectionOrigin(request) === host.localWorkspaceOrigin;
       const hostConsole = device?.id === localDeviceID && localHostEntryEnabled() && !!host.localConsoleLink;
@@ -780,12 +785,18 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     }
     if (group === "pair" && request.method === "POST") {
       const body = await payload<{ code?: unknown; name?: unknown }>(request);
-      const paired = await host.devices.pair(String(body.code ?? ""), String(body.name ?? ""), "browser");
+      const paired = await host.devices.pair(String(body.code ?? ""), String(body.name ?? ""), "browser", requestChannels.has(request));
       host.logs.info("devices", `device paired id=${paired.device.id}`);
       host.emit({ type: "devices" });
       return json({ device: paired.device }, { status: 201, headers: { "set-cookie": deviceCookie(request, paired.token, host.browserCookieName) } });
     }
     if (!device) return problem(401, "Pair this device first");
+    // Decision 0084: what the Host says about remote access to the device that asks: only with the gate on, and it names the address the tunnel reported for this very request.
+    if (group === "remote-access" && remoteAccessEnabled()) {
+      if (request.method !== "GET" || rest.length) return problem(404, "Not found");
+      const relayed = requestChannels.get(request);
+      return json({ enabled: true, relay: host.relayChannel ? { hostname: host.relayChannel.hostname } : null, channel: relayed ? "relay" : "local", ...relayed ? { client: relayed.client } : {} });
+    }
     if (group === "data-controls") return await host.dataControls.route(request, url, rest, device.id);
     if (group === "local-console") {
       // Only a browser signed in as the Host machine's own entry; the Host opens the console link itself.

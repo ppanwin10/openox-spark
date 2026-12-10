@@ -1,6 +1,7 @@
 import { OxError, type FunctionCall, type PromptAnswer, type PromptRequest } from "@openox/agent/linux";
 import { clearStatusEnabled, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
+import { remoteAccessScreenEnabled } from "../config";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
 import type { VMFactory } from "./context";
@@ -342,6 +343,11 @@ export const computerUseModule: VMFactory = context => {
   };
   /** Decision 0057: a follow-through's quiet check may look (observe, open an app) but not act; its final step runs in the chat like the user's own turn. */
   const allowed = async (call: FunctionCall, op: "observe" | "open_app" | "act") => {
+    // Decision 0084: work that came through the relay never reaches the computer, though computer use is on, unless the person has turned the screen gate on for the relay.
+    if (context.relayOrigin?.(call.conversationId) && !remoteAccessScreenEnabled()) {
+      throw new OxError("unavailable", "The computer can't be used from this connection. Nothing was done.",
+        "Tell the user the computer isn't available from outside their home network, and that they can ask again at home or at the computer.");
+    }
     const follow = follows.get(call.conversationId);
     if (follow) follows.usedComputer(call.conversationId);
     if (follow?.phase === "check") {

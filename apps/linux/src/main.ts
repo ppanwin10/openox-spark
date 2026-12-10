@@ -10,6 +10,7 @@ import { startServer } from "./server";
 import { Devices } from "./auth";
 import { appShellEnabled, defaultDataDirectory, hostPaths, nativeAppsEnabled, prepareDirectories } from "./config";
 import { checkLocalAddress, invitation, localHint, localIdentity, publishLocal, tailscaleServeAddress } from "./connections";
+import { startRemoteAccess } from "./remote-access";
 import packageMetadata from "../package.json";
 
 process.umask(0o077);
@@ -129,6 +130,8 @@ if (command === "serve") {
   }
   let stopping = false;
   const cleanup: (() => Promise<void>)[] = [];
+  const relay = await startRemoteAccess(host, data).catch(error => { host.logs.error("relay", `relay channel not started: ${error instanceof Error ? error.message : String(error)}`); return undefined; });
+  if (relay) cleanup.push(() => relay.stop());
   const shutdown = async (signal: string) => {
     if (stopping) process.exit(1);
     stopping = true;

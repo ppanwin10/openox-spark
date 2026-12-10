@@ -51,6 +51,8 @@ export interface VMContext {
   spaceTask(call: FunctionCall): SpaceScheduleBinding | undefined;
   goalTask?(conversationId: number): GoalTaskBinding | undefined;
   computer?(): Computer | null;
+  /** Decision 0084: whether the chat's work came through the relay, where the agent may not use the computer unless the screen gate is on. */
+  relayOrigin?(conversationId: number): boolean;
   /** Decision 0057: a follow-through's step as a hidden-prompt turn in the user's chat, with the rules of the user's own turn. */
   continueChat?(id: number, text: string, options: { title: string }): ReturnType<LinuxProfile["send"]>;
   /** Decision 0057: a message from the Host in a chat (a follow-through is blocked or ended); shown, not part of the model's context. */

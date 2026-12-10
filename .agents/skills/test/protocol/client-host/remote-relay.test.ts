@@ -1,0 +1,383 @@
+import { expect, test } from "bun:test";
+import net from "node:net";
+import tls from "node:tls";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fixture, type Fixture } from "./fixtures/model-browser";
+import { chunk, completions } from "./fixtures/provider-fakes";
+import { startRelayChannel, type RelayChannel } from "../../../../../apps/linux/src/remote-access/relay-channel";
+import { relayRefused, relayRoutes } from "../../../../../apps/linux/src/remote-access/relay-list";
+
+// Decision 0084 (RA-45–RA-53, RA-55, RA-64, Host): the relay channel on an isolated Host. A fixture tunnel connects to the channel's Unix socket, sends a PROXY v2 header for a
+// client address, then speaks TLS to the name the Host answers to, with a certificate made for the test and trusted by that one connection alone.
+const hostname = "k7q3x9m2c4v8b5n1z6ra.relay.test";
+const own = `https://${hostname}`;
+const alone = { browser: false, name: "relay" };
+const on = { OPENOX_REMOTE_ACCESS: "1", OPENOX_COMPUTER_USE: "1" };
+
+const proxyHeader = (address: string, port = 50_000, command = 0x21, length?: number) => {
+  const body = Buffer.alloc(12);
+  Buffer.from(address.split(".").map(Number)).copy(body, 0);
+  body.writeUInt16BE(port, 8);
+  body.writeUInt16BE(443, 10);
+  const head = Buffer.alloc(4);
+  head[0] = command;
+  head[1] = 0x11;
+  head.writeUInt16BE(length ?? body.length, 2);
+  return Buffer.concat([Buffer.from("0d0a0d0a000d0a515549540a", "hex"), head, body]);
+};
+
+type Reply = { status: number; headers: Headers; body: string; json: () => any };
+type Send = { method?: string; path: string; headers?: Record<string, string>; body?: string; client?: string; host?: string; split?: boolean; token?: boolean };
+
+const parse = (raw: Buffer): Reply => {
+  const split = raw.indexOf("\r\n\r\n");
+  if (split < 0) throw new Error(`No HTTP reply: ${raw.toString("utf8").slice(0, 80)}`);
+  const lines = raw.subarray(0, split).toString("utf8").split("\r\n"), status = Number(/^HTTP\/1\.[01] (\d+)/.exec(lines[0]!)?.[1]);
+  const headers = new Headers();
+  for (const line of lines.slice(1)) { const at = line.indexOf(":"); headers.append(line.slice(0, at).trim(), line.slice(at + 1).trim()); }
+  let body = raw.subarray(split + 4);
+  if (headers.get("transfer-encoding")?.includes("chunked")) {
+    const parts: Buffer[] = [];
+    for (let rest = body; rest.length;) {
+      const end = rest.indexOf("\r\n"), size = parseInt(rest.subarray(0, end).toString(), 16);
+      if (!size) break;
+      parts.push(rest.subarray(end + 2, end + 2 + size));
+      rest = rest.subarray(end + 2 + size + 2);
+    }
+    body = Buffer.concat(parts);
+  }
+  const text = body.toString("utf8");
+  return { status, headers, body: text, json: () => JSON.parse(text) };
+};
+
+type Relay = { f: Fixture; channel: RelayChannel; cert: string; token: string; send: (spec: Send) => Promise<Reply>; get: (path: string, spec?: Omit<Send, "path" | "method">) => Promise<Reply>;
+  tunnel: (client: string, split?: boolean) => Promise<tls.TLSSocket> };
+
+const certificate = async (directory: string) => {
+  const made = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", join(directory, "key.pem"), "-out", join(directory, "cert.pem"),
+    "-days", "1", "-subj", `/CN=${hostname}`, "-addext", `subjectAltName=DNS:${hostname}`]);
+  expect(made.exitCode).toBe(0);
+  return { cert: await readFile(join(directory, "cert.pem"), "utf8"), key: await readFile(join(directory, "key.pem"), "utf8") };
+};
+
+/** What the tunnel client does: connect to the channel's socket, say who is on the other end, then speak TLS to the name, trusting only this test's certificate. */
+const tunnelTo = async (socket: string, cert: string, client: string, split = false) => {
+  const raw = net.connect(socket);
+  await once(raw, "connect");
+  const header = proxyHeader(client);
+  if (split) { for (const piece of [header.subarray(0, 5), header.subarray(5, 20), header.subarray(20)]) { raw.write(piece); await Bun.sleep(30); } } else raw.write(header);
+  const secure = tls.connect({ socket: raw, servername: hostname, ca: cert });
+  await once(secure, "secureConnect");
+  return secure;
+};
+
+const sendThrough = async (socket: string, cert: string, bearer: string | undefined, spec: Send) => {
+  const secure = await tunnelTo(socket, cert, spec.client ?? "203.0.113.7", spec.split);
+  const headers: Record<string, string> = { host: spec.host ?? hostname, connection: "close", ...spec.body !== undefined ? { "content-type": "application/json" } : {}, ...spec.token && bearer ? { authorization: `Bearer ${bearer}` } : {}, ...spec.headers };
+  if (spec.body !== undefined) headers["content-length"] = String(Buffer.byteLength(spec.body));
+  secure.write(`${spec.method ?? "GET"} ${spec.path} HTTP/1.1\r\n${Object.entries(headers).map(([name, value]) => `${name}: ${value}`).join("\r\n")}\r\n\r\n${spec.body ?? ""}`);
+  const parts: Buffer[] = [];
+  secure.on("data", piece => parts.push(piece));
+  secure.on("error", () => {});
+  await once(secure, "close");
+  return parse(Buffer.concat(parts));
+};
+
+async function withRelay(work: (relay: Relay) => Promise<void>, extra: Record<string, string> = {}, limit?: number, pairingIntervalMs?: number) {
+  await fixture(async f => {
+    const directory = await mkdtemp(join(tmpdir(), "ox-relay-"));
+    const { cert, key } = await certificate(directory);
+    const channel = await startRelayChannel(f.host, { directory: join(directory, "remote-access"), hostname, tls: { cert, key }, unauthenticatedPerMinute: limit, pairingIntervalMs });
+    f.host.relayChannel = { hostname };
+    const { token } = await f.host.devices.add("Relay reader", "cli");
+    const send = (spec: Send) => sendThrough(channel.socket, cert, token, spec);
+    try { await work({ f, channel, cert, token, send, get: (path, spec = {}) => send({ path, ...spec }), tunnel: (client, split) => tunnelTo(channel.socket, cert, client, split) }); }
+    finally { await channel.stop(); await rm(directory, { recursive: true, force: true }); }
+  }, { ...on, ...extra }, alone);
+}
+
+test("RA-45 through the relay only what is on its list is served; the bridge, the local-only routes and the refused groups are not, and from loopback nothing has changed", async () => {
+  await withRelay(async r => {
+    expect((await r.get("/api/health")).status).toBe(200);
+    const page = await r.get("/");
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-type")).toContain("text/html");
+    expect((await r.get("/api/conversations", { token: true })).status).toBe(200);
+    // The Mac app's bridge is loopback-only: not there for a caller with the secret either.
+    const secret = (r.f.host.computer as any).secret.toString("hex") as string;
+    for (const headers of [{}, { authorization: `Bearer ${secret}` }]) expect((await r.get("/api/computer/bridge", { headers })).status).toBe(404);
+    // Groups that need the computer, hold credentials or give the Host new reach: said to be unavailable from here.
+    for (const group of ["computer", "passwords", "secrets", "connectors", "data-controls", "repositories", "folders", "browser-data", "pair"]) {
+      const reply = await r.get(`/api/${group}`, { token: true });
+      expect([group, reply.status, reply.json().error]).toEqual([group, 403, "not_available_remotely"]);
+    }
+    // The person's devices and rules can be read from anywhere and changed only at the computer.
+    expect((await r.get("/api/devices", { token: true })).status).toBe(200);
+    expect((await r.send({ method: "POST", path: "/api/devices/pairing", token: true, body: "{}" })).status).toBe(403);
+    expect((await r.send({ method: "PUT", path: "/api/permissions", token: true, body: "{}" })).status).toBe(403);
+    // Everything else, including what only the Host's own machine may do, is simply not there.
+    for (const path of ["/api/no-such-group", "/api/local-entry", "/api/local-workspace", "/api/local-console", "/oauth/mcp/result", "/oauth/mcp/callback", "/rpc"]) {
+      expect([path, (await r.get(path, { token: true })).status]).toEqual([path, 404]);
+    }
+    expect((await r.send({ method: "POST", path: "/index.html", token: true, body: "{}" })).status).toBe(404);
+    expect((await r.get("/", { headers: { upgrade: "websocket" } })).status).toBe(404);
+    // A route that exists on the Host but is on neither list is not served through the relay, however it came to be there; at home it is.
+    (r.f.host.vm!.routes as any).probe = async () => Response.json({ probe: true });
+    expect((await r.f.api("/api/probe")).status).toBe(200);
+    expect((await r.get("/api/probe", { token: true })).status).toBe(404);
+    // Every API group the web client calls has been decided: served, refused, or knowingly not there.
+    const web = join(import.meta.dir, "../../../../../apps/linux/web"), called = new Set<string>();
+    for (const file of await readdir(web)) if (file.endsWith(".ts")) for (const match of (await readFile(join(web, file), "utf8")).matchAll(/["'`]\/api\/([a-z0-9-]+)/g)) called.add(match[1]!);
+    const notThere = new Set(["local-console", "local-entry", "local-workspace"]);
+    expect([...called].filter(group => !(group in relayRoutes) && !relayRefused.has(group) && !notThere.has(group))).toEqual([]);
+    // At home nothing is different: the same routes answer as they do without the gate (no relay refusal anywhere).
+    for (const path of ["/api/health", "/api/computer", "/api/devices", "/api/conversations"]) expect(JSON.stringify(await (await r.f.api(path)).text())).not.toContain("not_available_remotely");
+  });
+}, 120_000);
+
+test("RA-46 a request through the relay is seen at the address the tunnel reported, never as local; a loopback or unusable address is refused", async () => {
+  await withRelay(async r => {
+    const through = await r.get("/api/remote-access", { token: true, client: "203.0.113.7" });
+    expect(through.json()).toEqual({ enabled: true, channel: "relay", client: "203.0.113.7", relay: { hostname } });
+    expect(await r.f.json("/api/remote-access")).toEqual({ enabled: true, channel: "local", relay: { hostname } });
+    for (const client of ["127.0.0.1", "0.0.0.0", "127.8.8.8"]) await expect(r.get("/api/health", { client })).rejects.toBeDefined();
+    // Nothing was served to them and the channel is still healthy.
+    expect((await r.get("/api/health", { client: "198.51.100.20" })).status).toBe(200);
+  });
+}, 60_000);
+
+test("RA-47 the stage fails closed: a direct connection, bad or forged headers, a split header, many clients at once and quick reuse of ports", async () => {
+  await withRelay(async r => {
+    // A local process that connects to the listener directly has no mapping: it gets a refusal, not the Host.
+    const direct = tls.connect({ host: "127.0.0.1", port: r.channel.port, servername: hostname, ca: r.cert });
+    await once(direct, "secureConnect");
+    direct.write(`GET /api/health HTTP/1.1\r\nhost: ${hostname}\r\nconnection: close\r\n\r\n`);
+    const raw: Buffer[] = [];
+    direct.on("data", piece => raw.push(piece));
+    direct.on("error", () => {});
+    await once(direct, "close");
+    expect(parse(Buffer.concat(raw))).toMatchObject({ status: 403 });
+    // Bytes that are not exactly a PROXY header (garbage, a text header, the LOCAL command, an oversized length) close the connection and reach nothing.
+    const bad = [Buffer.from("GET / HTTP/1.1\r\nHost: x\r\n\r\n"), Buffer.from("PROXY TCP4 203.0.113.7 192.0.2.1 50000 443\r\n"), proxyHeader("203.0.113.7", 50_000, 0x20), proxyHeader("203.0.113.7", 50_000, 0x21, 0xffff)];
+    for (const bytes of bad) {
+      const socket = net.connect(r.channel.socket);
+      await once(socket, "connect");
+      const received: Buffer[] = [];
+      socket.on("data", piece => received.push(piece));
+      socket.on("error", () => {});
+      const closed = once(socket, "close");
+      socket.write(bytes);
+      // Dropped at once: the tunnel's stage never opened a connection to the listener for it.
+      await Bun.sleep(150);
+      expect(r.channel.connections()).toBe(0);
+      await closed;
+      expect(Buffer.concat(received).length).toBe(0);
+    }
+    // A header that comes in pieces works.
+    const pieces = await r.get("/api/remote-access", { token: true, split: true, client: "203.0.113.9" });
+    expect([pieces.status, pieces.body.slice(0, 120)]).toEqual([200, expect.stringContaining("203.0.113.9")]);
+    // Bytes that look like a header, sent inside the TLS stream, are data: they do not change who the Host thinks is there.
+    const inside = await r.tunnel("203.0.113.10");
+    const replies: Buffer[] = [];
+    inside.on("data", piece => replies.push(piece));
+    inside.on("error", () => {});
+    inside.write(Buffer.concat([proxyHeader("198.51.100.99"), Buffer.from(`GET /api/remote-access HTTP/1.1\r\nhost: ${hostname}\r\nx-forwarded-for: 198.51.100.99\r\nauthorization: Bearer ${r.token}\r\nconnection: close\r\n\r\n`)]));
+    await once(inside, "close");
+    expect(Buffer.concat(replies).toString("utf8")).not.toContain("198.51.100.99");
+    // Fifty clients at once each see their own address, and no mapping is left behind.
+    const many = await Promise.all(Array.from({ length: 50 }, (_, index) => r.get("/api/remote-access", { token: true, client: `203.0.113.${100 + index}` })));
+    expect(many.map(reply => reply.json().client)).toEqual(Array.from({ length: 50 }, (_, index) => `203.0.113.${100 + index}`));
+    for (let wait = 0; wait < 40 && r.channel.connections(); wait++) await Bun.sleep(25);
+    expect(r.channel.connections()).toBe(0);
+    // Ports are reused quickly by the system; a new connection never inherits an old one's address.
+    for (let index = 0; index < 20; index++) expect((await r.get("/api/remote-access", { token: true, client: `198.51.100.${index + 1}` })).json().client).toBe(`198.51.100.${index + 1}`);
+    // Only the Host's own user can reach the stage.
+    expect((await stat(r.channel.socket)).mode & 0o777).toBe(0o600);
+    expect((await stat(join(r.channel.socket, ".."))).mode & 0o777).toBe(0o700);
+  });
+}, 120_000);
+
+test("RA-49 the relay answers only to its own name and its own page: a wrong Host, a foreign Origin, forwarded headers, a cookie alone and the cookie's name", async () => {
+  await withRelay(async r => {
+    expect((await r.get("/api/health", { host: "other.relay.test" })).status).toBe(421);
+    expect((await r.get("/api/health", { host: `${hostname}:443` })).status).toBe(200);
+    const change = (headers: Record<string, string>, extra: Partial<Send> = {}) => r.send({ method: "PUT", path: "/api/presence", body: JSON.stringify({ tab: "abcd1234", visible: true }), headers, ...extra });
+    for (const headers of [{ origin: "https://evil.example" }, { origin: "https://evil.example", "x-forwarded-host": "evil.example" }, { origin: `http://${hostname}` }, { origin: `${own}:8443` }]) {
+      expect([JSON.stringify(headers), (await change(headers, { token: true })).status]).toEqual([JSON.stringify(headers), 403]);
+    }
+    // A forwarded protocol or host changes nothing: the name's own origin is the only one.
+    expect((await change({ origin: "https://evil.example", "x-forwarded-proto": "https", "x-forwarded-host": hostname }, { token: true })).status).toBe(403);
+    // A cookie alone, with no Origin, is not a page of this name; a token with no Origin is a client of ours (the command line), and the name's own Origin is the page.
+    expect((await change({ cookie: `__Host-ox_device=${r.token}` })).json()).toEqual({ error: "origin_required" });
+    expect((await change({}, { token: true })).status).not.toBe(403);
+    const page = await change({ cookie: `__Host-ox_device=${r.token}`, origin: own });
+    expect([200, 400]).toContain(page.status);
+    // The old cookie's name does not carry a device on this channel, and signing out clears the name that does, with Secure.
+    expect((await r.send({ method: "GET", path: "/api/conversations", headers: { cookie: `ox_device=${r.token}` } })).status).toBe(401);
+    const out = await r.send({ method: "POST", path: "/api/logout", token: true, body: "{}" });
+    expect(out.status).toBe(200);
+    expect(out.headers.get("set-cookie")).toMatch(/^__Host-ox_device=; Path=\/; HttpOnly; SameSite=Strict; Max-Age=0; Secure$/);
+  });
+}, 90_000);
+
+test("RA-50 pairing is not offered through the relay yet, and what is tried there never touches the pairing code; RA-55 the unauthenticated session says nothing about the Host", async () => {
+  await withRelay(async r => {
+    const made = await r.f.json<any>("/api/devices/pairing", "POST");
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const reply = await r.send({ method: "POST", path: "/api/pair", headers: { origin: own }, body: JSON.stringify({ code: "WRNG-CODE", name: "Attacker" }), client: `203.0.113.${attempt + 1}` });
+      expect([reply.status, reply.json().error]).toEqual([403, "not_available_remotely"]);
+    }
+    // Eight wrong tries through the relay did not use up the code: the person at the Host still pairs with it.
+    const paired = await r.f.api("/api/pair", "POST", { code: made.code, name: "Phone at the Host" });
+    expect(paired.status).toBe(201);
+    const session = await r.get("/api/session");
+    expect(session.json()).toEqual({ paired: false, device: null });
+    expect(Object.keys(await (await fetch(`${r.f.origin}/api/session`)).json())).toContain("host");
+    // A change over 100 MB is refused at the door (the home network's limit is larger).
+    const heavy = await r.send({ method: "POST", path: "/api/files", token: true, headers: { "content-type": "application/octet-stream", "content-length": String(100 * 1024 * 1024 + 1) } });
+    expect(heavy.status).toBe(413);
+  });
+}, 60_000);
+
+test("RA-51 with pairing through the relay turned on it is throttled, a wrong try never uses the code up, and the right code gives a browser its own cookie", async () => {
+  await withRelay(async r => {
+    const made = await r.f.json<any>("/api/devices/pairing", "POST");
+    const pair = (code: string, client: string, name = "Phone") => r.send({ method: "POST", path: "/api/pair", headers: { origin: own }, body: JSON.stringify({ code, name }), client });
+    // One try a second for the whole Host.
+    expect((await pair("WRNG-CODE", "203.0.113.1")).status).toBe(403);
+    const quick = await pair("WRNG-CODE", "203.0.113.2");
+    expect([quick.status, quick.json().error]).toEqual([429, "too_many_pairing_attempts"]);
+    // Five tries an address while a code lasts: the sixth is told to stop, from that address only.
+    for (let index = 0; index < 4; index++) { await Bun.sleep(260); expect((await pair("WRNG-CODE", "203.0.113.1")).status).toBe(403); }
+    await Bun.sleep(260);
+    expect((await pair("WRNG-CODE", "203.0.113.1")).status).toBe(429);
+    // Many wrong tries did not use the code up: it still pairs, at another address, and the browser gets the relay's own cookie, Secure.
+    await Bun.sleep(260);
+    const paired = await pair(made.code, "203.0.113.3", "Browser on cellular");
+    expect(paired.status).toBe(201);
+    const cookie = /^(__Host-ox_device=[^;]+); Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+; Secure$/.exec(paired.headers.get("set-cookie") ?? "")?.[1];
+    expect(cookie).toBeDefined();
+    // The page that pairs this way works through the relay with that cookie alone.
+    expect((await r.get("/api/conversations", { headers: { cookie: cookie! }, client: "203.0.113.3" })).status).toBe(200);
+    expect((await r.get("/api/session", { headers: { cookie: cookie! }, client: "203.0.113.3" })).json().paired).toBe(true);
+    // The code is single use, and at home the five-wrong-tries rule is as it was.
+    await Bun.sleep(260);
+    expect((await pair(made.code, "203.0.113.4")).json().error).toContain("no active pairing code");
+    const home = await r.f.json<any>("/api/devices/pairing", "POST");
+    for (let index = 0; index < 5; index++) expect((await r.f.api("/api/pair", "POST", { code: "WRNG-CODE", name: "x" })).status).toBe(403);
+    expect((await r.f.api("/api/pair", "POST", { code: home.code, name: "x" })).status).toBe(403);
+  }, { OPENOX_REMOTE_ACCESS_PAIRING: "1" }, undefined, 250);
+}, 60_000);
+
+test("RA-52 a client address that asks more than 30 times a minute without credentials is told to slow down; others and signed-in clients are not", async () => {
+  await withRelay(async r => {
+    for (let index = 0; index < 30; index++) expect((await r.get("/api/health", { client: "203.0.113.50" })).status).toBe(200);
+    const slowed = await r.get("/api/health", { client: "203.0.113.50" });
+    expect([slowed.status, slowed.headers.get("retry-after")]).toEqual([429, "60"]);
+    expect((await r.get("/api/health", { client: "203.0.113.51" })).status).toBe(200);
+    expect((await r.get("/api/conversations", { client: "203.0.113.50", token: true })).status).toBe(200);
+    // A made-up credential is not a credential.
+    expect((await r.get("/api/conversations", { client: "203.0.113.50", headers: { authorization: "Bearer not-a-device" } })).status).toBe(429);
+  });
+}, 90_000);
+
+const deepseekChat = "https://api.deepseek.com/chat/completions";
+const observe = () => new Response(chunk({ role: "assistant", tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: "ox_computer_observe", arguments: JSON.stringify({ purpose: "Look at the screen" }) } }] }, null)
+  + chunk({}, "tool_calls") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+
+test("RA-53 a chat started through the relay cannot use the computer, though computer use is on, and it is the person's own again when they speak at home", async () => {
+  await withRelay(async r => {
+    const { f } = r;
+    f.on(deepseekChat, hit => {
+      const messages = JSON.parse(hit.body).messages as { role: string; content: unknown }[], last = messages.at(-1)!;
+      return last.role === "tool" ? completions(`TOOL SAID ${typeof last.content === "string" ? last.content : JSON.stringify(last.content)}`) : observe();
+    });
+    expect((await f.api("/api/settings/providers/deepseek/key", "PUT", { key: "sk-test-abcd1234" })).status).toBe(200);
+    const model = (await f.json<any>("/api/settings")).providers.find((entry: any) => entry.id === "deepseek").models[0].id as string;
+    await f.json("/api/settings/default-model", "PUT", { provider: "deepseek", modelId: model });
+    await f.host.updateSettings({ computerUse: true });
+    const answers = (view: unknown) => [...JSON.stringify(view).matchAll(/TOOL SAID ((?:[^"\\]|\\.)*)/g)].map(match => match[1]!);
+    const turns = async (id: number, count: number) => answers(await f.until(() => f.json<any>(`/api/conversations/${id}`), value => !value.busy && answers(value).length >= count));
+    const begin = async (viaRelay: boolean) => {
+      const made = viaRelay ? (await r.send({ method: "POST", path: "/api/conversations", token: true, body: "{}" })).json() : await f.json<any>("/api/conversations", "POST", {});
+      return made.id as number;
+    };
+    const speak = async (id: number, viaRelay: boolean, text: string) => {
+      if (viaRelay) expect((await r.send({ method: "POST", path: `/api/conversations/${id}/messages`, token: true, body: JSON.stringify({ text }) })).status).toBeLessThan(300);
+      else await f.json(`/api/conversations/${id}/messages`, "POST", { text });
+    };
+    const refusal = "can't be used from this connection";
+    // Started through the relay: refused at the action boundary with a reason the agent can say.
+    const away = await begin(true);
+    await speak(away, true, "Please look at my screen.");
+    expect((await turns(away, 1))[0]).toContain(refusal);
+    // Started at home: not refused for where it came from (the tool goes on to the computer and finds no Mac app connected).
+    const home = await begin(false);
+    await speak(home, false, "Please look at my screen.");
+    expect((await turns(home, 1))[0]).not.toContain(refusal);
+    // A home message in the relay chat makes it the person's own again; a relay message in the home chat makes it relay work.
+    await speak(away, false, "Please look at my screen, from home.");
+    const second = await turns(away, 2);
+    expect([second[0]?.includes(refusal), second[1]?.includes(refusal)]).toEqual([true, false]);
+    await speak(home, true, "Please look at my screen again.");
+    const third = await turns(home, 2);
+    expect([third[0]?.includes(refusal), third[1]?.includes(refusal)]).toEqual([false, true]);
+    // With the screen gate on for the relay, a relay chat is not refused for where it came from.
+    process.env.OPENOX_REMOTE_ACCESS_SCREEN = "1";
+    try {
+      const gated = await begin(true);
+      await speak(gated, true, "Please look at my screen.");
+      expect((await turns(gated, 1))[0]).not.toContain(refusal);
+      // The computer routes are no longer refused for being remote either; the bridge never is served.
+      expect((await r.get("/api/computer", { token: true })).body).not.toContain("not_available_remotely");
+      expect((await r.get("/api/computer/bridge", { token: true })).status).toBe(404);
+    } finally { delete process.env.OPENOX_REMOTE_ACCESS_SCREEN; }
+  });
+}, 180_000);
+
+test("RA-64 with the gate off nothing listens, nothing is made, and the session and the status route are as before", async () => {
+  await fixture(async f => {
+    expect((await f.api("/api/remote-access")).status).toBe(404);
+    expect(await readdir(f.host.paths.data)).not.toContain("remote-access");
+    expect(Object.keys(await (await fetch(`${f.origin}/api/session`)).json())).toEqual(expect.arrayContaining(["paired", "host"]));
+    expect(f.host.relayChannel).toBeNull();
+  }, { OPENOX_REMOTE_ACCESS: "0" }, alone);
+}, 60_000);
+
+test("RA-44 the serve command with the gate on and a name and a certificate starts the relay channel beside the Host, serves through it, and takes it away with the Host", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "ox-relay-serve-"));
+  const root = join(import.meta.dir, "../../../../..");
+  const { cert, key } = await certificate(directory);
+  const data = join(directory, "data");
+  const environment = { PATH: process.env.PATH!, HOME: directory, OPENOX_REMOTE_ACCESS: "1", OPENOX_RELAY_HOSTNAME: hostname, OPENOX_RELAY_CERT: join(directory, "cert.pem"), OPENOX_RELAY_KEY: join(directory, "key.pem") };
+  const run = (...args: string[]) => Bun.spawn([process.execPath, "apps/linux/src/main.ts", ...args, "--data", data], { cwd: root, env: environment, stdout: "pipe", stderr: "pipe" });
+  const child = run("serve", "--port", "0", "--name", "Relay serve");
+  const socket = join(data, "remote-access", "relay.sock");
+  try {
+    for (let wait = 0; wait < 600 && !existsSync(socket); wait++) await Bun.sleep(50);
+    expect(existsSync(socket)).toBe(true);
+    const made = run("token", "--name", "Relay reader");
+    const token = (await new Response(made.stdout).text()).split("OX_HOST_TOKEN=")[1]!.trim();
+    await made.exited;
+    expect((await sendThrough(socket, cert, token, { path: "/api/health" })).status).toBe(200);
+    const status = await sendThrough(socket, cert, token, { path: "/api/remote-access", token: true, client: "203.0.113.77" });
+    expect(status.json()).toEqual({ enabled: true, channel: "relay", client: "203.0.113.77", relay: { hostname } });
+    expect(((await stat(socket)).mode & 0o777).toString(8)).toBe("600");
+    child.kill("SIGTERM");
+    await child.exited;
+    expect(existsSync(socket)).toBe(false);
+    // With the gate on but no certificate given, nothing is started and the Host still serves at home.
+    const bare = Bun.spawn([process.execPath, "apps/linux/src/main.ts", "serve", "--port", "0", "--data", join(directory, "bare")], { cwd: root, env: { PATH: process.env.PATH!, HOME: directory, OPENOX_REMOTE_ACCESS: "1" }, stdout: "pipe", stderr: "pipe" });
+    await Bun.sleep(4_000);
+    expect(existsSync(join(directory, "bare", "remote-access", "relay.sock"))).toBe(false);
+    bare.kill("SIGTERM");
+    await bare.exited;
+  } finally {
+    child.kill("SIGKILL");
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 120_000);
