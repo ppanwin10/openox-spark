@@ -6,7 +6,7 @@ import { appShellOn, dragToClose, slideAway } from "./app-shell";
 import { hostText, languagePreference, locale, spacedLatin, t, type StringKey } from "./i18n";
 import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
 import { usageLink, usageOpened, usagePage } from "./model-usage";
-import { dailyNote, finishedTasks, routinesNow } from "./routines";
+import { finishedTasks, routineGroup, routinesNow } from "./routines";
 import { nameWithPlan, stateText, statusLines, todayText, tokensToday } from "./model-status";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
@@ -508,7 +508,7 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
         api("/api/settings/quiet-discovery", { method: "PUT", json: { enabled: !settings.quietDiscovery } }), live)) })) : null,
     // Decision 0082: on This iPhone, browser notifications and repositories need a computer.
     richSettings() && !phone ? group(null, drill(t("notificationsThisDevice"), "", () => openNotifications(), "notifications-row")) : null,
-    routines?.[0] ? dailyNote(routines[0], { live, rerender: renderBody }) : null,
+    ...(routines ?? []).map(routine => routineGroup(routine, { live, rerender: renderBody })),
     proactive?.finishedLine ? finishedTasks(proactive.finishedLine, { live, rerender: renderBody }) : null,
     longRun ? longRuns(longRun.minutes, live) : null,
     group(t("museAdvanced"), drill(t("models"), phone ? phoneModelLabel(settings) : settings.defaultModel?.modelId ?? "", () => host.show("models"), "muse-advanced-models"),

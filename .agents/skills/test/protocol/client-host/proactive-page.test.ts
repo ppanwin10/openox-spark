@@ -190,11 +190,104 @@ test("PM-22 with the gate off General has no Daily note and no routine is asked 
     await page.getByTestId("muse-advanced-models").waitFor();
     expect(await page.getByTestId("daily-note").count()).toBe(0);
     expect(await page.getByTestId("finished-line").count()).toBe(0);
+    expect(await page.getByTestId("wrap-up").count()).toBe(0);
     expect(asked).toEqual([]);
     expect((await f.api("/api/routines")).status).toBe(404);
     await page.context().close();
   }, { OPENOX_PROACTIVE_MESSAGES: "0" });
 }, 60_000);
+
+const wrap = async (f: Fixture) => (await f.json<any>("/api/routines")).routines.find((row: any) => row.kind === "evening-wrap-up") as any;
+/** What a person looks at: the group in the middle of the page with no toast over it. */
+const lookAt = async (page: Page, id: string) => {
+  await page.getByTestId(id).evaluate(node => node.scrollIntoView({ block: "center" }));
+  await page.getByTestId("toast-info").first().waitFor({ state: "detached" }).catch(() => {});
+};
+
+test("PM-29 Settings › General has an Evening wrap-up beside the Daily note: off until the person turns it on, then its time, when the next one comes and Send one now, with no city; the note's group is as it was", async () => {
+  await fixture(async f => {
+    const wrote = "Good evening. Nothing is open for tomorrow.";
+    const requests = await useDeepSeek(f, wrote);
+    const page = await general(f, f.mac, 1280);
+    await page.getByTestId("daily-note").waitFor();
+    await page.getByTestId("wrap-up").waitFor();
+    // Off: one switch, what it is, what it reads and where it appears. No fields until it is on.
+    expect(await text(page, "wrap-up-title")).toBe("Wrap-up in your Main chat");
+    expect(await page.getByTestId("wrap-up-switch").isChecked()).toBe(false);
+    expect(await text(page, "wrap-up-status")).toBe("Off. Turn it on to get a wrap-up each evening.");
+    for (const id of ["wrap-up-time", "wrap-up-send", "wrap-up-city"]) expect(await page.getByTestId(id).count()).toBe(0);
+    expect(await text(page, "wrap-up-where")).toContain("reads your todos, goals and scheduled tasks (read only); turning this on allows that");
+    expect(await text(page, "wrap-up-where")).toContain("your Main chat and in the Inbox");
+    expect(await text(page, "wrap-up-where")).toContain("more than three hours late is skipped");
+    // The note's group is as it was.
+    expect(await text(page, "daily-note-title")).toBe("Morning note");
+    expect(await text(page, "daily-note-status")).toBe("Off. Turn it on to get a note each morning.");
+    await lookAt(page, "wrap-up");
+    await shot(page, "wrap-up-off-en-1280");
+    // On: the time, the status and the button; the Host has the schedule at 21:00, and the note is still off.
+    await page.getByTestId("wrap-up-switch").click();
+    await toast(page, "Evening wrap-up on");
+    await page.getByTestId("wrap-up-time").waitFor();
+    expect(await page.getByTestId("wrap-up-switch").isChecked()).toBe(true);
+    expect(await page.getByTestId("wrap-up-time").inputValue()).toBe("21:00");
+    expect(await text(page, "wrap-up-status")).toMatch(/^Next wrap-up: /);
+    expect(await wrap(f)).toMatchObject({ enabled: true, time: "21:00", language: "en" });
+    expect(await page.getByTestId("wrap-up-city").count()).toBe(0);
+    // The only city field a page can have is the note's, and the note is off.
+    expect(await page.getByTestId("daily-note-city").count()).toBe(0);
+    expect((await note(f)).enabled).toBe(false);
+    // A time is saved as it is changed.
+    await page.getByTestId("wrap-up-time").fill("22:15");
+    await page.getByTestId("wrap-up-time").blur();
+    expect(await f.until(() => wrap(f), value => value.time === "22:15")).toMatchObject({ time: "22:15" });
+    await lookAt(page, "wrap-up");
+    await shot(page, "wrap-up-on-en-1280");
+    // Send one now: it is written in the Main chat, and what the agent was asked is the wrap-up.
+    await page.getByTestId("wrap-up-send").click();
+    await toast(page, "Your agent is writing a wrap-up");
+    const written = await f.until(() => wrap(f), value => !!value.lastOutcome);
+    expect(written.lastOutcome).toBe("succeeded");
+    expect(JSON.stringify(requests.at(-1).messages.filter((message: any) => message.role === "user").at(-1))).toContain("evening wrap-up");
+    await page.goto(`${f.origin}/#/c/${written.conversationId}`);
+    await page.getByTestId("agent-message").filter({ hasText: wrote }).waitFor();
+    // Back in Settings: turning it off says so, and the note's group did not move.
+    await page.goto(`${f.origin}/#/settings/general`);
+    await page.getByTestId("wrap-up-switch").click();
+    await toast(page, "Evening wrap-up off");
+    await page.getByTestId("wrap-up-status").filter({ hasText: "Off." }).waitFor();
+    expect(await page.getByTestId("wrap-up-time").count()).toBe(0);
+    expect((await wrap(f)).enabled).toBe(false);
+    expect(await page.getByTestId("daily-note-switch").isChecked()).toBe(false);
+    await page.context().close();
+  }, on);
+}, 180_000);
+
+test("PM-30 the wrap-up on a paired phone, in Chinese, dark: native copy, everything named, nothing wider than the screen", async () => {
+  await fixture(async f => {
+    const requests = await useDeepSeek(f, "晚上好。明天没有待办。");
+    const phone = await general(f, f.phone, 390, { language: "zh", dark: true, touch: true });
+    await phone.getByTestId("wrap-up").waitFor();
+    expect(await text(phone, "wrap-up-title")).toBe("在主聊天里写回顾");
+    expect(await text(phone, "wrap-up-status")).toBe("已关闭。打开后每天晚上会收到一条回顾。");
+    await phone.getByTestId("wrap-up-switch").tap();
+    await toast(phone, "晚间回顾已打开");
+    await phone.getByTestId("wrap-up-time").waitFor();
+    expect(await text(phone, "wrap-up-status")).toMatch(/^下一条回顾：/);
+    expect(await wrap(f)).toMatchObject({ enabled: true, language: "zh-Hans", time: "21:00" });
+    expect(await text(phone, "wrap-up-where")).toContain("主聊天和收件箱");
+    expect(await text(phone, "wrap-up-where")).toContain("待办、目标和已安排的任务（只读）");
+    expect(await text(phone, "wrap-up-where")).toContain("晚了三个多小时的回顾会直接跳过");
+    expect(await unnamed(phone, '[data-testid="wrap-up"]')).toEqual([]);
+    expect(await noSideScroll(phone)).toBe(true);
+    await lookAt(phone, "wrap-up");
+    await shot(phone, "wrap-up-on-zh-390");
+    await phone.getByTestId("wrap-up-send").tap();
+    await toast(phone, "助手正在写回顾");
+    expect((await f.until(() => wrap(f), value => !!value.lastOutcome)).lastOutcome).toBe("succeeded");
+    expect(JSON.stringify(requests.at(-1).messages.filter((message: any) => message.role === "user").at(-1))).toContain("Simplified Chinese");
+    await phone.context().close();
+  }, on);
+}, 120_000);
 
 const lineOn = async (f: Fixture) => (await f.json<any>("/api/routines")).finishedLine.enabled as boolean;
 

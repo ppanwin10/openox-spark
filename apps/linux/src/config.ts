@@ -17,8 +17,8 @@ export interface HostSettings {
   /** Decision 0089: the stable installation ID this Host introduces itself with when an account signs in (OpenAI's agent host ID); made on first use. */
   providerDeviceId?: string;
   quietDiscovery?: boolean;
-  /** Decision 0094: what the person chose for each routine of the agent's own messages (the schedule itself holds the time). */
-  routines?: { "morning-note"?: { city?: string; language?: "en" | "zh-Hans"; time?: string; enabledAt?: number } };
+  /** Decision 0094 and 0102: what the person chose for each routine of the agent's own messages (the schedule itself holds the time). */
+  routines?: { "morning-note"?: { city?: string; language?: "en" | "zh-Hans"; time?: string; enabledAt?: number }; "evening-wrap-up"?: { language?: "en" | "zh-Hans"; time?: string; enabledAt?: number } };
   /** Decision 0097: a line in the Main chat when a task the person scheduled finishes. Off until the person turns it on, and only where the agent's own messages are on. */
   finishedLine?: boolean;
   /** Decision 0100: how long, in minutes of work, a request the person made may go on before it pauses and asks whether to keep going. */
@@ -177,6 +177,8 @@ export const nativePushEnabled = () => {
 const milliseconds = (name: string, fallback: number) => { const value = process.env[name] ? Number(process.env[name]) : NaN; return Number.isFinite(value) && value >= 0 ? value : fallback; };
 export const routineRetryMs = () => milliseconds("OPENOX_ROUTINE_RETRY_MS", 5 * 60_000);
 export const routinePatienceMs = () => milliseconds("OPENOX_ROUTINE_PATIENCE_MS", 60 * 60_000);
+/** Decision 0102: how late, past its time, a routine that says where the day stands may still be written; `OPENOX_ROUTINE_LATE_MS` shortens it in tests. */
+export const routineLateMs = () => milliseconds("OPENOX_ROUTINE_LATE_MS", 3 * 60 * 60_000);
 /** Decision 0097: the day over which at most ten finished-task lines are written; `OPENOX_FINISHED_LINE_WINDOW_MS` shortens it in tests. */
 export const finishedLineWindowMs = () => milliseconds("OPENOX_FINISHED_LINE_WINDOW_MS", 24 * 60 * 60_000);
 /** Decision 0100: the clock of a request's work ticks every two seconds and the record of working requests is seen again each minute; the test knobs shorten both, and a limit's time or steps. */

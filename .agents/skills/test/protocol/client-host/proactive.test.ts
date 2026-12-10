@@ -593,6 +593,263 @@ test("PM-16 the switch is also consent for what the note reads, so nobody is ask
   }, { OPENOX_PROACTIVE_MESSAGES: "0", OPENOX_PROACTIVE_AGENT: "1" }, alone);
 }, 90_000);
 
+// Decision 0102: the evening wrap-up, the second routine (PM-23–PM-28, Host). The same footing as the note, read the same way.
+const wrapRow = async (f: Fixture) => (await routines(f)).find(row => row.kind === "evening-wrap-up");
+const wrapOn = (f: Fixture, body: object = {}) => f.json<any>("/api/routines/evening-wrap-up", "PUT", { enabled: true, time: "21:00", language: "en", ...body });
+const wrapNow = (f: Fixture) => f.json<any>("/api/routines/evening-wrap-up/run", "POST", {});
+const wrapWrote = (f: Fixture, previous = 0) => f.until(() => wrapRow(f), value => (value.lastRunAt ?? 0) > previous);
+/** Waits as long as a routine's time can take to arrive; `f.until` gives up after ten seconds. */
+const within = async <T,>(read: () => Promise<T>, done: (value: T) => boolean, ms = 90_000) => {
+  let value = await read();
+  for (let waited = 0; waited < ms && !done(value); waited += 500) { await Bun.sleep(500); value = await read(); }
+  return value;
+};
+/** The next minute that starts at least five seconds from now, as a time of day in the Host's own zone. */
+const nextMinute = (zone: string) => { const at = Math.ceil((Date.now() + 5_000) / 60_000) * 60_000, [hour, minute] = clock(at, zone).split(":"); return { at, time: `${hour}:${minute}` }; };
+
+test("PM-23 turning the evening wrap-up on makes one schedule at 21:00 bound to the Main chat, with the person's consent, beside the note's and apart from it; a city and a missing default model are refused", async () => {
+  await fixture(async f => {
+    await useDeepSeek(f);
+    // Both routines are listed, the note first, each off and with its own time.
+    expect((await routines(f)).map(row => [row.kind, row.name, row.enabled, row.time])).toEqual([["morning-note", "Morning note", false, "07:30"], ["evening-wrap-up", "Evening wrap-up", false, "21:00"]]);
+    expect(await wrapRow(f)).toMatchObject({ city: null, language: "en", scheduleId: null, nextFireAt: null, lastRunAt: null });
+    expect(await schedules(f)).toEqual([]);
+    const before = Date.now();
+    const turned = await wrapOn(f);
+    expect(turned).toMatchObject({ kind: "evening-wrap-up", enabled: true, time: "21:00", city: null, language: "en", lastRunAt: null, lastOutcome: null });
+    expect(turned.nextFireAt).toBeGreaterThan(before);
+    expect(turned.nextFireAt - before).toBeLessThanOrEqual(86_400_000 + 60_000);
+    expect(clock(turned.nextFireAt, turned.timeZone)).toBe("21:00");
+    const main = (await f.json<any>(`/api/conversations/${turned.conversationId}`)).summary;
+    expect(main.mainChat).toBe(true);
+    const [schedule] = await schedules(f);
+    expect(schedule).toMatchObject({ id: turned.scheduleId, name: "Evening wrap-up", state: "active", conversationId: main.id, recurrence: { type: "daily", hour: 21, minute: 0, timeZone: turned.timeZone } });
+    expect(schedule.prompt).toContain("evening wrap-up");
+    expect(consent(f, turned.scheduleId)).toBe("allow");
+    // Turning it on again changes nothing; the note turned on too is a second schedule in the same Main chat.
+    expect(await wrapOn(f)).toMatchObject({ scheduleId: turned.scheduleId, conversationId: turned.conversationId });
+    const noted = await turnOn(f);
+    expect(noted).toMatchObject({ kind: "morning-note", conversationId: turned.conversationId });
+    expect(noted.scheduleId).not.toBe(turned.scheduleId);
+    expect(await schedules(f)).toHaveLength(2);
+    // Its time and language are its own, and the note keeps its.
+    const changed = await wrapOn(f, { time: "22:15", language: "zh-Hans" });
+    expect(clock(changed.nextFireAt, changed.timeZone)).toBe("22:15");
+    expect((await schedules(f)).find(row => row.id === turned.scheduleId)!.prompt).toContain("Simplified Chinese");
+    expect(await note(f)).toMatchObject({ time: "07:30", city: "Portland", language: "en" });
+    // A restart keeps both.
+    await f.restart();
+    expect((await routines(f)).map(row => [row.kind, row.enabled, row.time, row.language])).toEqual([["morning-note", true, "07:30", "en"], ["evening-wrap-up", true, "22:15", "zh-Hans"]]);
+    expect(await schedules(f)).toHaveLength(2);
+    // A city is not a field it has, and the refusal changes nothing.
+    const refusedCity = await f.api("/api/routines/evening-wrap-up", "PUT", { city: "Portland" });
+    expect(refusedCity.status).toBe(400);
+    expect(await refusedCity.text()).toContain("enabled, time and language");
+    expect(await wrapRow(f)).toMatchObject({ city: null, time: "22:15" });
+  }, on, alone);
+  // With no default model there is nothing to write it with, and nothing is made.
+  await fixture(async f => {
+    const refusedOn = await f.api("/api/routines/evening-wrap-up", "PUT", { enabled: true });
+    expect(refusedOn.status).toBe(400);
+    expect(await refusedOn.text()).toContain("default model");
+    expect(await schedules(f)).toEqual([]);
+    expect((await wrapRow(f)).enabled).toBe(false);
+  }, on, alone);
+}, 90_000);
+
+test("PM-24 Send one now writes the wrap-up in the Main chat as the agent's own message, named for it, unread, with an Inbox entry titled for it; the request has the wrap-up's wording and language, not the note's", async () => {
+  await fixture(async f => {
+    const { requests } = await useDeepSeek(f);
+    const turned = await wrapOn(f);
+    await wrapNow(f);
+    const done = await wrapWrote(f);
+    expect(done).toMatchObject({ lastOutcome: "succeeded", lastError: null, enabled: true, waiting: false });
+    // The next one is still tonight's, not another one now.
+    expect(done.nextFireAt).toBe(turned.nextFireAt);
+    expect(requests).toHaveLength(1);
+    const main = (await mainChat(f))!;
+    expect(main).toMatchObject({ unread: true, busy: false });
+    const view = await f.json<any>(`/api/conversations/${main.id}`);
+    const sent = view.blocks.filter((block: any) => block.kind.type === "userText");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].kind.schedule).toBe("Evening wrap-up");
+    expect(view.blocks.filter((block: any) => block.kind.type === "agentContent").at(-1).kind.items.map((item: any) => item.text).join(" ")).toContain(reply);
+    // The Inbox says "Evening wrap-up" (and 晚间回顾) and leads to the Main chat.
+    const [notice] = (await notices(f)).filter(item => item.tag === `conversation-${main.id}`);
+    expect(notice.title).toEqual({ en: "Evening wrap-up", "zh-Hans": "晚间回顾" });
+    expect(notice.body.en).toBe(reply);
+    expect(notice.targetUrl).toBe(`/#/c/${main.id}`);
+    // What the agent was asked: the wrap-up's own words and the rules, nothing of the note's and no weather.
+    const asked = said(requests[0]);
+    for (const text of ["evening wrap-up", "in English", "What got done today", "due tomorrow or are overdue", "Never make up a fact", "don't send anything anywhere"]) expect(asked).toContain(text);
+    for (const text of ["good-morning", "weather"]) expect(asked).not.toContain(text);
+    // In Chinese when the person's page is.
+    await wrapOn(f, { language: "zh-Hans" });
+    await wrapNow(f);
+    expect((await wrapWrote(f, done.lastRunAt)).lastOutcome).toBe("succeeded");
+    expect(requests).toHaveLength(2);
+    expect(said(requests[1])).toContain("in Simplified Chinese");
+  }, on, alone);
+}, 90_000);
+
+test("PM-25 the wrap-up's switch allows only the goals read it needs, which the note's switch also allows with two more; the todo list and the scheduled tasks are read with no card; a rule of the person's own is kept", async () => {
+  const plans = `const out = {}; const reads = { todos: () => ox.todo.list({ purpose: "List todos" }), tasks: () => ox.schedule.list({ purpose: "List tasks" }), goals: () => ox.goal.list({ purpose: "List goals" }) }; `
+    + `for (const [name, run] of Object.entries(reads)) { try { await run(); out[name] = "read"; } catch (error) { out[name] = "ERROR " + String(error && error.message ? error.message : error).slice(0, 120); } } return out;`;
+  const stored = (f: Fixture) => Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state")).stored().actions;
+  const reads = ["ox.goal.list", "ox.feed.list", "ox.idea.list"];
+  const asked = async (f: Fixture, rule?: Record<string, "allow" | "ask" | "block">) => {
+    const requests: any[] = [];
+    f.on(deepseekChat, hit => { const request = JSON.parse(hit.body); requests.push(request); return request.messages.at(-1).role === "tool" ? completions(reply) : callTool("execute", { purpose: "Look at what got done today", source: plans }); });
+    expect((await f.api("/api/settings/providers/deepseek/key", "PUT", { key: "sk-test-abcd1234" })).status).toBe(200);
+    const model = (await f.json<any>("/api/settings")).providers.find((entry: any) => entry.id === "deepseek").models[0].id as string;
+    await f.json("/api/settings/default-model", "PUT", { provider: "deepseek", modelId: model });
+    for (const [action, policy] of Object.entries(rule ?? {})) await Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state")).set(action, policy);
+    return requests;
+  };
+  const found = (requests: any[]) => JSON.parse(String(requests.at(-1)?.messages.at(-1).content).replace(/^[^{]*/, "").replace(/[^}]*$/, "")) as Record<string, string>;
+  const policy = (f: Fixture) => Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state"));
+  await fixture(async f => {
+    const requests = await asked(f);
+    expect(reads.map(read => stored(f)[read])).toEqual([undefined, undefined, undefined]);
+    // The wrap-up's switch allows the goals read it needs, and not the Feed or Ideas the note reads.
+    await wrapOn(f);
+    expect(reads.map(read => stored(f)[read])).toEqual(["allow", undefined, undefined]);
+    // Nothing that writes is allowed, and the list of scheduled tasks and the todos need no rule at all.
+    expect(Object.keys(stored(f)).filter(action => /create|update|delete|publish|remember|propose|capture|todo|schedule\.list/.test(action))).toEqual([]);
+    // Its run reads the todos, the scheduled tasks and the goals with no card.
+    await wrapNow(f);
+    expect(await wrapWrote(f)).toMatchObject({ lastOutcome: "succeeded", lastError: null });
+    expect(found(requests)).toEqual({ todos: "read", tasks: "read", goals: "read" });
+    // The allow removed: a restart gives it back, and still only that one.
+    await policy(f).set("ox.goal.list", undefined);
+    await f.restart();
+    expect(reads.map(read => stored(f)[read])).toEqual(["allow", undefined, undefined]);
+    // The note's switch adds its two.
+    await turnOn(f);
+    expect(reads.map(read => stored(f)[read])).toEqual(["allow", "allow", "allow"]);
+    // With the wrap-up off the note's three come back after a restart, and with the note off too nothing does.
+    await f.json("/api/routines/evening-wrap-up", "PUT", { enabled: false });
+    for (const read of reads) await policy(f).set(read, undefined);
+    await f.restart();
+    expect(reads.map(read => stored(f)[read])).toEqual(["allow", "allow", "allow"]);
+    await f.json("/api/routines/morning-note", "PUT", { enabled: false });
+    for (const read of reads) await policy(f).set(read, undefined);
+    await f.restart();
+    expect(reads.map(read => stored(f)[read])).toEqual([undefined, undefined, undefined]);
+  }, { ...on, OPENOX_PROACTIVE_AGENT: "1" }, alone);
+  // A rule of their own for the goals is kept (here Block); the wrap-up goes on without it and still reads the rest.
+  await fixture(async f => {
+    const requests = await asked(f, { "ox.goal.list": "block" });
+    await wrapOn(f);
+    expect(reads.map(read => stored(f)[read])).toEqual(["block", undefined, undefined]);
+    await wrapNow(f);
+    expect(await wrapWrote(f)).toMatchObject({ lastOutcome: "succeeded" });
+    expect(found(requests)).toMatchObject({ todos: "read", tasks: "read", goals: expect.stringContaining("ERROR") });
+  }, { ...on, OPENOX_PROACTIVE_AGENT: "1" }, alone);
+}, 90_000);
+
+test("PM-26 a Main chat in use makes the wrap-up wait and try again, not fail; a day's wrap-up is given up, saying so once and in its own words, if the chat stays in use", async () => {
+  await fixture(async f => {
+    const { requests, say } = await useDeepSeek(f);
+    const main = { id: (await wrapOn(f)).conversationId as number };
+    say(held);
+    await f.json(`/api/conversations/${main.id}/messages`, "POST", { text: "Tell me a long story" });
+    await f.until(() => mainChat(f), value => !!value?.busy);
+    await wrapNow(f);
+    expect(await f.until(() => wrapRow(f), value => value.waiting === true)).toMatchObject({ lastRunAt: null, lastOutcome: null, enabled: true });
+    expect(requests).toHaveLength(1);
+    say(() => completions(reply));
+    await f.json(`/api/conversations/${main.id}/stop`, "POST", {});
+    expect(await wrapWrote(f)).toMatchObject({ lastOutcome: "succeeded", waiting: false });
+    expect(requests).toHaveLength(2);
+    expect(said(requests[1])).toContain("evening wrap-up");
+  }, on, alone);
+  await fixture(async f => {
+    const { requests, say } = await useDeepSeek(f);
+    const turned = await wrapOn(f);
+    say(held);
+    await f.json(`/api/conversations/${turned.conversationId}/messages`, "POST", { text: "Tell me a long story" });
+    await f.until(() => mainChat(f), value => !!value?.busy);
+    await wrapNow(f);
+    const gaveUp = await f.until(async () => ({ row: await wrapRow(f), told: (await notices(f)).filter(item => item.tag === "routine-evening-wrap-up") }), value => value.told.length > 0);
+    expect(gaveUp.row).toMatchObject({ lastRunAt: null, lastOutcome: null, enabled: true, waiting: false });
+    expect(gaveUp.row.nextFireAt).toBe(turned.nextFireAt);
+    expect(gaveUp.told).toHaveLength(1);
+    expect(gaveUp.told[0].title).toEqual({ en: "Evening wrap-up", "zh-Hans": "晚间回顾" });
+    expect(gaveUp.told[0].body.en).toBe("Tonight's wrap-up wasn't written: your Main chat was in use. It will try again tomorrow evening.");
+    expect(gaveUp.told[0].body["zh-Hans"]).toBe("今晚的回顾没能写：你的主聊天一直在使用。明天晚上会再试。");
+    expect(requests).toHaveLength(1);
+    await Bun.sleep(600);
+    expect((await notices(f)).filter(item => item.tag === "routine-evening-wrap-up")).toHaveLength(1);
+    // The note's own notice is not this one.
+    expect((await notices(f)).filter(item => item.tag === "routine-morning-note")).toHaveLength(0);
+    await f.json(`/api/conversations/${turned.conversationId}/stop`, "POST", {});
+  }, on, alone);
+}, 120_000);
+
+test("PM-27 at its time the wrap-up is written; one the Host did not write when it was due (a Mac that slept) is skipped quietly, never written hours later, and the note is not skipped", async () => {
+  await fixture(async f => {
+    const { requests } = await useDeepSeek(f);
+    const { at, time } = nextMinute((await wrapRow(f)).timeZone);
+    await wrapOn(f, { time });
+    expect(requests).toHaveLength(0);
+    const done = await within(() => wrapRow(f), value => !!value.lastOutcome);
+    expect(done.lastOutcome).toBe("succeeded");
+    expect(requests).toHaveLength(1);
+    expect(done.lastRunAt).toBeGreaterThanOrEqual(at);
+    expect(done.nextFireAt - at).toBe(86_400_000);
+  }, on, alone);
+  // A limit of nothing makes a wrap-up that was not written the moment it was due too late, which is what a Mac that slept through the evening finds when it wakes.
+  await fixture(async f => {
+    const { requests } = await useDeepSeek(f);
+    const { at, time } = nextMinute((await wrapRow(f)).timeZone);
+    await wrapOn(f, { time });
+    await turnOn(f, { time });
+    // The note is due at the same moment and is written; the wrap-up is looked at in the same pass.
+    expect((await within(() => note(f), value => !!value.lastOutcome)).lastOutcome).toBe("succeeded");
+    await Bun.sleep(1_500);
+    const skipped = await wrapRow(f);
+    expect(skipped).toMatchObject({ enabled: true, lastRunAt: null, lastOutcome: null, lastError: null, waiting: false });
+    expect(skipped.nextFireAt - at).toBe(86_400_000);
+    expect(requests).toHaveLength(1);
+    expect(said(requests[0])).toContain("good-morning note");
+    expect((await notices(f)).filter(item => /wrap-up/.test(String(item.tag)))).toEqual([]);
+    expect(f.host.logs.snapshot().some(row => row.category === "schedules" && row.message.includes("routine evening-wrap-up skipped: too late"))).toBe(true);
+    expect(problems(f)).toEqual([]);
+  }, { ...on, OPENOX_ROUTINE_LATE_MS: "0" }, alone);
+}, 240_000);
+
+test("PM-28 the two routines do not touch each other: the note's three failures stop only the note, and turning one off or deleting its schedule leaves the other on", async () => {
+  await fixture(async f => {
+    const { say } = await useDeepSeek(f);
+    await turnOn(f);
+    const wrap = await wrapOn(f);
+    say(refused);
+    let previous = 0;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await runNow(f);
+      const failed = await wrote(f, previous);
+      previous = failed.lastRunAt;
+      expect(failed.lastOutcome).toBe("failed");
+      expect(failed.enabled).toBe(attempt < 3);
+    }
+    // The wrap-up never ran and is on; one failure of its own does not stop it either.
+    expect(await wrapRow(f)).toMatchObject({ enabled: true, lastRunAt: null });
+    await wrapNow(f);
+    expect(await wrapWrote(f)).toMatchObject({ lastOutcome: "failed", enabled: true });
+    // Mended: the note on again; the wrap-up off leaves the note on, and deleting the note's schedule leaves the wrap-up as it was.
+    say(() => completions(reply));
+    expect((await turnOn(f)).enabled).toBe(true);
+    expect((await wrapOn(f, { enabled: false })).enabled).toBe(false);
+    expect(await note(f)).toMatchObject({ enabled: true });
+    expect((await wrapOn(f)).enabled).toBe(true);
+    await f.json(`/api/schedules/${(await note(f)).scheduleId}`, "DELETE");
+    expect(await note(f)).toMatchObject({ enabled: false, scheduleId: null });
+    expect(await wrapRow(f)).toMatchObject({ enabled: true, scheduleId: wrap.scheduleId });
+    expect(await schedules(f)).toHaveLength(1);
+  }, on, alone);
+}, 120_000);
+
 // Decision 0097: a task that finishes by itself leaves one line in the Main chat (FL-01–FL-07, Host). The line is read the way a client reads it, in the Main chat's view.
 const lineSwitch = async (f: Fixture) => (await f.json<any>("/api/routines")).finishedLine as { enabled: boolean } | undefined;
 const turnLine = (f: Fixture, enabled = true) => f.json<any>("/api/routines/finished-line", "PUT", { enabled });
@@ -632,10 +889,11 @@ test("FL-02 with the gate on the switch is off until the person turns it on: a t
   await fixture(async f => {
     await useDeepSeek(f);
     const main = await mainID(f);
-    // The note's row is first and as it was; the switch is beside it, off.
+    // The note's row is first and as it was; the wrap-up's is second, off; the switch is beside them, off.
     const listed = await f.json<any>("/api/routines");
-    expect(listed.routines).toHaveLength(1);
+    expect(listed.routines).toHaveLength(2);
     expect(listed.routines[0]).toMatchObject({ kind: "morning-note", enabled: false });
+    expect(listed.routines[1]).toMatchObject({ kind: "evening-wrap-up", enabled: false });
     expect(listed.finishedLine).toEqual({ enabled: false });
     const id = await scheduled(f, "Check the tide table");
     const ran = await ranNow(f, id);

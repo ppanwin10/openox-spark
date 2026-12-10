@@ -8,8 +8,8 @@ import { FunctionApprovals } from "./skills-approval";
 import { attentionTitle, preview, replyStart } from "../notifications";
 import { alwaysOnEnabled, assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, followThroughUntilDoneEnabled, goalSoftBudgetEnabled, macUnlockEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
 import { isDesktopKey } from "../computer";
-import { finishedLineWindowMs, proactiveMessagesEnabled, remoteAccessScreenEnabled, routinePatienceMs, routineRetryMs } from "../config";
-import { defaultRoutineTime, morningNotePrompt, parseTime, routineId, routineKindOf, routineKinds, routineName, skippedNotice, timeOf, validCity, type RoutineKind, type RoutineLanguage } from "./routines";
+import { finishedLineWindowMs, proactiveMessagesEnabled, remoteAccessScreenEnabled, routineLateMs, routinePatienceMs, routineRetryMs } from "../config";
+import { defaultRoutineTimes, parseTime, routineFields, routineId, routineKindOf, routineKinds, routineName, routinePrompt, routineReads, skippedNotice, skippedWhenLate, timeOf, validCity, type RoutineKind, type RoutineLanguage } from "./routines";
 import { FollowThroughRuns, noticeBody, sameAskedStep, type AskedStep, type Blocker, type FollowNotice } from "./follow-through";
 import { Approvals } from "./approvals";
 import { isObject, same } from "./services/support";
@@ -240,19 +240,19 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   const postponed = new Map<string, number>();
   const live = (schedule: Schedule | undefined) => !!schedule && (schedule.state === "active" || schedule.state === "running");
   /** Turning a task on from the person's own page is their consent for it to run by itself, unless they have made a rule of their own for it. */
-  const routineReads = ["ox.goal.list", "ox.feed.list", "ox.idea.list"];
   const consent = async (id: string) => {
     const action = `ox.schedule.execute:${id}`;
     if (permissions.stored().actions[action] === undefined) await permissions.set(action, "allow");
-    // Decision 0094: the note's switch is also consent for what the note reads: the person's goals, Feed and Ideas, read only and shared with their selected model, so nobody is asked at 07:30.
+    // Decision 0094: the routine's switch is also consent for what it reads (the note's goals, Feed and Ideas; decision 0102: the wrap-up's list of scheduled tasks too), read only and shared with their selected model, so nobody is asked at 07:30.
     // The person's own rule for any of them is kept; nothing that writes is allowed.
-    if (routineKindOf(profileId(), id)) for (const read of routineReads) if (permissions.stored().actions[read] === undefined) await permissions.set(read, "allow");
+    const kind = routineKindOf(profileId(), id);
+    if (kind) for (const read of routineReads[kind]) if (permissions.stored().actions[read] === undefined) await permissions.set(read, "allow");
   };
   const routineRow = (kind: RoutineKind) => {
     const id = routineId(profileId(), kind), schedule = store.get(id), chosen = context.settings().routines?.[kind] ?? {};
     const daily = schedule?.recurrence.type === "daily" ? schedule.recurrence : undefined, enabled = live(schedule);
-    return { kind, name: routineName[kind], enabled, time: daily ? timeOf(daily.hour, daily.minute) : chosen.time ?? defaultRoutineTime, timeZone: daily?.timeZone ?? hostTimeZone(),
-      city: chosen.city ?? null, language: chosen.language ?? "en", scheduleId: schedule?.id ?? null, conversationId: schedule?.conversationId ?? null,
+    return { kind, name: routineName[kind], enabled, time: daily ? timeOf(daily.hour, daily.minute) : chosen.time ?? defaultRoutineTimes[kind], timeZone: daily?.timeZone ?? hostTimeZone(),
+      city: ("city" in chosen ? chosen.city : undefined) ?? null, language: chosen.language ?? "en", scheduleId: schedule?.id ?? null, conversationId: schedule?.conversationId ?? null,
       nextFireAt: enabled ? schedule!.nextFireAt : null, lastRunAt: schedule?.lastRunAt ?? null, lastOutcome: schedule?.lastOutcome?.kind ?? null,
       lastError: schedule?.lastOutcome?.kind === "failed" ? schedule.lastOutcome.message : null, waiting: enabled && postponed.has(id) };
   };
@@ -277,29 +277,30 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     }
   }
   async function putRoutine(kind: RoutineKind, body: Record<string, unknown>) {
-    if (!isObject(body) || Object.keys(body).some(key => !["enabled", "time", "city", "language"].includes(key)) || body.enabled !== undefined && typeof body.enabled !== "boolean") {
-      throw new HTTPError(400, "Send enabled, time, city and language.");
+    const fields = routineFields[kind];
+    if (!isObject(body) || Object.keys(body).some(key => !fields.includes(key)) || body.enabled !== undefined && typeof body.enabled !== "boolean") {
+      throw new HTTPError(400, `Send ${fields.slice(0, -1).join(", ")} and ${fields.at(-1)}.`);
     }
     if (body.time !== undefined && !parseTime(body.time)) throw new HTTPError(400, "Choose a time such as 07:30.");
     if (body.city !== undefined && body.city !== null && body.city !== "" && !validCity(body.city)) throw new HTTPError(400, "Enter a place name, such as Portland or Lisbon, Portugal.");
     if (body.language !== undefined && body.language !== "en" && body.language !== "zh-Hans") throw new HTTPError(400, "Choose English or Chinese.");
-    const id = routineId(profileId(), kind), current = store.get(id), previous = context.settings().routines?.[kind] ?? {}, chosen = { ...previous };
+    const id = routineId(profileId(), kind), current = store.get(id), previous: { city?: string; language?: RoutineLanguage; time?: string; enabledAt?: number } = context.settings().routines?.[kind] ?? {}, chosen = { ...previous };
     // The time the page shows is the schedule's own (the Scheduled page can change it too), so that is what a change is measured against.
-    const shown = current?.recurrence.type === "daily" ? timeOf(current.recurrence.hour, current.recurrence.minute) : previous.time ?? defaultRoutineTime;
+    const shown = current?.recurrence.type === "daily" ? timeOf(current.recurrence.hour, current.recurrence.minute) : previous.time ?? defaultRoutineTimes[kind];
     if (current?.recurrence.type === "daily") chosen.time = shown;
     if (body.time !== undefined) chosen.time = body.time as string;
     if (body.city !== undefined) { const city = typeof body.city === "string" ? body.city.trim() : ""; if (city) chosen.city = city; else delete chosen.city; }
     if (body.language !== undefined) chosen.language = body.language as RoutineLanguage;
     const enabled = typeof body.enabled === "boolean" ? body.enabled : live(current);
     const timeChanged = body.time !== undefined && body.time !== shown, promptChanged = (chosen.city ?? null) !== (previous.city ?? null) || (chosen.language ?? "en") !== (previous.language ?? "en");
-    const at = parseTime(chosen.time ?? defaultRoutineTime)!;
+    const at = parseTime(chosen.time ?? defaultRoutineTimes[kind])!;
     const recurrence: Recurrence = { type: "daily", hour: at.hour, minute: at.minute, timeZone: hostTimeZone() };
-    const prompt = morningNotePrompt({ ...chosen.city ? { city: chosen.city } : {}, language: chosen.language ?? "en" });
+    const prompt = routinePrompt(kind, { ...chosen.city ? { city: chosen.city } : {}, language: chosen.language ?? "en" });
     if (!current && !enabled) { await context.updateSettings({ routines: { ...context.settings().routines, [kind]: chosen } }); return; }
     if (!current) {
-      // The note is the agent's own message in the Main chat, made here if it does not exist yet.
+      // The routine is the agent's own message in the Main chat, made here if it does not exist yet.
       const choice = context.defaultModel(), main = await context.profile().mainConversation(choice ? { createWith: choice } : {});
-      if (main.id === null) throw new HTTPError(400, "Choose a default model in Settings so the note can be written.");
+      if (main.id === null) throw new HTTPError(400, `Choose a default model in Settings so the ${kind === "evening-wrap-up" ? "wrap-up" : "note"} can be written.`);
       await store.create({ name: routineName[kind], prompt, services: [], condition: null, deadline: null, conversationId: main.id, recurrence }, Date.now(), { key: `routine:${kind}:${crypto.randomUUID()}`, enabled: true, id });
       postponed.delete(id);
       chosen.enabledAt = Date.now();
@@ -588,6 +589,13 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       const waiting = store.get(due.id) ?? due;
       // Decision 0094: a routine whose chat is in use waits and tries again, and gives the day up after an hour, saying so once.
       const routine = proactiveMessagesEnabled() ? routineKindOf(profileId(), due.id) : undefined;
+      // Decision 0102: a wrap-up the Host did not write when it was due (the Mac slept through the evening) is not written hours later; it moves on to its next evening, quietly.
+      if (routine && skippedWhenLate(routine) && waiting.nextFireAt !== null && Date.now() - waiting.nextFireAt >= routineLateMs()) {
+        postponed.delete(due.id);
+        await store.defer(due.id, Date.now()).catch(log);
+        context.logs.info("schedules", `routine ${routine} skipped: too late (it was due ${new Date(waiting.nextFireAt).toISOString()})`);
+        continue;
+      }
       if (routine && waiting.conversationId !== null && (context.profile().busy(waiting.conversationId) || runs.has(waiting.conversationId))) {
         const first = postponed.get(due.id) ?? Date.now();
         postponed.set(due.id, first);
