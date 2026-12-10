@@ -57,6 +57,14 @@ export interface VMContext {
   relayWork?(request: Request, conversationId: number | null): void;
   /** Decision 0084: a chat the agent starts, or a check made for a chat, starts as the chat it comes from is. */
   relayInherit?(from: number, to: number): void;
+  /** Decision 0084: the chat a relay-written task runs in is relay work, and a check chat that is over no longer needs its mark. */
+  relayMark?(conversationId: number): void;
+  relayForget?(conversationId: number): void;
+  /** Decision 0084: a task the relay wrote or changed (`relayTouch` for a request, `relayAuthor` for a relay chat's agent): what it starts is relay work; a person's edit or delete at home ends that. */
+  relayTouch?(request: Request, taskId: string): boolean;
+  relayAuthor?(taskId: string): void;
+  relayAuthored?(taskId: string): boolean;
+  relayClear?(taskId: string): void;
   /** Decision 0057: a follow-through's step as a hidden-prompt turn in the user's chat, with the rules of the user's own turn. */
   continueChat?(id: number, text: string, options: { title: string }): ReturnType<LinuxProfile["send"]>;
   /** Decision 0057: a message from the Host in a chat (a follow-through is blocked or ended); shown, not part of the model's context. */

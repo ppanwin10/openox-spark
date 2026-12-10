@@ -18,7 +18,7 @@ export interface HostSettings {
   providerDeviceId?: string;
   quietDiscovery?: boolean;
   /** Decision 0094: what the person chose for each routine of the agent's own messages (the schedule itself holds the time). */
-  routines?: { "morning-note"?: { city?: string; language?: "en" | "zh-Hans"; time?: string } };
+  routines?: { "morning-note"?: { city?: string; language?: "en" | "zh-Hans"; time?: string; enabledAt?: number } };
   /** Rich pages: the speech voice Read aloud uses (a media-service voice id). */
   speechVoice?: string | null;
   /** Decision 0049: paired devices may see and control this computer's screen; turned on at the Host computer. */

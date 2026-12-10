@@ -232,8 +232,6 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   const profileId = () => context.settings().profile.id;
   /** The routines whose chat was in use at their time, by when they first waited. */
   const postponed = new Map<string, number>();
-  /** When the person last turned each routine on, since this Host started: three failures in a row stop a routine only if they came after it. */
-  const enabledSince = new Map<string, number>();
   const live = (schedule: Schedule | undefined) => !!schedule && (schedule.state === "active" || schedule.state === "running");
   /** Turning a task on from the person's own page is their consent for it to run by itself, unless they have made a rule of their own for it. */
   const routineReads = ["ox.goal.list", "ox.feed.list", "ox.idea.list"];
@@ -298,7 +296,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       if (main.id === null) throw new HTTPError(400, "Choose a default model in Settings so the note can be written.");
       await store.create({ name: routineName[kind], prompt, services: [], condition: null, deadline: null, conversationId: main.id, recurrence }, Date.now(), { key: `routine:${kind}:${crypto.randomUUID()}`, enabled: true, id });
       postponed.delete(id);
-      enabledSince.set(id, Date.now());
+      chosen.enabledAt = Date.now();
     } else {
       // Only what changed is written: a time or words the person set on the Scheduled page stay until Settings changes them, and a save that changes nothing leaves a wait for the chat alone.
       if (timeChanged || promptChanged) {
@@ -308,7 +306,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       if (live(store.get(id)) !== enabled) {
         await store.setEnabled(id, enabled, Date.now());
         postponed.delete(id);
-        if (enabled) enabledSince.set(id, Date.now());
+        // Three failures in a row stop a routine only if they came after the person last turned it on; that time is kept with its settings, so a restart does not forget it.
+        if (enabled) chosen.enabledAt = Date.now();
       }
     }
     if (enabled) await consent(id);
@@ -433,8 +432,9 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     const model = summary.model ?? context.defaultModel();
     if (!model) return { outcome: failed("Choose a default model in Settings so this follow-through can check."), conversationId: chat };
     const conversationId = await profile.create(model, { temporary: true });
-    // Decision 0084: a check made for a relay chat's follow-through is relay work, so it can't look at the screen on the relay's behalf.
+    // Decision 0084: a check made for a relay chat's follow-through, or for one the relay wrote, is relay work, so it can't look at the screen on the relay's behalf.
     context.relayInherit?.(chat, conversationId);
+    if (context.relayAuthored?.(schedule.id)) context.relayMark?.(conversationId);
     const run = follows.begin(conversationId, { schedule: schedule.id, chat, phase: "check" }), state = { met: false };
     let outcome: Awaited<ReturnType<typeof settled>>;
     try {
@@ -445,6 +445,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     } finally {
       runs.delete(conversationId);
       follows.end(conversationId, run);
+      context.relayForget?.(conversationId);
       await profile.remove(conversationId).catch(log);
     }
     if (run.computer) await store.followUpdate(schedule.id, { computer: true });
@@ -472,6 +473,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       await store.finishing(schedule.id, token, true);
       while (live() && profile.busy(chat)) await Bun.sleep(1_000);
       if (!live()) return;
+      // Decision 0084: the step of a follow-through the relay wrote is relay work in the person's chat, however the chat has been marked since.
+      if (context.relayAuthored?.(schedule.id)) context.relayMark?.(chat);
       const asked = followThroughUntilDoneEnabled() ? store.get(schedule.id)?.followThrough?.asked : undefined;
       const run = follows.begin(chat, { schedule: schedule.id, chat, phase: "final", token, ...asked ? { asked } : {} });
       let result: Awaited<ReturnType<VMContext["submit"]>>;
@@ -541,6 +544,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         await profile.rename(conversationId, schedule.name);
       }
       if (active) active.conversationId = conversationId;
+      // Decision 0084: what a task the relay wrote runs in is relay work, so what it starts is too and none of it can use the computer.
+      if (context.relayAuthored?.(schedule.id)) context.relayMark?.(conversationId);
       const current = store.get(schedule.id);
       if (closed || current?.state !== "running" || current.token !== token) return { outcome: { kind: "cancelled" }, conversationId };
       try { await store.bind(schedule.id, token, conversationId); } catch { return { outcome: { kind: "cancelled" }, conversationId }; }
@@ -599,7 +604,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       context.logs.info("schedules", `run id=${due.id} conversation=${conversationId ?? "none"} outcome=${outcome.kind}`);
       // Decision 0094: one note that failed or was stopped does not turn the routine off; it tries again tomorrow, unless the last three since the person turned it on all failed.
       // A routine the person paused meanwhile stays paused.
-      const since = enabledSince.get(due.id) ?? 0, recent = (store.get(due.id)?.runs ?? []).filter(run => run.at >= since).slice(0, 3);
+      const since = (routine ? context.settings().routines?.[routine]?.enabledAt : undefined) ?? 0, recent = (store.get(due.id)?.runs ?? []).filter(run => run.at >= since).slice(0, 3);
       if (routine && mine && outcome.kind !== "succeeded" && store.get(due.id)?.state === "paused" && !(recent.length === 3 && recent.every(run => run.outcome === "failed"))) await store.setEnabled(due.id, true, Date.now()).catch(log);
       const recorded = store.get(due.id);
       if (following(recorded) && outcome.kind === "failed") { await tell(recorded!, { kind: "failed", message: outcome.message }); continue; }
@@ -759,6 +764,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         const { schedule } = await store.create({ name: input.name, prompt: input.prompt, services: input.services ?? [], condition, deadline,
           conversationId: input.conversation === "current" ? call.conversationId : null, recurrence,
           ...(followThrough ? { followThrough: { computer: usedComputer, blocked: null, finishing: false, ...asked ? { asked } : {} } } : {}) }, Date.now());
+        // Decision 0084: a task a relay chat's agent writes starts relay work whenever it runs.
+        if (context.relayOrigin?.(call.conversationId)) context.relayAuthor?.(schedule.id);
         if (followThrough) await permissions.set(`ox.schedule.execute:${schedule.id}`, "allow");
         // A one-time follow-up the user asked for in this chat carries consent for that single run, as creating a Goal watch does.
         if (assistantVoiceEnabled() && recurrence.type === "once" && input.conversation === "current" && !input.services?.length && condition === null)
@@ -948,6 +955,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
             }
             const created = await store.create({ ...edit, services: [], conversationId: null, ...(space ? { space } : {}) }, Date.now(),
               { key: request.headers.get("idempotency-key") ?? "", enabled: body.enabled === true });
+            // Decision 0084: a task written through the relay starts relay work whenever it runs.
+            context.relayTouch?.(request, created.schedule.id);
             // Decision 0094: turning a task on from the person's own page is their consent for it to run by itself.
             if (proactiveMessagesEnabled() && body.enabled === true) await consent(created.schedule.id);
             context.logs.info("schedules", `create id=${created.schedule.id} replayed=${created.replayed} by=web`);
@@ -982,7 +991,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
             const updated = await store.setEnabled(id, body.enabled, Date.now());
             // Decision 0094: a task switched on or off by the person starts any wait for its chat afresh; a routine's failures count from now.
             postponed.delete(id);
-            if (body.enabled && routineKindOf(profileId(), id)) enabledSince.set(id, Date.now());
+            const turnedOn = body.enabled ? routineKindOf(profileId(), id) : undefined;
+            if (turnedOn) await context.updateSettings({ routines: { ...context.settings().routines, [turnedOn]: { ...context.settings().routines?.[turnedOn], enabledAt: Date.now() } } });
             if (proactiveMessagesEnabled() && body.enabled) await consent(id);
             context.logs.info("schedules", `enable id=${id} enabled=${body.enabled} by=web`);
             void refresh();
@@ -990,7 +1000,10 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
           }
           if (parts.length === 1 && request.method === "PATCH") {
             relayed();
+            // The person's own edit at home makes the task theirs again; one through the relay makes what it starts relay work.
+            const viaRelay = context.relayTouch?.(request, id) === true;
             const updated = await store.update(id, editOf(await payload<Record<string, unknown>>(request)), Date.now());
+            if (!viaRelay) context.relayClear?.(id);
             postponed.delete(id);
             context.logs.info("schedules", `edit id=${id} frequency=${updated.recurrence.type} conditional=${updated.condition !== null} by=web`);
             void refresh();
@@ -999,6 +1012,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
           if (parts.length === 1 && request.method === "DELETE") {
             owned(id);
             await store.delete(id);
+            context.relayClear?.(id);
             postponed.delete(id);
             context.logs.info("schedules", `delete id=${id} by=web`);
             void refresh();

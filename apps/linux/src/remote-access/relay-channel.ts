@@ -14,6 +14,8 @@ export type RelayChannel = { socket: string; port: number; hostname: string; pol
 const headerWait = 3_000;
 
 export async function startRelayChannel(host: Host, options: { directory: string; hostname: string; tls: { cert: string; key: string }; unauthenticatedPerMinute?: number; pairingIntervalMs?: number }): Promise<RelayChannel> {
+  // A record of relay chats that cannot be read is not an empty one: with no marks, work that came through the relay could use the computer.
+  if (host.relayChats.damaged) throw new Error("The record of the chats that came through the relay is damaged, so the relay stays off until it is looked at.");
   mkdirSync(options.directory, { recursive: true, mode: 0o700 });
   chmodSync(options.directory, 0o700);
   const socket = join(options.directory, "relay.sock");

@@ -317,11 +317,11 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   const id = conversationID(parts[0]!);
   const action = parts[1];
   // Decision 0084: what the person sends through the relay (a message, an answered card, an edited message run again) makes this chat's work relay work, which cannot use the computer;
-  // a message they send at home or at the computer makes it their own again. Opening, reading, renaming or stopping a chat does neither.
+  // a message they send at home or at the computer makes it their own again once it is accepted (below). Opening, reading, renaming or stopping a chat does neither. Only a chat that
+  // exists is marked, so requests for numbers that are not chats mark nothing and cannot push a real mark out.
   const relayed = requestChannels.has(request);
-  if (method === "POST" && (action === "messages" || action === "rerun" || action === "respond")) {
-    if (relayed) host.relayChats.add(id);
-    else if (action === "messages") host.relayChats.delete(id);
+  if (relayed && method === "POST" && (action === "messages" || action === "rerun" || action === "respond") && !host.relayChats.has(id) && await host.profile.summary(id).then(() => true, () => false)) {
+    host.relayChats.add(id);
   }
   if (["message-source", "reactions", "submissions"].includes(action ?? "")) return messageActionRoute(host, request, url, id, parts.slice(1), owner);
   if (method === "GET" && action === "export" && parts.length === 2) {
@@ -353,13 +353,13 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
       if (typeof body.archived === "boolean") await host.archiveConversation(id, body.archived);
       return json(await host.profile.summary(id));
     }
-    if (method === "DELETE") { await host.profile.remove(id); return json({ deleted: true }); }
+    if (method === "DELETE") { await host.profile.remove(id); host.relayChats.delete(id); return json({ deleted: true }); }
   }
   if (method === "POST" && action === "messages") {
     const timeZone = clientTimeZone(request);
     const body = await payload<{ text?: unknown; attachments?: unknown; skill?: unknown; reply?: unknown; requestId?: unknown }>(request,
       museParityEnabled() ? messageActionLimits.messageBodyBytes : undefined);
-    if (body && typeof body === "object" && (body.reply !== undefined || body.requestId !== undefined)) return messageSubmission(host, request, id, body, owner, timeZone);
+    if (body && typeof body === "object" && (body.reply !== undefined || body.requestId !== undefined)) return messageSubmission(host, request, id, body, owner, timeZone, () => { if (!relayed) host.relayChats.delete(id); });
     const text = typeof body.text === "string" ? body.text.trim() : "";
     const attachments = Array.isArray(body.attachments) ? body.attachments.filter((path): path is string => typeof path === "string").slice(0, 10) : [];
     if (body.skill !== undefined && typeof body.skill !== "string") throw new HTTPError(400, "Choose a skill");
@@ -375,6 +375,8 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
       origin = { skill: skill.name, argument: text };
     }
     host.logs.info("conversation", `send conversation=${id} characters=${text.length} attachments=${attachments.length}${origin ? ` skill=${origin.skill}` : ""}`);
+    // The message was accepted: at home it is the person's own words, and the chat is theirs again.
+    if (!relayed) host.relayChats.delete(id);
     host.submit(id, content, attachments, origin, undefined, undefined, undefined, timeZone).then(result => {
       if (result.outcome === "failed") host.logs.warning("conversation", `run failed conversation=${id}: ${result.error}`);
     }, error => host.logs.error("conversation", `run error conversation=${id}: ${error instanceof Error ? error.message : String(error)}`));

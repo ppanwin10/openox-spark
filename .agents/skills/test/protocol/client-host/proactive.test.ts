@@ -402,9 +402,24 @@ test("PM-11 a note the person stops, or one cut short by a restart, does not tur
       expect([attempt, failed.lastOutcome, failed.enabled]).toEqual([attempt, "failed", attempt < 3]);
     }
     expect((await turnOn(f)).enabled).toBe(true);
+    // The time it was turned on is kept with its settings: after a restart the failures of the earlier time still do not count.
+    const turnedOnAt = f.host.settings.routines?.["morning-note"]?.enabledAt;
+    expect(turnedOnAt).toBeGreaterThan(0);
+    await f.restart();
+    expect(f.host.settings.routines?.["morning-note"]?.enabledAt).toBe(turnedOnAt);
     await runNow(f);
     previous = (await wrote(f, previous)).lastRunAt;
     expect((await note(f))).toMatchObject({ lastOutcome: "failed", enabled: true });
+    // The same from the Scheduled page's own switch: two more failures stop it, and turning it on there starts the count afresh too.
+    for (let attempt = 2; attempt <= 3; attempt++) {
+      await runNow(f);
+      previous = (await wrote(f, previous)).lastRunAt;
+    }
+    expect(await note(f)).toMatchObject({ enabled: false });
+    expect((await f.api(`/api/schedules/${turned.scheduleId}`, "PUT", { enabled: true })).status).toBe(200);
+    await runNow(f);
+    previous = (await wrote(f, previous)).lastRunAt;
+    expect(await note(f)).toMatchObject({ lastOutcome: "failed", enabled: true });
     // Turned off by the person while a note is being written: that stays off, whatever the note's end is.
     say(held);
     await runNow(f);

@@ -7,9 +7,10 @@ import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, type Fixture } from "./fixtures/model-browser";
-import { chunk, completions } from "./fixtures/provider-fakes";
+import { chunk, completions, type Hit } from "./fixtures/provider-fakes";
 import { proxyHeader, relayCertificate } from "./fixtures/relay-tunnel";
 import { startRelayChannel, type RelayChannel } from "../../../../../apps/linux/src/remote-access/relay-channel";
+import { startRemoteAccess } from "../../../../../apps/linux/src/remote-access";
 import { RelayChats } from "../../../../../apps/linux/src/remote-access/relay-chats";
 import { relayRefused, relayRoutes } from "../../../../../apps/linux/src/remote-access/relay-list";
 import { admitRelay, relayPolicy } from "../../../../../apps/linux/src/remote-access/relay-policy";
@@ -355,11 +356,11 @@ const callTool = (name: string, args: object) => new Response(chunk({ role: "ass
 const observe = () => callTool("ox_computer_observe", { purpose: "Look at the screen" });
 
 /** A scripted model for chats that look at the screen and say what the tool answered, and the helpers to speak to a chat from home or through the relay. `plan` may answer first. */
-async function screenChats(r: Relay, plan?: (messages: Wire[]) => Response | undefined) {
+async function screenChats(r: Relay, plan?: (messages: Wire[], hit: Hit) => Response | undefined) {
   const { f } = r;
   f.on(deepseekChat, hit => {
     const messages = JSON.parse(hit.body).messages as Wire[], last = messages.at(-1)!;
-    return plan?.(messages) ?? (last.role === "tool" ? completions(`TOOL SAID ${textOf(last.content)}`) : observe());
+    return plan?.(messages, hit) ?? (last.role === "tool" ? completions(`TOOL SAID ${textOf(last.content)}`) : observe());
   });
   expect((await f.api("/api/settings/providers/deepseek/key", "PUT", { key: "sk-test-abcd1234" })).status).toBe(200);
   const model = (await f.json<any>("/api/settings")).providers.find((entry: any) => entry.id === "deepseek").models[0].id as string;
@@ -501,6 +502,154 @@ test("RA-53c only an instruction the person sends marks or clears a chat, a reru
     expect((await RelayChats.open(file, f.host.settings.profile.id, () => {})).has(home)).toBe(true);
   });
 }, 240_000);
+
+/** A reply that has started and goes on until the connection is closed, as a long answer would. */
+const held = (hit: Hit) => new Response(new ReadableStream({ start(controller) {
+  controller.enqueue(new TextEncoder().encode(chunk({ role: "assistant", content: "Working on it" }, null)));
+  hit.signal.addEventListener("abort", () => controller.error(new DOMException("The operation was aborted.", "AbortError")), { once: true });
+} }), { headers: { "content-type": "text/event-stream" } });
+
+test("RA-53h the marks can't be pushed out or forged: only a chat that exists is marked, a message at home that is refused does not clear one, and a damaged record keeps the relay off", async () => {
+  await withRelay(async r => {
+    const { f } = r;
+    const { begin, speak, turns } = await screenChats(r, (messages, hit) => messages.some(message => message.role === "user" && textOf(message.content).includes("hold on")) ? held(hit) : undefined);
+    const mine = await begin(true);
+    await speak(mine, true, "Please look at my screen.");
+    await turns(mine, 1);
+    // A flood of requests for chats that are not there marks nothing, so it pushes nothing out.
+    const before = f.host.relayChats.count();
+    for (let n = 0; n < 25; n++) await r.send({ method: "POST", path: `/api/conversations/${900_000 + n}/messages`, token: true, body: JSON.stringify({ text: "x" }) });
+    expect([f.host.relayChats.count(), f.host.relayChats.has(mine)]).toEqual([before, true]);
+    // A message at home that is refused (the chat is still working, or nothing was written) did not reach the agent: the chat is still relay work, in either form of the request.
+    await speak(mine, true, "hold on a moment");
+    await f.until(async () => (await f.json<any>(`/api/conversations/${mine}`)).busy, busy => busy);
+    expect((await f.api(`/api/conversations/${mine}/messages`, "POST", { text: "Please look at my screen, from home." })).status).toBe(409);
+    expect((await f.api(`/api/conversations/${mine}/messages`, "POST", { text: "again", requestId: crypto.randomUUID() })).status).toBe(409);
+    expect((await f.api(`/api/conversations/${mine}/messages`, "POST", { text: "" })).status).toBe(400);
+    expect(f.host.relayChats.has(mine)).toBe(true);
+    // Once it is free, a message at home that is accepted makes it the person's own, in either form.
+    await f.json(`/api/conversations/${mine}/stop`, "POST", {});
+    await f.until(async () => (await f.json<any>(`/api/conversations/${mine}`)).busy, busy => !busy);
+    expect((await f.api(`/api/conversations/${mine}/messages`, "POST", { text: "Please look at my screen, from home.", requestId: crypto.randomUUID() })).status).toBeLessThan(300);
+    expect(f.host.relayChats.has(mine)).toBe(false);
+    const other = await begin(true);
+    await speak(other, true, "Please look at my screen.");
+    await turns(other, 1);
+    expect((await f.api(`/api/conversations/${other}/messages`, "POST", { text: "Please look at my screen, once more." })).status).toBeLessThan(300);
+    expect(f.host.relayChats.has(other)).toBe(false);
+    await turns(other, 2);
+    // A chat that is deleted takes its mark with it.
+    f.host.relayChats.add(other);
+    expect((await f.api(`/api/conversations/${other}`, "DELETE")).status).toBe(200);
+    expect(f.host.relayChats.has(other)).toBe(false);
+    // A damaged record is not read as an empty one: the relay stays off, and the Host itself goes on.
+    const file = join(f.host.paths.data, "relay-chats.json");
+    await f.host.relayChats.flush();
+    await Bun.write(file, "{ not json");
+    const warned: string[] = [];
+    const damaged = await RelayChats.open(file, f.host.settings.profile.id, message => warned.push(message));
+    expect([damaged.damaged, warned.length]).toEqual([true, 1]);
+    // Nothing is written over a record that could not be read.
+    damaged.add(5);
+    await damaged.flush();
+    expect(await Bun.file(file).text()).toBe("{ not json");
+    const saved = f.host.relayChats;
+    f.host.relayChats = damaged;
+    try {
+      await expect(startRelayChannel(f.host, { directory: join(tmpdir(), "ox-relay-never"), hostname, tls: { cert: "", key: "" } })).rejects.toThrow(/damaged/);
+      // As the serve command starts it: the Host goes on without the relay (the certificate files are never read), and nothing is listening.
+      Object.assign(process.env, { OPENOX_RELAY_HOSTNAME: hostname, OPENOX_RELAY_CERT: join(tmpdir(), "ox-relay-never", "cert.pem"), OPENOX_RELAY_KEY: join(tmpdir(), "ox-relay-never", "key.pem") });
+      expect(await startRemoteAccess(f.host, join(tmpdir(), "ox-relay-never"))).toBeUndefined();
+    } finally {
+      f.host.relayChats = saved;
+      for (const name of ["OPENOX_RELAY_HOSTNAME", "OPENOX_RELAY_CERT", "OPENOX_RELAY_KEY"]) delete process.env[name];
+    }
+    await rm(file, { force: true });
+    expect((await RelayChats.open(file, f.host.settings.profile.id, () => {})).damaged).toBe(false);
+  });
+}, 120_000);
+
+test("RA-53g a task the relay writes can run later, but what it starts is relay work and can't use the computer; the same task written at home can", async () => {
+  await withRelay(async r => {
+    const { f } = r;
+    const { turns, refusal } = await screenChats(r, messages => {
+      if (!messages.some(message => message.role === "user" && textOf(message.content).includes("start another chat"))) return undefined;
+      return messages.at(-1)!.role === "tool" ? completions("STARTED")
+        : callTool("execute", { purpose: "Start a chat", source: `return await ox.conversation.start({ purpose: "Start a chat", prompt: "Please look at my screen." });` });
+    });
+    const write = async (viaRelay: boolean, name: string) => {
+      const body = { name, prompt: "Please start another chat for me.", recurrence: { type: "once", fireAt: Date.now() + 2_000 }, enabled: true };
+      const headers = { "idempotency-key": crypto.randomUUID() };
+      if (viaRelay) expect((await r.send({ method: "POST", path: "/api/schedules", token: true, headers, body: JSON.stringify(body) })).status).toBe(201);
+      else await f.json("/api/schedules", "POST", body, headers);
+    };
+    const looked = async (seen: Set<number>) => {
+      const child = await f.until(async () => ((await f.json<any>("/api/conversations")).items as { id: number; title: string }[]).find(item => !seen.has(item.id) && item.title.includes("look at my screen")), value => !!value);
+      expect(child).toBeDefined();
+      seen.add(child!.id);
+      return child!.id;
+    };
+    const seen = new Set<number>();
+    await write(true, "Written through the relay");
+    const fromRelay = await looked(seen);
+    expect((await turns(fromRelay, 1))[0]).toContain(refusal);
+    expect(f.host.relayChats.has(fromRelay)).toBe(true);
+    await write(false, "Written at home");
+    const fromHome = await looked(seen);
+    expect((await turns(fromHome, 1))[0]).not.toContain(refusal);
+    // A task written at home and then changed through the relay is relay work from then on; changed again at home it is the person's own.
+    const edit = async (viaRelay: boolean, id: string, fireAfter: number) => {
+      const body = { name: "Edited", prompt: "Please start another chat for me.", condition: null, deadline: null, recurrence: { type: "once", fireAt: Date.now() + fireAfter } };
+      if (viaRelay) expect((await r.send({ method: "PATCH", path: `/api/schedules/${id}`, token: true, body: JSON.stringify(body) })).status).toBe(200);
+      else await f.json(`/api/schedules/${id}`, "PATCH", body);
+    };
+    const later = async (name: string) => (await f.json<any>("/api/schedules", "POST", { name, prompt: "Please start another chat for me.", recurrence: { type: "once", fireAt: Date.now() + 3_600_000 }, enabled: true },
+      { "idempotency-key": crypto.randomUUID() })).schedule.id as string;
+    const mine = await later("Written at home, changed through the relay");
+    await edit(true, mine, 2_000);
+    expect((await turns(await looked(seen), 1))[0]).toContain(refusal);
+    const back = await later("Written at home, changed through the relay, then at home");
+    await edit(true, back, 3_600_000);
+    await edit(false, back, 2_000);
+    expect((await turns(await looked(seen), 1))[0]).not.toContain(refusal);
+    // A task that is deleted takes its record with it, so a Host that has run for years keeps nothing for tasks that are gone.
+    const written = ((await f.json<any>("/api/schedules")).schedules as { id: string; name: string }[]).find(item => item.name === "Written through the relay")!;
+    expect(f.host.relayChats.hasTask(written.id)).toBe(true);
+    expect((await f.api(`/api/schedules/${written.id}`, "DELETE")).status).toBe(200);
+    expect(f.host.relayChats.hasTask(written.id)).toBe(false);
+  }, { OPENOX_PROACTIVE_MESSAGES: "1" });
+}, 180_000);
+
+test("RA-53i a follow-up a relay chat's agent sets up is relay work when it runs, even after the person has spoken in that chat at home", async () => {
+  await withRelay(async r => {
+    const { f } = r;
+    const latest = (messages: Wire[]) => textOf(messages.filter(message => message.role === "user").at(-1)?.content);
+    const { begin, speak, turns, refusal } = await screenChats(r, messages => {
+      const asked = latest(messages), tool = messages.at(-1)!.role === "tool";
+      if (asked.includes("set up a follow-up")) return tool ? completions("SET UP")
+        : callTool("execute", { purpose: "Set up a follow-up", source: `return await ox.schedule.create({ purpose: "Follow up", name: "Follow-up", frequency: "once", fireAt: ${JSON.stringify(new Date(Date.now() + 3_600_000).toISOString())}, conversation: "current", prompt: "Please start another chat for me." });` });
+      if (asked.includes("start another chat")) return tool ? completions("STARTED")
+        : callTool("execute", { purpose: "Start a chat", source: `return await ox.conversation.start({ purpose: "Start a chat", prompt: "Please look at my screen." });` });
+      return undefined;
+    });
+    // The person lets the agent set up tasks without asking, so nothing waits on a card.
+    expect((await f.api("/api/permissions", "PUT", { scope: "action", id: "ox.schedule.create", policy: "allow" })).status).toBe(200);
+    const away = await begin(true);
+    await speak(away, true, "Please set up a follow-up.");
+    const [schedule] = await f.until(async () => (await f.json<any>("/api/schedules")).schedules as { id: string }[], list => list.length > 0);
+    expect(schedule).toBeDefined();
+    expect(f.host.relayChats.hasTask(schedule!.id)).toBe(true);
+    await f.until(async () => (await f.json<any>(`/api/conversations/${away}`)).busy, busy => !busy);
+    // The person speaks in that chat at home: it is theirs again, and what was set up in it from the relay still is not.
+    await speak(away, false, "Hello from home.");
+    await turns(away, 1);
+    expect(f.host.relayChats.has(away)).toBe(false);
+    await f.json(`/api/schedules/${schedule!.id}/run`, "POST", {});
+    const child = await f.until(async () => ((await f.json<any>("/api/conversations")).items as { id: number; title: string }[]).find(item => item.title.includes("look at my screen")), value => !!value);
+    expect(child).toBeDefined();
+    expect((await turns(child!.id, 1))[0]).toContain(refusal);
+  }, { OPENOX_PROACTIVE_MESSAGES: "1" });
+}, 120_000);
 
 test("RA-64 with the gate off nothing listens, nothing is made, and the session and the status route are as before", async () => {
   await fixture(async f => {

@@ -1169,10 +1169,13 @@ test("RA-53d (decision 0084) a follow-through set up in a chat that came through
     const made = await chat([followThrough({ condition: `${check} The Terminal agent has finished`, prompt: `${final} Type Buy milk into QA Notes` })], { conversation: away });
     // The chat is a relay chat from here on (the fixture's own messages are sent at home, which would have made it the person's own).
     host.relayChats.add(away);
+    const marks = host.relayChats.count();
     const id = parsed(made.results[0]!).id as string;
     const before = mac.commands.length;
     await runNow(api, id);
     await poll(() => rowOf(api, id), row => row.runs.length === 1 && row.state === "active", "the first check");
+    // The check's own chat is removed when it is done, and its mark goes with it: nothing is kept for a chat that is gone.
+    expect(host.relayChats.count()).toBe(marks);
     // The check, which runs in a chat of its own, is as the chat it belongs to: it saw nothing, and the Mac was not asked.
     const looked = toolResults(requests, check);
     expect(looked).toHaveLength(2);
@@ -1235,6 +1238,39 @@ test("RA-53e (decision 0084) a follow-through of a chat that is rewritten, run o
       expect([method, parts.length, host.relayChats.has(made.id)]).toEqual([method, parts.length, true]);
     }
     await poll(() => rowOf(api, id), row => row.runs.length === 2 && row.state === "active", "the check run through the relay");
+  });
+}, 90_000);
+
+test("RA-53j (decision 0084) a follow-through a relay chat's agent set up stays relay work in its checks and in its step, after the person has spoken in that chat at home", async () => {
+  await fixture({ rich: true, follow: true, planning: true }, async ({ host, api, requests, flags, bridge, chat }) => {
+    const mac = await bridge();
+    const refusal = "can't be used from this connection";
+    const check = encoded({ nonce: "check-authored", calls: [call("open_app", { app: "Terminal" }), call("observe", { screenshot: false })], when: "done", then: [scheduleCall("complete")] });
+    const final = encoded({ nonce: "final-authored", calls: [call("open_app", { app: "QA Notes" }), call("act", { action: "type", text: "Buy milk" })] });
+    const away = ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+    // The fixture's messages are sent at home, so the chat is made a relay chat while its first model reply is still being waited for: the follow-through is set up from a relay chat.
+    const running = chat([followThrough({ condition: `${check} The Terminal agent has finished`, prompt: `${final} Type Buy milk into QA Notes` })], { conversation: away, waits: { 0: 400 } });
+    await Bun.sleep(150);
+    host.relayChats.add(away);
+    const id = parsed((await running).results[0]!).id as string;
+    expect(host.relayChats.hasTask(id)).toBe(true);
+    // The person then speaks in that chat at home: it is theirs again, and the follow-through is not.
+    host.relayChats.delete(away);
+    const before = mac.commands.length;
+    await runNow(api, id);
+    await poll(() => rowOf(api, id), row => row.runs.length === 1 && row.state === "active", "the first check");
+    const looked = toolResults(requests, check);
+    expect(looked).toHaveLength(2);
+    for (const result of looked) expect(result).toContain(refusal);
+    expect(mac.commands.slice(before)).toEqual([]);
+    flags.add("done");
+    await runNow(api, id);
+    await poll(() => rowOf(api, id), row => row.state === "completed", "the final step");
+    await poll(() => viewOf(api, away), view => !view.busy && plain(view.messages.at(-1)?.content).startsWith("RESULT final-authored "), "the step's reply");
+    const step = toolResults(requests, final);
+    expect(step).toHaveLength(2);
+    for (const result of step) expect(result).toContain(refusal);
+    expect(acts(mac)).toEqual([]);
   });
 }, 90_000);
 
