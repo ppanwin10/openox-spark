@@ -12,7 +12,7 @@ import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-v
 import { hostText, locale, spacedLatin, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { failedMethod, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
-import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
+import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, onPhone, setLighterViews, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
@@ -70,6 +70,7 @@ import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
 import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
+import { endPreview, previewCopy, setFastOpenHint } from "./offline-copy";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
 import { combineCardItem, combineCardKey, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
@@ -200,7 +201,8 @@ let events: EventSource | undefined;
 let main: HTMLElement | undefined;
 let sidebar: HTMLElement | undefined;
 let transcriptRoot: HTMLElement | undefined;
-let composerRefs: { textarea: HTMLTextAreaElement; send: HTMLButtonElement; attach: HTMLButtonElement; chips: HTMLElement; follow: HTMLElement; services: HTMLElement; picker: HTMLElement; reply: HTMLElement } | undefined;
+let composerRefs: { textarea: HTMLTextAreaElement; send: HTMLButtonElement; attach: HTMLButtonElement; chips: HTMLElement; follow: HTMLElement; services: HTMLElement; picker: HTMLElement; reply: HTMLElement;
+  addMic(): void } | undefined;
 let workbench: { element: HTMLElement; route: WorkbenchRoute } | undefined;
 let searchAnchor: { id: number; source: string; query: string; reference: string; hash: string; release: () => void; failed: boolean;
   load?(): Promise<View>; back?(): void } | undefined;
@@ -720,8 +722,9 @@ async function loadSettings() {
   // Decision 0081: this device keeps a copy of what it reads, to open while the Host can't be reached (the service worker keeps the page in a browser). With
   // the gate off a copy kept before goes, but not files in message boxes (what the reload carried over is back in them by now).
   setCopyEnabled(keepCopy, [...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
-  // Decision 0105: chat views come without the messages list the page never reads.
+  // Decision 0105: chat views come without the messages list the page never reads; and the next start may open from the copy.
   setLighterViews(state.settings.features?.fastOpen === true);
+  setFastOpenHint(keepCopy && state.settings.features?.fastOpen === true);
   if (keepCopy && !offlineStart() && !nativeShell()) void keepOfflinePage(); else if (!keepCopy) void dropOfflinePage();
   // Once a page, kept files nothing will send go.
   if (keepCopy && !swept) { swept = true; void sweepKept(); }
@@ -1261,7 +1264,12 @@ const reportPresence = () => {
 // apps' probe all feed one model; the pill, the Computer tab's Connection card, the chat and the pages read it. Gate off, nothing here acts.
 const monitor = new ConnectionMonitor({ now: () => Date.now(), later: (run, ms) => setTimeout(run, ms), cancel: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
   online: () => navigator.onLine });
-const hostAway = () => appShell() && state.paired && monitor.away;
+/** Decision 0064: the Host can't be reached. */
+const hostUnreachable = () => appShell() && state.paired && monitor.away;
+// Decision 0105: while the page waits for the Host after opening from this device's copy, changes wait as they do while it's away.
+const hostAway = () => hostUnreachable() || (appShell() && state.paired && waitingForHost);
+/** Decision 0105: still waiting for the Host after opening from the copy, and not known to be out of reach: what waits says "updating". */
+const updatingNow = () => waitingForHost && !monitor.away;
 /** Decision 0085: this page is an away space's (the iPhone app's chat while a computer is away), and the computer it stands in for. */
 const awaySpace = (): AwaySpace | null => appShell() ? state.settings?.features?.away ?? null : null;
 let connectionPill: HTMLButtonElement | null = null, streamOpened = 0;
@@ -1337,12 +1345,16 @@ function quietConnectionError(error: unknown, unverified?: string) {
   if (!appShell()) return false;
   if (error instanceof HostAwayError) { cantNow(); return true; }
   if (!isNetworkError(error)) return false;
+  // Decision 0105: a read that fails while the page waits for the Host after opening from the copy stays quiet; the connection status speaks for it.
+  if (updatingNow()) return true;
   if (monitor.troubled) return true;
   const write = failedMethod(error) !== "GET";
   void checkHost().then(check => { if (heardBack(check, error instanceof Error ? error.message : String(error)) && write) toast(unverified ?? t("connBlip"), "error"); });
   return true;
 }
 function cantNow(key: "connCantNow" | "connAnswerLater" | "connNewChatLater" = "connCantNow") {
+  // Decision 0105: the page is still opening from this device's copy; the Host's answer is a moment away.
+  if (updatingNow()) { toast(t("fastOpenWait"), "info", undefined, { linger: 3_000 }); return; }
   const env = connectionEnv(), asleep = monitor.snapshot().cause === "asleep";
   toast(say(key === "connCantNow" && asleep ? "connCantNowAsleep" : key, env), "info", undefined,
     { action: { label: say("connDetails", env), run: () => env.open() }, linger: 4_000 });
@@ -1426,15 +1438,17 @@ function drawConnection(snapshot = monitor.snapshot()) {
     if (root.hasAttribute("data-host-away")) { delete root.dataset.hostAway; awayChanged(false); }
     return;
   }
-  const env = connectionEnv(), away = snapshot.phase === "reconnecting" || snapshot.phase === "unreachable", was = root.hasAttribute("data-host-away");
-  connectionPill = renderPill(connectionPill, snapshot, env);
+  // Decision 0105: while the page shows this device's copy, what needs the Host waits, and the pill says "Updating…" after half a second.
+  const updating = updatingNow(), env = connectionEnv(), away = waitingForHost || snapshot.phase === "reconnecting" || snapshot.phase === "unreachable",
+    was = root.hasAttribute("data-host-away");
+  connectionPill = renderPill(connectionPill, snapshot, { ...env, updating: updating && previewSaid });
   // Pages make room for the pill under the header, so it covers none of their titles (the chat's list scrolls under it, as under the header).
   // Decision 0081: "2" when it has a second line (the copy's time), which needs more room.
   if (connectionPill) root.setAttribute("data-conn-pill", connectionPill.querySelector(".connection-pill-copy") ? "2" : "1"); else root.removeAttribute("data-conn-pill");
   if (away) root.dataset.hostAway = env.machine; else delete root.dataset.hostAway;
-  root.style.setProperty("--conn-answer-later", JSON.stringify(say("connAnswerLater", env)));
+  root.style.setProperty("--conn-answer-later", JSON.stringify(updating ? t("fastOpenWait") : say("connAnswerLater", env)));
   if (was !== away) awayChanged(away);
-  else if (away) desktopAway(screenNote());
+  else if (away && !updating) desktopAway(screenNote());
   refreshComputerPage("connection");
   if (alwaysOn()) refreshAppShell();
 }
@@ -1453,7 +1467,7 @@ function awayChanged(away: boolean) {
   updateComposer();
   updatePresence(state.view);
   if (state.route.name === "chat" && state.view) renderConversation();
-  desktopAway(away ? screenNote() : null);
+  desktopAway(away && !updatingNow() ? screenNote() : null);
 }
 // The stream is watched while the page shows: a stream gone quiet is replaced, one stuck opening (a sleeping Mac can leave it half-open) is too, and while the
 // Host is away it's asked every few seconds.
@@ -1835,11 +1849,21 @@ function connectEvents() {
   events.addEventListener("ready", () => {
     // Decision 0081: the Host answers again: the live workspace replaces the copy.
     if (offlineStart()) { goLive(); return; }
+    // Decision 0105: the Host answered while the page showed this device's copy (or waited for it after): everything is read again in place (state.online
+    // is false, below).
+    const fromPreview = waitingForHost;
+    if (fromPreview) previewAnswered();
     lastFound = Date.now();
     monitor.found();
     reportPresence();
     // Decision 0064 (C7): the queue goes once the settings say it's still the same workspace (a reset in between reloads the page and drops it).
-    if (!state.online) { state.online = true; renderOffline(); void refresh().then(() => { if (appShell()) void flushQueue(); }); }
+    // Decision 0105: after opening from the copy (whose session said paired), the Host's session comes first: a device it no longer knows keeps nothing,
+    // and nothing is read again for it (a read finishing after the wipe would keep the copy again).
+    if (!state.online && fromPreview) {
+      state.online = true; renderOffline();
+      void checkSession().then(() => { if (state.paired) void refresh().then(() => { afterPreview(); if (appShell()) void flushQueue(); }); });
+    }
+    else if (!state.online) { state.online = true; renderOffline(); void refresh().then(() => { if (appShell()) void flushQueue(); }); }
     else {
       if (chatAttention()) scheduleView(); if (appShell()) void flushQueue();
       // Decision 0080: a change between the page's first read and its stream starting isn't missed (after a drop, refresh() above reads it again).
@@ -1944,6 +1968,52 @@ function goLive(asked = false) {
     if (native?.retry) { goingLive = undefined; native.retry(); } else location.reload();
   }, nativeShell()?.retry ? 0 : wait);
 }
+/** Decision 0105: opening from this device's copy. Changes wait ("Wait a moment: updating."); "Updating…" shows if the Host takes more than half a second;
+ * after 10 s without it, the connection status (0064) takes over. */
+let previewSaid = false, previewTimers: ReturnType<typeof setTimeout>[] = [], waitingForHost = false, pushWaits = false;
+function startPreview() {
+  waitingForHost = true;
+  pushWaits = true;
+  state.online = false;
+  previewTimers = [setTimeout(() => { previewSaid = true; drawConnection(); }, 500), setTimeout(previewTimedOut, 10_000)];
+  drawConnection();
+}
+/** 10 s without the Host: the copy stops answering reads (they go to the Host, and back to the copy only if it can't be reached), and the connection is
+ * checked as when it drops (0064); changes still wait until the Host answers. */
+function previewTimedOut() {
+  if (!waitingForHost) return;
+  endPreview();
+  if (!monitor.troubled) monitor.lost(t("connProbeTimeout"));
+  drawConnection();
+  // The Host's session, not the copy's, says whether this device is still paired.
+  void checkSession();
+  void checkHost().then(check => heardBack(check));
+}
+/** The Host answered (the ready handler asks its session first, as any live start does, 0081): what only the Host has (open pages, media, notifications)
+ * comes now. */
+function previewAnswered() {
+  waitingForHost = false;
+  previewSaid = false;
+  endPreview();
+  for (const timer of previewTimers) clearTimeout(timer);
+  previewTimers = [];
+  drawConnection();
+  void refreshOpenPages().catch(() => {});
+  void loadMedia().then(() => composerRefs?.addMic());
+  if (pushWaits) { pushWaits = false; void syncPush().catch(() => {}); }
+}
+/** Pairing shown instead: the opening ends, with nothing more to wait for. */
+function cancelPreview() {
+  if (!waitingForHost && !previewTimers.length) return;
+  waitingForHost = false;
+  pushWaits = false;
+  previewSaid = false;
+  endPreview();
+  for (const timer of previewTimers) clearTimeout(timer);
+  previewTimers = [];
+}
+/** After the first live read: what was drawn from the copy's settings (an open Settings page, the header, the Computer page) is drawn again. */
+function afterPreview() { refreshSettings(); renderConversationHeader(); refreshComputerPage("status", "agent"); refreshAppShell(); }
 /** An offline start with nothing kept on this device: what the app's own "Can't reach" says, and Try again. */
 function renderNoCopy() {
   const retry = h("button", { type: "button", className: "button primary", "data-testid": "offline-no-copy-retry", onclick: () => goLive(true) }, t("connTryAgain"));
@@ -2012,6 +2082,8 @@ function localEntryCard() {
     h("p", { className: "pair-local-or" }, t("pairLocalOr")));
 }
 function renderPairing() {
+  // Decision 0105: a device shown pairing (removed on the Host, or signed out) isn't opening from the copy any more.
+  cancelPreview();
   // Decision 0064: signed out, nothing is "away": pairing again reaches the Host at once.
   monitor.reset();
   foregroundRequest++; requestedNotice = undefined; clearForegroundNotices();
@@ -2364,7 +2436,7 @@ function updatePresence(view: View | null) {
   if (!stageStatus?.isConnected) return;
   let label = "", timed: number | undefined;
   // Decision 0064 (C6): while the Host is away the header says so, never "Thinking".
-  const away = hostAway();
+  const away = hostUnreachable();
   stageStatus.toggleAttribute("data-away", away);
   if (away) label = t("connPresenceOffline");
   else if (view?.busy) {
@@ -2460,8 +2532,8 @@ function showComputerPage(pair: boolean) {
     signedOut: () => { closeComputerPage(); state.paired = false; events?.close(); renderPairing(); },
     // Decision 0064: the Connection card first while the Host can't be reached (C3); the last interruption and Keep awake once it's back (C12, C13).
     ...appShell() ? { connection: {
-      card: () => hostAway() ? connectionCard(monitor.snapshot(), connectionEnv(), connectionDetails) : null,
-      away: hostAway,
+      card: () => hostUnreachable() ? connectionCard(monitor.snapshot(), connectionEnv(), connectionDetails) : null,
+      away: hostUnreachable,
       lastLine: power => interruptionLine(monitor.snapshot().interruption, power, connectionEnv()),
       keepAwake: env.machine === "mac" ? { label: say("connKeepAwake", env), note: say("connKeepAwakeNote", env) } : null,
       later: () => say("connNeedsHost", connectionEnv()) } } : {} });
@@ -2649,7 +2721,8 @@ const museHost: MuseHost = {
   },
   conversations: () => state.conversations,
   mainID: () => state.mainChatID,
-  online: () => state.online,
+  // Decision 0105: a page opening from this device's copy isn't "disconnected".
+  online: () => state.online || updatingNow(),
   unread: () => state.personal?.available ? state.personal.unreadCount : 0,
   goalsAvailable: () => state.settings?.features?.goals === true,
   feedAvailable: () => state.settings?.features?.feed === true,
@@ -3194,7 +3267,7 @@ function renderComposer(id: number | null) {
     onclick: () => appShell() && !wide.matches ? plusSheet({ field: textarea, opener: attachButton, picked: typing => { refocus = typing; wasTyping = typing; },
       // Decision 0064 (C8): while the Host is away everything here needs it: shown greyed, with one line saying when it's back. Decision 0081: with the
       // offline copy, photos and files can still be added (they wait with the message); only services and the model need the Host.
-      ...keepingFiles() ? { note: say("connFilesWait", connectionEnv()) } : hostAway() || offlineStart() ? { note: say("connNeedsHost", connectionEnv()), disabled: true } : {},
+      ...keepingFiles() ? { note: say("connFilesWait", connectionEnv()) } : hostAway() || offlineStart() ? { note: updatingNow() ? t("fastOpenWait") : say("connNeedsHost", connectionEnv()), disabled: true } : {},
       tiles: [...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "plus-camera", run: () => choose("camera", camera) }] : []),
         { label: t("photos"), icon: "image", testID: "plus-photos", run: () => choose("photos", images) }],
       rows: [{ label: t("plusAddFiles"), icon: "clip", testID: "plus-files", run: () => choose("files", picker) },
@@ -3229,9 +3302,10 @@ function renderComposer(id: number | null) {
     return false;
   };
   const ready = () => !isBusy() && !editingHere() && !state.sending && state.uploading === 0 && !!state.settings?.providers.some(provider => provider.configured);
-  const mic = canDictate() ? dictationButton(row, textarea, { key: draftKey, insert: (text, key) => { insert(text, key); }, hold: () => touch.matches, area: () => box,
+  const makeMic = () => canDictate() ? dictationButton(row, textarea, { key: draftKey, insert: (text, key) => { insert(text, key); }, hold: () => touch.matches, area: () => box,
     canHold: () => state.uploading === 0, send: (text, key) => { if (insert(text, key) && ready()) void send(); },
     conversation: () => state.route.name === "chat" && typeof state.route.id === "number" ? state.route.id : null }) : null;
+  const mic = makeMic();
   textarea.addEventListener("paste", event => {
     const data = event.clipboardData;
     const text = !!data?.types.includes("text/plain");
@@ -3246,7 +3320,9 @@ function renderComposer(id: number | null) {
   const follow = h("div", { className: "follow-chips" });
   const services = h("div", { className: "service-chips", "data-testid": "service-chips" });
   const servicePicker = h("div", { className: "service-picker", role: "listbox", "aria-label": t("services"), hidden: true, "data-testid": "service-picker" });
-  composerRefs = { textarea, send: sendButton, attach: attachButton, chips, follow, services, picker: servicePicker, reply };
+  composerRefs = { textarea, send: sendButton, attach: attachButton, chips, follow, services, picker: servicePicker, reply,
+    // Decision 0105: the media read after the box was drawn (opening from the copy) adds the microphone where it would have been, keeping what's typed.
+    addMic: () => { if (!row.isConnected || row.querySelector('[data-testid="dictate"]')) return; const added = makeMic(); if (added) sendButton.before(added); } };
   if (!cachedSkills() && !skillsRequested) { skillsRequested = true; void loadSkills().then(() => updateComposer(), () => { skillsRequested = false; }); }
   void loadServices(id).catch(() => {});
   queueMicrotask(resizeComposer);
@@ -5458,6 +5534,8 @@ async function start() {
   applyTheme();
   // Decision 0081: the Host's one-file page opens this device's copy, read-only, while the Host can't be reached.
   if (offlineShell() && !await openCopy()) { renderNoCopy(); return; }
+  // Decision 0105: with fast opening, a page with this device's copy shows it at once, and the Host's state in place when it answers.
+  const previewing = !offlineShell() && !localWorkspaceGrant && !onPhone() && await previewCopy();
   // From the first moment, the Host is known to be away: what fails while the copy loads stays quiet.
   if (offlineStart()) monitor.startedAway();
   const local = localWorkspaceGrant;
@@ -5498,7 +5576,14 @@ async function start() {
   const file = fileLocation();
   if (file !== null) history.replaceState(null, "", "#/");
   state.route = parseRoute();
-  await Promise.all([loadSettings(), loadConversations().catch(() => {}), refreshOpenPages(), loadMedia()]);
+  // Decision 0105: opening from the copy, nothing waits for the Host; its open pages and media come once it answers.
+  await Promise.all([loadSettings(), loadConversations().catch(() => {}), ...previewing ? [] : [refreshOpenPages(), loadMedia()]]);
+  if (previewing) {
+    startPreview();
+    // What only the Host has comes when it can, with nothing waiting for it: its open pages, and the media that offers the microphone.
+    void refreshOpenPages().catch(() => {});
+    void loadMedia().then(() => composerRefs?.addMic());
+  }
   if (museMode()) { await loadMainChat(); state.route = parseRoute(); }
   // Decision 0081: with the settings read, the pill shows before the first page does, and the app's check names why the Host can't be reached.
   if (offlineStart()) {
@@ -5527,7 +5612,7 @@ async function start() {
   watchNotificationClicks(hash => go(hash));
   openMuseInbox();
   openPhoneReminder();
-  void syncPush().catch(() => {});
+  if (!previewing) void syncPush().catch(() => {});
   // Decision 0085: the away chat's page has nothing to introduce; the computer's own workspace did that.
   if (!document.querySelector("dialog[open]") && state.settings && !awaySpace()) firstRunPresentation = firstRun(updateComposer,
     state.settings.features?.phone ? { workspace: state.settings.profile.name, host: t("whereThisIPhoneName"), phone: true }
@@ -5538,7 +5623,7 @@ window.addEventListener("hashchange", () => { closePressMenu(); route(); });
 // Round 5 (decision 0056): a long press on a message (a right-click on a desktop) lifts it, with the reactions above it and its actions below.
 pressMessages(document, { ...messageActionHost, on: () => appShell(), copy: text => void copyMuseMessage(text), select: selectMessageText,
   // Decision 0083 (part 2b): a read-only copy keeps Copy and Select; reactions and Reply say why.
-  away: () => hostAway() ? say("connNeedsHost", connectionEnv()) : readOnly() ? t("readOnlyNow") : null });
+  away: () => hostAway() ? (updatingNow() ? t("fastOpenWait") : say("connNeedsHost", connectionEnv())) : readOnly() ? t("readOnlyNow") : null });
 /** "Select" in a message's long-press menu: its text, selectable, with Copy for the selection (or all of it). */
 function selectMessageText(text: string) {
   const content = h("div", { className: "select-text", tabIndex: 0, "data-testid": "select-text" }, text);
