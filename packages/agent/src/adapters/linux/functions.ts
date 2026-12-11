@@ -16,6 +16,7 @@ import { computerUseContracts, fastComputerUseContracts } from "./computer-use-c
 import { fileContracts } from "./file-contracts";
 import { codingContracts } from "./coding-contracts";
 import { recallContracts } from "./recall-contracts";
+import { childrenContracts, childStart } from "./children-contracts";
 import { searchContracts } from "./search-contracts";
 import { phoneContracts } from "./phone-contracts";
 
@@ -110,7 +111,7 @@ export function directToolGuidance(names: readonly string[]) {
 const secretAdd = contracts["ox.secret.add"], serviceCreate = contracts["ox.service.create"];
 const scheduleCreate = contracts["ox.schedule.create"];
 const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema };
-const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...fileContracts, ...searchContracts, ...phoneContracts, ...codingContracts, ...recallContracts,
+const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...fileContracts, ...searchContracts, ...phoneContracts, ...codingContracts, ...recallContracts, ...childrenContracts,
   "ox.schedule.create": { ...scheduleCreate,
     description: `${scheduleCreate.description} With conversational planning enabled, an explicit continuing public-research delegation may include goalId. This creates a scoped daily follow-through with the current selected model pinned and explicit user time zone. This tool presents the exact standing-confirmation UI before enabling work: call it for a clear continuing request instead of asking for a preliminary conversational confirmation. Approval/denial remains mandatory. Use frequency:daily with a stated clock/zone, or frequency:interval and intervalSeconds:86400 for one check per day without an invented clock time. Saving a Goal alone starts no work. Other schedules retain their original semantics.`,
     inputSchema: { ...scheduleCreate.inputSchema, properties: { ...scheduleCreate.inputSchema.properties, goalId: { type: "string", format: "uuid" } } },
@@ -214,6 +215,8 @@ function contractFor(name: string, supported: ReadonlySet<string>, options: Cont
   if (options.computerTrust && name === "ox.computer.act") return trustedAct(contractFor(name, supported, { ...options, computerTrust: false }));
   if (options.fastComputerUse && Object.hasOwn(fastComputerUseContracts, name)) return fastComputerUseContracts[name as keyof typeof fastComputerUseContracts] as unknown as Contract;
   const contract = catalog[name]!;
+  // Decision 0106: where children are offered, start hands a task to a child of this chat.
+  if (name === "ox.conversation.start" && supported.has("ox.conversation.wait")) return childStart as unknown as Contract;
   if (options.followThroughUntilDone && name === "ox.schedule.create") return untilDone(contract);
   if (options.clearTools && name === "ox.service.inspect") return withActionIndex(contract);
   if (name === "ox.web.fetch" && supported.has("ox.shop.search")) {
@@ -287,7 +290,7 @@ export function scriptContracts(names: readonly string[], options: ContractOptio
   return Object.fromEntries(Object.keys(catalog).filter(name => (!name.startsWith("ox.todo.") && !Object.hasOwn(reviewContracts, name) && !Object.hasOwn(watchContracts, name)
     && !Object.hasOwn(goalContracts, name) && !Object.hasOwn(libraryContracts, name) && !Object.hasOwn(discoveryContracts, name) && !Object.hasOwn(identityContracts, name)
     && !Object.hasOwn(networkContracts, name) && !Object.hasOwn(browserJobContracts, name) && !Object.hasOwn(computerUseContracts, name) && !Object.hasOwn(fileContracts, name) && !Object.hasOwn(searchContracts, name)
-    && !Object.hasOwn(phoneContracts, name) && !Object.hasOwn(codingContracts, name) && !Object.hasOwn(recallContracts, name)) || supported.has(name))
+    && !Object.hasOwn(phoneContracts, name) && !Object.hasOwn(codingContracts, name) && !Object.hasOwn(recallContracts, name) && !Object.hasOwn(childrenContracts, name)) || supported.has(name))
     .sort().map(name => [name, supported.has(name) ? contractFor(name, supported, options) : null]));
 }
 

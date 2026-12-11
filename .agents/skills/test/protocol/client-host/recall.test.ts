@@ -415,6 +415,30 @@ test("RCL-07c a chat that a schedule's run started needs the person's Allow too"
   }, { OPENOX_PROACTIVE_MESSAGES: "1" });
 }, 180_000);
 
+test("RCL-07d the person's own message in a chat that a schedule's run started is the person's request, and may search", async () => {
+  await recalling(async world => {
+    const { f, results, script, until } = world;
+    await world.chat(acupuncture);
+    const parent = `const started = await ox.conversation.start({ purpose: "Start a chat", prompt: "Look it up for me" });\nreturn "S:" + JSON.stringify(started) + ":S";`;
+    const child = `let found; try { found = await ox.conversation.search({ purpose: "Recall", query: "acupuncture" }); } catch (error) { found = { error: error.code, message: error.message }; }\nreturn "R:" + JSON.stringify(found) + ":R";`;
+    script(parent);
+    script(child);
+    await f.json("/api/schedules", "POST", { name: "Starter", prompt: "Start something", recurrence: { type: "once", fireAt: Date.now() + 700 }, enabled: true }, { "idempotency-key": crypto.randomUUID() });
+    await until(() => results.some(text => text.includes("R:")), "the started chat's first search", 40_000);
+    expect((JSON.parse(/R:(.*):R/s.exec(results.find(text => text.includes("R:"))!)![1]!) as Found).error).toBe("permission_denied");
+    const started = JSON.parse(/S:(\{.*?\}):S/s.exec(results.find(text => text.includes("S:"))!)![1]!) as { id: string };
+    // The person writes in that chat: that request is theirs, and nobody is asked.
+    const before = results.length;
+    script(child);
+    await f.json(`/api/conversations/${numberOf(started.id)}/messages`, "POST", { text: "Look again please" });
+    await until(() => results.length > before, "the person's request");
+    const second = JSON.parse(/R:(.*):R/s.exec(results.at(-1)!)![1]!) as Found;
+    expect(second.error).toBeUndefined();
+    expect(second.results).toHaveLength(2);
+    expect(world.cards).toHaveLength(0);
+  }, { OPENOX_PROACTIVE_MESSAGES: "1" });
+}, 180_000);
+
 test("RCL-13 before leaves out the chats that were made after it, so that they cost nothing", async () => {
   await recalling(async world => {
     for (const name of ["one", "two", "three"]) await world.chat([[`kiwi ${name} question`, `Kiwi ${name} answer.`]]);

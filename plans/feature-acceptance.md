@@ -3276,6 +3276,35 @@ The agent searches what was said in past chats with `ox.conversation.search`: th
 | RCL-13 | `before` an hour ago, with a budget of one entry; then a time to come | Complete with no chat read (every chat began after it); with a time to come nothing is skipped |
 | RCL-13b | A branch of a chat; `before` just after the branched message | The message is found in the branch (made later, holding an older message) and in the original |
 | RCL-P1 (manual, iPhone app) | The iPhone app on a simulator against an isolated Host with the gate on: Settings › Permissions | The row "Search past chats" is listed with Allow; with the gate off it is not |
+| RCL-07d | A schedule's run starts a chat; the person writes in that chat | The run's own request in it is refused; the person's message is theirs and may search with no card and no Allow (the "nobody is in" mark follows the request, not the chat) |
+
+## Child chat packet DLG (decision 0106; gate `OPENOX_CHILDREN`, default off, needs Muse parity)
+
+The agent hands a task to a child chat with `ox.conversation.start` (extended) and follows it with `send`, `wait`, `stop` and `children`. A child is an ordinary chat in the person's list on the default model; its parent's number is kept in its own record. Isolated Hosts, a scripted model that answers a prompt with a chosen reply and can hold a reply back (a child that keeps working), and code the parent runs.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| DLG-01 | Gate off, then on: `start`, and the other four | Off: `start` answers `{ id }` only, the child has no `parent` and the four are not offered. On: all five answer |
+| DLG-02 | Start then wait | `{ id, state: "running" }`, then `wait` ends `idle` with the child's reply, title and an ISO time; the child's summary has the parent's number; `children` lists it from the parent and is empty from another chat |
+| DLG-03 | `wait` with a short time on a working child; let it go; `wait` again | `running` with no reply; then `idle` with the reply |
+| DLG-04 | A child that needs the person's card (it deletes a chat) | `wait` answers at once `needsUser` with `blocked: "approval"` (and so does `children`); after the person denies the card it ends `idle` |
+| DLG-05 | `send` to an idle child, to a working one, to the parent itself, to an unrelated chat, to an id of nothing, with an empty and a blank text | It runs again; `conflict`; `not_found` ×3 (and `wait` and `stop` too); `invalid_argument` ×2 |
+| DLG-06 | `stop` a working child twice, then `send` | `wasRunning` true and state `stopped` with the history kept; `wasRunning` false; it runs again |
+| DLG-07 | Three children working, a fourth; one stopped, another; a child and a temporary chat that start one | `delegation_limit`; room again; `delegation_unavailable` ×2 |
+| DLG-07b | Four starts in the same moment | Three begin, one is `delegation_limit`, never four |
+| DLG-07c | Four idle children, a send to each at once | Three begin, one is `delegation_limit` |
+| DLG-07d | 52 children made by the Host, the oldest working; three starts; the person's Stop on the parent | The oldest counts (two begin, one is refused); the Stop reaches it |
+| DLG-08 | The person's Stop on a parent that waits on two working children; a child's own stop | Both stop and the wait ends; a child's own stop leaves its sibling working |
+| DLG-08b | A send stopped before its turn or while it counts the places | Nothing is sent |
+| DLG-08c | The same Stop over RPC (`conversations.stop`) | The working children stop too |
+| DLG-08d | Three starts at once and a Stop on the parent as soon as the first child exists | No child is working afterwards; the model is asked at most two of the prompts and the Host makes at most two chats |
+| DLG-09 | Restart the Host; delete the parent | The children are listed with their states and their parent; the child stays |
+| DLG-10 | A schedule's run calls all five functions | `permission_denied` from each, before any look-up; no chat is started |
+| DLG-11, DLG-11b | A reply of 30,000 characters; a child whose turn fails | Cut to 20,000 ending in "…"; `failed` with an error of at most 200 characters and no reply |
+| DLG-12 | Gate on, a plain `start` with a title | The prompt runs in a new chat with that title on the default model |
+| DLG-13 | The person branches a child | The branch has no `parent`; the parent's `children` does not list it |
+| DLG-13b | The person edits a message in a child (the second, then the first) and runs it again | The new chat is still the parent's child and is the one listed |
+| DLG-13c | The person edits a message in the parent and runs it again | The children belong to the new chat, which lists them |
 
 ## Personal notification inbox packet PN
 

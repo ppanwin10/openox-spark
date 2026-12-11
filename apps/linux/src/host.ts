@@ -189,6 +189,8 @@ export class Host {
   active: number | null = null;
   private vm?: Awaited<ReturnType<typeof createVM>>;
   async conversationWatches(id: number) { return this.vm ? this.vm.conversationWatches(id) : []; }
+  /** Decision 0106: the person stopped a chat; the children its agent started stop with it. */
+  async conversationStopped(id: number) { await this.vm?.functions.conversationStopped?.(id); }
   private listeners = new Set<(event: HostEvent) => void>();
   private changes = new Set<number>();
   private timer?: ReturnType<typeof setTimeout>;

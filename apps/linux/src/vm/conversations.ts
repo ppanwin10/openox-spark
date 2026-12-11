@@ -2,8 +2,9 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { contentState, resetSource, syncContentState } from "./content-state";
 import { OxError, type FunctionCall, type LinuxProfile, type ModelChoice } from "@openox/agent/linux";
-import { recallEnabled } from "../config";
+import { childrenEnabled, recallEnabled } from "../config";
 import { Approvals } from "./approvals";
+import { childrenHandlers } from "./children";
 import type { VMContext, VMFactory } from "./context";
 import { thinkingLevels } from "./models-definitions";
 import { recallHandler } from "./recall";
@@ -47,10 +48,15 @@ async function runOutcome(profile: LinuxProfile, id: number) {
 export const conversationsModule: VMFactory = (context: VMContext) => {
   const approvals = FunctionApprovals.for(context.paths.state);
   const policies = Approvals.for(context.paths.state);
-  /** Decision 0104: the chats that a run nobody is in started, which are not chats the person is in either (kept in memory: a restart ends the run that made them). */
-  const unattendedChats = new Set<number>();
+  /** Decision 0104: the requests that a run nobody is in started in another chat (the first prompt of a chat it made, and later what it sent there), by request id and kept in memory: the person's own
+   * messages in such a chat are theirs. */
+  const unattendedRequests = new Set<string>();
+  const markUnattended = (requestID: string) => {
+    unattendedRequests.add(requestID);
+    if (unattendedRequests.size > 1_000) unattendedRequests.delete(unattendedRequests.values().next().value!);
+  };
   const unattended = async (call: FunctionCall) => !!policies.scheduled(call) || !!context.goalTask?.(call.conversationId)
-    || await policies.discoveryRun?.(call.conversationId) === true || unattendedChats.has(call.conversationId);
+    || await policies.discoveryRun?.(call.conversationId) === true || unattendedRequests.has(policies.requestOf(call) ?? "");
   const changes = new Map<number, ModelChange>();
   const watching = new Set<number>();
   const titlesPath = join(context.paths.state, "conversation-titles.json");
@@ -113,26 +119,46 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
     return id;
   };
 
+  const ids = { uuid: (id: number) => conversationUUID(profileID(), id), number: (value: string) => conversationNumber(profileID(), value) };
+  // Decision 0106: children (start extended, send, wait, stop, children), where the gate is on.
+  const children = childrenEnabled() ? childrenHandlers(context, ids, unattended) : undefined;
+
   return {
     limitations: ["Conversation IDs used by ox.conversation and ox.schedule are UUIDs whose last 16 hex digits are the conversation number; the conversation's files are in conversations/<that number in decimal>/."],
     handlers: {
       "ox.conversation.start": async call => {
+        // Decision 0106: a run nobody is in gets no child chats, asked at once and not after the start has waited its turn.
+        await children?.attended(call);
         const { prompt, title } = call.args as { prompt: string; title?: string };
         if (!prompt.trim()) throw new OxError("invalid_argument", "ox.conversation.start: prompt must not be empty.", "Include the complete task in prompt.");
         const choice = context.defaultModel();
         if (!choice) throw new OxError("unavailable", "ox.conversation.start: no default model is configured.", "Ask the user to add a model provider in Settings.");
-        const profile = call.profile;
-        const id = await profile.create(choice);
-        // Decision 0084: what a relay chat's agent starts is relay work too, and cannot use the computer.
-        context.relayInherit?.(call.conversationId, id);
-        // Decision 0104: and what a run nobody is in starts is not a chat the person is in either.
-        if (recallEnabled() && await unattended(call)) unattendedChats.add(id);
-        if (title?.trim()) await profile.rename(id, title.trim());
-        context.logs.info("conversation", `start caller=${call.conversationId} target=${id}`);
-        context.submit(id, prompt).then(result => {
-          if (result.outcome === "failed") context.logs.warning("conversation", `run failed conversation=${id}: ${result.error}`);
-        }, error => context.logs.error("conversation", `run error conversation=${id}: ${describe(error)}`));
-        return { id: conversationUUID(profileID(), id) };
+        const begin = async () => {
+          const profile = call.profile;
+          // Decision 0106: where children are offered, the chat is a child of this one, and the link is in its own record.
+          const id = await profile.create(choice, children ? { parent: call.conversationId } : {});
+          // Decision 0084: what a relay chat's agent starts is relay work too, and cannot use the computer.
+          context.relayInherit?.(call.conversationId, id);
+          // Decision 0104: and the request a run nobody is in starts in it is not the person's either.
+          const requestID = crypto.randomUUID();
+          if (recallEnabled() && await unattended(call)) markUnattended(requestID);
+          if (title?.trim()) await profile.rename(id, title.trim());
+          // The person may stop this chat while the child is made: nothing starts after that, and the chat made for it goes.
+          if (children && call.signal.aborted) { await profile.remove(id).catch(() => undefined); call.signal.throwIfAborted(); }
+          context.logs.info("conversation", `start caller=${call.conversationId} target=${id}`);
+          context.submit(id, prompt, undefined, undefined, requestID).then(result => {
+            if (result.outcome === "failed") context.logs.warning("conversation", `run failed conversation=${id}: ${result.error}`);
+          }, error => context.logs.error("conversation", `run error conversation=${id}: ${describe(error)}`));
+          if (!children) return { id: conversationUUID(profileID(), id) };
+          await children.working(profile, id);
+          return { id: conversationUUID(profileID(), id), state: "running" as const };
+        };
+        return children ? children.alone(call.conversationId, async () => {
+          // A start that waited its turn while the person stopped this chat makes no chat at all.
+          call.signal.throwIfAborted();
+          await children.admit(call);
+          return begin();
+        }) : begin();
       },
       "ox.conversation.delete": async call => {
         const id = target(call);
@@ -206,10 +232,15 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
         return { status: "pending", selection, changed };
       },
       // Decision 0104: with the gate off the function is simply not there, so the agent's tools are as they were.
-      ...(recallEnabled() ? { "ox.conversation.search": recallHandler(context, { uuid: id => conversationUUID(profileID(), id), number: value => conversationNumber(profileID(), value) }, unattended) } : {}),
+      ...(recallEnabled() ? { "ox.conversation.search": recallHandler(context, ids, unattended) } : {}),
+      // Decision 0106: and so are the four that follow a child.
+      ...(children ? children.handlers : {}),
     },
+    // Decision 0106: the person's Stop on a chat stops the children it started.
+    conversationStopped: async id => { await children?.stopped(id); },
+    // Decision 0106: and an edited message run again hands the children to the chat that replaces it.
+    conversationReplaced: async (source, replacement) => { await children?.replaced(source, replacement); },
     conversationRemoved: async id => {
-      unattendedChats.delete(id);
       const change = changes.get(id);
       if (change?.status === "pending") Object.assign(change, { status: "cancelled", error: "The conversation was deleted." });
       changes.delete(id);

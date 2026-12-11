@@ -103,6 +103,8 @@ export interface VMModule {
   conversationReplaced?(sourceId: number, replacementId: number): Promise<void>;
   /** Decision 0062: a chat is being archived; its recurring work moves to Main chat (`mainChat` finds or starts it, asked only when there's work to move). */
   conversationArchived?(conversationId: number, mainChat: () => Promise<number | null>): Promise<void>;
+  /** Decision 0106: the person stopped this chat's work; its working children stop with it. */
+  conversationStopped?(conversationId: number): Promise<void>;
   skills?(): Promise<{ name: string; description: string }[]>;
   disabledSkills?(): ReadonlySet<string>;
   /** Decision 0083 (part 1b): see VMContext.setSkillEnabled and forgetSkill. */

@@ -135,7 +135,10 @@ const handlers: Partial<Record<MethodName, Handler>> = {
   },
   "conversations.stop": async (host, params) => {
     const id = conversationID(host, params.conversationId);
-    return { conversationId: String(id), wasRunning: await host.profile.stop(id) };
+    const wasRunning = await host.profile.stop(id);
+    // Decision 0106: the children a chat's agent started stop with it, here as on the web.
+    await host.conversationStopped(id);
+    return { conversationId: String(id), wasRunning };
   },
   "conversations.respond": async (host, params) => {
     const id = conversationID(host, params.conversationId);

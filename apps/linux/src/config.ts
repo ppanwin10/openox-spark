@@ -195,6 +195,8 @@ export const keepAwakeRunsEnabled = () => runLimitsEnabled() && process.env.OPEN
 export const keepAwakeAfterMs = () => milliseconds("OPENOX_KEEP_AWAKE_AFTER_MS", 180_000);
 export const keepAwakeReleaseMs = () => milliseconds("OPENOX_KEEP_AWAKE_RELEASE_MS", 30_000);
 export const keepAwakeTickMs = () => Math.max(20, milliseconds("OPENOX_KEEP_AWAKE_TICK_MS", 5_000));
+/** Decision 0106: the agent hands a task to a child chat, follows it, sends it more and stops it (ox.conversation.start extended, send, wait, stop, children); needs Muse parity for the same reason as 0104. */
+export const childrenEnabled = () => museParityEnabled() && process.env.OPENOX_CHILDREN === "1";
 /** Decision 0104: how much of the chats one search reads before it says it is not complete (entries, and milliseconds), how many entries it asks for at a time, and how long it works before it gives the
  * Host's other work a turn; the test knobs shorten all four. Reading is fast (about 15,000 entries a second), so the time is the bound that matters. */
 export const recallMaxEntries = () => Math.max(1, Math.floor(milliseconds("OPENOX_RECALL_MAX_ENTRIES", 50_000)));

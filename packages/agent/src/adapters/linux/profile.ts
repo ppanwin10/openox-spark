@@ -185,6 +185,8 @@ export interface ConversationSummary {
   mainChat?: true;
   /** The user asked that this chat not be used as context in their other chats. */
   recallOff?: true;
+  /** Decision 0106: the chat that handed this one its task (a child chat); the link is kept here, in the child's own record. */
+  parent?: number;
   /** Decision 0062: archived; the app shell lists it under Data controls › Archived chats instead of Side chats. */
   archived?: true;
   /** Decision 0083: brought by a device that joined this computer; labelled "From {device}" until `until`. */
@@ -1687,6 +1689,7 @@ export class LinuxProfile {
       unread: item.unread, favorite: item.favorite, busy: this.busy(id), temporary: item.metadata.temporary === true,
       ...(typeof item.metadata.backgroundGoal === "string" || item.metadata.discoveryRun === true ? { background: true as const } : {}),
       ...(item.metadata.recallOff === true ? { recallOff: true as const } : {}),
+      ...(typeof item.metadata.parent === "number" ? { parent: item.metadata.parent } : {}),
       ...(item.metadata.archived === true ? { archived: true as const } : {}),
       ...(item.metadata.mainChat === true ? { mainChat: true as const } : {}),
       ...((from = importedFrom(item.metadata.importedFrom)) => from && from.until > Date.now()
@@ -1826,6 +1829,29 @@ export class LinuxProfile {
     return this.summaryOf(found.item);
   }
 
+  /** Decision 0106: the chats that were handed their task by `parent`, newest first, at most `limit`. */
+  async childrenOf(parent: number, limit = 50) {
+    const rows = (await this.catalog()).filter(row => row.visible && row.fields.parent === parent)
+      .sort((a, b) => (typeof b.fields.createdAt === "number" ? b.fields.createdAt : 0) - (typeof a.fields.createdAt === "number" ? a.fields.createdAt : 0) || b.id - a.id).slice(0, limit);
+    const children: ConversationSummary[] = [];
+    for (const row of rows) { const summary = await this.summary(row.id).catch(() => undefined); if (summary) children.push(summary); }
+    return children;
+  }
+
+  /** Decision 0106: every chat that `parent` handed a task to (the list in `childrenOf` is cut at 50). */
+  private async familyOf(parent: number) { return (await this.catalog()).filter(row => row.visible && row.fields.parent === parent).map(row => row.id); }
+
+  /** Decision 0106: the children of `parent` that are working now, whichever their number. */
+  async workingChildren(parent: number) { return (await this.familyOf(parent)).filter(id => this.busy(id)); }
+
+  /** Decision 0106: a chat that replaces another (an edited message run again) takes over the chats the old one handed tasks to. */
+  async reparent(from: number, to: number) {
+    for (const id of await this.familyOf(from)) {
+      await this.runtime.harness.commit(async tx => { (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields.parent = to; }, context);
+      this.changed(id);
+    }
+  }
+
   mainConversation(options: { createWith?: ModelChoice; expectedModel?: ModelChoice } = {}) {
     return this.serialized(async () => {
       const rows = (await this.catalog()).filter(row => row.visible && row.fields.mainChat !== undefined);
@@ -1844,7 +1870,7 @@ export class LinuxProfile {
     });
   }
 
-  async create(choice?: ModelChoice, options: { temporary?: boolean; lineage?: number[]; mainChat?: true; backgroundGoal?: string; discoveryRun?: true } = {}) {
+  async create(choice?: ModelChoice, options: { temporary?: boolean; lineage?: number[]; mainChat?: true; backgroundGoal?: string; discoveryRun?: true; parent?: number } = {}) {
     if (options.mainChat && options.temporary) throw new OxError("invalid_argument", "Main chat cannot be temporary.");
     if (options.backgroundGoal && (options.mainChat || options.temporary)) throw new OxError("invalid_argument", "A background Goal check is not a Main or temporary conversation.");
     if (choice && !this.options.models.getModel(choice.provider, choice.modelId)) throw new Error(`Model ${choice.provider}/${choice.modelId} is not available`);
@@ -1861,6 +1887,7 @@ export class LinuxProfile {
           ...(options.mainChat ? { mainChat: true } : {}),
           ...(options.backgroundGoal ? { backgroundGoal: options.backgroundGoal } : {}),
           ...(options.discoveryRun ? { discoveryRun: true } : {}),
+          ...(options.parent !== undefined ? { parent: options.parent } : {}),
           ...(options.lineage?.length ? { lineage: options.lineage } : {}) };
       } }, context);
     await this.runtime.files.createConversation(conversation.id);
@@ -1974,7 +2001,8 @@ export class LinuxProfile {
     return agent?.model ? { provider: agent.model.provider, modelId: agent.model.modelId, ...(agent.thinkingLevel ? { thinkingLevel: agent.thinkingLevel as ModelThinkingLevel } : {}) } : undefined;
   }
 
-  private async forkAt(id: number, entryID: number) {
+  /** A fork is an ordinary chat of the person's: it is no child of the chat that handed its source a task (decision 0106), unless it replaces that source (`keepFamily`, an edited message run again). */
+  private async forkAt(id: number, entryID: number, keepFamily = false) {
     const source = await this.handle(id);
     const choice = await this.choiceOf(id);
     const resolved = new Map<string, number>();
@@ -1992,6 +2020,7 @@ export class LinuxProfile {
         delete metadata.fields.mainChat;
         delete metadata.fields.backgroundGoal;
         delete metadata.fields.messageActions;
+        if (!keepFamily) delete metadata.fields.parent;
         metadata.fields.createdAt = Date.now() / 1000 - referenceSeconds;
         metadata.fields.lineage = [id, ...lineageOf(metadata.fields)];
         const marks = marksOf(metadata.fields);
@@ -2029,9 +2058,9 @@ export class LinuxProfile {
     const prompt = text === undefined ? turn.input.text : text.trim();
     if (text !== undefined && !prompt) throw new Error("Write a message");
     let created: number;
-    if (turn.before) created = await this.forkAt(id, turn.before.id);
+    if (turn.before) created = await this.forkAt(id, turn.before.id, true);
     else {
-      created = await this.create(await this.choiceOf(id), { lineage: [id, ...lineageOf(source?.fields)] });
+      created = await this.create(await this.choiceOf(id), { lineage: [id, ...lineageOf(source?.fields)], ...(typeof source?.fields.parent === "number" ? { parent: source.fields.parent } : {}) });
       const { title } = await this.summary(id);
       if (title) await this.rename(created, title);
       await this.options.functions?.conversationForked?.(id, created).catch(error => this.options.onReport?.(error));

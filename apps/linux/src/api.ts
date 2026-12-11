@@ -466,7 +466,13 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     }, error => host.logs.error("conversation", `run error conversation=${rerun.id}: ${error instanceof Error ? error.message : String(error)}`));
     return json({ id: rerun.id }, { status: 202 });
   }
-  if (method === "POST" && action === "stop") { host.holdQueue(id); return json({ wasRunning: await host.profile.stop(id) }); }
+  if (method === "POST" && action === "stop") {
+    host.holdQueue(id);
+    const wasRunning = await host.profile.stop(id);
+    // Decision 0106: the children a chat's agent started stop with it.
+    await host.conversationStopped(id);
+    return json({ wasRunning });
+  }
   if (method === "POST" && action === "respond") {
     const body = await payload<{ promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown }>(request);
     const values = body.values && typeof body.values === "object" && !Array.isArray(body.values)
