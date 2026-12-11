@@ -1,10 +1,12 @@
 import { basename, dirname, join } from "node:path";
+import { brotliCompressSync, constants as zlib, gzipSync } from "node:zlib";
 import type { Server, ServerWebSocket } from "bun";
 import type { Host } from "./host";
 import { handleAPI, json, uploadLimit } from "./api";
 import { handleRPC, changedNotification } from "./rpc";
+import { builtJSON } from "./http";
 import { requestAddresses, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { appShellEnabled, clientRefreshEnabled, museParityEnabled, offlineCopyEnabled } from "./config";
+import { appShellEnabled, clientRefreshEnabled, fastOpenEnabled, museParityEnabled, offlineCopyEnabled } from "./config";
 import type { BridgeSocket } from "./computer";
 import { admitRelay, type RelayPolicy } from "./remote-access/relay-policy";
 
@@ -38,13 +40,60 @@ export async function webAssets(entrypoint = join(import.meta.dir, "../web/index
   return assets;
 }
 
-function asset(assets: Awaited<ReturnType<typeof webAssets>>, pathname: string) {
+type Encoding = "br" | "gzip";
+/** Decision 0105: the compression a device accepts, Brotli first. None for `identity`, no header, or `q=0`. */
+export function acceptedEncoding(request: Request): Encoding | undefined {
+  const offered = new Map<string, number>();
+  for (const part of (request.headers.get("accept-encoding") ?? "").split(",")) {
+    const [name, ...params] = part.trim().toLowerCase().split(";").map(item => item.trim());
+    if (!name) continue;
+    const q = params.find(param => param.startsWith("q="));
+    offered.set(name, q === undefined ? 1 : Number(q.slice(2)));
+  }
+  const takes = (name: string) => { const q = offered.get(name) ?? offered.get("*"); return q !== undefined && q > 0; };
+  return takes("br") ? "br" : takes("gzip") ? "gzip" : undefined;
+}
+/** The app's files are made once at the strongest quick setting (Brotli 9: the script in about 40 ms); replies quickly (Brotli 5, gzip 6). */
+const encode = (encoding: Encoding, body: Uint8Array, kind: "file" | "reply") => Uint8Array.from(encoding === "br"
+  ? brotliCompressSync(body, { params: { [zlib.BROTLI_PARAM_QUALITY]: kind === "file" ? 9 : 5, [zlib.BROTLI_PARAM_SIZE_HINT]: body.length } })
+  : gzipSync(body, { level: kind === "file" ? 9 : 6 }));
+const compressible = /^(?:text\/(?:html|css|javascript)|application\/(?:javascript|json|manifest\+json)|image\/svg\+xml)\b/i;
+/** Compressed copies of the app's files, by encoding and path; they don't change while the Host runs. */
+type Packed = Map<string, Uint8Array<ArrayBuffer>>;
+async function packedBody(packed: Packed, key: string, encoding: Encoding, body: () => Promise<ArrayBuffer>) {
+  let encoded = packed.get(`${encoding} ${key}`);
+  if (!encoded) { encoded = encode(encoding, new Uint8Array(await body()), "file"); packed.set(`${encoding} ${key}`, encoded); }
+  return encoded;
+}
+
+async function asset(assets: Awaited<ReturnType<typeof webAssets>>, pathname: string, request: Request, packed: Packed) {
   const found = assets.get(pathname);
   if (!found) return undefined;
   const html = found.type.startsWith("text/html");
-  return new Response(found.body, { headers: { ...security, "content-type": found.type,
+  const headers: Record<string, string> = { ...security, "content-type": found.type,
     "cache-control": html || pathname.endsWith(".webmanifest") ? "no-cache" : "public, max-age=31536000, immutable",
-    ...(html ? { "content-security-policy": appPolicy } : {}) } });
+    ...(html ? { "content-security-policy": appPolicy } : {}) };
+  // Decision 0105: compressed for a device that accepts it.
+  if (!fastOpenEnabled() || !compressible.test(found.type)) return new Response(found.body, { headers });
+  const encoding = acceptedEncoding(request);
+  if (!encoding) return new Response(found.body, { headers: { ...headers, vary: "accept-encoding" } });
+  return new Response(await packedBody(packed, pathname, encoding, () => found.body.arrayBuffer()), { headers: { ...headers, "content-encoding": encoding, vary: "accept-encoding" } });
+}
+
+/** Decision 0105: a JSON reply the Host built (`json()`) of 1 KB or more, compressed for a device that accepts it. Everything else stays as it is: the live
+ * streams (event-stream, ndjson), files (a .json file too: it streams from disk, with its length and ranges), pictures and media, HEAD and empty replies, and
+ * replies already encoded. The status and every header (cookies too) are kept. */
+export async function compressedReply(request: Request, response: Response) {
+  if (!builtJSON.has(response) || request.method === "HEAD" || !response.body || [101, 204, 304].includes(response.status) || response.headers.has("content-encoding")
+    || !/^application\/json\b/i.test(response.headers.get("content-type") ?? "")) return response;
+  const encoding = acceptedEncoding(request);
+  if (!encoding) return response;
+  const body = new Uint8Array(await response.arrayBuffer()), headers = new Headers(response.headers);
+  if (body.length < 1024) return new Response(body, { status: response.status, statusText: response.statusText, headers });
+  headers.set("content-encoding", encoding);
+  headers.append("vary", "accept-encoding");
+  headers.delete("content-length");
+  return new Response(encode(encoding, body, "reply"), { status: response.status, statusText: response.statusText, headers });
 }
 
 function admissionFailure(text: string) {
@@ -101,6 +150,7 @@ export async function startServer(host: Host, options: { hostname: string; port:
   const assets = await webAssets();
   const build = clientRefreshEnabled() ? await nameBuild(assets) : undefined;
   const offline = await offlinePage(assets, build);
+  const packed: Packed = new Map();
   const sockets = new Set<ServerWebSocket<SocketData>>();
   const server: Server<SocketData> = Bun.serve<SocketData>({
     hostname: options.hostname, port: options.port, tls: options.tls, idleTimeout: 120, maxRequestBodySize: options.relay ? relayBodyLimit : appShellEnabled() ? uploadLimit + 256 * 1024 * 1024 : 210 * 1024 * 1024, development: false,
@@ -141,13 +191,18 @@ export async function startServer(host: Host, options: { hostname: string; port:
         const response = await handleAPI(host, request, url);
         for (const [key, value] of Object.entries(security)) response.headers.set(key, value);
         if (build) response.headers.set("x-openox-web", build);
-        return response;
+        return fastOpenEnabled() ? compressedReply(request, response) : response;
       }
       if (url.pathname === "/offline.html" && offline && offlineCopyEnabled() && request.method === "GET") {
-        return new Response(offline.body, { headers: { ...security, "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
-          "content-security-policy": offline.policy, "x-openox-build": offline.build } });
+        const headers: Record<string, string> = { ...security, "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+          "content-security-policy": offline.policy, "x-openox-build": offline.build };
+        // Decision 0105: the one-file page (the size of the script and styles together) compressed for a device that accepts it.
+        const encoding = fastOpenEnabled() ? acceptedEncoding(request) : undefined;
+        if (!encoding) return new Response(offline.body, { headers: fastOpenEnabled() ? { ...headers, vary: "accept-encoding" } : headers });
+        return new Response(await packedBody(packed, "/offline.html", encoding, async () => new TextEncoder().encode(offline.body).buffer as ArrayBuffer),
+          { headers: { ...headers, "content-encoding": encoding, vary: "accept-encoding" } });
       }
-      return asset(assets, url.pathname) ?? (request.method === "GET" && !url.pathname.includes(".") ? asset(assets, "/") : undefined)
+      return await asset(assets, url.pathname, request, packed) ?? (request.method === "GET" && !url.pathname.includes(".") ? await asset(assets, "/", request, packed) : undefined)
         ?? new Response("Not found", { status: 404, headers: security });
     },
     websocket: {

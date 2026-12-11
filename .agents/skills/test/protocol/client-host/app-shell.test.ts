@@ -5825,6 +5825,45 @@ test("App shell OC-12/02/03 (decision 0081) the Host's one-file page; the copy k
   });
 }, 120_000);
 
+// Decision 0105, step 1, slice 1a (FO-05): the page asks for a chat's view without the messages list it never reads, so less is sent; the chat looks the
+// same, and the device's copy (0081) still keeps it under the same name.
+test("App shell FO-05 (decision 0105) with OPENOX_FAST_OPEN the page asks for chat views without their messages list; the chat looks the same at 1280 and 390, and the copy keeps it", async () => {
+  const seen: Record<string, string> = {};
+  const prior = process.env.OPENOX_FAST_OPEN;
+  try {
+    for (const on of [false, true]) {
+      if (on) process.env.OPENOX_FAST_OPEN = "1"; else delete process.env.OPENOX_FAST_OPEN;
+      await offlineFixture(true, async ({ open, ids }) => {
+        for (const [width, language, dark] of [[1280, "en", false], [390, "zh", true]] as const) {
+          const page = await open(width, { hash: `#/c/${ids.main}`, language, dark });
+          const asked: { view: string | null; messages: boolean }[] = [];
+          page.on("response", response => {
+            const url = new URL(response.url());
+            if (!/^\/api\/conversations\/\d+$/.test(url.pathname) || response.request().method() !== "GET") return;
+            void response.json().then(body => asked.push({ view: response.request().headers()["x-openox-view"] ?? null, messages: "messages" in (body as object) }), () => {});
+          });
+          await page.reload();
+          await page.getByTestId("user-message").first().waitFor();
+          await until(async () => asked.length > 0, "the chat's view");
+          await Bun.sleep(500);
+          expect(asked.every(item => item.view === (on ? "page" : null) && item.messages === !on)).toBe(true);
+          seen[`${on} ${width}`] = await page.getByTestId("transcript").innerText();
+          await shot(page, `fo05-${width}-${language}${dark ? "-dark" : ""}-${on ? "on" : "off"}`);
+          if (on) {
+            // The copy keeps the chat (its blocks) under the same name as before.
+            await background(page);
+            await until(async () => ((await storedCopy(page))?.blocks[`/api/conversations/${ids.main}`] ?? 0) > 0, "the chat in the copy");
+          }
+          await page.context().close();
+        }
+      });
+    }
+  } finally { if (prior === undefined) delete process.env.OPENOX_FAST_OPEN; else process.env.OPENOX_FAST_OPEN = prior; }
+  expect(seen["true 1280"]!.length).toBeGreaterThan(40);
+  expect(seen["true 1280"]).toBe(seen["false 1280"]);
+  expect(seen["true 390"]).toBe(seen["false 390"]);
+}, 180_000);
+
 test("App shell OC-04 (decision 0081) the copy keeps the chats opened last, each with its newest messages; over the size cap the chats go first", async () => {
   await offlineFixture(true, async ({ open, ids }) => {
     const page = await open(1280, { hash: `#/c/${ids.main}` });

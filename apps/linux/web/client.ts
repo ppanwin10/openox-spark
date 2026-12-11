@@ -69,6 +69,11 @@ async function phoneBody(body: BodyInit | null | undefined, headers: Record<stri
   return body;
 }
 
+/** Decision 0105: with the Host's fast opening, chat views are asked for without the messages list the page never reads. */
+let lighterViews = false;
+export const setLighterViews = (on: boolean) => { lighterViews = on; };
+const chatViewPath = /^\/api\/conversations\/\d+$/;
+
 export async function api<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, ...rest } = init, method = (init.method ?? "GET").toUpperCase();
   if (copy?.offline()) {
@@ -95,6 +100,7 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
   const headers: Record<string, string> = { ...(contentEpoch === undefined ? {} : { "x-openox-content-epoch": String(contentEpoch) }),
     ...(document.documentElement.hasAttribute("data-proactive") && init.method === "POST" && /^\/api\/conversations\/\d+\/(?:messages|rerun)$/.test(path)
       ? { "x-openox-time-zone": Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
+    ...(lighterViews && method === "GET" && chatViewPath.test(path) ? { "x-openox-view": "page" } : {}),
     ...(json === undefined ? {} : { "content-type": "application/json" }), ...rest.headers as Record<string, string> | undefined };
   const sent = json === undefined ? await phoneBody(rest.body, headers) : JSON.stringify(json);
   const response = await fetch(path, { ...rest, credentials: "same-origin", headers, body: sent }).catch((error: unknown) => {
