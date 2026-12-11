@@ -9,8 +9,8 @@ export const relayRoutes: Readonly<Record<string, readonly string[]>> = {
   session: ["GET"], health: ["GET"], events: ["GET"], presence: ["PUT"], logout: ["POST"], push: ["GET", "POST", "DELETE"], "remote-access": ["GET"],
   conversations: any, files: any, canvas: any, search: any, media: any, "product-image": ["GET"], "voice-input": any, "web-search": any, identity: any, approvals: any, notifications: any,
   todos: any, goals: any, spaces: any, feed: any, ideas: any, library: any, review: any, skills: any, pages: any, shopping: any, schedules: any, watches: any, routines: any, settings: any,
-  // The person's devices and rules can be read from anywhere but only changed at the computer.
-  devices: ["GET"], permissions: ["GET"],
+  // The person's devices and rules can be read from anywhere but only changed at the computer; so is the hour after which a request pauses (decision 0100).
+  devices: ["GET"], permissions: ["GET"], "run-limit": ["GET"],
 };
 
 /** Groups that need the computer, give the Host new reach or hold credentials: not served in the pilot, and said so. */

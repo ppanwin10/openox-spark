@@ -2363,8 +2363,6 @@ export class LinuxProfile {
       guard.tick(!!live.prompt && !live.prompt.handedOff);
       // The tick only notes that the time is used; the request stops where its turn ends.
       guard.pausing ??= guard.reached();
-      void 0;
-      (this as unknown as { guarded(id: number, live: unknown): void }).guarded(id, live);
     }, limit!.tickMs);
     timer?.unref?.();
     const run = this.run(id, text, attachments, requestID, origin, submission, planning).then((outcome): RunOutcome =>

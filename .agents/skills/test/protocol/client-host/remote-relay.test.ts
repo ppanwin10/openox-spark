@@ -12,7 +12,7 @@ import { proxyHeader, relayCertificate } from "./fixtures/relay-tunnel";
 import { startRelayChannel, type RelayChannel } from "../../../../../apps/linux/src/remote-access/relay-channel";
 import { startRemoteAccess } from "../../../../../apps/linux/src/remote-access";
 import { RelayChats } from "../../../../../apps/linux/src/remote-access/relay-chats";
-import { relayRefused, relayRoutes } from "../../../../../apps/linux/src/remote-access/relay-list";
+import { relayDecision, relayRefused, relayRoutes } from "../../../../../apps/linux/src/remote-access/relay-list";
 import { admitRelay, relayPolicy } from "../../../../../apps/linux/src/remote-access/relay-policy";
 
 // Decision 0084 (RA-45–RA-53, RA-55, RA-64, Host): the relay channel on an isolated Host. A fixture tunnel connects to the channel's Unix socket, sends a PROXY v2 header for a
@@ -106,6 +106,8 @@ test("RA-45 through the relay only what is on its list is served; the bridge, th
     expect((await r.get("/api/devices", { token: true })).status).toBe(200);
     expect((await r.send({ method: "POST", path: "/api/devices/pairing", token: true, body: "{}" })).status).toBe(403);
     expect((await r.send({ method: "PUT", path: "/api/permissions", token: true, body: "{}" })).status).toBe(403);
+    // So is the hour after which a request pauses (decision 0100): read from anywhere, changed only at the computer.
+    expect([relayDecision("GET", "/api/run-limit", false), relayDecision("PUT", "/api/run-limit", false)]).toEqual(["allow", 403]);
     // Everything else, including what only the Host's own machine may do, is simply not there.
     for (const path of ["/api/no-such-group", "/api/local-entry", "/api/local-workspace", "/api/local-console", "/oauth/mcp/result", "/oauth/mcp/callback", "/rpc"]) {
       expect([path, (await r.get(path, { token: true })).status]).toEqual([path, 404]);

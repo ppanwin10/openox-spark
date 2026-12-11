@@ -525,7 +525,7 @@ function longRuns(minutes: number, live: () => boolean) {
   const options: [string, string][] = [["30", t("longRuns30")], ["60", t("longRuns60")], ["120", t("longRuns120")], ["240", t("longRuns240")], ["480", t("longRuns480")]];
   const control = choice(options, String(minutes), t("longRunsTitle"), "long-runs-select", value => {
     // A choice the Host does not take is not left on the screen: the group is drawn again from what it has.
-    void saved(api("/api/run-limit", { method: "PUT", json: { minutes: Number(value) } }), false, live).catch(error => { if (live()) { failed(error); } });
+    void saved(api("/api/run-limit", { method: "PUT", json: { minutes: Number(value) } }), false, live).catch(error => { if (live()) { failed(error); void renderBody(); } });
   });
   const result = group(t("longRuns"), row({ title: t("longRunsTitle"), control }), h("p", { className: "settings-footnote", "data-testid": "long-runs-where" }, t("longRunsWhere")));
   result.dataset.testid = "long-runs";
