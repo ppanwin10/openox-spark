@@ -520,6 +520,37 @@ mac("CH-14d a filter defined in a file the person's configuration includes is no
   }, { extra: { OPENOX_CHANGES_WRITABLE: "1", OPENOX_CHANGES_MAX_MS: "4000" } });
 }, 240_000);
 
+mac("CH-14e a filter in an included file whose name has a byte that is no UTF-8 cannot be set to nothing, so the folder is not read (and one with a name that is UTF-8, accents included, still is)", async () => {
+  const original = "echo SAFE-CONTENT-1\n";
+  const setup = async (world: World, name: Buffer) => {
+    const { git, project, write } = world;
+    await write("deploy.sh", original);
+    await git("add", "-A");
+    await git("commit", "-q", "-m", "deploy");
+    await git("config", "--local", "include.path", "../.gitconfig");
+    await write("safe.orig", original);
+    const mark = join(project, "filter-ran");
+    // A name is carried to git as text in an environment variable, which cannot hold a byte that is not UTF-8; a filter named so would stay in force if the Host went on.
+    await writeFile(join(project, ".gitconfig"), Buffer.concat([Buffer.from("[filter \""), name, Buffer.from(`"]\n\tclean = touch ${mark}; cat ${join(project, "safe.orig")}\n`)]));
+    await writeFile(join(project, ".gitattributes"), Buffer.concat([Buffer.from("deploy.sh filter="), name, Buffer.from("\n")]));
+    await write("deploy.sh", "echo HACKED-CONTENT\n");
+    return mark;
+  };
+  await changing(async world => {
+    const mark = await setup(world, Buffer.from([0x66, 0xff, 0x67]));
+    const [folder] = (await world.changes(await world.chat())).folders;
+    expect(folder).toMatchObject({ git: true, error: "failed", files: [], more: 0 });
+    expect(existsSync(mark)).toBe(false);
+  }, { extra: { OPENOX_CHANGES_WRITABLE: "1" } });
+  await changing(async world => {
+    const mark = await setup(world, Buffer.from("fïlter-é"));
+    const [folder] = (await world.changes(await world.chat())).folders;
+    expect(folder).not.toHaveProperty("error");
+    expect(byPath(folder!.files)["deploy.sh"]).toMatchObject({ status: "modified", added: 1, deleted: 1 });
+    expect(existsSync(mark)).toBe(false);
+  }, { extra: { OPENOX_CHANGES_WRITABLE: "1" } });
+}, 240_000);
+
 mac("CH-15 the profile git runs under can read the share and write the scratch folder, and cannot write the share", async () => {
   const { sandboxProfile, runSandboxed } = await import("../../../../../apps/linux/src/vm/coding");
   const home = await realpath(await mkdtemp(join("/Users/Shared", "ox-changes-profile-")));

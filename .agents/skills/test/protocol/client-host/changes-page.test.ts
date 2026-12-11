@@ -584,11 +584,14 @@ mac("CH-P11 while a command works, a diff that failed to open is read again by t
       await sheetReady(page);
       await rows(page).filter({ hasText: "a.txt" }).click();
       await page.getByTestId("change-diff-note").filter({ hasText: "Couldn't read this file" }).waitFor({ state: "visible" });
-      // The command still works, so the sheet reads again by itself, and now the Host answers: the failure goes and the diff comes.
+      // The person has tabbed to Try again. The command still works, so the sheet reads again by itself, and now the Host answers: the failure goes and the diff comes.
+      await page.getByTestId("change-diff-retry").focus();
       mode = "serve";
       await page.getByTestId("change-diff").filter({ hasText: "new for a.txt" }).waitFor({ state: "visible", timeout: 6_000 });
       expect(await page.getByTestId("change-diff-note").isVisible()).toBe(false);
       expect(await page.getByTestId("change-diff-retry").isVisible()).toBe(false);
+      // The button that was focused went with the failure: the focus is on Back, not on the page behind.
+      expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("changes-back");
       // The next refresh's answer for a.txt is held; the person goes back and opens another file; the held answer arrives and changes nothing.
       mode = "hold";
       expect(await f.until(async () => held, value => value)).toBe(true);
