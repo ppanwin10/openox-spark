@@ -5778,7 +5778,7 @@ const storedCopy = (page: Page, look = "") => page.evaluate(async look => {
     const key = keys.get("copy") as CryptoKey | undefined, index = data.get("index") as Sealed | undefined, single = data.get("copy") as Sealed | undefined, box = index ?? single;
     if (!box && !records.size) return null;
     const open = async (sealed: Sealed) => new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.iv }, key!, sealed.data));
-    const texts: string[] = [], entries: [string, { body: { blocks?: unknown[] } | null }][] = [], placed: Record<string, { id: string; mark: string }> = {}, missing: string[] = [];
+    const texts: string[] = [], entries: [string, { body: { blocks?: unknown[] } | null }][] = [], placed: Record<string, { id: string; mark: string; bytes: number }> = {}, missing: string[] = [];
     const listed = new Set<string>();
     if (key && index) {
       const text = await open(index);
@@ -5790,7 +5790,7 @@ const storedCopy = (page: Page, look = "") => page.evaluate(async look => {
         const body = await open(record);
         texts.push(body);
         entries.push([path, { body: JSON.parse(body) as { blocks?: unknown[] } | null }]);
-        placed[path] = { id: meta.id, mark: [...record.iv].map(byte => byte.toString(16).padStart(2, "0")).join("") };
+        placed[path] = { id: meta.id, mark: [...record.iv].map(byte => byte.toString(16).padStart(2, "0")).join(""), bytes: record.data.byteLength };
       }
     } else if (key && single) {
       const text = await open(single);
@@ -7822,3 +7822,260 @@ test("App shell CF-19 (decision 0105, 2b-1) every stored read goes with the copy
     }
   } finally { if (prior === undefined) delete process.env.OPENOX_CHANGE_FEED; else process.env.OPENOX_CHANGE_FEED = prior; }
 }, 240_000);
+
+// Decision 0107 (0105, step 2, 2b-2a): in the apps, with OPENOX_FULL_COPY, the copy keeps everything a person can open, but what carries a credential.
+async function fullCopyFixture(work: (fixture: Fixture) => Promise<void>, { fast = false } = {}) {
+  const prior = { full: process.env.OPENOX_FULL_COPY, fast: process.env.OPENOX_FAST_OPEN };
+  process.env.OPENOX_FULL_COPY = "1";
+  if (fast) process.env.OPENOX_FAST_OPEN = "1"; else delete process.env.OPENOX_FAST_OPEN;
+  try { await offlineFixture(true, work); }
+  finally {
+    if (prior.full === undefined) delete process.env.OPENOX_FULL_COPY; else process.env.OPENOX_FULL_COPY = prior.full;
+    if (prior.fast === undefined) delete process.env.OPENOX_FAST_OPEN; else process.env.OPENOX_FAST_OPEN = prior.fast;
+  }
+}
+const chatPath = /^\/api\/conversations\/\d+$/;
+/** The page goes to each address in turn, reading what it shows. */
+const visit = async (page: Page, hashes: string[], wait = 700) => { for (const hash of hashes) { await page.evaluate(hash => { location.hash = hash; }, hash); await Bun.sleep(wait); } };
+/** The agent's panel, its identity tab: SOUL and MEMORY, each with its first line. */
+async function identityCards(page: Page) {
+  if (!await page.getByTestId("muse-agent").isVisible().catch(() => false)) await page.getByTestId("agent-presence-avatar").click();
+  await page.getByTestId("muse-agent-identity").click();
+  await page.getByTestId("muse-soul").waitFor();
+  return { soul: (await page.getByTestId("muse-soul").innerText()).trim(), memory: (await page.getByTestId("muse-memory").innerText()).trim() };
+}
+
+test("App shell CF-21 (decision 0107, 2b-2a) in the app a full copy keeps nothing that carries a credential: no model key, device token, pairing code, saved password or secure-store value, and no read that's never kept", async () => {
+  await fullCopyFixture(async ({ api, host, open, ids }) => {
+    const secrets = { key: `sk-cf21-${crypto.randomUUID()}`, store: `cf21-store-${crypto.randomUUID()}`, password: `cf21-password-${crypto.randomUUID()}` };
+    await host.providers.setKey("openai", secrets.key);
+    const { token } = await host.devices.add("CF-21 phone", "browser");
+    const { code } = await (await api("/api/devices/pairing", "POST")).json() as { code: string };
+    const stored = await api("/api/secrets", "POST", { key: "cf21-store", fields: { token: secrets.store } });
+    const saved = await api("/api/passwords", "POST", { id: crypto.randomUUID(), requestId: crypto.randomUUID(), url: "https://example.com/cf21", username: "cf21-user", password: secrets.password });
+    expect([stored.status, [200, 201].includes(saved.status)]).toEqual([201, true]);
+    const soul = `CF-21 identity line ${crypto.randomUUID()}`, identity = await (await api("/api/identity")).json() as { soul: { revision: string } };
+    expect((await api("/api/identity/soul", "PUT", { expectedSourceRevision: identity.soul.revision, text: soul })).status).toBe(200);
+    const page = await open(1280, { hash: `#/c/${ids.main}`, native: true });
+    await page.getByTestId("user-message").first().waitFor();
+    await identityCards(page);
+    await visit(page, ["#/feed", "#/ideas", "#/goals", "#/library", "#/library/spaces", "#/memory", "#/todos", "#/schedules", "#/computer", `#/c/${ids.sides[0]}`,
+      ...["general", "browser", "services", "secrets", "permissions", "security", "data", "voice", "help", "legal", "models", "profile", "connections"].map(tab => `#/settings/${tab}`)]);
+    await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, "/api/review") && keeps(copy, "/api/todos") && (await storedCopy(page, soul))?.inPlain === true; }, "the full copy", 30_000);
+    // A full copy (the identity with its document, memory, every to-do), with none of the secrets and no read that's never kept.
+    for (const secret of [secrets.key, secrets.store, secrets.password, token, code]) expect([secret.slice(0, 10), (await storedCopy(page, secret))!.inPlain]).toEqual([secret.slice(0, 10), false]);
+    const never = [/^\/api\/(?:devices|passwords|secrets|data-controls|browser-data)(?:[/?#]|$)/, /^\/api\/settings\/(?:providers|connections)(?:[/?#]|$)/, /^\/api\/connectors\/requests/, /\/changes(?:[/?#]|$)/];
+    expect((await storedCopy(page))!.paths.filter(path => never.some(pattern => pattern.test(path)))).toEqual([]);
+    await page.context().close();
+  });
+}, 150_000);
+
+test("App shell CF-22 (decision 0107, 2b-2a) in the app a full copy keeps every chat opened, each with all its messages (0081's limits don't apply), and over a lowered cap the chats read least recently go first; in a browser 0081's limits still apply", async () => {
+  await fullCopyFixture(async ({ open, ids }) => {
+    const chats = [ids.main, ...ids.sides];
+    for (const native of [true, false]) {
+      const page = await open(1280, { hash: `#/c/${ids.main}`, native });
+      await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ chats: 2, messages: 1, every: 0 })));
+      await page.reload();
+      await page.getByTestId("app-sidebar-title").waitFor();
+      await visit(page, chats.map(id => `#/c/${id}`));
+      const last = `/api/conversations/${chats.at(-1)}`;
+      await until(async () => { await background(page); return keeps(await storedCopy(page), last); }, "the copy");
+      const copy = (await storedCopy(page))!, kept = copy.paths.filter(path => chatPath.test(path));
+      if (!native) {
+        expect([kept, Object.values(copy.blocks).every(count => count <= 1)]).toEqual([chats.slice(-2).map(id => `/api/conversations/${id}`), true]);
+        // Nor what only a full copy keeps.
+        await visit(page, ["#/todos"]);
+        await until(async () => { await background(page); return keeps(await storedCopy(page), "/api/todos?summary=1") || (await storedCopy(page))!.at > copy.at; }, "written again");
+        expect(keeps(await storedCopy(page), "/api/todos")).toBe(false);
+        await page.context().close();
+        continue;
+      }
+      expect(kept.sort()).toEqual(chats.map(id => `/api/conversations/${id}`).sort());
+      expect(Object.values(copy.blocks).some(count => count > 1)).toBe(true);
+      // Over a cap about the newest chat's size (with what isn't a chat), chats go, the least recently read first: those kept are the ones read last.
+      const order = chats.map(id => `/api/conversations/${id}`), sizes = order.map(path => copy.records[path]!.bytes);
+      const cap = copy.stored - sizes.reduce((sum, size) => sum + size, 0) + sizes.at(-1)! + Math.floor(Math.min(...sizes) / 2);
+      await page.evaluate(cap => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ bytes: cap, every: 0 })), cap);
+      await visit(page, ["#/feed"]);
+      await until(async () => { await background(page); return (await storedCopy(page))!.paths.filter(path => chatPath.test(path)).length < chats.length; }, "over the cap");
+      const left = (await storedCopy(page))!.paths.filter(path => chatPath.test(path));
+      expect([left.length > 0, left.sort()]).toEqual([true, order.slice(order.length - left.length).sort()]);
+      await page.context().close();
+    }
+  });
+}, 150_000);
+
+test("App shell CF-23 (decision 0107, 2b-2a) in the app, with the Host away, what a full copy kept shows its last state: the identity with its document, memory, to-dos and schedules, and none says it's there when the Mac is back", async () => {
+  await fullCopyFixture(async ({ api, open, ids, stopHost }) => {
+    const soul = `CF-23 identity line ${crypto.randomUUID()}`, memory = `CF-23 memory line ${crypto.randomUUID()}`;
+    const identity = await (await api("/api/identity")).json() as { soul: { revision: string } };
+    expect((await api("/api/identity/soul", "PUT", { expectedSourceRevision: identity.soul.revision, text: soul })).status).toBe(200);
+    const review = await (await api("/api/review")).json() as { memory: { revision: string } };
+    expect((await api("/api/review/memory", "PUT", { expectedSourceRevision: review.memory.revision, text: memory })).status).toBe(200);
+    const page = await open(1280, { hash: `#/c/${ids.main}`, native: true });
+    await page.getByTestId("user-message").first().waitFor();
+    expect(await identityCards(page)).toEqual({ soul: expect.stringContaining(soul.slice(0, 30)), memory: expect.stringContaining(memory.slice(0, 30)) });
+    await visit(page, ["#/todos", "#/schedules", "#/settings/voice"]);
+    await page.getByTestId("voice-input-engine").waitFor();
+    const engine = (await page.getByTestId("voice-input-engine").innerText()).trim();
+    await visit(page, [`#/c/${ids.main}`]);
+    await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, "/api/review") && keeps(copy, "/api/todos") && keeps(copy, "/api/schedules") && keeps(copy, "/api/voice-input"); }, "the full copy");
+    // Opened again (nothing the page itself held), then the Host away: what wasn't read since comes from the copy.
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(1_000);
+    stopHost();
+    const cards = await identityCards(page);
+    expect([cards.soul.includes(soul.slice(0, 30)), cards.memory.includes(memory.slice(0, 30))]).toEqual([true, true]);
+    for (const hash of ["#/todos", "#/schedules"]) {
+      await visit(page, [hash], 1_500);
+      const text = await page.locator("main").innerText();
+      expect([hash, text.includes("when your Mac is back"), await page.locator('[role="alert"]').count()]).toEqual([hash, false, 0]);
+    }
+    // A Settings section a full copy keeps (voice input), not a page's read: from the copy too.
+    await visit(page, ["#/settings/voice"]);
+    await page.getByTestId("voice-input-engine").waitFor({ timeout: 5_000 });
+    expect((await page.getByTestId("voice-input-engine").innerText()).trim()).toBe(engine);
+    await page.context().close();
+  });
+}, 150_000);
+
+test("App shell CF-23b (decision 0107, 2b-2a) in the app without fast opening, what earlier sessions kept stays: a start adds to the copy rather than replacing it; with the gate off, the next write keeps only 0081's reads: what only the full copy kept and the identity's document go, a start's reads and short chats stay", async () => {
+  await fullCopyFixture(async ({ api, open, ids, stopHost, startHost }) => {
+    const [first, second, third] = ids.sides.map(id => `/api/conversations/${id}`) as [string, string, string];
+    const soul = `CF-23b identity line ${crypto.randomUUID()}`, identity = await (await api("/api/identity")).json() as { soul: { revision: string } };
+    expect((await api("/api/identity/soul", "PUT", { expectedSourceRevision: identity.soul.revision, text: soul })).status).toBe(200);
+    const page = await open(1280, { hash: `#/c/${ids.sides[0]}`, native: true });
+    await page.getByTestId("user-message").first().waitFor();
+    await visit(page, ["#/todos", `#/c/${ids.sides[1]}`]);
+    await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, first) && keeps(copy, second) && keeps(copy, "/api/todos") && (await storedCopy(page, soul))?.inPlain === true; }, "the copy");
+    const before = (await storedCopy(page))!;
+    // A later start (not opened from the copy) reads one chat: what was kept before stays, and what it reads again keeps its place in storage.
+    await page.evaluate(hash => { location.hash = hash; }, `#/c/${ids.sides[2]}`);
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, third) && keeps(copy, first) && keeps(copy, second) && keeps(copy, "/api/todos"); }, "added to", 15_000);
+    const after = (await storedCopy(page))!;
+    expect([after.missing, after.orphans, after.records["/api/settings"]!.id]).toEqual([[], [], before.records["/api/settings"]!.id]);
+    // The gate off (the Host started again without it): what only the full copy kept goes, and the identity without its document; what a start needs and
+    // the chats (none longer than 0081 keeps) stay, so the copy still opens.
+    process.env.OPENOX_FULL_COPY = "0";
+    stopHost();
+    await startHost();
+    await until(async () => { await background(page); const copy = await storedCopy(page); return !!copy && !keeps(copy, "/api/todos") && (await storedCopy(page, soul))?.inPlain === false; }, "only 0081's", 30_000);
+    const off = (await storedCopy(page))!;
+    const stays = ["/api/session", "/api/settings", "/api/conversations", "/api/conversations/main", first, second, third];
+    expect(stays.map(path => [path, off.paths.includes(path)])).toEqual(stays.map(path => [path, true]));
+    await page.context().close();
+  });
+}, 150_000);
+
+test("App shell CF-23d (decision 0107, 2b-2a) in the app, a start that doesn't open from the copy reads in what's stored and leaves out a chat deleted on another device meanwhile", async () => {
+  await fullCopyFixture(async ({ api, open, ids }) => {
+    const [first, second] = [ids.sides[0], ids.sides[1]].map(id => `/api/conversations/${id}`) as [string, string];
+    const page = await open(1280, { hash: `#/c/${ids.sides[0]}`, native: true });
+    await page.getByTestId("user-message").first().waitFor();
+    await visit(page, [`#/c/${ids.sides[1]}`, `#/c/${ids.main}`]);
+    await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, first) && keeps(copy, second); }, "the copy");
+    const url = page.url();
+    // Closed; meanwhile the second chat is deleted on another device.
+    await page.goto("about:blank");
+    expect((await api(`/api/conversations/${ids.sides[1]}`, "DELETE")).status).toBeLessThan(300);
+    // The settings answer after the chats list, so the list is in before what's stored is read in, and it isn't read again; the Main chat's id comes later
+    // still: what's read in (with the Main chat's id read with the index) is what has to leave the deleted chat out.
+    let held = false, heldMain = false, lists = 0;
+    await page.route(/\/api\/settings$/, async route => { if (!held && route.request().method() === "GET") { held = true; await Bun.sleep(1_500); } await route.continue().catch(() => {}); });
+    await page.route(/\/api\/conversations\/main$/, async route => { if (!heldMain && route.request().method() === "GET") { heldMain = true; await Bun.sleep(3_000); } await route.continue().catch(() => {}); });
+    await page.route(/\/api\/conversations$/, async route => { if (route.request().method() === "GET" && lists++ > 0) { await route.abort().catch(() => {}); return; } await route.continue().catch(() => {}); });
+    await page.goto(url);
+    await page.getByTestId("user-message").first().waitFor();
+    await until(async () => { await background(page); const copy = await storedCopy(page); return !!copy && keeps(copy, first) && !keeps(copy, second); }, "the deleted chat gone, the rest kept", 15_000);
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell CF-23f (decision 0107, 2b-2a) a workspace reset while the app was closed: its next start (without fast opening) doesn't read the old workspace's copy back in; the first write replaces it", async () => {
+  await fullCopyFixture(async ({ api, open, ids }) => {
+    const memory = `CF-23f old memory ${crypto.randomUUID()}`, review = await (await api("/api/review")).json() as { memory: { revision: string } };
+    expect((await api("/api/review/memory", "PUT", { expectedSourceRevision: review.memory.revision, text: memory })).status).toBe(200);
+    const page = await open(1280, { hash: `#/c/${ids.main}`, native: true });
+    await page.getByTestId("user-message").first().waitFor();
+    await identityCards(page);
+    await visit(page, ["#/todos", `#/c/${ids.main}`]);
+    await until(async () => { await background(page); return (await storedCopy(page, memory))?.inPlain === true && keeps(await storedCopy(page), "/api/todos"); }, "the old workspace's copy");
+    const url = page.url();
+    // Closed; meanwhile the workspace is reset (from another device).
+    await page.goto("about:blank");
+    let preparing = await api("/api/data-controls/resets", "POST", { requestId: crypto.randomUUID() });
+    for (const end = Date.now() + 15_000; preparing.status === 409 && Date.now() < end;) {
+      await Bun.sleep(500);
+      preparing = await api("/api/data-controls/resets", "POST", { requestId: crypto.randomUUID() });
+    }
+    expect(preparing.status).toBe(201);
+    const prepared = await preparing.json() as { requestId: string; confirmationId: string; inventory: unknown; profileId: string; epoch: number };
+    expect((await api(`/api/data-controls/resets/${prepared.requestId}/confirm`, "POST", { confirmationId: prepared.confirmationId, inventory: prepared.inventory,
+      profileId: prepared.profileId, epoch: prepared.epoch, confirm: true, phrase: "RESET" })).status).toBe(200);
+    // Opened again: the new workspace is kept, and nothing of the old one is read back in.
+    await page.goto(url);
+    await until(async () => { await background(page); const copy = await storedCopy(page, memory); return !!copy && copy.inPlain === false && !keeps(copy, "/api/todos") && copy.paths.length > 0; }, "the old copy replaced", 20_000);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CF-23e (decision 0107, 2b-2a) with the run card, a full copy keeps a chat's card with the chat, and never a temporary chat's", async () => {
+  const gates = { OPENOX_CODING_WORK: "1", OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_RUN_CARD: "1" };
+  const prior = Object.entries(gates).map(([key]) => [key, process.env[key]] as const);
+  Object.assign(process.env, gates);
+  try {
+    await fullCopyFixture(async ({ api, open, ids }) => {
+      const temporary = ((await (await api("/api/conversations", "POST", { temporary: true })).json()) as { id: number }).id;
+      const page = await open(1280, { hash: `#/c/${ids.sides[0]}`, native: true });
+      await page.getByTestId("user-message").first().waitFor();
+      const asked: string[] = [];
+      page.on("request", request => { const path = new URL(request.url()).pathname; if (path.endsWith("/commands")) asked.push(path); });
+      await visit(page, [`#/c/${temporary}`, `#/c/${ids.sides[1]}`], 1_000);
+      const card = `/api/conversations/${ids.sides[1]}/commands`;
+      await until(async () => { await background(page); return keeps(await storedCopy(page), card); }, "a chat's card");
+      // The temporary chat's card was read, and kept nowhere, like its chat.
+      expect(asked).toContain(`/api/conversations/${temporary}/commands`);
+      const copy = (await storedCopy(page))!;
+      expect([keeps(copy, `/api/conversations/${temporary}`), keeps(copy, `/api/conversations/${temporary}/commands`)]).toEqual([false, false]);
+      await page.context().close();
+    });
+  } finally { for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+}, 90_000);
+
+test("App shell CF-23c (decision 0107, 2b-2a) a full copy lets go of what it has written once the page no longer holds it: such a chat is read from storage (deleted from it here, so with the Host away it isn't shown)", async () => {
+  await fullCopyFixture(async ({ api, open, ids, say, stopHost }) => {
+    // Thirty more chats, each with a message (a chat with none isn't listed, so the copy lets it go when the list is read).
+    const others: number[] = [];
+    for (let i = 0; i < 30; i++) { const id = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id; await say(id, `Chat ${i}`); others.push(id); }
+    const target = `/api/conversations/${ids.sides[0]}`;
+    const page = await open(1280, { hash: `#/c/${ids.sides[0]}`, native: true });
+    await page.getByTestId("user-message").first().waitFor();
+    await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ every: 0 })));
+    // Thirty more chats: the page keeps thirty, so it lets the first go.
+    await visit(page, others.map(id => `#/c/${id}`), 300);
+    await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, target) && keeps(copy, `/api/conversations/${others.at(-1)}`); }, "the copy", 20_000);
+    // More than 0081's 20 chats.
+    expect((await storedCopy(page))!.paths.filter(path => chatPath.test(path)).length).toBeGreaterThan(30);
+    await Bun.sleep(500);
+    stopHost();
+    await page.evaluate(async path => {
+      type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const get = <T,>(store: string, key: string) => new Promise<T>((resolve, reject) => { const request = db.transaction(store).objectStore(store).get(key); request.onsuccess = () => resolve(request.result as T); request.onerror = () => reject(request.error); });
+      try {
+        const key = await get<CryptoKey>("keys", "copy"), box = await get<Sealed>("data", "index");
+        const index = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: box.iv }, key, box.data))) as { entries: [string, { id: string }][] };
+        const id = index.entries.find(([kept]) => kept === path)![1].id;
+        await new Promise<void>((resolve, reject) => { const transaction = db.transaction("entries", "readwrite"); transaction.objectStore("entries").delete(id); transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error); });
+      } finally { db.close(); }
+    }, target);
+    await visit(page, [`#/c/${ids.sides[0]}`], 300);
+    await page.getByTestId("conversation-load-error").waitFor({ timeout: 10_000 });
+    expect((await page.locator("main").innerText()).includes("Find a birthday gift for Mia")).toBe(false);
+    await page.context().close();
+  });
+}, 150_000);

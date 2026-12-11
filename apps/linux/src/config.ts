@@ -220,6 +220,8 @@ export const appShellEnabled = () => richAnswersEnabled() && process.env.OPENOX_
 export const alwaysOnEnabled = () => appShellEnabled() && process.env.OPENOX_ALWAYS_ON === "1";
 /** Decision 0081: each device keeps an encrypted copy of what it has read, opens it when the Host can't be reached, and keeps queued messages (with files) across restarts. */
 export const offlineCopyEnabled = () => appShellEnabled() && process.env.OPENOX_OFFLINE_COPY === "1";
+/** Decision 0107 (0105, step 2, 2b-2): a device's copy keeps everything a person can open, but what carries a credential. */
+export const fullCopyEnabled = () => offlineCopyEnabled() && process.env.OPENOX_FULL_COPY === "1";
 /** Decision 0105, step 1: opening fast. The Host compresses its files and JSON replies for a device that accepts it, and the page's chat view leaves out
  * the messages list it never reads. */
 export const fastOpenEnabled = () => process.env.OPENOX_FAST_OPEN === "1";

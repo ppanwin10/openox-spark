@@ -7,13 +7,13 @@
 import { useCopy } from "./client";
 
 /** A kept read: when it was read, and its answer once read back or recorded (`id`, `bytes`: where and how big it's stored). */
-type Entry = { at: number; body?: unknown; id?: string; bytes?: number };
+type Entry = { at: number; body?: unknown; id?: string; bytes?: number; /** Kept by a full copy's rules (0107), not 0081's. */ full?: true };
 /** Decision 0081's copy as one record, before 0105's step 2: read once, then moved to the store below. */
 type Saved = { version: 1; savedAt: number; entries: [string, { at: number; body: unknown }][]; avatar?: string };
 /** Decision 0105, step 2 (2b-1): each kept read is sealed on its own, under a random ID, so a write seals only what changed; this index, sealed too, says
  * which is where, how big and when it was read. Nothing about a read, not even its path, is stored in the clear. A copy read back holds its index and what
  * the page has asked for in memory; the rest is read from storage when asked for. */
-type Index = { version: 3; savedAt: number; entries: [string, { id: string; at: number; bytes: number }][]; avatar?: string };
+type Index = { version: 3; savedAt: number; entries: [string, { id: string; at: number; bytes: number; full?: 1 }][]; avatar?: string };
 type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
 type Box = Sealed & { at: number; bytes?: number };
 
@@ -22,24 +22,42 @@ const allowed = [/^\/api\/session$/, /^\/api\/settings$/, /^\/api\/identity$/, /
   /^\/api\/conversations\/\d+$/, /^\/api\/(?:feed|ideas)(?:\?[^#]*)?$/, /^\/api\/goals$/, /^\/api\/goals\/[A-Za-z0-9_-]+$/, /^\/api\/spaces(?:\?[^#]*)?$/,
   /^\/api\/spaces\/navigation$/, /^\/api\/library(?:\?[^#]*)?$/, /^\/api\/connectors$/, /^\/api\/computer$/, /^\/api\/computer\/readiness$/,
   /^\/api\/schedules(?:\?summary=1)?$/, /^\/api\/todos\?summary=1$/];
+/** Decision 0107 (0105, step 2, 2b-2a): a full copy keeps these too: memory and its suggestions, the agent's skills, every to-do, watches, a chat's run card
+ * and the Settings sections a person reads (and the identity with its document, and every chat with all its messages). */
+const fullOnly = [/^\/api\/review(?:\?summary=1)?$/, /^\/api\/review\/[^/?#]+$/, /^\/api\/skills$/, /^\/api\/todos(?:\?[^#]*)?$/, /^\/api\/watches(?:\?[^#]*)?$/,
+  /^\/api\/watches\/[^/?#]+$/, /^\/api\/conversations\/\d+\/commands$/, /^\/api\/settings\/models$/, /^\/api\/settings\/usage(?:\?period=[a-z]+)?$/,
+  /^\/api\/run-limit$/, /^\/api\/voice-input$/, /^\/api\/media\/voices$/];
+/** What carries a credential, or is kept nowhere, is never kept, whatever the lists above say: devices and pairing, saved passwords, the secure store,
+ * provider sign-ins and ADC, connector sign-in flows, the outside connection, data controls' exports and resets, browser data, and the Changes sheet (0108). */
+const neverKept = [/^\/api\/(?:devices|passwords|secrets|data-controls|browser-data)(?:[/?#]|$)/, /^\/api\/settings\/(?:providers|connections)(?:[/?#]|$)/,
+  /^\/api\/connectors\/requests(?:[/?#]|$)/, /^\/api\/conversations\/\d+\/changes(?:[/?#]|$)/];
 const chatView = /^\/api\/conversations\/\d+$/;
+/** Small reads a start needs (and the Main chat's id, which pruning keeps): held in memory, never only in storage. */
+const held = /^\/api\/(?:session|settings|conversations\/main)$/;
 const base = { chats: 20, messages: 200, others: 40, bytes: 200 * 1024 * 1024, avatar: 512 * 1024, every: 30_000 };
-/** The limits; a test may lower them for one tab (OC-04), never raise them. */
+/** A full copy (in the apps) has no limit of chats, messages or other reads, and 1 GB for everything but files. */
+const fullBase = { ...base, chats: Infinity, messages: Infinity, others: Infinity, bytes: 1024 * 1024 * 1024 };
+/** The limits; a test may lower them for one tab (OC-04), never raise them. A full copy has no limits of chats, messages or other reads to lower. */
 function limits() {
   let lowered: Partial<typeof base> = {};
   try { lowered = JSON.parse(sessionStorage.getItem("ox.offlineCopy.limits") ?? "{}") as Partial<typeof base>; } catch {}
-  return Object.fromEntries(Object.entries(base).map(([key, value]) => {
-    const asked = lowered[key as keyof typeof base];
+  return Object.fromEntries(Object.entries(full ? fullBase : base).map(([key, value]) => {
+    const asked = full && ["chats", "messages", "others"].includes(key) ? undefined : lowered[key as keyof typeof base];
     return [key, typeof asked === "number" && Number.isSafeInteger(asked) && asked >= 0 ? Math.min(asked, value) : value];
   })) as typeof base;
 }
 
 const entries = new Map<string, Entry>();
+/** Temporary chats this page has seen (their views say so): nothing of them is kept. */
+const temporaryChats = new Set<string>();
 /** Reads recorded since the last write: the only ones the next write seals. */
 const changed = new Set<string>();
 let avatar: string | undefined;
 /** The Host's gate: unknown until its settings are read (reads are held in memory till then), then on or off. */
 let gate: boolean | undefined;
+/** Decision 0107: this copy keeps everything a person can open (in the apps, with the Host's OPENOX_FULL_COPY). `merged`: what's stored is in `entries`
+ * (opened from, or read in), so a write adds to it rather than replacing it; `merging`: being read in. */
+let full = false, merged = false, merging: Promise<void> | undefined;
 /** `recorded`: something was read from the Host since this page started (a copy only read back is not). */
 let offline = false, dirty = false, recorded = false, timer: ReturnType<typeof setTimeout> | undefined, lastSave = 0;
 /** Counts wipes: a save that began before one is undone, not kept. */
@@ -123,17 +141,27 @@ export const copyOn = () => gate === true && possible();
 const reduced = (path: string, body: unknown) => path === "/api/identity" && body && typeof body === "object"
   ? { ...body as object, soul: { path: "SOUL.md", exists: false, text: null, revision: "missing" } } : body;
 function record(path: string, body: unknown) {
-  if (offline || gate === false || !allowed.some(pattern => pattern.test(path))) return;
+  if (offline || gate === false || neverKept.some(pattern => pattern.test(path))) return;
+  // Only what 0081 doesn't keep counts as a full copy's (the to-dos summary is 0081's).
+  const kept0081 = allowed.some(pattern => pattern.test(path)), fullRead = !kept0081 && fullOnly.some(pattern => pattern.test(path));
+  if (!kept0081 && !(full && fullRead)) return;
+  // A temporary chat's run card is kept nowhere, like its chat (a card read before its chat's view goes at the next write, without the chat).
+  const card = /^(\/api\/conversations\/\d+)\/commands$/.exec(path)?.[1];
+  if (card && temporaryChats.has(card)) return;
   // A temporary chat isn't saved anywhere, so not here either.
-  if (chatView.test(path) && (body as { summary?: { temporary?: boolean } } | null)?.summary?.temporary === true) { forget(path); return; }
+  if (chatView.test(path) && (body as { summary?: { temporary?: boolean } } | null)?.summary?.temporary === true) { temporaryChats.add(path); forget(path); return; }
   // A chat keeps its newest messages; nothing is copied deeply here: a long chat is read again and again while it works, and it's written out at most
   // every 30 s (and when the page is hidden or closed).
-  body = chatView.test(path) ? newest(body) : reduced(path, body);
+  body = chatView.test(path) ? newest(body) : full ? body : reduced(path, body);
+  // What a full copy's rules change is marked, so it goes once the copy is no longer full: what only it keeps, the identity with its document, a chat longer
+  // than 0081 keeps. The rest (the reads a start needs among them) is the same either way, and stays.
+  const blocks = (body as { blocks?: unknown[] } | null)?.blocks;
+  const changes = full && (fullRead || path === "/api/identity" || chatView.test(path) && Array.isArray(blocks) && blocks.length > base.messages);
   if (path === "/api/conversations") pruneChats(body);
   // Newest last: the map's order is the order things were read. A read kept before keeps its place in storage (the answer there till the next write).
   const previous = entries.get(path);
   entries.delete(path);
-  entries.set(path, { at: Date.now(), body, ...previous?.id ? { id: previous.id, bytes: previous.bytes } : {} });
+  entries.set(path, { at: Date.now(), body, ...previous?.id ? { id: previous.id, bytes: previous.bytes } : {}, ...changes ? { full: true as const } : {} });
   changed.add(path);
   recorded = true;
   if (gate) schedule();
@@ -175,6 +203,8 @@ function newest(body: unknown) {
 function trimmed(): [string, Entry][] {
   const { chats: most, others, bytes } = limits();
   const drop = (path: string) => { entries.delete(path); changed.delete(path); };
+  // No longer a full copy (the gate off): what only its rules kept goes; what's read again is kept by 0081's.
+  if (!full) for (const [path, entry] of [...entries]) if (entry.full) drop(path);
   const chats = [...entries].filter(([path]) => chatView.test(path)).sort((a, b) => b[1].at - a[1].at);
   for (const [path] of chats.slice(most)) drop(path);
   // Pages read further (a Feed's next page, a Library sorted another way) add up: the 40 read last stay, and what a start needs always does.
@@ -187,6 +217,8 @@ function trimmed(): [string, Entry][] {
     drop(oldest[0]);
     total -= oldest[1].bytes ?? 0;
   }
+  // A run card goes with its chat.
+  for (const path of [...entries.keys()]) { const chat = /^(\/api\/conversations\/\d+)\/commands$/.exec(path)?.[1]; if (chat && !entries.has(chat)) drop(path); }
   return [...entries];
 }
 
@@ -198,6 +230,8 @@ function persist() {
   return writing;
 }
 async function write() {
+  // What's stored is read in first, so this write adds to it.
+  if (merging) await merging;
   dirty = false;
   clearTimeout(timer);
   timer = undefined;
@@ -205,7 +239,7 @@ async function write() {
   const run = generation, fresh = new Set(changed), gone = new Set<string>();
   changed.clear();
   try {
-    const sealed = new Map<string, Sealed>();
+    const sealed = new Map<string, Sealed>(), stored = new Map<string, Entry>();
     const result = await withDatabase(async db => {
       const key = await cryptoKey(db, true);
       if (!key) throw new Error("No key");
@@ -215,11 +249,12 @@ async function write() {
         if (entry?.body === undefined) continue;
         const id = entry.id ??= crypto.randomUUID(), box = await seal(key, JSON.stringify(entry.body));
         sealed.set(id, box);
+        stored.set(path, entry);
         const now = entries.get(path);
         if (now?.id === id) now.bytes = box.data.byteLength;
       }
       const at = Date.now(), listed: Index["entries"] = [];
-      for (const [path, entry] of trimmed()) if (entry.id) listed.push([path, { id: entry.id, at: entry.at, bytes: entry.bytes ?? 0 }]);
+      for (const [path, entry] of trimmed()) if (entry.id) listed.push([path, { id: entry.id, at: entry.at, bytes: entry.bytes ?? 0, ...entry.full ? { full: 1 as const } : {} }]);
       const ids = new Set(listed.map(([, meta]) => meta.id));
       const index = await seal(key, JSON.stringify({ version: 3, savedAt: at, entries: listed, ...avatar ? { avatar } : {} } satisfies Index));
       const bytes = listed.reduce((sum, [, meta]) => sum + meta.bytes, index.data.byteLength);
@@ -241,6 +276,8 @@ async function write() {
     });
     // Wiped while this was written (signed out, or cleared in another tab): what it wrote goes too.
     if (run !== generation) { await removeCopy(lastWipeStopped); return; }
+    // A full copy keeps everything: what's written is let go from memory (the page holds what it uses) and read from storage when asked for.
+    if (full) for (const [path, entry] of stored) if (entries.get(path) === entry && !held.test(path)) entry.body = undefined;
     saved = result;
     localStorage.setItem(marker, "1");
     native()?.offlineCopy?.(true);
@@ -262,7 +299,47 @@ export function setCopyEnabled(on: boolean, held: string[] = []) {
   if (gate) { if (recorded) schedule(); return; }
   entries.clear();
   changed.clear();
+  merged = false;
   if (localStorage.getItem(marker)) void wipeCopy({ off: true, held });
+}
+
+/** Decision 0107 (0105, step 2, 2b-2a): in the apps, with the Host's OPENOX_FULL_COPY, the copy keeps everything a person can open. Turned on in a page
+ * that didn't open from the copy, what's stored is read in first, so it's added to; turned off, the next write keeps only 0081's reads and limits. */
+export function setFullCopy(on: boolean) {
+  if (full === on) return;
+  full = on;
+  if (on && !merged && !offline && possible() && localStorage.getItem(marker) === "1") merging = mergeStored().finally(() => { merging = undefined; });
+  if (gate && (recorded || merged)) schedule();
+}
+/** What's stored, read in behind what this page has read since it started (which is newer): kept places, not answers (each is read when asked for). */
+async function mergeStored() {
+  try {
+    const stored = await readStored();
+    if (!full || merged) return;
+    // Only this workspace's copy is read in: one of another (reset while this device was closed, another profile or Host) is replaced by the first write,
+    // as before. This page's settings were read just before.
+    const workspace = (settings: unknown) => { const read = settings as { contentEpoch?: unknown; profile?: { id?: unknown }; host?: { id?: unknown } } | undefined;
+      return JSON.stringify([read?.contentEpoch ?? null, read?.profile?.id ?? null, read?.host?.id ?? null]); };
+    const here = entries.get("/api/settings")?.body, there = stored?.bodies.get("/api/settings");
+    if (stored && (here === undefined || there === undefined || workspace(here) !== workspace(there))) { merged = true; return; }
+    const older = new Map<string, Entry>();
+    if (stored?.index) for (const [path, meta] of stored.index.entries) {
+      const entry = entries.get(path);
+      // The answers read with the index (a start's, the chats list, the chat it opens on) come with it: pruning needs the Main chat's.
+      const body = stored.bodies.get(path);
+      if (!entry) older.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...body === undefined ? {} : { body }, ...meta.full ? { full: true as const } : {} });
+      // Read again here: its answer is newer, in the same place in storage.
+      else if (!entry.id) { entry.id = meta.id; entry.bytes = meta.bytes; }
+    } else if (stored?.legacy) for (const [path, entry] of stored.legacy.entries) if (!entries.has(path)) { older.set(path, { at: entry.at, body: entry.body }); changed.add(path); }
+    const newer = [...entries];
+    entries.clear();
+    for (const [path, entry] of [...older, ...newer]) entries.set(path, entry);
+    if (stored?.index && !avatar) avatar = stored.index.avatar;
+    merged = true;
+    // Chats deleted on another device: the chats list read here (or the stored one, until this page reads it) leaves out what's no longer there.
+    const list = entries.get("/api/conversations")?.body;
+    if (list !== undefined) pruneChats(list);
+  } catch {}
 }
 
 type Stored = { index?: Index; legacy?: Saved; bodies: Map<string, unknown>; bytes: number };
@@ -306,10 +383,11 @@ async function readStored(): Promise<Stored | undefined> {
 function load(stored: Stored) {
   entries.clear();
   changed.clear();
+  merged = true;
   if (stored.index) {
     for (const [path, meta] of stored.index.entries) {
       const body = stored.bodies.get(path);
-      entries.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...body === undefined ? {} : { body } });
+      entries.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...body === undefined ? {} : { body }, ...meta.full ? { full: true as const } : {} });
     }
     avatar = stored.index.avatar;
     saved = { at: stored.index.savedAt, bytes: stored.bytes };
@@ -336,8 +414,10 @@ async function bodyOf(path: string) {
   if (now !== entry) return now?.body;
   // Gone from storage (another tab's write didn't hold it): not kept here any more.
   if (text === undefined) { entries.delete(path); return undefined; }
-  entry.body = JSON.parse(text) as unknown;
-  return entry.body;
+  const body = JSON.parse(text) as unknown;
+  // A full copy holds only what a start needs (and, offline, what's shown): the page holds the rest itself.
+  if (!full || held.test(path) || offline) entry.body = body;
+  return body;
 }
 
 /** An offline start: the copy is read and answers the page's reads. Whether there's a copy to show. */
@@ -393,6 +473,7 @@ function forgetAll(stop: boolean) {
   lastWipeStopped = stop;
   entries.clear();
   changed.clear();
+  merged = false;
   avatar = undefined;
   saved = null;
   dirty = false;
@@ -538,4 +619,5 @@ export const offlineShell = () => !!document.querySelector('meta[name="openox-of
 /** When the copy shown was saved. */
 export const copyTime = () => saved?.at ?? null;
 
-useCopy({ record, forget, replay: path => bodyOf(path), offline: () => offline, previewing: () => preview, kept: path => gate === true && entries.has(path) });
+useCopy({ record, forget, replay: path => bodyOf(path), offline: () => offline, previewing: () => preview, kept: path => gate === true && entries.has(path),
+  full: () => gate === true && full });

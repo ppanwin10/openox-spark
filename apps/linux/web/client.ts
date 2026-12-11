@@ -55,10 +55,13 @@ const recalled = <T>(path: string) => structuredClone(lastReads.get(path)) as T;
 /** Decision 0081: this device's copy of what it read from the Host (offline-copy.ts). Reads are kept; an offline start answers from it, and while the Host
  * is away a page's data or a chat read before (as with the reads above) is answered from it too, but never sign-in or settings. */
 type CopyHooks = { record(path: string, body: unknown): void; forget(path: string): void; replay(path: string): Promise<unknown>; offline(): boolean; kept(path: string): boolean;
-  /** Decision 0105: the page opens from the copy until the Host answers. */ previewing(): boolean };
+  /** Decision 0105: the page opens from the copy until the Host answers. */ previewing(): boolean;
+  /** Decision 0107: the copy keeps everything a person can open (in the apps). */ full(): boolean };
 let copy: CopyHooks | undefined;
 export function useCopy(hooks: CopyHooks) { copy = hooks; }
 const copyReads = /^\/api\/conversations(?:\/main|\/\d+)?$/;
+/** Decision 0107: with a full copy, the Settings sections it keeps and a chat's run card are answered from it too while the Host is away. */
+const fullReads = /^\/api\/(?:settings\/(?:models|usage)|run-limit|voice-input|media\/voices|conversations\/\d+\/commands)(?:\?|$)/;
 
 /** Decision 0082: the page is This iPhone's, served by the app on its own scheme. */
 export const onPhone = () => location.protocol === "openox-local:";
@@ -120,7 +123,7 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown;
     if (kept !== undefined) { if (path === "/api/session") sessionFromCopy = true; return structuredClone(kept) as T; }
   }
   const keep = method === "GET" && appShellOn() && pageReads.test(path);
-  const copied = method === "GET" && (pageReads.test(path) || copyReads.test(path)) && copy?.kept(path) === true;
+  const copied = method === "GET" && (pageReads.test(path) || copyReads.test(path) || copy?.full() === true && fullReads.test(path)) && copy?.kept(path) === true;
   const headers: Record<string, string> = { ...(contentEpoch === undefined ? {} : { "x-openox-content-epoch": String(contentEpoch) }),
     ...(document.documentElement.hasAttribute("data-proactive") && init.method === "POST" && /^\/api\/conversations\/\d+\/(?:messages|rerun)$/.test(path)
       ? { "x-openox-time-zone": Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
