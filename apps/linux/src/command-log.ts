@@ -3,14 +3,15 @@ import { outputLimit, tail } from "./vm/coding";
 /** Decision 0103: the commands the agent runs in a chat, kept in the Host's memory for the Run card: the latest request's, bounded, never written to disk, never sent to the model, a notice or the Inbox. */
 export type CommandState = "waiting" | "queued" | "running" | "done" | "failed" | "stopped" | "timedOut";
 export interface CommandEntry {
-  id: string; purpose: string; folder: string; inside?: string; command: string; state: CommandState;
+  id: string; purpose: string; folder: string; /** Decision 0108: the share it ran in, so that the Changes sheet can find the folder again. */ folderId: string; inside?: string; command: string; state: CommandState;
   askedAt: number; startedAt?: number; lastOutputAt?: number; endedAt?: number; exitCode?: number | null; signal?: string; durationMs?: number;
   /** The end of what it printed, at most the runner's 32 KB, as text; `cut` says that the start was left out. */
   output: string; cut: boolean;
 }
 /** `now` is the Host's clock when it answered, so that a screen with a different clock still counts minutes from the Host's own times. */
 export interface CommandsView { commands: CommandEntry[]; running: boolean; endedAt: number | null; now: number }
-export interface CommandAsk { purpose: string; folder: string; inside?: string; command: string }
+export interface CommandAsk { purpose: string; folder: string; folderId: string;
+  /** Decision 0108: where that share's folder was then, so that a share taken away and another folder shared under the same id is not taken for it. */ folderPath: string; inside?: string; command: string }
 export interface CommandEnd { exitCode: number | null; signal?: string; stopped?: boolean; timedOut?: boolean; durationMs: number; output: string; truncated: boolean }
 /** What the runner tells as one command goes: asked (waiting for the person's card), then queued for a free place, started, printing and ended; or dropped when it never ran. */
 export interface CommandHandle { queued(): void; started(): void; output(chunk: Buffer): void; ended(result: CommandEnd): void; dropped(): void }
@@ -21,12 +22,13 @@ const controls = /(?![\n\t])\p{Cc}/gu;
 const clean = (text: string) => text.replace(controls, "");
 const active = (state: CommandState) => state === "waiting" || state === "queued" || state === "running";
 
-interface Held { entry: CommandEntry; chunks: Buffer[]; kept: number; total: number; text?: { output: string; cut: boolean } }
+interface Held { entry: CommandEntry; path: string; chunks: Buffer[]; kept: number; total: number; text?: { output: string; cut: boolean } }
 interface Chat { request: string; held: Held[]; endedAt: number | null }
 
 export class CommandLog {
   private readonly chats = new Map<number, Chat>();
   private readonly told = new Map<number, { at: number; timer?: ReturnType<typeof setTimeout> }>();
+  private states = 0;
   /** `changed` is told that a chat's commands changed, at most once a second for each chat. `now` is the clock (a test moves it on to see minutes pass). */
   private readonly changed: (chat: number) => void;
   private readonly now: () => number;
@@ -42,9 +44,9 @@ export class CommandLog {
     state.endedAt = null;
     this.chats.delete(chat);
     this.chats.set(chat, state);
-    const entry: CommandEntry = { id: crypto.randomUUID(), purpose: info.purpose, folder: info.folder, ...info.inside ? { inside: info.inside } : {}, command: info.command, state: "waiting",
+    const entry: CommandEntry = { id: crypto.randomUUID(), purpose: info.purpose, folder: info.folder, folderId: info.folderId, ...info.inside ? { inside: info.inside } : {}, command: info.command, state: "waiting",
       askedAt: this.now(), output: "", cut: false };
-    const held: Held = { entry, chunks: [], kept: 0, total: 0 };
+    const held: Held = { entry, path: info.folderPath, chunks: [], kept: 0, total: 0 };
     state.held.push(held);
     if (state.held.length > perRequest) state.held.splice(0, state.held.length - perRequest);
     this.evict();
@@ -78,7 +80,7 @@ export class CommandLog {
         if (!current || !active(entry.state)) return;
         current.held = current.held.filter(item => item !== held);
         // A chat left with nothing to show is told too, or its screens would keep the last state they read.
-        if (!current.held.length) { this.chats.delete(chat); this.untell(chat); this.changed(chat); } else this.tell(chat, true);
+        if (!current.held.length) { this.chats.delete(chat); this.untell(chat); this.states += 1; this.changed(chat); } else this.tell(chat, true);
       },
     };
   }
@@ -106,6 +108,15 @@ export class CommandLog {
   }
 
   forget(chat: number) { this.chats.delete(chat); this.untell(chat); }
+  /** Decision 0108: the shared folders the latest request's commands ran in (by share id, with the name the card shows and where the share's folder was), in the order they first ran. A share's id is
+   * free again once it is taken away, so the place is the latest command's: an older command's would be the share that is gone. */
+  folders(chat: number) {
+    const seen = new Map<string, { name: string; path: string }>();
+    for (const { entry, path } of this.chats.get(chat)?.held ?? []) seen.set(entry.folderId, { name: entry.folder, path });
+    return [...seen].map(([id, place]) => ({ id, ...place }));
+  }
+  /** How many changes of state (a command asked, queued, started, ended or dropped, a request ended) there have been, so that a reading made before one can be told from one made after it. */
+  get version() { return this.states; }
   clear() { for (const chat of [...this.told.keys()]) this.untell(chat); this.chats.clear(); }
 
   /** The chats it keeps are the five used most recently; one with a command still waiting, queued or running is not let go. */
@@ -120,6 +131,7 @@ export class CommandLog {
 
   /** A change of state (a command asked, queued, started, ended) is told at once; what a command prints is told at most once a second: the first at once, and one more at the end of the second if anything changed meanwhile. */
   private tell(chat: number, urgent = false) {
+    if (urgent) this.states += 1;
     const mark = this.told.get(chat) ?? { at: 0 };
     this.told.set(chat, mark);
     const wait = mark.at + throttleMs - this.now();

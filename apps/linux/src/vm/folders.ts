@@ -128,7 +128,7 @@ export const foldersModule: VMFactory = async (context: VMContext) => {
   };
   const view = (grant: FolderGrant) => ({ ...grant, display: grant.path === home ? "~" : `~/${relative(home, grant.path)}`, mount: `mounts/${grant.id}`, ...coding ? { commands: grant.access === "readWrite" } : {} });
   return {
-    ...coding ? { handlers: coding.handlers, close: coding.close } : {},
+    ...coding ? { handlers: coding.handlers, close: coding.close, ...coding.changes ? { changes: coding.changes } : {} } : {},
     mounts: [{ path: "mounts", access: "readWrite", source: { kind: "backend", backend: folderBackend(() => grants) } }],
     limitations: ["Folders the user shared from this computer are under mounts/<name>/ (list mounts/ to see them); some are read-only. Files there can't be deleted or moved by the agent. Ask the user to share a folder in Settings, Folders when they mention files you can't find."],
     routes: {

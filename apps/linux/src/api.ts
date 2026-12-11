@@ -15,6 +15,7 @@ import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { remoteAccessEnabled } from "./config";
+import { runChangesEnabled } from "./config";
 import { readRegistration, type NativePush } from "./native-push";
 import { framePolicy, pagePolicy, preparePage, unavailablePage, type Unavailable } from "./file-page";
 import { pageCatalog, type PageFlow, type PageReply } from "./page-calls";
@@ -266,7 +267,7 @@ async function settings(host: Host) {
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
       ...(combineEnabled() ? { combine: true } : {}),
-      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}) } } : {}),
+      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
@@ -354,6 +355,12 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   if (action === "commands" && parts.length === 2 && method === "GET" && host.commands) {
     await host.profile.summary(id);
     return json(host.commands.list(id));
+  }
+  // Decision 0108: what the agent changed in the shared git folders this chat's commands ran in, for the Changes sheet: read when asked and kept nowhere.
+  if (action === "changes" && method === "GET" && (parts.length === 2 || parts.length === 3 && parts[2] === "diff") && host.commands && runChangesEnabled() && host.folderChanges) {
+    await host.profile.summary(id);
+    if (parts.length === 2) return json(await host.folderChanges.list(id));
+    return json(await host.folderChanges.diff(id, url.searchParams.get("folder") ?? "", url.searchParams.get("path") ?? ""));
   }
   if (!action) {
     if (method === "GET") return json(await conversationView(host, id));

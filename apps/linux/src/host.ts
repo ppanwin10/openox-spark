@@ -134,6 +134,8 @@ export class Host {
   runs = ActiveRuns.unused();
   /** Decision 0103 (`OPENOX_RUN_CARD`): what the agent's commands are doing, in memory, for the Run card. */
   commands?: CommandLog;
+  /** Decision 0108: what the agent changed in the shared git folders this chat's commands ran in (OPENOX_RUN_CHANGES), read when the Changes sheet asks. */
+  get folderChanges() { return this.vm?.changes; }
   private runsClosed = false;
   private runBeat?: ReturnType<typeof setInterval>;
   /** Decision 0101 (`OPENOX_KEEP_AWAKE_RUNS`): the hold on the Mac's sleep while a long request works, when it was last wanted, the requests whose chat has been told, and the last warning. */

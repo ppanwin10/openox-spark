@@ -2991,6 +2991,47 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .run-command[data-state="failed"] .run-command-state, .run-command[data-state="timedOut"] .run-command-state { color: light-dark(#C4251B, #FF6B61); }
 .dialog .run-command-cut { margin: 6px 0 0; font-size: 12px; line-height: 16px; color: var(--text-secondary); }
 .run-command-cut[hidden] { display: none; }
+/* Decision 0108: the card's "Changed N files" button and the Changes sheet (a list of files, and one file's diff). */
+.run-card-changes { display: inline-flex; align-self: flex-start; align-items: center; gap: 2px; margin-top: 2px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 13px; line-height: 18px; cursor: pointer; }
+.run-card-changes[hidden] { display: none; }
+.run-card-changes:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+@media (min-width: 700px) { body:has(> .dialog.changes-sheet[open]) .main { --run-card-shift: 200px; } }
+.changes-sheet .product-panel-head .button { flex: none; }
+.changes-back { gap: 2px; padding-left: 8px; }
+.changes-body { display: flex; flex-direction: column; min-height: 0; }
+.changes-list { display: flex; flex-direction: column; gap: 18px; }
+.changes-folder { display: flex; flex-direction: column; }
+.dialog .changes-where { margin: 0 0 6px; font-size: 13px; line-height: 18px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.change-row { display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; min-height: 48px; padding: 8px 6px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.change-row:hover { background: var(--surface-secondary); }
+.change-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.change-status { flex: none; min-width: 64px; padding: 2px 8px; border-radius: 999px; box-sizing: border-box; background: var(--surface-secondary); color: var(--text-secondary); font-size: 12px; line-height: 16px; font-weight: 500; text-align: center; }
+.change-row[data-status="added"] .change-status, .change-row[data-status="untracked"] .change-status { background: light-dark(#DDF4E4, #12351F); color: light-dark(#17692F, #7BE39A); }
+.change-row[data-status="deleted"] .change-status { background: light-dark(#FDE3E1, #3D1717); color: light-dark(#C4251B, #FF6B61); }
+.change-row[data-status="renamed"] .change-status { background: light-dark(#E8EEFB, #1D2A44); color: light-dark(#2447A8, #8FB0FF); }
+.change-row[data-status="conflict"] .change-status { background: light-dark(#FFEFD6, #3F2C0B); color: light-dark(#9A5B00, #FFB340); }
+.change-where { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
+.change-path { display: flex; min-width: 0; font-size: 14px; line-height: 20px; }
+.change-dir { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.change-name { flex: 0 0 auto; min-width: 0; max-width: 100%; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.change-from { overflow: hidden; font-size: 12px; line-height: 16px; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.change-counts { flex: none; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.change-added { color: light-dark(#17692F, #7BE39A); }
+.change-deleted { color: light-dark(#C4251B, #FF6B61); }
+.changes-more, .changes-note { margin: 8px 0 0; font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+.changes-note .button { margin-top: 8px; }
+.changes-reader[hidden] { display: none; }
+.change-diff { box-sizing: border-box; width: 100%; max-height: calc(90dvh - 150px); margin: 0; padding: 8px 0; overflow: auto; border-radius: 12px; background: light-dark(#F8F8F9, #1C1C1E); font: 400 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; tab-size: 4; }
+.change-diff[hidden] { display: none; }
+.change-line { display: block; box-sizing: border-box; width: max-content; min-width: 100%; min-height: 1.45em; padding: 0 12px; }
+.change-line[data-kind="add"] { background: light-dark(#DDF4E4, #12351F); }
+.change-line[data-kind="del"] { background: light-dark(#FDE3E1, #3D1717); }
+.change-line[data-kind="hunk"] { background: light-dark(#E8EEFB, #1D2A44); color: var(--text-secondary); }
+.change-line[data-kind="meta"] { color: var(--text-secondary); }
+.change-diff-note { margin: 8px 0 0; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.change-diff-note[hidden] { display: none; }
+.changes-reader .button { margin-top: 8px; }
+.changes-reader .button[hidden] { display: none; }
 
 /* Reply choices and suggestions: rows on a lighter surface than the reply bubble (the owner asked for clearer contrast than Muse's dashed rows);
    the chosen one gets a solid outline and a check, the rest fade and lock. */

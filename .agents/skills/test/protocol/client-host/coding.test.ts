@@ -148,7 +148,7 @@ mac("CR-03 the sandbox lets a command change its folder and nothing else, and no
     for (const directory of [".git/hooks", ".git/info", ".git/modules/sub/hooks", ".git/worktrees/w", "bare.git/hooks", ".githooks"]) await mkdir(join(project, directory), { recursive: true });
     const kept = { ".git/config": "[core]\n", ".git/modules/sub/config": "[core]\n", ".git/info/attributes": "* text\n", ".git/config.worktree": "[core]\n", ".gitmodules": "[submodule]\n", ".npmrc": "a=b\n" };
     for (const [path, text] of Object.entries(kept)) await writeFile(join(project, path), text);
-    const made = [".git/hooks/pre-commit", ".git/modules/sub/hooks/post-commit", ".git/worktrees/w/config.worktree", "bare.git/hooks/pre-push", ".githooks/pre-commit", ".vscode/tasks.json", ".husky/pre-commit",
+    const made = [".git/hooks/pre-commit", ".git/modules/sub/hooks/post-commit", ".git/worktrees/w/config.worktree", ".git/commondir", "bare.git/hooks/pre-push", ".githooks/pre-commit", ".vscode/tasks.json", ".husky/pre-commit",
       ".envrc", ".env", ".env.local", ".yarnrc.yml", ".pre-commit-config.yaml", "lefthook.yml", ".cargo/config.toml", ".claude/settings.json", ".cursor/rules", ".mcp.json", "mise.toml", ".yarn/releases/yarn.cjs"];
     const attempts = [...Object.keys(kept).map(path => `echo changed >> ${path}`), ...made.map(path => `mkdir -p ${dirname(path)}; echo x > ${path}`)];
     const command = `echo ok > inside.txt; echo x > ${home}/Other/outside.txt; mv .git .g; git init -q --separate-git-dir=./separate-gitdir ./proj; mkdir -p proj2 && git init -q --separate-git-dir=./gd2 proj2; ${attempts.join("; ")}; echo head > .git/HEAD; echo x > /tmp/ox-code-escape.txt; echo done`;

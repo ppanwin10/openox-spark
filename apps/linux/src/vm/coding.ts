@@ -7,6 +7,8 @@ import { OxError, type FunctionCall, type FunctionHandler } from "@openox/agent/
 import type { FolderGrant } from "./folders";
 import type { VMContext } from "./context";
 import type { CommandLog } from "../command-log";
+import { runChangesEnabled } from "../config";
+import { HTTPError } from "../http";
 import { Approvals, recordApproval } from "./approvals";
 import { FunctionApprovals } from "./skills-approval";
 
@@ -24,10 +26,11 @@ const secretPlaces = [".ssh", ".aws", ".azure", ".gnupg", ".config", ".cache", "
   ".local/share", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".zsh_history", ".zsh_sessions", ".oh-my-zsh", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
   ".bash_history", ".python_history", ".vimrc", ".vim", ".emacs", ".emacs.d", "Library"];
 /** Writes refused inside the shared folder: the places the owner's own tools run from later, outside this sandbox (git's hooks, settings, submodules, worktrees and the `.git` entry itself, so a git
- * directory can't be renamed, moved aside or pointed elsewhere; hook runners; editor, shell-environment and package-manager files that start things). Patterns are matched against the whole path.
+ * directory can't be renamed, moved aside or pointed elsewhere, and its `commondir`, which would make git take its hooks and settings from another folder; hook runners; editor, shell-environment and
+ * package-manager files that start things). Patterns are matched against the whole path.
  * The git directory's own `hooks` and `config` are guarded by name only where they are the git directory's (a branch or tag may be called hooks or config: those are files under `.git/refs`). */
 export const guardedWrites = [
-  String.raw`\.git$`, String.raw`\.git/hooks(/|$)`, String.raw`\.git/config(\.worktree)?$`, String.raw`\.git/(modules|worktrees|info)(/|$)`, String.raw`/\.gitmodules$`,
+  String.raw`\.git$`, String.raw`\.git/hooks(/|$)`, String.raw`\.git/config(\.worktree)?$`, String.raw`\.git/commondir$`, String.raw`\.git/(modules|worktrees|info)(/|$)`, String.raw`/\.gitmodules$`,
   String.raw`/\.(githooks|husky|vscode|idea|devcontainer|claude|cursor|codex|gemini|windsurf|zed|mise|direnv)(/|$)`,
   String.raw`/\.(envrc|env|npmrc|yarnrc|pre-commit-config\.yaml|mcp\.json|tool-versions)$`, String.raw`/\.env\.[^/]+$`, String.raw`/\.yarnrc\.yml$`, String.raw`/\.yarn/(releases|plugins)(/|$)`,
   String.raw`/\.cargo/config(\.toml)?$`, String.raw`/\.?lefthook(-local)?\.(ya?ml|json|toml)$`, String.raw`/\.?mise(\.local)?\.toml$`,
@@ -40,7 +43,9 @@ const quote = (path: string) => {
 const subpaths = (paths: string[]) => paths.map(path => `(subpath ${quote(path)})`).join(" ");
 const ancestorsOf = (path: string) => { const found: string[] = []; for (let next = dirname(path); next !== dirname(next); next = dirname(next)) found.push(next); return found; };
 
-export interface SandboxPlaces { folder: string; scratch: string; home: string; dataRoot: string; network: boolean; secrets?: string[] }
+export interface SandboxPlaces { folder: string; scratch: string; home: string; dataRoot: string; network: boolean; secrets?: string[];
+  /** Decision 0108: reading the shared folder (git for the Changes sheet) writes nothing there: only the scratch folder can be written. */
+  readOnly?: boolean }
 
 /** The sandbox profile (Seatbelt): everything is refused except what is named; later rules win. Reads: the system and installed tools, the shared folder and the scratch folder, and nothing else in
  * the home folder, the other volumes, the temporary folders or the Host's data. Writes: the shared folder (less the guarded places) and the scratch folder. Network: only when the person allowed it. */
@@ -64,7 +69,7 @@ export function sandboxProfile(places: SandboxPlaces) {
     `(allow file-read* ${subpaths([...toolPlaces.map(name => join(places.home, name)), places.folder, places.scratch])})`,
     // The Mac's /usr/bin shims write a small cache in the system temporary folder; that one file pattern is allowed.
     "(allow file-read* file-write* (regex #\"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db-[A-Za-z0-9]+$\"))",
-    `(allow file-write* ${subpaths([places.folder, places.scratch])})`,
+    `(allow file-write* ${subpaths(places.readOnly ? [places.scratch] : [places.folder, places.scratch])})`,
     `(deny file-write* ${guardedWrites.map(pattern => `(regex #"${pattern}")`).join(" ")})`,
     // When the shared folder is the whole home folder, the tools installed in it are still not for a command to change.
     `(deny file-write* ${subpaths(toolPlaces.map(name => join(places.home, name)))})`,
@@ -83,7 +88,9 @@ export function sandboxProfile(places: SandboxPlaces) {
 export interface Controller { stop(): void; killNow(): Promise<void> }
 export interface RunOptions { cwd: string; command: string; profile: string; env: Record<string, string>; marker: string; signal: AbortSignal; timeoutMs: number; register?: (controller: Controller) => () => void;
   /** Decision 0103: each piece of output as it arrives, for the Run card; it changes nothing about the result. */
-  onOutput?: (chunk: Buffer) => void }
+  onOutput?: (chunk: Buffer) => void;
+  /** Decision 0108: keep the first `head` bytes of what it prints instead of the last 32 KB, and stop it once it has printed more (the rest is of no use); `truncated` says so. */
+  head?: number }
 export interface RunResult { exitCode: number | null; signal?: string; stopped?: true; timedOut?: true; durationMs: number; output: string; truncated: boolean }
 
 /** The processes that belong to a run: its group and its descendants now, and any process that carries its marker in its environment, however it got away (a new session, a double fork). */
@@ -120,7 +127,7 @@ export function runSandboxed(options: RunOptions) {
     const started = Date.now(), chunks: Buffer[] = [];
     // A stop that arrived before the start means it never starts.
     if (options.signal.aborted) { finish({ exitCode: null, stopped: true, durationMs: 0, output: "", truncated: false }); return; }
-    let kept = 0, total = 0, stopped = false, timedOut = false, flooded = false, ended = false, escalation: ReturnType<typeof setTimeout> | undefined;
+    let kept = 0, total = 0, stopped = false, timedOut = false, flooded = false, ended = false, enough = false, escalation: ReturnType<typeof setTimeout> | undefined;
     const child = spawn(sandboxExec(), ["-p", options.profile, "/bin/sh", "-c", options.command], { cwd: options.cwd, env: options.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const sweep = async (signal: NodeJS.Signals) => {
       const pids = child.pid ? await related(child.pid, options.marker) : [];
@@ -138,7 +145,14 @@ export function runSandboxed(options: RunOptions) {
     options.signal.addEventListener("abort", onAbort, { once: true });
     const timer = setTimeout(() => { timedOut = true; stop(); }, options.timeoutMs);
     const take = (chunk: Buffer) => {
-      total += chunk.length; chunks.push(chunk); kept += chunk.length;
+      total += chunk.length;
+      if (options.head !== undefined) {
+        // Only the start is kept; once there is more than that, it is stopped (what it is not stopped by is not `stopped`: the caller asked for the start).
+        if (kept < options.head) { const piece = chunk.subarray(0, options.head - kept); chunks.push(piece); kept += piece.length; }
+        if (total > options.head && !enough) { enough = true; stop(); }
+        return;
+      }
+      chunks.push(chunk); kept += chunk.length;
       while (kept - chunks[0]!.length >= outputLimit && chunks.length > 1) kept -= chunks.shift()!.length;
       if (total > floodLimit && !flooded) { flooded = true; stopped = true; stop(); }
       // A report that fails must not hurt the command: the card is for looking at.
@@ -156,7 +170,7 @@ export function runSandboxed(options: RunOptions) {
         options.signal.removeEventListener("abort", onAbort);
         await sweep("SIGKILL");
         unregister?.();
-        const { output, truncated } = tail(chunks, total);
+        const { output, truncated } = options.head !== undefined ? { output: new TextDecoder("utf-8").decode(Buffer.concat(chunks)).replace(/\uFFFD$/, enough ? "" : "\uFFFD"), truncated: enough } : tail(chunks, total);
         finish({ exitCode: code, ...signal ? { signal } : {}, ...stopped ? { stopped: true as const } : {}, ...timedOut && !stopped ? { timedOut: true as const } : {},
           durationMs: Date.now() - started, output: flooded ? `${output}\n[stopped: it printed more than ${floodLimit / 1024 / 1024} MB]` : output, truncated: truncated || flooded });
       })();
@@ -199,7 +213,7 @@ class Slots {
 }
 
 /** The ox.code.run function of the folders module (gate OPENOX_CODING_WORK): the grants are the folders the owner shared. `close` stops what is still running at once. `log` (decision 0103, the Run card) is told what each command does; it changes nothing for the model. */
-export function codingModule(context: VMContext, grants: () => FolderGrant[], home: string, log?: CommandLog): { handlers: Record<string, FunctionHandler>; close: () => Promise<void> } {
+export function codingModule(context: VMContext, grants: () => FolderGrant[], home: string, log?: CommandLog): { handlers: Record<string, FunctionHandler>; close: () => Promise<void>; changes?: ChangesReader } {
   const approvals = FunctionApprovals.for(context.paths.state), policies = Approvals.for(context.paths.state);
   const slots = new Slots(hostSlots), turns = new Map<number, Promise<unknown>>(), running = new Set<Controller>();
   const dataRoot = resolve(context.paths.root, "..", "..", "..");
@@ -251,7 +265,7 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
       return call.untimed(() => chat(call.conversationId, async () => {
         const { grant, inside } = await allowed(call);
         // Decision 0103: the Run card hears of the command from the moment it is asked for, and drops it if it never runs.
-        const card = log?.ask(call.conversationId, policies.requestOf(call) ?? "", { purpose: String(call.args.purpose ?? ""), folder: grant.name, ...inside ? { inside } : {}, command });
+        const card = log?.ask(call.conversationId, policies.requestOf(call) ?? "", { purpose: String(call.args.purpose ?? ""), folder: grant.name, folderId: grant.id, folderPath: grant.path, ...inside ? { inside } : {}, command });
         try {
           await approvals.require(call, { action: "ox.code.run", title: "Run a command", detailLimit: 32_768, args: { purpose: call.args.purpose, folder: grant.name, ...inside ? { in: inside } : {}, command },
             disclosure: `This runs in ${grant.name}${inside ? `/${inside}` : ""}, in a sandbox that can only change that folder.` });
@@ -289,5 +303,198 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
         } catch (error) { card?.dropped(); throw error; }
       }));
     },
-  }, close: async () => { await Promise.all([...running].map(controller => controller.killNow())); } };
+  }, close: async () => { await Promise.all([...running].map(controller => controller.killNow())); },
+  ...log && runChangesEnabled() ? { changes: changesReader(grants, home, dataRoot, log) } : {} };
+}
+
+export interface ChangeFile { path: string; status: "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflict"; added?: number; deleted?: number; binary?: true; from?: string }
+export interface FolderChanges { id: string; folder: string; git: boolean; files: ChangeFile[]; more: number; partial?: true; error?: "timedOut" | "failed" }
+export interface ChangesReader {
+  /** How many git processes were started (a test counts them). */
+  readonly runs: number;
+  list(chat: number): Promise<{ now: number; folders: FolderChanges[] }>;
+  diff(chat: number, folder: string, path: string): Promise<{ path: string; binary: boolean; cut: boolean; text: string }>;
+}
+
+const knob = (name: string, fallback: number) => { const value = Number(process.env[name]); return Number.isFinite(value) && value > 0 ? value : fallback; };
+/** Text and not a terminal: the control characters other than the new line and the tab are left out. */
+const plain = (text: string) => text.replace(/(?![\n\t])\p{Cc}/gu, "");
+/** What git's two letters for a file mean for the person, the worse one first. `A` in the second place is a file added with intent-to-add. */
+const changeOf = (index: string, tree: string): ChangeFile["status"] => {
+  if (index === "?") return "untracked";
+  if (index === "U" || tree === "U" || (index === "A" && tree === "A") || (index === "D" && tree === "D")) return "conflict";
+  if (index === "D" || tree === "D") return "deleted";
+  if (index === "A" || index === "C" || tree === "A") return "added";
+  if (index === "R" || tree === "R") return "renamed";
+  return "modified";
+};
+/** `git status --porcelain=v1 -z`: "XY path" entries, a rename or copy followed by its old path. An output that was cut may end in half an entry. */
+function parseStatus(output: string, cut: boolean) {
+  const tokens = output.split("\0");
+  if (cut) tokens.pop();
+  const found: Array<Pick<ChangeFile, "path" | "status" | "from">> = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]!;
+    if (token.length < 4 || token[2] !== " ") continue;
+    const first = token[0]!, second = token[1]!, status = changeOf(first, second);
+    const from = first === "R" || first === "C" || second === "R" || second === "C" ? tokens[++index] : undefined;
+    found.push({ path: token.slice(3), status, ...from && status === "renamed" ? { from } : {} });
+  }
+  return found;
+}
+/** `git diff-index --numstat -z`: "added TAB deleted TAB path", or for a rename the same with an empty path and then the old and the new path (counted under the new one); "-" counts mean a binary file. */
+type Counted = { added: number; deleted: number } | "binary";
+function parseNumstat(output: string) {
+  const tokens = output.split("\0"), counts = new Map<string, Counted>();
+  for (let index = 0; index < tokens.length; index++) {
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(tokens[index]!);
+    if (!match) continue;
+    let path = match[3]!;
+    if (path === "") { path = tokens[index + 2] ?? ""; index += 2; }
+    counts.set(path, match[1] === "-" ? "binary" : { added: Number(match[1]), deleted: Number(match[2]) });
+  }
+  return counts;
+}
+/** The filters (`filter.<name>.clean`, `.smudge`, `.process`) that git read from anywhere but the guarded `.git/config` and its `config.worktree`: a file that config includes is not guarded, so the agent can
+ * write it and name a filter there, one that hides a change or never answers. `output` is `git config -z --show-origin --name-only --get-regexp …` (an origin and a name, each ended by a NUL). They are set to
+ * nothing in the environment, which beats every file and carries any name as it is (it is never part of a command); a filter set to nothing does not run. */
+function unguardedFilters(folder: string, output: string): Record<string, string> {
+  const own = [join(folder, ".git/config"), join(folder, ".git/config.worktree")].map(path => resolve(path));
+  const tokens = output.split("\0"), keys = new Set<string>();
+  for (let index = 0; index + 1 < tokens.length; index += 2) {
+    const origin = tokens[index]!;
+    if (!origin.startsWith("file:") || !own.includes(resolve(folder, origin.slice("file:".length)))) keys.add(tokens[index + 1]!);
+  }
+  if (!keys.size) return {};
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(keys.size) };
+  [...keys].forEach((key, index) => { env[`GIT_CONFIG_KEY_${index}`] = key; env[`GIT_CONFIG_VALUE_${index}`] = ""; });
+  return env;
+}
+
+/** Decision 0108 (OPENOX_RUN_CHANGES): what the agent changed in the shared git folders this chat's commands ran in. Git runs in the runner's sandbox with no write to the folder and no network, its
+ * optional locks and the programs a repository's configuration could name for it switched off (the filters of a file the agent could have written too); a path is taken only from git's own listing and goes
+ * in the environment, never in the command text. */
+export function changesReader(grants: () => FolderGrant[], home: string, dataRoot: string, log: CommandLog): ChangesReader {
+  const limits = () => ({ ms: knob("OPENOX_CHANGES_MAX_MS", 10_000), reuse: knob("OPENOX_CHANGES_REUSE_MS", 1_000), files: knob("OPENOX_CHANGES_MAX_FILES", 300), lines: knob("OPENOX_CHANGES_MAX_LINES", 1_000), bytes: 200 * 1024, listing: knob("OPENOX_CHANGES_MAX_LISTING", 2 * 1024 * 1024) });
+  const flags = "--no-optional-locks --literal-pathspecs -c core.fsmonitor=false -c core.quotepath=off";
+  // A test stands in for git itself (as for the sandbox's own program).
+  const program = () => { const stand = process.env.OX_TEST_GIT; return stand ? `'${stand.replace(/'/g, "'\\''")}'` : "git"; };
+  let runs = 0;
+
+  /** One git call: in the sandbox, for at most the bound, keeping the first `head` bytes of what it prints. Its errors are not shown, so that they cannot be mixed with its answer. */
+  const git = async (folder: string, args: string, head: number, env: Record<string, string> = {}) => {
+    runs += 1;
+    const scratch = await mkdtemp(join(await realpath(tmpdir()), "ox-changes-")), marker = crypto.randomUUID();
+    try {
+      await mkdir(join(scratch, "tmp"), { recursive: true });
+      const secrets = (await Promise.all(secretPlaces.map(name => realpath(join(home, name)).catch(() => undefined)))).filter((path): path is string => !!path);
+      const profile = sandboxProfile({ folder, scratch, home, dataRoot: await realpath(dataRoot).catch(() => dataRoot), network: false, secrets, readOnly: process.env.OPENOX_CHANGES_WRITABLE !== "1" });
+      // The home folder is the scratch folder, so no configuration of the person's is read; and the common directory (where git reads its configuration, hooks and objects from) is the folder's own `.git`,
+      // not the one a `commondir` file there would name, which would bring in a configuration the agent wrote.
+      const run: Record<string, string> = { PATH: toolPaths(home).join(":"), HOME: scratch, TMPDIR: join(scratch, "tmp"), LANG: "C", LC_ALL: "C", NO_COLOR: "1", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1",
+        GIT_COMMON_DIR: join(folder, ".git"), OX_CODE_RUN: marker, ...process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {}, ...env };
+      return await runSandboxed({ cwd: folder, command: `exec ${program()} ${flags} ${args} 2>/dev/null`, profile, env: run, marker, signal: new AbortController().signal, timeoutMs: limits().ms, head });
+    } finally { await rm(scratch, { recursive: true, force: true }).catch(() => {}); }
+  };
+
+  /** The share as it is now: gone, moved, swapped for a link, or another folder under the same id since the command ran (`place` is where the folder was then) is not found. */
+  const share = async (id: string, place: string) => {
+    const grant = grants().find(item => item.id === id);
+    const folder = grant ? await realpath(grant.path).catch(() => undefined) : undefined;
+    if (!grant || !folder || folder !== grant.path || grant.path !== place) throw new HTTPError(404, "This folder isn't shared any more");
+    return { grant, folder };
+  };
+
+  /** What a reading of a folder is: what to show, and the environment that sets to nothing the filters that something other than the guarded `.git/config` defines (see `unguardedFilters`). */
+  interface Reading { changes: FolderChanges; neutral: Record<string, string> }
+  async function listing(grant: FolderGrant, folder: string): Promise<Reading> {
+    const base: FolderChanges = { id: grant.id, folder: grant.name, git: false, files: [], more: 0 };
+    const reading = (changes: FolderChanges, neutral: Record<string, string> = {}): Reading => ({ changes, neutral });
+    const inside = await git(folder, "rev-parse --is-inside-work-tree", 64);
+    if (inside.timedOut) return reading({ ...base, error: "timedOut" });
+    if (inside.exitCode !== 0 || inside.output.trim() !== "true") return reading(base);
+    const state = limits();
+    // The filters git would run: those in `.git/config` are the person's, and the agent cannot write that; a file it includes the agent can, and so can name a filter there. This reading runs nothing.
+    const found = await git(folder, "config -z --show-origin --name-only --get-regexp '^filter\\..*\\.(clean|smudge|process)$'", state.listing);
+    if (found.timedOut) return reading({ ...base, git: true, error: "timedOut" });
+    // 1 is no such setting; anything else, or half an answer, is not known, and then nothing is shown that might be wrong.
+    if (found.truncated || found.exitCode !== 0 && found.exitCode !== 1) return reading({ ...base, git: true, error: "failed" });
+    const neutral = unguardedFilters(folder, found.output);
+    const status = await git(folder, "status --porcelain=v1 -z --untracked-files=all", state.listing, neutral);
+    if (status.timedOut) return reading({ ...base, git: true, error: "timedOut" });
+    if (!status.truncated && status.exitCode !== 0) return reading({ ...base, git: true, error: "failed" });
+    const entries = parseStatus(status.output, status.truncated);
+    // A repository with no commit yet has nothing to count against.
+    const hasHead = entries.length > 0 && (await git(folder, "rev-parse --verify --quiet HEAD", 128)).exitCode === 0;
+    // `diff-index` and not `diff`: git's `diff` refreshes the index on disk even when told not to take optional locks; the plumbing never writes it.
+    const counted = async (renames: string) => hasHead ? parseNumstat((await git(folder, `diff-index --numstat -z ${renames} HEAD --`, state.listing, neutral)).output) : new Map<string, Counted>();
+    const plainly = await counted("--no-renames");
+    // A rename is counted as git pairs it only for a file the status calls renamed; a new file staged beside the same one gone from the folder is an add and a delete, each with its own counts.
+    const paired = entries.some(entry => entry.from !== undefined) ? await counted("-M") : new Map<string, Counted>();
+    const files = entries.map((entry): ChangeFile => {
+      const count = (entry.from === undefined ? plainly : paired).get(entry.path);
+      return { ...entry, ...count === "binary" ? { binary: true as const } : count ? { added: count.added, deleted: count.deleted } : {} };
+    });
+    return reading({ ...base, git: true, files: files.slice(0, state.files), more: Math.max(0, files.length - state.files), ...status.truncated ? { partial: true as const } : {} }, neutral);
+  }
+
+  // One reading at a time for each folder, and its answer reused for a moment, so that screens asking together cost one run. A reading that began before a command changed state (asked, started or ended)
+  // is not reused after it: the command may have written meanwhile. The one that follows waits for the one that runs, and every call that comes meanwhile shares it: at most one running and one waiting.
+  const slots = new Map<string, { current?: { version: number; until: number; promise: Promise<Reading> }; next?: Promise<Reading> }>();
+  const read = async (id: string, place: string) => {
+    // A share that is gone or moved is not found at once, whatever a read a moment ago found.
+    const { grant, folder } = await share(id, place);
+    const key = `${id}\0${place}`, slot = slots.get(key) ?? {}, held = slot.current, version = log.version;
+    slots.set(key, slot);
+    if (held && held.version === version && held.until > Date.now()) return held.promise;
+    // One that has not begun yet will begin after this call, and serves it.
+    if (slot.next) return slot.next;
+    const begin = () => {
+      slot.next = undefined;
+      const now = { version: log.version, until: Infinity, promise: listing(grant, folder) };
+      slot.current = now;
+      now.promise.then(() => { now.until = Date.now() + limits().reuse; }, () => { if (slot.current === now) slot.current = undefined; });
+      return now.promise;
+    };
+    if (!held || held.until !== Infinity) return begin();
+    slot.next = held.promise.then(() => undefined, () => undefined).then(begin);
+    return slot.next;
+  };
+
+  return {
+    get runs() { return runs; },
+    async list(chat) {
+      const known = log.folders(chat);
+      const folders = (await Promise.all(known.map(item => read(item.id, item.path).catch(() => undefined)))).filter((item): item is Reading => !!item).map(item => item.changes);
+      if (known.length && !folders.length) throw new HTTPError(404, "These folders aren't shared any more");
+      return { now: Date.now(), folders };
+    },
+    async diff(chat, folderID, path) {
+      const known = log.folders(chat).find(item => item.id === folderID);
+      if (!known) throw new HTTPError(404, "No command of this chat ran in that folder");
+      const { folder } = await share(known.id, known.path);
+      const { changes: listed, neutral } = await read(known.id, known.path);
+      // Only what git itself listed: the path is looked up, never trusted.
+      const file = path && !path.includes("\0") && listed.git ? listed.files.find(item => item.path === path) : undefined;
+      if (!file) throw new HTTPError(404, "That file isn't among the changes");
+      if (file.binary) return { path, binary: true, cut: false, text: "" };
+      // A repository inside the folder is one entry that ends with a slash: it is not a file to read.
+      if (path.endsWith("/")) return { path, binary: false, cut: false, text: "" };
+      const state = limits(), common = "--no-ext-diff --no-textconv --no-color -U3";
+      const untracked = file.status === "untracked" || (await git(folder, "rev-parse --verify --quiet HEAD", 128)).exitCode !== 0;
+      // `git diff --no-index` reads a bare "-" as the standard input, `--` or not: as a path it is "./-".
+      const operand = untracked && path === "-" ? "./-" : path;
+      const result = await git(folder, untracked ? `diff --no-index ${common} -- /dev/null "$OX_CHANGE_PATH"` : `diff-index -p ${common} -M HEAD -- "$OX_CHANGE_PATH"${file.from ? ' "$OX_CHANGE_FROM"' : ""}`,
+        state.bytes, { ...neutral, OX_CHANGE_PATH: operand, ...file.from ? { OX_CHANGE_FROM: file.from } : {} });
+      if (result.timedOut) throw new HTTPError(502, "Git took too long to read this file");
+      // Git says 1 for a difference with --no-index; a run that was stopped for having printed enough has no code.
+      if (!result.truncated && result.exitCode !== 0 && result.exitCode !== 1) throw new HTTPError(502, "Git couldn't read this file");
+      if (/^Binary files .* differ$/m.test(result.output)) return { path, binary: true, cut: false, text: "" };
+      const lines = plain(result.output).split("\n"), endsWithNewline = lines.at(-1) === "";
+      if (endsWithNewline) lines.pop();
+      const tooLong = lines.length > state.lines, shown = tooLong ? lines.slice(0, state.lines) : lines;
+      // A diff that was cut by size may end in half a line: nothing is added to it, so that it stays within the bound.
+      return { path, binary: false, cut: result.truncated || tooLong, text: `${shown.join("\n")}${shown.length && (tooLong || endsWithNewline && !result.truncated) ? "\n" : ""}` };
+    },
+  };
 }

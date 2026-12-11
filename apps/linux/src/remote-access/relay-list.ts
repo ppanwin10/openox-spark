@@ -32,7 +32,7 @@ export function relayDecision(method: string, pathname: string, upgrade: boolean
   // The Mac app's bridge is for this computer's own loopback, by whatever spelling.
   if (group === "computer" && parts[1] === "bridge") return 404;
   // Decision 0103: what a command printed is shown at home (and at the computer), not through the relay, although the chat itself is.
-  if (group === "conversations" && parts[2] === "commands") return 403;
+  if (group === "conversations" && (parts[2] === "commands" || parts[2] === "changes")) return 403;
   // Own properties only: a group named constructor or __proto__ is not a group.
   const methods = Object.hasOwn(relayRoutes, group) ? relayRoutes[group] : undefined;
   if (methods) return methods.includes(method === "HEAD" ? "GET" : method) ? "allow" : 403;

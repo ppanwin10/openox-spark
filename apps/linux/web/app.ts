@@ -53,7 +53,7 @@ function mountChatBrowser(id: number, header: HTMLElement) {
 }
 function mountChatRunCard(id: number, header: HTMLElement) {
   runCard?.dispose();
-  runCard = mountRunCard(main!, header, id, { stop: () => void stop() });
+  runCard = mountRunCard(main!, header, id, { stop: () => void stop(), changes: runChangesOn() });
 }
 const richPill = () => museMode() && presenceMode() && !!state.settings?.features?.richPages && state.settings.features.browserJobs === true;
 let livePageCheck = false, busyChecked: number | null = null;
@@ -184,6 +184,8 @@ const sendWhileWorking = () => clearStatus() && state.settings?.features?.sendWh
 const runSignals = () => clearStatus() && state.settings?.features?.runSignals === true;
 /** Decision 0103: a bar below the header for the commands the agent runs, and a sheet with what each printed. */
 const runCardOn = () => runSignals() && state.settings?.features?.runCard === true;
+/** Decision 0108: the Run card's "Changed N files" button and the sheet of what changed in a git folder. */
+const runChangesOn = () => runCardOn() && state.settings?.features?.runChanges === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
 /** Decision 0080: where OpenOx runs and whether it keeps working while the person is away. */

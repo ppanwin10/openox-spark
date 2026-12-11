@@ -129,6 +129,8 @@ export const sendWhileWorkingEnabled = () => clearStatusEnabled() && process.env
 export const runSignalsEnabled = () => clearStatusEnabled() && process.env.OPENOX_RUN_SIGNALS === "1";
 /** Decision 0103: the commands the agent runs show as a Run card (a bar and a sheet with what each printed), kept in the Host's memory; needs the runner and the run signals. */
 export const runCardEnabled = () => runSignalsEnabled() && codingWorkEnabled() && process.env.OPENOX_RUN_CARD === "1";
+/** Decision 0108: a "Changed N files" button on the Run card and a read-only sheet of what changed in a shared git folder, read by git in the runner's sandbox without any write; needs the Run card. */
+export const runChangesEnabled = () => runCardEnabled() && process.env.OPENOX_RUN_CHANGES === "1";
 /** Decision 0104: the agent searches the text of the person's past chats (ox.conversation.search); needs Muse parity, whose task scopes tell a schedule's run from a chat the person started. */
 export const recallEnabled = () => museParityEnabled() && process.env.OPENOX_RECALL === "1";
 /** Decision 0100: a request the person made pauses at its limit and asks "Keep going?", and one the Host's end cut short offers Continue. */

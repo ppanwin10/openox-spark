@@ -1,4 +1,5 @@
 import { api, sheet } from "./client";
+import { changedFiles, openChangesSheet, type ChangesSheet, type ChangesView } from "./changes-sheet";
 import { h, icon } from "./dom";
 import { t } from "./i18n";
 
@@ -25,19 +26,22 @@ function minutes(ms: number) {
 /** In the sheet a command's time is shown to the second while it is short. */
 const duration = (ms: number) => ms < 60_000 ? t("runSeconds", { n: Math.max(0, Math.floor(ms / 1_000)) }) : minutes(ms);
 
-export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number, actions: { stop(): void }): RunCard {
+export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number, actions: { stop(): void; /** Decision 0108: the Changes sheet is on. */ changes?: boolean }): RunCard {
   let data: View | null = null, busy = false, disposed = false, unavailable = false, skew = 0, loading = false, again = false;
+  // Decision 0108: how many files the commands' folders say changed, read when the commands' states change, and the sheet that lists them.
+  let files = 0, signature = "", changesUnavailable = false, changesSheet: ChangesSheet | undefined, sheetChanges: HTMLButtonElement | undefined;
   let tick: ReturnType<typeof setInterval> | undefined, panel: ReturnType<typeof sheet> | undefined, panelTimer: ReturnType<typeof setInterval> | undefined;
   const now = () => Date.now() + skew;
 
   const title = h("strong", { className: "run-card-title", "data-testid": "run-card-title" });
   const chip = h("span", { className: "run-card-chip", "data-testid": "run-card-chip" });
   const purpose = h("span", { className: "run-card-purpose", "data-testid": "run-card-purpose" });
+  const changesButton = h("button", { type: "button", className: "run-card-changes", hidden: true, "data-testid": "run-card-changes", onclick: () => openChanges() }) as HTMLButtonElement;
   const open = h("button", { type: "button", className: "button secondary small", "data-testid": "run-card-open", onclick: () => openSheet() }, t("runCardOpen")) as HTMLButtonElement;
   const stop = h("button", { type: "button", className: "button small run-card-stop", hidden: true, "data-testid": "run-card-stop", onclick: () => actions.stop() }, t("runCardStop")) as HTMLButtonElement;
   const root = h("section", { className: "run-card", role: "status", hidden: true, "data-testid": "run-card" },
     h("span", { className: "run-card-icon", "aria-hidden": "true" }, icon("code", 18)),
-    h("div", { className: "run-card-text" }, h("div", { className: "run-card-head" }, title, chip), purpose),
+    h("div", { className: "run-card-text" }, h("div", { className: "run-card-head" }, title, chip), purpose, changesButton),
     h("div", { className: "run-card-actions" }, stop, open));
   header.after(root);
 
@@ -93,6 +97,33 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
     if (purpose.textContent !== latest.purpose) purpose.textContent = latest.purpose;
     purpose.hidden = !latest.purpose;
     stop.hidden = !active(latest.state);
+    drawChanges();
+  }
+
+  /** The button that says how many files changed (on the card and in the Commands sheet's header), only when the folders have something to show. */
+  function drawChanges() {
+    const text = files === 1 ? t("runChangesButtonOne") : t("runChangesButton", { n: files });
+    if (changesButton.textContent !== text) changesButton.replaceChildren(text, icon("chevron", 14));
+    changesButton.hidden = files <= 0;
+    if (sheetChanges) sheetChanges.hidden = files <= 0;
+  }
+  /** The files the folders say changed, read when the commands' states change (not on each line they print). */
+  async function loadChanges() {
+    try {
+      const next = await api<ChangesView>(`/api/conversations/${id}/changes`);
+      if (disposed) return;
+      files = changedFiles(next);
+    } catch (error) {
+      // Refused here (the relay): not asked for again. Anything else may pass, and is read again at the next change.
+      if ((error as { status?: number }).status === 403) changesUnavailable = true;
+    }
+    if (!disposed) drawChanges();
+  }
+  function openChanges() {
+    if (changesSheet || disposed) return;
+    // Opened from the Commands sheet, it takes that one's place.
+    panel?.close();
+    changesSheet = openChangesSheet({ chat: id, running: () => !!data?.running, onClose: () => { changesSheet = undefined; } });
   }
 
   function schedule() {
@@ -112,6 +143,9 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
       if (disposed) return;
       skew = next.now - Date.now();
       data = next;
+      // Decision 0108: the files are read again when a command is asked for, starts or ends, not for each line it prints.
+      const states = next.commands.map(command => `${command.id}:${command.state}`).join(",");
+      if (actions.changes && !changesUnavailable && next.commands.length && states !== signature) { signature = states; void loadChanges(); changesSheet?.refresh(); }
     } catch (error) {
       // Refused here (the relay): the card is not drawn, and is not asked for again. A chat that is not found may only not be made yet.
       if ((error as { status?: number }).status === 403) unavailable = true;
@@ -184,12 +218,12 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
 
   function openSheet() {
     if (panel || disposed) return;
-    const opened = sheet({ testID: "run-sheet", className: "product-panel run-sheet", label: t("runSheetTitle"), onClose: () => { clearInterval(panelTimer); panelTimer = undefined; panel = undefined; list = undefined; blocks.clear(); } });
+    const opened = sheet({ testID: "run-sheet", className: "product-panel run-sheet", label: t("runSheetTitle"), onClose: () => { sheetChanges = undefined; clearInterval(panelTimer); panelTimer = undefined; panel = undefined; list = undefined; blocks.clear(); } });
     panel = opened;
     list = h("div", { className: "run-sheet-list", "data-testid": "run-sheet-list" });
     const close = h("button", { type: "button", className: "icon-button", "aria-label": t("runSheetClose"), "data-testid": "run-sheet-close", onclick: () => opened.close() }, icon("close", 18));
     opened.dialog.replaceChildren(
-      h("div", { className: "product-panel-head" }, h("h2", { className: "product-panel-heading" }, t("runSheetTitle")), close),
+      h("div", { className: "product-panel-head" }, h("h2", { className: "product-panel-heading" }, t("runSheetTitle")), sheetChanges = h("button", { type: "button", className: "button secondary small", hidden: files <= 0, "data-testid": "run-sheet-changes", onclick: () => openChanges() }, t("changesTitle")) as HTMLButtonElement, close),
       h("div", { className: "product-panel-body run-sheet-body" }, list));
     drawSheet();
     close.focus();
@@ -208,6 +242,7 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
     changed(chat) { if (chat === id) void load(); },
     dispose() {
       disposed = true;
+      changesSheet?.close(); changesSheet = undefined;
       clearInterval(tick); tick = undefined;
       clearInterval(panelTimer); panelTimer = undefined;
       panel?.close(); panel = undefined;

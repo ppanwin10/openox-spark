@@ -7,6 +7,7 @@ import type { Providers } from "../providers";
 import type { BrowserManager } from "./browser/manager";
 import type { Computer } from "../computer";
 import type { CommandLog } from "../command-log";
+import type { ChangesReader } from "./coding";
 
 export type VMEvent = { type: "pages" | "services" | "schedules" | "skills" | "secrets" | "repositories" | "todos" | "notifications" | "review" | "settings" | "watches" | "goals" | "library" | "discovery" | "identity" | "approvalHistory" | "computer" };
 export type SpaceConnectionProof = { domain: string; kind: "api" | "web" | "mcp"; repository: string; definition: string; revision: number; proof: string; connected: boolean; verifiedAt: string | null };
@@ -116,6 +117,8 @@ export interface VMModule {
   routes?: Record<string, VMRoute>;
   start?(): Promise<void>;
   close?(): Promise<void>;
+  /** Decision 0108: what the agent changed in the shared git folders this chat's commands ran in, read for the Changes sheet (OPENOX_RUN_CHANGES). */
+  changes?: ChangesReader;
   content?: { busy?(): boolean; snapshot?(): Promise<{ data: Record<string, unknown>; files: { path: string; data: Uint8Array }[] }>;
     reset?(expected: Record<string, string | null>): Promise<void> };
   serviceDependencies?(domain: string): Promise<{ schedules: number; activeSchedules: number }>;
