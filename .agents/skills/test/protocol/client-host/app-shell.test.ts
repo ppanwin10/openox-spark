@@ -7206,7 +7206,7 @@ const pathOf = (read: string) => read.split("?")[0]!;
 const wholeSet = ["/api/settings", "/api/conversations", "/api/conversations/main", "/api/skills"];
 
 test("App shell CF-06/07/10 (decision 0105, 2a) after a drop the page reads again only what changed, and its open chat: when nothing did, that chat and the Host's build; after a reply and a rename, the list too, not settings, Main chat or skills; with the gate off, refresh()'s whole set each time; what's typed stays", async () => {
-  const runs: Record<"on" | "off", Dropped[]> = { on: [], off: [] };
+  const runs: Record<"on" | "off", Dropped[]> = { on: [], off: [] }, minuteDuringBusy = { on: false, off: false };
   let opened = 0;
   for (const on of [true, false]) await changeFeedFixture(on, async ({ open, say, api, ids }) => {
     const [chat, other] = ids.sides as [number, number];
@@ -7218,10 +7218,13 @@ test("App shell CF-06/07/10 (decision 0105, 2a) after a drop the page reads agai
     await page.waitForTimeout(1_500);
     await page.getByTestId("composer-input").fill("Typed before the drop");
     const quiet = await dropAndReturn(page, async () => {});
+    const busyFrom = Date.now();
     const busy = await dropAndReturn(page, async () => {
       await say(chat, "A reply while the phone was away");
       expect((await api(`/api/conversations/${other}`, "PATCH", { title: "Renamed while away" })).status).toBe(200);
     });
+    // The Spaces in the sidebar are read again at each minute of the clock.
+    if (Math.floor(busyFrom / 60_000) !== Math.floor(Date.now() / 60_000)) minuteDuringBusy[on ? "on" : "off"] = true;
     runs[on ? "on" : "off"] = [quiet, busy];
     // Both ways the page ends up current, with what was being typed still there.
     await page.getByText("A reply while the phone was away").waitFor({ timeout: 10_000 });
@@ -7241,7 +7244,7 @@ test("App shell CF-06/07/10 (decision 0105, 2a) after a drop the page reads agai
   // CF-07: the changed chat and the list, nothing of refresh()'s that didn't change.
   const busyPaths = busyOn.reads.map(pathOf);
   expect(busyPaths).toEqual(expect.arrayContaining([`/api/conversations/${opened}`, "/api/conversations"]));
-  for (const path of ["/api/settings", "/api/conversations/main", "/api/skills", "/api/spaces/navigation"]) expect([path, busyPaths.includes(path)]).toEqual([path, false]);
+  for (const path of ["/api/settings", "/api/conversations/main", "/api/skills", ...minuteDuringBusy.on ? [] : ["/api/spaces/navigation"]]) expect([path, busyPaths.includes(path)]).toEqual([path, false]);
   // CF-10: fewer reads both times than refresh()'s.
   expect([quietOn.reads.length < quietOff.reads.length, busyOn.reads.length < busyOff.reads.length]).toEqual([true, true]);
 }, 240_000);
@@ -7369,45 +7372,50 @@ test("App shell CF-11 (decision 0105, 2a) a reply between the start's reads and 
 }, 180_000);
 
 test("App shell CF-12 (decision 0105, 2a) a chat opened while the Host was away is read once it's back, even with nothing changed; a start whose read went unanswered reads everything on its first stream, a clean start only what changed", async () => {
-  await changeFeedFixture(true, async ({ open, api, ids }) => {
-    const [chatA, chatB] = ids.sides as [number, number];
-    const page = await open(390, { hash: `#/c/${chatA}` });
-    await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "300"));
-    await page.reload();
-    await page.getByTestId("composer-input").waitFor();
-    // The other chat, read once, then renamed while this one is open (nothing unread): the page's number moves past it, and the other chat's view it
-    // keeps is older.
-    await page.evaluate(id => { location.hash = `#/c/${id}`; }, chatB);
-    await page.getByTestId("composer-input").waitFor();
-    await page.waitForTimeout(800);
-    await page.evaluate(id => { location.hash = `#/c/${id}`; }, chatA);
-    await page.waitForTimeout(800);
-    expect((await api(`/api/conversations/${chatB}`, "PATCH", { title: "Renamed while connected" })).status).toBe(200);
-    await page.waitForTimeout(1_500);
-    // Opened while away, it shows what was kept; once back it's read again, though nothing changed while away.
-    const back = await dropAndReturn(page, async () => {
-      await page.evaluate(id => { location.hash = `#/c/${id}`; }, chatB);
-      await page.waitForTimeout(1_000);
-    });
-    expect(back.reads.map(pathOf)).toContain(`/api/conversations/${chatB}`);
-    // Starts: the settings read once by a clean one, and again by one whose chat list went unanswered.
-    for (const fail of [false, true]) {
-      let failed = false;
-      await page.unrouteAll({ behavior: "ignoreErrors" });
-      await page.route(url => new URL(url).pathname === "/api/conversations", route => {
-        if (fail && !failed) { failed = true; return route.abort("failed"); }
-        return route.continue();
-      });
-      const settings: string[] = [];
-      const listen = (request: { url(): string }) => { if (new URL(request.url()).pathname === "/api/settings") settings.push(request.url()); };
-      page.on("request", listen);
+  // A start that opens from the copy (fast opening) reads nothing from the Host at first; this is about one that does.
+  const fast = process.env.OPENOX_FAST_OPEN;
+  delete process.env.OPENOX_FAST_OPEN;
+  try {
+    await changeFeedFixture(true, async ({ open, api, ids }) => {
+      const [chatA, chatB] = ids.sides as [number, number];
+      const page = await open(390, { hash: `#/c/${chatA}` });
+      await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "300"));
       await page.reload();
       await page.getByTestId("composer-input").waitFor();
-      await page.waitForTimeout(3_000);
-      page.off("request", listen);
-      expect([fail, failed, settings.length]).toEqual([fail, fail, fail ? 2 : 1]);
-    }
-  });
+      // The other chat, read once, then renamed while this one is open (nothing unread): the page's number moves past it, and the other chat's view it
+      // keeps is older.
+      await page.evaluate(id => { location.hash = `#/c/${id}`; }, chatB);
+      await page.getByTestId("composer-input").waitFor();
+      await page.waitForTimeout(800);
+      await page.evaluate(id => { location.hash = `#/c/${id}`; }, chatA);
+      await page.waitForTimeout(800);
+      expect((await api(`/api/conversations/${chatB}`, "PATCH", { title: "Renamed while connected" })).status).toBe(200);
+      await page.waitForTimeout(1_500);
+      // Opened while away, it shows what was kept; once back it's read again, though nothing changed while away.
+      const back = await dropAndReturn(page, async () => {
+        await page.evaluate(id => { location.hash = `#/c/${id}`; }, chatB);
+        await page.waitForTimeout(1_000);
+      });
+      expect(back.reads.map(pathOf)).toContain(`/api/conversations/${chatB}`);
+      // Starts: the settings read once by a clean one, and again by one whose chat list went unanswered.
+      for (const fail of [false, true]) {
+        let failed = false;
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+        await page.route(url => new URL(url).pathname === "/api/conversations", route => {
+          if (fail && !failed) { failed = true; return route.abort("failed"); }
+          return route.continue();
+        });
+        const settings: string[] = [];
+        const listen = (request: { url(): string }) => { if (new URL(request.url()).pathname === "/api/settings") settings.push(request.url()); };
+        page.on("request", listen);
+        await page.reload();
+        await page.getByTestId("composer-input").waitFor();
+        await page.waitForTimeout(3_000);
+        page.off("request", listen);
+        expect([fail, failed, settings.length]).toEqual([fail, fail, fail ? 2 : 1]);
+      }
+    });
+  } finally { if (fast !== undefined) process.env.OPENOX_FAST_OPEN = fast; }
 }, 180_000);
 
 

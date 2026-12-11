@@ -32,6 +32,10 @@ export class ChangeLog {
   private floor = 0;
   /** The workspace's content epoch (decision 0081) the log was made under. */
   private epoch: number | undefined;
+  /** What the Host's settings said (as a mark) when devices last read them, or when it last started with this log. */
+  private settings: string | undefined;
+  /** This log goes on from one kept before, so devices may hold its numbers. */
+  private continued = false;
   /** In number order: a change moves its key to the end. */
   private readonly keys = new Map<string, { seq: number; at: number }>();
   private saving: Promise<void> = Promise.resolve();
@@ -61,6 +65,8 @@ export class ChangeLog {
       changes.seq = stored.seq;
       changes.floor = stored.floor;
       if (Number.isSafeInteger(stored.epoch)) changes.epoch = stored.epoch;
+      if (typeof stored.settings === "string") changes.settings = stored.settings;
+      changes.continued = true;
       const entries: [string, { seq: number; at: number }][] = [];
       for (const [key, value] of Object.entries(stored.keys as Record<string, unknown>)) {
         if (Array.isArray(value) && Number.isSafeInteger(value[0]) && value[0] > stored.floor && value[0] <= stored.seq && Number.isFinite(value[1])) {
@@ -109,6 +115,25 @@ export class ChangeLog {
     return { log: this.log, seq: this.seq, changed };
   }
 
+  /** The Host's settings as it starts. Saying something else than devices last read (a gate turned on or off, an update that changed its features or
+   * models), they changed: a device catching up reads them again, as after a `settings` event, so a gate turned off (the copy's) is heard without reading
+   * everything. A brand-new log's first settings are numbered for no one: no device holds its numbers yet. */
+  settingsAt(mark: string) {
+    if (this.settings === mark) return;
+    const heard = this.continued || this.settings !== undefined;
+    this.settings = mark;
+    if (heard) this.record("settings");
+    else this.persist(false);
+  }
+
+  /** The settings a device was just sent: what devices last read, which the next start compares its own with (so a change made while running, which its
+   * own event numbered, isn't numbered again then). */
+  settingsSent(mark: string) {
+    if (this.settings === mark || this.closed) return;
+    this.settings = mark;
+    this.timer ??= setTimeout(() => { this.timer = undefined; this.persist(false); }, saveAfter);
+  }
+
   /** The workspace's content epoch now: a log made under another one belongs to a workspace a reset erased, so a new one starts, whether or not a
    * `content` event said so (a reset finished at start, or one whose resume failed). */
   contentEpoch(epoch: number) {
@@ -149,7 +174,7 @@ export class ChangeLog {
   }
 
   private persist(clean: boolean) {
-    const file = this.file, body = JSON.stringify({ format: 1, profile: this.profile, log: this.log, seq: this.seq, floor: this.floor, epoch: this.epoch, clean,
+    const file = this.file, body = JSON.stringify({ format: 1, profile: this.profile, log: this.log, seq: this.seq, floor: this.floor, epoch: this.epoch, settings: this.settings, clean,
       keys: Object.fromEntries([...this.keys].map(([key, entry]) => [key, [entry.seq, entry.at]])) });
     this.saving = this.saving.then(async () => {
       const temporary = `${file}.${process.pid}.tmp`;

@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer";
+import { createHash } from "node:crypto";
 import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
@@ -267,7 +268,28 @@ function events(host: Host, request: Request, device: DeviceInfo, url: URL) {
   return new Response(stream, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" } });
 }
 
+/** Decision 0105 (2a): what this Host's settings say, as a mark: what lasts across a start. A provider's check, a plan its check reported and a sign-in
+ * found to need renewing are known only in memory, so they don't count (a device hears of them by their own settings events). Nothing secret is in the
+ * settings a device reads, so nothing secret is in the mark. */
+function settingsMark(body: Awaited<ReturnType<typeof settingsBody>>) {
+  const providers = body.providers.map(({ status: _status, plan: _plan, ...provider }) => provider.account === "signInAgain" ? { ...provider, account: "signedIn" } : provider);
+  return createHash("sha256").update(JSON.stringify({ ...body, providers })).digest("hex").slice(0, 32);
+}
+/** As the Host starts: settings that say something else than devices last read (a gate turned on or off, or an update that changes its features or
+ * models) are a change in its change log, so a device catching up by difference reads them again. */
+export async function noteSettings(host: Host) {
+  if (!host.changeLog) return;
+  try { host.changeLog.settingsAt(settingsMark(await settingsBody(host))); }
+  catch (error) { host.logs.warning("changes", `the settings could not be marked: ${error instanceof Error ? error.message : String(error)}`); }
+}
+/** The settings, as a device is sent them: what devices last read is kept with the change log. */
 async function settings(host: Host) {
+  const body = await settingsBody(host);
+  host.changeLog?.settingsSent(settingsMark(body));
+  return body;
+}
+
+async function settingsBody(host: Host) {
   return { host: { id: host.hostID, version: host.version, ...appShellEnabled() ? { platform: process.platform } : {} }, profile: host.settings.profile, storage: join(host.paths.profiles, host.settings.profile.id, "files"), contentEpoch: host.contentEpoch,
     ...(quietDiscoveryAvailable() ? { quietDiscovery: quietDiscoveryEnabled(host.settings) } : {}),
     ...(museParityEnabled() ? { features: { museParity: true, ...(phoneHostEnabled() ? { phone: true, ...(host.away ? { away: host.away } : {}) } : {}), ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(simpleComputerPageEnabled() ? { simpleComputerPage: true } : {}), ...(computerTakeOverEnabled() ? { computerTakeOver: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), ...(alwaysOnEnabled() ? { alwaysOn: true } : {}), ...(offlineCopyEnabled() ? { offlineCopy: true } : {}), ...(fastOpenEnabled() ? { fastOpen: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, dataControls: true, permissions: true,

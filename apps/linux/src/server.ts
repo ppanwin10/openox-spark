@@ -2,7 +2,7 @@ import { basename, dirname, join } from "node:path";
 import { brotliCompressSync, constants as zlib, gzipSync } from "node:zlib";
 import type { Server, ServerWebSocket } from "bun";
 import type { Host } from "./host";
-import { handleAPI, json, uploadLimit } from "./api";
+import { handleAPI, json, noteSettings, uploadLimit } from "./api";
 import { handleRPC, changedNotification } from "./rpc";
 import { builtJSON } from "./http";
 import { requestAddresses, requestToken, sameOrigin, type DeviceInfo } from "./auth";
@@ -147,6 +147,8 @@ export async function offlinePage(assets: Awaited<ReturnType<typeof webAssets>>,
 }
 
 export async function startServer(host: Host, options: { hostname: string; port: number; tls?: { cert: string; key: string }; relay?: RelayPolicy }) {
+  // Before a device catches up: settings that changed since the last start are a change in the log.
+  await noteSettings(host);
   const assets = await webAssets();
   const build = clientRefreshEnabled() ? await nameBuild(assets) : undefined;
   const offline = await offlinePage(assets, build);

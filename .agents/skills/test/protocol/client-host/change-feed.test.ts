@@ -200,6 +200,91 @@ test("Change feed CF-04b (decision 0105, 2a) chat changes still gathered when th
   } finally { await rm(data, { recursive: true, force: true }); }
 });
 
+test("Change feed CF-04c (decision 0105, 2a) a Host started again saying other settings (a gate turned off, or anything else its settings report) numbers a settings change, so a device catching up reads them again; the same settings, a token's new value, or a new log number nothing", async () => {
+  const data = await mkdtemp(join(tmpdir(), "ox-change-feed-")), file = join(data, "change-log.json");
+  // The copy's gate counts with the app shell on, as on the owner's Host.
+  const env = ["OPENOX_OFFLINE_COPY", "OPENOX_MEDIA_TOKEN", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_MODEL_CHOICE"], prior = env.map(key => [key, process.env[key]] as const);
+  process.env.OPENOX_ASSISTANT_VOICE = "1";
+  process.env.OPENOX_RICH_ANSWERS = "1";
+  // With model choice, a provider's check is in the settings too.
+  process.env.OPENOX_MODEL_CHOICE = "1";
+  // As the Host starts: opened, then serving.
+  const start = async (where = data) => {
+    const host = await open(where, true), server = await startServer(host, { hostname: "127.0.0.1", port: 0 }), { token } = await host.devices.add("Fixture reader", "cli");
+    const read = async () => expect((await fetch(`http://127.0.0.1:${server.port}/api/settings`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
+    return { host, log: host.changeLog!, read, stop: async () => { server.stop(true); await host.close(); } };
+  };
+  const since = (log: ChangeLog, from: { log: string; seq: number }) => (log.since(from.log, from.seq) as { changed: [string, number][] }).changed;
+  try {
+    process.env.OPENOX_OFFLINE_COPY = "1";
+    process.env.OPENOX_MEDIA_TOKEN = "media-token-one";
+    // A new log: no device holds its numbers, so nothing is numbered for its settings.
+    let started = await start();
+    const first = started.log.current;
+    expect(first.seq).toBe(0);
+    await started.stop();
+    // The same settings, then a token's new value (not in the settings a device reads): nothing, and no token in the log.
+    for (const token of ["media-token-one", "media-token-two"]) {
+      process.env.OPENOX_MEDIA_TOKEN = token;
+      started = await start();
+      expect(started.log.current).toEqual(first);
+      await started.stop();
+    }
+    expect((await readFile(file, "utf8")).includes("media-token")).toBe(false);
+    // The copy's gate turned off: a settings change, which a device with the log's number hears.
+    process.env.OPENOX_OFFLINE_COPY = "0";
+    started = await start();
+    expect([started.log.current.log, since(started.log, first)]).toEqual([first.log, [["settings", first.seq + 1]]]);
+    await started.stop();
+    // Settings that changed while the Host ran (here its gate turned on again) and that a device read: the next start, saying the same, numbers nothing
+    // more (the change's own event did).
+    started = await start();
+    process.env.OPENOX_OFFLINE_COPY = "1";
+    await started.read();
+    await started.stop();
+    started = await start();
+    expect(started.log.current.seq).toBe(first.seq + 1);
+    await started.stop();
+    // What's known only while running (a provider's check, here of a key saved now), sent to a device with the key: the next start, which doesn't know
+    // the check yet, numbers nothing.
+    started = await start();
+    await started.host.providers.setKey("openai", "sk-fixture-check");
+    started.host.providers.setStatus("openai", "working");
+    await started.read();
+    await started.stop();
+    started = await start();
+    expect(started.log.current.seq).toBe(first.seq + 1);
+    await started.stop();
+    // Anything else the settings report, changed while the Host was off (here the workspace's name in its settings file): another.
+    const settingsFile = join(data, "host.json"), stored = JSON.parse(await readFile(settingsFile, "utf8")) as { profile: { name: string } };
+    stored.profile.name = "Renamed while off";
+    await writeFile(settingsFile, JSON.stringify(stored));
+    started = await start();
+    expect(since(started.log, { log: first.log, seq: first.seq + 1 })).toEqual([["settings", first.seq + 2]]);
+    await started.stop();
+    // A log kept by the build before this one (no mark in it): as far as its devices can tell, the settings changed.
+    const older = JSON.parse(await readFile(file, "utf8")) as { log: string; seq: number; settings?: string };
+    delete older.settings;
+    await writeFile(file, JSON.stringify(older));
+    started = await start();
+    expect(since(started.log, older)).toEqual([["settings", older.seq + 1]]);
+    await started.stop();
+    // A brand-new log's first settings number nothing; once it has had them, a change of them is numbered.
+    const other = await mkdtemp(join(tmpdir(), "ox-change-feed-"));
+    try {
+      started = await start(other);
+      const fresh = started.log.current;
+      expect(fresh.seq).toBe(0);
+      started.log.settingsAt("another mark");
+      expect(since(started.log, fresh)).toEqual([["settings", 1]]);
+      await started.stop();
+    } finally { await rm(other, { recursive: true, force: true }); }
+  } finally {
+    for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(data, { recursive: true, force: true });
+  }
+});
+
 test("Change feed CF-03b (decision 0105, 2a) a log made under another content epoch starts again: one left by a reset that finished at start, or an epoch that moved on with no event", async () => {
   const data = await mkdtemp(join(tmpdir(), "ox-change-feed-"));
   try {
