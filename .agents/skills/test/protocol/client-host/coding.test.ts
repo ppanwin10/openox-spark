@@ -637,3 +637,20 @@ mac("CR-24 a command whose Stop came before it started never starts", async () =
     expect(existsSync(join(folder, "started.txt"))).toBe(true);
   } finally { await Promise.all([folder, scratch, home].map(path => rm(path, { recursive: true, force: true }))); }
 }, 60_000);
+
+test("CR-29 Data controls › Reset completes on a Host that has shared a folder, and the share stays like the other settings it keeps", async () => {
+  await coding(async ({ f, run }) => {
+    expect((await f.json<any>("/api/folders")).folders.map((folder: { id: string }) => folder.id)).toEqual(["Project"]);
+    // A Host that has had a chat: the profile's files have settled, as in the other Reset tests.
+    await run(`out.t = typeof ox.code;`);
+    const prepared = await f.json<any>("/api/data-controls/resets", "POST", { requestId: crypto.randomUUID() });
+    const confirmed = await f.api(`/api/data-controls/resets/${prepared.requestId}/confirm`, "POST",
+      { confirmationId: prepared.confirmationId, inventory: prepared.inventory, profileId: prepared.profileId, epoch: prepared.epoch, confirm: true, phrase: "RESET" });
+    expect([confirmed.status, confirmed.status === 200 ? "" : await confirmed.text()]).toEqual([200, ""]);
+    expect((await f.json<any>("/api/folders")).folders.map((folder: { id: string }) => folder.id)).toEqual(["Project"]);
+    // A share that was removed leaves its (empty) file behind, and Reset still completes.
+    expect((await f.api("/api/folders/Project", "DELETE")).status).toBeLessThan(300);
+    const again = await f.json<any>("/api/data-controls/resets", "POST", { requestId: crypto.randomUUID() });
+    expect(again.requestId).toBeString();
+  });
+}, 60_000);

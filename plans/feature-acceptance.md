@@ -2895,6 +2895,7 @@ The agent runs a command in a folder the owner shared with editing allowed, insi
 | CR-26 | Two writable shares, one inside the other; a command in the outer one moves the inner folder aside and puts a link to another folder in its place; then a command in the inner share, `ox.fs.list` and `ox.fs.write` on its mount | The inner share is refused (`permission_denied`, "has moved or changed since it was shared"), the command does not run, and neither file tool reads or writes the link's target |
 | CR-27 | The shared folder is the whole home folder; a command writes a tool under `~/.nvm` and `~/.local/bin`, `~/.zlogin` and `~/.oh-my-zsh`, and a file in a project | The four are refused and nothing is made; the project's file is written |
 | CR-28 | Two commands hold the Host's two slots; a third is approved and waits; the person blocks the action | The third does not run when a slot frees: it ends with `permission_denied` (the permission layer cancels a call whose rule changed) |
+| CR-29 | Data controls › Reset on a Host that has shared a folder (and had a chat), then after the folder is removed | Reset completes (it answered a conflict about an unsupported object before), the share stays like the other settings Reset keeps; a share that was removed leaves an empty file and Reset still completes |
 
 ## Pairing packet PA
 
