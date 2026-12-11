@@ -54,7 +54,7 @@ const recalled = <T>(path: string) => structuredClone(lastReads.get(path)) as T;
 
 /** Decision 0081: this device's copy of what it read from the Host (offline-copy.ts). Reads are kept; an offline start answers from it, and while the Host
  * is away a page's data or a chat read before (as with the reads above) is answered from it too, but never sign-in or settings. */
-type CopyHooks = { record(path: string, body: unknown): void; forget(path: string): void; replay(path: string): unknown; offline(): boolean; kept(path: string): boolean;
+type CopyHooks = { record(path: string, body: unknown): void; forget(path: string): void; replay(path: string): Promise<unknown>; offline(): boolean; kept(path: string): boolean;
   /** Decision 0105: the page opens from the copy until the Host answers. */ previewing(): boolean };
 let copy: CopyHooks | undefined;
 export function useCopy(hooks: CopyHooks) { copy = hooks; }
@@ -97,7 +97,7 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown;
   if (copy?.offline()) {
     // An offline start: what was read before comes from the copy. A change needs the Host; a read this device never made fails like one the Host didn't answer.
     if (method !== "GET") throw new HostAwayError();
-    const kept = copy.replay(path);
+    const kept = await copy.replay(path);
     if (kept === undefined) {
       // A page that shows an error's own words says what the pages say while the Host is away.
       const error = new NotCopiedError();
@@ -116,7 +116,7 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown;
   // Decision 0105: while the page opens from this device's copy, what the copy holds is shown at once; anything else is read from the Host as usual. Only
   // the start's own session read comes from it: any later one (the stream failing, as it does for a device removed on the Host) asks the Host.
   if (method === "GET" && copy?.previewing() && !(path === "/api/session" && sessionFromCopy)) {
-    const kept = copy.replay(path);
+    const kept = await copy.replay(path);
     if (kept !== undefined) { if (path === "/api/session") sessionFromCopy = true; return structuredClone(kept) as T; }
   }
   const keep = method === "GET" && appShellOn() && pageReads.test(path);
@@ -127,13 +127,21 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown;
     ...(lighterViews && method === "GET" && chatViewPath.test(path) ? { "x-openox-view": "page" } : {}),
     ...(json === undefined ? {} : { "content-type": "application/json" }), ...rest.headers as Record<string, string> | undefined };
   const sent = json === undefined ? await phoneBody(rest.body, headers) : JSON.stringify(json);
+  let unanswered: unknown;
   const response = await fetch(path, { ...rest, credentials: "same-origin", headers, body: sent }).catch((error: unknown) => {
     if (method === "GET" && !probe) miss(path);
-    if ((keep && lastReads.has(path) || copied) && isNetworkError(error)) return null;
+    if ((keep && lastReads.has(path) || copied) && isNetworkError(error)) { unanswered = error; return null; }
     if (typeof error === "object" && error) failedMethods.set(error, method);
     throw error;
   });
-  if (!response) return keep && lastReads.has(path) ? recalled<T>(path) : structuredClone(copy!.replay(path)) as T;
+  if (!response) {
+    if (keep && lastReads.has(path)) return recalled<T>(path);
+    const kept = await copy!.replay(path);
+    if (kept !== undefined) return structuredClone(kept) as T;
+    // No longer in the copy (another tab's write let it go): it fails as the Host didn't answer.
+    if (typeof unanswered === "object" && unanswered) failedMethods.set(unanswered, method);
+    throw unanswered;
+  }
   noteBuild(response.headers.get("x-openox-web"));
   if (method === "GET" && !response.ok && response.status !== 404 && !probe) miss(path);
   const body = await response.json().catch(() => ({})) as { error?: string; code?: string };
@@ -141,7 +149,8 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown;
   // A proxy in front of a Host that isn't running (Tailscale Serve) answers 502–504.
   if (!response.ok && [502, 503, 504].includes(response.status)) {
     if (keep && lastReads.has(path)) return recalled<T>(path);
-    if (copied) return structuredClone(copy!.replay(path)) as T;
+    const kept = copied ? await copy!.replay(path) : undefined;
+    if (kept !== undefined) return structuredClone(kept) as T;
   }
   // A chat the Host no longer has, or one deleted here, goes from this device's copy.
   if (/^\/api\/conversations\/\d+$/.test(path) && (method === "GET" && response.status === 404 || method === "DELETE" && response.ok)) copy?.forget(path);

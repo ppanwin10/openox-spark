@@ -5760,20 +5760,51 @@ async function offlineFixture(on: boolean, work: (fixture: Fixture) => Promise<v
   try { await fixture(true, work); }
   finally { if (prior === undefined) delete process.env.OPENOX_OFFLINE_COPY; else process.env.OPENOX_OFFLINE_COPY = prior; }
 }
-/** The copy as the page keeps it, read with the page's own key (which can't be exported); null without one. `look`: is this text in it, and in the bytes stored? */
+/** The copy as the page keeps it, read with the page's own key (which can't be exported); null when nothing of it is stored. `look`: is this text in it,
+ * and in the bytes stored? Decision 0105 (2b-1): `format`, the store of reads and its index or 0081's `single` record; `records`, where each read is
+ * stored, with a mark of its sealed bytes (new each time it's written); `missing`, reads the index lists that aren't stored; `orphans`, stored reads it
+ * doesn't list. */
 const storedCopy = (page: Page, look = "") => page.evaluate(async look => {
   if (!(await indexedDB.databases()).some(db => db.name === "ox-offline")) return null;
   const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
   try {
-    if (!db.objectStoreNames.contains("keys") || !db.objectStoreNames.contains("data")) return null;
-    const get = <T,>(store: string) => new Promise<T | undefined>((resolve, reject) => { const request = db.transaction(store).objectStore(store).get("copy"); request.onsuccess = () => resolve(request.result as T); request.onerror = () => reject(request.error); });
-    const key = await get<CryptoKey>("keys"), box = await get<{ iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer; at: number }>("data");
-    if (!key || !box) return null;
-    const text = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: box.iv }, key, box.data));
-    const plain = JSON.parse(text) as { entries: [string, { at: number; body: { blocks?: unknown[] } }][]; avatar?: string };
-    return { paths: plain.entries.map(([path]) => path), blocks: Object.fromEntries(plain.entries.filter(([, entry]) => Array.isArray(entry.body?.blocks)).map(([path, entry]) => [path, entry.body.blocks!.length])),
-      exportable: await crypto.subtle.exportKey("raw", key).then(() => true, () => false), extractable: key.extractable,
-      inPlain: look ? text.includes(look) : false, inStored: look ? new TextDecoder("utf-8", { fatal: false }).decode(box.data).includes(look) : false, bytes: box.data.byteLength, at: box.at };
+    type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer; at?: number; bytes?: number };
+    const all = (store: string) => !db.objectStoreNames.contains(store) ? Promise.resolve([] as [string, unknown][]) : new Promise<[string, unknown][]>((resolve, reject) => {
+      const transaction = db.transaction(store), keys = transaction.objectStore(store).getAllKeys(), values = transaction.objectStore(store).getAll();
+      transaction.oncomplete = () => resolve(keys.result.map((key, at) => [String(key), values.result[at]]));
+      transaction.onerror = () => reject(transaction.error);
+    });
+    const keys = new Map(await all("keys")), data = new Map(await all("data")), records = new Map(await all("entries") as [string, Sealed][]);
+    const key = keys.get("copy") as CryptoKey | undefined, index = data.get("index") as Sealed | undefined, single = data.get("copy") as Sealed | undefined, box = index ?? single;
+    if (!box && !records.size) return null;
+    const open = async (sealed: Sealed) => new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.iv }, key!, sealed.data));
+    const texts: string[] = [], entries: [string, { body: { blocks?: unknown[] } | null }][] = [], placed: Record<string, { id: string; mark: string }> = {}, missing: string[] = [];
+    const listed = new Set<string>();
+    if (key && index) {
+      const text = await open(index);
+      texts.push(text);
+      for (const [path, meta] of (JSON.parse(text) as { entries: [string, { id: string }][] }).entries) {
+        listed.add(meta.id);
+        const record = records.get(meta.id);
+        if (!record) { missing.push(path); continue; }
+        const body = await open(record);
+        texts.push(body);
+        entries.push([path, { body: JSON.parse(body) as { blocks?: unknown[] } | null }]);
+        placed[path] = { id: meta.id, mark: [...record.iv].map(byte => byte.toString(16).padStart(2, "0")).join("") };
+      }
+    } else if (key && single) {
+      const text = await open(single);
+      texts.push(text);
+      entries.push(...(JSON.parse(text) as { entries: [string, { body: { blocks?: unknown[] } | null }][] }).entries);
+    }
+    const raw = (sealed: Sealed) => new TextDecoder("utf-8", { fatal: false }).decode(sealed.data);
+    const stored = (box?.data.byteLength ?? 0) + Object.values(placed).reduce((sum, { id }) => sum + records.get(id)!.data.byteLength, 0);
+    return { format: index ? "index" : single ? "single" : "none", single: !!single, paths: entries.map(([path]) => path), stored,
+      blocks: Object.fromEntries(entries.filter(([, entry]) => Array.isArray(entry.body?.blocks)).map(([path, entry]) => [path, entry.body!.blocks!.length])) as Record<string, number>,
+      records: placed, missing, orphans: [...records.keys()].filter(id => !listed.has(id)),
+      exportable: key ? await crypto.subtle.exportKey("raw", key).then(() => true, () => false) : false, extractable: key?.extractable ?? false,
+      inPlain: look ? texts.some(text => text.includes(look)) : false, inStored: look ? [box, ...records.values()].some(sealed => !!sealed && raw(sealed).includes(look)) : false,
+      bytes: box?.bytes ?? box?.data.byteLength ?? 0, at: box?.at ?? 0 };
   } finally { db.close(); }
 }, look);
 /** The page goes to the background, as a phone app does, which writes its copy out at once. */
@@ -6304,12 +6335,15 @@ test("App shell OC-04 (decision 0081) the copy keeps the chats opened last, each
     const copy = (await storedCopy(page))!;
     expect(copy.paths.filter(path => /^\/api\/conversations\/\d+$/.test(path))).toEqual([`/api/conversations/${ids.sides[1]}`, `/api/conversations/${ids.main}`]);
     expect(Object.values(copy.blocks).every(count => count <= 1)).toBe(true);
+    // Decision 0105 (2b-1): what's trimmed goes from storage too.
+    expect([copy.missing, copy.orphans]).toEqual([[], []]);
     await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ bytes: 1, every: 0 })));
     await page.evaluate(id => { location.hash = `#/c/${id}`; }, ids.sides[0]);
     await Bun.sleep(700);
     await background(page);
     await until(async () => { const copy = await storedCopy(page); return !!copy && !copy.paths.some(path => /^\/api\/conversations\/\d+$/.test(path)); }, "every chat gone over the cap");
     expect((await storedCopy(page))!.paths).toContain("/api/settings");
+    expect([(await storedCopy(page))!.missing, (await storedCopy(page))!.orphans]).toEqual([[], []]);
   });
 }, 90_000);
 
@@ -7500,3 +7534,291 @@ test("App shell CF-15 (decision 0105, 2a) a Host that stops and starts again: th
     expect(reads).toContain("/api/skills");
   });
 }, 120_000);
+
+// Decision 0105, step 2 (2b-1): the copy's store. Each kept read is sealed on its own with a sealed index of them; nothing changes on screen, and 0081's limits
+// hold as before (OC-04).
+const keeps = (copy: Awaited<ReturnType<typeof storedCopy>>, start: string) => !!copy && copy.paths.some(path => path === start || path.startsWith(`${start}?`));
+/** What the page stored in its database, by store (null without one): each store's keys, and for `entries` how many there are. */
+const storedKeys = (page: Page) => page.evaluate(async () => {
+  if (!(await indexedDB.databases()).some(db => db.name === "ox-offline")) return null;
+  const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+  try {
+    const keys = (store: string) => !db.objectStoreNames.contains(store) ? Promise.resolve([] as string[]) : new Promise<string[]>((resolve, reject) => {
+      const request = db.transaction(store).objectStore(store).getAllKeys();
+      request.onsuccess = () => resolve(request.result.map(String));
+      request.onerror = () => reject(request.error);
+    });
+    return { keys: await keys("keys"), data: await keys("data"), entries: (await keys("entries")).length, files: await keys("files") };
+  } finally { db.close(); }
+});
+const transcriptOf = (page: Page) => page.locator("main").innerText().catch(() => "");
+
+test("App shell CF-16 (decision 0105, 2b-1) each kept read is stored on its own; a write seals again only what was read again, and the index; the same reads come back from storage in a fast opening, with the Host away and in an offline start", async () => {
+  await fastOpenFixture(async ({ open, ids, say, stopHost, startHost }) => {
+    const side = ids.sides[0], sideChat = `/api/conversations/${side}`, mainChat = `/api/conversations/${ids.main}`;
+    const page = await open(390, { hash: `#/c/${side}`, serviceWorkers: true, phone: true });
+    await page.getByTestId("user-message").first().waitFor();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    for (const hash of ["#/feed", `#/c/${ids.main}`]) { await page.evaluate(hash => { location.hash = hash; }, hash); await Bun.sleep(800); }
+    await page.getByTestId("user-message").first().waitFor();
+    await background(page);
+    await until(async () => { const copy = await storedCopy(page); return keeps(copy, "/api/feed") && keeps(copy, sideChat) && keeps(copy, mainChat); }, "the copy");
+    const first = (await storedCopy(page))!;
+    // Each read on its own, under an ID of its own; the index lists only what's stored, and everything stored is listed.
+    expect([first.format, first.single, first.missing, first.orphans]).toEqual(["index", false, [], []]);
+    expect(Object.keys(first.records).sort()).toEqual([...first.paths].sort());
+    expect(new Set(Object.values(first.records).map(record => record.id)).size).toBe(first.paths.length);
+    // Its size, for Data controls, is everything stored: the index and each read.
+    expect(first.bytes).toBe(first.stored);
+    // A reply in the open chat: what the page reads again is sealed again in place; the side chat and the Feed, not read again, keep their bytes.
+    await say(ids.main, "Long reply 51 x1");
+    await page.getByText("Reply 51.").first().waitFor({ timeout: 15_000 });
+    await Bun.sleep(500);
+    await until(async () => { await background(page); return (await storedCopy(page, "Reply 51."))?.inPlain === true; }, "the reply kept");
+    const second = (await storedCopy(page))!, feed = second.paths.find(path => pathOf(path) === "/api/feed")!;
+    expect(second.at).toBeGreaterThan(first.at);
+    expect([second.records[mainChat]!.id === first.records[mainChat]!.id, second.records[mainChat]!.mark === first.records[mainChat]!.mark]).toEqual([true, false]);
+    expect([second.records[sideChat], second.records[feed]]).toEqual([first.records[sideChat], first.records[feed]]);
+    expect([second.missing, second.orphans, second.bytes]).toEqual([[], [], second.stored]);
+    // A fast opening with nothing answered by the Host: the main chat at once (read with the index), then the side chat, read from storage when it's shown.
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/**", async route => { await held; await route.continue().catch(() => {}); });
+    await page.reload();
+    await until(async () => (await transcriptOf(page)).includes("Reply 51."), "the main chat from the copy");
+    await until(async () => (await pillNow(page)) === "Updating…", "Updating…", 3_000);
+    await page.evaluate(hash => { location.hash = hash; }, `#/c/${side}`);
+    await until(async () => (await transcriptOf(page)).includes("Find a birthday gift for Mia"), "the side chat from the copy");
+    release();
+    await until(async () => (await pillNow(page)) === "", "live", 15_000);
+    await page.unroute("**/api/**");
+    await background(page);
+    await until(async () => keeps(await storedCopy(page), sideChat) && (await storedCopy(page))!.at > second.at, "written once live");
+    // The Host away with this page open: the Feed, not read since the page opened, comes from storage.
+    stopHost();
+    const asked: string[] = [];
+    page.on("request", request => { if (request.method() === "GET") asked.push(new URL(request.url()).pathname); });
+    await page.evaluate(() => { location.hash = "#/feed"; });
+    await until(async () => await page.getByTestId("discovery-prompt").isVisible().catch(() => false) || (await transcriptOf(page)).includes("YOUR FEED PROMPT"), "the Feed with the Host away");
+    expect(asked).toContain("/api/feed");
+    await Bun.sleep(800);
+    expect(await page.getByTestId("discovery-read-error").count()).toBe(0);
+    // An offline start: the index, then each read as it's shown.
+    await page.reload();
+    await until(async () => await offlinePage(page), "the one-file page");
+    await until(async () => (await transcriptOf(page)).includes("YOUR FEED PROMPT") || await page.getByTestId("discovery-prompt").isVisible().catch(() => false), "the Feed offline");
+    await page.evaluate(hash => { location.hash = hash; }, `#/c/${side}`);
+    await until(async () => (await transcriptOf(page)).includes("Find a birthday gift for Mia"), "the side chat offline");
+    await page.evaluate(hash => { location.hash = hash; }, `#/c/${ids.main}`);
+    await until(async () => (await transcriptOf(page)).includes("Reply 51."), "the main chat offline");
+    expect((await storedCopy(page))!.missing).toEqual([]);
+    await startHost();
+    for (const end = Date.now() + 25_000; Date.now() < end && await offlinePage(page); await Bun.sleep(300)) {}
+    expect(await offlinePage(page)).toBe(false);
+    await page.context().close();
+  });
+}, 180_000);
+
+test("App shell CF-16b (decision 0105, 2b-1) two tabs: a write that finds reads it lists gone (the other tab's write let go of them) writes nothing; with the Host away such a read fails as one never kept; then those it never read back go, the others are sealed again, and its next write lands by itself; the index never lists a read that isn't stored", async () => {
+  await fastOpenFixture(async ({ open, ids, stopHost, startHost }) => {
+    const side = ids.sides[0], sideChat = `/api/conversations/${side}`, page = await open(1280, { hash: `#/c/${side}` });
+    await page.getByTestId("user-message").first().waitFor();
+    for (const hash of ["#/feed", `#/c/${ids.main}`]) { await page.evaluate(hash => { location.hash = hash; }, hash); await Bun.sleep(800); }
+    await page.getByTestId("user-message").first().waitFor();
+    await background(page);
+    await until(async () => { const copy = await storedCopy(page); return keeps(copy, "/api/feed") && keeps(copy, sideChat)
+      && await page.evaluate(() => localStorage.getItem("ox.offlineCopy") === "1" && localStorage.getItem("ox.fastOpen") === "1"); }, "the copy");
+    // This tab opens from the copy: the side chat and the Feed are held only in storage.
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await until(async () => (await pillNow(page)) === "", "live", 15_000);
+    const opened = (await storedCopy(page))!.at;
+    await until(async () => { await background(page); return (await storedCopy(page))!.at > opened; }, "written once live");
+    expect(keeps(await storedCopy(page), sideChat)).toBe(true);
+    // Another tab that doesn't open from the copy: its write holds only what it read, so the side chat and the Feed go, with this tab's records.
+    await page.evaluate(() => localStorage.removeItem("ox.fastOpen"));
+    const other = await page.context().newPage();
+    await other.goto(page.url().replace(/#.*$/, `#/c/${ids.main}`));
+    await other.getByTestId("user-message").first().waitFor();
+    await until(async () => { await background(other); const copy = await storedCopy(other); return !!copy && keeps(copy, `/api/conversations/${ids.main}`) && !keeps(copy, sideChat) && !keeps(copy, "/api/feed"); }, "the other tab's copy");
+    await other.close();
+    const others = (await storedCopy(page))!.at;
+    // With the Host away, the side chat (this tab holds it only in storage, and the other tab let it go) fails as a chat never kept does: the same error,
+    // not an empty answer or another error.
+    stopHost();
+    const chatError = async (id: number) => {
+      await page.evaluate(() => document.querySelectorAll('[data-testid="conversation-load-error"]').forEach(element => element.setAttribute("data-seen", "")));
+      await page.evaluate(id => { location.hash = `#/c/${id}`; }, id);
+      const error = page.locator('[data-testid="conversation-load-error"]:not([data-seen])');
+      await error.waitFor({ timeout: 10_000 });
+      return (await error.textContent() ?? "").trim();
+    };
+    const never = await chatError(ids.sides[2]);
+    expect([await chatError(side), never.length > 0]).toEqual([never, true]);
+    // The Host back: this tab's next timed write (up to 30 s after its last) finds what it lists gone and writes nothing; it lets go of what it never read
+    // back, seals again what it holds, and writes again by itself 2 s later (here every write is 2 s apart), though the page has nothing more to read.
+    await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ every: 0 })));
+    await startHost();
+    await until(async () => { const copy = await storedCopy(page); return !!copy && copy.at > others && !copy.missing.length; }, "this tab's write lands by itself", 45_000);
+    const copy = (await storedCopy(page))!;
+    expect([copy.missing, copy.orphans, keeps(copy, "/api/feed")]).toEqual([[], [], false]);
+    expect([keeps(copy, "/api/session"), keeps(copy, "/api/settings"), keeps(copy, "/api/conversations/main")]).toEqual([true, true, true]);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CF-17 (decision 0105, 2b-1) a copy kept by the previous build (0081's single record) shows in an offline start; opening with the Host moves it to the new store, and the single record goes", async () => {
+  await fastOpenFixture(async ({ open, ids, origin, stopHost, startHost }) => {
+    const side = ids.sides[0], page = await open(390, { hash: `#/c/${side}`, serviceWorkers: true, phone: true });
+    await page.getByTestId("user-message").first().waitFor();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    for (const hash of ["#/feed", `#/c/${ids.main}`]) { await page.evaluate(hash => { location.hash = hash; }, hash); await Bun.sleep(800); }
+    await page.getByTestId("user-message").first().waitFor();
+    await background(page);
+    await until(async () => { const copy = await storedCopy(page); return keeps(copy, "/api/feed") && keeps(copy, `/api/conversations/${side}`)
+      && await page.evaluate(() => localStorage.getItem("ox.offlineCopy") === "1" && localStorage.getItem("ox.fastOpen") === "1"); }, "the copy");
+    const kept = (await storedCopy(page))!.paths;
+    await Bun.sleep(500);
+    // The same reads as the previous build kept them: one sealed record, with its own key, in its database (version 2, before the store of reads).
+    await page.goto(`${origin}/api/health`);
+    await page.evaluate(async () => {
+      type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
+      const opened = (version?: number) => new Promise<IDBDatabase>((resolve, reject) => {
+        const request = version ? indexedDB.open("ox-offline", version) : indexedDB.open("ox-offline");
+        request.onupgradeneeded = () => { for (const store of ["keys", "data", "files"]) request.result.createObjectStore(store); };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const get = <T,>(db: IDBDatabase, store: string, key: string) => new Promise<T>((resolve, reject) => { const request = db.transaction(store).objectStore(store).get(key); request.onsuccess = () => resolve(request.result as T); request.onerror = () => reject(request.error); });
+      const put = (db: IDBDatabase, store: string, key: string, value: unknown) => new Promise<void>((resolve, reject) => { const transaction = db.transaction(store, "readwrite"); transaction.objectStore(store).put(value, key); transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error); });
+      let db = await opened();
+      const key = await get<CryptoKey>(db, "keys", "copy");
+      const read = async (sealed: Sealed) => JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.iv }, key, sealed.data))) as unknown;
+      const index = await read(await get<Sealed>(db, "data", "index")) as { savedAt: number; entries: [string, { id: string; at: number }][]; avatar?: string };
+      const entries: [string, { at: number; body: unknown }][] = [];
+      for (const [path, meta] of index.entries) entries.push([path, { at: meta.at, body: await read(await get<Sealed>(db, "entries", meta.id)) }]);
+      db.close();
+      await new Promise<void>(resolve => { const request = indexedDB.deleteDatabase("ox-offline"); request.onsuccess = request.onerror = request.onblocked = () => resolve(); });
+      db = await opened(2);
+      const older = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]), iv = crypto.getRandomValues(new Uint8Array(12));
+      const saved = { version: 1, savedAt: index.savedAt, entries, ...index.avatar ? { avatar: index.avatar } : {} };
+      await put(db, "keys", "copy", older);
+      await put(db, "data", "copy", { iv, data: await crypto.subtle.encrypt({ name: "AES-GCM", iv }, older, new TextEncoder().encode(JSON.stringify(saved))), at: index.savedAt });
+      db.close();
+    });
+    const before = (await storedCopy(page))!;
+    expect([before.format, before.paths]).toEqual(["single", kept]);
+    // An offline start shows it, and writes nothing.
+    stopHost();
+    await page.goto(`${origin}/#/c/${side}`);
+    await until(async () => await offlinePage(page), "the one-file page");
+    await until(async () => (await transcriptOf(page)).includes("Find a birthday gift for Mia"), "the side chat offline");
+    await page.evaluate(hash => { location.hash = hash; }, `#/c/${ids.main}`);
+    await until(async () => (await transcriptOf(page)).includes("Book a tee time on Thursday"), "the main chat offline");
+    expect((await storedCopy(page))!.format).toBe("single");
+    // With the Host: the page opens from the copy and moves it over: every read it had, each on its own, and the single record gone.
+    await startHost();
+    for (const end = Date.now() + 25_000; Date.now() < end && await offlinePage(page); await Bun.sleep(300)) {}
+    expect(await offlinePage(page)).toBe(false);
+    await page.getByTestId("app-menu-button").waitFor();
+    await until(async () => { await background(page); return (await storedCopy(page))?.format === "index"; }, "moved over");
+    const moved = (await storedCopy(page))!;
+    expect([moved.single, moved.missing, moved.orphans]).toEqual([false, [], []]);
+    expect(kept.filter(path => !moved.paths.includes(path))).toEqual([]);
+    expect(await page.evaluate(async () => (await indexedDB.databases()).find(db => db.name === "ox-offline")?.version)).toBe(3);
+    await page.context().close();
+  });
+}, 150_000);
+
+test("App shell CF-18 (decision 0105, 2b-1) nothing the copy keeps is stored in the clear: no chat's title or text, and no read's path", async () => {
+  await offlineFixture(true, async ({ api, open, ids, say }) => {
+    const side = ids.sides[1], title = "Quokka lighthouse itinerary", text = "Zephyr marmalade 7731";
+    expect((await api(`/api/conversations/${side}`, "PATCH", { title })).status).toBe(200);
+    await say(side, text);
+    const page = await open(1280, { hash: `#/c/${side}` });
+    await page.getByText(text).first().waitFor();
+    await page.evaluate(() => { location.hash = "#/feed"; });
+    await Bun.sleep(800);
+    await background(page);
+    // Kept, as the page reads it with its key.
+    await until(async () => (await storedCopy(page, text))?.inPlain === true && (await storedCopy(page, title))?.inPlain === true && keeps(await storedCopy(page), "/api/feed"), "the chat kept");
+    // Everything the page stored, every store, key and value as bytes and text.
+    const dump = await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const parts: string[] = [];
+      const bytes = (view: Uint8Array) => { parts.push(new TextDecoder("utf-8", { fatal: false }).decode(view), String.fromCharCode(...view)); };
+      const write = (value: unknown): void => {
+        if (value instanceof ArrayBuffer) bytes(new Uint8Array(value));
+        else if (ArrayBuffer.isView(value)) bytes(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+        else if (value instanceof CryptoKey) parts.push(`key ${value.type} ${value.extractable}`);
+        else if (value && typeof value === "object") for (const [name, inner] of Object.entries(value)) { parts.push(name); write(inner); }
+        else parts.push(String(value));
+      };
+      const stores = [...db.objectStoreNames];
+      let records = 0;
+      try {
+        for (const store of stores) await new Promise<void>((resolve, reject) => {
+          const transaction = db.transaction(store), keys = transaction.objectStore(store).getAllKeys(), values = transaction.objectStore(store).getAll();
+          transaction.oncomplete = () => { keys.result.forEach((key, at) => { parts.push(String(key)); write(values.result[at]); }); if (store === "entries") records = keys.result.length; resolve(); };
+          transaction.onerror = () => reject(transaction.error);
+        });
+      } finally { db.close(); }
+      return { stores: stores.sort(), records, text: parts.join("\n") };
+    });
+    expect(dump.stores).toEqual(["data", "entries", "files", "keys"]);
+    expect(dump.records).toBeGreaterThan(4);
+    for (const secret of [title, text, "/api/", "conversations", "feed", "Birthday gift for Mia", "Book a tee time"]) expect([secret, dump.text.includes(secret)]).toEqual([secret, false]);
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell CF-19 (decision 0105, 2b-1) every stored read goes with the copy: Clear (the key stays for what's kept next), and the gate off (a waiting message's file stays); with the change feed too (a Host started with the gate off numbers a settings change, so the page hears it); signing out, revoking and a reset delete the whole database (OC-10/11, OC-11b–e)", async () => {
+  const prior = process.env.OPENOX_CHANGE_FEED;
+  try {
+    for (const feed of [false, true]) {
+      if (feed) process.env.OPENOX_CHANGE_FEED = "1"; else delete process.env.OPENOX_CHANGE_FEED;
+      await offlineFixture(true, async ({ open, ids, stopHost, startHost }) => {
+        const kept = async (page: Page) => {
+          await until(async () => { await background(page); return ((await storedKeys(page))?.entries ?? 0) > 1 && !!(await storedCopy(page)); }, "a copy");
+          expect((await storedKeys(page))!.data).toEqual(["index"]);
+        };
+        // Clear, in Data controls.
+        const page = await open(1280, { hash: `#/c/${ids.main}` });
+        await page.getByTestId("app-sidebar-title").waitFor();
+        await kept(page);
+        // Opened anew, before this page writes anything (2 s after its first read), Data controls has the size from storage.
+        await page.evaluate(() => { location.hash = "#/settings/data"; });
+        await page.reload();
+        await page.getByTestId("data-copy-meta").waitFor();
+        await until(async () => /^\d+(\.\d)? (KB|MB) · updated /.test(await page.getByTestId("data-copy-meta").innerText().catch(() => "")), "the size from storage", 1_000);
+        await page.getByTestId("data-copy-clear").click();
+        await page.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
+        await until(async () => { const now = await storedKeys(page); return !!now && now.entries === 0 && now.data.length === 0; }, "every read cleared");
+        expect([(await storedKeys(page))!.keys, await storedCopy(page)]).toEqual([["copy"], null]);
+        await page.evaluate(id => { location.hash = `#/c/${id}`; }, ids.sides[0]);
+        await page.getByTestId("composer-input").waitFor();
+        await kept(page);
+        await page.context().close();
+        // The gate off, with a message waiting with a file: every read goes, and the file stays for the message.
+        const other = await open(1280, { hash: `#/c/${ids.main}` });
+        await other.getByTestId("app-sidebar-title").waitFor();
+        await kept(other);
+        const file = `${Date.now()}-waiting`;
+        await other.evaluate(async file => {
+          const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+          try { await new Promise<void>((resolve, reject) => { const transaction = db.transaction("files", "readwrite"); transaction.objectStore("files").put({ iv: new Uint8Array(12), data: new ArrayBuffer(8), name: "waiting.png", type: "image/png", size: 8, at: Date.now() }, file); transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error); }); }
+          finally { db.close(); }
+          localStorage.setItem("ox.queue.cf19", JSON.stringify([{ text: "Waiting", files: [`kept:${file}/waiting.png`] }]));
+        }, file);
+        process.env.OPENOX_OFFLINE_COPY = "0";
+        stopHost();
+        // Started again with the gate off. With the change log, the Host's settings say something else as it serves again: a settings change the page
+        // catches up with.
+        await startHost();
+        await until(async () => { const now = await storedKeys(other); return !!now && now.entries === 0 && now.data.length === 0; }, "every read gone with the gate off", 30_000);
+        expect([(await storedKeys(other))!.files, await storedCopy(other)]).toEqual([[file], null]);
+        await other.context().close();
+      });
+    }
+  } finally { if (prior === undefined) delete process.env.OPENOX_CHANGE_FEED; else process.env.OPENOX_CHANGE_FEED = prior; }
+}, 240_000);

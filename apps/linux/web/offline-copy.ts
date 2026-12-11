@@ -6,9 +6,16 @@
  * - An offline start (the Host's one-file page, opened by the app or the service worker) reads from it; every change then waits for the Host. */
 import { useCopy } from "./client";
 
-type Entry = { at: number; body: unknown };
-type Saved = { version: 1; savedAt: number; entries: [string, Entry][]; avatar?: string };
-type Box = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer; at: number };
+/** A kept read: when it was read, and its answer once read back or recorded (`id`, `bytes`: where and how big it's stored). */
+type Entry = { at: number; body?: unknown; id?: string; bytes?: number };
+/** Decision 0081's copy as one record, before 0105's step 2: read once, then moved to the store below. */
+type Saved = { version: 1; savedAt: number; entries: [string, { at: number; body: unknown }][]; avatar?: string };
+/** Decision 0105, step 2 (2b-1): each kept read is sealed on its own, under a random ID, so a write seals only what changed; this index, sealed too, says
+ * which is where, how big and when it was read. Nothing about a read, not even its path, is stored in the clear. A copy read back holds its index and what
+ * the page has asked for in memory; the rest is read from storage when asked for. */
+type Index = { version: 3; savedAt: number; entries: [string, { id: string; at: number; bytes: number }][]; avatar?: string };
+type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
+type Box = Sealed & { at: number; bytes?: number };
 
 /** The answers the copy may keep: these GET paths (with their query), nothing else. Never credentials, devices, logs, memory, a Space's page or a file. */
 const allowed = [/^\/api\/session$/, /^\/api\/settings$/, /^\/api\/identity$/, /^\/api\/conversations$/, /^\/api\/conversations\/main$/,
@@ -28,6 +35,8 @@ function limits() {
 }
 
 const entries = new Map<string, Entry>();
+/** Reads recorded since the last write: the only ones the next write seals. */
+const changed = new Set<string>();
 let avatar: string | undefined;
 /** The Host's gate: unknown until its settings are read (reads are held in memory till then), then on or off. */
 let gate: boolean | undefined;
@@ -45,11 +54,20 @@ const native = () => (window as unknown as { openoxNative?: Native }).openoxNati
 
 function database() {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB, 2);
-    request.onupgradeneeded = () => { for (const store of ["keys", "data", "files"]) if (!request.result.objectStoreNames.contains(store)) request.result.createObjectStore(store); };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error("blocked"));
+    let settled = false;
+    const request = indexedDB.open(DB, 3);
+    request.onupgradeneeded = () => { for (const store of ["keys", "data", "files", "entries"]) if (!request.result.objectStoreNames.contains(store)) request.result.createObjectStore(store); };
+    request.onsuccess = () => {
+      const db = request.result;
+      // Another page changing the database (a newer build's, or a wipe deleting it) isn't held up by this one.
+      db.onversionchange = () => db.close();
+      // Opened only after another page let go (a page of the previous build): this attempt was given up, so it closes.
+      if (settled) { db.close(); return; }
+      settled = true;
+      resolve(db);
+    };
+    request.onerror = () => { settled = true; reject(request.error); };
+    request.onblocked = () => { if (!settled) { settled = true; reject(new Error("blocked")); } };
   });
 }
 function call<T>(db: IDBDatabase, name: string, mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest) {
@@ -60,6 +78,21 @@ function call<T>(db: IDBDatabase, name: string, mode: IDBTransactionMode, run: (
     transaction.onabort = () => reject(transaction.error);
   });
 }
+/** One transaction over several stores: what `run` asks of them happens together, or not at all. */
+function transact(db: IDBDatabase, names: string[], run: (...stores: IDBObjectStore[]) => void) {
+  return new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(names, "readwrite");
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error ?? new Error("Aborted"));
+    run(...names.map(name => transaction.objectStore(name)));
+  });
+}
+async function seal(key: CryptoKey, text: string): Promise<Sealed> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  return { iv, data: await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(text)) };
+}
+const unseal = async (key: CryptoKey, sealed: Sealed) => new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.iv }, key, sealed.data));
 async function withDatabase<T>(run: (db: IDBDatabase) => Promise<T>) {
   const db = await database();
   try { return await run(db); } finally { db.close(); }
@@ -97,9 +130,11 @@ function record(path: string, body: unknown) {
   // every 30 s (and when the page is hidden or closed).
   body = chatView.test(path) ? newest(body) : reduced(path, body);
   if (path === "/api/conversations") pruneChats(body);
-  // Newest last: the map's order is the order things were read.
+  // Newest last: the map's order is the order things were read. A read kept before keeps its place in storage (the answer there till the next write).
+  const previous = entries.get(path);
   entries.delete(path);
-  entries.set(path, { at: Date.now(), body });
+  entries.set(path, { at: Date.now(), body, ...previous?.id ? { id: previous.id, bytes: previous.bytes } : {} });
+  changed.add(path);
   recorded = true;
   if (gate) schedule();
 }
@@ -107,7 +142,10 @@ function record(path: string, body: unknown) {
 function pruneChats(body: unknown) {
   const items = (body as { items?: { id?: unknown }[] } | null)?.items;
   if (!Array.isArray(items) || items.length >= 500) return;
-  const listed = new Set(items.map(item => item?.id)), main = (entries.get("/api/conversations/main")?.body as { id?: unknown } | undefined)?.id;
+  // Main chat kept but not read back yet: which chat it is isn't known, so nothing is pruned this time.
+  const mainEntry = entries.get("/api/conversations/main");
+  if (mainEntry && mainEntry.body === undefined) return;
+  const listed = new Set(items.map(item => item?.id)), main = (mainEntry?.body as { id?: unknown } | undefined)?.id;
   for (const path of [...entries.keys()]) {
     const id = chatView.test(path) ? Number(path.slice(path.lastIndexOf("/") + 1)) : NaN;
     if (Number.isSafeInteger(id) && !listed.has(id) && id !== main) entries.delete(path);
@@ -115,6 +153,7 @@ function pruneChats(body: unknown) {
 }
 /** A chat the Host deleted (or no longer has) goes from the copy too. */
 function forget(path: string) {
+  changed.delete(path);
   if (!entries.delete(path)) return;
   if (gate) schedule();
 }
@@ -132,55 +171,86 @@ function newest(body: unknown) {
   const most = limits().messages;
   return view && Array.isArray(view.blocks) && view.blocks.length > most ? { ...view, blocks: view.blocks.slice(-most) } : body;
 }
-/** The 20 chats opened last; over the size cap, the oldest chats go first. */
+/** The 20 chats opened last and 40 other reads; over the size cap (what each read takes stored), the oldest chats go first. What's left is kept. */
 function trimmed(): [string, Entry][] {
   const { chats: most, others, bytes } = limits();
+  const drop = (path: string) => { entries.delete(path); changed.delete(path); };
   const chats = [...entries].filter(([path]) => chatView.test(path)).sort((a, b) => b[1].at - a[1].at);
-  for (const [path] of chats.slice(most)) entries.delete(path);
+  for (const [path] of chats.slice(most)) drop(path);
   // Pages read further (a Feed's next page, a Library sorted another way) add up: the 40 read last stay, and what a start needs always does.
   const rest = [...entries].filter(([path]) => !chatView.test(path) && !/^\/api\/(?:session|settings|conversations(?:\/main)?)$/.test(path));
-  for (const [path] of rest.slice(0, Math.max(0, rest.length - others))) entries.delete(path);
-  let list: [string, Entry][] = [...entries];
-  for (let size = JSON.stringify(list).length; size > bytes;) {
-    const oldest = list.filter(([path]) => chatView.test(path)).sort((a, b) => a[1].at - b[1].at)[0];
+  for (const [path] of rest.slice(0, Math.max(0, rest.length - others))) drop(path);
+  let total = [...entries.values()].reduce((sum, entry) => sum + (entry.bytes ?? 0), 0);
+  while (total > bytes) {
+    const oldest = [...entries].filter(([path]) => chatView.test(path)).sort((a, b) => a[1].at - b[1].at)[0];
     if (!oldest) break;
-    list = list.filter(item => item !== oldest);
-    entries.delete(oldest[0]);
-    size = JSON.stringify(list).length;
+    drop(oldest[0]);
+    total -= oldest[1].bytes ?? 0;
   }
-  return list;
+  return [...entries];
 }
 
-/** The write in progress, which the app waits for when it leaves the foreground (decision 0105, 1c). */
+/** The writes, one at a time (one asked for while another runs follows it, with what's changed by then): the app waits for them when it leaves the
+ * foreground (decision 0105, 1c). */
 let writing: Promise<void> = Promise.resolve();
-async function persist() {
-  if (!gate || offline || !dirty || !possible()) return;
-  const done = write();
-  writing = done;
-  await done;
+function persist() {
+  writing = writing.then(async () => { if (gate && !offline && dirty && possible()) await write(); }).catch(() => {});
+  return writing;
 }
 async function write() {
   dirty = false;
   clearTimeout(timer);
   timer = undefined;
   lastSave = Date.now();
-  const run = generation, value: Saved = { version: 1, savedAt: Date.now(), entries: trimmed(), ...avatar ? { avatar } : {} };
+  const run = generation, fresh = new Set(changed), gone = new Set<string>();
+  changed.clear();
   try {
-    const bytes = await withDatabase(async db => {
-      const key = await cryptoKey(db, true), iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = new Map<string, Sealed>();
+    const result = await withDatabase(async db => {
+      const key = await cryptoKey(db, true);
       if (!key) throw new Error("No key");
-      const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(value)));
-      await call(db, "data", "readwrite", store => store.put({ iv, data, at: value.savedAt } satisfies Box, "copy"));
-      return data.byteLength;
+      // What's new is sealed first: a storage transaction can't wait for the encryption. Its place is set first, so a read recorded meanwhile keeps it.
+      for (const path of fresh) {
+        const entry = entries.get(path);
+        if (entry?.body === undefined) continue;
+        const id = entry.id ??= crypto.randomUUID(), box = await seal(key, JSON.stringify(entry.body));
+        sealed.set(id, box);
+        const now = entries.get(path);
+        if (now?.id === id) now.bytes = box.data.byteLength;
+      }
+      const at = Date.now(), listed: Index["entries"] = [];
+      for (const [path, entry] of trimmed()) if (entry.id) listed.push([path, { id: entry.id, at: entry.at, bytes: entry.bytes ?? 0 }]);
+      const ids = new Set(listed.map(([, meta]) => meta.id));
+      const index = await seal(key, JSON.stringify({ version: 3, savedAt: at, entries: listed, ...avatar ? { avatar } : {} } satisfies Index));
+      const bytes = listed.reduce((sum, [, meta]) => sum + meta.bytes, index.data.byteLength);
+      // One transaction: the new reads, the index, and nothing it doesn't list (a page writes what it holds, as 0081's single record did). A read it lists
+      // that's no longer stored (another tab's write let go of it) means nothing is written this time.
+      await transact(db, ["data", "entries"], (data, records) => {
+        const keys = records.getAllKeys();
+        keys.onsuccess = () => {
+          const now = new Set(keys.result.map(String));
+          for (const [, meta] of listed) if (!sealed.has(meta.id) && !now.has(meta.id)) gone.add(meta.id);
+          if (gone.size) { records.transaction.abort(); return; }
+          for (const [id, value] of sealed) if (ids.has(id)) records.put(value, id);
+          for (const id of now) if (!ids.has(id)) records.delete(id);
+          data.put({ ...index, at, bytes } satisfies Box, "index");
+          data.delete("copy");
+        };
+      });
+      return { at, bytes };
     });
     // Wiped while this was written (signed out, or cleared in another tab): what it wrote goes too.
     if (run !== generation) { await removeCopy(lastWipeStopped); return; }
-    saved = { at: value.savedAt, bytes };
+    saved = result;
     localStorage.setItem(marker, "1");
     native()?.offlineCopy?.(true);
   } catch {
-    // Tried again with the next read.
-    if (run === generation) dirty = true;
+    if (run !== generation) return;
+    // Another tab's write let go of reads this page holds (each writes what it holds): those this page never read back go, the others are sealed again,
+    // and it's written again. Otherwise it's tried again with the next read.
+    for (const [path, entry] of [...entries]) if (entry.id && gone.has(entry.id)) { if (entry.body === undefined) entries.delete(path); else changed.add(path); }
+    for (const path of fresh) if (entries.has(path)) changed.add(path);
+    if (gone.size) schedule(); else dirty = true;
   }
 }
 
@@ -191,23 +261,83 @@ export function setCopyEnabled(on: boolean, held: string[] = []) {
   // What was read before the gate was known is saved now; a copy only read back (0105's opening) isn't saved again as if new.
   if (gate) { if (recorded) schedule(); return; }
   entries.clear();
+  changed.clear();
   if (localStorage.getItem(marker)) void wipeCopy({ off: true, held });
 }
 
-/** The copy as stored, decrypted (in memory only), or undefined. */
-async function readSaved() {
+type Stored = { index?: Index; legacy?: Saved; bodies: Map<string, unknown>; bytes: number };
+/** The reads a start needs, and what it opens on: the chats list and the chat its address names, or else the Main chat. Read with the index, so the page
+ * shows them at once, as when the whole copy was read (decision 0105, 1b). */
+function startReads(bodies: Map<string, unknown>) {
+  const named = /^#\/c\/(\d+)(?:$|[/?])/.exec(location.hash)?.[1], main = (bodies.get("/api/conversations/main") as { id?: unknown } | undefined)?.id;
+  return ["/api/conversations", named ? `/api/conversations/${named}` : typeof main === "number" ? `/api/conversations/${main}` : ""].filter(Boolean);
+}
+/** The copy as stored, decrypted in memory only: its index, with the answers to the reads a start needs (the rest are read back when asked for), or
+ * 0081's single record from before, whole (moved to the new store by this page's next write). */
+async function readStored(): Promise<Stored | undefined> {
   return await withDatabase(async db => {
-    const key = await cryptoKey(db, false), box = await call<Box | undefined>(db, "data", "readonly", store => store.get("copy"));
-    if (!key || !box) return undefined;
-    const value = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: box.iv }, key, box.data))) as Saved;
-    return { value, bytes: box.data.byteLength };
+    const key = await cryptoKey(db, false);
+    if (!key) return undefined;
+    const box = await call<Box | undefined>(db, "data", "readonly", store => store.get("index"));
+    if (box) {
+      const index = JSON.parse(await unseal(key, box)) as Index, bodies = new Map<string, unknown>();
+      if (index.version !== 3) return undefined;
+      // Several reads in one transaction, then decrypted together.
+      const read = async (paths: string[]) => {
+        const records = await new Promise<(Sealed | undefined)[]>((resolve, reject) => {
+          const transaction = db.transaction("entries"), store = transaction.objectStore("entries");
+          const requests = paths.map(path => { const id = index.entries.find(([kept]) => kept === path)?.[1].id; return id ? store.get(id) : undefined; });
+          transaction.oncomplete = () => resolve(requests.map(request => request?.result as Sealed | undefined));
+          transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error);
+        });
+        await Promise.all(records.map(async (record, at) => { if (record) bodies.set(paths[at]!, JSON.parse(await unseal(key, record))); }));
+      };
+      await read(["/api/session", "/api/settings", "/api/conversations/main"]);
+      await read(startReads(bodies));
+      return { index, bodies, bytes: box.bytes ?? box.data.byteLength };
+    }
+    const old = await call<Box | undefined>(db, "data", "readonly", store => store.get("copy"));
+    if (!old) return undefined;
+    const legacy = JSON.parse(await unseal(key, old)) as Saved;
+    return legacy.version === 1 ? { legacy, bodies: new Map(legacy.entries.map(([path, entry]) => [path, entry.body])), bytes: old.data.byteLength } : undefined;
   });
 }
-function load(stored: { value: Saved; bytes: number }) {
+function load(stored: Stored) {
   entries.clear();
-  for (const [path, entry] of stored.value.version === 1 ? stored.value.entries : []) entries.set(path, entry);
-  avatar = stored.value.avatar;
-  saved = { at: stored.value.savedAt, bytes: stored.bytes };
+  changed.clear();
+  if (stored.index) {
+    for (const [path, meta] of stored.index.entries) {
+      const body = stored.bodies.get(path);
+      entries.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...body === undefined ? {} : { body } });
+    }
+    avatar = stored.index.avatar;
+    saved = { at: stored.index.savedAt, bytes: stored.bytes };
+  } else if (stored.legacy) {
+    // Moved over: the next write seals each read on its own, and deletes the single record.
+    for (const [path, entry] of stored.legacy.entries) { entries.set(path, { at: entry.at, body: entry.body }); changed.add(path); }
+    avatar = stored.legacy.avatar;
+    saved = { at: stored.legacy.savedAt, bytes: stored.bytes };
+  }
+}
+/** A kept read's answer: read from storage the first time it's asked for (a copy read back holds its index and the reads a start needs). */
+async function bodyOf(path: string) {
+  const entry = entries.get(path);
+  if (!entry || entry.body !== undefined || !entry.id) return entry?.body;
+  const id = entry.id;
+  let text: string | undefined;
+  try {
+    text = await withDatabase(async db => {
+      const key = await cryptoKey(db, false), record = await call<Sealed | undefined>(db, "entries", "readonly", store => store.get(id));
+      return key && record ? await unseal(key, record) : undefined;
+    });
+  } catch { return undefined; }
+  const now = entries.get(path);
+  if (now !== entry) return now?.body;
+  // Gone from storage (another tab's write didn't hold it): not kept here any more.
+  if (text === undefined) { entries.delete(path); return undefined; }
+  entry.body = JSON.parse(text) as unknown;
+  return entry.body;
 }
 
 /** An offline start: the copy is read and answers the page's reads. Whether there's a copy to show. */
@@ -215,10 +345,10 @@ export async function openCopy() {
   offline = true;
   if (!possible()) return false;
   try {
-    const stored = await readSaved();
+    const stored = await readStored();
     if (!stored) return false;
     load(stored);
-    return entries.has("/api/session") && entries.has("/api/settings");
+    return entries.get("/api/session")?.body !== undefined && entries.get("/api/settings")?.body !== undefined;
   } catch { return false; }
 }
 
@@ -240,11 +370,9 @@ export async function previewCopy() {
   if (offline || !possible() || localStorage.getItem(marker) !== "1" || localStorage.getItem(fastHint) !== "1") return false;
   try {
     // A copy that takes longer than this to read isn't faster than the Host.
-    const stored = await Promise.race([readSaved(), new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 1_500))]);
-    if (!stored || stored.value.version !== 1) return false;
-    const kept = new Map(stored.value.entries);
-    const settings = kept.get("/api/settings")?.body as { features?: { fastOpen?: boolean } } | undefined;
-    if (!kept.has("/api/session") || settings?.features?.fastOpen !== true) return false;
+    const stored = await Promise.race([readStored(), new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 1_500))]);
+    const settings = stored?.bodies.get("/api/settings") as { features?: { fastOpen?: boolean } } | undefined;
+    if (!stored || stored.bodies.get("/api/session") === undefined || settings?.features?.fastOpen !== true) return false;
     load(stored);
     preview = true;
     return true;
@@ -264,6 +392,7 @@ function forgetAll(stop: boolean) {
   localStorage.removeItem(fastHint);
   lastWipeStopped = stop;
   entries.clear();
+  changed.clear();
   avatar = undefined;
   saved = null;
   dirty = false;
@@ -292,7 +421,7 @@ async function removeCopy(stop: boolean, off = false, held: string[] = []) {
   let files = 0;
   try {
     files = await withDatabase(async db => {
-      await call(db, "data", "readwrite", store => store.delete("copy"));
+      await transact(db, ["data", "entries"], (data, records) => { data.delete("copy"); data.delete("index"); records.clear(); });
       if (named) for (const id of (await call<IDBValidKey[]>(db, "files", "readonly", store => store.getAllKeys())).map(String))
         if (!named.has(id)) await call(db, "files", "readwrite", store => store.delete(id));
       return await call<number>(db, "files", "readonly", store => store.count());
@@ -336,8 +465,8 @@ export async function copyInfo(): Promise<{ at: number; bytes: number } | null> 
   if (!localStorage.getItem(marker) || !possible()) return null;
   try {
     return await withDatabase(async db => {
-      const box = await call<Box | undefined>(db, "data", "readonly", store => store.get("copy"));
-      return box ? { at: box.at, bytes: box.data.byteLength } : null;
+      const box = await call<Box | undefined>(db, "data", "readonly", store => store.get("index")) ?? await call<Box | undefined>(db, "data", "readonly", store => store.get("copy"));
+      return box ? { at: box.at, bytes: box.bytes ?? box.data.byteLength } : null;
     });
   } catch { return null; }
 }
@@ -409,4 +538,4 @@ export const offlineShell = () => !!document.querySelector('meta[name="openox-of
 /** When the copy shown was saved. */
 export const copyTime = () => saved?.at ?? null;
 
-useCopy({ record, forget, replay: path => entries.get(path)?.body, offline: () => offline, previewing: () => preview, kept: path => gate === true && entries.has(path) });
+useCopy({ record, forget, replay: path => bodyOf(path), offline: () => offline, previewing: () => preview, kept: path => gate === true && entries.has(path) });
