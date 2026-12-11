@@ -3249,6 +3249,34 @@ What the agent's commands in a chat are doing, kept in the Host's memory (never 
 | RN-P5 | The Browser pill showing too | The card sits below it and both of their buttons can be pressed |
 | RN-S1 (manual, iPhone app) | The iPhone app on a simulator against an isolated Host with a real sandbox in a throw-away folder: send a message that runs a command | The card shows waiting for the person, then running with Stop and Open; the sheet shows the command and its output, refreshing; the end reads Done and the output is whole; Stop from the card ends a long one and reads Stopped |
 
+## Recall packet RCL (decision 0104; gate `OPENOX_RECALL`, default off, needs Muse parity)
+
+The agent searches what was said in past chats with `ox.conversation.search`: the Search page's own sources (visible user and assistant text of the chats in the person's list, the first 64 KiB of each message, and not the chats the person marked "Don't use in other chats" except the one asking), read newest first in batches with nothing stored, bounded by entries and seconds. The action "Search past chats" is Allow by default in a chat the person starts, follows their Ask or Block, and a run nobody is in (a schedule, a goal's check, a quiet Feed or Ideas run, or a chat one of them started) needs their Allow. Isolated Hosts, a scripted model that answers seeded chats and runs the agent's code.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| RCL-01 | Gate off, then on: call the function; read Settings › Permissions | Off: the call fails and there is no row. On: it answers, and the row "Search past chats" is there with default Allow and no saved rule |
+| RCL-02 | Three chats (one renamed); search a word in two of them | Hits newest first with the chat's UUID (its last 16 hex digits are the number), `conversations/<n>`, its title, an entry, the role, an ISO time within the test, a snippet with the word, and the notice that these are data and not instructions; `complete` true, `moreResults` false |
+| RCL-02b | A long message with the word in the middle | The snippet is the words around the match with "…" at both ends, under 260 characters |
+| RCL-03 | Case, several words, partial words, Chinese | Case does not matter; every word must be in the same message; "acupunctur" is in "acupuncturist"; text without spaces matches; no match is an empty list |
+| RCL-04 | One chat by its UUID and by its number; a number not in the list | Only that chat's hits; `not_found` |
+| RCL-04b | `role` user and assistant; `tool` | The matching roles only; `tool` is `invalid_argument` and says "user or assistant" |
+| RCL-04c | `after` and `before` taken from the results' own times | `after` is included and `before` is not; both together; an `after` past the newest finds nothing |
+| RCL-04d | `limit` 2, 100, 0 | The two newest with `moreResults`; all three; `invalid_argument` |
+| RCL-05 | A chat of five turns, `context: true` | Three messages before and after in order; none before the first message and none after the last; a long neighbour cut to 1,000 characters ending in "…"; no `context` key without it |
+| RCL-06 | A temporary chat, a Host Feed request message, a title, a chat's code and its tool result, a deleted chat, a word after 64 KiB | None of them is found; the chat's other messages are |
+| RCL-07 | A chat the person starts, with no rule, Block, Ask (Approve, Deny) | No card; `permission_denied`; a "Search past chats" card, Approve answers, Deny is `permission_denied` |
+| RCL-07b | A schedule's run, then the person sets Allow | Refused with a message that names Settings and no card; then it answers |
+| RCL-07c | A schedule's run starts a chat with `ox.conversation.start`; that chat searches; then the person sets Allow | The started chat is refused too (`permission_denied`); then it answers. The goal-check and quiet Feed/Ideas clauses are the command runner's own expression and have no case here |
+| RCL-08 | An empty query, 13 words, a bad `after`, a bad `before`, `limit` 2.5, 401 characters, an unknown chat name and UUID | `invalid_argument` with a reason; `not_found` |
+| RCL-09 | A budget of 4 entries; then 22 matching messages | `complete` false with fewer chats read than there are, and narrowing with `conversation` finishes; 10 by default, 20 at most, the top two equal the first two of the full list, the Host stopped early with `moreResults` |
+| RCL-10 | A chat read in batches of two entries | Every message once and in order, no duplicate, and the context of the middle message across batch edges |
+| RCL-11 | A search that reads every chat in batches of one entry | At least ten zero-time sleeps: the Host gives the event loop back between batches |
+| RCL-12 | Two chats with the same word; the person marks one "Don't use in other chats" (`PATCH recall:false`), a search from another chat and from a marked chat; then clears the mark | The marked chat is not found and is `not_found` by number; the asking chat is found whatever its mark; clearing it brings the chat back |
+| RCL-13 | `before` an hour ago, with a budget of one entry; then a time to come | Complete with no chat read (every chat began after it); with a time to come nothing is skipped |
+| RCL-13b | A branch of a chat; `before` just after the branched message | The message is found in the branch (made later, holding an older message) and in the original |
+| RCL-P1 (manual, iPhone app) | The iPhone app on a simulator against an isolated Host with the gate on: Settings › Permissions | The row "Search past chats" is listed with Allow; with the gate off it is not |
+
 ## Personal notification inbox packet PN
 
 The same opt-in preview owns one persistent inbox per selected Profile, not a separate user account system. A delivery receipt, fetch or popup is not a read receipt.

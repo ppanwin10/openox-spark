@@ -129,6 +129,8 @@ export const sendWhileWorkingEnabled = () => clearStatusEnabled() && process.env
 export const runSignalsEnabled = () => clearStatusEnabled() && process.env.OPENOX_RUN_SIGNALS === "1";
 /** Decision 0103: the commands the agent runs show as a Run card (a bar and a sheet with what each printed), kept in the Host's memory; needs the runner and the run signals. */
 export const runCardEnabled = () => runSignalsEnabled() && codingWorkEnabled() && process.env.OPENOX_RUN_CARD === "1";
+/** Decision 0104: the agent searches the text of the person's past chats (ox.conversation.search); needs Muse parity, whose task scopes tell a schedule's run from a chat the person started. */
+export const recallEnabled = () => museParityEnabled() && process.env.OPENOX_RECALL === "1";
 /** Decision 0100: a request the person made pauses at its limit and asks "Keep going?", and one the Host's end cut short offers Continue. */
 export const runLimitsEnabled = () => clearStatusEnabled() && process.env.OPENOX_RUN_LIMITS === "1";
 /** The hours the person may choose between, in minutes; the middle one is what they get until they choose. */
@@ -193,6 +195,12 @@ export const keepAwakeRunsEnabled = () => runLimitsEnabled() && process.env.OPEN
 export const keepAwakeAfterMs = () => milliseconds("OPENOX_KEEP_AWAKE_AFTER_MS", 180_000);
 export const keepAwakeReleaseMs = () => milliseconds("OPENOX_KEEP_AWAKE_RELEASE_MS", 30_000);
 export const keepAwakeTickMs = () => Math.max(20, milliseconds("OPENOX_KEEP_AWAKE_TICK_MS", 5_000));
+/** Decision 0104: how much of the chats one search reads before it says it is not complete (entries, and milliseconds), how many entries it asks for at a time, and how long it works before it gives the
+ * Host's other work a turn; the test knobs shorten all four. Reading is fast (about 15,000 entries a second), so the time is the bound that matters. */
+export const recallMaxEntries = () => Math.max(1, Math.floor(milliseconds("OPENOX_RECALL_MAX_ENTRIES", 50_000)));
+export const recallMaxMs = () => Math.max(50, milliseconds("OPENOX_RECALL_MAX_MS", 8_000));
+export const recallBatch = () => Math.max(1, Math.floor(milliseconds("OPENOX_RECALL_BATCH", 50)));
+export const recallYieldMs = () => milliseconds("OPENOX_RECALL_YIELD_MS", 25);
 export const quietDiscoveryAvailable = () => proactiveAgentEnabled() && !evidenceOnlyEnabled();
 export const quietDiscoveryEnabled = (settings: Pick<HostSettings, "quietDiscovery">) => quietDiscoveryAvailable() && (settings.quietDiscovery ?? true);
 export const vertexADCEnabled = () => process.env.OPENOX_VERTEX_ADC === "1";

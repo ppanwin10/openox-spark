@@ -2,8 +2,11 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { contentState, resetSource, syncContentState } from "./content-state";
 import { OxError, type FunctionCall, type LinuxProfile, type ModelChoice } from "@openox/agent/linux";
+import { recallEnabled } from "../config";
+import { Approvals } from "./approvals";
 import type { VMContext, VMFactory } from "./context";
 import { thinkingLevels } from "./models-definitions";
+import { recallHandler } from "./recall";
 import { FunctionApprovals } from "./skills-approval";
 
 type Selection = { provider: string; model: string; thinkingLevel: string | null };
@@ -43,6 +46,11 @@ async function runOutcome(profile: LinuxProfile, id: number) {
 
 export const conversationsModule: VMFactory = (context: VMContext) => {
   const approvals = FunctionApprovals.for(context.paths.state);
+  const policies = Approvals.for(context.paths.state);
+  /** Decision 0104: the chats that a run nobody is in started, which are not chats the person is in either (kept in memory: a restart ends the run that made them). */
+  const unattendedChats = new Set<number>();
+  const unattended = async (call: FunctionCall) => !!policies.scheduled(call) || !!context.goalTask?.(call.conversationId)
+    || await policies.discoveryRun?.(call.conversationId) === true || unattendedChats.has(call.conversationId);
   const changes = new Map<number, ModelChange>();
   const watching = new Set<number>();
   const titlesPath = join(context.paths.state, "conversation-titles.json");
@@ -117,6 +125,8 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
         const id = await profile.create(choice);
         // Decision 0084: what a relay chat's agent starts is relay work too, and cannot use the computer.
         context.relayInherit?.(call.conversationId, id);
+        // Decision 0104: and what a run nobody is in starts is not a chat the person is in either.
+        if (recallEnabled() && await unattended(call)) unattendedChats.add(id);
         if (title?.trim()) await profile.rename(id, title.trim());
         context.logs.info("conversation", `start caller=${call.conversationId} target=${id}`);
         context.submit(id, prompt).then(result => {
@@ -195,8 +205,11 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
         void watch(id);
         return { status: "pending", selection, changed };
       },
+      // Decision 0104: with the gate off the function is simply not there, so the agent's tools are as they were.
+      ...(recallEnabled() ? { "ox.conversation.search": recallHandler(context, { uuid: id => conversationUUID(profileID(), id), number: value => conversationNumber(profileID(), value) }, unattended) } : {}),
     },
     conversationRemoved: async id => {
+      unattendedChats.delete(id);
       const change = changes.get(id);
       if (change?.status === "pending") Object.assign(change, { status: "cancelled", error: "The conversation was deleted." });
       changes.delete(id);

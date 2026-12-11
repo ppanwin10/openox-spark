@@ -3,7 +3,7 @@ import { OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllow
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
-import { browserTrustEnabled, codingWorkEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { browserTrustEnabled, codingWorkEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, personalAgentEnabled, proactiveAgentEnabled, recallEnabled } from "../config";
 import { metadataPage } from "./metadata-page";
 import { lstat, readFile } from "node:fs/promises";
 import { protocolEnabled, protocolKey, type DirectProtocol } from "./network-policy";
@@ -36,7 +36,7 @@ const builtIn = new Set([
   "ox.service.list", "ox.service.listAttached", "ox.service.inspect", "ox.service.checkAccess", "ox.service.validate", "ox.service.create",
   "ox.service.update", "ox.service.delete", "ox.repository.connect", "ox.repository.sync", "ox.repository.enable", "ox.repository.disconnect",
   "ox.repository.conflicts", "ox.repository.resolve", "ox.service.attach", "ox.service.showPage", "ox.service.signIn", "ox.service.detach", "ox.app.repositories",
-  "ox.provider.list", "ox.app.info", "ox.app.profiles", "ox.app.defaultModel", "ox.app.setDefaultModel", "ox.app.actionPolicies", "ox.app.logs",
+  "ox.provider.list", "ox.app.info", "ox.app.profiles", "ox.app.defaultModel", "ox.app.setDefaultModel", "ox.app.actionPolicies", "ox.app.logs", "ox.conversation.search",
 ]);
 const labels: Record<string, string> = {
   "ox.secret.list": "List secrets", "ox.secret.add": "Add a secret", "ox.secret.delete": "Delete a secret", "ox.web.search": "Search the web",
@@ -47,7 +47,7 @@ const labels: Record<string, string> = {
   "ox.repository.disconnect": "Remove Repository", "ox.service.attach": "Attach a service", "ox.service.showPage": "Show page",
   "ox.service.signIn": "Service login", "ox.service.detach": "Detach a service", "ox.app.repositories": "Repositories",
   "ox.provider.list": "List model providers", "ox.app.info": "App info", "ox.app.profiles": "Profiles", "ox.app.defaultModel": "Default model",
-  "ox.app.setDefaultModel": "Change default model", "ox.app.actionPolicies": "Actions", "ox.app.logs": "Logs",
+  "ox.app.setDefaultModel": "Change default model", "ox.app.actionPolicies": "Actions", "ox.app.logs": "Logs", "ox.conversation.search": "Search past chats",
   "ox.network.exchange": "Make a direct connection", "ox.network.resolve": "Query an external DNS resolver",
   "ox.computer.act": "Final step in an app", "ox.computer.app": "A step in an app set to Ask", "ox.computer.delete": "Delete files",
   "ox.computer.terminal": "Run a command", "ox.computer.settings": "Change system settings", "ox.computer.install": "Install software",
@@ -97,7 +97,7 @@ export function builtInActions() {
     && !["ox.memory.propose", "ox.skill.propose"].includes(id)) || personalAgentEnabled()) && (!/^ox\.(goal|library|space|feed|idea|identity|network)\./.test(id) || museParityEnabled())
     && (!id.startsWith("ox.code.") || codingWorkEnabled() && id === "ox.code.run"))
     .map(([id, label]) => ({ id, label, default: "ask" as Policy }));
-  const known = [...builtIn].filter(id => !(id in functionLabels)).map(id => ({ id, label: labels[id] ?? id, default: defaultPolicy(id) }));
+  const known = [...builtIn].filter(id => !(id in functionLabels) && (id !== "ox.conversation.search" || recallEnabled())).map(id => ({ id, label: labels[id] ?? id, default: defaultPolicy(id) }));
   return [...asked, ...known].map(action => ({ ...action, group: action.id.split(".")[1] ?? "app" }));
 }
 

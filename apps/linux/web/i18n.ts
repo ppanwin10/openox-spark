@@ -6423,6 +6423,7 @@ const hostZh: Record<string, string> = {
   "This website's origin changed. Reopen its details and review the current origin before clearing data.":
     "网站来源已改变。请重新打开详情，核实当前来源后再清除数据。",
   "Delete Conversation": "删除对话", "Delete a skill": "删除技能", "Run a model": "调用模型", "Delete a model provider": "删除模型服务商",
+  "Search past chats": "搜索过往对话", "Run a command in a shared folder": "在共享文件夹中运行命令", "Use the internet for a command": "让命令使用网络",
   "Add Secret": "添加密钥", "Edit Secret": "编辑密钥", "Browser": "浏览器", "Attach": "接入",
   "Visit websites": "访问网站", "Read page content": "读取网页内容", "Interact with pages": "与网页交互",
   "Visit and read public pages": "访问并读取公开网页",

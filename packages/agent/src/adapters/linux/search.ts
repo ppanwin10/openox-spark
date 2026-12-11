@@ -15,7 +15,9 @@ const context = BACKGROUND_CONTEXT;
 const privateRoot = /^(app|state|vm|logs|cookies|history|chats|tmp|repositories|mounts)(\/|$)/i;
 const unsupported = /\.(pdf|png|jpe?g|gif|webp|avif|bmp|mp[34]|mov|webm|wav|m4a|aac|ogg|opus|flac|zip|gz|docx?|xlsx?|pptx?)$/i;
 export const searchOwnerLimits = { conversations: 5_000, files: 10_000, inventoryBytes: 4 * 1_048_576, sourceBytes: 1_048_576 };
-export type SearchChat = { id: number; title: string; mainChat: boolean; at: number; latest: number | null; presentation: string };
+export type SearchChat = { id: number; title: string; mainChat: boolean; at: number; latest: number | null; presentation: string;
+  /** Only for the agent's search: when the chat was made, where no message in it can be older than that (not a branch or an import). */
+  created?: number };
 export type SearchFile = Pick<ProfileFileRecord, "id" | "aliases" | "path" | "size" | "sha256" | "mtime" | "owner"> & { physical: string };
 export type SearchInventory = { chats: SearchChat[]; files: SearchFile[]; unregistered: number; stamp: string };
 export type SearchPart = { source: string; text: string; entry: number; role?: "user" | "assistant" };
@@ -28,10 +30,14 @@ export class ProfileSearch {
   private readonly content: string;
   constructor(runtime: ProfileRuntime, content: string) { this.runtime = runtime; this.content = content; }
 
-  async inventory(signal: AbortSignal): Promise<SearchInventory> {
+  /** The chats in the person's list, newest activity first: what the Search page and ox.conversation.search read. No file inventory. The agent's search leaves out the chats the person
+   * marked "Don't use in other chats" (decision 0040), except the one that is asking, and learns when each normal chat was made. */
+  async chats(signal: AbortSignal, asking?: number): Promise<SearchChat[]> {
     signal.throwIfAborted();
-    const state = await this.runtime.files.state();
-    if (state.pending.length || state.pendingIndex) throw new OxError("unavailable", "Original file publication is incomplete. Retry after it settles.");
+    return (await this.scanChats((await this.runtime.files.state()).deletedConversations, signal, asking === undefined ? undefined : { asking })).chats;
+  }
+
+  private async scanChats(deleted: readonly number[], signal: AbortSignal, agent?: { asking: number }): Promise<{ chats: SearchChat[]; bytes: number }> {
     const indexed = (await this.runtime.harness.snapshot(ConversationIndex, context))?.rows ?? {};
     const chats: SearchChat[] = [];
     let cursor: Cursor | undefined, count = 0, bytes = 0;
@@ -42,7 +48,7 @@ export class ProfileSearch {
       if (count > searchOwnerLimits.conversations) throw limited();
       for (const record of page.items) {
         signal.throwIfAborted();
-        if (state.deletedConversations.includes(record.id)) continue;
+        if (deleted.includes(record.id)) continue;
         const [presentation, metadata, latest] = await Promise.all([
           this.runtime.harness.snapshot(ConversationPresentation, record.id, context),
           this.runtime.harness.snapshot(ConversationApplicationMetadata, record.id, context),
@@ -51,10 +57,15 @@ export class ProfileSearch {
         if (presentation?.visible !== true || metadata?.fields.temporary === true) continue;
         // Feed/Ideas generation and background Goal chats hold internal instructions, not the user's conversations.
         if (metadata?.fields.discoveryRun === true || typeof metadata?.fields.backgroundGoal === "string") continue;
-        const created = metadata?.fields.createdAt;
+        // The person's own "Don't use in other chats" is kept for the agent too, except in the chat that is asking.
+        if (agent && metadata?.fields.recallOff === true && (record.id as number) !== agent.asking) continue;
+        const created = metadata?.fields.createdAt, lineage = metadata?.fields.lineage;
         const chat = { id: record.id as number, title: presentation.title, mainChat: metadata?.fields.mainChat === true,
           at: indexed[String(record.id)]?.at ?? (typeof created === "number" ? (created + 978_307_200) * 1_000 : 0), latest: latest as number | undefined ?? null,
-          presentation: digest(new TextEncoder().encode(JSON.stringify([metadata?.fields.marks, metadata?.fields.scheduled]))) };
+          presentation: digest(new TextEncoder().encode(JSON.stringify([metadata?.fields.marks, metadata?.fields.scheduled]))),
+          // A branch or an import holds messages from before it was made, so only a chat that began here can be skipped for a time it was made after.
+          ...(agent && typeof created === "number" && metadata?.fields.importedFrom === undefined && !(Array.isArray(lineage) && lineage.length)
+            ? { created: (created + 978_307_200) * 1_000 } : {}) };
         bytes += Buffer.byteLength(JSON.stringify(chat));
         if (bytes > searchOwnerLimits.inventoryBytes) throw limited();
         chats.push(chat);
@@ -62,6 +73,15 @@ export class ProfileSearch {
       cursor = page.next;
     } while (cursor);
     chats.sort((a, b) => b.at - a.at || b.id - a.id);
+    return { chats, bytes };
+  }
+
+  async inventory(signal: AbortSignal): Promise<SearchInventory> {
+    signal.throwIfAborted();
+    const state = await this.runtime.files.state();
+    if (state.pending.length || state.pendingIndex) throw new OxError("unavailable", "Original file publication is incomplete. Retry after it settles.");
+    const scanned = await this.scanChats(state.deletedConversations, signal), chats = scanned.chats;
+    let bytes = scanned.bytes;
     const visible = new Set(chats.map(chat => chat.id));
     const publicPath = (path: string) => {
       if (privateRoot.test(path) || conversationRecordPath(path)) return false;
@@ -109,6 +129,16 @@ export class ProfileSearch {
     const page = await handle.entries(before === null ? {} : { maxEntryId: before as EntryId }, 1, undefined, context);
     signal.throwIfAborted();
     return page.items[0];
+  }
+
+  /** Up to `limit` entries of a chat, newest first, starting at `before` (null: the newest): the same read as entry(), in batches. */
+  async entries(id: number, before: number | null, limit: number, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const handle = await this.runtime.harness.conversation(id as ConversationId, context);
+    if (!handle) throw conflict();
+    const page = await handle.entries(before === null ? {} : { maxEntryId: before as EntryId }, limit, undefined, context);
+    signal.throwIfAborted();
+    return page.items;
   }
 
   async marks(id: number) {
