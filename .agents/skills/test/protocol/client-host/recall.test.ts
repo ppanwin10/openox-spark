@@ -464,3 +464,68 @@ test("RCL-13b a branch holds messages older than itself, so before does not leav
     expect(new Set(found.results.map(hit => numberOf(hit.id)))).toEqual(new Set([original, branch]));
   });
 }, 150_000);
+
+// Decision 0104 (RCL-14, RCL-14b): with Muse parity the Permissions page reads GET /api/permissions/@muse, which is where the row has to be.
+const savedThrough = async (f: Fixture, body: Record<string, unknown>) => {
+  const { revision } = await f.json<{ revision: number }>("/api/permissions/@muse");
+  return f.api("/api/permissions/@muse", "POST", { requestId: crypto.randomUUID(), expectedRevision: revision, ...body });
+};
+const rowOf = async (f: Fixture) => (await f.json<any>("/api/permissions/@muse")).objects.conversations?.[0];
+
+test("RCL-14 the Muse-style Permissions answer has the Past chats group and its one row only with the gate on, and what is saved through it is what the agent is held to", async () => {
+  await recalling(async ({ f }) => {
+    const answer = await f.json<any>("/api/permissions/@muse");
+    expect(answer.objects.conversations).toBeUndefined();
+    expect(answer.groups.map((group: { id: string }) => group.id)).not.toContain("conversations");
+    expect((await savedThrough(f, { operation: "action", id: "ox.conversation.search", policy: "block" })).status).toBe(400);
+    expect((await savedThrough(f, { operation: "reset", object: "conversations:@conversations", confirm: true })).status).toBe(400);
+  }, { OPENOX_RECALL: "0" });
+  await recalling(async world => {
+    const { f, cards, search } = world;
+    await world.chat(acupuncture);
+    const answer = await f.json<any>("/api/permissions/@muse");
+    expect(answer.groups.at(-1)).toEqual({ id: "conversations", count: 1 });
+    expect(answer.objects.conversations).toHaveLength(1);
+    expect(answer.objects.conversations[0]).toMatchObject({ id: "@conversations", name: "Past chats", available: true, custom: false,
+      actions: [{ id: "ox.conversation.search", label: "Search past chats", group: "read", available: true, policy: null, effective: "allow" }] });
+    expect(typeof answer.computerAbout.agent).toBe("string");
+
+    // Block and Ask saved through the page's own route are what the agent meets.
+    expect((await savedThrough(f, { operation: "action", id: "ox.conversation.search", policy: "block" })).status).toBe(200);
+    expect(await rowOf(f)).toMatchObject({ custom: true, actions: [{ policy: "block", effective: "block" }] });
+    expect((await search({ query: "acupuncture" })).error).toBe("permission_denied");
+    expect((await savedThrough(f, { operation: "action", id: "ox.conversation.search", policy: "ask" })).status).toBe(200);
+    expect((await search({ query: "acupuncture" }, "Approve")).results).toHaveLength(2);
+    expect(cards).toHaveLength(1);
+
+    // Reset puts this one rule back and leaves the others.
+    expect((await savedThrough(f, { operation: "action", id: "ox.web.browser.interact", policy: "block" })).status).toBe(200);
+    expect((await savedThrough(f, { operation: "reset", object: "conversations:@conversations", confirm: true })).status).toBe(200);
+    expect(await rowOf(f)).toMatchObject({ custom: false, actions: [{ policy: null, effective: "allow" }] });
+    const browser = (await f.json<any>("/api/permissions/@muse")).objects.connectors.find((row: { id: string }) => row.id === "@browser");
+    expect(browser.actions.find((action: { id: string }) => action.id === "ox.web.browser.interact").policy).toBe("block");
+    expect((await search({ query: "acupuncture" })).results).toHaveLength(2);
+    expect(cards).toHaveLength(1);
+  });
+}, 180_000);
+
+test("RCL-14b Allow saved through the Muse-style answer is what a schedule's run needs: refused before it, answered after", async () => {
+  await recalling(async world => {
+    const { f, cards, results, script, until } = world;
+    await world.chat(acupuncture);
+    const schedule = async (name: string) => {
+      const before = results.length;
+      script(`let found; try { found = await ox.conversation.search({ purpose: "Recall", query: "acupuncture" }); } catch (error) { found = { error: error.code, message: error.message }; }\nreturn "R:" + JSON.stringify(found) + ":R";`);
+      await f.json("/api/schedules", "POST", { name, prompt: `Look back (${name})`, recurrence: { type: "once", fireAt: Date.now() + 700 }, enabled: true }, { "idempotency-key": crypto.randomUUID() });
+      await until(() => results.length > before, "the schedule's run", 40_000);
+      return JSON.parse(/R:(.*):R/s.exec(results.at(-1)!)![1]!) as Found;
+    };
+    expect((await schedule("first")).error).toBe("permission_denied");
+    expect((await savedThrough(f, { operation: "action", id: "ox.conversation.search", policy: "allow" })).status).toBe(200);
+    expect(await rowOf(f)).toMatchObject({ custom: true, actions: [{ policy: "allow", effective: "allow" }] });
+    const allowed = await schedule("second");
+    expect(allowed.error).toBeUndefined();
+    expect(allowed.results).toHaveLength(2);
+    expect(cards).toHaveLength(0);
+  }, { OPENOX_PROACTIVE_MESSAGES: "1" });
+}, 180_000);

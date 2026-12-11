@@ -1,8 +1,8 @@
-import { computerTrustEnabled, connectedReadsEnabled, museParityEnabled, publicLookupEnabled } from "../config";
+import { computerTrustEnabled, connectedReadsEnabled, museParityEnabled, publicLookupEnabled, recallEnabled } from "../config";
 import { computerPermissions } from "./computer-use";
 import { HTTPError, json, payload } from "../http";
 import type { VMRoute } from "./context";
-import { policies, type PermissionChange, type Policy } from "./approvals";
+import { actionLabel, defaultPolicy, policies, type PermissionChange, type Policy } from "./approvals";
 import { exposedActions, qualifiedName } from "./services/catalog";
 import type { Services } from "./services/manager";
 import { isObject } from "./services/support";
@@ -26,6 +26,7 @@ type ObjectRow = { id: string; name: string; actions: Action[]; available: boole
 
 export function musePermissionRoute(services: Services): VMRoute {
   const { approvals, context } = services;
+  const agentName = () => context.profile().identity.get().then(identity => identity.name || "OpenOx", () => "OpenOx");
   const inventory = async () => {
     const stored = await approvals.current();
     let actionCount = 0, bytes = 0;
@@ -107,9 +108,14 @@ export function musePermissionRoute(services: Services): VMRoute {
       }).sort((one, other) => one.name.localeCompare(other.name));
       computer = [{ id: "@computer", name: "Steps on the computer", available: true, custom: computerPermissions.some(row => stored.actions[row.id] !== undefined),
         actions: computerPermissions.map(row => action(row.id, row.label, "write", row.fallback)) }, ...apps];
-      about = { agent: await context.profile().identity.get().then(identity => identity.name || "OpenOx", () => "OpenOx") };
+      about = { agent: await agentName() };
     }
-    const objects = { connectors: connectorRows, websites, spaces, scheduledTasks, protocols, ...computer ? { computer } : {} };
+    // Decision 0104: with recall on, the one action that lets the agent search past chats has its row here, as the older Settings answer has it.
+    const conversations: ObjectRow[] | undefined = recallEnabled() ? [{ id: "@conversations", name: "Past chats", available: true,
+      custom: stored.actions["ox.conversation.search"] !== undefined,
+      actions: [action("ox.conversation.search", actionLabel("ox.conversation.search")!, "read", defaultPolicy("ox.conversation.search"))] }] : undefined;
+    if (conversations && !about) about = { agent: await agentName() };
+    const objects = { connectors: connectorRows, websites, spaces, scheduledTasks, protocols, ...computer ? { computer } : {}, ...conversations ? { conversations } : {} };
     for (const row of [...spaces, ...scheduledTasks, ...computer ?? []]) budget({ id: row.id, name: row.name });
     const result = { available: true, revision: stored.revision, defaults: stored.defaults, ...about ? { computerAbout: about } : {},
       ...(publicLookupEnabled() ? { publicLookup: true } : {}),
@@ -132,7 +138,8 @@ export function musePermissionRoute(services: Services): VMRoute {
     const keys = Object.keys(fields).sort().join(",");
     const data = await inventory();
     const computerRows = (data.objects as { computer?: ObjectRow[] }).computer ?? [];
-    const rows = [...data.objects.connectors, ...data.objects.websites, ...data.objects.spaces, ...data.objects.scheduledTasks, ...computerRows];
+    const conversationRows = (data.objects as { conversations?: ObjectRow[] }).conversations ?? [];
+    const rows = [...data.objects.connectors, ...data.objects.websites, ...data.objects.spaces, ...data.objects.scheduledTasks, ...computerRows, ...conversationRows];
     let change: PermissionChange;
     if (fields.operation === "default" && keys === "operation,target,value" && ["connectors", "web"].includes(String(fields.target)) && ["some", "ask"].includes(String(fields.value))) {
       change = fields as PermissionChange;
@@ -148,7 +155,7 @@ export function musePermissionRoute(services: Services): VMRoute {
     } else if (fields.operation === "reset" && keys === "confirm,object,operation" && fields.confirm === true && typeof fields.object === "string"
       && ["all", "browser", ...data.objects.connectors.filter(row => row.id !== "@browser").map(row => `connector:${row.id}`),
         ...data.objects.websites.map(row => `website:${row.id}`), ...data.objects.spaces.map(row => `space:${row.id}`), ...data.objects.scheduledTasks.map(row => `schedule:${row.id}`),
-        ...computerRows.map(row => `computer:${row.id}`)].includes(fields.object)) {
+        ...computerRows.map(row => `computer:${row.id}`), ...conversationRows.map(row => `conversations:${row.id}`)].includes(fields.object)) {
       change = fields as PermissionChange;
     } else throw new HTTPError(400, "Choose an available permission, default or explicitly confirmed reset.");
     const epoch = context.contentEpoch?.() ?? 0;
@@ -164,6 +171,7 @@ export function musePermissionRoute(services: Services): VMRoute {
         : kind === "connector" ? approvals.belongs(key, id, `${stateKind(id)}:${id}`) || key === `ox.connector.background:${id}`
         : kind === "website" ? key === `ox.web.browser:${id}` || key.startsWith(`ox.web.browser:${id}:`)
         : kind === "computer" ? id === "@computer" ? computerPermissions.some(row => row.id === key) : key === `ox.computer.app:${id}`
+        : kind === "conversations" ? key === "ox.conversation.search"
         : key.startsWith(kind === "space" ? `ox.space.bridge:${id}` : `ox.schedule.execute:${id}`);
       const stateKind = (domain: string) => data.objects.connectors.find(row => row.id === domain)?.actions.find(row => /^(web|api|mcp):/.test(row.id))?.id.split(":")[0] ?? "web";
       next.actions = Object.fromEntries(Object.entries(next.actions).filter(([key]) => !remove(key)));
