@@ -16,6 +16,7 @@ import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { remoteAccessEnabled } from "./config";
 import { runChangesEnabled } from "./config";
+import { fastOpenEnabled } from "./config";
 import { readRegistration, type NativePush } from "./native-push";
 import { framePolicy, pagePolicy, preparePage, unavailablePage, type Unavailable } from "./file-page";
 import { pageCatalog, type PageFlow, type PageReply } from "./page-calls";
@@ -262,7 +263,7 @@ function events(host: Host, request: Request, device: DeviceInfo, url: URL) {
 async function settings(host: Host) {
   return { host: { id: host.hostID, version: host.version, ...appShellEnabled() ? { platform: process.platform } : {} }, profile: host.settings.profile, storage: join(host.paths.profiles, host.settings.profile.id, "files"), contentEpoch: host.contentEpoch,
     ...(quietDiscoveryAvailable() ? { quietDiscovery: quietDiscoveryEnabled(host.settings) } : {}),
-    ...(museParityEnabled() ? { features: { museParity: true, ...(phoneHostEnabled() ? { phone: true, ...(host.away ? { away: host.away } : {}) } : {}), ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(simpleComputerPageEnabled() ? { simpleComputerPage: true } : {}), ...(computerTakeOverEnabled() ? { computerTakeOver: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), ...(alwaysOnEnabled() ? { alwaysOn: true } : {}), ...(offlineCopyEnabled() ? { offlineCopy: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, dataControls: true, permissions: true,
+    ...(museParityEnabled() ? { features: { museParity: true, ...(phoneHostEnabled() ? { phone: true, ...(host.away ? { away: host.away } : {}) } : {}), ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(simpleComputerPageEnabled() ? { simpleComputerPage: true } : {}), ...(computerTakeOverEnabled() ? { computerTakeOver: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), ...(alwaysOnEnabled() ? { alwaysOn: true } : {}), ...(offlineCopyEnabled() ? { offlineCopy: true } : {}), ...(fastOpenEnabled() ? { fastOpen: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, dataControls: true, permissions: true,
       // Decision 0082: connectors and saved passwords need a computer.
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
@@ -363,7 +364,12 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     return json(await host.folderChanges.diff(id, url.searchParams.get("folder") ?? "", url.searchParams.get("path") ?? ""));
   }
   if (!action) {
-    if (method === "GET") return json(await conversationView(host, id));
+    if (method === "GET") {
+      const view = await conversationView(host, id);
+      // Decision 0105: the page asks for its view without the messages list it never reads; every other caller gets the whole view.
+      if (fastOpenEnabled() && request.headers.get("x-openox-view") === "page") { const { messages: _, ...page } = view; return json(page); }
+      return json(view);
+    }
     if (method === "PATCH") {
       const body = await payload<{ title?: unknown; model?: unknown; recall?: unknown; favorite?: unknown; archived?: unknown }>(request);
       // Decision 0062: Pin and Archive, from the app shell's side chat menu.

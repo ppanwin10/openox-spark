@@ -218,6 +218,9 @@ export const appShellEnabled = () => richAnswersEnabled() && process.env.OPENOX_
 export const alwaysOnEnabled = () => appShellEnabled() && process.env.OPENOX_ALWAYS_ON === "1";
 /** Decision 0081: each device keeps an encrypted copy of what it has read, opens it when the Host can't be reached, and keeps queued messages (with files) across restarts. */
 export const offlineCopyEnabled = () => appShellEnabled() && process.env.OPENOX_OFFLINE_COPY === "1";
+/** Decision 0105, step 1: opening fast. The Host compresses its files and JSON replies for a device that accepts it, and the page's chat view leaves out
+ * the messages list it never reads. */
+export const fastOpenEnabled = () => process.env.OPENOX_FAST_OPEN === "1";
 /** Decision 0082: this Host is the core inside the iPhone app (This iPhone): no browser, computer, folders, connectors, devices or work that runs by itself. */
 export const phoneHostEnabled = () => process.env.OPENOX_PHONE_HOST === "1";
 /** Decision 0083: joining a computer with data (0068's round 13): the phone's package and the computer's preview, staged copy, commit and Undo. */

@@ -6,7 +6,13 @@ export class HTTPError extends Error {
   readonly code: string | undefined;
   constructor(status: number, message: string, code?: string) { super(message); this.status = status; this.code = code; }
 }
-export const json = (value: unknown, init: ResponseInit = {}) => Response.json(value, { ...init, headers: { "cache-control": "no-store", ...init.headers } });
+/** Decision 0105: the replies the Host builds as JSON, the only ones it may compress (a file that happens to be JSON is sent as it is). */
+export const builtJSON = new WeakSet<Response>();
+export const json = (value: unknown, init: ResponseInit = {}) => {
+  const response = Response.json(value, { ...init, headers: { "cache-control": "no-store", ...init.headers } });
+  builtJSON.add(response);
+  return response;
+};
 
 /** The segments of an API path as the Host dispatches on them: after `/api/`, empty segments dropped, each decoded. The relay's list decides on the same group, so no spelling gets a request
  * past a decision the Host would read differently. Throws on a malformed escape. */

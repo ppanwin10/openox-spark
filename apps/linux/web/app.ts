@@ -12,7 +12,7 @@ import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-v
 import { hostText, locale, spacedLatin, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { failedMethod, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
-import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, uploadFile, type NativeFile } from "./client";
+import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
@@ -731,6 +731,8 @@ async function loadSettings() {
   // Decision 0081: this device keeps a copy of what it reads, to open while the Host can't be reached (the service worker keeps the page in a browser). With
   // the gate off a copy kept before goes, but not files in message boxes (what the reload carried over is back in them by now).
   setCopyEnabled(keepCopy, [...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
+  // Decision 0105: chat views come without the messages list the page never reads.
+  setLighterViews(state.settings.features?.fastOpen === true);
   if (keepCopy && !offlineStart() && !nativeShell()) void keepOfflinePage(); else if (!keepCopy) void dropOfflinePage();
   // Once a page, kept files nothing will send go.
   if (keepCopy && !swept) { swept = true; void sweepKept(); }
