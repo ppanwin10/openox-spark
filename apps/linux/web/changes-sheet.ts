@@ -112,6 +112,8 @@ export function openChangesSheet(options: { chat: number; running(): boolean; on
     // A diff that could not be read says so, and one that is empty (a repository inside the folder, say) says that there is nothing to preview.
     note.textContent = diffFailed ? t("changeDiffError") : binary ? t("changeBinary") : diff?.cut ? t("changeCut") : diff && !diff.text ? t("changeNoPreview") : "";
     note.hidden = !note.textContent;
+    // A button that is focused goes with the failure (the person pressed it, or a refresh read the diff by itself): the focus goes to Back, and not to the page behind.
+    if (!diffFailed && document.activeElement === retry) back.focus({ preventScroll: true });
     retry.hidden = !diffFailed;
     copy.hidden = !diff || binary || !diff.text;
   }

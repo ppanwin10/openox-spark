@@ -357,14 +357,17 @@ function parseNumstat(output: string) {
 }
 /** The filters (`filter.<name>.clean`, `.smudge`, `.process`) that git read from anywhere but the guarded `.git/config` and its `config.worktree`: a file that config includes is not guarded, so the agent can
  * write it and name a filter there, one that hides a change or never answers. `output` is `git config -z --show-origin --name-only --get-regexp …` (an origin and a name, each ended by a NUL). They are set to
- * nothing in the environment, which beats every file and carries any name as it is (it is never part of a command); a filter set to nothing does not run. */
-function unguardedFilters(folder: string, output: string): Record<string, string> {
+ * nothing in the environment, which beats every file and carries any name as it is (it is never part of a command); a filter set to nothing does not run. A name is carried as text, and a filter may be named
+ * with a byte that is not UTF-8 (git takes any but a new line): the output was decoded with that byte replaced, so the variable set would be another name and the filter would stay in force. `undefined` says
+ * so, and then nothing is read. */
+function unguardedFilters(folder: string, output: string): Record<string, string> | undefined {
   const own = [join(folder, ".git/config"), join(folder, ".git/config.worktree")].map(path => resolve(path));
   const tokens = output.split("\0"), keys = new Set<string>();
   for (let index = 0; index + 1 < tokens.length; index += 2) {
     const origin = tokens[index]!;
     if (!origin.startsWith("file:") || !own.includes(resolve(folder, origin.slice("file:".length)))) keys.add(tokens[index + 1]!);
   }
+  if ([...keys].some(key => key.includes("\uFFFD"))) return undefined;
   if (!keys.size) return {};
   const env: Record<string, string> = { GIT_CONFIG_COUNT: String(keys.size) };
   [...keys].forEach((key, index) => { env[`GIT_CONFIG_KEY_${index}`] = key; env[`GIT_CONFIG_VALUE_${index}`] = ""; });
@@ -420,6 +423,7 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
     // 1 is no such setting; anything else, or half an answer, is not known, and then nothing is shown that might be wrong.
     if (found.truncated || found.exitCode !== 0 && found.exitCode !== 1) return reading({ ...base, git: true, error: "failed" });
     const neutral = unguardedFilters(folder, found.output);
+    if (!neutral) return reading({ ...base, git: true, error: "failed" });
     const status = await git(folder, "status --porcelain=v1 -z --untracked-files=all", state.listing, neutral);
     if (status.timedOut) return reading({ ...base, git: true, error: "timedOut" });
     if (!status.truncated && status.exitCode !== 0) return reading({ ...base, git: true, error: "failed" });
