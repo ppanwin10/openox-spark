@@ -12,7 +12,7 @@ import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-v
 import { hostText, locale, spacedLatin, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { failedMethod, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
-import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, onPhone, setLighterViews, uploadFile, type NativeFile } from "./client";
+import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
@@ -77,7 +77,7 @@ import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
 import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
-import { endPreview, previewCopy, setFastOpenHint } from "./offline-copy";
+import { copyPreview, endPreview, keepCopyNow, previewCopy, setFastOpenHint } from "./offline-copy";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
 import { combineCardItem, combineCardKey, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
@@ -736,6 +736,8 @@ async function loadSettings() {
   // Decision 0105: chat views come without the messages list the page never reads; and the next start may open from the copy.
   setLighterViews(state.settings.features?.fastOpen === true);
   setFastOpenHint(keepCopy && state.settings.features?.fastOpen === true);
+  // Decision 0105 (1c): and the apps may open their saved page at once next time (a page that knows its build; not from an offline start's copy).
+  if (!offlineStart()) reportFastOpen(keepCopy && state.settings.features?.fastOpen === true && buildNamed());
   if (keepCopy && !offlineStart() && !nativeShell()) void keepOfflinePage(); else if (!keepCopy) void dropOfflinePage();
   // Once a page, kept files nothing will send go.
   if (keepCopy && !swept) { swept = true; void sweepKept(); }
@@ -1421,6 +1423,8 @@ monitor.subscribe(snapshot => drawConnection(snapshot));
 // Decision 0085: the iPhone app's away chat follows this page's connection (the app answers whether messages go there now); the banner sits above the
 // message box. The app says when its side changed (the switch, Wait, a model chosen, the chat opened or closed).
 function reportAwayNow(again = false) {
+  // Decision 0105: the copy isn't the computer's state; the app hears once the Host has answered (or the opening gave up waiting).
+  if (copyPreview()) return;
   // The agent's name once it's known (the app keeps the last one it heard, for the away chat's agent).
   if (appShell() && state.paired && state.settings && !awaySpace()) reportAway(monitor.snapshot(), connectionEnv().machine, museAgentKnown(museHost) ? museAgentName(museHost) : "", again);
 }
@@ -1866,13 +1870,15 @@ function connectEvents() {
     if (fromPreview) previewAnswered();
     lastFound = Date.now();
     monitor.found();
+    // The away chat hears it's connected now, whatever the reads after it do (an unchanged connection isn't told again by itself).
+    if (fromPreview) reportAwayNow();
     reportPresence();
     // Decision 0064 (C7): the queue goes once the settings say it's still the same workspace (a reset in between reloads the page and drops it).
     // Decision 0105: after opening from the copy (whose session said paired), the Host's session comes first: a device it no longer knows keeps nothing,
     // and nothing is read again for it (a read finishing after the wipe would keep the copy again).
     if (!state.online && fromPreview) {
       state.online = true; renderOffline();
-      void checkSession().then(() => { if (state.paired) void refresh().then(() => { afterPreview(); if (appShell()) void flushQueue(); }); });
+      void checkSession().then(() => { if (state.paired && !leavingForLive) void refresh().then(() => { afterPreview(); if (appShell()) void flushQueue(); }); });
     }
     else if (!state.online) { state.online = true; renderOffline(); void refresh().then(() => { if (appShell()) void flushQueue(); }); }
     else {
@@ -1985,6 +1991,17 @@ function goLive(asked = false) {
 /** Decision 0105: opening from this device's copy. Changes wait ("Wait a moment: updating."); "Updating…" shows if the Host takes more than half a second;
  * after 10 s without it, the connection status (0064) takes over. */
 let previewSaid = false, previewTimers: ReturnType<typeof setTimeout>[] = [], waitingForHost = false, pushWaits = false;
+/** Decision 0105 (1c): this is the app's saved page, opened at once while the app checks the Host; from here it runs as the live page. `leavingForLive`: it
+ * asked the app for the live page (a newer Host build), so nothing more is read here. */
+let savedOpening = false, leavingForLive = false;
+/** Decision 0105 (1c): what the page last told the app about fast opening, so each page says it once and again only when it changes. */
+let fastReported: boolean | undefined;
+function reportFastOpen(on: boolean) {
+  if (fastReported === on) return;
+  fastReported = on;
+  // With this page's build: the app opens its saved page first only when it's this build's (an older one wouldn't know it's opening).
+  nativeShell()?.fastOpen?.(on, pageBuild());
+}
 function startPreview() {
   waitingForHost = true;
   pushWaits = true;
@@ -2002,6 +2019,8 @@ function previewTimedOut() {
   // The Host's session, not the copy's, says whether this device is still paired.
   void checkSession();
   void checkHost().then(check => heardBack(check));
+  // What the away chat wasn't told while the copy showed (the connection may have settled on its cause by now, and an unchanged one isn't told again).
+  reportAwayNow();
 }
 /** The Host answered (the ready handler asks its session first, as any live start does, 0081): what only the Host has (open pages, media, notifications)
  * comes now. */
@@ -4824,6 +4843,9 @@ function refreshWhenSafe() {
   if (refreshBusy()) { refreshRetry = setTimeout(refreshWhenSafe, 15_000); return; }
   try { sessionStorage.setItem("ox.refreshed", build); } catch {}
   carryOver();
+  // Decision 0105 (1c): in the app's saved page a reload would open it again, so the app opens the live page in its place.
+  const native = nativeShell();
+  if (savedOpening && native?.openLive) { leavingForLive = true; native.openLive(); return; }
   location.reload();
 }
 document.addEventListener("openox-update", refreshWhenSafe);
@@ -5538,6 +5560,9 @@ function route() {
   renderSidebar();
 }
 
+// Decision 0105 (1c): the iPhone app asks for the copy to be written before it goes into the background (it waits for the answer).
+Object.defineProperty(window, "openoxKeepCopy", { value: () => keepCopyNow(), writable: false, configurable: false });
+
 onUnauthorized(() => { if (state.paired) {
   // Decision 0081: a device the Host no longer knows keeps nothing of it.
   void forgetHost();
@@ -5549,10 +5574,15 @@ onUnauthorized(() => { if (state.paired) {
 async function start() {
   canonicalHash();
   applyTheme();
-  // Decision 0081: the Host's one-file page opens this device's copy, read-only, while the Host can't be reached.
-  if (offlineShell() && !await openCopy()) { renderNoCopy(); return; }
+  // Decision 0081: the Host's one-file page opens this device's copy, read-only, while the Host can't be reached. Decision 0105 (1c): the apps open it at
+  // once instead, and it goes live in place as any page opening from the copy does; only a page that knows its build, so a newer Host's is noticed (0060).
+  savedOpening = offlineShell() && nativeShell()?.opening === true;
+  if (offlineShell() && !savedOpening && !await openCopy()) { renderNoCopy(); return; }
   // Decision 0105: with fast opening, a page with this device's copy shows it at once, and the Host's state in place when it answers.
-  const previewing = !offlineShell() && !localWorkspaceGrant && !onPhone() && await previewCopy();
+  // Not for a pairing link: the copy may be an earlier workspace's at this address, and the code would be lost.
+  const previewing = (savedOpening || !offlineShell()) && !localWorkspaceGrant && !linkedCode && !onPhone() && (!savedOpening || buildNamed()) && await previewCopy();
+  // The saved page with nothing to show from: the app opens the Host as before.
+  if (savedOpening && !previewing) { nativeShell()?.openingFailed?.(); return; }
   // From the first moment, the Host is known to be away: what fails while the copy loads stays quiet.
   if (offlineStart()) monitor.startedAway();
   const local = localWorkspaceGrant;

@@ -143,6 +143,8 @@ function noteBuild(build: string | null) {
 /** The Host's newer web build, if it was updated since this page loaded. */
 export const hostUpdate = () => newerBuild;
 export const buildNamed = () => !!loadedBuild;
+/** Decision 0105 (1c): the web build this page runs (with OPENOX_CLIENT_REFRESH), which the app matches against its saved page's. */
+export const pageBuild = () => loadedBuild ?? "";
 export const noteHostBuild = (response: Response) => noteBuild(response.headers.get("x-openox-web"));
 
 export async function uploadFile<T>(path: string, file: Blob, progress: (fraction: number) => void): Promise<T> {
@@ -695,6 +697,10 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   probe?(): Promise<{ kind: ProbeKind } | null>;
   /** Decision 0081 (build 12): the app checks the Host now and opens the live workspace if it answers; and whether this Host has a copy on the device. */
   retry?(): void; offlineCopy?(exists: boolean): void;
+  /** Decision 0105 (1c; iPhone build 22, Mac build 26): the app opened its saved page at once (`opening`). The page tells it whether its Host has fast
+   * opening on, that it can't open from its copy (the app opens the Host as before), and asks for the live page in its place (a newer Host build: a reload
+   * would open the saved page again). */
+  opening?: boolean; fastOpen?(on: boolean, build: string): void; openingFailed?(): void; openLive?(): void;
   /** Decision 0081 (build 12): a pick kept for a waiting message across restarts (true, or why not), and what's kept. */
   keep?(id: string): Promise<true | string>; kept?(): Promise<(NativeFile & { at?: number })[]>;
   /** Decision 0082: on This iPhone, Add a Host (scan), the "Set up a computer" guide, the model sheet, and Delete everything (after the page's confirm). */

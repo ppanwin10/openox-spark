@@ -151,8 +151,15 @@ function trimmed(): [string, Entry][] {
   return list;
 }
 
+/** The write in progress, which the app waits for when it leaves the foreground (decision 0105, 1c). */
+let writing: Promise<void> = Promise.resolve();
 async function persist() {
   if (!gate || offline || !dirty || !possible()) return;
+  const done = write();
+  writing = done;
+  await done;
+}
+async function write() {
   dirty = false;
   clearTimeout(timer);
   timer = undefined;
@@ -221,6 +228,14 @@ let preview = false;
 /** Whether the Host's settings said fast opening when last read here: a plain hint, so a device without it never decrypts its copy to find out. */
 const fastHint = "ox.fastOpen";
 export function setFastOpenHint(on: boolean) { if (on) localStorage.setItem(fastHint, "1"); else localStorage.removeItem(fastHint); }
+/** Decision 0105 (1c): the iPhone app is leaving the foreground, and it may be closed in the background before the next write: with fast opening, what
+ * the copy doesn't have yet is written now, so the next opening shows what was last seen. The app waits for it. */
+export async function keepCopyNow() {
+  if (localStorage.getItem(fastHint) !== "1") return false;
+  if (dirty) await persist();
+  else await writing;
+  return true;
+}
 export async function previewCopy() {
   if (offline || !possible() || localStorage.getItem(marker) !== "1" || localStorage.getItem(fastHint) !== "1") return false;
   try {

@@ -261,6 +261,13 @@ nonisolated final class ProbeDelegate: NSObject, URLSessionTaskDelegate, @unchec
         completionHandler(result.0, result.1)
     }
 
+    /// `bytes(for:)` (the saved page's fetch, decision 0081) asks the task, not the session, about the server's certificate; without this, a computer with
+    /// its own certificate never had its page saved.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        urlSession(session, didReceive: challenge, completionHandler: completionHandler)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)

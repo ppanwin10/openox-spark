@@ -1,5 +1,9 @@
 import Foundation
 import OSLog
+#if os(iOS)
+import UIKit
+import WebKit
+#endif
 
 /// Decision 0081: the Host's web page as one file (`/offline.html`), saved after a live load and opened at the Host's own address when the Host can't be
 /// reached, in that Host's web storage, where the page keeps its encrypted copy and its queue. Nothing here is user data: the page tells the app whether it
@@ -26,12 +30,36 @@ enum OfflineShell {
     private nonisolated static func page(in folder: URL) -> URL { folder.appending(path: "offline.html") }
     private nonisolated static func info(in folder: URL) -> URL { folder.appending(path: "shell.json") }
     private nonisolated static func marker(in folder: URL) -> URL { folder.appending(path: "copy") }
+    private nonisolated static func fast(in folder: URL) -> URL { folder.appending(path: "fast") }
 
     /// Whether the saved page opens for this Host in place of "Can't reach": it's saved and the page keeps a copy here. Never for this Mac's own Host.
     static func opens(_ host: HostRecord) -> Bool {
         guard host.kind != .thisMac else { return false }
         let folder = folder(for: host.id)
         return FileManager.default.fileExists(atPath: marker(in: folder).path) && FileManager.default.fileExists(atPath: page(in: folder).path)
+    }
+
+    /// Decision 0105 (1c): the saved page also opens first, at once, while the Host is checked, when the page last said its Host has fast opening on, and
+    /// only when the saved page is the build that said so: an older one (a Host rolled back, or its page not saved yet) wouldn't know it's opening.
+    static func opensFirst(_ host: HostRecord) -> Bool {
+        guard host.kind == .remote, opens(host), let marked = try? String(contentsOf: fast(in: folder(for: host.id)), encoding: .utf8), !marked.isEmpty else { return false }
+        return marked == saved(for: host.id)?.build
+    }
+
+    /// Decision 0105 (1c): the page reports whether its Host has fast opening on (with a copy kept, and the page's build known to it), with its build.
+    static func setFastOpen(_ on: Bool, build: String, for host: HostRecord) {
+        guard host.kind == .remote else { return }
+        let folder = folder(for: host.id), file = fast(in: folder)
+        if on {
+            guard build.range(of: #"^[0-9A-Za-z_-]{1,64}$"#, options: .regularExpression) != nil,
+                  (try? String(contentsOf: file, encoding: .utf8)) != build else { return }
+            prepare(folder)
+            try? Data(build.utf8).write(to: file, options: .atomic)
+        } else {
+            guard FileManager.default.fileExists(atPath: file.path) else { return }
+            try? FileManager.default.removeItem(at: file)
+        }
+        Log.workspace.info("fast opening host=\(host.address, privacy: .public) on=\(on) build=\(on ? build : "-", privacy: .public)")
     }
 
     /// The saved page, when it opens for this Host.
@@ -153,6 +181,34 @@ enum OfflineShell {
         return decoder
     }()
 }
+
+#if os(iOS)
+extension OfflineShell {
+    /// Decision 0105 (1c): leaving the foreground, the page writes what its copy doesn't have yet (the app may be closed in the background before the page's
+    /// own next write), so the next opening shows what was last seen. The app stays up until the page answers, at most 5 s. Only with fast opening (the
+    /// page answers at once otherwise).
+    static func keepCopy(in webView: WKWebView?) {
+        guard let webView else { return }
+        let time = BackgroundTime()
+        time.id = UIApplication.shared.beginBackgroundTask(withName: "openox.keep-copy") { time.end() }
+        webView.callAsyncJavaScript("return window.openoxKeepCopy ? await window.openoxKeepCopy() : null", arguments: [:], in: nil, in: .page) { result in
+            if case .success(let kept) = result, kept as? Bool == true { Log.workspace.info("copy written before the background") }
+            time.end()
+        }
+        Task { try? await Task.sleep(for: .seconds(5)); time.end() }
+    }
+}
+
+/// The time the app asked for while it goes into the background, given back once.
+private final class BackgroundTime {
+    var id = UIBackgroundTaskIdentifier.invalid
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+#endif
 
 /// Decision 0081: files chosen for messages that wait for the Host, kept on this device across restarts until they're sent (the iPhone app's
 /// `openoxNative.keep(id)`).

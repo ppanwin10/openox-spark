@@ -43,6 +43,8 @@ struct RootView: View {
         // Decision 0083 (part 2): a copy that didn't finish, a pairing still watched, the backup's end and Undo on the computer, at launch and on return.
         .task { await CombineCenter.shared.activated(); AwayCenter.shared.checkAll() }
         .onChange(of: scenePhase) { _, phase in
+            // Decision 0105 (1c): leaving the foreground, the page's copy is written first, so the next opening shows what was last seen.
+            if phase == .background { OfflineShell.keepCopy(in: model.webView) }
             guard phase == .active else { return }
             Task { await CombineCenter.shared.activated() }
             // Decision 0085 (14b): an away chat goes to its computer if it's back.
@@ -56,6 +58,8 @@ struct WorkspaceView: View {
     enum Phase: Equatable {
         case checking(String?)
         case ready(NavigationRequest)
+        /// Decision 0105 (1c): the Host's saved page opened at once (at a link's place, if one opened the app) while the Host is checked; it goes live in place.
+        case opening(NavigationRequest?)
         /// Decision 0081: the Host's saved page in place of "Can't reach", with what that would have said should the page be gone.
         case offline(ReachProblem?, String)
         case failed(String)
@@ -74,6 +78,9 @@ struct WorkspaceView: View {
     @State private var checkNow = false
     /// The check at once comes from the page's own Try again, which it offers only once its picks are settled.
     @State private var pageAsked = false
+    /// Decision 0105 (1c): the next start goes the usual way (the saved page couldn't open from its copy, or its check closed it), at the place it had.
+    @State private var usualNext = false
+    @State private var usualPlace: URL?
 
     var body: some View {
         ZStack {
@@ -92,6 +99,12 @@ struct WorkspaceView: View {
                 })
                     // Decision 0055: full-screen control reaches under the status bar and the Dynamic Island; the page pads its controls itself.
                     // Decision 0056: so does the app shell, whose glass header keeps clear of the status bar.
+                    .ignoresSafeArea(edges: model.fullControl || model.edgeToEdge ? .all : .bottom)
+                    .accessibilityIdentifier("workspace.web")
+            case .opening(let start):
+                WorkspaceWebView(host: host, start: start, opening: true, failed: { error in
+                    phase = unavailable(ReachProblem.from(error, origin: host.origin), reason: HostProbe.reachability(error))
+                }, openingFailed: { openUsualWay() })
                     .ignoresSafeArea(edges: model.fullControl || model.edgeToEdge ? .all : .bottom)
                     .accessibilityIdentifier("workspace.web")
             case .offline(let problem, let reason):
@@ -142,6 +155,8 @@ struct WorkspaceView: View {
         .task(id: offlineWatch) { await watchOffline() }
         .onChange(of: model.navigation) { _, navigation in
             if case .ready = phase { return }
+            // Decision 0105 (1c): the saved page, opening, takes a link as the live page does.
+            if case .opening = phase { return }
             guard navigation?.hostID == host.id else { return }
             // While the saved page shows, the link waits for the live workspace, and the Host is checked at once.
             if case .offline = phase { checkNow = true; recheck += 1 } else { attempt += 1 }
@@ -171,6 +186,20 @@ struct WorkspaceView: View {
     }
 
     private func prepare() async {
+        let usual = usualNext, place = usualPlace
+        usualNext = false
+        usualPlace = nil
+        // Decision 0105 (1c): a computer's saved page, with a copy and fast opening: it opens at once and goes live in place, with the Host checked alongside.
+        // A link opening the app goes there when it's a place in the workspace's page; any other link goes the usual way.
+        if !usual, OfflineShell.opensFirst(host) {
+            let link = model.pendingNavigation(for: host)
+            if link.map({ Self.inPage($0.url, of: host) }) ?? true {
+                if link != nil { _ = model.takeNavigation(for: host) }
+                phase = .opening(link)
+                await checkOpening()
+                return
+            }
+        }
         phase = .checking(nil)
         #if os(iOS)
         if host.kind == .thisIPhone {
@@ -209,7 +238,7 @@ struct WorkspaceView: View {
         do {
             let session = try await HostProbe.session(origin: host.origin, cookies: await WebsiteData.cookies(for: host), caFingerprint: host.caFingerprint)
             guard !Task.isCancelled else { return }
-            open(session)
+            open(session, at: usual ? place : nil)
         } catch {
             guard !Task.isCancelled else { return }
             // Decision 0047: an unreachable Host comes with the steps that fix it.
@@ -217,6 +246,44 @@ struct WorkspaceView: View {
             if let probe = error as? HostProbeError, case .unreachable(_, let code) = probe { problem = ReachProblem(code: code, origin: host.origin) }
             phase = unavailable(problem, reason: error.localizedDescription)
         }
+    }
+
+    /// Decision 0105 (1c): a place in the workspace's own page (its routes are `#/…`): the Host's address with nothing but a fragment. (A pairing link
+    /// there makes the page hand back: the copy may be an earlier workspace's at this address.)
+    private static func inPage(_ url: URL, of host: HostRecord) -> Bool {
+        HostAddress.sameOrigin(url, host.home) && (url.path.isEmpty || url.path == "/") && url.query == nil
+    }
+
+    /// Decision 0105 (1c): the check alongside the opening saved page. Answered: the name kept up to date and the saved page brought up to date. Another
+    /// certificate, or not an OpenOx Host: the page is closed and the reason shown. Unreachable: the page says so itself (after its 10 s) and comes back by
+    /// itself.
+    private func checkOpening() async {
+        do {
+            let session = try await HostProbe.session(origin: host.origin, cookies: await WebsiteData.cookies(for: host), caFingerprint: host.caFingerprint)
+            guard !Task.isCancelled, case .opening = phase else { return }
+            model.store.rename(host.id, to: session.host.id)
+            OfflineShell.refresh(host)
+        } catch {
+            guard !Task.isCancelled, case .opening = phase else { return }
+            // Only another certificate closes it. Anything else (no answer, or something in front of the Host answering for it while it restarts) is the
+            // page's to say, and it comes back by itself.
+            guard let probe = error as? HostProbeError, case .certificate = probe else {
+                Log.workspace.info("saved page opening; the Host can't be reached host=\(host.address, privacy: .public)")
+                return
+            }
+            Log.workspace.warning("saved page closed host=\(host.address, privacy: .public) reason=\(error.localizedDescription, privacy: .public)")
+            usualNext = true
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Decision 0105 (1c): the saved page couldn't open from its copy: the Host the usual way (the check, then the live page), at the place it was given.
+    private func openUsualWay() {
+        guard case .opening(let start) = phase else { return }
+        Log.workspace.info("saved page hands back; opening the Host as before host=\(host.address, privacy: .public)")
+        usualPlace = start?.url
+        usualNext = true
+        attempt += 1
     }
 
     /// A link for this Host goes first; going live from the saved page (decision 0081), the place the person was in there; otherwise Home.

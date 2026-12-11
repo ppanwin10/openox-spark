@@ -23,6 +23,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     var retry: (_ pageAsked: Bool) -> Void = { _ in }
     /// Decision 0081: this view shows the Host's saved page, opened at its address in its storage while the Host can't be reached.
     let offline: Bool
+    /// Decision 0105 (1c): this view opened the saved page at once while the Host is checked; the page goes live in place, so from then on it's a live view.
+    let opening: Bool
+    /// Decision 0105 (1c): the saved page, opening, has no copy to show (or isn't there any more): the app opens the Host as before.
+    var openingFailed: () -> Void = {}
     private let start: NavigationRequest?
     private let isPopup: Bool
     private var handled: UUID?
@@ -39,10 +43,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     private var probe: NativeProbe?
     private var model: AppModel { .shared }
 
-    init(host: HostRecord, start: NavigationRequest?, offline: Bool = false, isPopup: Bool = false, failed: @escaping (any Error) -> Void) {
+    init(host: HostRecord, start: NavigationRequest?, offline: Bool = false, opening: Bool = false, isPopup: Bool = false, failed: @escaping (any Error) -> Void) {
         self.host = host
         self.start = start
         self.offline = offline
+        self.opening = opening && !offline
         self.isPopup = isPopup
         self.failed = failed
     }
@@ -56,8 +61,8 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #if os(iOS)
         configuration.allowsInlineMediaPlayback = true
         #endif
-        configuration.userContentController.addUserScript(WKUserScript(source: Self.bridgeScript(leave: Self.offersLeave(host)), injectionTime: .atDocumentStart,
-                                                                       forMainFrameOnly: true))
+        configuration.userContentController.addUserScript(WKUserScript(source: Self.bridgeScript(leave: Self.offersLeave(host), opening: opening),
+                                                                       injectionTime: .atDocumentStart, forMainFrameOnly: true))
         #if os(iOS)
         // Decision 0085: an away chat's page is on the app's scheme too.
         if host.kind == .thisIPhone || host.kind == .away { configuration.setURLSchemeHandler(PhoneScheme.shared, forURLScheme: PhoneCore.scheme) }
@@ -70,6 +75,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         Log.workspace.info("web view created host=\(self.host.address, privacy: .public)")
         if offline {
             openSaved(in: view)
+        } else if opening {
+            // Decision 0105 (1c): at the link's place when the app was opened by one (WorkspaceView passes only a place in the workspace's page).
+            handled = start?.id
+            openSaved(in: view, at: start?.url)
         } else if let start {
             handled = start.id
             view.load(URLRequest(url: start.url))
@@ -77,17 +86,19 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         return view
     }
 
-    /// Decision 0081: the saved page at the Host's own address, so it runs as the Host's page with that Host's storage and the same bridge.
-    private func openSaved(in view: WKWebView) {
+    /// Decision 0081: the saved page at the Host's own address, so it runs as the Host's page with that Host's storage and the same bridge. Decision 0105 (1c):
+    /// opening, at the place given.
+    private func openSaved(in view: WKWebView, at place: URL? = nil) {
         guard let page = OfflineShell.page(for: host) else {
-            // Gone since the check (the page cleared its copy, or the Host stopped offering it): "Can't reach", as without one.
+            // Gone since the check (the page cleared its copy, or the Host stopped offering it): "Can't reach", as without one; opening, the Host as before.
             Log.workspace.warning("offline page missing host=\(self.host.address, privacy: .public)")
-            DispatchQueue.main.async { self.failed(URLError(.resourceUnavailable)) }
+            DispatchQueue.main.async { if self.opening { self.openingFailed() } else { self.failed(URLError(.resourceUnavailable)) } }
             return
         }
-        savedLoadPending = true
-        savedNavigation = view.load(page, mimeType: "text/html", characterEncodingName: "utf-8", baseURL: host.home)
-        Log.workspace.info("workspace offline host=\(self.host.address, privacy: .public) bytes=\(page.count)")
+        savedLoadPending = offline
+        savedNavigation = view.load(page, mimeType: "text/html", characterEncodingName: "utf-8", baseURL: place ?? host.home)
+        if opening { Log.workspace.info("workspace opening host=\(self.host.address, privacy: .public) bytes=\(page.count)") }
+        else { Log.workspace.info("workspace offline host=\(self.host.address, privacy: .public) bytes=\(page.count)") }
     }
 
     func attach(_ view: WKWebView) {
@@ -237,6 +248,8 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard !isPopup, !offline, host.kind != .thisIPhone, let url = webView.url, owns(url) else { return }
+        // Decision 0105 (1c): not for the saved page itself; the check that runs alongside it brings it up to date once the Host answers.
+        if opening, navigation === savedNavigation { return }
         // Decision 0081: after a live load, the Host's one-file page is kept up to date for opening without it.
         OfflineShell.refresh(host)
     }
@@ -249,12 +262,14 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         if isPopup { model.show(HostProbe.reachability(error)); return }
         // While offline, only the saved page's own load failing ends it.
         if offline, navigation !== savedNavigation { return }
+        // Decision 0105 (1c): the saved page not opening: the Host as before (a later live load failing is a live page's failure).
+        if opening, navigation === savedNavigation { openingFailed(); return }
         failed(error)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         Log.workspace.error("web content process ended host=\(self.host.address, privacy: .public); reloading")
-        // A reload would ask the Host for its page; while offline, the saved page opens again.
+        // A reload asks the Host for its page (as the saved page's does, decision 0105 1c); while offline, the saved page opens again.
         if offline { openSaved(in: webView) } else { webView.reload() }
     }
 
@@ -373,6 +388,25 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         if action == "offline-copy", let exists = body["exists"] as? Bool, model.store.hosts.contains(where: { $0.id == host.id }) {
             OfflineShell.setCopy(exists, for: host)
         }
+        // Decision 0105 (1c): whether the page's Host has fast opening on; the saved page, opening, has no copy to show, or asks for the live page in its place
+        // (a newer Host build): the same address, loaded from the Host.
+        if action == "fast-open", let on = body["on"] as? Bool, !isPopup, model.store.hosts.contains(where: { $0.id == host.id }) {
+            OfflineShell.setFastOpen(on, build: body["build"] as? String ?? "", for: host)
+        }
+        // A saved page that doesn't know it's opening (from before 1c) asks to go live as 0081's offline start does: the Host the usual way.
+        if action == "retry", opening, !isPopup {
+            Log.workspace.info("saved page asks to go live while opening host=\(self.host.address, privacy: .public)")
+            openingFailed()
+        }
+        if action == "opening-failed", opening, !isPopup {
+            Log.workspace.info("saved page can't open from its copy host=\(self.host.address, privacy: .public)")
+            openingFailed()
+        }
+        if action == "open-live", opening, !isPopup, let webView {
+            let place = webView.url.flatMap { owns($0) ? $0 : nil } ?? host.home
+            Log.workspace.info("saved page asks for the live page host=\(self.host.address, privacy: .public)")
+            webView.load(URLRequest(url: place, cachePolicy: .reloadIgnoringLocalCacheData))
+        }
         if action == "edge-to-edge", !isPopup {
             model.edgeToEdge = body["on"] as? Bool == true
             #if os(iOS)
@@ -444,7 +478,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #endif
     }
 
-    private static func bridgeScript(leave: Bool) -> String {
+    private static func bridgeScript(leave: Bool, opening: Bool = false) -> String {
         #if os(iOS)
         let platform = "ios", platformScript = ""
         #else
@@ -455,7 +489,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         (() => {
           const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(bridgeName);
           if (!handler) return;
-          const shell = Object.freeze({ platform: "\(platform)", version: "\(version)", showHosts() { handler.postMessage({ action: "hosts" }); },
+          const shell = Object.freeze({ platform: "\(platform)", version: "\(version)", opening: \(opening), showHosts() { handler.postMessage({ action: "hosts" }); },
             fullControl(on) { handler.postMessage({ action: "full-control", on: on === true }); },
             haptic(kind) { handler.postMessage({ action: "haptic", kind: String(kind) }); },
             edgeToEdge(on) { handler.postMessage({ action: "edge-to-edge", on: on === true }); },\(platformScript)
@@ -465,6 +499,9 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             setUpComputer() { handler.postMessage({ action: "phone-setup" }); },
             deleteEverything() { handler.postMessage({ action: "phone-delete" }); },
             offlineCopy(exists) { handler.postMessage({ action: "offline-copy", exists: exists === true }); },
+            fastOpen(on, build) { handler.postMessage({ action: "fast-open", on: on === true, build: typeof build === "string" ? build : "" }); },
+            openingFailed() { handler.postMessage({ action: "opening-failed" }); },
+            openLive() { handler.postMessage({ action: "open-live" }); },
             ...(\(leave) ? { leave() { handler.postMessage({ action: "leave" }); } } : {}),
             ...(window.webkit.messageHandlers.openoxNativeProbe ? { probe() { return window.webkit.messageHandlers.openoxNativeProbe.postMessage({}); } } : {}),
             ...(window.webkit.messageHandlers.openoxNativeFiles ? {
@@ -504,13 +541,17 @@ struct WorkspaceWebView {
     let start: NavigationRequest?
     /// Decision 0081: the Host's saved page in place of the live one.
     var offline = false
+    /// Decision 0105 (1c): the saved page opened at once, which goes live in place (`start`: the place to open it at).
+    var opening = false
     let failed: (any Error) -> Void
     var retry: (_ pageAsked: Bool) -> Void = { _ in }
+    var openingFailed: () -> Void = {}
     @Environment(AppModel.self) private var model
 
     func makeCoordinator() -> WorkspaceCoordinator {
-        let coordinator = WorkspaceCoordinator(host: host, start: start, offline: offline, failed: failed)
+        let coordinator = WorkspaceCoordinator(host: host, start: start, offline: offline, opening: opening, failed: failed)
         coordinator.retry = retry
+        coordinator.openingFailed = openingFailed
         return coordinator
     }
 }
@@ -522,6 +563,7 @@ extension WorkspaceWebView: UIViewRepresentable {
     func updateUIView(_ view: WKWebView, context: Context) {
         context.coordinator.failed = failed
         context.coordinator.retry = retry
+        context.coordinator.openingFailed = openingFailed
         context.coordinator.apply(model.pendingNavigation(for: host))
     }
 
@@ -548,6 +590,7 @@ extension WorkspaceWebView: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {
         context.coordinator.failed = failed
         context.coordinator.retry = retry
+        context.coordinator.openingFailed = openingFailed
         context.coordinator.apply(model.pendingNavigation(for: host))
     }
 

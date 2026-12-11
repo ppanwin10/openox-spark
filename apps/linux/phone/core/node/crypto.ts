@@ -25,5 +25,7 @@ export const randomInt = (min: number, max?: number) => { const [low, high] = ma
 export function timingSafeEqual(a: Uint8Array, b: Uint8Array) { if (a.length !== b.length) throw new RangeError("Input buffers must have the same byte length"); let diff = 0; for (let index = 0; index < a.length; index += 1) diff |= a[index]! ^ b[index]!; return diff === 0; }
 export const webcrypto = globalThis.crypto;
 export const createPrivateKey = () => { throw new Error("createPrivateKey isn't available in the phone core"); };
+// The Host's native push (decision 0086) encrypts with it; the phone core never turns native push on.
+export const createCipheriv = () => { throw new Error("createCipheriv isn't available in the phone core"); };
 export class X509Certificate { constructor() { throw new Error("X509Certificate isn't available in the phone core"); } }
-export default { createHash, createHmac, randomBytes, randomUUID, getRandomValues, randomInt, timingSafeEqual, webcrypto, createPrivateKey, X509Certificate };
+export default { createHash, createHmac, randomBytes, randomUUID, getRandomValues, randomInt, timingSafeEqual, webcrypto, createPrivateKey, createCipheriv, X509Certificate };

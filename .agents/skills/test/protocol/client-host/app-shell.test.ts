@@ -30,6 +30,9 @@ type View = { busy: boolean; error?: string | null; messages: { role: string; co
 type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; mac?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean;
   /** Decision 0081: the page's service worker may run (it keeps the offline page). */
   serviceWorkers?: boolean;
+  /** Decision 0105 (1c): the apps' bridge as their saved page has it: `opening` when `localStorage["ox-test.opening"]` is "1" as a document starts; what
+   * the page tells the app is kept, across loads, in `localStorage["ox-test.calls"]`. */
+  savedPageBridge?: boolean;
   /** The iPhone app's pickers (build 9): `window.__picks` holds what each pick returns; uploads go to the Host from the page, with progress events. */
   nativeFiles?: boolean;
   /** `window.__frames`: how often the shown screen pictures were decoded or drawn elsewhere, and the lock check's copies decoded (at most at once, in all). */
@@ -262,6 +265,31 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() { (calls as { hosts?: number }).hosts = ((calls as { hosts?: number }).hosts ?? 0) + 1; }, fullControl() {},
           haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, probe, ...picker, ...awayBridge }), writable: false, configurable: false });
       }, { files: options.nativeFiles === true, withAway: options.away === true });
+      // Decision 0105 (1c): the apps' bridge for their saved page.
+      if (options.savedPageBridge) await context.addInitScript(() => {
+        Object.defineProperty(window, "__documentId", { value: crypto.randomUUID() });
+        const record = (...call: unknown[]) => {
+          const calls = JSON.parse(localStorage.getItem("ox-test.calls") ?? "[]") as unknown[];
+          calls.push(call);
+          localStorage.setItem("ox-test.calls", JSON.stringify(calls));
+        };
+        Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", opening: localStorage.getItem("ox-test.opening") === "1",
+          showHosts() {}, fullControl() {}, haptic() {}, edgeToEdge() {}, probe: () => Promise.resolve(null), retry() { record("retry"); },
+          offlineCopy(exists: boolean) { record("offlineCopy", exists); }, fastOpen(on: boolean, build: string) { record("fastOpen", on); localStorage.setItem("ox-test.build", String(build)); }, openingFailed() { record("openingFailed"); },
+          openLive() { record("openLive"); },
+          // Decision 0085's away chat (the phases a computer's page reports to the app), with which page reported, so a page that's going (its stream
+          // closing as it unloads) can't be mistaken for the next.
+          away: Object.freeze((() => {
+            const state = () => Promise.resolve({ computer: "Percy's MacBook", on: false, model: true, active: false, waiting: false, offered: true, chat: false });
+            const report = (phase: string) => {
+              const list = JSON.parse(localStorage.getItem("ox-test.away") ?? "[]") as [string, string][];
+              list.push([phase, (window as unknown as { __documentId: string }).__documentId]);
+              localStorage.setItem("ox-test.away", JSON.stringify(list));
+            };
+            return { report(sent: { phase: string }) { report(sent.phase); return state(); }, set: state, chat: () => Promise.resolve({ ok: false }), open: state,
+              wait: state, resume: state, dismissOffer: state, chooseModel: state, back: state };
+          })()) }), writable: false, configurable: false });
+      });
       // Decision 0063: the Mac app's bridge, which also takes the app shell's request not to zoom the app.
       if (options.mac) await context.addInitScript(() => {
         const calls = { haptics: [] as string[], edge: [] as boolean[], zoom: [] as boolean[] };
@@ -5877,7 +5905,9 @@ async function fastOpenFixture(work: (fixture: Fixture) => Promise<void>, { fast
 async function keptChat(page: Page, id: number, { hold = true } = {}) {
   await page.getByTestId("user-message").first().waitFor();
   await background(page);
-  await until(async () => { const copy = await storedCopy(page); return !!copy && (copy.blocks[`/api/conversations/${id}`] ?? 0) > 0 && copy.paths.includes("/api/settings"); }, "the copy");
+  // The copy written, and its marker set just after (a page that goes at once could otherwise leave the copy without it).
+  await until(async () => { const copy = await storedCopy(page); return !!copy && (copy.blocks[`/api/conversations/${id}`] ?? 0) > 0 && copy.paths.includes("/api/settings")
+    && await page.evaluate(() => localStorage.getItem("ox.offlineCopy") === "1"); }, "the copy");
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   // The media read is dropped while held (as a request can be), so only the one made when the Host answers offers the microphone.
@@ -6039,6 +6069,227 @@ test("App shell FO-14b (decision 0105) opening from the copy, the Host's session
     await page.context().close();
   });
 }, 120_000);
+
+// Decision 0105, slice 1c (FO-17): the apps open their saved page at once. Told it's opening, the page shows the copy and goes live in place; it says whether its
+// Host has fast opening on; without a copy it hands back to the app; a newer Host build asks the app for the live page (a reload would open the saved one again).
+async function savedOpeningFixture(work: (fixture: Fixture) => Promise<void>, { fast = true, refresh = true } = {}) {
+  const prior = process.env.OPENOX_CLIENT_REFRESH;
+  if (refresh) process.env.OPENOX_CLIENT_REFRESH = "1"; else delete process.env.OPENOX_CLIENT_REFRESH;
+  try { await fastOpenFixture(work, { fast }); }
+  finally { if (prior === undefined) delete process.env.OPENOX_CLIENT_REFRESH; else process.env.OPENOX_CLIENT_REFRESH = prior; }
+}
+/** What the page told the app's bridge (the saved page's stand-in), in order, other than its copy marker. */
+const bridgeCalls = (page: Page) => page.evaluate(() => (JSON.parse(localStorage.getItem("ox-test.calls") ?? "[]") as unknown[][]).filter(call => call[0] !== "offlineCopy" && call[0] !== "away"));
+/** The phases the page reported to the app's away chat (decision 0085), in order. */
+const awayReports = (page: Page) => page.evaluate(() => (JSON.parse(localStorage.getItem("ox-test.away") ?? "[]") as [string, string][])
+  .filter(([, page]) => page === (window as unknown as { __documentId: string }).__documentId).map(([phase]) => phase));
+/** The Host's address answers with the one-file page (`body()`), as the apps open it from the device, without the Host's headers; with null, the Host's page. */
+const serveSaved = (page: Page, origin: string, body: () => string | null) => page.route(url => url.origin === origin && url.pathname === "/", route => {
+  const saved = route.request().resourceType() === "document" ? body() : null;
+  return saved === null ? route.continue() : route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: saved });
+});
+const sameDocument = (page: Page, mark = false) => page.evaluate(mark => {
+  if (mark) (window as unknown as { sameDocument: boolean }).sameDocument = true;
+  return (window as unknown as { sameDocument?: boolean }).sameDocument === true;
+}, mark);
+
+test("App shell FO-17 (decision 0105, 1c) the app's saved page, opening: the copy at once with Updating…, then live in place in the same page; fast opening reported; a newer Host build asks the app for the live page; without a copy it hands back; not opening, 0081's offline start", async () => {
+  await savedOpeningFixture(async ({ origin, open, ids, say }) => {
+    for (const [width, language, dark] of [[390, "en", false], [1280, "zh", true]] as const) {
+      const page = await open(width, { hash: width === 390 ? "#/main" : `#/c/${ids.main}`, language, dark, savedPageBridge: true });
+      // The live page says fast opening is on: its Host has it, it keeps a copy, and it knows its build, which goes with it.
+      await until(async () => JSON.stringify(await bridgeCalls(page)) === '[["fastOpen",true]]', "fast opening reported");
+      expect(await page.evaluate(() => [localStorage.getItem("ox-test.build"), document.querySelector('meta[name="openox-web"]')?.getAttribute("content")]))
+        .toEqual([expect.stringMatching(/^[0-9a-f]{16}$/), expect.stringMatching(/^[0-9a-f]{16}$/)]);
+      const [reported, own] = await page.evaluate(() => [localStorage.getItem("ox-test.build"), document.querySelector('meta[name="openox-web"]')?.getAttribute("content")]);
+      expect(reported).toBe(own!);
+      await keptChat(page, ids.main, { hold: false });
+      // A slow Host: everything the page asks is held back, nothing dropped (so nothing tells the page the Host is away; only its answer says it's there).
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      await page.route("**/api/**", async route => { await held; await route.continue().catch(() => {}); });
+      const before = (await page.getByTestId("transcript").innerText()).trim();
+      const shell = await (await fetch(`${origin}/offline.html`)).text();
+      expect(shell).toMatch(/<meta name="openox-web" content="[0-9a-f]{16}">/);
+      let body = shell;
+      await serveSaved(page, origin, () => body);
+      await page.evaluate(() => { localStorage.setItem("ox-test.opening", "1"); localStorage.setItem("ox-test.calls", "[]"); });
+      await page.reload();
+      // At once: the saved page, with the copy's chat as it was.
+      await page.getByTestId("user-message").first().waitFor();
+      expect(await offlinePage(page)).toBe(true);
+      expect((await page.getByTestId("transcript").innerText()).trim()).toBe(before);
+      await until(async () => (await pillNow(page)) === (language === "zh" ? "正在更新…" : "Updating…"), "Updating…", 3_000);
+      await sameDocument(page, true);
+      // The copy isn't the computer's state: nothing is told to the away chat yet.
+      expect(await awayReports(page)).toEqual([]);
+      await shot(page, `fo17-${width}-${language}${dark ? "-dark" : ""}-opening`);
+      const typed = `Typed while opening ${width}`;
+      await page.getByTestId("composer-input").fill(typed);
+      // The Host goes on meanwhile.
+      const answer = `Reply ${width}.`;
+      await say(ids.main, `Long reply ${width} x1`);
+      release();
+      // Live in place: the Host's answer, no pill, the same (saved) document, and what was typed still there.
+      await page.getByText(answer).first().waitFor({ timeout: 15_000 });
+      await until(async () => (await pillNow(page)) === "", "no pill", 10_000);
+      expect([await sameDocument(page), await offlinePage(page), await page.getByTestId("composer-input").inputValue()]).toEqual([true, true, typed]);
+      expect(await page.evaluate(() => document.documentElement.hasAttribute("data-host-away"))).toBe(false);
+      expect(await bridgeCalls(page)).toEqual([["fastOpen", true]]);
+      expect([...new Set(await awayReports(page))]).toEqual(["connected"]);
+      await shot(page, `fo17-${width}-${language}${dark ? "-dark" : ""}-live`);
+      if (width === 390) {
+        // Not opening (the app opened it because the Host couldn't be reached): 0081's offline start, which leaves going live to the app.
+        await page.getByTestId("composer-input").fill("");
+        await page.evaluate(() => { localStorage.setItem("ox-test.opening", "0"); localStorage.setItem("ox-test.calls", "[]"); });
+        await page.reload();
+        await page.getByTestId("user-message").first().waitFor();
+        await until(async () => (await bridgeCalls(page)).some(call => call[0] === "retry"), "0081's going live, by the app", 15_000);
+        // (The app takes the first one and opens the live page; the stand-in doesn't, so the page may ask again.)
+        expect([await offlinePage(page), [...new Set((await bridgeCalls(page)).map(call => JSON.stringify(call)))]]).toEqual([true, ['["retry"]']]);
+        // A Host whose build is newer than the saved page's: once it answers, the page asks the app for the live page rather than reloading itself.
+        body = shell.replace(/(<meta name="openox-web" content=")[0-9a-f]{16}/, "$10000000000000000");
+        await page.evaluate(() => { localStorage.setItem("ox-test.opening", "1"); localStorage.setItem("ox-test.calls", "[]"); });
+        // Going to the live page, this one reads nothing more of the Host's (its chat comes from the copy until then).
+        const viewReads: string[] = [];
+        const watchViews = (request: { method(): string; url(): string }) => { if (request.method() === "GET" && /^\/api\/conversations\/\d+$/.test(new URL(request.url()).pathname)) viewReads.push(request.url()); };
+        page.on("request", watchViews);
+        await page.reload();
+        await page.getByTestId("user-message").first().waitFor();
+        await sameDocument(page, true);
+        await until(async () => (await bridgeCalls(page)).some(call => call[0] === "openLive"), "the live page asked for", 15_000);
+        await Bun.sleep(1_500);
+        page.off("request", watchViews);
+        expect([await sameDocument(page), await bridgeCalls(page), viewReads]).toEqual([true, [["fastOpen", true], ["openLive"]], []]);
+        // Without a copy (wiped while the app was closed): the page hands back to the app and reads nothing.
+        body = "<!doctype html><title>blank</title>";
+        await page.reload();
+        await page.evaluate(async () => {
+          localStorage.removeItem("ox.offlineCopy");
+          await new Promise<void>(resolve => { const request = indexedDB.deleteDatabase("ox-offline"); request.onsuccess = request.onerror = request.onblocked = () => resolve(); });
+          localStorage.setItem("ox-test.calls", "[]");
+        });
+        body = shell;
+        const asked: string[] = [];
+        page.on("request", request => { const path = new URL(request.url()).pathname; if (path.startsWith("/api/")) asked.push(path); });
+        await page.reload();
+        await until(async () => (await bridgeCalls(page)).length > 0, "handed back to the app", 10_000);
+        await Bun.sleep(1_500);
+        expect([await bridgeCalls(page), asked, await page.getByTestId("user-message").count()]).toEqual([[["openingFailed"]], [], 0]);
+      }
+      await page.context().close();
+    }
+  });
+}, 240_000);
+
+test("App shell FO-17b (decision 0105, 1c) without OPENOX_FAST_OPEN, or without the build named (OPENOX_CLIENT_REFRESH), the page tells the app not to open it first; opened so anyway, it hands back", async () => {
+  for (const options of [{ fast: false, refresh: true }, { fast: true, refresh: false }]) {
+    await savedOpeningFixture(async ({ origin, open, ids }) => {
+      const page = await open(390, { hash: `#/c/${ids.main}`, savedPageBridge: true });
+      await keptChat(page, ids.main, { hold: false });
+      expect([JSON.stringify(options), await bridgeCalls(page)]).toEqual([JSON.stringify(options), [["fastOpen", false]]]);
+      const shell = await (await fetch(`${origin}/offline.html`)).text();
+      await serveSaved(page, origin, () => shell);
+      await page.evaluate(() => { localStorage.setItem("ox-test.opening", "1"); localStorage.setItem("ox-test.calls", "[]"); });
+      await page.reload();
+      await until(async () => (await bridgeCalls(page)).length > 0, "handed back to the app", 10_000);
+      expect([JSON.stringify(options), await bridgeCalls(page), await page.getByTestId("user-message").count()]).toEqual([JSON.stringify(options), [["openingFailed"]], 0]);
+      await page.context().close();
+    }, options);
+  }
+}, 150_000);
+
+test("App shell FO-17d (decision 0105) a pairing link with this device's copy of an earlier workspace at the address: the app's saved page hands back; a browser shows no copy and keeps the code", async () => {
+  await savedOpeningFixture(async ({ api, origin, open, ids }) => {
+    const page = await open(390, { hash: `#/c/${ids.main}`, phone: true, savedPageBridge: true });
+    await keptChat(page, ids.main, { hold: false });
+    // The phone is away (closed) while the workspace at this address stops knowing it (reset, or reinstalled) and gives new pairing links.
+    await page.goto("about:blank");
+    const { devices } = await (await api("/api/devices")).json() as { devices: { id: string; name: string }[] };
+    expect((await api(`/api/devices/${encodeURIComponent(devices.find(device => device.name === "QA phone")!.id)}`, "DELETE")).status).toBe(200);
+    const code = async () => ((await (await api("/api/devices/pairing", "POST")).json()) as { code: string }).code;
+    const [first, second] = [await code(), await code()];
+    // The app's saved page, opening at the link: it hands back without showing the copy (the app opens the live page there).
+    const shell = await (await fetch(`${origin}/offline.html`)).text();
+    // A blank page at the address (nothing of the app runs) says what the app's bridge will.
+    let body: string | null = "<!doctype html><title>blank</title>";
+    await serveSaved(page, origin, () => body);
+    await page.goto(`${origin}/`);
+    await page.evaluate(() => { localStorage.setItem("ox-test.opening", "1"); localStorage.setItem("ox-test.calls", "[]"); });
+    body = shell;
+    await page.goto("about:blank");
+    await page.addInitScript(() => {
+      new MutationObserver(() => { if (document.querySelector('[data-testid="user-message"]')) (window as unknown as { sawCopy: boolean }).sawCopy = true; })
+        .observe(document, { childList: true, subtree: true });
+    });
+    await page.goto(`${origin}/#/pair/${first}`);
+    await until(async () => (await bridgeCalls(page)).length > 0, "handed back to the app", 10_000);
+    expect([await bridgeCalls(page), await page.evaluate(() => (window as unknown as { sawCopy?: boolean }).sawCopy === true)]).toEqual([[["openingFailed"]], false]);
+    // A browser at the link: no copy shown, and the pairing form has the code.
+    body = null;
+    await page.evaluate(() => localStorage.setItem("ox-test.opening", "0"));
+    await page.goto("about:blank");
+    await page.goto(`${origin}/#/pair/${second}`);
+    await page.getByTestId("pair-code").waitFor({ timeout: 15_000 });
+    expect([await page.getByTestId("pair-code").inputValue(), await page.evaluate(() => (window as unknown as { sawCopy?: boolean }).sawCopy === true)]).toEqual([second.toUpperCase(), false]);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell FO-17e (decision 0105) the opening's end tells the app's away chat: the cause once it stops waiting for a Host that doesn't answer, and connected when the Host answers, even if a read then fails", async () => {
+  await savedOpeningFixture(async ({ open, ids }) => {
+    const page = await open(390, { hash: `#/c/${ids.main}`, savedPageBridge: true });
+    await keptChat(page, ids.main, { hold: false });
+    // A proxy in front of a Host that isn't running: a 502 for everything, so the connection settles on its cause while the copy shows.
+    let refusing = true;
+    await page.route("**/api/**", route => refusing ? route.fulfill({ status: 502, contentType: "text/plain", body: "Bad Gateway" }) : route.continue());
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(8_000);
+    expect(await awayReports(page)).toEqual([]);
+    await until(async () => (await awayReports(page)).length > 0, "told once the opening stops waiting", 8_000);
+    const told = await awayReports(page);
+    expect(["waiting", "reconnecting", "unreachable"]).toContain(told.at(-1)!);
+    // The Host answers (everything held a moment, nothing dropped), and the settings read after it fails once: the away chat still hears it's connected.
+    refusing = false;
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let failSettings = true;
+    await page.route("**/api/**", async route => {
+      await held;
+      if (failSettings && new URL(route.request().url()).pathname === "/api/settings") { failSettings = false; await route.fulfill({ status: 500, json: { error: "Settings failed" } }); return; }
+      await route.continue().catch(() => {});
+    });
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(1_000);
+    expect(await awayReports(page)).toEqual([]);
+    release();
+    await until(async () => (await awayReports(page)).length > 0, "told connected once the Host answers", 10_000);
+    // (Told again when the agent's name is known: the same phase.)
+    expect([...new Set(await awayReports(page))]).toEqual(["connected"]);
+    await page.context().close();
+  });
+}, 150_000);
+
+test("App shell FO-17c (decision 0105, 1c) the app leaving the foreground: openoxKeepCopy() writes what the copy doesn't have yet at once, with fast opening; without it, nothing", async () => {
+  for (const fast of [true, false]) {
+    await savedOpeningFixture(async ({ open, ids, say }) => {
+      const page = await open(390, { hash: `#/c/${ids.main}` });
+      await keptChat(page, ids.main, { hold: false });
+      // A reply the page has read, which its next timed write (every 30 s) would keep.
+      const text = `Reply ${fast ? 31 : 32}.`;
+      await say(ids.main, `Long reply ${fast ? 31 : 32} x1`);
+      await page.getByText(text).first().waitFor({ timeout: 15_000 });
+      await Bun.sleep(500);
+      expect((await storedCopy(page, text))!.inPlain).toBe(false);
+      const kept = await page.evaluate(() => (window as unknown as { openoxKeepCopy(): Promise<boolean> }).openoxKeepCopy());
+      expect([fast, kept, (await storedCopy(page, text))!.inPlain]).toEqual([fast, fast, fast]);
+      await page.context().close();
+    }, { fast });
+  }
+}, 150_000);
 
 test("App shell OC-04 (decision 0081) the copy keeps the chats opened last, each with its newest messages; over the size cap the chats go first", async () => {
   await offlineFixture(true, async ({ open, ids }) => {
