@@ -4156,7 +4156,7 @@ test("App shell CS-14 without a Computer page the pill opens a sheet with the sa
 }, 90_000);
 
 test("App shell CS-15 connected, a change that fails on the way says it didn't go through and a failed read says nothing; away, a change says once why, with Details to the Computer tab, and no page shows raw error text", async () => {
-  await fixture(true, async ({ open, ids, origin, stopHost }) => {
+  await fixture(true, async ({ open, ids, origin, host, stopHost }) => {
     const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
     await page.getByTestId("composer-input").waitFor();
     await page.waitForTimeout(1_000);
@@ -4186,7 +4186,8 @@ test("App shell CS-15 connected, a change that fails on the way says it didn't g
     // A read lost the same way: nothing.
     let settingsDropped = 0;
     await page.route(`${origin}/api/settings`, async route => { if (!settingsDropped++) { await route.abort("failed"); return; } await route.continue(); });
-    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    // (The settings read again after a change to them: with a change log, coming back into view no longer reads them, decision 0105.)
+    host.emit({ type: "settings" });
     await page.waitForTimeout(2_500);
     expect(settingsDropped).toBeGreaterThan(0);
     expect(await page.locator('[data-testid^="toast-"]').count()).toBe(0);
@@ -7171,3 +7172,323 @@ test("App shell WR-70/71/73/74/76/77 (decision 0085): a computer's page in the i
     await page.context().close();
   });
 }, 240_000);
+
+// Decision 0105, step 2 (2a): the change log, so a page that lost its stream reads again only what changed.
+async function changeFeedFixture(on: boolean, work: (fixture: Fixture) => Promise<void>) {
+  const prior = process.env.OPENOX_CHANGE_FEED;
+  if (on) process.env.OPENOX_CHANGE_FEED = "1"; else delete process.env.OPENOX_CHANGE_FEED;
+  try { await fixture(true, work); }
+  finally { if (prior === undefined) delete process.env.OPENOX_CHANGE_FEED; else process.env.OPENOX_CHANGE_FEED = prior; }
+}
+type Dropped = { reads: string[]; streams: string[] };
+/** The page's stream dropped (the browser offline) while `meanwhile` changes the Host, then back: the reads the page made once back, and the number each
+ * new stream asked what changed since ("" without one). */
+async function dropAndReturn(page: Page, meanwhile: () => Promise<void>, { offline = 1_000, after = 3_000 } = {}): Promise<Dropped> {
+  await page.context().setOffline(true);
+  await page.waitForTimeout(offline);
+  await meanwhile();
+  const reads: string[] = [], streams: string[] = [];
+  const listen = (request: { url(): string; method(): string }) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/events") streams.push(url.searchParams.get("since") ?? "");
+    else if (url.pathname.startsWith("/api/") && request.method() === "GET") reads.push(`${url.pathname}${url.search}`);
+  };
+  page.on("request", listen);
+  await page.context().setOffline(false);
+  for (const deadline = Date.now() + 15_000; !streams.length && Date.now() < deadline;) await page.waitForTimeout(100);
+  await page.waitForTimeout(after);
+  page.off("request", listen);
+  return { reads, streams };
+}
+
+const pathOf = (read: string) => read.split("?")[0]!;
+/** What `refresh()` reads that a page catching up doesn't need unless it changed. */
+const wholeSet = ["/api/settings", "/api/conversations", "/api/conversations/main", "/api/skills"];
+
+test("App shell CF-06/07/10 (decision 0105, 2a) after a drop the page reads again only what changed, and its open chat: when nothing did, that chat and the Host's build; after a reply and a rename, the list too, not settings, Main chat or skills; with the gate off, refresh()'s whole set each time; what's typed stays", async () => {
+  const runs: Record<"on" | "off", Dropped[]> = { on: [], off: [] };
+  let opened = 0;
+  for (const on of [true, false]) await changeFeedFixture(on, async ({ open, say, api, ids }) => {
+    const [chat, other] = ids.sides as [number, number];
+    opened = chat;
+    const page = await open(390, { hash: `#/c/${chat}` });
+    await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "300"));
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(1_500);
+    await page.getByTestId("composer-input").fill("Typed before the drop");
+    const quiet = await dropAndReturn(page, async () => {});
+    const busy = await dropAndReturn(page, async () => {
+      await say(chat, "A reply while the phone was away");
+      expect((await api(`/api/conversations/${other}`, "PATCH", { title: "Renamed while away" })).status).toBe(200);
+    });
+    runs[on ? "on" : "off"] = [quiet, busy];
+    // Both ways the page ends up current, with what was being typed still there.
+    await page.getByText("A reply while the phone was away").waitFor({ timeout: 10_000 });
+    expect(await page.getByTestId("composer-input").inputValue()).toBe("Typed before the drop");
+    await page.getByTestId("app-menu-button").click();
+    await page.getByText("Renamed while away").first().waitFor({ timeout: 10_000 });
+    await page.context().close();
+  });
+  const [quietOn, busyOn] = runs.on as [Dropped, Dropped], [quietOff, busyOff] = runs.off as [Dropped, Dropped];
+  // The stream asks what changed since the page's number; without the gate it has none.
+  expect([...quietOn.streams, ...busyOn.streams].every(since => /^[0-9a-f-]{36}\.\d+$/.test(since))).toBe(true);
+  expect([...quietOff.streams, ...busyOff.streams].every(since => since === "")).toBe(true);
+  // CF-06: nothing changed, nothing read but the open chat, the Host's build and what the connection's return reads with the gate off too.
+  // (The Spaces in the sidebar are read again if their read went unanswered during the drop.)
+  expect(quietOn.reads.map(pathOf).filter(path => !["/api/health", "/api/identity", "/api/notifications", "/api/spaces/navigation", `/api/conversations/${opened}`].includes(path))).toEqual([]);
+  for (const path of wholeSet) expect([path, quietOff.reads.map(pathOf).includes(path)]).toEqual([path, true]);
+  // CF-07: the changed chat and the list, nothing of refresh()'s that didn't change.
+  const busyPaths = busyOn.reads.map(pathOf);
+  expect(busyPaths).toEqual(expect.arrayContaining([`/api/conversations/${opened}`, "/api/conversations"]));
+  for (const path of ["/api/settings", "/api/conversations/main", "/api/skills", "/api/spaces/navigation"]) expect([path, busyPaths.includes(path)]).toEqual([path, false]);
+  // CF-10: fewer reads both times than refresh()'s.
+  expect([quietOn.reads.length < quietOff.reads.length, busyOn.reads.length < busyOff.reads.length]).toEqual([true, true]);
+}, 240_000);
+
+test("App shell CF-07b (decision 0105, 2a) a page left on Goals or the Computer page reads its own page again after a drop, and the other only when that one is open", async () => {
+  await changeFeedFixture(true, async ({ open, host }) => {
+    const page = await open(390, { hash: "#/goals" });
+    await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "300"));
+    await page.reload();
+    await page.waitForTimeout(2_000);
+    const quiet = await dropAndReturn(page, async () => {});
+    expect(quiet.reads.map(pathOf).some(path => path.startsWith("/api/goals"))).toBe(true);
+    expect(quiet.reads.map(pathOf).filter(path => path.startsWith("/api/computer") || wholeSet.includes(path))).toEqual([]);
+    await page.evaluate(() => { location.hash = "#/computer"; });
+    await page.waitForTimeout(2_000);
+    // Goals changed, but its page isn't open: only the open page is read.
+    const computer = await dropAndReturn(page, async () => { host.emit({ type: "goals" }); host.emit({ type: "computer" }); });
+    expect(computer.reads.map(pathOf).some(path => path.startsWith("/api/computer"))).toBe(true);
+    expect(computer.reads.map(pathOf).filter(path => path.startsWith("/api/goals") || wholeSet.includes(path))).toEqual([]);
+  });
+}, 180_000);
+
+test("App shell CF-08 (decision 0105, 2a) a drop again before the number settles asks with the earlier number, so the change is read again; once settled it moves on", async () => {
+  await changeFeedFixture(true, async ({ open, say, ids }) => {
+    const chat = ids.sides[0]!;
+    const page = await open(390, { hash: `#/c/${chat}` });
+    await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "3000"));
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(4_000);
+    const first = await dropAndReturn(page, async () => { await say(chat, "Said during the first drop"); }, { after: 400 });
+    // Away longer than the wait: a number not yet settled when the stream dropped never settles.
+    const again = await dropAndReturn(page, async () => {}, { offline: 4_000, after: 2_000 });
+    // The number didn't move: the same changes come again (the chat's, so the list is read again).
+    expect(again.streams[0]).toBe(first.streams[0]);
+    expect(again.reads.map(pathOf)).toContain("/api/conversations");
+    await page.getByText("Said during the first drop").waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(5_000);
+    const settled = await dropAndReturn(page, async () => {});
+    const seq = (since: string) => Number(since.split(".")[1]);
+    expect(seq(settled.streams[0]!)).toBeGreaterThan(seq(first.streams[0]!));
+    expect(settled.reads.map(pathOf)).not.toContain("/api/conversations");
+    // A read the catch-up makes that the Host doesn't answer keeps the number too: the next return asks with it again.
+    let unanswered = false;
+    await page.route(url => new URL(url).pathname === "/api/conversations", route => {
+      if (!unanswered) { unanswered = true; return route.abort("failed"); }
+      return route.continue();
+    });
+    const failing = await dropAndReturn(page, async () => { await say(chat, "Said while the list fails"); }, { after: 4_000 });
+    expect(unanswered).toBe(true);
+    const retried = await dropAndReturn(page, async () => {});
+    expect(retried.streams[0]).toBe(failing.streams[0]);
+    expect(retried.reads.map(pathOf)).toContain("/api/conversations");
+    // So does one the Host turns away while a content operation (an export) holds the workspace.
+    await page.waitForTimeout(5_000);
+    let held = false;
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.route(url => new URL(url).pathname === "/api/conversations", route => {
+      if (!held) { held = true; return route.fulfill({ status: 409, json: { error: "A content operation holds this workspace." } }); }
+      return route.continue();
+    });
+    const holding = await dropAndReturn(page, async () => { await say(chat, "Said during an export"); }, { after: 4_000 });
+    expect(held).toBe(true);
+    const after = await dropAndReturn(page, async () => {});
+    expect(after.streams[0]).toBe(holding.streams[0]);
+    expect(after.reads.map(pathOf)).toContain("/api/conversations");
+  });
+}, 180_000);
+
+test("App shell CF-09 (decision 0105, 2a) a log that can't vouch for the page's number (the Host started a new one) reads everything, as without the gate", async () => {
+  await changeFeedFixture(true, async ({ open, host, ids }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
+    await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "300"));
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(1_500);
+    const restarted = await dropAndReturn(page, async () => { host.changeLog!.reset(); });
+    for (const path of wholeSet) expect([path, restarted.reads.map(pathOf).includes(path)]).toEqual([path, true]);
+    // The number from the new log is settled for the next drop.
+    await page.waitForTimeout(1_000);
+    const next = await dropAndReturn(page, async () => {});
+    expect(next.streams[0]!.split(".")[0]).toBe(host.changeLog!.current.log);
+  });
+}, 180_000);
+
+test("App shell CF-11 (decision 0105, 2a) a reply between the start's reads and its stream connecting shows once the stream connects; a stream that replaces one the page still thought was up hears what changed, or reads everything when the log can't say", async () => {
+  await changeFeedFixture(true, async ({ open, say, ids, host }) => {
+    const chat = ids.sides[0]!;
+    const page = await open(390, { hash: `#/c/${chat}` });
+    // Nothing settles in this test: each stream asks with the start's number.
+    await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "600000"));
+    let release = () => {}, held = false;
+    await page.route("**/api/events*", async route => {
+      if (!held) { held = true; await new Promise<void>(resolve => { release = resolve; }); }
+      await route.continue().catch(() => {});
+    });
+    await page.reload();
+    for (const deadline = Date.now() + 15_000; !held && Date.now() < deadline;) await page.waitForTimeout(50);
+    expect(held).toBe(true);
+    // The start has read the chat; its stream isn't connected yet when a reply comes.
+    await say(chat, "Said before the stream connected");
+    const first: string[] = [];
+    const listen = (request: { url(): string; method(): string }) => { const url = new URL(request.url()); if (url.pathname.startsWith("/api/") && request.method() === "GET") first.push(url.pathname); };
+    page.on("request", listen);
+    release();
+    await page.getByText("Said before the stream connected").waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(1_000);
+    page.off("request", listen);
+    // By difference: the chat, not everything.
+    for (const path of ["/api/settings", "/api/conversations/main", "/api/skills"]) expect([path, first.includes(path)]).toEqual([path, false]);
+    // A new stream while the page still thinks the old one is up (as when it comes back into view after a long time): what changed since the number.
+    const reads: string[] = [];
+    page.on("request", request => { const url = new URL(request.url()); if (url.pathname.startsWith("/api/") && url.pathname !== "/api/events" && request.method() === "GET") reads.push(url.pathname); });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.waitForTimeout(2_500);
+    expect(reads).toContain(`/api/conversations/${chat}`);
+    for (const path of wholeSet.filter(path => path !== "/api/conversations")) expect([path, reads.includes(path)]).toEqual([path, false]);
+    // The log started again (the Host died meanwhile): everything is read.
+    reads.length = 0;
+    host.changeLog!.reset();
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.waitForTimeout(2_500);
+    for (const path of wholeSet) expect([path, reads.includes(path)]).toEqual([path, true]);
+  });
+}, 180_000);
+
+test("App shell CF-12 (decision 0105, 2a) a chat opened while the Host was away is read once it's back, even with nothing changed; a start whose read went unanswered reads everything on its first stream, a clean start only what changed", async () => {
+  await changeFeedFixture(true, async ({ open, api, ids }) => {
+    const [chatA, chatB] = ids.sides as [number, number];
+    const page = await open(390, { hash: `#/c/${chatA}` });
+    await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "300"));
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    // The other chat, read once, then renamed while this one is open (nothing unread): the page's number moves past it, and the other chat's view it
+    // keeps is older.
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, chatB);
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(800);
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, chatA);
+    await page.waitForTimeout(800);
+    expect((await api(`/api/conversations/${chatB}`, "PATCH", { title: "Renamed while connected" })).status).toBe(200);
+    await page.waitForTimeout(1_500);
+    // Opened while away, it shows what was kept; once back it's read again, though nothing changed while away.
+    const back = await dropAndReturn(page, async () => {
+      await page.evaluate(id => { location.hash = `#/c/${id}`; }, chatB);
+      await page.waitForTimeout(1_000);
+    });
+    expect(back.reads.map(pathOf)).toContain(`/api/conversations/${chatB}`);
+    // Starts: the settings read once by a clean one, and again by one whose chat list went unanswered.
+    for (const fail of [false, true]) {
+      let failed = false;
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.route(url => new URL(url).pathname === "/api/conversations", route => {
+        if (fail && !failed) { failed = true; return route.abort("failed"); }
+        return route.continue();
+      });
+      const settings: string[] = [];
+      const listen = (request: { url(): string }) => { if (new URL(request.url()).pathname === "/api/settings") settings.push(request.url()); };
+      page.on("request", listen);
+      await page.reload();
+      await page.getByTestId("composer-input").waitFor();
+      await page.waitForTimeout(3_000);
+      page.off("request", listen);
+      expect([fail, failed, settings.length]).toEqual([fail, fail, fail ? 2 : 1]);
+    }
+  });
+}, 180_000);
+
+
+test("App shell CF-13 (decision 0105, 2a) an unanswered read the page has a loader for is read again on return without reading everything, any other makes the return read everything; coming back into view reads nothing with the change log, refresh() without it", async () => {
+  await changeFeedFixture(true, async ({ open, ids }) => {
+    const chat = ids.sides[0]!;
+    const page = await open(390, { hash: `#/c/${chat}` });
+    await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "300"));
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(1_500);
+    // The sidebar's Spaces, read again as the page comes back into view, go unanswered once (no change behind it: only its loader reads it again).
+    let turnedAway = false;
+    await page.route(url => new URL(url).pathname === "/api/spaces/navigation", route => {
+      if (!turnedAway) { turnedAway = true; return route.fulfill({ status: 503, json: { error: "Unavailable" } }); }
+      return route.continue();
+    });
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    for (const deadline = Date.now() + 5_000; !turnedAway && Date.now() < deadline;) await page.waitForTimeout(50);
+    expect(turnedAway).toBe(true);
+    const known = await dropAndReturn(page, async () => {});
+    expect(known.reads.map(pathOf)).toContain("/api/spaces/navigation");
+    expect(known.reads.map(pathOf).filter(path => wholeSet.includes(path))).toEqual([]);
+    // A page opened while away (Goals) has no loader of its own here: the return reads everything.
+    await page.waitForTimeout(1_000);
+    const unknown = await dropAndReturn(page, async () => { await page.evaluate(() => { location.hash = "#/goals"; }); await page.waitForTimeout(800); });
+    for (const path of wholeSet) expect([path, unknown.reads.map(pathOf).includes(path)]).toEqual([path, true]);
+  });
+  // Coming back into view: with the change log, only what depends on being in view (alerts held back, the Spaces); refresh() as before without it.
+  for (const on of [true, false]) await changeFeedFixture(on, async ({ open, ids }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(1_500);
+    const reads: string[] = [];
+    page.on("request", request => { const url = new URL(request.url()); if (url.pathname.startsWith("/api/") && request.method() === "GET") reads.push(url.pathname); });
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForTimeout(1_500);
+    expect([on, reads.includes("/api/settings"), reads.includes("/api/notifications"), reads.includes("/api/spaces/navigation")]).toEqual([on, !on, true, true]);
+  });
+}, 240_000);
+
+test("App shell CF-14 (decision 0105, 2a) catching up after a drop reads the computer's readiness again (it isn't a numbered change)", async () => {
+  await alwaysOnFixture(true, async ({ open, ids }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}`, phone: true });
+    await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "300"));
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(1_500);
+    const back = await dropAndReturn(page, async () => {});
+    expect(back.streams.every(since => /^[0-9a-f-]{36}\.\d+$/.test(since))).toBe(true);
+    expect(back.reads.map(pathOf)).toContain("/api/computer/readiness");
+    expect(back.reads.map(pathOf).filter(path => ["/api/settings", "/api/conversations/main", "/api/skills"].includes(path))).toEqual([]);
+  }, { OPENOX_CHANGE_FEED: "1" });
+}, 120_000);
+
+test("App shell CF-15 (decision 0105, 2a) a Host that stops and starts again: the stream errors and the session check goes unanswered (only a check), and the return still catches up by difference; what changed meanwhile is read by the listener its event would have run", async () => {
+  await changeFeedFixture(true, async ({ open, ids, host, stopHost, startHost }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}` });
+    await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "300"));
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForTimeout(1_500);
+    const asked: string[] = [], reads: string[] = [];
+    page.on("request", request => {
+      const url = new URL(request.url());
+      if (url.pathname === "/api/session") asked.push(url.pathname);
+      if (url.pathname.startsWith("/api/") && url.pathname !== "/api/events" && request.method() === "GET") reads.push(url.pathname);
+    });
+    stopHost();
+    for (const deadline = Date.now() + 15_000; !asked.length && Date.now() < deadline;) await page.waitForTimeout(100);
+    expect(asked.length).toBeGreaterThan(0);
+    await page.waitForTimeout(500);
+    // Changed while the Host's server is down (the browser's offline mode keeps a stream it already has, this doesn't): skills, which nothing else reads on
+    // return.
+    host.emit({ type: "skills" });
+    reads.length = 0;
+    await startHost();
+    await page.getByTestId("composer-input").waitFor();
+    for (const deadline = Date.now() + 20_000; !reads.length && Date.now() < deadline;) await page.waitForTimeout(100);
+    await page.waitForTimeout(3_000);
+    expect(reads.filter(path => ["/api/settings", "/api/conversations/main"].includes(path))).toEqual([]);
+    expect(reads).toContain("/api/skills");
+  });
+}, 120_000);

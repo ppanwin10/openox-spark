@@ -12,7 +12,7 @@ import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-v
 import { hostText, locale, spacedLatin, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { failedMethod, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
-import { actionSheet, buildNamed, hostUpdate, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
+import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
@@ -1857,11 +1857,95 @@ function waitingBubble(item: { id: string; text: string; files: string[] }, chat
   return element;
 }
 
+/** Decision 0105, step 2 (2a): the change log's number this page has caught up to. A new stream asks what changed since it, and `ready` brings that (or
+ * says to read everything). It moves only once what followed was read and the stream stayed up a while, so a drop meanwhile skips nothing. */
+type Feed = { log: string; seq: number; changed?: [string, number][]; reload?: true };
+let feedCursor: { log: string; seq: number } | undefined;
+/** Moves on with each stream opened and each that fails: a number waits for the stream that brought it to stay up. */
+let feedStream = 0;
+/** The Host's unanswered reads (`missedReads()`) when what the number vouches for began to be read: one more since, and it doesn't move. */
+let feedMissed = 0;
+/** The open stream's log, whether what its `ready` brought has been read (so it vouches for its number), and the changes heard on it since, with when. */
+let feedState: { stream: number; log: string; vouched: boolean; heard: { seq: number; at: number }[] } | undefined;
+/** The events the Host numbers: each one heard moves the number on once it has settled. */
+const numberedEvents = ["conversation", "commands", "settings", "devices", "skills", "pages", "services", "repositories", "secrets", "schedules", "todos", "goals",
+  "library", "identity", "approvalHistory", "computer", "discovery", "notifications", "review", "watches"];
+function feedWait() {
+  // Tests can only shorten it.
+  try { return Math.min(15_000, Number(sessionStorage.getItem("ox.feedSettle")) || 15_000); } catch { return 15_000; }
+}
+/** Changes heard on a stream whose `ready` was read count once they've settled: their own reads have had time, with the stream up all along. */
+function feedPromote() {
+  const current = feedState;
+  if (!current || current.stream !== feedStream || !current.vouched || feedCursor?.log !== current.log || missedReads() !== feedMissed) return;
+  const ripe = Date.now() - feedWait();
+  for (const item of current.heard) if (item.at <= ripe && item.seq > feedCursor.seq) feedCursor = { log: current.log, seq: item.seq };
+  current.heard = current.heard.filter(item => item.at > ripe);
+}
+function feedSettled(cursor: { log: string; seq: number }, stream: number) {
+  setTimeout(() => {
+    if (stream !== feedStream || feedState?.stream !== stream || feedState.log !== cursor.log || missedReads() !== feedMissed) return;
+    feedCursor = { log: cursor.log, seq: cursor.seq };
+    feedState.vouched = true;
+    feedPromote();
+  }, feedWait());
+}
+function feedHeard(event: Event) {
+  const current = feedState, match = /^([0-9a-f-]{36})\.(\d{1,15})$/.exec((event as MessageEvent).lastEventId ?? "");
+  if (!current || !match || match[1] !== current.log || current.stream !== feedStream) return;
+  current.heard.push({ seq: Number(match[2]), at: Date.now() });
+  setTimeout(feedPromote, feedWait() + 50);
+}
+/** Decision 0105 (2a): reads the Host didn't answer since what the number vouches for began to be read, each read again by its own loader where the page
+ * knows one (those a drop makes by itself); any other means `refresh()`. */
+const missedReloads: [RegExp, () => void][] = [
+  [/^\/api\/identity$/, () => refreshMuseAgent()],
+  [/^\/api\/spaces\/navigation$/, () => refreshPins()],
+  [/^\/api\/(?:notifications(?:\?summary=1)?|review\?summary=1|watches\?summary=1)$/, () => void loadPersonalState().catch(() => {})],
+  [/^\/api\/computer\/readiness$/, () => void loadReadiness()],
+  // The open chat, with its notices, is read again with the route; another chat's view isn't shown.
+  [/^\/api\/conversations\/\d+$/, () => {}],
+  [/^\/api\/notifications\?conversationId=\d+$/, () => {}],
+];
+function reloadsFor(paths: string[]) {
+  const runs = new Set<() => void>();
+  for (const path of paths) {
+    const known = missedReloads.find(([pattern]) => pattern.test(path));
+    if (!known) return undefined;
+    runs.add(known[1]);
+  }
+  return [...runs];
+}
+/** Decision 0105 (2a): what changed while the page wasn't listening is read again by the listeners its events would have run, and nothing else is. */
+function catchUp(source: EventSource, changed: [string, number][], build: boolean) {
+  for (const [key] of changed) {
+    const at = key.indexOf(":"), type = at < 0 ? key : key.slice(0, at), id = at < 0 ? undefined : Number(key.slice(at + 1));
+    if (!/^[A-Za-z]{1,40}$/.test(type)) continue;
+    const data = type === "conversation" ? { type, id } : type === "commands" ? { type, conversationId: id } : { type };
+    source.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) }));
+  }
+  // An update of the Host changes nothing in the workspace: its build is asked, as when the page comes back into view (0060).
+  if (build && buildNamed()) void fetch("/api/health", { credentials: "same-origin" }).then(response => noteHostBuild(response), () => {});
+}
+
 function connectEvents() {
   events?.close();
   streamOpened = Date.now();
-  events = new EventSource(`/api/events?tab=${presenceTab}&visible=${document.visibilityState === "visible" ? 1 : 0}`);
-  events.addEventListener("ready", () => {
+  feedStream++;
+  const since = feedCursor ? `&since=${encodeURIComponent(`${feedCursor.log}.${feedCursor.seq}`)}` : "";
+  events = new EventSource(`/api/events?tab=${presenceTab}&visible=${document.visibilityState === "visible" ? 1 : 0}${since}`);
+  const source = events;
+  events.addEventListener("ready", event => {
+    const stream = feedStream;
+    let feed: Feed | undefined;
+    try { feed = (JSON.parse((event as MessageEvent).data) as { feed?: Feed }).feed; } catch {}
+    const first = !feedState;
+    feedState = feed ? { stream, log: feed.log, vouched: false, heard: [] } : undefined;
+    // Reads the Host didn't answer since the number's reads began are read again (one answered from what was kept may be older); one the page has no
+    // loader for means reading everything. What follows is measured from here.
+    const missed = reloadsFor(missedSince(feedMissed));
+    feedMissed = missedReads();
+    const changed = feed?.changed && feedCursor?.log === feed.log && missed ? feed.changed : undefined;
     // Decision 0081: the Host answers again: the live workspace replaces the copy.
     if (offlineStart()) { goLive(); return; }
     // Decision 0105: the Host answered while the page showed this device's copy (or waited for it after): everything is read again in place (state.online
@@ -1878,13 +1962,23 @@ function connectEvents() {
     // and nothing is read again for it (a read finishing after the wipe would keep the copy again).
     if (!state.online && fromPreview) {
       state.online = true; renderOffline();
-      void checkSession().then(() => { if (state.paired && !leavingForLive) void refresh().then(() => { afterPreview(); if (appShell()) void flushQueue(); }); });
+      void checkSession().then(() => { if (state.paired && !leavingForLive) void refresh().then(() => { afterPreview(); if (appShell()) void flushQueue(); if (feed) feedSettled(feed, stream); }); });
     }
-    else if (!state.online) { state.online = true; renderOffline(); void refresh().then(() => { if (appShell()) void flushQueue(); }); }
+    else if (!state.online) {
+      state.online = true; renderOffline();
+      // Decision 0105 (2a): only what changed while the stream was down is read again, and the open chat or page (it may show what was kept, or nothing).
+      // The computer's readiness isn't a numbered change (it comes with the Host's own events): it's read again too (0080).
+      if (changed) { catchUp(source, changed, true); for (const run of missed!) run(); void reloadRoute(); if (alwaysOn()) void loadReadiness(); if (appShell()) void flushQueue(); feedSettled(feed!, stream); }
+      else void refresh().then(() => { if (appShell()) void flushQueue(); if (feed) feedSettled(feed, stream); });
+    }
     else {
       if (chatAttention()) scheduleView(); if (appShell()) void flushQueue();
       // Decision 0080: a change between the page's first read and its stream starting isn't missed (after a drop, refresh() above reads it again).
       if (alwaysOn()) void loadReadiness();
+      // Decision 0105 (2a): the first stream brings what changed after the start's session, which its reads might have missed; one that replaced a stream
+      // the page still thought was up brings what changed meanwhile, or the page reads everything when the log can't say.
+      if (changed) { catchUp(source, changed, !first); for (const run of missed!) run(); if (!first) void reloadRoute(); feedSettled(feed!, stream); }
+      else if (feed) void refresh().then(() => feedSettled(feed, stream));
     }
   });
   events.addEventListener("conversation", event => {
@@ -1959,7 +2053,9 @@ function connectEvents() {
     monitor.heard();
     monitor.hostEvent({ ...value.power !== undefined ? { power: value.power } : {}, ...value.closing ? { closing: true } : {} });
   });
+  for (const name of numberedEvents) events.addEventListener(name, feedHeard);
   events.onerror = () => {
+    feedStream++;
     attentionEpoch++;
     monitor.lost();
     if (state.online) { state.online = false; renderOffline(); }
@@ -2058,7 +2154,8 @@ function renderNoCopy() {
 
 async function checkSession() {
   try {
-    const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; nativeApps?: boolean }>("/api/session");
+    // Decision 0105 (2a): a check, often made while the stream is down; it doesn't count as a read the page holds.
+    const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; nativeApps?: boolean }>("/api/session", { probe: true });
     document.documentElement.toggleAttribute("data-reach-steps", session.nativeApps === true);
     if (!session.paired) {
       // Decision 0081: revoked or signed out (here or in another tab), this device keeps nothing of the Host.
@@ -2075,6 +2172,11 @@ async function refresh() {
   if (museMode()) { void loadPinnedSpaces(); refreshLibrary(); refreshDiscovery(); }
   refreshSchedules();
   refreshSkills();
+  await reloadRoute();
+}
+
+/** The open chat or page, read again. */
+async function reloadRoute() {
   if (state.route.name === "chat") await loadView();
   // Decision 0063: the Connectors page keeps its place and any connection being set up (a rebuild would cancel it); its directory reads itself again.
   else if (state.route.name === "connectors" && connectorsPage?.element.isConnected && connectorsPageAvailable()) connectorsPage.directory.refresh();
@@ -5605,7 +5707,8 @@ async function start() {
       throw new LocalWorkspaceError(error);
     }
   }
-  const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; hostConsole?: boolean; nativeApps?: boolean; readOnly?: ReadOnly }>("/api/session").catch(error => {
+  const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; hostConsole?: boolean; nativeApps?: boolean; readOnly?: ReadOnly;
+    changes?: { log: string; seq: number } }>("/api/session").catch(error => {
     if (local) throw new LocalWorkspaceError(error);
     throw error;
   });
@@ -5620,6 +5723,10 @@ async function start() {
   if (!session.paired) { void forgetHost(); renderPairing(); return; }
   linkedCode = "";
   state.deviceID = session.device?.id ?? "";
+  // Decision 0105 (2a): everything the start reads comes after this session, so the first stream asks what changed since its number (a session from the
+  // copy is old: that start reads everything again once the Host answers).
+  feedCursor = !previewing && !offlineStart() ? session.changes : undefined;
+  feedMissed = missedReads();
   const file = fileLocation();
   if (file !== null) history.replaceState(null, "", "#/");
   state.route = parseRoute();
@@ -5850,7 +5957,13 @@ let guardTouches: (on: boolean) => void = () => {};
 document.addEventListener("visibilitychange", () => {
   attentionEpoch++;
   reportPresence();
-  if (document.visibilityState === "visible" && state.paired) { void refresh(); if (museMode()) refreshPins(); }
+  // Decision 0105 (2a): with the change log, the stream stands for the rest (one still up has brought every change, one that isn't is replaced and catches
+  // up); what depends on being in view is read: alerts held back while hidden, and the Spaces, whose dates decide which show.
+  if (document.visibilityState === "visible" && state.paired) {
+    if (appShell() && feedState) void loadPersonalState().catch(failed);
+    else void refresh();
+    if (museMode()) refreshPins();
+  }
   else clearTimeout(visibilityTimer);
 });
 window.addEventListener("blur", () => { attentionEpoch++; });

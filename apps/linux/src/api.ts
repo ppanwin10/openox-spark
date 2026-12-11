@@ -236,12 +236,15 @@ function events(host: Host, request: Request, device: DeviceInfo, url: URL) {
       // Decision 0064: in the app shell the keep-alive is an event pages can hear, so a stream that went quiet (a Mac asleep, a half-open connection) is noticed.
       const ping = setInterval(() => send(appShellEnabled() ? "event: ping\ndata: {}\n\n" : ": keep-alive\n\n"), 20_000);
       const unsubscribe = host.subscribe(event => {
+        // Decision 0105 (2a): a numbered change carries its number as the stream's own event ID.
+        const { seq, ...data } = event;
+        const id = seq !== undefined && host.changeLog ? `id: ${host.changeLog.current.log}.${seq}\n` : "";
         if (event.type === "devices") {
           // Decision 0054: the Computer page keeps its list of devices current.
-          void host.devices.authenticate(token).then(current => { if (!current) close(); else if (computerPageEnabled()) send(`event: devices\ndata: {}\n\n`); });
+          void host.devices.authenticate(token).then(current => { if (!current) close(); else if (computerPageEnabled()) send(`${id}event: devices\ndata: {}\n\n`); });
           return;
         }
-        send(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        send(`${id}event: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`);
       });
       const close = () => {
         if (!open) return;
@@ -253,7 +256,11 @@ function events(host: Host, request: Request, device: DeviceInfo, url: URL) {
       };
       stop = close;
       request.signal.addEventListener("abort", close, { once: true });
-      send(`retry: 3000\nevent: ready\ndata: ${JSON.stringify({ device: device.id })}\n\n`);
+      // Decision 0105 (2a): what changed since the number the page caught up to, or that it reads everything.
+      const since = /^([0-9a-f-]{36})\.(\d{1,15})$/.exec(url.searchParams.get("since") ?? "");
+      host.changeLog?.contentEpoch(host.contentEpoch);
+      const feed = host.changeLog?.since(since?.[1], since ? Number(since[2]) : undefined);
+      send(`retry: 3000\nevent: ready\ndata: ${JSON.stringify({ device: device.id, ...feed ? { feed } : {} })}\n\n`);
     },
     cancel() { stop(); },
   });
@@ -861,9 +868,12 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       // Decision 0042: on the Host's own workspace address, the pairing page can offer "Open on this Mac".
       const localEntry = !device && localHostEntryEnabled() && !!host.localWorkspaceOrigin && connectionOrigin(request) === host.localWorkspaceOrigin;
       const hostConsole = device?.id === localDeviceID && localHostEntryEnabled() && !!host.localConsoleLink;
+      host.changeLog?.contentEpoch(host.contentEpoch);
       return json({ paired: !!device, device: device ?? null, host: { id: host.hostID, version: host.version, connectionId: host.settings.profile.id }, profile: device ? host.settings.profile : null,
         ...(localEntry ? { localEntry } : {}), ...(hostConsole ? { hostConsole } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}),
-        ...(host.readOnly ? { readOnly: host.readOnly } : {}) });
+        ...(host.readOnly ? { readOnly: host.readOnly } : {}),
+        // Decision 0105 (2a): the change log's number now, which the page's first reads (all after this one) can vouch for.
+        ...(device && host.changeLog ? { changes: host.changeLog.current } : {}) });
     }
     if (group === "local-entry") {
       const origin = host.localWorkspaceOrigin;

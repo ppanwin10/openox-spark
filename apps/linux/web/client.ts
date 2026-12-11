@@ -70,13 +70,30 @@ async function phoneBody(body: BodyInit | null | undefined, headers: Record<stri
   return body;
 }
 
+/** Decision 0105, step 2 (2a): reads the Host didn't answer (a network error, or any answer but OK or 404: a proxy's 502 while it restarts, a content
+ * operation's 409), including those answered from what this page or device kept instead, and which they were. The page's change-log number doesn't move
+ * past one, and a page coming back reads each again. A `probe` (the session's check while the stream is down) isn't counted. */
+let missed = 0;
+const missedPaths: string[] = [];
+function miss(path: string) {
+  missed++;
+  missedPaths.push(path);
+  if (missedPaths.length > 200) missedPaths.shift();
+}
+export const missedReads = () => missed;
+/** The reads missed since the count was `count` (`["*"]` when more were missed than are remembered). */
+export function missedSince(count: number) {
+  const since = missed - count;
+  return since > missedPaths.length ? ["*"] : missedPaths.slice(missedPaths.length - since);
+}
+
 /** Decision 0105: with the Host's fast opening, chat views are asked for without the messages list the page never reads. */
 let lighterViews = false, sessionFromCopy = false;
 export const setLighterViews = (on: boolean) => { lighterViews = on; };
 const chatViewPath = /^\/api\/conversations\/\d+$/;
 
-export async function api<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
-  const { json, ...rest } = init, method = (init.method ?? "GET").toUpperCase();
+export async function api<T>(path: string, init: RequestInit & { json?: unknown; probe?: boolean } = {}): Promise<T> {
+  const { json, probe, ...rest } = init, method = (init.method ?? "GET").toUpperCase();
   if (copy?.offline()) {
     // An offline start: what was read before comes from the copy. A change needs the Host; a read this device never made fails like one the Host didn't answer.
     if (method !== "GET") throw new HostAwayError();
@@ -111,12 +128,14 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
     ...(json === undefined ? {} : { "content-type": "application/json" }), ...rest.headers as Record<string, string> | undefined };
   const sent = json === undefined ? await phoneBody(rest.body, headers) : JSON.stringify(json);
   const response = await fetch(path, { ...rest, credentials: "same-origin", headers, body: sent }).catch((error: unknown) => {
+    if (method === "GET" && !probe) miss(path);
     if ((keep && lastReads.has(path) || copied) && isNetworkError(error)) return null;
     if (typeof error === "object" && error) failedMethods.set(error, method);
     throw error;
   });
   if (!response) return keep && lastReads.has(path) ? recalled<T>(path) : structuredClone(copy!.replay(path)) as T;
   noteBuild(response.headers.get("x-openox-web"));
+  if (method === "GET" && !response.ok && response.status !== 404 && !probe) miss(path);
   const body = await response.json().catch(() => ({})) as { error?: string; code?: string };
   if (response.status === 401) { lastReads.clear(); unauthorized(); }
   // A proxy in front of a Host that isn't running (Tailscale Serve) answers 502–504.

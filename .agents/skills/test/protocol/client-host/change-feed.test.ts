@@ -1,0 +1,290 @@
+import { afterAll, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ChangeLog } from "../../../../../apps/linux/src/change-log";
+import { Host } from "../../../../../apps/linux/src/host";
+import { startServer } from "../../../../../apps/linux/src/server";
+
+// Decision 0105, step 2, slice 2a (CF-01…CF-05): with OPENOX_CHANGE_FEED the Host numbers every change in the workspace as its event is sent, keeps the
+// number of each thing's latest change for 30 days across restarts, and tells a stream that connects with a number what changed since (or to read
+// everything). With the gate off nothing changes.
+const keys = ["OPENOX_CHANGE_FEED", "OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_MUSE_APP_SHELL"];
+const saved = keys.map(key => [key, process.env[key]] as const);
+afterAll(() => saved.forEach(([key, value]) => { if (value === undefined) delete process.env[key]; else process.env[key] = value; }));
+
+type Sent = { id?: string; event: string; data: Record<string, unknown> };
+type Stream = { sent: Sent[]; until(check: (sent: Sent[]) => boolean, what: string): Promise<void>; ready(): Promise<Record<string, unknown>>; close(): void };
+type Fixture = { host: Host; data: string; origin: string; token: string; api(path: string, method?: string, body?: unknown): Promise<Response>;
+  stream(since?: string): Promise<Stream>; chat(turns: number, id?: number, pause?: number): Promise<number> };
+
+async function open(data: string, on: boolean) {
+  for (const key of keys) process.env[key] = "1";
+  if (!on) delete process.env.OPENOX_CHANGE_FEED;
+  return Host.open({ data, hostID: "Change feed fixture", version: "fixture", quiet: true });
+}
+
+async function fixture(on: boolean, work: (fixture: Fixture) => Promise<void>, data?: string) {
+  const own = !data;
+  data ??= await mkdtemp(join(tmpdir(), "ox-change-feed-"));
+  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
+    const chunk = (value: object, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
+      choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
+    return new Response(chunk({ role: "assistant", content: "Noted." }, null) + chunk({}, "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+  } });
+  const host = await open(data, on);
+  const server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
+  const origin = `http://127.0.0.1:${server.port}`;
+  const streams: Stream[] = [];
+  try {
+    await host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"] });
+    const { token } = await host.devices.add("Fixture reader", "cli");
+    const api = (path: string, method = "GET", body?: unknown) => fetch(`${origin}${path}`, { method,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const stream = async (since?: string) => {
+      const abort = new AbortController();
+      const response = await fetch(`${origin}/api/events?tab=cf-${streams.length}&visible=1${since ? `&since=${encodeURIComponent(since)}` : ""}`,
+        { headers: { authorization: `Bearer ${token}` }, signal: abort.signal });
+      expect(response.status).toBe(200);
+      const sent: Sent[] = [], reader = response.body!.getReader(), decoder = new TextDecoder();
+      let buffer = "";
+      void (async () => {
+        for (;;) {
+          const { value, done } = await reader.read().catch(() => ({ value: undefined, done: true as const }));
+          if (done) return;
+          buffer += decoder.decode(value, { stream: true });
+          for (let at = buffer.indexOf("\n\n"); at >= 0; at = buffer.indexOf("\n\n")) {
+            const block = buffer.slice(0, at);
+            buffer = buffer.slice(at + 2);
+            const line = (name: string) => block.split("\n").find(row => row.startsWith(`${name}: `))?.slice(name.length + 2);
+            const event = line("event");
+            if (event) sent.push({ ...line("id") !== undefined ? { id: line("id") } : {}, event, data: JSON.parse(line("data") ?? "{}") });
+          }
+        }
+      })();
+      const until = async (check: (sent: Sent[]) => boolean, what: string) => {
+        for (const deadline = Date.now() + 10_000; !check(sent); await Bun.sleep(20)) if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}: ${JSON.stringify(sent)}`);
+      };
+      const opened: Stream = { sent, until, close: () => abort.abort(),
+        ready: async () => { await until(items => items.some(item => item.event === "ready"), "ready"); return sent.find(item => item.event === "ready")!.data; } };
+      streams.push(opened);
+      return opened;
+    };
+    const chat = async (turns: number, existing?: number, pause = 0) => {
+      const id = existing ?? ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+      for (let turn = 1; turn <= turns; turn++) {
+        expect((await api(`/api/conversations/${id}/messages`, "POST", { text: `Note ${turn}`, requestId: crypto.randomUUID() })).status).toBe(202);
+        for (const deadline = Date.now() + 30_000; ; await Bun.sleep(30)) {
+          const view = await (await api(`/api/conversations/${id}`)).json() as { busy: boolean; messages?: { role: string }[] };
+          if (!view.busy && view.messages?.at(-1)?.role === "assistant" && view.messages.filter(message => message.role === "user").length >= turn) break;
+          if (Date.now() > deadline) throw new Error("The chat turn did not finish");
+        }
+        await Bun.sleep(pause);
+      }
+      return id;
+    };
+    await work({ host, data, origin, token, api, stream, chat });
+  } finally {
+    for (const opened of streams) opened.close();
+    server.stop(true);
+    model.stop(true);
+    await host.close();
+    if (own) await rm(data, { recursive: true, force: true });
+  }
+}
+
+const numbered = (sent: Sent[]) => sent.filter(item => item.id !== undefined).map(item => ({ event: item.event, log: item.id!.split(".")[0], seq: Number(item.id!.split(".")[1]) }));
+
+test("Change feed CF-01 (decision 0105, 2a) without OPENOX_CHANGE_FEED: events carry no number, ready and the session say nothing of a log, and a log left by an earlier start is removed", async () => {
+  const data = await mkdtemp(join(tmpdir(), "ox-change-feed-"));
+  try {
+    await writeFile(join(data, "change-log.json"), JSON.stringify({ format: 1, profile: "x", log: crypto.randomUUID(), seq: 3, floor: 0, clean: true, keys: {} }));
+    await fixture(false, async ({ host, api, stream }) => {
+      expect(existsSync(join(data, "change-log.json"))).toBe(false);
+      expect(host.changeLog).toBeUndefined();
+      const session = await (await api("/api/session")).json() as Record<string, unknown>;
+      expect(session.paired).toBe(true);
+      expect("changes" in session).toBe(false);
+      const opened = await stream(`${crypto.randomUUID()}.1`);
+      expect(await opened.ready()).toEqual({ device: expect.any(String) });
+      host.emit({ type: "goals" });
+      await opened.until(sent => sent.some(item => item.event === "goals"), "the goals event");
+      expect(opened.sent.find(item => item.event === "goals")).toEqual({ event: "goals", data: { type: "goals" } });
+    }, data);
+  } finally { await rm(data, { recursive: true, force: true }); }
+});
+
+test("Change feed CF-02 (decision 0105, 2a) each change gets the next number as its event is sent; a chat changed many times keeps one entry; replies being written and the computer's power aren't numbered; a stream that connects with a number hears exactly what changed since", async () => {
+  await fixture(true, async ({ host, api, stream, chat }) => {
+    const session = await (await api("/api/session")).json() as { changes: { log: string; seq: number } };
+    expect(session.changes).toEqual({ log: expect.stringMatching(/^[0-9a-f-]{36}$/), seq: expect.any(Number) });
+    const first = await stream();
+    const ready = (await first.ready()).feed as { log: string; seq: number; reload?: true };
+    // No number yet: the page reads everything.
+    expect(ready).toEqual({ log: session.changes.log, seq: expect.any(Number), reload: true });
+    const start = ready.seq;
+    host.emit({ type: "goals" });
+    host.emit({ type: "host", closing: true });
+    host.emit({ type: "settings" });
+    // Turns apart, so the chat's events aren't sent as one (they're gathered for 100 ms).
+    const id = await chat(3, undefined, 250);
+    host.emit({ type: "schedules" });
+    host.emit({ type: "goals" });
+    await first.until(sent => sent.filter(item => item.event === "goals").length === 2, "both goals events");
+    const heard = numbered(first.sent);
+    // One number per change, in order, all in this log; the event's own data is as before.
+    expect(heard.map(item => item.seq)).toEqual(heard.map((_, index) => start + index + 1));
+    expect(new Set(heard.map(item => item.log))).toEqual(new Set([ready.log]));
+    expect(first.sent.find(item => item.event === "host")).toEqual({ event: "host", data: { type: "host", closing: true } });
+    expect(first.sent.filter(item => item.event === "stream").every(item => item.id === undefined)).toBe(true);
+    expect(first.sent.find(item => item.event === "settings")?.data).toEqual({ type: "settings" });
+    const chatNumbers = heard.filter(item => item.event === "conversation").map(item => item.seq);
+    expect(chatNumbers.length).toBeGreaterThan(1);
+    // What changed since the first ready: each thing once, with the number of its latest change, in number order.
+    const keyOf = (item: Sent) => item.event === "conversation" ? `conversation:${item.data.id}` : item.event === "commands" ? `commands:${item.data.conversationId}` : item.event;
+    const latest = new Map<string, number>();
+    for (const item of first.sent) if (item.id !== undefined) { latest.delete(keyOf(item)); latest.set(keyOf(item), Number(item.id.split(".")[1])); }
+    const second = await stream(`${ready.log}.${start}`);
+    const caughtUp = (await second.ready()).feed as { log: string; seq: number; changed: [string, number][] };
+    const last = heard.at(-1)!.seq;
+    expect(caughtUp).toEqual({ log: ready.log, seq: last, changed: [...latest] });
+    expect(caughtUp.changed.map(([key]) => key)).toEqual(expect.arrayContaining([`conversation:${id}`, "goals", "schedules", "settings"]));
+    expect(caughtUp.changed.filter(([key]) => key === `conversation:${id}`)).toEqual([[`conversation:${id}`, Math.max(...chatNumbers)]]);
+    expect(caughtUp.changed.find(([key]) => key === "goals")![1]).toBe(last);
+    expect(caughtUp.changed.map(([, seq]) => seq)).toEqual([...caughtUp.changed.map(([, seq]) => seq)].sort((a, b) => a - b));
+    // Since the latest number: nothing.
+    const third = await stream(`${ready.log}.${last}`);
+    expect(((await third.ready()).feed as { changed: unknown[] }).changed).toEqual([]);
+  });
+});
+
+test("Change feed CF-03 (decision 0105, 2a) another log's number, one ahead of the log, or no number reads everything; a reset starts a new log", async () => {
+  await fixture(true, async ({ host, stream }) => {
+    host.emit({ type: "goals" });
+    const current = host.changeLog!.current;
+    for (const since of [`${crypto.randomUUID()}.1`, `${current.log}.${current.seq + 5}`, "not-a-number", undefined]) {
+      const opened = await stream(since);
+      expect([since, (await opened.ready()).feed]).toEqual([since, { log: current.log, seq: current.seq, reload: true }]);
+      opened.close();
+    }
+    // A reset: the workspace's epoch moves on, and the Host says so.
+    const epoch = host.contentEpoch + 1;
+    Object.defineProperty(host, "contentEpoch", { get: () => epoch });
+    host.emit({ type: "content", epoch });
+    const after = host.changeLog!.current;
+    expect(after.log).not.toBe(current.log);
+    expect(after.seq).toBe(0);
+    const opened = await stream(`${current.log}.${current.seq}`);
+    expect((await opened.ready()).feed).toEqual({ log: after.log, seq: 0, reload: true });
+    host.emit({ type: "goals" });
+    await opened.until(sent => sent.some(item => item.event === "goals"), "goals in the new log");
+    expect(opened.sent.find(item => item.event === "goals")!.id).toBe(`${after.log}.1`);
+  });
+});
+
+test("Change feed CF-04b (decision 0105, 2a) chat changes still gathered when the Host closes are numbered before its log closes", async () => {
+  const data = await mkdtemp(join(tmpdir(), "ox-change-feed-"));
+  try {
+    const host = await open(data, true);
+    const before = host.changeLog!.current, profile = host.settings.profile.id;
+    host.changed(42);
+    const closing = host.close();
+    host.changed(43);
+    await closing;
+    const log = await ChangeLog.open(join(data, "change-log.json"), profile, () => {});
+    const caughtUp = log.since(before.log, before.seq) as { changed: [string, number][] };
+    expect(caughtUp.changed.map(([key]) => key)).toEqual(expect.arrayContaining(["conversation:42", "conversation:43"]));
+    await log.close();
+  } finally { await rm(data, { recursive: true, force: true }); }
+});
+
+test("Change feed CF-03b (decision 0105, 2a) a log made under another content epoch starts again: one left by a reset that finished at start, or an epoch that moved on with no event", async () => {
+  const data = await mkdtemp(join(tmpdir(), "ox-change-feed-"));
+  try {
+    let host = await open(data, true);
+    const epoch = host.contentEpoch, kept = host.changeLog!.current.log;
+    await host.close();
+    const file = join(data, "change-log.json"), stored = JSON.parse(await readFile(file, "utf8"));
+    expect([stored.clean, stored.epoch]).toEqual([true, epoch]);
+    // Unchanged: the same log.
+    host = await open(data, true);
+    expect(host.changeLog!.current.log).toBe(kept);
+    await host.close();
+    // A reset that finished before this start left the log of the workspace it erased.
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), epoch: epoch + 5 }));
+    host = await open(data, true);
+    const after = host.changeLog!.current;
+    expect(after.log).not.toBe(kept);
+    // The epoch moves on with no `content` event: the next change starts a new log.
+    Object.defineProperty(host, "contentEpoch", { get: () => epoch + 9 });
+    host.emit({ type: "goals" });
+    expect(host.changeLog!.current.log).not.toBe(after.log);
+    expect(host.changeLog!.current.seq).toBe(1);
+    await host.close();
+  } finally { await rm(data, { recursive: true, force: true }); }
+});
+
+test("Change feed CF-04 (decision 0105, 2a) a Host closed and started again keeps its log and what changed; one that died starts a new log", async () => {
+  const data = await mkdtemp(join(tmpdir(), "ox-change-feed-"));
+  try {
+    let before = { log: "", seq: 0 };
+    await fixture(true, async ({ host }) => {
+      host.emit({ type: "goals" });
+      before = host.changeLog!.current;
+      host.emit({ type: "library" });
+      host.emit({ type: "conversation", id: 7 });
+    }, data);
+    const stored = JSON.parse(await readFile(join(data, "change-log.json"), "utf8"));
+    expect([stored.clean, stored.log, stored.seq]).toEqual([true, before.log, before.seq + 2]);
+    await fixture(true, async ({ host, stream }) => {
+      // The same log, going on from its numbers (this start's own changes, such as the fixture's model, come after them).
+      const now = host.changeLog!.current;
+      expect(now.log).toBe(before.log);
+      expect(now.seq).toBeGreaterThanOrEqual(before.seq + 2);
+      const opened = await stream(`${before.log}.${before.seq}`);
+      const feed = (await opened.ready()).feed as { log: string; seq: number; changed: [string, number][] };
+      expect([feed.log, feed.seq, feed.changed.slice(0, 2)]).toEqual([before.log, now.seq, [["library", before.seq + 1], ["conversation:7", before.seq + 2]]]);
+      // The Host dies here: its log stays open in the file.
+      await host.changeLog!.flush();
+      expect(JSON.parse(await readFile(join(data, "change-log.json"), "utf8")).clean).toBe(false);
+      const warnings: string[] = [];
+      const reopened = await ChangeLog.open(join(data, "change-log.json"), host.settings.profile.id, message => warnings.push(message));
+      expect(reopened.current.log).not.toBe(before.log);
+      expect(reopened.since(before.log, before.seq)).toEqual({ log: reopened.current.log, seq: 0, reload: true });
+      expect(warnings).toEqual(["the change log wasn't closed, so a new one starts and every device reads everything once"]);
+      await reopened.close();
+    }, data);
+  } finally { await rm(data, { recursive: true, force: true }); }
+});
+
+test("Change feed CF-05 (decision 0105, 2a) what changed more than 30 days ago is dropped and the floor rises past it, so a number from then reads everything and one from today hears today's changes", async () => {
+  const data = await mkdtemp(join(tmpdir(), "ox-change-feed-"));
+  try {
+    const file = join(data, "change-log.json"), day = 24 * 60 * 60 * 1_000;
+    let now = Date.UTC(2026, 10, 1);
+    const log = await ChangeLog.open(file, "profile", () => {}, () => now);
+    log.record("goals");
+    log.record("conversation:3");
+    const old = log.current;
+    log.record("conversation:3");
+    now += 31 * day;
+    log.record("settings");
+    const today = log.current;
+    log.record("library");
+    expect(log.since(old.log, old.seq - 2)).toEqual({ log: old.log, seq: today.seq + 1, reload: true });
+    expect(log.since(old.log, old.seq)).toEqual({ log: old.log, seq: today.seq + 1, reload: true });
+    expect(log.since(today.log, today.seq - 1)).toEqual({ log: today.log, seq: today.seq + 1, changed: [["settings", today.seq], ["library", today.seq + 1]] });
+    await log.close();
+    // Kept across a clean restart: the floor and today's entries.
+    const again = await ChangeLog.open(file, "profile", () => {}, () => now);
+    expect(again.since(today.log, today.seq)).toEqual({ log: today.log, seq: today.seq + 1, changed: [["library", today.seq + 1]] });
+    expect(again.since(old.log, old.seq).hasOwnProperty("reload")).toBe(true);
+    await again.close();
+    // Another Profile's log means nothing here.
+    const other = await ChangeLog.open(file, "another profile", () => {}, () => now);
+    expect(other.current.log).not.toBe(today.log);
+    await other.close();
+  } finally { await rm(data, { recursive: true, force: true }); }
+});

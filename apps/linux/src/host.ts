@@ -13,12 +13,13 @@ import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
 import { Notifications, noticeText, preview, type Notice, type NoticeText } from "./notifications";
 import { NativePush } from "./native-push";
-import { nativePushEnabled, remoteAccessEnabled } from "./config";
+import { changeFeedEnabled, nativePushEnabled, remoteAccessEnabled } from "./config";
 import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
 import { caffeinateCommand, holdAwake, type Hold } from "./keep-awake";
 import { RelayChats } from "./remote-access/relay-chats";
 import { MessageQueue, type QueuedMessage } from "./message-queue";
 import { ActiveRuns } from "./active-runs";
+import { ChangeLog, changeKey } from "./change-log";
 import { CommandLog } from "./command-log";
 import { Inbox } from "./inbox";
 import { cookieName, Devices, requestChannels } from "./auth";
@@ -44,8 +45,10 @@ import { canonicalJSON, sha256 } from "./vm/services/support";
 /** Decision 0064: what the Host's computer says about itself, for devices' connection status: going to sleep or awake again (from the Mac app), or OpenOx closing. */
 export type HostPower = { sleeping: boolean; since: string; reason?: "lid" | "idle" | "user" | "battery"; onPower?: boolean;
   lastSleep?: { from: string; to: string; reason?: "lid" | "idle" | "user" | "battery" } };
-export type HostEvent = { type: "conversation"; id: number } | ({ type: "stream"; id: number } & StreamUpdate) | { type: "settings" } | { type: "devices" }
-  | { type: "content"; epoch: number } | { type: "host"; power?: HostPower; readiness?: Readiness; closing?: true } | { type: "commands"; conversationId: number } | VMEvent;
+export type HostEvent = ({ type: "conversation"; id: number } | ({ type: "stream"; id: number } & StreamUpdate) | { type: "settings" } | { type: "devices" }
+  | { type: "content"; epoch: number } | { type: "host"; power?: HostPower; readiness?: Readiness; closing?: true } | { type: "commands"; conversationId: number } | VMEvent)
+  /** Decision 0105, step 2 (2a): the change log's number for a change, given as its event is sent. */
+  & { seq?: number };
 export interface HostOptions { data: string; hostID: string; version: string; quiet?: boolean; browserCookieName?: string }
 /** Decision 0083 (part 2b): This iPhone put away, as its backup (until a date) or its archive. */
 export type ReadOnly = { kind: "backup" | "archive"; until?: string };
@@ -134,6 +137,8 @@ export class Host {
   runs = ActiveRuns.unused();
   /** Decision 0103 (`OPENOX_RUN_CARD`): what the agent's commands are doing, in memory, for the Run card. */
   commands?: CommandLog;
+  /** Decision 0105, step 2 (2a, `OPENOX_CHANGE_FEED`): the workspace's change log, so a device that was away reads again only what changed. */
+  changeLog?: ChangeLog;
   /** Decision 0108: what the agent changed in the shared git folders this chat's commands ran in (OPENOX_RUN_CHANGES), read when the Changes sheet asks. */
   get folderChanges() { return this.vm?.changes; }
   private runsClosed = false;
@@ -196,6 +201,7 @@ export class Host {
   private listeners = new Set<(event: HostEvent) => void>();
   private changes = new Set<number>();
   private timer?: ReturnType<typeof setTimeout>;
+  private closing = false;
   private watcher?: ReturnType<typeof setInterval>;
   /** Decision 0072: the proactive look at the last day's requests for skills to learn. */
   private skillReview?: ReturnType<typeof setTimeout>;
@@ -230,6 +236,9 @@ export class Host {
     const devices = await Devices.open(paths);
     if (localHostEntryEnabled()) await devices.ensureLocal(process.platform === "darwin" ? "This Mac (Host)" : "This computer (Host)");
     const host = new Host(options, paths, logs, settings, providers, devices);
+    const changeFile = join(paths.data, "change-log.json");
+    if (changeFeedEnabled()) host.changeLog = await ChangeLog.open(changeFile, settings.profile.id, message => logs.warning("changes", message));
+    else await ChangeLog.remove(changeFile);
     if (modelUsageEnabled()) {
       host.usage = await UsageLedger.open(join(paths.data, "model-usage.json"), hostTimeZone, error => logs.warning("usage", describe(error)));
       providers.counting(message => host.usage?.record(message));
@@ -317,6 +326,8 @@ export class Host {
       }
       host.contentPhase = "open";
     }
+    // Decision 0105 (2a): a reset finished just now (or before a restart) erased the workspace the log was kept for.
+    host.changeLog?.contentEpoch(host.contentEpoch);
     host.profile = await LinuxProfile.open({ directory, profileID: settings.profile.id, hostID: options.hostID, functions: host.vm.functions,
       ...(publicLookupEnabled() ? { publicLookup: (id: number) => Approvals.for(context.paths.state).publicLookup(id) } : {}),
       retainMovedReferences: museParityEnabled(),
@@ -481,6 +492,14 @@ export class Host {
   }
 
   emit(event: HostEvent) {
+    // Decision 0105 (2a): a change gets its number as it's sent; a reset starts a new log.
+    if (this.changeLog) {
+      this.changeLog.contentEpoch(event.type === "content" ? event.epoch : this.contentEpoch);
+      if (event.type !== "content") {
+        const key = changeKey(event);
+        if (key !== undefined) event = { ...event, seq: this.changeLog.record(key) };
+      }
+    }
     for (const listener of this.listeners) {
       try { listener(event); } catch (error) { this.logs.warning("events", describe(error)); }
     }
@@ -731,6 +750,8 @@ export class Host {
   }
 
   changed(id: number) {
+    // Decision 0105 (2a): once the Host is closing, a change is sent at once, so it's numbered before the change log closes.
+    if (this.closing) { this.emit({ type: "conversation", id }); return; }
     this.changes.add(id);
     this.timer ??= setTimeout(() => {
       this.timer = undefined;
@@ -996,7 +1017,12 @@ export class Host {
     if (this.queueSweep) clearInterval(this.queueSweep);
     this.commands?.clear();
     this.signIns.close();
-    if (this.timer) clearTimeout(this.timer);
+    // The changes gathered for the next 100 ms go now, and any later one at once (decision 0105, 2a: each is numbered before the change log closes).
+    if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
+    this.closing = true;
+    const pending = [...this.changes];
+    this.changes.clear();
+    for (const changed of pending) this.emit({ type: "conversation", id: changed });
     if (this.watcher) clearInterval(this.watcher);
     if (this.skillReview) clearTimeout(this.skillReview);
     await this.vm?.close();
@@ -1009,6 +1035,8 @@ export class Host {
     await this.relayChats.flush();
     await this.queue.flush();
     await this.runs.flush();
+    // Last, after everything that could still send a change: a log closed here is trusted at the next start.
+    await this.changeLog?.close();
     await this.logs.flush();
   }
 }
