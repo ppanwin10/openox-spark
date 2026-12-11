@@ -21,7 +21,10 @@ import { answeredCard, approvalCard, formCard, pageHandoffCard, pageItem, refres
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
 import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./browser-panel";
 import { openProductPanel } from "./product-panel";
+import { mountRunCard, type RunCard } from "./run-card";
 let browserPanel: BrowserPanel | undefined, computerView: BrowserPanel | undefined;
+/** Decision 0103: the Run card below the chat's header, for the commands the agent runs. */
+let runCard: RunCard | undefined;
 let computerDismissed = false;
 // Like Muse, the agent column belongs to chat: leaving chat parks an open column and returning restores it.
 let parkedAgent: AgentTab | null = null;
@@ -47,6 +50,10 @@ const museViewer = (control: boolean): MuseViewer => ({ control, agentName: () =
 function mountChatBrowser(id: number, header: HTMLElement) {
   if (richPill()) browserPanel = mountBrowserPanel(main!, header, id, undefined, { stop: () => void stop(), open: page => openViewer(page, undefined, undefined, true, { muse: museViewer(ownBrowsers.has(page)) }) });
   else if (!(museMode() && wide.matches)) browserPanel = mountBrowserPanel(main!, header, id);
+}
+function mountChatRunCard(id: number, header: HTMLElement) {
+  runCard?.dispose();
+  runCard = mountRunCard(main!, header, id, { stop: () => void stop() });
 }
 const richPill = () => museMode() && presenceMode() && !!state.settings?.features?.richPages && state.settings.features.browserJobs === true;
 let livePageCheck = false, busyChecked: number | null = null;
@@ -175,6 +182,8 @@ const handoffs = () => clearStatus() && state.settings?.features?.handoffs === t
 const sendWhileWorking = () => clearStatus() && state.settings?.features?.sendWhileWorking === true;
 /** Decision 0099: the status line names a command and says for how long the request has worked. */
 const runSignals = () => clearStatus() && state.settings?.features?.runSignals === true;
+/** Decision 0103: a bar below the header for the commands the agent runs, and a sheet with what each printed. */
+const runCardOn = () => runSignals() && state.settings?.features?.runCard === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
 /** Decision 0080: where OpenOx runs and whether it keeps working while the person is away. */
@@ -1896,6 +1905,9 @@ function connectEvents() {
   events.addEventListener("goals", refreshGoals);
   events.addEventListener("library", () => { refreshPins(); refreshLibrary(); refreshDiscovery(); if (museMode()) { refreshMuseAgent(); window.dispatchEvent(new Event("ox-search-changed")); } });
   events.addEventListener("identity", () => { if (museMode()) refreshMuseAgent(); });
+  events.addEventListener("commands", event => {
+    try { runCard?.changed((JSON.parse((event as MessageEvent).data) as { conversationId: number }).conversationId); } catch {}
+  });
   events.addEventListener("approvalHistory", () => { if (museMode()) refreshMuseAgent(); });
   events.addEventListener("computer", () => { macUnlock = undefined; if (museMode() && state.agent === "activity") refreshMuseAgent(); refreshComputerPage("agent"); readChatComputer(); });
   events.addEventListener("discovery", refreshDiscovery);
@@ -2960,6 +2972,7 @@ function renderChat() {
     // Decision 0061 (L5, L8): ↓ goes to the newest message and follows it from there, even while a reply is still streaming in (no stop at the question).
     onclick: () => { replyFollow = null; scrollToEnd(true); } }, icon("down", 18));
   browserPanel?.dispose(); browserPanel = undefined;
+  runCard?.dispose(); runCard = undefined;
   const stage = h("div", { className: "chat-stage" }, scroller, jump);
   if (presenceMode() && !appShell()) stage.append(agentPresence());
   main!.replaceChildren(header, stage, renderComposer(id));
@@ -2969,6 +2982,7 @@ function renderChat() {
     // Rich pages with presence: Muse's floating Browser pill on every width; otherwise the phone bar only.
     mountChatBrowser(id, header);
   }
+  if (id !== null && runCardOn()) mountChatRunCard(id, header);
   const pending = state.view?.summary.id === PENDING;
   main!.classList.toggle("empty", id === null && !pending);
   renderConversationHeader();
@@ -4396,7 +4410,8 @@ function renderConversation(initial = false) {
   // The main chat (#/main) learns its id after its first render; mount its browser once the view arrives.
   const header = main?.querySelector<HTMLElement>(":scope > .conversation-header");
   if (!browserPanel && view && header && state.route.name === "chat" && state.settings?.features?.browserJobs === true) mountChatBrowser(view.summary.id, header);
-  browserPanel?.update(view); computerView?.update(view); updatePresence(view);
+  if ((!runCard || runCard.id !== view.summary.id) && view.summary.id !== PENDING && header && state.route.name === "chat" && runCardOn()) mountChatRunCard(view.summary.id, header);
+  browserPanel?.update(view); computerView?.update(view); runCard?.update(view); updatePresence(view);
   // Once per busy period; later pages arrive through the "pages" event.
   if (!view?.busy) busyChecked = null;
   else if (busyChecked !== view.summary.id && !state.agent && museMode() && presenceMode() && state.settings?.features?.richPages && state.settings.features.browserJobs && !richPill()) {

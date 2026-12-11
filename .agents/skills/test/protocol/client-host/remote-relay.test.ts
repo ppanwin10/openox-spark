@@ -108,6 +108,10 @@ test("RA-45 through the relay only what is on its list is served; the bridge, th
     expect((await r.send({ method: "PUT", path: "/api/permissions", token: true, body: "{}" })).status).toBe(403);
     // So is the hour after which a request pauses (decision 0100): read from anywhere, changed only at the computer.
     expect([relayDecision("GET", "/api/run-limit", false), relayDecision("PUT", "/api/run-limit", false)]).toEqual(["allow", 403]);
+    // What a command printed (decision 0103) is read at home and at the computer, not through the relay, although the chat itself is served.
+    expect([relayDecision("GET", "/api/conversations/5/commands", false), relayDecision("GET", "/api/conversations/5", false)]).toEqual([403, "allow"]);
+    const commands = await r.get("/api/conversations/5/commands", { token: true });
+    expect([commands.status, commands.json().error]).toEqual([403, "not_available_remotely"]);
     // Everything else, including what only the Host's own machine may do, is simply not there.
     for (const path of ["/api/no-such-group", "/api/local-entry", "/api/local-workspace", "/api/local-console", "/oauth/mcp/result", "/oauth/mcp/callback", "/rpc"]) {
       expect([path, (await r.get(path, { token: true })).status]).toEqual([path, 404]);

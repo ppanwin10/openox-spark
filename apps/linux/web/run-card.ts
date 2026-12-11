@@ -1,0 +1,221 @@
+import { api, sheet } from "./client";
+import { h, icon } from "./dom";
+import { t } from "./i18n";
+
+/** Decision 0103: a bar below the chat's header for the commands the agent runs (what is running, how it ended) and a sheet with each one's command line and what it printed, from the Host's memory. */
+type State = "waiting" | "queued" | "running" | "done" | "failed" | "stopped" | "timedOut";
+interface Command {
+  id: string; purpose: string; folder: string; inside?: string; command: string; state: State;
+  askedAt: number; startedAt?: number; lastOutputAt?: number; endedAt?: number; exitCode?: number | null; signal?: string; durationMs?: number; output: string; cut: boolean;
+}
+interface View { commands: Command[]; running: boolean; endedAt: number | null; now: number }
+export interface RunCard { /** The chat it draws for: a chat that is made by its first message gets a new card once it has its number. */ readonly id: number; update(view: { busy: boolean } | null): void; changed(chat: number): void; dispose(): void }
+
+/** Five minutes without a word from a running command is a fact worth showing; whether it is stuck is the person's to judge. */
+const quietMs = 5 * 60_000, keepMs = 2 * 60_000, sheetRefreshMs = 2_000;
+const active = (state: State) => state === "running" || state === "queued";
+
+/** Whole minutes from the first, then hours and minutes, as the status line says them. */
+function minutes(ms: number) {
+  const total = Math.floor(ms / 60_000);
+  if (!(total >= 1)) return "";
+  const hours = Math.floor(total / 60), rest = total % 60;
+  return hours ? t(rest ? "elapsedHoursMinutes" : "elapsedHours", { h: hours, m: rest }) : t("elapsedMinutes", { n: total });
+}
+/** In the sheet a command's time is shown to the second while it is short. */
+const duration = (ms: number) => ms < 60_000 ? t("runSeconds", { n: Math.max(0, Math.floor(ms / 1_000)) }) : minutes(ms);
+
+export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number, actions: { stop(): void }): RunCard {
+  let data: View | null = null, busy = false, disposed = false, unavailable = false, skew = 0, loading = false, again = false;
+  let tick: ReturnType<typeof setInterval> | undefined, panel: ReturnType<typeof sheet> | undefined, panelTimer: ReturnType<typeof setInterval> | undefined;
+  const now = () => Date.now() + skew;
+
+  const title = h("strong", { className: "run-card-title", "data-testid": "run-card-title" });
+  const chip = h("span", { className: "run-card-chip", "data-testid": "run-card-chip" });
+  const purpose = h("span", { className: "run-card-purpose", "data-testid": "run-card-purpose" });
+  const open = h("button", { type: "button", className: "button secondary small", "data-testid": "run-card-open", onclick: () => openSheet() }, t("runCardOpen")) as HTMLButtonElement;
+  const stop = h("button", { type: "button", className: "button small run-card-stop", hidden: true, "data-testid": "run-card-stop", onclick: () => actions.stop() }, t("runCardStop")) as HTMLButtonElement;
+  const root = h("section", { className: "run-card", role: "status", hidden: true, "data-testid": "run-card" },
+    h("span", { className: "run-card-icon", "aria-hidden": "true" }, icon("code", 18)),
+    h("div", { className: "run-card-text" }, h("div", { className: "run-card-head" }, title, chip), purpose),
+    h("div", { className: "run-card-actions" }, stop, open));
+  header.after(root);
+
+  /** The state in words, with nothing of the time. */
+  function word(command: Command) {
+    switch (command.state) {
+      case "waiting": return t("runCardWaiting");
+      case "queued": return t("runCardQueued");
+      case "running": return t("runCardRunning");
+      case "done": return t("runCardDone");
+      case "failed": return typeof command.exitCode === "number" ? t("runCardFailedCode", { code: command.exitCode }) : t("runCardFailed");
+      case "stopped": return t("runCardStopped");
+      default: return t("runCardTimedOut");
+    }
+  }
+  /** How long a running command has printed nothing, once it is five minutes; otherwise nothing. */
+  function quietFor(command: Command) {
+    if (command.state !== "running") return "";
+    const quiet = now() - (command.lastOutputAt ?? command.startedAt ?? now());
+    return quiet >= quietMs ? minutes(quiet) : "";
+  }
+  /** The card's one phrase: the state, with how long it has run (or how long it has been quiet) and how many commands there are. */
+  function stateText(command: Command, count: number) {
+    let text = word(command);
+    if (command.state === "running") {
+      const quiet = quietFor(command), worked = minutes(now() - (command.startedAt ?? now()));
+      text = quiet ? t("runCardQuiet", { time: quiet }) : worked ? t("runCardRunningFor", { time: worked }) : text;
+    }
+    return count > 1 ? `${text} · ${t("runCardMore", { n: count })}` : text;
+  }
+
+  /** The card is there while a command waits, queues or runs; while the request that ran them still works (the Host says it has not ended); and for two minutes after it ended. A later request in the chat does not bring it back. */
+  function shown() {
+    if (!data || !data.commands.length || unavailable) return false;
+    if (data.commands.some(command => command.state === "waiting" || active(command.state))) return true;
+    if (data.endedAt === null) return busy;
+    return now() - data.endedAt < keepMs;
+  }
+
+  function draw() {
+    const visible = shown();
+    root.hidden = !visible;
+    main.toggleAttribute("data-run-card", visible);
+    if (!visible || !data) return;
+    const latest = data.commands.at(-1)!;
+    root.style.setProperty("--run-card-top", `${header.offsetHeight}px`);
+    root.dataset.state = latest.state;
+    root.toggleAttribute("data-quiet", !!quietFor(latest));
+    const heading = t("runCardTitle", { folder: latest.folder });
+    if (title.textContent !== heading) title.textContent = heading;
+    const text = stateText(latest, data.commands.length);
+    if (chip.textContent !== text) chip.textContent = text;
+    if (purpose.textContent !== latest.purpose) purpose.textContent = latest.purpose;
+    purpose.hidden = !latest.purpose;
+    stop.hidden = !active(latest.state);
+  }
+
+  function schedule() {
+    const wanted = !disposed && !unavailable && !!data && data.commands.length > 0;
+    // A chat that was left takes its card with it; the timer must not outlive it.
+    if (wanted && !tick) tick = setInterval(() => { if (!root.isConnected) { handle.dispose(); return; } draw(); drawSheet(); }, 1_000);
+    else if (!wanted && tick) { clearInterval(tick); tick = undefined; }
+  }
+
+  async function load() {
+    if (disposed || unavailable) return;
+    // One read at a time; a change that arrives while it runs is read right after.
+    if (loading) { again = true; return; }
+    loading = true;
+    try {
+      const next = await api<View>(`/api/conversations/${id}/commands`);
+      if (disposed) return;
+      skew = next.now - Date.now();
+      data = next;
+    } catch (error) {
+      // Refused here (the relay): the card is not drawn, and is not asked for again. A chat that is not found may only not be made yet.
+      if ((error as { status?: number }).status === 403) unavailable = true;
+    } finally { loading = false; }
+    if (disposed) return;
+    draw(); drawSheet(); schedule();
+    if (again) { again = false; void load(); }
+  }
+
+  /** The sheet: each command, newest last, with its line and its output; blocks are kept between draws so that a scrolled output and a selection stay as they are. */
+  const blocks = new Map<string, { block: HTMLElement; where: HTMLElement; line: HTMLElement; state: HTMLElement; output: HTMLElement; cut: HTMLElement; copy: HTMLButtonElement; purpose: HTMLElement; text: string }>();
+  let list: HTMLElement | undefined;
+
+  function block(command: Command) {
+    let found = blocks.get(command.id);
+    if (found) return found;
+    const purposeLine = h("h3", { className: "run-command-purpose", "data-testid": "run-command-purpose" });
+    const where = h("p", { className: "run-command-where", "data-testid": "run-command-where" });
+    const line = h("pre", { className: "run-command-line", "data-testid": "run-command-line" });
+    const state = h("p", { className: "run-command-state", "data-testid": "run-command-state" });
+    const output = h("pre", { className: "run-command-output", tabindex: "0", "data-testid": "run-command-output", "aria-label": t("runSheetOutput") });
+    const cut = h("p", { className: "run-command-cut", "data-testid": "run-command-cut" }, t("runSheetCut"));
+    const copy = h("button", { type: "button", className: "icon-button run-command-copy", "aria-label": t("runSheetCopy"), title: t("runSheetCopy"), "data-testid": "run-command-copy" }, icon("copy", 16)) as HTMLButtonElement;
+    copy.onclick = () => {
+      void navigator.clipboard?.writeText(blocks.get(command.id)?.text ?? "").then(() => {
+        copy.replaceChildren(icon("check", 16)); copy.setAttribute("aria-label", t("copied")); copy.dataset.copied = "true";
+        setTimeout(() => { copy.replaceChildren(icon("copy", 16)); copy.setAttribute("aria-label", t("runSheetCopy")); delete copy.dataset.copied; }, 1_500);
+      }, () => {});
+    };
+    const element = h("article", { className: "run-command", "data-testid": "run-command" }, purposeLine, where, line, state, h("div", { className: "run-command-out" }, output, copy), cut);
+    found = { block: element, where, line, state, output, cut, copy, purpose: purposeLine, text: "" };
+    blocks.set(command.id, found);
+    return found;
+  }
+
+  function drawSheet() {
+    if (!panel || !list || !data) return;
+    const at = now();
+    const ids = new Set(data.commands.map(command => command.id));
+    for (const [key, held] of blocks) if (!ids.has(key)) { held.block.remove(); blocks.delete(key); }
+    let previous: HTMLElement | null = null;
+    for (const command of data.commands) {
+      const held = block(command);
+      held.block.dataset.state = command.state;
+      if (held.purpose.textContent !== command.purpose) held.purpose.textContent = command.purpose;
+      held.purpose.hidden = !command.purpose;
+      const where = command.inside ? t("runSheetWhere", { folder: command.folder, inside: command.inside }) : command.folder;
+      if (held.where.textContent !== where) held.where.textContent = where;
+      if (held.line.textContent !== command.command) held.line.textContent = command.command;
+      const took = command.state === "running" ? duration(at - (command.startedAt ?? at)) : command.durationMs !== undefined ? duration(command.durationMs) : "";
+      const quiet = quietFor(command);
+      const state = [word(command), took, quiet ? t("runCardQuiet", { time: quiet }) : ""].filter(Boolean).join(" · ");
+      if (held.state.textContent !== state) held.state.textContent = state;
+      const shownOutput = command.output || (command.state === "running" || command.state === "waiting" || command.state === "queued" ? "" : t("runSheetEmpty"));
+      held.output.dataset.empty = command.output ? "false" : "true";
+      if (held.text !== command.output) {
+        // The end of the output is followed unless the person has scrolled up to read it.
+        const out = held.output, atEnd = out.scrollHeight - out.clientHeight - out.scrollTop <= 24 || held.text === "";
+        out.textContent = shownOutput;
+        held.text = command.output;
+        if (atEnd) out.scrollTop = out.scrollHeight;
+      } else if (held.output.textContent !== shownOutput) held.output.textContent = shownOutput;
+      held.cut.hidden = !command.cut;
+      held.copy.hidden = !command.output;
+      const after: Element | null = previous ? previous.nextElementSibling : list.firstElementChild;
+      if (held.block !== after) list.insertBefore(held.block, after);
+      previous = held.block;
+    }
+  }
+
+  function openSheet() {
+    if (panel || disposed) return;
+    const opened = sheet({ testID: "run-sheet", className: "product-panel run-sheet", label: t("runSheetTitle"), onClose: () => { clearInterval(panelTimer); panelTimer = undefined; panel = undefined; list = undefined; blocks.clear(); } });
+    panel = opened;
+    list = h("div", { className: "run-sheet-list", "data-testid": "run-sheet-list" });
+    const close = h("button", { type: "button", className: "icon-button", "aria-label": t("runSheetClose"), "data-testid": "run-sheet-close", onclick: () => opened.close() }, icon("close", 18));
+    opened.dialog.replaceChildren(
+      h("div", { className: "product-panel-head" }, h("h2", { className: "product-panel-heading" }, t("runSheetTitle")), close),
+      h("div", { className: "product-panel-body run-sheet-body" }, list));
+    drawSheet();
+    close.focus();
+    // While a command works its output is read again every two seconds; the Host's changes arrive sooner.
+    panelTimer = setInterval(() => { if (data?.running) void load(); }, sheetRefreshMs);
+    void load();
+  }
+
+  const handle: RunCard = {
+    id,
+    update(next) {
+      const was = busy;
+      busy = !!next?.busy;
+      if (was !== busy) { draw(); void load(); }
+    },
+    changed(chat) { if (chat === id) void load(); },
+    dispose() {
+      disposed = true;
+      clearInterval(tick); tick = undefined;
+      clearInterval(panelTimer); panelTimer = undefined;
+      panel?.close(); panel = undefined;
+      root.remove();
+      main.removeAttribute("data-run-card");
+    },
+  };
+  schedule();
+  void load();
+  return handle;
+}

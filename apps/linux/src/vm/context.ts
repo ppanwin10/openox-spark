@@ -6,6 +6,7 @@ import type { Notice } from "../notifications";
 import type { Providers } from "../providers";
 import type { BrowserManager } from "./browser/manager";
 import type { Computer } from "../computer";
+import type { CommandLog } from "../command-log";
 
 export type VMEvent = { type: "pages" | "services" | "schedules" | "skills" | "secrets" | "repositories" | "todos" | "notifications" | "review" | "settings" | "watches" | "goals" | "library" | "discovery" | "identity" | "approvalHistory" | "computer" };
 export type SpaceConnectionProof = { domain: string; kind: "api" | "web" | "mcp"; repository: string; definition: string; revision: number; proof: string; connected: boolean; verifiedAt: string | null };
@@ -25,6 +26,8 @@ export interface VMContext {
   readonly logs: Logger;
   readonly providers: Providers;
   readonly browser: BrowserManager;
+  /** Decision 0103 (OPENOX_RUN_CARD): what the agent's commands are doing, for the Run card. */
+  readonly commands?: CommandLog;
   profile(): LinuxProfile;
   submit(id: number, text: string, attachments?: string[], origin?: Parameters<LinuxProfile["send"]>[3], requestID?: string,
     schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string): ReturnType<LinuxProfile["send"]>;

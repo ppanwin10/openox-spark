@@ -14,11 +14,12 @@ import { MediaClient } from "./media";
 import { Notifications, noticeText, preview, type Notice, type NoticeText } from "./notifications";
 import { NativePush } from "./native-push";
 import { nativePushEnabled, remoteAccessEnabled } from "./config";
-import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
+import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
 import { caffeinateCommand, holdAwake, type Hold } from "./keep-awake";
 import { RelayChats } from "./remote-access/relay-chats";
 import { MessageQueue, type QueuedMessage } from "./message-queue";
 import { ActiveRuns } from "./active-runs";
+import { CommandLog } from "./command-log";
 import { Inbox } from "./inbox";
 import { cookieName, Devices, requestChannels } from "./auth";
 import { BrowserExtensions } from "./vm/browser/extensions";
@@ -44,7 +45,7 @@ import { canonicalJSON, sha256 } from "./vm/services/support";
 export type HostPower = { sleeping: boolean; since: string; reason?: "lid" | "idle" | "user" | "battery"; onPower?: boolean;
   lastSleep?: { from: string; to: string; reason?: "lid" | "idle" | "user" | "battery" } };
 export type HostEvent = { type: "conversation"; id: number } | ({ type: "stream"; id: number } & StreamUpdate) | { type: "settings" } | { type: "devices" }
-  | { type: "content"; epoch: number } | { type: "host"; power?: HostPower; readiness?: Readiness; closing?: true } | VMEvent;
+  | { type: "content"; epoch: number } | { type: "host"; power?: HostPower; readiness?: Readiness; closing?: true } | { type: "commands"; conversationId: number } | VMEvent;
 export interface HostOptions { data: string; hostID: string; version: string; quiet?: boolean; browserCookieName?: string }
 /** Decision 0083 (part 2b): This iPhone put away, as its backup (until a date) or its archive. */
 export type ReadOnly = { kind: "backup" | "archive"; until?: string };
@@ -131,6 +132,8 @@ export class Host {
   queue = MessageQueue.unused();
   /** Decision 0100 (`OPENOX_RUN_LIMITS`): the requests the person made that are working, so that a start after the Host's end can say one was cut short. */
   runs = ActiveRuns.unused();
+  /** Decision 0103 (`OPENOX_RUN_CARD`): what the agent's commands are doing, in memory, for the Run card. */
+  commands?: CommandLog;
   private runsClosed = false;
   private runBeat?: ReturnType<typeof setInterval>;
   /** Decision 0101 (`OPENOX_KEEP_AWAKE_RUNS`): the hold on the Mac's sleep while a long request works, when it was last wanted, the requests whose chat has been told, and the last warning. */
@@ -235,6 +238,7 @@ export class Host {
     if (remoteAccessEnabled()) host.relayChats = await RelayChats.open(join(paths.data, "relay-chats.json"), settings.profile.id, message => logs.warning("relay", message));
     if (sendWhileWorkingEnabled()) host.queue = await MessageQueue.open(join(paths.data, "queued-messages.json"), settings.profile.id, message => logs.warning("queue", message));
     if (runLimitsEnabled()) host.runs = await ActiveRuns.open(join(paths.data, "active-runs.json"), settings.profile.id, message => logs.warning("runs", message));
+    if (runCardEnabled()) host.commands = new CommandLog(chat => host.emit({ type: "commands", conversationId: chat }));
     if (personalAgentEnabled()) host.inbox = new Inbox(() => host.profile.inbox, host.notifications, logs, () => host.emit({ type: "notifications" }));
     await host.notifications.keep(new Set((await devices.list()).map(device => device.id)));
     await host.nativePush?.keep(new Set((await devices.list()).map(device => device.id)));
@@ -265,7 +269,7 @@ export class Host {
       paths: { root, state: join(root, "state"), browser: join(root, "browser"), repositories: join(root, "repositories"), local: join(root, "repositories", "local"),
         bundled: join(import.meta.dir, "..", "..", "shared", "Resources", "OxServices.bundle"), scratch: join(root, "scratch") },
       profile: () => host.profile, submit: (...args) => host.submitTask(false, ...args), settings: () => host.settings, updateSettings: change => host.updateSettings(change),
-      defaultModel: () => host.defaultModel(), emit: event => host.emit(event), notify: notice => host.notify(notice),
+      defaultModel: () => host.defaultModel(), emit: event => host.emit(event), notify: notice => host.notify(notice), ...host.commands ? { commands: host.commands } : {},
       onDiscoveryInput: wake => host.subscribe(event => { if (["goals", "todos", "watches", "schedules", "settings", "services", "secrets", "repositories"].includes(event.type)) wake(); }),
       discoveryReports: () => host.vm!.discoveryReports(),
       quietConnectorProofs: () => host.vm!.quietConnectorProofs(),
@@ -517,6 +521,8 @@ export class Host {
     // Decision 0100: the request has ended, so its record goes. A Host that is closing keeps the record of what its close stopped (the next start says it was cut short); a request that finished or failed
     // on its own in that moment is not cut short.
     if (requestID && !(this.runsClosed && outcome.stopped)) this.runs.end(requestID);
+    // Decision 0103: the Run card is let go of two minutes after the request ends.
+    if (requestID) this.commands?.requestEnded(id, requestID);
     // Decision 0098: a stop means nothing starts by itself afterwards, so what waits is held; otherwise the next waiting message goes.
     if (sendWhileWorkingEnabled()) {
       if (outcome.stopped && this.queue.hold(id)) this.changed(id);
@@ -984,6 +990,7 @@ export class Host {
     if (this.awakeTimer) clearInterval(this.awakeTimer);
     await this.letGoAwake();
     if (this.queueSweep) clearInterval(this.queueSweep);
+    this.commands?.clear();
     this.signIns.close();
     if (this.timer) clearTimeout(this.timer);
     if (this.watcher) clearInterval(this.watcher);

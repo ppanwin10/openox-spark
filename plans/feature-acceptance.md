@@ -3225,6 +3225,30 @@ Once a request the person made has worked for three minutes the Host asks macOS 
 | KA-P1 | Mac 1280 English light, phone 390 Chinese dark: the line | One sentence ("Keeping your Mac awake while this runs." / 运行期间，Mac 不会休眠。), a status element, no button, no sideways scroll |
 | KA-S1 (manual, the owner's Mac) | `pmset -g assertions` during and after a long coding run | The hold shows while it works, with `caffeinate` as the Host's child, and is gone after the release delay |
 
+## Run-card packet RN (decision 0103; gate `OPENOX_RUN_CARD`, default off, needs `OPENOX_CODING_WORK` and `OPENOX_RUN_SIGNALS`, macOS only for the commands)
+
+What the agent's commands in a chat are doing, kept in the Host's memory (never written to disk, never given to the model): the Host's `GET /api/conversations/{id}/commands` and a `commands` event, and a card below the chat's header (Coding · folder, the state, the latest command's purpose, Open, Stop) with a sheet of each command's line and output. The relay refuses the route (RA-45, in the relay's own file). The Host cases run the real sandboxed runner and the page cases drive the Host's own record with a clock they move on.
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| RN-01 | Gate off; gate on without the runner; gate on without run signals; then everything on | No route (404), no `runCard` in the settings, no event, and the runner's result for the model is the same in every case; with it on a quiet chat has an empty record and an unknown chat is not found |
+| RN-02 | A command that prints, waits and prints | While it runs: running, its output so far and when it last printed; at its end its code, its time and the whole of what it printed, equal to what the model got; the Host's own clock is in the answer |
+| RN-03 | Failed (exit 2), timed out, stopped by the person | Each state with what it had printed; the chat's own Stop ends the command and the state reads Stopped |
+| RN-04 | Several commands in one request, one in a folder inside the share; then the next request | In order, the latest last, each with its folder; the next request's first command replaces them (the request is the Host's own id, not the call's) |
+| RN-05 | 22 commands in a request; output over 32 KB; control characters; more than five chats | The last 20; the tail with a cut flag, whole lines, 32 KB at most; control characters dropped; the chat used least recently leaves first and one used again stays |
+| RN-06 | A command that prints fast | Each change of state is told at once, in order (waiting, running, done), and no command shows as waiting for a free place while one is free; what it prints is told at most once a second; nothing more comes by itself afterwards |
+| RN-07 | A chat deleted; a chat that came through the relay; a restart; Data controls › Reset | The record goes with the chat; a relay chat can't run commands and has none; a Host that starts again has none; Reset clears all of them |
+| RN-08 | A command waiting for the person's card; a card denied; the Host's two places taken | Waiting (not running, no times); a denied card leaves nothing; a third command reads queued, has no start time, and runs when a place is free |
+| RN-09 | Two chats running commands at once | Each has its own, with its own output |
+| RN-10 | A command ends while the request goes on | The request's end is not told until it ends (null), then it is |
+| RN-11 | The store on its own | A chat with a live command is not let go; a replaced request's command can't write into the new one; the request's end stops what still looks live and ignores one that is not the latest; a command that never ran leaves nothing and its screens are told; state changes at once, output once a second (also when the second ends while one waits); a chat taken away is not told of; each way of ending gives its state |
+| RN-P1 | Mac 1280 English light: the card through every state, the sheet, Copy, Stop, leaving, a later request, a card denied | Copy, wording, quiet from five minutes (four is not), Open as a side panel with the card beside it, output followed to its end until the person scrolls up, Stop is the chat's own, the card leaves two minutes after the request ends, a later request does not bring it back, a denied card removes it |
+| RN-P2 | Phone 390 Chinese dark: the same | Native copy, the sheet at the bottom with its grip, every control named, nothing wider than the screen |
+| RN-P3 | Gate off; a Host that refuses the route (the relay) | No card and the route never asked; refused once and not asked again |
+| RN-P4 | The first message of a chat that does not exist yet (the Main chat on a Host that has none) | The card is drawn for the commands of that first request without opening the page again (the card was bound to the placeholder number and never came) |
+| RN-P5 | The Browser pill showing too | The card sits below it and both of their buttons can be pressed |
+| RN-S1 (manual, iPhone app) | The iPhone app on a simulator against an isolated Host with a real sandbox in a throw-away folder: send a message that runs a command | The card shows waiting for the person, then running with Stop and Open; the sheet shows the command and its output, refreshing; the end reads Done and the output is whole; Stop from the card ends a long one and reads Stopped |
+
 ## Personal notification inbox packet PN
 
 The same opt-in preview owns one persistent inbox per selected Profile, not a separate user account system. A delivery receipt, fetch or popup is not a read receipt.

@@ -1,0 +1,140 @@
+import { outputLimit, tail } from "./vm/coding";
+
+/** Decision 0103: the commands the agent runs in a chat, kept in the Host's memory for the Run card: the latest request's, bounded, never written to disk, never sent to the model, a notice or the Inbox. */
+export type CommandState = "waiting" | "queued" | "running" | "done" | "failed" | "stopped" | "timedOut";
+export interface CommandEntry {
+  id: string; purpose: string; folder: string; inside?: string; command: string; state: CommandState;
+  askedAt: number; startedAt?: number; lastOutputAt?: number; endedAt?: number; exitCode?: number | null; signal?: string; durationMs?: number;
+  /** The end of what it printed, at most the runner's 32 KB, as text; `cut` says that the start was left out. */
+  output: string; cut: boolean;
+}
+/** `now` is the Host's clock when it answered, so that a screen with a different clock still counts minutes from the Host's own times. */
+export interface CommandsView { commands: CommandEntry[]; running: boolean; endedAt: number | null; now: number }
+export interface CommandAsk { purpose: string; folder: string; inside?: string; command: string }
+export interface CommandEnd { exitCode: number | null; signal?: string; stopped?: boolean; timedOut?: boolean; durationMs: number; output: string; truncated: boolean }
+/** What the runner tells as one command goes: asked (waiting for the person's card), then queued for a free place, started, printing and ended; or dropped when it never ran. */
+export interface CommandHandle { queued(): void; started(): void; output(chunk: Buffer): void; ended(result: CommandEnd): void; dropped(): void }
+
+const perRequest = 20, chatLimit = 5, throttleMs = 1_000;
+/** Control characters other than newline and tab (C0, DEL and C1): the card shows text, not a terminal. */
+const controls = /(?![\n\t])\p{Cc}/gu;
+const clean = (text: string) => text.replace(controls, "");
+const active = (state: CommandState) => state === "waiting" || state === "queued" || state === "running";
+
+interface Held { entry: CommandEntry; chunks: Buffer[]; kept: number; total: number; text?: { output: string; cut: boolean } }
+interface Chat { request: string; held: Held[]; endedAt: number | null }
+
+export class CommandLog {
+  private readonly chats = new Map<number, Chat>();
+  private readonly told = new Map<number, { at: number; timer?: ReturnType<typeof setTimeout> }>();
+  /** `changed` is told that a chat's commands changed, at most once a second for each chat. `now` is the clock (a test moves it on to see minutes pass). */
+  private readonly changed: (chat: number) => void;
+  private readonly now: () => number;
+  constructor(changed: (chat: number) => void, now: () => number = Date.now) { this.changed = changed; this.now = now; }
+
+  get size() { return this.chats.size; }
+  has(chat: number) { return this.chats.has(chat); }
+
+  ask(chat: number, request: string, info: CommandAsk): CommandHandle {
+    let state = this.chats.get(chat);
+    // The next request's first command replaces what the last one ran.
+    if (!state || state.request !== request) state = { request, held: [], endedAt: null };
+    state.endedAt = null;
+    this.chats.delete(chat);
+    this.chats.set(chat, state);
+    const entry: CommandEntry = { id: crypto.randomUUID(), purpose: info.purpose, folder: info.folder, ...info.inside ? { inside: info.inside } : {}, command: info.command, state: "waiting",
+      askedAt: this.now(), output: "", cut: false };
+    const held: Held = { entry, chunks: [], kept: 0, total: 0 };
+    state.held.push(held);
+    if (state.held.length > perRequest) state.held.splice(0, state.held.length - perRequest);
+    this.evict();
+    this.tell(chat, true);
+    const touch = (urgent: boolean) => { const current = this.chats.get(chat); if (current?.held.includes(held)) { this.chats.delete(chat); this.chats.set(chat, current); this.tell(chat, urgent); return current; } return undefined; };
+    return {
+      queued: () => { if (entry.state === "waiting") { entry.state = "queued"; touch(true); } },
+      started: () => { if (entry.state === "waiting" || entry.state === "queued") { entry.state = "running"; entry.startedAt = entry.lastOutputAt = this.now(); touch(true); } },
+      output: chunk => {
+        if (entry.state !== "running") return;
+        held.total += chunk.length; held.chunks.push(chunk); held.kept += chunk.length;
+        while (held.kept - held.chunks[0]!.length >= outputLimit && held.chunks.length > 1) held.kept -= held.chunks.shift()!.length;
+        held.text = undefined;
+        entry.lastOutputAt = this.now();
+        touch(false);
+      },
+      ended: result => {
+        if (!active(entry.state)) return;
+        entry.state = result.stopped ? "stopped" : result.timedOut ? "timedOut" : result.exitCode === 0 ? "done" : "failed";
+        entry.endedAt = this.now();
+        entry.exitCode = result.exitCode;
+        if (result.signal) entry.signal = result.signal;
+        entry.durationMs = result.durationMs;
+        // What the model was given is what the card ends with.
+        held.text = { output: clean(result.output), cut: result.truncated };
+        held.chunks = []; held.kept = 0;
+        touch(true);
+      },
+      dropped: () => {
+        const current = this.chats.get(chat);
+        if (!current || !active(entry.state)) return;
+        current.held = current.held.filter(item => item !== held);
+        // A chat left with nothing to show is told too, or its screens would keep the last state they read.
+        if (!current.held.length) { this.chats.delete(chat); this.untell(chat); this.changed(chat); } else this.tell(chat, true);
+      },
+    };
+  }
+
+  /** The request ended: the card is let go two minutes later by the screen. A command that somehow still looks active is marked stopped, so that nothing shows as running for ever. */
+  requestEnded(chat: number, request: string) {
+    const state = this.chats.get(chat);
+    if (!state || state.request !== request) return;
+    for (const { entry } of state.held) if (active(entry.state)) { entry.state = "stopped"; entry.endedAt = this.now(); }
+    state.endedAt = this.now();
+    this.tell(chat, true);
+  }
+
+  list(chat: number): CommandsView {
+    const state = this.chats.get(chat);
+    if (!state) return { commands: [], running: false, endedAt: null, now: this.now() };
+    const commands = state.held.map(held => {
+      if (!held.text) {
+        const { output, truncated } = tail(held.chunks, held.total);
+        held.text = { output: clean(output), cut: truncated };
+      }
+      return { ...held.entry, output: held.text.output, cut: held.text.cut };
+    });
+    return { commands, running: commands.some(entry => entry.state === "running" || entry.state === "queued"), endedAt: state.endedAt, now: this.now() };
+  }
+
+  forget(chat: number) { this.chats.delete(chat); this.untell(chat); }
+  clear() { for (const chat of [...this.told.keys()]) this.untell(chat); this.chats.clear(); }
+
+  /** The chats it keeps are the five used most recently; one with a command still waiting, queued or running is not let go. */
+  private evict() {
+    for (const [chat, state] of this.chats) {
+      if (this.chats.size <= chatLimit) return;
+      if (state.held.some(held => active(held.entry.state))) continue;
+      this.chats.delete(chat);
+      this.untell(chat);
+    }
+  }
+
+  /** A change of state (a command asked, queued, started, ended) is told at once; what a command prints is told at most once a second: the first at once, and one more at the end of the second if anything changed meanwhile. */
+  private tell(chat: number, urgent = false) {
+    const mark = this.told.get(chat) ?? { at: 0 };
+    this.told.set(chat, mark);
+    const wait = mark.at + throttleMs - this.now();
+    if (urgent || wait <= 0) {
+      // A telling that was waiting for the end of the second is not needed now: this one is it.
+      if (mark.timer) { clearTimeout(mark.timer); mark.timer = undefined; }
+      mark.at = this.now(); this.changed(chat); return;
+    }
+    if (mark.timer) return;
+    mark.timer = setTimeout(() => { mark.timer = undefined; mark.at = this.now(); this.changed(chat); }, wait);
+    mark.timer.unref?.();
+  }
+  private untell(chat: number) {
+    const mark = this.told.get(chat);
+    if (mark?.timer) clearTimeout(mark.timer);
+    this.told.delete(chat);
+  }
+}

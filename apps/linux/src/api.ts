@@ -266,7 +266,7 @@ async function settings(host: Host) {
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
       ...(combineEnabled() ? { combine: true } : {}),
-      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}) } } : {}),
+      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
@@ -350,6 +350,11 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     return new Response(archive, { headers: { "content-type": conversationPackageType, "cache-control": "no-store",
       "content-disposition": `attachment; filename="${name.replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}` } });
   }
+  // Decision 0103: what the agent's commands in this chat are doing, for the Run card.
+  if (action === "commands" && parts.length === 2 && method === "GET" && host.commands) {
+    await host.profile.summary(id);
+    return json(host.commands.list(id));
+  }
   if (!action) {
     if (method === "GET") return json(await conversationView(host, id));
     if (method === "PATCH") {
@@ -371,7 +376,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
       if (typeof body.archived === "boolean") await host.archiveConversation(id, body.archived);
       return json(await host.profile.summary(id));
     }
-    if (method === "DELETE") { await host.profile.remove(id); host.relayChats.delete(id); host.queue.drop(id); return json({ deleted: true }); }
+    if (method === "DELETE") { await host.profile.remove(id); host.relayChats.delete(id); host.queue.drop(id); host.commands?.forget(id); return json({ deleted: true }); }
   }
   if (method === "POST" && action === "messages") {
     const timeZone = clientTimeZone(request);

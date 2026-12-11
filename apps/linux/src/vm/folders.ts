@@ -114,7 +114,7 @@ export const foldersModule: VMFactory = async (context: VMContext) => {
   const save = async () => { const temporary = `${store}.${crypto.randomUUID()}`; await writeFile(temporary, JSON.stringify(grants, null, 2), { mode: 0o600 }); await rename(temporary, store); context.emit({ type: "settings" }); };
   const hostRoot = await realpath(context.paths.root).catch(() => context.paths.root);
   // Decision 0096 (OPENOX_CODING_WORK): the agent may run commands in a folder shared with editing; `commands` in the list says which.
-  const coding = codingWorkEnabled() ? codingModule(context, () => grants, home) : undefined;
+  const coding = codingWorkEnabled() ? codingModule(context, () => grants, home, context.commands) : undefined;
   // Only folders inside the owner's home folder, never the Host's own data, Library or hidden folders.
   const allowed = async (requested: string) => {
     const expanded = requested === "~" ? home : requested.startsWith("~/") ? join(home, requested.slice(2)) : resolve(requested);

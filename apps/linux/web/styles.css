@@ -2952,6 +2952,46 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   body:has(> .dialog.product-panel[open]) .main { padding-right: 400px; }
 }
 
+/* Decision 0103: the Run card, a bar below the chat's header for the commands the agent runs (the Browser pill's place and form), and its sheet, which is the product panel's sheet. */
+.main:has(> .run-card) { position: relative; }
+.run-card { position: absolute; z-index: 7; top: calc(var(--run-card-top, 52px) + 8px); left: calc(50% - var(--run-card-shift, 0px)); transform: translateX(-50%); display: flex; align-items: center; gap: 10px;
+  box-sizing: border-box; width: min(380px, calc(100% - 24px)); min-height: 56px; padding: 8px 8px 8px 10px; border: 1px solid var(--border); border-radius: 18px; background: var(--surface);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 10%); }
+.run-card[hidden] { display: none; }
+.run-card-icon { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 10%)); color: var(--text-secondary); }
+.run-card-text { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
+.run-card-head { display: flex; flex-direction: column; min-width: 0; }
+.run-card-title { max-width: 100%; overflow: hidden; font-size: 14px; line-height: 19px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.run-card-chip { overflow: hidden; font-size: 13px; line-height: 18px; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.run-card[data-state="failed"] .run-card-chip, .run-card[data-state="timedOut"] .run-card-chip { color: light-dark(#C4251B, #FF6B61); }
+.run-card[data-state="done"] .run-card-chip { color: light-dark(#17692F, #7BE39A); }
+.run-card[data-quiet] .run-card-chip { color: light-dark(#9A5B00, #FFB340); }
+.run-card-purpose { overflow: hidden; font-size: 13px; line-height: 18px; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.run-card-actions { display: flex; flex: none; gap: 6px; }
+.run-card-actions [hidden] { display: none; }
+.run-card-stop { border: 0; background: rgb(255 59 48 / 12%); color: light-dark(#C4251B, #FF6B61); }
+:root[data-app-shell] .run-card { top: calc(var(--app-top) + 6px); }
+/* The Browser pill, when it shows too, keeps its place (60px high); the card sits below it. */
+.main:has(> .browser-panel[data-pill]:not([hidden])) > .run-card { top: calc(var(--run-card-top, 52px) + 76px); }
+:root[data-app-shell] .main:has(> .browser-panel[data-pill]:not([hidden])) > .run-card { top: calc(var(--app-top) + 76px); }
+/* The sheet is a side panel from 700 points: the chat makes room for it, and the card stays in the middle of what is left. */
+@media (min-width: 700px) { body:has(> .dialog.run-sheet[open]) .main { --run-card-shift: 200px; } }
+.run-sheet-list { display: flex; flex-direction: column; gap: 22px; }
+.run-command { min-width: 0; }
+.dialog .run-command-purpose { margin: 0 0 2px; font-size: 16px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
+.dialog .run-command-where { margin: 0 0 8px; font-size: 13px; line-height: 18px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.run-command-line, .run-command-output { margin: 0; padding: 10px 12px; border-radius: 12px; background: light-dark(#F4F4F5, #202022); font: 400 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.run-command-out { position: relative; margin-top: 8px; }
+.run-command-output { max-height: 260px; min-height: 40px; padding-right: 40px; overflow: auto; overscroll-behavior: contain; }
+.run-command-output[data-empty="true"] { color: var(--text-secondary); }
+.run-command-copy { position: absolute; top: 4px; right: 4px; width: 30px; height: 30px; border-radius: 50%; }
+.run-command-copy[hidden] { display: none; }
+.dialog .run-command-state { margin: 8px 0 0; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.run-command[data-state="failed"] .run-command-state, .run-command[data-state="timedOut"] .run-command-state { color: light-dark(#C4251B, #FF6B61); }
+.dialog .run-command-cut { margin: 6px 0 0; font-size: 12px; line-height: 16px; color: var(--text-secondary); }
+.run-command-cut[hidden] { display: none; }
+
 /* Reply choices and suggestions: rows on a lighter surface than the reply bubble (the owner asked for clearer contrast than Muse's dashed rows);
    the chosen one gets a solid outline and a check, the rest fade and lock. */
 :root { --row-surface: light-dark(#FFFFFF, #333436); --row-hover: light-dark(#F4F4F5, #3C3D40); --row-edge: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.08)); }

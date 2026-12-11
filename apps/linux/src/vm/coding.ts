@@ -6,11 +6,13 @@ import { tmpdir } from "node:os";
 import { OxError, type FunctionCall, type FunctionHandler } from "@openox/agent/linux";
 import type { FolderGrant } from "./folders";
 import type { VMContext } from "./context";
+import type { CommandLog } from "../command-log";
 import { Approvals, recordApproval } from "./approvals";
 import { FunctionApprovals } from "./skills-approval";
 
 /** Decision 0096: the agent runs a command in a folder the owner shared with editing allowed, inside a macOS sandbox. */
-const outputLimit = 32 * 1024, floodLimit = 64 * 1024 * 1024, lineLimit = 4_000, graceMs = 3_000, drainMs = 250, defaultSeconds = 120, hostSlots = 2;
+export const outputLimit = 32 * 1024;
+const floodLimit = 64 * 1024 * 1024, lineLimit = 4_000, graceMs = 3_000, drainMs = 250, defaultSeconds = 120, hostSlots = 2;
 const sandboxExec = () => process.env.OX_TEST_SANDBOX_EXEC || "/usr/bin/sandbox-exec";
 export const codingAvailable = () => process.platform === "darwin" && existsSync(sandboxExec());
 
@@ -79,7 +81,9 @@ export function sandboxProfile(places: SandboxPlaces) {
 
 /** What the command stands on to reach: stopping it for any reason, and stopping it now (the Host is closing). */
 export interface Controller { stop(): void; killNow(): Promise<void> }
-export interface RunOptions { cwd: string; command: string; profile: string; env: Record<string, string>; marker: string; signal: AbortSignal; timeoutMs: number; register?: (controller: Controller) => () => void }
+export interface RunOptions { cwd: string; command: string; profile: string; env: Record<string, string>; marker: string; signal: AbortSignal; timeoutMs: number; register?: (controller: Controller) => () => void;
+  /** Decision 0103: each piece of output as it arrives, for the Run card; it changes nothing about the result. */
+  onOutput?: (chunk: Buffer) => void }
 export interface RunResult { exitCode: number | null; signal?: string; stopped?: true; timedOut?: true; durationMs: number; output: string; truncated: boolean }
 
 /** The processes that belong to a run: its group and its descendants now, and any process that carries its marker in its environment, however it got away (a new session, a double fork). */
@@ -100,7 +104,7 @@ const related = (root: number, marker: string) => new Promise<number[]>(resolveP
   });
 });
 
-const tail = (chunks: Buffer[], total: number) => {
+export const tail = (chunks: Buffer[], total: number) => {
   let bytes = Buffer.concat(chunks);
   const truncated = total > outputLimit;
   if (bytes.length > outputLimit) bytes = bytes.subarray(bytes.length - outputLimit);
@@ -137,6 +141,8 @@ export function runSandboxed(options: RunOptions) {
       total += chunk.length; chunks.push(chunk); kept += chunk.length;
       while (kept - chunks[0]!.length >= outputLimit && chunks.length > 1) kept -= chunks.shift()!.length;
       if (total > floodLimit && !flooded) { flooded = true; stopped = true; stop(); }
+      // A report that fails must not hurt the command: the card is for looking at.
+      try { options.onOutput?.(chunk); } catch {}
     };
     child.stdout.on("data", take);
     child.stderr.on("data", take);
@@ -176,6 +182,8 @@ class Slots {
   private waiting: (() => void)[] = [];
   private readonly size: number;
   constructor(size: number) { this.size = size; }
+  /** Whether a command that asks now has to wait for another to end. */
+  get full() { return this.busy >= this.size; }
   async hold<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
     while (this.busy >= this.size) {
       await new Promise<void>((wake, reject) => {
@@ -190,8 +198,8 @@ class Slots {
   }
 }
 
-/** The ox.code.run function of the folders module (gate OPENOX_CODING_WORK): the grants are the folders the owner shared. `close` stops what is still running at once. */
-export function codingModule(context: VMContext, grants: () => FolderGrant[], home: string): { handlers: Record<string, FunctionHandler>; close: () => Promise<void> } {
+/** The ox.code.run function of the folders module (gate OPENOX_CODING_WORK): the grants are the folders the owner shared. `close` stops what is still running at once. `log` (decision 0103, the Run card) is told what each command does; it changes nothing for the model. */
+export function codingModule(context: VMContext, grants: () => FolderGrant[], home: string, log?: CommandLog): { handlers: Record<string, FunctionHandler>; close: () => Promise<void> } {
   const approvals = FunctionApprovals.for(context.paths.state), policies = Approvals.for(context.paths.state);
   const slots = new Slots(hostSlots), turns = new Map<number, Promise<unknown>>(), running = new Set<Controller>();
   const dataRoot = resolve(context.paths.root, "..", "..", "..");
@@ -242,34 +250,43 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
       // One command at a time in a chat, cards included, so the person is asked about one at a time.
       return call.untimed(() => chat(call.conversationId, async () => {
         const { grant, inside } = await allowed(call);
-        await approvals.require(call, { action: "ox.code.run", title: "Run a command", detailLimit: 32_768, args: { purpose: call.args.purpose, folder: grant.name, ...inside ? { in: inside } : {}, command },
-          disclosure: `This runs in ${grant.name}${inside ? `/${inside}` : ""}, in a sandbox that can only change that folder.` });
-        if (network) {
-          // Never remembered and not a setting: each command that may use the internet is asked about, with its words.
-          const answer = await call.ask({ kind: "approval", title: "Use the internet for a command", options: ["Approve", "Deny"],
-            body: `This command may use the internet and reach services on this computer (installs, downloads, git push, a local server). It still can only change ${grant.name}.`,
-            detail: JSON.stringify({ folder: grant.name, ...inside ? { in: inside } : {}, command }, null, 2) });
-          if (answer.kind !== "answer") { await recordApproval(call, "ox.code.network", "cancelled", "once"); throw new OxError("cancelled", "ox.code.network: the user stopped before answering.", "Stop. Do not reopen the request unless the user asks."); }
-          const approved = answer.text === "Approve";
-          await recordApproval(call, "ox.code.network", approved ? "approved" : "denied", "once");
-          if (!approved) throw new OxError("permission_denied", "ox.code.network: the user declined.", "Run it without the network, or stop; do not repeat the request unless the user asks.");
-        }
-        return slots.hold(async () => {
-          const { grant: now, folder, cwd } = await allowed(call);
-          const scratch = await mkdtemp(join(await realpath(tmpdir()), "ox-code-")), marker = crypto.randomUUID();
-          try {
-            await mkdir(join(scratch, "tmp"), { recursive: true });
-            const secrets = (await Promise.all(secretPlaces.map(name => realpath(join(home, name)).catch(() => undefined)))).filter((path): path is string => !!path);
-            const profile = sandboxProfile({ folder, scratch, home, dataRoot: await realpath(dataRoot).catch(() => dataRoot), network, secrets });
-            const env: Record<string, string> = { PATH: toolPaths(home).join(":"), HOME: scratch, TMPDIR: join(scratch, "tmp"), LANG: "en_US.UTF-8", CI: "1", NO_COLOR: "1", GIT_TERMINAL_PROMPT: "0",
-              GIT_AUTHOR_NAME: "OpenOx agent", GIT_AUTHOR_EMAIL: "agent@openox.local", GIT_COMMITTER_NAME: "OpenOx agent", GIT_COMMITTER_EMAIL: "agent@openox.local", npm_config_update_notifier: "false",
-              OX_CODE_RUN: marker, ...process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {} };
-            context.logs.info("code", `run folder=${now.id} network=${network} seconds=${seconds}`);
-            const result = await runSandboxed({ cwd, command, profile, env, marker, signal: call.signal, timeoutMs: seconds * 1_000, register: controller => { running.add(controller); return () => running.delete(controller); } });
-            context.logs.info("code", `done folder=${now.id} exit=${result.exitCode} stopped=${!!result.stopped} timedOut=${!!result.timedOut} ms=${result.durationMs}`);
-            return result;
-          } finally { await rm(scratch, { recursive: true, force: true }).catch(() => {}); }
-        }, call.signal);
+        // Decision 0103: the Run card hears of the command from the moment it is asked for, and drops it if it never runs.
+        const card = log?.ask(call.conversationId, policies.requestOf(call) ?? "", { purpose: String(call.args.purpose ?? ""), folder: grant.name, ...inside ? { inside } : {}, command });
+        try {
+          await approvals.require(call, { action: "ox.code.run", title: "Run a command", detailLimit: 32_768, args: { purpose: call.args.purpose, folder: grant.name, ...inside ? { in: inside } : {}, command },
+            disclosure: `This runs in ${grant.name}${inside ? `/${inside}` : ""}, in a sandbox that can only change that folder.` });
+          if (network) {
+            // Never remembered and not a setting: each command that may use the internet is asked about, with its words.
+            const answer = await call.ask({ kind: "approval", title: "Use the internet for a command", options: ["Approve", "Deny"],
+              body: `This command may use the internet and reach services on this computer (installs, downloads, git push, a local server). It still can only change ${grant.name}.`,
+              detail: JSON.stringify({ folder: grant.name, ...inside ? { in: inside } : {}, command }, null, 2) });
+            if (answer.kind !== "answer") { await recordApproval(call, "ox.code.network", "cancelled", "once"); throw new OxError("cancelled", "ox.code.network: the user stopped before answering.", "Stop. Do not reopen the request unless the user asks."); }
+            const approved = answer.text === "Approve";
+            await recordApproval(call, "ox.code.network", approved ? "approved" : "denied", "once");
+            if (!approved) throw new OxError("permission_denied", "ox.code.network: the user declined.", "Run it without the network, or stop; do not repeat the request unless the user asks.");
+          }
+          // Queued only when the Host's places are really taken; a free place goes straight to running.
+          if (slots.full) card?.queued();
+          return await slots.hold(async () => {
+            const { grant: now, folder, cwd } = await allowed(call);
+            const scratch = await mkdtemp(join(await realpath(tmpdir()), "ox-code-")), marker = crypto.randomUUID();
+            try {
+              await mkdir(join(scratch, "tmp"), { recursive: true });
+              const secrets = (await Promise.all(secretPlaces.map(name => realpath(join(home, name)).catch(() => undefined)))).filter((path): path is string => !!path);
+              const profile = sandboxProfile({ folder, scratch, home, dataRoot: await realpath(dataRoot).catch(() => dataRoot), network, secrets });
+              const env: Record<string, string> = { PATH: toolPaths(home).join(":"), HOME: scratch, TMPDIR: join(scratch, "tmp"), LANG: "en_US.UTF-8", CI: "1", NO_COLOR: "1", GIT_TERMINAL_PROMPT: "0",
+                GIT_AUTHOR_NAME: "OpenOx agent", GIT_AUTHOR_EMAIL: "agent@openox.local", GIT_COMMITTER_NAME: "OpenOx agent", GIT_COMMITTER_EMAIL: "agent@openox.local", npm_config_update_notifier: "false",
+                OX_CODE_RUN: marker, ...process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {} };
+              context.logs.info("code", `run folder=${now.id} network=${network} seconds=${seconds}`);
+              card?.started();
+              const result = await runSandboxed({ cwd, command, profile, env, marker, signal: call.signal, timeoutMs: seconds * 1_000, register: controller => { running.add(controller); return () => running.delete(controller); },
+                ...card ? { onOutput: chunk => card.output(chunk) } : {} });
+              card?.ended(result);
+              context.logs.info("code", `done folder=${now.id} exit=${result.exitCode} stopped=${!!result.stopped} timedOut=${!!result.timedOut} ms=${result.durationMs}`);
+              return result;
+            } finally { await rm(scratch, { recursive: true, force: true }).catch(() => {}); }
+          }, call.signal);
+        } catch (error) { card?.dropped(); throw error; }
       }));
     },
   }, close: async () => { await Promise.all([...running].map(controller => controller.killNow())); } };
