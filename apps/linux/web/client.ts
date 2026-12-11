@@ -54,7 +54,8 @@ const recalled = <T>(path: string) => structuredClone(lastReads.get(path)) as T;
 
 /** Decision 0081: this device's copy of what it read from the Host (offline-copy.ts). Reads are kept; an offline start answers from it, and while the Host
  * is away a page's data or a chat read before (as with the reads above) is answered from it too, but never sign-in or settings. */
-type CopyHooks = { record(path: string, body: unknown): void; forget(path: string): void; replay(path: string): unknown; offline(): boolean; kept(path: string): boolean };
+type CopyHooks = { record(path: string, body: unknown): void; forget(path: string): void; replay(path: string): unknown; offline(): boolean; kept(path: string): boolean;
+  /** Decision 0105: the page opens from the copy until the Host answers. */ previewing(): boolean };
 let copy: CopyHooks | undefined;
 export function useCopy(hooks: CopyHooks) { copy = hooks; }
 const copyReads = /^\/api\/conversations(?:\/main|\/\d+)?$/;
@@ -70,7 +71,7 @@ async function phoneBody(body: BodyInit | null | undefined, headers: Record<stri
 }
 
 /** Decision 0105: with the Host's fast opening, chat views are asked for without the messages list the page never reads. */
-let lighterViews = false;
+let lighterViews = false, sessionFromCopy = false;
 export const setLighterViews = (on: boolean) => { lighterViews = on; };
 const chatViewPath = /^\/api\/conversations\/\d+$/;
 
@@ -95,6 +96,12 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
     throw error;
   }
   if (method !== "GET" && method !== "HEAD" && hostAway()) throw new HostAwayError();
+  // Decision 0105: while the page opens from this device's copy, what the copy holds is shown at once; anything else is read from the Host as usual. Only
+  // the start's own session read comes from it: any later one (the stream failing, as it does for a device removed on the Host) asks the Host.
+  if (method === "GET" && copy?.previewing() && !(path === "/api/session" && sessionFromCopy)) {
+    const kept = copy.replay(path);
+    if (kept !== undefined) { if (path === "/api/session") sessionFromCopy = true; return structuredClone(kept) as T; }
+  }
   const keep = method === "GET" && appShellOn() && pageReads.test(path);
   const copied = method === "GET" && (pageReads.test(path) || copyReads.test(path)) && copy?.kept(path) === true;
   const headers: Record<string, string> = { ...(contentEpoch === undefined ? {} : { "x-openox-content-epoch": String(contentEpoch) }),

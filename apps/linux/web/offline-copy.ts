@@ -31,7 +31,8 @@ const entries = new Map<string, Entry>();
 let avatar: string | undefined;
 /** The Host's gate: unknown until its settings are read (reads are held in memory till then), then on or off. */
 let gate: boolean | undefined;
-let offline = false, dirty = false, timer: ReturnType<typeof setTimeout> | undefined, lastSave = 0;
+/** `recorded`: something was read from the Host since this page started (a copy only read back is not). */
+let offline = false, dirty = false, recorded = false, timer: ReturnType<typeof setTimeout> | undefined, lastSave = 0;
 /** Counts wipes: a save that began before one is undone, not kept. */
 let generation = 0, lastWipeStopped = false;
 let saved: { at: number; bytes: number } | null = null;
@@ -99,6 +100,7 @@ function record(path: string, body: unknown) {
   // Newest last: the map's order is the order things were read.
   entries.delete(path);
   entries.set(path, { at: Date.now(), body });
+  recorded = true;
   if (gate) schedule();
 }
 /** Chats deleted on another device: once the Host's list is read (whole, under its 500), chats it no longer has go, the Main chat aside. */
@@ -179,9 +181,26 @@ async function persist() {
 export function setCopyEnabled(on: boolean, held: string[] = []) {
   if (gate === on) return;
   gate = on && possible();
-  if (gate) { if (entries.size) schedule(); return; }
+  // What was read before the gate was known is saved now; a copy only read back (0105's opening) isn't saved again as if new.
+  if (gate) { if (recorded) schedule(); return; }
   entries.clear();
   if (localStorage.getItem(marker)) void wipeCopy({ off: true, held });
+}
+
+/** The copy as stored, decrypted (in memory only), or undefined. */
+async function readSaved() {
+  return await withDatabase(async db => {
+    const key = await cryptoKey(db, false), box = await call<Box | undefined>(db, "data", "readonly", store => store.get("copy"));
+    if (!key || !box) return undefined;
+    const value = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: box.iv }, key, box.data))) as Saved;
+    return { value, bytes: box.data.byteLength };
+  });
+}
+function load(stored: { value: Saved; bytes: number }) {
+  entries.clear();
+  for (const [path, entry] of stored.value.version === 1 ? stored.value.entries : []) entries.set(path, entry);
+  avatar = stored.value.avatar;
+  saved = { at: stored.value.savedAt, bytes: stored.bytes };
 }
 
 /** An offline start: the copy is read and answers the page's reads. Whether there's a copy to show. */
@@ -189,18 +208,36 @@ export async function openCopy() {
   offline = true;
   if (!possible()) return false;
   try {
-    return await withDatabase(async db => {
-      const key = await cryptoKey(db, false), box = await call<Box | undefined>(db, "data", "readonly", store => store.get("copy"));
-      if (!key || !box) return false;
-      const value = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: box.iv }, key, box.data))) as Saved;
-      entries.clear();
-      for (const [path, entry] of value.version === 1 ? value.entries : []) entries.set(path, entry);
-      avatar = value.avatar;
-      saved = { at: value.savedAt, bytes: box.data.byteLength };
-      return entries.has("/api/session") && entries.has("/api/settings");
-    });
+    const stored = await readSaved();
+    if (!stored) return false;
+    load(stored);
+    return entries.has("/api/session") && entries.has("/api/settings");
   } catch { return false; }
 }
+
+/** Decision 0105: opening fast. A page that may reach its Host shows what this copy last held at once (when the Host's settings, as kept, have fast opening),
+ * and reads the copy holds come from it until the Host answers; anything else is read from the Host as usual. Whether there's a copy to show. */
+let preview = false;
+/** Whether the Host's settings said fast opening when last read here: a plain hint, so a device without it never decrypts its copy to find out. */
+const fastHint = "ox.fastOpen";
+export function setFastOpenHint(on: boolean) { if (on) localStorage.setItem(fastHint, "1"); else localStorage.removeItem(fastHint); }
+export async function previewCopy() {
+  if (offline || !possible() || localStorage.getItem(marker) !== "1" || localStorage.getItem(fastHint) !== "1") return false;
+  try {
+    // A copy that takes longer than this to read isn't faster than the Host.
+    const stored = await Promise.race([readSaved(), new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 1_500))]);
+    if (!stored || stored.value.version !== 1) return false;
+    const kept = new Map(stored.value.entries);
+    const settings = kept.get("/api/settings")?.body as { features?: { fastOpen?: boolean } } | undefined;
+    if (!kept.has("/api/session") || settings?.features?.fastOpen !== true) return false;
+    load(stored);
+    preview = true;
+    return true;
+  } catch { return false; }
+}
+export const copyPreview = () => preview;
+/** The Host answered, or didn't in time: from now on reads go to it (what the copy holds answers only when it can't be reached, as before). */
+export function endPreview() { preview = false; }
 
 const deleteDatabase = () => typeof indexedDB === "undefined" ? Promise.resolve()
   : new Promise<void>(resolve => { const request = indexedDB.deleteDatabase(DB); request.onsuccess = request.onerror = request.onblocked = () => resolve(); });
@@ -208,6 +245,8 @@ const deleteDatabase = () => typeof indexedDB === "undefined" ? Promise.resolve(
  * keeps reading the Host's answers, and they're not to be kept); after Clear it goes on keeping what's read from then on. */
 function forgetAll(stop: boolean) {
   generation++;
+  recorded = false;
+  localStorage.removeItem(fastHint);
   lastWipeStopped = stop;
   entries.clear();
   avatar = undefined;
@@ -355,4 +394,4 @@ export const offlineShell = () => !!document.querySelector('meta[name="openox-of
 /** When the copy shown was saved. */
 export const copyTime = () => saved?.at ?? null;
 
-useCopy({ record, forget, replay: path => entries.get(path)?.body, offline: () => offline, kept: path => gate === true && entries.has(path) });
+useCopy({ record, forget, replay: path => entries.get(path)?.body, offline: () => offline, previewing: () => preview, kept: path => gate === true && entries.has(path) });

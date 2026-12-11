@@ -5744,7 +5744,7 @@ const storedCopy = (page: Page, look = "") => page.evaluate(async look => {
     const plain = JSON.parse(text) as { entries: [string, { at: number; body: { blocks?: unknown[] } }][]; avatar?: string };
     return { paths: plain.entries.map(([path]) => path), blocks: Object.fromEntries(plain.entries.filter(([, entry]) => Array.isArray(entry.body?.blocks)).map(([path, entry]) => [path, entry.body.blocks!.length])),
       exportable: await crypto.subtle.exportKey("raw", key).then(() => true, () => false), extractable: key.extractable,
-      inPlain: look ? text.includes(look) : false, inStored: look ? new TextDecoder("utf-8", { fatal: false }).decode(box.data).includes(look) : false, bytes: box.data.byteLength };
+      inPlain: look ? text.includes(look) : false, inStored: look ? new TextDecoder("utf-8", { fatal: false }).decode(box.data).includes(look) : false, bytes: box.data.byteLength, at: box.at };
   } finally { db.close(); }
 }, look);
 /** The page goes to the background, as a phone app does, which writes its copy out at once. */
@@ -5863,6 +5863,182 @@ test("App shell FO-05 (decision 0105) with OPENOX_FAST_OPEN the page asks for ch
   expect(seen["true 1280"]).toBe(seen["false 1280"]);
   expect(seen["true 390"]).toBe(seen["false 390"]);
 }, 180_000);
+
+// Decision 0105, step 1, slice 1b (FO-10…FO-14): with fast opening, a page with this device's copy shows it at once ("Updating…" after half a second), changes wait,
+// and the Host's state replaces it in place when its stream answers; without the Host for 10 s the connection status speaks; a removed device keeps nothing.
+async function fastOpenFixture(work: (fixture: Fixture) => Promise<void>, { fast = true, copy = true } = {}) {
+  const prior = process.env.OPENOX_FAST_OPEN;
+  if (fast) process.env.OPENOX_FAST_OPEN = "1"; else delete process.env.OPENOX_FAST_OPEN;
+  try { await offlineFixture(copy, work); }
+  finally { if (prior === undefined) delete process.env.OPENOX_FAST_OPEN; else process.env.OPENOX_FAST_OPEN = prior; }
+}
+/** A chat read once (so this device's copy holds it, with the settings), then (`hold`): everything the page asks of the Host held back until `release()`, as
+ * a slow Host's answers are; and when the page asked the Host for the chat's view. */
+async function keptChat(page: Page, id: number, { hold = true } = {}) {
+  await page.getByTestId("user-message").first().waitFor();
+  await background(page);
+  await until(async () => { const copy = await storedCopy(page); return !!copy && (copy.blocks[`/api/conversations/${id}`] ?? 0) > 0 && copy.paths.includes("/api/settings"); }, "the copy");
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  // The media read is dropped while held (as a request can be), so only the one made when the Host answers offers the microphone.
+  let released = false;
+  void held.then(() => { released = true; });
+  if (hold) await page.route("**/api/**", async route => {
+    if (!released && new URL(route.request().url()).pathname === "/api/media") { await route.abort().catch(() => {}); return; }
+    await held;
+    await route.continue().catch(() => {});
+  });
+  const asked: number[] = [];
+  page.on("request", request => { if (request.method() === "GET" && new URL(request.url()).pathname === `/api/conversations/${id}`) asked.push(Date.now()); });
+  return { release, asked };
+}
+const pillNow = (page: Page) => page.evaluate(() => document.querySelector<HTMLElement>('[data-testid="connection-pill"]')?.innerText.trim() ?? "");
+
+test("App shell FO-10/11 (decision 0105) with OPENOX_FAST_OPEN a page with this device's copy shows it at once with Updating…, changes wait, and the Host's state replaces it in place", async () => {
+  await fastOpenFixture(async ({ api, open, ids, say }) => {
+    for (const [width, language, dark] of [[390, "en", false], [1280, "zh", true]] as const) {
+      const page = await open(width, { hash: `#/c/${ids.main}`, language, dark });
+      const { release, asked } = await keptChat(page, ids.main);
+      const before = (await page.getByTestId("transcript").innerText()).trim();
+      // The page that was read may still be finishing a read of its own.
+      await Bun.sleep(300);
+      asked.length = 0;
+      const started = Date.now();
+      await page.reload();
+      // At once, from the copy: the chat as it was, with nothing asked of the Host for it.
+      await page.getByTestId("user-message").first().waitFor();
+      const shown = Date.now() - started;
+      expect((await page.getByTestId("transcript").innerText()).trim()).toBe(before);
+      expect(asked).toEqual([]);
+      expect(shown).toBeLessThan(3_000);
+      await until(async () => (await pillNow(page)) === (language === "zh" ? "正在更新…" : "Updating…"), "Updating…", 3_000);
+      // FO-11: changes wait, with the reason, and a message sent now goes once the page is live.
+      expect(await page.evaluate(() => [document.documentElement.hasAttribute("data-host-away"),
+        JSON.parse(getComputedStyle(document.documentElement).getPropertyValue("--conn-answer-later"))])).toEqual([true, language === "zh" ? "稍等，正在更新。" : "Wait a moment: updating."]);
+      await shot(page, `fo10-${width}-${language}${dark ? "-dark" : ""}-updating`);
+      const text = `Sent while updating ${width}`;
+      await page.getByTestId("composer-input").fill(text);
+      await page.getByTestId("send").click();
+      // It waits on this device, and the Host doesn't have it yet.
+      await page.getByTestId("queued-status").first().waitFor({ timeout: 3_000 });
+      expect(((await (await api(`/api/conversations/${ids.main}`)).json()) as View).messages.some(message => plain(message.content) === text)).toBe(false);
+      // Meanwhile the Host goes on: another request is answered there.
+      const answer = `Reply ${width}.`;
+      await say(ids.main, `Long reply ${width} x1`);
+      expect(await page.getByText(answer).count()).toBe(0);
+      release();
+      // The Host's state, in place: its new answer, the message sent once, the pill gone.
+      await page.getByText(answer).first().waitFor({ timeout: 15_000 });
+      await until(async () => (await pillNow(page)) === "", "no pill", 10_000);
+      expect(asked.length).toBeGreaterThan(0);
+      await until(async () => {
+        const view = await (await api(`/api/conversations/${ids.main}`)).json() as View;
+        return view.messages.filter(message => message.role === "user" && plain(message.content) === text).length === 1 && !view.busy;
+      }, "the message sent once", 20_000);
+      await page.getByText(text).first().waitFor();
+      expect(await page.evaluate(() => document.documentElement.hasAttribute("data-host-away"))).toBe(false);
+      // The microphone, from the media read once the box was drawn.
+      await page.getByTestId("dictate").waitFor({ timeout: 5_000 });
+      await shot(page, `fo10-${width}-${language}${dark ? "-dark" : ""}-live`);
+      await page.context().close();
+    }
+  });
+}, 180_000);
+
+test("App shell FO-12 (decision 0105) with the Host out of reach, the copy shows with Updating…; after 10 s changes still wait, and the connection status takes over", async () => {
+  await fastOpenFixture(async ({ open, ids }) => {
+    const page = await open(390, { hash: `#/c/${ids.main}` });
+    await keptChat(page, ids.main, { hold: false });
+    const savedAt = (await storedCopy(page))!.at;
+    // Nothing the page asks of the Host is ever answered (a Mac that just slept, a network that drops everything).
+    await page.route("**/api/**", () => {});
+    const reloaded = Date.now();
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await until(async () => (await pillNow(page)) === "Updating…", "Updating…", 3_000);
+    // A copy only read back isn't saved again as if it were new.
+    await Bun.sleep(3_000);
+    expect((await storedCopy(page))!.at).toBe(savedAt);
+    // Past 10 s: still holding changes back, with something said.
+    await Bun.sleep(7_800);
+    expect(await page.evaluate(() => document.documentElement.hasAttribute("data-host-away"))).toBe(true);
+    expect(await pillNow(page)).not.toBe("");
+    // The check starts at 10 s (the stream's own watchdog would only say so later).
+    await until(async () => { const text = await pillNow(page); return text !== "" && text !== "Updating…"; }, "the connection status", Math.max(1_000, 17_000 - (Date.now() - reloaded)));
+    expect(await page.evaluate(() => document.documentElement.hasAttribute("data-host-away"))).toBe(true);
+    expect(await page.getByTestId("user-message").count()).toBeGreaterThan(0);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell FO-13 (decision 0105) without OPENOX_FAST_OPEN, or without a copy, the page opens as before: from the Host, with no Updating…", async () => {
+  for (const options of [{ fast: false, copy: true }, { fast: true, copy: false }]) {
+    await fastOpenFixture(async ({ open, ids }) => {
+      const page = await open(390, { hash: `#/c/${ids.main}` });
+      await page.getByTestId("user-message").first().waitFor();
+      if (options.copy) await background(page);
+      await Bun.sleep(1_000);
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      await page.route("**/api/events*", async route => { await held; await route.continue().catch(() => {}); });
+      const asked: number[] = [];
+      page.on("request", request => { if (request.method() === "GET" && new URL(request.url()).pathname === `/api/conversations/${ids.main}`) asked.push(Date.now()); });
+      await page.reload();
+      await page.getByTestId("user-message").first().waitFor();
+      expect([JSON.stringify(options), asked.length > 0]).toEqual([JSON.stringify(options), true]);
+      await Bun.sleep(1_000);
+      expect(await pillNow(page)).not.toBe("Updating…");
+      release();
+      await page.context().close();
+    }, options);
+  }
+}, 150_000);
+
+test("App shell FO-14 (decision 0105) a device removed on the Host: the copy shows a moment, then pairing, and the copy is gone", async () => {
+  await fastOpenFixture(async ({ api, open, ids }) => {
+    const page = await open(390, { hash: `#/c/${ids.main}`, phone: true });
+    await keptChat(page, ids.main, { hold: false });
+    // Whether the copy's chat was shown at all, however briefly.
+    await page.addInitScript(() => {
+      new MutationObserver(() => { if (document.querySelector('[data-testid="user-message"]')) (window as unknown as { sawCopy: boolean }).sawCopy = true; })
+        .observe(document, { childList: true, subtree: true });
+    });
+    const url = page.url();
+    // The phone is away (closed) while it's removed on the Host.
+    await page.goto("about:blank");
+    const { devices } = await (await api("/api/devices")).json() as { devices: { id: string; name: string }[] };
+    const phone = devices.find(device => device.name === "QA phone")!;
+    expect((await api(`/api/devices/${encodeURIComponent(phone.id)}`, "DELETE")).status).toBe(200);
+    const opened = Date.now();
+    await page.goto(url);
+    await page.getByTestId("pair-code").waitFor({ timeout: 15_000 });
+    expect(await page.evaluate(() => (window as unknown as { sawCopy?: boolean }).sawCopy === true)).toBe(true);
+    expect(await page.getByTestId("user-message").count()).toBe(0);
+    await until(async () => (await storedCopy(page)) === null && await page.evaluate(() => localStorage.getItem("ox.offlineCopy")) === null
+      && await page.evaluate(() => localStorage.getItem("ox.fastOpen")) === null, "the copy gone", 10_000);
+    // The opening is over: past its 10 s nothing draws the pairing form again, so a code being typed stays.
+    await page.getByTestId("pair-code").fill("123456");
+    await Bun.sleep(Math.max(0, 12_000 - (Date.now() - opened)));
+    expect(await page.getByTestId("pair-code").inputValue()).toBe("123456");
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell FO-14b (decision 0105) opening from the copy, the Host's session is asked before anything is read again: told this device is no longer paired, the copy goes and isn't written back", async () => {
+  await fastOpenFixture(async ({ open, ids }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}` });
+    await keptChat(page, ids.main, { hold: false });
+    // As 0081's OC-11d: the Host's session says this device isn't paired (a 200), while its stream still opens.
+    await page.route("**/api/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ paired: false, device: null }) }));
+    await page.reload();
+    await until(async () => await storedCopy(page) === null && await page.evaluate(() => localStorage.getItem("ox.offlineCopy")) === null, "the copy gone");
+    await page.getByTestId("pair-code").waitFor();
+    await background(page);
+    await Bun.sleep(2_500);
+    expect(await storedCopy(page)).toBe(null);
+    await page.context().close();
+  });
+}, 120_000);
 
 test("App shell OC-04 (decision 0081) the copy keeps the chats opened last, each with its newest messages; over the size cap the chats go first", async () => {
   await offlineFixture(true, async ({ open, ids }) => {

@@ -20,6 +20,8 @@ export type ConnectionEnv = {
   copyAt?: number;
   /** Decision 0085: the iPhone app's away chat: its offer, or what to do about it, in the card. */
   away?: () => HTMLElement | null;
+  /** Decision 0105: the page shows this device's copy while the Host answers (said after half a second). */
+  updating?: boolean;
 };
 
 const words = (env: ConnectionEnv) => ({ machine: t(env.machine === "mac" ? "connMachineMac" : "connMachineComputer"),
@@ -43,6 +45,7 @@ export function clock(at: number) {
 
 /** The pill's words, or null when there's nothing to say (connected, or the quiet first seconds). */
 export function pillText(snapshot: Snapshot, env: ConnectionEnv) {
+  if (env.updating && (snapshot.phase === "connected" || snapshot.phase === "waiting")) return say("fastOpenUpdating", env);
   if (snapshot.phase === "reconnecting") return say("connReconnecting", env);
   if (snapshot.phase === "back") return say("connBack", env);
   if (snapshot.phase === "unreachable" && snapshot.cause) return say(pillKeys[snapshot.cause], env);
@@ -53,19 +56,21 @@ export function pillText(snapshot: Snapshot, env: ConnectionEnv) {
 export function renderPill(current: HTMLButtonElement | null, snapshot: Snapshot, env: ConnectionEnv) {
   const text = pillText(snapshot, env);
   if (!text) { current?.remove(); return null; }
-  const pill = current ?? h("button", { type: "button", className: "connection-pill", "data-testid": "connection-pill", onclick: () => { if (pill.dataset.phase !== "back") env.open(); } });
+  const pill = current ?? h("button", { type: "button", className: "connection-pill", "data-testid": "connection-pill", onclick: () => { if (pill.dataset.phase !== "back" && pill.dataset.phase !== "updating") env.open(); } });
   const tone = snapshot.phase === "unreachable" ? "away" : snapshot.phase === "back" ? "back" : "reconnecting";
+  // Decision 0105: "Updating…" is grey, like reconnecting, and leads nowhere.
+  const phase = env.updating && (snapshot.phase === "connected" || snapshot.phase === "waiting") ? "updating" : snapshot.phase;
   // The same words stay the same nodes, so a tap that has begun on the pill isn't lost to a redraw.
   const copy = env.copyAt !== undefined && snapshot.phase === "unreachable" ? say("connCopyFrom", env, { time: clock(env.copyAt) }) : null;
-  const key = `${snapshot.phase}:${snapshot.cause ?? ""}:${text}:${copy ?? ""}`;
+  const key = `${phase}:${snapshot.cause ?? ""}:${text}:${copy ?? ""}`;
   if (pill.dataset.key === key && pill.isConnected) return pill;
   pill.dataset.key = key;
-  pill.dataset.phase = snapshot.phase;
+  pill.dataset.phase = phase;
   pill.dataset.tone = tone;
   if (snapshot.cause) pill.dataset.cause = snapshot.cause; else delete pill.dataset.cause;
   pill.setAttribute("role", "status");
   pill.setAttribute("aria-live", "polite");
-  const glyph: IconName = snapshot.phase === "back" ? "check" : snapshot.phase === "reconnecting" ? "reload" : glyphs[snapshot.cause ?? "unknown"];
+  const glyph: IconName = snapshot.phase === "back" ? "check" : snapshot.phase === "reconnecting" || phase === "updating" ? "reload" : glyphs[snapshot.cause ?? "unknown"];
   // Decision 0081: an offline start says, on a second line, that what's shown is this device's copy.
   pill.replaceChildren(icon(glyph, 15), copy ? h("span", { className: "connection-pill-lines" }, h("span", {}, text),
     h("span", { className: "connection-pill-copy", "data-testid": "connection-pill-copy" }, copy)) : h("span", {}, text),
