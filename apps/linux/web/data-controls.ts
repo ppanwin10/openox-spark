@@ -1,5 +1,5 @@
 import { api, APIError, ask, download, nativeShell, relativeTime, toast } from "./client";
-import { copyInfo, wipeCopy } from "./offline-copy";
+import { answerFullCopy, copyInfo, copyOn, fullCopyAnswer, wipeCopy } from "./offline-copy";
 import { richDescribe } from "./explain";
 import { h, icon, loader } from "./dom";
 import { hostText, spacedLatin, t, type StringKey } from "./i18n";
@@ -26,8 +26,18 @@ export type ArchivedChat = { id: number; title: string; createdAt: number; lastA
 export interface ArchivedChats { list(): Promise<ArchivedChat[]>; open(id: number): void; unarchive(id: number): Promise<void>; remove(id: number): Promise<boolean> }
 
 const sizeText = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+/** Decision 0107 (0105, 2b-2b): with the Host's full copy, a browser that can keep a copy shows what it keeps (as it answered when asked) under its copy,
+ * and changes it. */
+function copyMode() {
+  const choice = (value: "yes" | "no", title: string, detail: string) => h("label", { className: "setting-row data-copy-choice", "data-testid": `data-copy-mode-${value}` },
+    h("input", { type: "radio", name: "data-copy-mode", value, checked: (fullCopyAnswer() ?? "no") === value, onchange: () => { answerFullCopy(value); toast(t("saved")); } }),
+    h("span", { className: "setting-text" }, h("span", { className: "setting-title" }, title), h("span", { className: "setting-description" }, detail)));
+  return h("div", { className: "settings-card data-copy-mode", role: "radiogroup", "aria-label": t("dataCopyMode"), "data-testid": "data-copy-mode" },
+    choice("yes", t("dataCopyModeFull"), t("dataCopyModeFullBody")), choice("no", t("dataCopyModeOpened"), t("dataCopyModeOpenedBody")));
+}
 /** Decision 0081: this device's copy of what it read from the Host: its size, when it was saved, and Clear (this device only). */
-function deviceCopy(host: string) {
+function deviceCopy(host: string, fullCopy = false): Node[] {
+  const app = nativeShell();
   const meta = h("div", { className: "setting-description data-copy-meta", "data-testid": "data-copy-meta" }, t("dataCopyNone"));
   const show = () => void copyInfo().then(info => {
     meta.textContent = info ? t("dataCopyMeta", { size: sizeText(info.bytes), time: relativeTime(info.at) }) : t("dataCopyNone");
@@ -41,9 +51,12 @@ function deviceCopy(host: string) {
     show();
   } }, t("dataCopyClear"));
   show();
-  return h("section", { className: "settings-card setting-row data-device-copy", "data-testid": "data-device-copy" },
+  // Decision 0107 (2b-2b): the apps keep everything, which the card says.
+  const all = fullCopy && app ? h("div", { className: "setting-description", "data-testid": "data-copy-full" },
+    spacedLatin(t("dataCopyFullApp", { device: app.platform === "macos" ? "Mac" : "iPhone" }))) : null;
+  return [h("section", { className: "settings-card setting-row data-device-copy", "data-testid": "data-device-copy" },
     h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, t("dataCopyTitle")),
-      h("div", { className: "setting-description" }, spacedLatin(t("dataCopyBody", { host }))), meta), clear);
+      h("div", { className: "setting-description" }, spacedLatin(t("dataCopyBody", { host }))), meta, all), clear), ...fullCopy && !app && copyOn() ? [copyMode()] : []];
 }
 
 /** Decision 0082: everything on This iPhone goes, once the person confirms; the app does the deleting. */
@@ -166,7 +179,7 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
           // Decision 0083: what other devices brought when they joined this computer, with Undo.
           settings.features?.combine ? action(t("combineListTitle"), "muse-data-combined", () => void combined()) : null,
           action(t("dcImport"), "muse-data-import", importView), action(t("dcExport"), "muse-data-export", exportView)),
-        ...settings.features?.offlineCopy === true ? [deviceCopy(settings.host.id)] : [],
+        ...settings.features?.offlineCopy === true ? deviceCopy(settings.host.id, settings.features.fullCopy === true) : [],
         // Decision 0082: on This iPhone, Delete everything (the app deletes the core's data, its keys and device, and shows its first screen).
         settings.features?.phone && nativeShell()?.deleteEverything ? h("section", { className: "data-danger" }, h("button", { type: "button", className: "settings-card setting-row data-reset",
           "data-testid": "phone-delete-everything", onclick: () => void deleteEverything() }, t("dcPhoneDelete")), h("p", { className: "data-root-note" }, t("dcPhoneDeleteBody")))
@@ -177,7 +190,7 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
       if (!active() || view !== version) return;
       const message = error(); showError(message, failure);
       // Decision 0081: this device's copy is this device's own, so it can be seen and cleared while the Host can't be reached.
-      frame("root", message, button(t("museRetry"), "data-retry", () => void root()), ...settings.features?.offlineCopy === true ? [deviceCopy(settings.host.id)] : []);
+      frame("root", message, button(t("museRetry"), "data-retry", () => void root()), ...settings.features?.offlineCopy === true ? deviceCopy(settings.host.id, settings.features.fullCopy === true) : []);
     } finally { controllers.delete(abort); }
   }
 

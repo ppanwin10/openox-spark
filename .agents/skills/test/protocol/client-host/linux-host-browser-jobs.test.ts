@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
+import { answered } from "./fixtures/answered";
 
 type Prompt = { id: string; prompt: string; options: string[]; requiresApp: boolean };
 type View = { busy: boolean; pendingPrompt?: Prompt; blocks: { kind: Record<string, unknown> }[]; messages: { role: string; content: unknown }[] };
@@ -272,7 +273,7 @@ test("Browser jobs BJ-H2 without the gate interact and readText are unavailable"
 
 test("Browser jobs BJ-10 the confirm and take-over cards render in chat at 1280 and 390 and answer from the page", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${jobs.port}`;
   try {
     for (const [width, language] of [[1280, "en"], [390, "zh-Hans"]] as const) {
@@ -522,7 +523,7 @@ test("Browser jobs BJ-09 an approved extension is installed from the store, load
 test("Browser jobs BJ-12 Settings lists an installed extension under Passwords and removes it after confirming, at 1280 and 390", async () => {
   const muse = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1" });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${muse.port}`;
   try {
     for (const [width, language] of [[1280, "en"], [390, "zh-Hans"]] as const) {
@@ -553,7 +554,7 @@ test("Browser jobs BJ-12 Settings lists an installed extension under Passwords a
 
 test("Browser settings BS-01–04 with rich pages, Settings → Browser shows the browser permission groups and Reset like Muse, shares rules with Permissions, and clears the job browser's cookies after confirming; without the gate there is no Browser row", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const approve = (prompt: Prompt) => ({ answer: prompt.options.includes("Approve once") ? "Approve once" : prompt.options.includes("Approve for this task") ? "Approve for this task" : "Approve" });
   const cookie = async (host: Host) => (await run(host, `await ox.web.browser.navigate({ purpose: "Open the page", url: BASE + "/cookie-echo" }); return { page: await ox.web.browser.readText({ purpose: "Read it" }) };`, approve)).result;
   try {
@@ -617,7 +618,7 @@ test("Browser settings BS-01–04 with rich pages, Settings → Browser shows th
 test("Phone keyboard: the composer uses 16 px text (no iOS zoom) and, with the keyboard up, the app fits above it with the tab bar out of the way; without rich pages the tab bar rule doesn't apply", async () => {
   const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_RICH_ANSWERS: "1", OPENOX_ASSISTANT_VOICE: "1" });
   const { chromium, devices } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`;
   try {
     const context = await browser.newContext({ ...devices["iPhone 13"], serviceWorkers: "block" });
@@ -711,7 +712,7 @@ test("Browser jobs BJ-14 answering a take-over card renews the job's permission 
 async function panelCheck(jobsOn: boolean) {
   const host = await startHost(jobsOn, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1" });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`;
   try {
     for (const [width, language] of jobsOn ? [[1280, "en"], [390, "zh-Hans"]] as const : [[1280, "en"]] as const) {
@@ -785,7 +786,7 @@ test("Browser jobs BJ-17 without the gate the chat shows no browser panel", asyn
 test("Browser jobs BJ-22 the chat stays still while the agent works: no list or panel reload flashes, blocks are kept and agent tabs switch in place", async () => {
   const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_PROACTIVE_AGENT: "1" });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`;
   const runScript = async (id: number, script: string) => {
     expect((await api(host, `/api/conversations/${id}/messages`, { method: "POST", body: JSON.stringify({ text: `SCRIPT:${Buffer.from(`const BASE = ${JSON.stringify(base)};\n${script}`).toString("base64")}` }) })).status).toBe(202);
@@ -842,7 +843,7 @@ test("Browser jobs BJ-22 the chat stays still while the agent works: no list or 
 test("Browser jobs BJ-24 while a reply is in progress the chat list only changes when a row changes: rows are kept and the working indicator is not restarted", async () => {
   const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_PROACTIVE_AGENT: "1" });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`;
   try {
     const create = async () => (await (await api(host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;
@@ -895,7 +896,7 @@ async function presenceSession(gate: boolean, rich = false, extra: Record<string
   const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_PROACTIVE_AGENT: "1", ...(gate ? { OPENOX_AGENT_PRESENCE: "1" } : {}),
     ...(rich ? { OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1" } : {}), ...extra });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`;
   const settle = async (chat: number) => {
     for (const until = Date.now() + 40_000; Date.now() < until; await Bun.sleep(100)) {
@@ -1065,7 +1066,7 @@ test("Muse pages MP-01/02 like Muse, Feed, Ideas and Goals never show the agent 
 test("Browser jobs BJ-18 the sign-in card leads with signing in yourself; the login form is a collapsed, optional way to sign in for you and hands back once signed in", async () => {
   const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1" });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`;
   try {
     const id = (await (await api(host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;
@@ -1125,7 +1126,7 @@ test("Browser jobs BJ-19 a human check offers Let OpenOx try (clicks the checkbo
 test("Browser jobs BJ-20 the sign-in card offers I'll sign in myself or Sign in for me; Sign in for me fills a two-step login, saves it and hands back", async () => {
   const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1" });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`;
   try {
     const id = (await (await api(host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;
@@ -1173,7 +1174,7 @@ test("Browser jobs BJ-20 the sign-in card offers I'll sign in myself or Sign in 
 test("Browser jobs CO-01 with rich pages the agent column looks like Muse's while the computer is idle (full avatar, no empty screen) and shows the computer once the assistant opens a page", async () => {
   const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_PROACTIVE_AGENT: "1", OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1" });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`;
   try {
     const id = (await (await api(host, "/api/conversations", { method: "POST", body: "{}" })).json() as { id: number }).id;
@@ -1581,7 +1582,7 @@ test("Status ST-08 (decision 0074) a live page the agent shows stays where it op
   const host = await startHost(true, { OPENOX_MUSE_PARITY: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1", OPENOX_MUSE_APP_SHELL: "1",
     OPENOX_CLEAR_STATUS: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_BROWSER_TRUST: "1" });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`;
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "block" });
@@ -1860,7 +1861,7 @@ test("Hand-back cards HO-10/11 (decision 0076) a restart ends a waiting card (No
 test("Hand-back cards HO-12 (decision 0076) on a phone the sign-in card waits after the agent's message, with Waiting for you under its name and Send in the box; a question meanwhile is answered; Hand back brings the reply and puts the card in the request's steps (English light, Chinese dark)", async () => {
   const host = await startHost(true, { ...handoffGates(true), OPENOX_AGENT_PRESENCE: "1", OPENOX_BROWSER_TRUST: "1" });
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const origin = `http://127.0.0.1:${host.port}`, shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
     for (const [language, scheme] of [["en", "light"], ["zh-Hans", "dark"]] as const) {

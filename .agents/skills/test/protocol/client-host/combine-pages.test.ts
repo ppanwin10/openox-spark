@@ -78,7 +78,8 @@ async function open(running: Running, look: Look, hash: string, native?: { leave
     timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
     serviceWorkers: "block", locale: look.zh ? "zh-CN" : "en-US", colorScheme: look.dark ? "dark" : "light" });
   await context.addCookies([{ name: running.host.browserCookieName, value: session.token!, url: running.base }]);
-  await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+  // Decision 0107 (2b-2b): as it has seen the first run, this browser has said whether to keep a full copy (no: 0081's copy).
+  await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); if (localStorage.getItem("ox.fullCopy") === null) localStorage.setItem("ox.fullCopy", "no"); }, latestRelease);
   if (native) await context.addInitScript(app, native.leave);
   const page = await context.newPage();
   await page.route("**/*", route => new URL(route.request().url()).origin === running.base ? route.continue() : route.abort());

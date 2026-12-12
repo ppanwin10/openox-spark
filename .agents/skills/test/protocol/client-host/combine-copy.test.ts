@@ -192,7 +192,8 @@ test("Combine WR-93 (decision 0083, part 3b): This iPhone's pages after a copy: 
       const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "block",
         locale: zh ? "zh-CN" : "en-US", colorScheme: zh ? "dark" : "light" });
       await context.addCookies([{ name: "ox_device", value: phone.token, url: phone.base }]);
-      await context.addInitScript(value => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", value); }, release);
+      // Decision 0107 (2b-2b): as it has seen the first run, this browser has said whether to keep a full copy (no: 0081's copy).
+      await context.addInitScript(value => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", value); if (localStorage.getItem("ox.fullCopy") === null) localStorage.setItem("ox.fullCopy", "no"); }, release);
       const page = await context.newPage();
       await page.route("**/*", route => new URL(route.request().url()).origin === phone.base ? route.continue() : route.abort());
       try {

@@ -7,6 +7,7 @@ import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import { encryptedTransport, requestChannels } from "../../../../../apps/linux/src/auth";
 import { FollowThroughRuns } from "../../../../../apps/linux/src/vm/follow-through";
+import { answered } from "./fixtures/answered";
 
 // Decision 0049, computer use C1–C3 (CU-01–14): an in-process Host, the scripted model and a synthetic bridge with a fixture desktop.
 const screen = "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAQKADAAQAAAABAAAAKAAAAAD/wAARCAAoAEADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwAJCQkJCQkQCQkQFhAQEBYeFhYWFh4mHh4eHh4mLiYmJiYmJi4uLi4uLi4uNzc3Nzc3QEBAQEBISEhISEhISEhI/9sAQwELDAwSERIfEREfSzMqM0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tL/90ABAAE/9oADAMBAAIRAxEAPwD3Csq41e3hbYgLkenSrV+StnIRwdtcTXiZpmE8O1CnuzuwuHjUvKR0P9u/9Mv1/wDrUf27/wBMv1/+tUT6KyRGTzAcLnGKw68yvjsdRsqrtf0OqnQoT+H9Tof7d/6Zfr/9aj+3f+mX6/8A1q56txNFZ4hJ5gGVzjFFDHY6tdUne3oFShQh8X6mhb6vbzNscFCfXpWrXn1dtYEtZxk8nbXp5XmE8Q3CpujlxWHjTtKJ/9D2TUP+PKT6VxVdvfKWtJFUZO2uIr5TPV+9j6HrYD4WSebKRtLNj0ya6WZLX7MxFsQdp52jjiuWrUfV7p4zGQuCMHj/AOvXFgsTTgpqq99tLm9enKTjymrClr9mUm2JO0c7RzxXNebKBtDNj0ya0E1e6SMRgLgDA4/+vWXRjcTTmoKk9t9LBQpyi5cwV2un/wDHlH9K4qu3sVK2kasMHbXbkS/ey9DDH/Cj/9H3Gsu40m1nbeuUJ9On5VqUVjWoU6q5akblwnKDvFmD/YSf89D+X/16P7CT/nofy/8Ar1vUVyf2Xhf5Pxf+Zt9aq/zGD/YSf89D+X/16P7CT/nofy/+vW9RR/ZeF/k/F/5h9aq/zGXb6TawNvbLkevT8q1KKK66NCnSXLTjYxnOU3eTP//Z";
@@ -933,7 +934,7 @@ test("Computer use CU-10/11 the Mac and Activity name the chat the person sees: 
 
 test("Computer use UI CU-06/08/10/12/14 the turn-on row, the hand-over and paused cards and the Activity tab in the browser, in English and Chinese", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
     await fixture({ remote: true, rich: true, on: false }, async ({ origin, api, localCookie, bridge, chat }) => {
@@ -1548,7 +1549,7 @@ test("Follow-through FT-08b a Host shutting down during the final step leaves it
 
 test("Always on WR-05b (decision 0080) a follow-through's card in the chat says where it runs, and follows the Mac's readings live", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const prior = process.env.OPENOX_ALWAYS_ON;
   process.env.OPENOX_ALWAYS_ON = "1";
   try {
@@ -1589,7 +1590,7 @@ test("Always on WR-05b (decision 0080) a follow-through's card in the chat says 
 
 test("Follow-through UI FT-11 the chat shows the follow-through's card (waiting, blocked, done, stopped) and the Host's own lines, in English and Chinese, on a phone and a desktop", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
     await fixture({ rich: true, follow: true, planning: true, shell: true }, async ({ host, origin, api, localCookie, flags, bridge, chat }) => {
@@ -1932,7 +1933,7 @@ test("Follow-through FU-05/06/07 (decision 0073) the step the person asked for r
 
 test("Follow-through UI FU-09 (decision 0073) the card names the step that won't ask, and Keep waiting on an ended wait works by tap, in English and Chinese, on a desktop and a phone; not with the gate off", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
     await fixture({ rich: true, follow: true, until: true, planning: true, shell: true }, async ({ origin, api, localCookie, chat }) => {
@@ -2742,7 +2743,7 @@ test("Fast computer use FC-04 (decision 0071) with the gate off an action says o
 test("Mac unlock UI MU-09/15/30 the unlock card and its dialogs in the chat, the locked line's buttons, the Settings row and the Passwords row, in English and Chinese, on a desktop and a phone; a page that isn't HTTPS or on this computer never asks for the password", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   // openox-lan.test stands for the Host's address on a local network over plain HTTP.
-  const browser = await chromium.launch({ headless: true, args: ["--host-resolver-rules=MAP openox-lan.test 127.0.0.1"] });
+  const browser = await answered(chromium).launch({ headless: true, args: ["--host-resolver-rules=MAP openox-lan.test 127.0.0.1"] });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
     await fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true }, async ({ host, origin, api, localCookie, bridge, chat }) => {
@@ -3147,7 +3148,7 @@ test("Skills from history SK-10 (decision 0072) with the gate off: no pass, no n
 
 test("Skills from history SK-11 (decision 0072) the Learned note with Undo and Settings › Skills read right on a phone and a desktop, in English and Chinese, light and dark; Undo works by tap", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
     await fixture({ rich: true, shell: true, history: true, learn: () => addLine }, async ({ host, origin, api, localCookie, bridge, chat, requests }) => {
@@ -3382,7 +3383,7 @@ const rowsOf = (page: Page) => page.evaluate(() => [...document.querySelectorAll
 
 test("Status UI ST-01/02/03/04 (decision 0074) on a phone: Thinking and one •••; Waiting for you with the card; then one steps row per request with the answered cards and the unlock line in it, progress updates as messages, cards after the reply; no ••• while the reply is written", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
     await withGates(statusGates(true), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, fast: true, until: true }, async ({ host, origin, api, localCookie, scripted, bridge }) => {
@@ -3512,7 +3513,7 @@ test("Status UI ST-01/02/03/04 (decision 0074) on a phone: Thinking and one •�
 
 test("Status UI ST-05/06 (decision 0074) a quiet check's lines stay lines, with their buttons; a follow-through's own step is a request of its own, with its own steps row", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
     await withGates(statusGates(true), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, until: true }, async ({ origin, api, local, localCookie, flags, scripted, bridge }) => {
@@ -3580,7 +3581,7 @@ test("Status UI ST-05/06 (decision 0074) a quiet check's lines stay lines, with 
 
 test("Status UI ST-07 (decision 0074) a failed request keeps its failure message and a stopped one says Stopped, each after its steps row; an answered question with choices stays; an unlock line written before the gate stays a line between requests", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
     await withGates(statusGates(true), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, until: true }, async ({ host, origin, api, local, localCookie, scripted, bridge }) => {
@@ -3694,7 +3695,7 @@ test("Status UI ST-07 (decision 0074) a failed request keeps its failure message
 
 test("Status UI ST-09 (decision 0074) with the gate off the chat is as before: the working row, step rows, the answered cards and the unlock line; the header no longer shows an ended step", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   try {
     await withGates(statusGates(false), () => fixture({ rich: true, follow: true, planning: true, shell: true, unlock: true, fast: true, until: true }, async ({ origin, api, localCookie, scripted, bridge }) => {
       let mac!: Bridge;
@@ -3792,7 +3793,7 @@ test("Status UI ST-09 (decision 0074) with the gate off the chat is as before: t
 
 test("Status UI ST-10 (decision 0074) chat 52's request reads the same on a desktop and on a phone in Chinese, dark: the header, the card, one •••, then one steps row", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const shots = process.env.OPENOX_TEST_ARTIFACTS;
   try {
     for (const [width, language, scheme, words] of [[1280, "en", "light", { thinking: "Thinking", waiting: "Waiting for you", steps: "Activity · 2 steps" }],
@@ -3838,7 +3839,7 @@ test("Status UI ST-10 (decision 0074) chat 52's request reads the same on a desk
 
 test("Status UI ST-19 (decision 0075, the app shell) a chat with only short messages uses the full width: the person's message at the right edge, the reply at the left", async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   try {
     await withGates(statusGates(false), () => fixture({ rich: true, shell: true }, async ({ origin, api, localCookie, scripted }) => {
       scripted.set("Hi", { calls: [], say: "Hello!" });

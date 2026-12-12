@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
+import { answered } from "./fixtures/answered";
 
 // Decision 0049, remote control (RC-01–RC-10): an in-process Host with a synthetic bridge that speaks the Mac app's protocol.
 const frame = Buffer.from("/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAQKADAAQAAAABAAAAKAAAAAD/wAARCAAoAEADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwAJCQkJCQkQCQkQFhAQEBYeFhYWFh4mHh4eHh4mLiYmJiYmJi4uLi4uLi4uNzc3Nzc3QEBAQEBISEhISEhISEhI/9sAQwELDAwSERIfEREfSzMqM0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tL/90ABAAE/9oADAMBAAIRAxEAPwD3Csq41e3hbYgLkenSrV+StnIRwdtcTXiZpmE8O1CnuzuwuHjUvKR0P9u/9Mv1/wDrUf27/wBMv1/+tUT6KyRGTzAcLnGKw68yvjsdRsqrtf0OqnQoT+H9Tof7d/6Zfr/9aj+3f+mX6/8A1q56txNFZ4hJ5gGVzjFFDHY6tdUne3oFShQh8X6mhb6vbzNscFCfXpWrXn1dtYEtZxk8nbXp5XmE8Q3CpujlxWHjTtKJ/9D2TUP+PKT6VxVdvfKWtJFUZO2uIr5TPV+9j6HrYD4WSebKRtLNj0ya6WZLX7MxFsQdp52jjiuWrUfV7p4zGQuCMHj/AOvXFgsTTgpqq99tLm9enKTjymrClr9mUm2JO0c7RzxXNebKBtDNj0ya0E1e6SMRgLgDA4/+vWXRjcTTmoKk9t9LBQpyi5cwV2un/wDHlH9K4qu3sVK2kasMHbXbkS/ey9DDH/Cj/9H3Gsu40m1nbeuUJ9On5VqUVjWoU6q5akblwnKDvFmD/YSf89D+X/16P7CT/nofy/8Ar1vUVyf2Xhf5Pxf+Zt9aq/zGD/YSf89D+X/16P7CT/nofy/+vW9RR/ZeF/k/F/5h9aq/zGXb6TawNvbLkevT8q1KKK66NCnSXLTjYxnOU3eTP//Z", "base64");
@@ -374,7 +375,7 @@ test("Remote control RC-15 on the Mac itself, the Desktop page and the Settings 
   const previous = keys.map(key => process.env[key]);
   for (const key of keys) process.env[key] = "1";
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   try {
     await fixture(true, async ({ origin, mac, api, bridge }) => {
       await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } });
@@ -417,7 +418,7 @@ test("Remote control RC-18 every display in the browser: a laptop sees both disp
   const previous = keys.map(key => process.env[key]);
   for (const key of keys) process.env[key] = "1";
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const artifacts = process.env.OPENOX_TEST_ARTIFACTS;
   let streaming: ReturnType<typeof setInterval> | undefined;
   try {
@@ -641,7 +642,7 @@ test("Remote control RC-21–25 Control opens full screen with a toolbar for Spa
   const previous = keys.map(key => process.env[key]);
   for (const key of keys) process.env[key] = "1";
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const artifacts = process.env.OPENOX_TEST_ARTIFACTS;
   let streaming: ReturnType<typeof setInterval> | undefined;
   try {
@@ -827,7 +828,7 @@ test("Remote control RC-27 on a phone, two fingers pinch to zoom the screens wit
   const previous = keys.map(key => process.env[key]);
   for (const key of keys) process.env[key] = "1";
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   const artifacts = process.env.OPENOX_TEST_ARTIFACTS;
   let streaming: ReturnType<typeof setInterval> | undefined;
   try {
@@ -939,7 +940,7 @@ test("Remote control MU-29 (decision 0059) a locked Mac shows a lock panel over 
   for (const key of keys) process.env[key] = "1";
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   // openox-lan.test stands for the Host's address on a local network over plain HTTP.
-  const browser = await chromium.launch({ headless: true, args: ["--host-resolver-rules=MAP openox-lan.test 127.0.0.1"] });
+  const browser = await answered(chromium).launch({ headless: true, args: ["--host-resolver-rules=MAP openox-lan.test 127.0.0.1"] });
   const artifacts = process.env.OPENOX_TEST_ARTIFACTS;
   const timers: ReturnType<typeof setInterval>[] = [];
   try {

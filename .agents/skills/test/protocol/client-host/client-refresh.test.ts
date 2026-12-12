@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
+import { answered } from "./fixtures/answered";
 
 // Decision 0060 (CR-01/02): the Host names its web build in the page and on every API answer, and an open page reloads into a newer one at a safe moment.
 const keys = ["OPENOX_CLIENT_REFRESH", "OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_MUSE_APP_SHELL", "OPENOX_LOCAL_HOST_ENTRY"] as const;
@@ -59,7 +60,7 @@ async function fixture(refresh: boolean, work: (fixture: Fixture) => Promise<voi
 type Browser = Awaited<ReturnType<typeof import("../../../../../apps/linux/node_modules/playwright-core").chromium.launch>>;
 const launch = async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  return chromium.launch({ headless: true });
+  return answered(chromium).launch({ headless: true });
 };
 
 /** A phone-sized page past onboarding; `native` adds the iPhone app's bridge (build 9) with a picker and uploads the test answers itself. */

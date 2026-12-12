@@ -6,6 +6,7 @@ import { createSocket } from "node:dgram";
 import { createServer, type Socket } from "node:net";
 import { ROOT } from "../../../../lib.ts";
 import { reviewJourney } from "./fixtures/identity-space-review";
+import { answered } from "./fixtures/answered";
 
 const chunk = (delta: unknown, finish: string | null = null) => `data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
   choices: [{ index: 0, delta, finish_reason: finish }], ...(finish ? { usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } } : {}) })}\n\n`;
@@ -552,7 +553,7 @@ async function ppPage(path: string, name: string, args: Record<string, unknown>,
 
 test("Browser core shell keeps paired web actions without a native download promise", async () => connectorsFixture(async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await answered(chromium).launch();
   try {
     const base = `http://127.0.0.1:${host!.port}`, context = await browser.newContext();
     await context.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -634,7 +635,7 @@ test("Browser activity ACT-01 keeps expanded original code and output inside the
       host = await startHost(false, false);
     }
     for (const [type, width] of [[chromium, 1285], [chromium, 390], [webkit, 1285]] as const) {
-      const browser = await type.launch();
+      const browser = await answered(type).launch();
       try {
         const base = `http://127.0.0.1:${host!.port}`, context = await browser.newContext({ viewport: { width, height: 900 } });
         await context.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -676,7 +677,7 @@ test("Browser activity ACT-01 keeps expanded original code and output inside the
 
 test("Browser Search leading cues preserve original file targets and keyboard activation", async () => connectorsFixture(async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await answered(chromium).launch();
   try {
     const base = `http://127.0.0.1:${host!.port}`, before = await getJSON("/api/settings");
     const saved = await fetch(base + "/api/files/content?path=artifacts/search-ui.txt", {
@@ -716,7 +717,7 @@ test("GS-06 global Search keeps type-ahead focus and does not open a result on I
   const files = [["court-practice.md", original], ["court-lights.md", "球场灯光: check the timer."]] as const;
   for (const [name, body] of files) expect((await api(`/api/files/content?path=artifacts/${name}`, { method: "PUT", body })).status).toBe(201);
   for (const engine of [chromium, webkit]) {
-    const browser = await engine.launch();
+    const browser = await answered(engine).launch();
     try {
       const context = await browser.newContext({ viewport: { width: 1324, height: 810 }, colorScheme: "dark" });
       await context.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -769,7 +770,7 @@ test("GS-06 global Search keeps type-ahead focus and does not open a result on I
 
 test("Browser shared Agent cards anchor headings across original saved content", async () => connectorsFixture(async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await answered(chromium).launch();
   try {
     const base = `http://127.0.0.1:${host!.port}`, context = await browser.newContext({ viewport: { width: 1285, height: 736 }, colorScheme: "dark" });
     await context.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -851,7 +852,7 @@ test("Browser shared Agent cards anchor headings across original saved content",
 
 test("IA-04: paired Identity Edit saves, reopens and clears the protected Identity.md without consuming a same-name upload", async () => connectorsFixture(async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await answered(chromium).launch();
   try {
     const base = `http://127.0.0.1:${host!.port}`, route = "/api/identity/document", ordinary = "Independent uploaded match notes.";
     expect((await api("/api/files/content?path=Identity.md", { method: "PUT", body: ordinary })).status).toBe(201);
@@ -905,7 +906,7 @@ test("IA-04: paired Identity Edit saves, reopens and clears the protected Identi
 
 test("Browser Settings B1 keeps essential setup and truthful deferred bookmarks across both gates", async () => connectorsFixture(async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await answered(chromium).launch();
   try {
     for (const [personal, muse] of [[true, true], [false, false], [true, false], [false, true]]) {
       if (!(personal && muse)) {
@@ -1005,7 +1006,7 @@ test("Browser Settings B1 keeps essential setup and truthful deferred bookmarks 
 
 test("Browser Settings appearance keeps compact desktop modes and persistent accessible accents", async () => connectorsFixture(async () => {
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await answered(chromium).launch();
   try {
     const base = `http://127.0.0.1:${host!.port}`, before = await getJSON("/api/settings"), writes: string[] = [];
     const context = await browser.newContext({ viewport: { width: 1285, height: 736 }, deviceScaleFactor: 2, colorScheme: "dark" });
@@ -1559,7 +1560,7 @@ test("PX site approval names its scope and persists across chats without grantin
   const source = (url: string) => `return await ox.web.fetch({purpose:"Read this public source",url:${JSON.stringify(url)}});`;
   const owned = source(fixture.origin + "/public-note.txt");
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await answered(chromium).launch();
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -1612,7 +1613,7 @@ test("J12 saved same-site receipts distinguish an approved public read from a de
   expect(saved.blocks.map(b => b.kind).filter(k => k.type === "confirm" && k.promptKind === "approval").map(k => [k.prompt, k.answer]))
     .toEqual([[readBody, "Approve"], [fileBody, "Deny"]]);
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   try {
     const base = `http://127.0.0.1:${host!.port}`, page = await browser.newPage();
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -1663,7 +1664,7 @@ test("J12 Stop while the TXT decision is pending identifies the unanswered actio
       decisions: view.blocks.filter(b => b.kind.type === "confirm").map(({ kind }) => [kind.prompt, kind.answer ?? null, kind.resolution ?? null]) };
   };
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await answered(chromium).launch({ headless: true });
   try {
     const page = await browser.newPage({ locale: "en-US" }); page.setDefaultTimeout(8000);
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -1722,7 +1723,7 @@ test("J02 paired chat opens the original TXT card after reload on desktop and co
   const saved = await run(id, `return await ox.web.downloadText({purpose:"Save a test note",url:${JSON.stringify(fixture.origin + "/public-note.txt")}});`, () => ({ answer: "Approve" }));
   expect(saved.prompts).toHaveLength(1);
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await answered(chromium).launch();
   try {
     const base = `http://127.0.0.1:${host!.port}`, page = await browser.newPage();
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -3330,7 +3331,7 @@ test("The bundled USTA login action follows the visible ready header button, nev
 test("A service website stays above Settings when Back reaches another Settings entry or the same hash", async () => {
   await installUstaFixture();
   const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch();
+  const browser = await answered(chromium).launch();
   try {
     const base = `http://127.0.0.1:${host!.port}`;
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });

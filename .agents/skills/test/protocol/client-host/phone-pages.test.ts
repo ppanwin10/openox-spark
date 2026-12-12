@@ -83,7 +83,8 @@ async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>) 
       }, { computers: options.computers, away: options.away === true });
       const [name, ...value] = cookie.split("=");
       await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
-      if (options.onboarded !== false) await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+      // Decision 0107 (2b-2b): as it has seen the first run, this browser has said whether to keep a full copy (no: 0081's copy).
+      if (options.onboarded !== false) await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); if (localStorage.getItem("ox.fullCopy") === null) localStorage.setItem("ox.fullCopy", "no"); }, latestRelease);
       const page = await context.newPage();
       await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
       await page.goto(`${origin}/${options.hash ?? "#/main"}`);

@@ -30,6 +30,8 @@ type View = { busy: boolean; error?: string | null; messages: { role: string; co
 type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; mac?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean;
   /** Decision 0081: the page's service worker may run (it keeps the offline page). */
   serviceWorkers?: boolean;
+  /** Decision 0107 (2b-2b): this browser hasn't answered whether to keep a full copy (other pages have said no, as they have seen the first run). */
+  asked?: boolean;
   /** Decision 0105 (1c): the apps' bridge as their saved page has it: `opening` when `localStorage["ox-test.opening"]` is "1" as a document starts; what
    * the page tells the app is kept, across loads, in `localStorage["ox-test.calls"]`. */
   savedPageBridge?: boolean;
@@ -333,7 +335,9 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       })() : mac;
       const [name, ...value] = cookie.split("=");
       await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
-      await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+      // Decision 0107 (2b-2b): as it has seen the first run, this browser has said whether to keep a full copy (no: 0081's copy). Unless `asked`.
+      await context.addInitScript(({ release, asked }) => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release);
+        if (!asked) if (localStorage.getItem("ox.fullCopy") === null) localStorage.setItem("ox.fullCopy", "no"); }, { release: latestRelease, asked: options.asked === true });
       const page = await context.newPage();
       await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
       // Two connectors, Gmail connected, in the directory's own shape.
@@ -380,7 +384,8 @@ test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "video" || !shots)("App she
       recordVideo: { dir: join(shots!, "video"), size: { width: 390, height: 844 } } });
     const [name, ...value] = mac.split("=");
     await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
-    await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+    // Decision 0107 (2b-2b): as it has seen the first run, this browser has said whether to keep a full copy (no: 0081's copy).
+    await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); if (localStorage.getItem("ox.fullCopy") === null) localStorage.setItem("ox.fullCopy", "no"); }, latestRelease);
     const page = await context.newPage();
     await page.goto(`${origin}/#/main`);
     await page.getByTestId("app-tabbar").waitFor();
@@ -5814,6 +5819,15 @@ const background = (page: Page) => page.evaluate(() => {
   delete (document as { visibilityState?: string }).visibilityState;
   document.dispatchEvent(new Event("visibilitychange"));
 });
+/** Hidden, so the page writes its copy, and left hidden (coming back into view reads the Host's settings again); `show` brings it back. */
+const hide = (page: Page) => page.evaluate(() => {
+  Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+});
+const show = (page: Page) => page.evaluate(() => {
+  delete (document as { visibilityState?: string }).visibilityState;
+  document.dispatchEvent(new Event("visibilitychange"));
+});
 const copyAllowed = [/^\/api\/session$/, /^\/api\/settings$/, /^\/api\/identity$/, /^\/api\/conversations$/, /^\/api\/conversations\/main$/, /^\/api\/conversations\/\d+$/,
   /^\/api\/(?:feed|ideas)(?:\?[^#]*)?$/, /^\/api\/goals$/, /^\/api\/goals\/[A-Za-z0-9_-]+$/, /^\/api\/spaces(?:\?[^#]*)?$/, /^\/api\/spaces\/navigation$/, /^\/api\/library(?:\?[^#]*)?$/,
   /^\/api\/connectors$/, /^\/api\/computer$/, /^\/api\/computer\/readiness$/, /^\/api\/schedules(?:\?summary=1)?$/, /^\/api\/todos\?summary=1$/];
@@ -8079,3 +8093,252 @@ test("App shell CF-23c (decision 0107, 2b-2a) a full copy lets go of what it has
     await page.context().close();
   });
 }, 150_000);
+
+// Decision 0107 (0105, step 2, 2b-2b): a browser the Host offers a full copy is asked once; Data controls shows the answer and changes it. The apps don't ask.
+test("App shell CF-20 (decision 0107, 2b-2b) a browser is asked once, after the page has opened, whether to keep a full copy: closed unanswered it's asked again (not in an offline start); Keep a full copy keeps everything, Not on this browser 0081's copy; Data controls shows the answer and changes it; the apps never ask", async () => {
+  await fullCopyFixture(async ({ open, ids, stopHost, startHost }) => {
+    const question = (page: Page) => page.getByTestId("full-copy-question");
+    // English, light, phone size: closed without an answer, then (not in an offline start) asked again once live, and kept.
+    const page = await open(390, { hash: `#/c/${ids.main}`, serviceWorkers: true, phone: true, asked: true });
+    await question(page).waitFor({ timeout: 10_000 });
+    expect([(await question(page).innerText()).includes("Keep a full copy on this browser?"), /when your (Mac|computer) can't be reached/.test(await question(page).innerText())]).toEqual([true, true]);
+    expect([await page.getByTestId("dialog-action-yes").getAttribute("class"), await page.getByTestId("dialog-cancel").count()]).toEqual([expect.stringContaining("primary"), 0]);
+    await shot(page, "cf20-question-390-en");
+    await page.keyboard.press("Escape");
+    await until(async () => await question(page).count() === 0, "closed");
+    // Until it's answered, 0081's copy, and Data controls shows Only what you open.
+    await visit(page, ["#/todos", "#/settings/data"]);
+    await page.getByTestId("data-copy-mode").waitFor();
+    expect([await page.getByTestId("data-copy-mode-yes").locator("input").isChecked(), await page.getByTestId("data-copy-mode-no").locator("input").isChecked()]).toEqual([false, true]);
+    await visit(page, [`#/c/${ids.main}`]);
+    await background(page);
+    await Bun.sleep(2_500);
+    await background(page);
+    await until(async () => !!(await storedCopy(page)), "a copy");
+    expect(keeps(await storedCopy(page), "/api/todos")).toBe(false);
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await background(page);
+    await until(async () => !!(await storedCopy(page)), "a copy");
+    stopHost();
+    await page.reload();
+    await until(async () => await offlinePage(page), "the one-file page");
+    await Bun.sleep(2_000);
+    expect(await question(page).count()).toBe(0);
+    await startHost();
+    for (const end = Date.now() + 25_000; Date.now() < end && await offlinePage(page); await Bun.sleep(300)) {}
+    await question(page).waitFor({ timeout: 10_000 });
+    await page.getByTestId("dialog-action-yes").click();
+    await visit(page, ["#/todos"]);
+    await until(async () => { await background(page); return keeps(await storedCopy(page), "/api/todos"); }, "a full copy");
+    // Data controls shows it, and changes it: only what's opened, so the next write keeps 0081's reads.
+    await visit(page, ["#/settings/data"]);
+    await page.getByTestId("data-copy-mode").waitFor();
+    expect([await page.getByTestId("data-copy-mode-yes").locator("input").isChecked(), await page.getByTestId("data-copy-mode-no").locator("input").isChecked()]).toEqual([true, false]);
+    await page.getByTestId("data-copy-mode").scrollIntoViewIfNeeded();
+    await shot(page, "cf20-data-controls-390-en");
+    await page.getByTestId("data-copy-mode-no").click();
+    await visit(page, [`#/c/${ids.main}`]);
+    await until(async () => { await background(page); return !keeps(await storedCopy(page), "/api/todos"); }, "only what's opened");
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(1_500);
+    expect(await question(page).count()).toBe(0);
+    await visit(page, ["#/settings/data"]);
+    await page.getByTestId("data-copy-mode").waitFor();
+    // Signed out (the Host no longer knows this device): nothing is asked while it pairs, and the answer goes with the copy. Paired again on Settings, it isn't
+    // asked over it; the next start on a chat asks.
+    await page.route("**/api/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ paired: false, device: null }) }));
+    await page.reload();
+    await until(async () => await page.evaluate(() => localStorage.getItem("ox.fullCopy")) === null, "the answer forgotten");
+    await Bun.sleep(1_500);
+    expect(await question(page).count()).toBe(0);
+    await page.unroute("**/api/session");
+    await page.reload();
+    await page.getByTestId("data-copy-mode").waitFor();
+    await Bun.sleep(1_500);
+    expect(await question(page).count()).toBe(0);
+    await visit(page, [`#/c/${ids.main}`]);
+    await page.reload();
+    await question(page).waitFor({ timeout: 10_000 });
+    await page.context().close();
+    // Chinese, dark, wide: Not on this browser keeps 0081's copy, and Data controls says so.
+    const zh = await open(1280, { hash: `#/c/${ids.main}`, language: "zh", dark: true, asked: true });
+    await question(zh).waitFor({ timeout: 10_000 });
+    expect((await question(zh).innerText()).includes("在这个浏览器上保存完整副本？")).toBe(true);
+    await shot(zh, "cf20-question-1280-zh-dark");
+    await zh.getByTestId("dialog-action-no").click();
+    await visit(zh, ["#/todos", `#/c/${ids.main}`]);
+    await until(async () => { await background(zh); const copy = await storedCopy(zh); return keeps(copy, `/api/conversations/${ids.main}`) && (copy?.at ?? 0) > 0; }, "the copy");
+    await Bun.sleep(2_500);
+    await background(zh);
+    expect(keeps(await storedCopy(zh), "/api/todos")).toBe(false);
+    await visit(zh, ["#/settings/data"]);
+    await zh.getByTestId("data-copy-mode").waitFor();
+    expect(await zh.getByTestId("data-copy-mode-no").locator("input").isChecked()).toBe(true);
+    await zh.getByTestId("data-copy-mode").scrollIntoViewIfNeeded();
+    await shot(zh, "cf20-data-controls-1280-zh-dark");
+    // Clear empties the copy, not the answer: not asked again.
+    await zh.getByTestId("data-copy-clear").click();
+    await zh.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
+    await until(async () => await storedCopy(zh) === null, "the copy cleared");
+    await visit(zh, [`#/c/${ids.main}`]);
+    await zh.reload();
+    await zh.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(1_500);
+    expect(await question(zh).count()).toBe(0);
+    await zh.context().close();
+    // In the app: never asked; Data controls says everything is kept.
+    const app = await open(390, { hash: `#/c/${ids.main}`, native: true, asked: true });
+    await app.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(2_000);
+    expect(await question(app).count()).toBe(0);
+    await visit(app, ["#/settings/data"]);
+    await app.getByTestId("data-copy-full").waitFor();
+    expect([(await app.getByTestId("data-copy-full").innerText()).trim(), await app.getByTestId("data-copy-mode").count()]).toEqual(["Everything you can open is kept on this iPhone, encrypted.", 0]);
+    await shot(app, "cf20-data-controls-app-390");
+    await app.context().close();
+  });
+}, 180_000);
+
+test("App shell CF-20b (decision 0107, 2b-2b) opening from the copy a browser is asked only once the Host has said it's paired (never over pairing); pairing closes a question left open, unanswered; a browser that can't keep a copy isn't asked, nor offered the choice", async () => {
+  await fullCopyFixture(async ({ open, ids, stopHost, startHost }) => {
+    const question = (page: Page) => page.getByTestId("full-copy-question");
+    const unpaired = (route: import("../../../../../apps/linux/node_modules/playwright-core").Route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ paired: false, device: null }) });
+    const page = await open(1280, { hash: `#/c/${ids.main}`, asked: true });
+    await question(page).waitFor({ timeout: 10_000 });
+    await page.keyboard.press("Escape");
+    await keptChat(page, ids.main, { hold: false });
+    // Opening from the copy, the Host's session answers late: the copy shows without the question, which comes once the Host has answered.
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/session", async route => { await held; await route.continue().catch(() => {}); });
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(2_000);
+    expect(await question(page).count()).toBe(0);
+    release();
+    await question(page).waitFor({ timeout: 10_000 });
+    await page.keyboard.press("Escape");
+    await page.unroute("**/api/session");
+    // Opening from the copy of a device no longer paired: pairing, with no question over it.
+    await page.route("**/api/session", unpaired);
+    await page.reload();
+    await page.getByTestId("pair-code").waitFor({ timeout: 15_000 });
+    await Bun.sleep(1_500);
+    expect(await question(page).count()).toBe(0);
+    await page.unroute("**/api/session");
+    // Asked on a live start, and signed out while the question is open: pairing closes it, unanswered.
+    await page.reload();
+    await question(page).waitFor({ timeout: 10_000 });
+    await page.route("**/api/session", unpaired);
+    stopHost();
+    await startHost();
+    await page.getByTestId("pair-code").waitFor({ timeout: 30_000 });
+    expect([await question(page).count(), await page.evaluate(() => localStorage.getItem("ox.fullCopy"))]).toEqual([0, null]);
+    await page.context().close();
+    // A browser that can't keep a copy (not a secure context: a plain-HTTP address other than this machine's): not asked, and Data controls has no choice.
+    const plain = await open(390, { hash: `#/c/${ids.main}`, phone: true, asked: true });
+    await plain.addInitScript(() => Object.defineProperty(window, "isSecureContext", { value: false }));
+    await plain.reload();
+    await plain.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(1_500);
+    expect(await question(plain).count()).toBe(0);
+    await visit(plain, ["#/settings/data"]);
+    await plain.getByTestId("data-device-copy").waitFor();
+    expect(await plain.getByTestId("data-copy-mode").count()).toBe(0);
+    await plain.context().close();
+    // Without the Host's full copy (its gate read with each settings answer): nothing asked, and no choice in Data controls.
+    delete process.env.OPENOX_FULL_COPY;
+    const off = await open(1280, { hash: `#/c/${ids.main}`, asked: true });
+    await off.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(1_500);
+    expect(await off.getByTestId("full-copy-question").count()).toBe(0);
+    await visit(off, ["#/settings/data"]);
+    await off.getByTestId("data-device-copy").waitFor();
+    expect(await off.getByTestId("data-copy-mode").count()).toBe(0);
+    process.env.OPENOX_FULL_COPY = "1";
+    await off.context().close();
+  }, { fast: true });
+}, 180_000);
+
+test("App shell CF-20c (decision 0107, 2b-2b) two tabs of a browser keeping a full copy: answered in one, it keeps one at once and the other follows; each adds to the copy what the other wrote, in turn or at once, after Clear too; of two answers to a read the newer stays, either way; a chat deleted on the Host goes at the next write", async () => {
+  await fullCopyFixture(async ({ open, ids, origin, api, say }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}`, asked: true });
+    await page.getByTestId("full-copy-question").waitFor({ timeout: 10_000 });
+    await page.keyboard.press("Escape");
+    const other = await page.context().newPage();
+    await other.goto(`${origin}/#/c/${ids.main}`);
+    await other.getByTestId("full-copy-question").waitFor({ timeout: 10_000 });
+    await other.keyboard.press("Escape");
+    // Answered in one tab, it keeps a full copy at once, and the other tab follows (neither brought back into view, which reads the settings again).
+    await visit(page, ["#/settings/data"]);
+    await page.getByTestId("data-copy-mode-yes").click();
+    await visit(page, ["#/memory"]);
+    await visit(other, ["#/todos"]);
+    await hide(page);
+    await until(async () => keeps(await storedCopy(page), "/api/review"), "this tab's full copy, at once");
+    await hide(other);
+    await until(async () => keeps(await storedCopy(other), "/api/todos"), "the other tab's, following");
+    await Promise.all([show(page), show(other)]);
+    // Each adds to the copy: what one wrote stays when the other writes what it read since.
+    await visit(page, [`#/c/${ids.sides[0]}`]);
+    await until(async () => { await background(page); return keeps(await storedCopy(page), `/api/conversations/${ids.sides[0]}`); }, "this tab's chat");
+    await visit(other, [`#/c/${ids.sides[1]}`]);
+    await until(async () => { await background(other); return keeps(await storedCopy(other), `/api/conversations/${ids.sides[1]}`); }, "the other tab's chat");
+    const both = await storedCopy(page);
+    expect([keeps(both, "/api/review"), keeps(both, "/api/todos"), keeps(both, `/api/conversations/${ids.sides[0]}`), both?.missing, both?.orphans]).toEqual([true, true, true, [], []]);
+    // Of two answers to a read the newer stays. This tab reads a chat (not written yet), it changes on the Host and the other tab reads it again and writes;
+    // this tab's write keeps the other's answer.
+    const blocks = async (id: number) => (await storedCopy(page))?.blocks[`/api/conversations/${id}`] ?? 0;
+    const before = await blocks(ids.sides[1]);
+    await visit(page, [`#/c/${ids.sides[1]}`, "#/feed"]);
+    await say(ids.sides[1], "One more thing");
+    await visit(other, ["#/ideas", `#/c/${ids.sides[1]}`]);
+    await until(async () => { await background(other); return await blocks(ids.sides[1]) > before; }, "the other tab's newer answer");
+    await until(async () => { await background(page); return keeps(await storedCopy(page), "/api/feed"); }, "this tab's write");
+    expect(await blocks(ids.sides[1])).toBeGreaterThan(before);
+    // And the other way round: this tab writes its older answer after the other tab read a newer one; the other tab's write keeps its own.
+    const mark = async (id: number) => (await storedCopy(page))?.records[`/api/conversations/${id}`]?.mark;
+    const [before0, mark0] = [await blocks(ids.sides[0]), await mark(ids.sides[0])];
+    await visit(page, [`#/c/${ids.sides[0]}`, "#/goals"]);
+    await say(ids.sides[0], "And another");
+    await visit(other, [`#/c/${ids.sides[0]}`]);
+    await hide(page);
+    await until(async () => await mark(ids.sides[0]) !== mark0, "this tab's older answer written");
+    expect(await blocks(ids.sides[0])).toBe(before0);
+    await hide(other);
+    await until(async () => await blocks(ids.sides[0]) > before0, "the other tab's newer answer kept");
+    await Promise.all([show(page), show(other)]);
+    // After Clear (from either tab), each still adds what the other wrote (neither has read the settings again since).
+    await visit(page, ["#/settings/data"]);
+    await page.getByTestId("data-copy-clear").click();
+    await page.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
+    await until(async () => await storedCopy(page) === null, "the copy cleared");
+    await visit(other, ["#/todos"]);
+    await hide(other);
+    await until(async () => keeps(await storedCopy(other), "/api/todos"), "the other tab's read after Clear");
+    await visit(page, [`#/c/${ids.sides[0]}`]);
+    await hide(page);
+    await until(async () => keeps(await storedCopy(page), `/api/conversations/${ids.sides[0]}`), "this tab's read after Clear");
+    expect(keeps(await storedCopy(page), "/api/todos")).toBe(true);
+    await Promise.all([show(page), show(other)]);
+    // Both writing at once: they take turns, and what each read is kept.
+    await visit(page, [`#/c/${ids.sides[2]}`]);
+    await visit(other, ["#/library"]);
+    await Promise.all([background(page), background(other)]);
+    await until(async () => { const copy = await storedCopy(page); return keeps(copy, `/api/conversations/${ids.sides[2]}`) && keeps(copy, "/api/spaces"); }, "both tabs' reads");
+    const now = await storedCopy(page);
+    expect([now?.missing, now?.orphans]).toEqual([[], []]);
+    await other.close();
+    // A chat this tab wrote, deleted on the Host: gone at this tab's next write (what it let go of isn't added back as another tab's).
+    await visit(page, [`#/c/${ids.main}`]);
+    expect((await api(`/api/conversations/${ids.sides[2]}`, "DELETE")).status).toBeLessThan(300);
+    await until(async () => !(await page.locator('[data-testid="app-section-side"] .row-title').allInnerTexts()).includes("Big Sur weekend"), "the list without it");
+    const at = (await storedCopy(page))?.at;
+    await hide(page);
+    await until(async () => (await storedCopy(page))?.at !== at, "this tab's next write");
+    expect(keeps(await storedCopy(page), `/api/conversations/${ids.sides[2]}`)).toBe(false);
+    await page.context().close();
+  });
+}, 240_000);

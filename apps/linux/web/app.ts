@@ -77,7 +77,7 @@ import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
 import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
-import { copyPreview, endPreview, keepCopyNow, previewCopy, setFastOpenHint, setFullCopy } from "./offline-copy";
+import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
 import { combineCardItem, combineCardKey, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
@@ -732,8 +732,8 @@ async function loadSettings() {
   takeCarried();
   // Decision 0081: this device keeps a copy of what it reads, to open while the Host can't be reached (the service worker keeps the page in a browser). With
   // the gate off a copy kept before goes, but not files in message boxes (what the reload carried over is back in them by now).
-  // Decision 0107 (0105, 2b-2a): in the apps, with the Host's full copy, everything a person can open is kept (a browser keeps 0081's copy).
-  setFullCopy(keepCopy && state.settings.features?.fullCopy === true && !!nativeShell());
+  // Decision 0107 (0105, 2b-2): with the Host's full copy, everything a person can open is kept, in the apps, and in a browser that said yes when asked.
+  offerFullCopy(keepCopy && state.settings.features?.fullCopy === true, !!nativeShell(), state.settings);
   setCopyEnabled(keepCopy, [...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
   // Decision 0105: chat views come without the messages list the page never reads; and the next start may open from the copy.
   setLighterViews(state.settings.features?.fastOpen === true);
@@ -1964,7 +1964,7 @@ function connectEvents() {
     // and nothing is read again for it (a read finishing after the wipe would keep the copy again).
     if (!state.online && fromPreview) {
       state.online = true; renderOffline();
-      void checkSession().then(() => { if (state.paired && !leavingForLive) void refresh().then(() => { afterPreview(); if (appShell()) void flushQueue(); if (feed) feedSettled(feed, stream); }); });
+      void checkSession().then(() => { if (state.paired && !leavingForLive) void refresh().then(() => { afterPreview(); askFullCopy(); if (appShell()) void flushQueue(); if (feed) feedSettled(feed, stream); }); });
     }
     else if (!state.online) {
       state.online = true; renderOffline();
@@ -2221,6 +2221,8 @@ function localEntryCard() {
 function renderPairing() {
   // Decision 0105: a device shown pairing (removed on the Host, or signed out) isn't opening from the copy any more.
   cancelPreview();
+  // Decision 0107 (2b-2b): nor asked about its copy (the answer went with it, and one given now would outlive it).
+  document.querySelector('dialog[data-testid="full-copy-question"]')?.dispatchEvent(new Event("cancel"));
   // Decision 0064: signed out, nothing is "away": pairing again reaches the Host at once.
   monitor.reset();
   foregroundRequest++; requestedNotice = undefined; clearForegroundNotices();
@@ -5779,6 +5781,19 @@ async function start() {
   if (!document.querySelector("dialog[open]") && state.settings && !awaySpace()) firstRunPresentation = firstRun(updateComposer,
     state.settings.features?.phone ? { workspace: state.settings.profile.name, host: t("whereThisIPhoneName"), phone: true }
       : { workspace: state.settings.profile.name, host: state.settings.host.id });
+  // Opening from the copy, it's asked once the Host has said this device is paired (below, after the preview).
+  if (!previewing) askFullCopy();
+}
+
+/** Decision 0107 (0105, step 2, 2b-2b): a browser the Host offers a full copy is asked once, after the page has opened (paired, as the Host has said; not over
+ * a first run or another dialog, not offline) where it can keep a copy at all; closed without an answer, it's asked the next time. The apps keep one without
+ * asking. */
+function askFullCopy() {
+  if (nativeShell() || offlineStart() || !copyOn() || state.settings?.features?.fullCopy !== true || fullCopyAnswer() !== null) return;
+  if (document.querySelector("dialog[open]")) return;
+  void ask({ title: t("fullCopyAskTitle"), message: say("fullCopyAskBody", connectionEnv()), testID: "full-copy-question", noCancel: true,
+    actions: [{ label: t("fullCopyKeep"), value: "yes", primary: true }, { label: t("fullCopyNot"), value: "no" }] })
+    .then(answer => { if (answer === "yes" || answer === "no") answerFullCopy(answer); });
 }
 
 window.addEventListener("hashchange", () => { closePressMenu(); route(); });

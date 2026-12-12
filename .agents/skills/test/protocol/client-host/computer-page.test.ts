@@ -153,7 +153,8 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
         const [name, ...value] = cookie.split("=");
         await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
       }
-      await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+      // Decision 0107 (2b-2b): as it has seen the first run, this browser has said whether to keep a full copy (no: 0081's copy).
+      await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); if (localStorage.getItem("ox.fullCopy") === null) localStorage.setItem("ox.fullCopy", "no"); }, latestRelease);
       if (options.native) await context.addInitScript(platform => {
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform, version: "0.1.0", showHosts() {}, fullControl() {}, haptic() {}, edgeToEdge() {},
           probe: () => Promise.resolve(null) }), writable: false, configurable: false });
@@ -790,8 +791,12 @@ test("Computer page CP-12 (decision 0088) when the first reads fail, the error a
     const failing = (route: import("../../../../../apps/linux/node_modules/playwright-core").Route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "Down for a moment" }) });
     await page.route("**/api/settings/connections", failing);
     await page.route("**/api/computer/agent", failing);
+    const asked: number[] = [];
+    page.on("request", request => { if (new URL(request.url()).pathname === "/api/settings/connections") asked.push(Date.now()); });
     await page.evaluate(() => { location.hash = "#/computer"; });
     await page.getByTestId("computer-error").waitFor({ timeout: 15_000 });
+    // Decision 0105 (2a): with the change log, the page's first stream reads again what went unanswered; it's checked once its reads have settled.
+    await until(() => asked.length > 0 && Date.now() - asked.at(-1)! > 1_000, "its reads settled");
     expect([await visible(page, "computer-retry"), await visible(page, "computer-advanced")]).toEqual([true, false]);
     const [screen, error] = await tops(page, ["computer-screen", "computer-error"]);
     expect(screen! < error!).toBe(true);

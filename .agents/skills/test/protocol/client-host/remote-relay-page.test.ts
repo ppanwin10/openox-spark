@@ -34,7 +34,8 @@ test("RA-68 a browser at the relay's name pairs with the typed code and chats, a
         const refused: string[] = [], failed: string[] = [];
         const visit = async (width: number, language: "en" | "zh", dark: boolean) => {
           const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 860 }, serviceWorkers: "block", locale: language === "zh" ? "zh-CN" : "en-US", colorScheme: dark ? "dark" : "light" });
-          await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+          // Decision 0107 (2b-2b): as it has seen the first run, this browser has said whether to keep a full copy (no: 0081's copy).
+          await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); if (localStorage.getItem("ox.fullCopy") === null) localStorage.setItem("ox.fullCopy", "no"); }, latestRelease);
           const page = await context.newPage();
           page.on("response", response => {
             const url = new URL(response.url());
@@ -57,6 +58,11 @@ test("RA-68 a browser at the relay's name pairs with the typed code and chats, a
         await page.getByTestId("pair-code").fill(made.code);
         await page.getByTestId("pair-submit").click();
         await page.getByTestId("composer-input").waitFor();
+        // Decision 0107 (2b-2b): the start before pairing forgot this browser's answer with the copy, so with the owner's gates it's asked once now.
+        if (process.env.OPENOX_FULL_COPY === "1" && process.env.OPENOX_OFFLINE_COPY === "1") {
+          await page.getByTestId("full-copy-question").waitFor({ timeout: 10_000 });
+          await page.getByTestId("dialog-action-no").click();
+        }
         await page.getByTestId("composer-input").fill("Hello through the relay");
         await page.getByTestId("send").click();
         await page.getByTestId("agent-message").filter({ hasText: reply }).waitFor();

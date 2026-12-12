@@ -3646,6 +3646,10 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .connection-pill .connection-pill-lines > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :root[data-app-shell] .connection-pill .connection-pill-copy { font: 400 13px/17px var(--font); opacity: 0.8; }
 .data-device-copy .data-copy-meta { margin-top: 2px; }
+/* Decision 0107 (2b-2b): what a browser keeps, under its copy. */
+.data-copy-mode { margin-top: 8px; }
+.data-copy-mode .data-copy-choice { cursor: pointer; }
+.data-copy-mode .data-copy-choice input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 :root[data-app-shell] .connection-pill > * { pointer-events: none; }
 :root[data-app-shell] .connection-pill[data-tone="reconnecting"] > svg:first-child { color: var(--text-secondary); animation: connection-spin 1.2s linear infinite; }
 :root[data-app-shell] .connection-pill[data-tone="away"] { border-color: light-dark(#F3D9A6, #5A4419); background: light-dark(rgb(255 244 224 / 0.92), rgb(51 41 26 / 0.92)); }

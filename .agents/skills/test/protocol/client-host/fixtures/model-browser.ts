@@ -73,7 +73,8 @@ export async function fixture(work: (fixture: Fixture) => Promise<void>, extra: 
         locale: openOptions.language === "zh" ? "zh-CN" : "en-US", colorScheme: openOptions.dark ? "dark" : "light", permissions: ["clipboard-read", "clipboard-write"] });
       const [name, ...value] = cookie.split("=");
       await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
-      await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); }, latestRelease);
+      // Decision 0107 (2b-2b): as it has seen the first run, this browser has said whether to keep a full copy (no: 0081's copy).
+      await context.addInitScript(release => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release); if (localStorage.getItem("ox.fullCopy") === null) localStorage.setItem("ox.fullCopy", "no"); }, latestRelease);
       const page = await context.newPage();
       await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
       await page.goto(`${origin}/${openOptions.hash ?? "#/main"}`);
