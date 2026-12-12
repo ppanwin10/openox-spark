@@ -6487,6 +6487,10 @@ const hostZh: Record<string, string> = {
     "网站来源已改变。请重新打开详情，核实当前来源后再清除数据。",
   "Delete Conversation": "删除对话", "Delete a skill": "删除技能", "Run a model": "调用模型", "Delete a model provider": "删除模型服务商",
   "Search past chats": "搜索过往对话", "Run a command in a shared folder": "在共享文件夹中运行命令", "Use the internet for a command": "让命令使用网络",
+  "This runs in {0}, in a sandbox that can only change that folder.": "在 {0} 里运行，沙盒内只能改动这个文件夹。",
+  "This command may use the internet and reach services on this computer (installs, downloads, git push, a local server). It still can only change {0}.":
+    "这条命令可能会联网，也可能访问这台电脑上的服务（安装、下载、git push、本地服务器），但仍然只能改动 {0}。",
+  "… +{0} lines": "… 另有 {0} 行", "… +1 line": "… 另有 1 行",
   "Add Secret": "添加密钥", "Edit Secret": "编辑密钥", "Browser": "浏览器", "Attach": "接入",
   "Visit websites": "访问网站", "Read page content": "读取网页内容", "Interact with pages": "与网页交互",
   "Visit and read public pages": "访问并读取公开网页",

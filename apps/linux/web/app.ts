@@ -278,7 +278,7 @@ let touchingList = false;
 /** On a phone, a waiting card going away (answered here or elsewhere) while the list is at its newest message keeps the list there for what the agent does
  * next: WebKit can move the list as the card is replaced, or report a position the list had a moment ago after a redraw, which isn't the person's move. It
  * lasts until the person touches or moves the list, or a second after the request ends. `pendingIn`: the chat whose last redraw showed a card waiting. */
-let answerPin = false, pendingIn: number | undefined, answerPinTimer: ReturnType<typeof setTimeout> | undefined, resyncTimer: ReturnType<typeof setTimeout> | undefined;
+let answerPin = false, pendingIn: number | undefined, answerPinTimer: ReturnType<typeof setTimeout> | undefined, resyncTimer: ReturnType<typeof setTimeout> | undefined, resyncTries = 0, waitingKey = "";
 const unpinAnswer = () => { answerPin = false; clearTimeout(answerPinTimer); answerPinTimer = undefined; };
 /** Where the list stood at its newest message in the last 3 seconds: WebKit on the iPhone reports such older positions after the page has moved the list. */
 let endPositions: { top: number; at: number }[] = [];
@@ -4276,16 +4276,19 @@ const keepComposerFocus = (event: Event) => { if (appShell() && composerRefs && 
 function leaveEnd() { leftEnd = true; atEnd = false; headingToEnd = keyboardPin = false; clearTimeout(headingTimer); clearTimeout(keyboardPinTimer); }
 const sizeOf = (scroller: HTMLElement) => `${scroller.clientWidth}x${scroller.clientHeight}`;
 function settleAt(scroller: HTMLElement) { placedTop = scroller.scrollTop; placedSize = sizeOf(scroller); if (contentEnd(scroller) - placedTop <= 2) noteEnd(placedTop); }
-function place(scroller: HTMLElement, top: number) { scroller.scrollTop = top; settleAt(scroller); if (answerPin) resyncSoon(); }
+function place(scroller: HTMLElement, top: number) { scroller.scrollTop = top; settleAt(scroller); if (answerPin || pendingIn !== undefined && pendingIn === state.view?.summary.id && fingerOnly.matches) resyncSoon(); }
 /** WebKit on the iPhone can keep showing an older position after OpenOx placed the list: the page reads the new one, so placing it there again does nothing.
- * While the list is pinned after a card, once placing stops for a moment it moves a point up and back, so the screen shows where the page has it. */
+ * While the list is pinned after a card, or a card waits at its end, once placing stops for a moment it moves a point up and back, so the screen shows where the page has it. */
 function resyncSoon() {
   clearTimeout(resyncTimer);
   resyncTimer = setTimeout(() => {
     const scroller = transcriptRoot?.parentElement;
-    if (!scroller?.isConnected || touchingList || leftEnd || !(answerPin || atEnd)) return;
-    const top = scroller.scrollTop;
-    if (top < 1 || contentEnd(scroller) - top > 2) return;
+    if (!scroller?.isConnected || touchingList || leftEnd) return;
+    const top = scroller.scrollTop, away = contentEnd(scroller) - top;
+    if (away <= 2) resyncTries = 0;
+    // No finger moved a list that a waiting card is at the end of: WebKit put it back (the page's new size reaches it after the move), so the card goes on showing in full.
+    else if (pendingIn !== undefined && pendingIn === state.view?.summary.id && fingerOnly.matches && !personScrolls() && resyncTries++ < 4) { place(scroller, followEnd(scroller)); return; }
+    if (!(answerPin || atEnd) || top < 1 || away > 2) return;
     scroller.scrollTop = top - 1;
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (!scroller.isConnected || touchingList || leftEnd) return;
@@ -4606,6 +4609,9 @@ function renderConversation(initial = false) {
   if (!view || view.summary.id !== shownId()) return false;
   if (appShell() && fingerOnly.matches && atEnd && pendingIn === view.summary.id && !view.pendingPrompt) { unpinAnswer(); answerPin = true; }
   pendingIn = view.pendingPrompt ? view.summary.id : undefined;
+  // Each waiting card, in each chat, has its own tries at being put back in view.
+  const waitingFor = view.pendingPrompt ? `${view.summary.id}:${view.pendingPrompt.id}` : "";
+  if (waitingFor !== waitingKey) { waitingKey = waitingFor; resyncTries = 0; }
   // Decision 0056: a list showing its newest message keeps showing it when a redraw adds to it (a card's buttons arriving, say).
   const follow = appShell() && (atEnd || answerPin) && !initial;
   // The main chat (#/main) learns its id after its first render; mount its browser once the view arrives.

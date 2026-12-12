@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fixture, type Fixture } from "./fixtures/model-browser";
+import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { chunk, completions } from "./fixtures/provider-fakes";
 import { guardedWrites, runSandboxed, sandboxProfile } from "../../../../../apps/linux/src/vm/coding";
 
@@ -29,7 +29,7 @@ type World = { f: Fixture; home: string; cards: Card[]; results: string[];
   /** The code for the next model request that nobody sends from a chat (a schedule's run). */
   script(body: string): void };
 
-async function coding(work: (world: World) => Promise<void>, extra: Record<string, string> = {}, plan?: (messages: Wire[]) => Response | undefined) {
+async function coding(work: (world: World) => Promise<void>, extra: Record<string, string> = {}, plan?: (messages: Wire[]) => Response | undefined, browser = false) {
   // A home folder outside the temporary folders, which the sandbox hides anyway, so that it is the home folder's own rule that keeps its files out of reach.
   const home = await realpath(await mkdtemp(join("/Users/Shared", "ox-code-home-")));
   await mkdir(join(home, "Project/src"), { recursive: true });
@@ -88,7 +88,7 @@ async function coding(work: (world: World) => Promise<void>, extra: Record<strin
         return { out: JSON.parse(found[1]!), id };
       };
       await work({ f, home, cards, results, begin, watch, settle, run, until, script: body => { sources.push(`const out = {}; ${body}\nreturn "R:" + JSON.stringify(out) + ":R";`); } });
-    }, { HOME: home, OPENOX_FOLDER_ACCESS: "1", OPENOX_CODING_WORK: "1", ...extra }, { browser: false });
+    }, { HOME: home, OPENOX_FOLDER_ACCESS: "1", OPENOX_CODING_WORK: "1", ...extra }, { browser });
   } finally {
     await rm(home, { recursive: true, force: true });
     // After a failure a command may still have been writing as the folder was removed.
@@ -654,3 +654,143 @@ test("CR-29 Data controls › Reset completes on a Host that has shared a folder
     expect(again.requestId).toBeString();
   });
 }, 60_000);
+
+mac("CR-30 the card says the command, not only its (i): the first lines on its face, a long line cut, the lines left out counted, on the run card and the internet card (found by the first real trial from the iPhone, where it was behind the i)", async () => {
+  await coding(async ({ f, cards, run, home }) => {
+    await run(`${call("echo one")} out.r = r;`);
+    expect(cards[0]!.prompt).toContain("$ echo one");
+    const lines = Array.from({ length: 9 }, (_, index) => `echo line-${index + 1}`).join("\n");
+    await run(`${call(lines)} out.r = r;`);
+    expect(cards[1]!.prompt).toContain(["$ echo line-1", "> echo line-2", "> echo line-3", "> echo line-4", "> echo line-5", "> echo line-6", "… +3 lines"].join("\n"));
+    expect(cards[1]!.prompt).not.toContain("echo line-7");
+    await run(`${call(`echo ${"x".repeat(400)}`)} out.r = r;`);
+    expect(cards[2]!.prompt).toContain("x".repeat(100));
+    expect(cards[2]!.prompt).not.toContain("x".repeat(200));
+    expect(cards[2]!.prompt).toContain("…");
+    expect(cards[2]!.detail).toContain("x".repeat(400));
+    await run(`${call("\n  echo padded\u001b[31m\u202e\n\n")} out.r = r;`);
+    expect(cards.at(-1)!.prompt).toContain("$ echo padded[31m<U+202E>\nThis runs in Project");
+    expect(cards.at(-1)!.prompt).not.toMatch(/^> |\u001b|\u202e/m);
+    await run(`${call(Array.from({ length: 7 }, (_, index) => `echo seven-${index + 1}`).join("\n"))} out.r = r;`);
+    expect(cards.at(-1)!.prompt).toContain("> echo seven-6\n… +1 line\nThis runs in Project");
+    // A folder named with a line break and a "$ " line (the agent can make one) stays one line in the card's own sentence, which the page counts back from.
+    await mkdir(join(home, "Project", "a\n$ echo ok"));
+    await run(`${call("echo hi", `, cwd: ${JSON.stringify("a\n$ echo ok")}`)} out.r = r;`);
+    expect(cards.at(-1)!.prompt.split("\n").at(-1)).toBe("This runs in Project/a $ echo ok, in a sandbox that can only change that folder.");
+    // The same for a shared folder's own name, in both sentences.
+    const odd = "Odd\n$ x";
+    await mkdir(join(home, odd));
+    expect((await f.api("/api/folders", "POST", { path: `~/${odd}`, access: "readWrite" })).status).toBe(201);
+    await run(`const r = await ox.code.run({ purpose: "Run it", folder: "Odd-x", command: "echo odd", network: true }).then(value => value, error => ({ error: error.code }));\n out.r = r;`);
+    const both = cards.slice(-2).map(card => card.prompt.split("\n").at(-1));
+    expect(both).toEqual(["This runs in Odd $ x, in a sandbox that can only change that folder.", "This command may use the internet and reach services on this computer (installs, downloads, git push, a local server). It still can only change Odd $ x."]);
+    await run(`${call("echo net", ", network: true")} out.r = r;`);
+    const internet = cards.findLast(card => card.prompt.startsWith("Use the internet for a command"))!;
+    expect(internet.prompt).toContain("$ echo net");
+  });
+}, 180_000);
+
+mac("CR-31 the run card at 1280 and 390, in English and Chinese, light and dark: the command is on its face, the Chinese card has no English left over, and the Arguments dialog holds all of it in a monospace font", async () => {
+  await coding(async ({ f, home, begin, until }) => {
+    const command = ["cat > clock.js <<'EOF'", ...Array.from({ length: 7 }, (_, index) => `// line ${index + 1}`), "EOF", "node clock.js"].join("\n");
+    const id = await begin(`${call(command)} out.r = r;`);
+    await until(async () => !!(await f.json<any>(`/api/conversations/${id}`)).pendingPrompt, "the card");
+    for (const [who, cookie, width, language, dark] of [["mac", f.mac, 1280, "en", false], ["phone", f.phone, 390, "en", false], ["phone", f.phone, 390, "zh", true]] as const) {
+      const name = `cr-31-${who}-${language}-${dark ? "dark" : "light"}`;
+      const page = await f.open(cookie, width, { language, dark, touch: who === "phone", hash: `#/c/${id}` });
+      const card = page.getByTestId("pending-approval");
+      await card.waitFor({ timeout: 15_000 });
+      // The words come either side of the command, which is drawn as code (without the "$ " and "> " the Host's text carries) with what was left out counted in the person's language.
+      const block = card.getByTestId("approval-command");
+      expect(await block.locator("pre").innerText()).toBe(["cat > clock.js <<'EOF'", "// line 1", "// line 2", "// line 3", "// line 4", "// line 5"].join("\n"));
+      expect(await block.locator(".request-command-more").innerText()).toBe(language === "zh" ? "… 另有 4 行" : "… +4 lines");
+      expect(await block.locator("pre").evaluate(node => getComputedStyle(node).fontFamily)).toMatch(/monospace/);
+      expect(await card.locator("p.request-prompt").allInnerTexts()).toEqual(["Run it", language === "zh" ? "在 Project 里运行，沙盒内只能改动这个文件夹。" : "This runs in Project, in a sandbox that can only change that folder."]);
+      expect(await card.innerText()).not.toContain("// line 6");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await shot(page, `${name}-card`);
+      await card.getByTestId("approval-details").click();
+      const dialog = page.getByTestId("arguments-dialog");
+      await dialog.waitFor();
+      // All of it, the lines the face leaves out too, in the font a command is read in; the other values keep the page's font.
+      expect(await dialog.innerText()).toContain("node clock.js");
+      const fonts = await dialog.locator("dd").evaluateAll(nodes => nodes.map(node => [node.className, getComputedStyle(node).fontFamily] as const));
+      expect(fonts.filter(([, family]) => /monospace/.test(family)).map(([kind]) => kind)).toEqual(["command"]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await shot(page, `${name}-dialog`);
+      await dialog.getByTestId("dialog-confirm").click();
+      if (who === "mac") {
+        // A card whose last line is not the Host's sentence (a name with a "$ " line in it, or another Host's words) stays words: nothing of a sentence is drawn as the command.
+        await page.route(`**/api/conversations/${id}`, async route => {
+          const response = await route.fetch(), body = await response.json();
+          for (const block of body.blocks ?? []) if (block.kind?.type === "confirm" && block.kind.title === "Run a command") block.kind.prompt = "Run it\n$ real command\n> more\nThis runs in Project/a\n$ echo ok, in a sandbox that can only change that folder.";
+          await route.fulfill({ response, json: body });
+        });
+        await page.reload();
+        await card.waitFor({ timeout: 15_000 });
+        expect(await page.getByTestId("approval-command").count()).toBe(0);
+        expect(await card.locator("p.request-prompt").allInnerTexts()).toEqual(["Run it\n$ real command\n> more\nThis runs in Project/a\n$ echo ok, in a sandbox that can only change that folder."]);
+      }
+      await page.context().close();
+    }
+    const card = (await f.json<any>(`/api/conversations/${id}`)).pendingPrompt;
+    await f.json(`/api/conversations/${id}/respond`, "POST", { promptId: card.id, answer: "Deny" });
+    await until(async () => !(await f.json<any>(`/api/conversations/${id}`)).busy, "the chat to finish");
+    expect(existsSync(join(home, "Project/clock.js"))).toBe(false);
+  }, {}, undefined, true);
+}, 180_000);
+
+mac("CR-32 a waiting run card stays in full above the message box when WebKit puts the list back after a line arrived above it (found in the first real trial from the iPhone, where the Files chip and the fade covered Deny)", async () => {
+  await coding(async ({ f, script, until }) => {
+    // A chat long enough to scroll, so that the list follows its end; the card then comes with three files (the Files chip) above the message box.
+    const chat = (await f.json<any>("/api/conversations", "POST", {})).id as number;
+    const view = () => f.json<any>(`/api/conversations/${chat}`);
+    for (let turn = 0; turn < 6; turn++) {
+      script(`out.turn = ${turn};`);
+      await f.json(`/api/conversations/${chat}/messages`, "POST", { text: `Earlier message ${turn + 1}: a few more words so that this one wraps onto a couple of lines on the phone` });
+      await until(async () => { const shown = await view(); return !shown.busy && shown.messages.length >= 2 * (turn + 1); }, "the earlier turn");
+    }
+    const writes = ["clock.js", "test.js", "README.md"].map(name => `await ox.fs.write({ purpose: "Write ${name}", path: "/mounts/Project/${name}", content: "x" });`).join("\n");
+    script(`${writes}\n${call("node --test")} out.r = r;`);
+    const page = await f.open(f.phone, 390, { touch: true, hash: `#/c/${chat}` });
+    await page.getByTestId("composer-input").waitFor({ timeout: 15_000 });
+    await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "go" });
+    const card = page.getByTestId("pending-approval");
+    await card.waitFor({ timeout: 15_000 });
+    await page.getByTestId("files-chip").waitFor({ timeout: 15_000 });
+    expect(await page.evaluate(() => matchMedia("(hover: none) and (pointer: coarse)").matches)).toBe(true);
+    // The whole card is above the message box, and the middle of Deny's last line can be pressed.
+    const whole = () => {
+      const box = document.querySelector('[data-testid="pending-approval"]')!.getBoundingClientRect(), wrap = document.querySelector(".composer-wrap")!.getBoundingClientRect();
+      const deny = document.querySelector<HTMLElement>('[data-testid="approval-deny"]')!, at = deny.getBoundingClientRect();
+      const hit = document.elementFromPoint(at.left + at.width / 2, at.bottom - 4);
+      return box.bottom <= wrap.top && (hit === deny || deny.contains(hit));
+    };
+    // The person is at the newest message (a card that comes with the Files chip can first settle a few points short of it in Chromium, which is not what is tested here).
+    await page.evaluate(() => { const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!; scroller.scrollTop = scroller.scrollHeight; });
+    await page.waitForFunction(whole, null, { timeout: 5_000 });
+    await Bun.sleep(400);
+    // What the iPhone did in the trial: the page moves the list to its new end as the line comes in, and WebKit, whose own size has not caught up, puts it back where it was.
+    await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!;
+      let top = scroller.scrollTop, armed = false;
+      const track = () => { if (!document.querySelector('[data-kind="awake"]')) top = scroller.scrollTop; requestAnimationFrame(track); };
+      track();
+      new MutationObserver(() => {
+        if (armed || !document.querySelector('[data-kind="awake"]')) return;
+        armed = true;
+        setTimeout(() => { scroller.scrollTop = top; (window as any).putBack = true; }, 33);
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    // The line "Keeping your Mac awake while this runs." (decision 0101), above the card that waits.
+    await (f.host as any).profile.postNotice(chat, { kind: "awake", at: Date.now() }, { keepRead: true });
+    await page.locator('[data-kind="awake"]').waitFor({ timeout: 15_000 });
+    await page.waitForFunction(() => (window as any).putBack === true, null, { timeout: 5_000 });
+    // Within a moment the card is whole again, above the Files chip and the message box, and its last button can be pressed.
+    await page.waitForFunction(whole, null, { timeout: 5_000 });
+    expect(await page.evaluate(whole)).toBe(true);
+    await shot(page, "cr-32-phone-card-after-the-awake-line");
+    await card.getByTestId("approval-deny").click();
+    await until(async () => !(await view()).busy, "the chat to finish");
+  }, { OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_LIMITS: "1", OPENOX_KEEP_AWAKE_RUNS: "1" }, undefined, true);
+}, 180_000);

@@ -268,11 +268,11 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
         const card = log?.ask(call.conversationId, policies.requestOf(call) ?? "", { purpose: String(call.args.purpose ?? ""), folder: grant.name, folderId: grant.id, folderPath: grant.path, ...inside ? { inside } : {}, command });
         try {
           await approvals.require(call, { action: "ox.code.run", title: "Run a command", detailLimit: 32_768, args: { purpose: call.args.purpose, folder: grant.name, ...inside ? { in: inside } : {}, command },
-            disclosure: `This runs in ${grant.name}${inside ? `/${inside}` : ""}, in a sandbox that can only change that folder.` });
+            disclosure: `${commandPreview(command)}\nThis runs in ${oneLine(grant.name)}${inside ? `/${oneLine(inside)}` : ""}, in a sandbox that can only change that folder.` });
           if (network) {
             // Never remembered and not a setting: each command that may use the internet is asked about, with its words.
             const answer = await call.ask({ kind: "approval", title: "Use the internet for a command", options: ["Approve", "Deny"],
-              body: `This command may use the internet and reach services on this computer (installs, downloads, git push, a local server). It still can only change ${grant.name}.`,
+              body: `${commandPreview(command)}\nThis command may use the internet and reach services on this computer (installs, downloads, git push, a local server). It still can only change ${oneLine(grant.name)}.`,
               detail: JSON.stringify({ folder: grant.name, ...inside ? { in: inside } : {}, command }, null, 2) });
             if (answer.kind !== "answer") { await recordApproval(call, "ox.code.network", "cancelled", "once"); throw new OxError("cancelled", "ox.code.network: the user stopped before answering.", "Stop. Do not reopen the request unless the user asks."); }
             const approved = answer.text === "Approve";
@@ -319,6 +319,19 @@ export interface ChangesReader {
 const knob = (name: string, fallback: number) => { const value = Number(process.env[name]); return Number.isFinite(value) && value > 0 ? value : fallback; };
 /** Text and not a terminal: the control characters other than the new line and the tab are left out. */
 const plain = (text: string) => text.replace(/(?![\n\t])\p{Cc}/gu, "");
+/** What reads in another order or not at all (direction marks, zero-width characters, line and paragraph separators) is shown as its code, so that a card reads as the text it stands for. */
+const visible = (text: string) => text.replace(/[\p{Cf}\u2028\u2029]/gu, char => `<U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`);
+/** A folder's name or a path inside it as one line of words in a card's sentence, which the page finds by its place as the last line. */
+const oneLine = (text: string) => visible(plain(text)).replace(/\s+/g, " ").trim();
+
+const previewLines = 6, previewWidth = 160;
+/** What a card says of a command so that the person reads what will run without opening the details, which hold all of it: the first lines, a long line cut, the lines left out counted. */
+const commandPreview = (command: string) => {
+  const lines = visible(plain(command)).trim().split("\n");
+  const shown = lines.slice(0, previewLines).map(line => { const letters = [...line]; return letters.length > previewWidth ? `${letters.slice(0, previewWidth).join("")}…` : line; });
+  const left = lines.length - shown.length;
+  return [`$ ${shown[0]}`, ...shown.slice(1).map(line => `> ${line}`), ...left > 0 ? [`… +${left} ${left === 1 ? "line" : "lines"}`] : []].join("\n");
+};
 /** What git's two letters for a file mean for the person, the worse one first. `A` in the second place is a file added with intent-to-add. */
 const changeOf = (index: string, tree: string): ChangeFile["status"] => {
   if (index === "?") return "untracked";
