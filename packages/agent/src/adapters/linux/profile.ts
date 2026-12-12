@@ -187,6 +187,8 @@ export interface ConversationSummary {
   mainChat?: true;
   /** The user asked that this chat not be used as context in their other chats. */
   recallOff?: true;
+  /** Decision 0113: the latest review card of this chat asks, and has not been answered. */
+  review?: true;
   /** Decision 0106: the chat that handed this one its task (a child chat); the link is kept here, in the child's own record. */
   parent?: number;
   /** Decision 0062: archived; the app shell lists it under Data controls › Archived chats instead of Side chats. */
@@ -1691,6 +1693,7 @@ export class LinuxProfile {
       unread: item.unread, favorite: item.favorite, busy: this.busy(id), temporary: item.metadata.temporary === true,
       ...(typeof item.metadata.backgroundGoal === "string" || item.metadata.discoveryRun === true ? { background: true as const } : {}),
       ...(item.metadata.recallOff === true ? { recallOff: true as const } : {}),
+      ...(item.metadata.reviewPending === true ? { review: true as const } : {}),
       ...(typeof item.metadata.parent === "number" ? { parent: item.metadata.parent } : {}),
       ...(item.metadata.archived === true ? { archived: true as const } : {}),
       ...(item.metadata.mainChat === true ? { mainChat: true as const } : {}),
@@ -2195,11 +2198,14 @@ export class LinuxProfile {
     return found ? found.id as number : null;
   }
 
-  /** Decision 0113: a finished request's review card, a Host card appended in a commit after the reply. Returns its entry. */
+  /** Decision 0113: a finished request's review card, a Host card appended in a commit after the reply; a card that asks marks the chat until it is answered. Returns its entry. */
   async reviewCard(id: number, card: ReviewCard) {
     const conversation = await this.handle(id);
     let entry = 0;
-    await conversation.commit(async tx => { entry = (await tx.appendEntry(id as ConversationId, { kind: reviewCardKind, data: { card: structuredClone(card) as never } })).id as number; }, context);
+    await conversation.commit(async tx => {
+      entry = (await tx.appendEntry(id as ConversationId, { kind: reviewCardKind, data: { card: structuredClone(card) as never } })).id as number;
+      if (!card.quiet) (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields.reviewPending = true;
+    }, context);
     this.changed(id);
     return entry;
   }
@@ -2222,9 +2228,13 @@ export class LinuxProfile {
       const found = (await this.reviewCards(id)).find(item => item.entry === of);
       if (!found) return { state: "missing" as const };
       if (found.answer) return { state: "answered" as const, answer: found.answer };
+      const waiting = (await this.reviewCards(id)).filter(item => item.entry !== of && !item.card.quiet && !item.answer).length;
       const answer: ReviewAnswer = { of, at: Date.now(), ...fields };
       const conversation = await this.handle(id);
-      await conversation.commit(async tx => { await tx.appendEntry(id as ConversationId, { kind: reviewCardKind, data: { answer: structuredClone(answer) as never } }); }, context);
+      await conversation.commit(async tx => {
+        await tx.appendEntry(id as ConversationId, { kind: reviewCardKind, data: { answer: structuredClone(answer) as never } });
+        if (!waiting) delete (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields.reviewPending;
+      }, context);
       this.changed(id);
       return { state: "recorded" as const, answer };
     };

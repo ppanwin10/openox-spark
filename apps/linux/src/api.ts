@@ -17,7 +17,7 @@ import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { remoteAccessEnabled } from "./config";
 import { changesCommittedEnabled, reviewCardEnabled, runChangesEnabled } from "./config";
-import { reviewFileComments, reviewLimits, reviewMessage } from "./review";
+import { reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
 import { fastOpenEnabled, offlineEditsEnabled } from "./config";
 import { readRegistration, type NativePush } from "./native-push";
 import { framePolicy, pagePolicy, preparePage, unavailablePage, type Unavailable } from "./file-page";
@@ -423,6 +423,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     const found = (await host.profile.reviewCards(id)).find(item => item.entry === entry);
     if (!found) throw new HTTPError(404, "That review isn't in this chat");
     if (found.answer) throw new HTTPError(409, "This review was answered already");
+    if (found.card.quiet) throw new HTTPError(409, "This card asks nothing");
     if (verdict === "changes" && host.profile.busy(id)) throw new HTTPError(409, "This conversation is still working");
     const kept = verdict === "skipped" ? {} : { ...comment ? { comment } : {}, ...verdict === "changes" && comments.length ? { comments } : {} };
     const recorded = await host.profile.reviewAnswer(id, entry, { verdict, ...kept });

@@ -1,4 +1,4 @@
-import { codingWorkEnabled, computerTrustEnabled, connectedReadsEnabled, museParityEnabled, publicLookupEnabled, recallEnabled, startWithoutCardEnabled } from "../config";
+import { codingWorkEnabled, computerTrustEnabled, connectedReadsEnabled, museParityEnabled, publicLookupEnabled, recallEnabled, reviewCardEnabled, startWithoutCardEnabled } from "../config";
 import { computerPermissions } from "./computer-use";
 import { HTTPError, json, payload } from "../http";
 import type { VMRoute } from "./context";
@@ -115,9 +115,12 @@ export function musePermissionRoute(services: Services): VMRoute {
       custom: stored.actions["ox.conversation.search"] !== undefined,
       actions: [action("ox.conversation.search", actionLabel("ox.conversation.search")!, "read", defaultPolicy("ox.conversation.search"))] }] : undefined;
     // Decision 0112: with coding work on, the two actions of the shared folders have their group here too, so that a card's "Always approve" can be seen and undone and a default that is Allow has a place to be changed.
+    // Decision 0113: with the review card on, "Review finished work" is the third: Ask shows the card's buttons, Allow a quiet line, Block no card.
+    const reviewing = reviewCardEnabled();
     const coding: ObjectRow[] | undefined = codingWorkEnabled() ? [{ id: "@coding", name: "Coding", available: true,
-      custom: ["ox.code.run", "ox.code.start"].some(id => stored.actions[id] !== undefined),
-      actions: [action("ox.code.run", actionLabel("ox.code.run")!, "write", "ask"), action("ox.code.start", actionLabel("ox.code.start")!, "write", startWithoutCardEnabled() ? "allow" : "ask")] }] : undefined;
+      custom: ["ox.code.run", "ox.code.start", ...reviewing ? ["ox.code.review"] : []].some(id => stored.actions[id] !== undefined),
+      actions: [action("ox.code.run", actionLabel("ox.code.run")!, "write", "ask"), action("ox.code.start", actionLabel("ox.code.start")!, "write", startWithoutCardEnabled() ? "allow" : "ask"),
+        ...reviewing ? [action("ox.code.review", actionLabel("ox.code.review")!, "write", "ask")] : []] }] : undefined;
     if ((conversations || coding) && !about) about = { agent: await agentName() };
     const objects = { connectors: connectorRows, websites, spaces, scheduledTasks, protocols, ...computer ? { computer } : {}, ...coding ? { coding } : {}, ...conversations ? { conversations } : {} };
     for (const row of [...spaces, ...scheduledTasks, ...computer ?? []]) budget({ id: row.id, name: row.name });
@@ -177,7 +180,7 @@ export function musePermissionRoute(services: Services): VMRoute {
         : kind === "website" ? key === `ox.web.browser:${id}` || key.startsWith(`ox.web.browser:${id}:`)
         : kind === "computer" ? id === "@computer" ? computerPermissions.some(row => row.id === key) : key === `ox.computer.app:${id}`
         : kind === "conversations" ? key === "ox.conversation.search"
-        : kind === "coding" ? key === "ox.code.run" || key === "ox.code.start"
+        : kind === "coding" ? key === "ox.code.run" || key === "ox.code.start" || key === "ox.code.review"
         : key.startsWith(kind === "space" ? `ox.space.bridge:${id}` : `ox.schedule.execute:${id}`);
       const stateKind = (domain: string) => data.objects.connectors.find(row => row.id === domain)?.actions.find(row => /^(web|api|mcp):/.test(row.id))?.id.split(":")[0] ?? "web";
       next.actions = Object.fromEntries(Object.entries(next.actions).filter(([key]) => !remove(key)));

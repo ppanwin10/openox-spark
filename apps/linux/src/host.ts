@@ -12,7 +12,7 @@ import { routineKindOf, routineTitle } from "./vm/routines";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
 import { Notifications, noticeText, preview, reviewNotice, type Notice, type NoticeText } from "./notifications";
-import { reviewName } from "./review";
+import { reviewName } from "./review-card";
 import { NativePush } from "./native-push";
 import { changeFeedEnabled, nativePushEnabled, offlineEditsEnabled, remoteAccessEnabled } from "./config";
 import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
@@ -567,7 +567,7 @@ export class Host {
     if (outcome.outcome !== "completed") return;
     const body = preview(outcome.text ?? ""), named = requestID ? this.followTitles.get(requestID) : undefined, routineTitled = requestID ? this.routineTitles.get(requestID) : undefined;
     void Promise.all([this.profile.summary(id), review]).then(([summary, card]) => {
-      const ready = card ? { name: reviewName(card), files: card.files, uncommitted: card.uncommitted } : undefined;
+      const ready = card && !card.quiet ? { name: reviewName(card), files: card.files, uncommitted: card.uncommitted } : undefined;
       if (!summary.temporary) this.notify({ ...(this.inbox && requestID ? { id: stableID(`notification:${this.profile.id}:${id}:${requestID}`) } : {}), tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "normal",
         // The Main chat's own title is its first message, so its updates are named by the request they answer.
         title: language => routineTitled?.(language) ?? named ?? (summary.mainChat && request?.trim() ? preview(request) : summary.title),
@@ -592,10 +592,16 @@ export class Host {
     this.reviewBuilding.add(request);
     try {
       if (await this.profile.reviewCardEntry(id, request) !== null) return undefined;
+      // The person's own setting: Ask shows the buttons, Allow a quiet line, Block no card.
+      const approvals = Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state"));
+      await approvals.load();
+      const policy = approvals.policy("ox.code.review", "ask");
+      if (policy === "block") return undefined;
       const snapshot = await reader.snapshot(id);
       if (!snapshot) return undefined;
       const { repos, ...numbers } = snapshot;
-      const card: ReviewCard = { request, at: Date.now(), outcome: outcome.outcome === "completed" ? "completed" : outcome.stopped || outcome.paused ? "stopped" : "failed", repos, ...numbers, ran: commands.summary(id, request) };
+      const card: ReviewCard = { request, at: Date.now(), outcome: outcome.outcome === "completed" ? "completed" : outcome.stopped || outcome.paused ? "stopped" : "failed", repos, ...numbers, ran: commands.summary(id, request),
+        ...policy === "allow" ? { quiet: true as const } : {} };
       await this.profile.reviewCard(id, card);
       return card;
     } finally { this.reviewBuilding.delete(request); }

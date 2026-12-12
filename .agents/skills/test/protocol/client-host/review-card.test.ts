@@ -172,6 +172,28 @@ mac("RW-03 a request that changed nothing, one in a folder that is not a reposit
   });
 }, 240_000);
 
+mac("RW-04 a request the person stops with changes made, and a finished one with a command that failed, come back as cards that say so", async () => {
+  await reviewing(async world => {
+    await world.repo("clock");
+    // The agent commits, then a command that goes on is stopped by the person: the card says stopped, with the commit that was made.
+    world.script([{ cwd: "clock", command: commit("a.txt", "a", "One") }, { cwd: "clock", command: "sleep 60" }]);
+    const id = (await world.f.json<any>("/api/conversations", "POST", {})).id as number;
+    await world.f.json(`/api/conversations/${id}/messages`, "POST", { text: "go" });
+    await world.until(() => world.f.host.commands!.list(id).commands.some(entry => entry.command === "sleep 60" && entry.state === "running"), "the long command to run");
+    await world.f.json(`/api/conversations/${id}/stop`, "POST", {});
+    await world.until(async () => !(await world.f.json<any>(`/api/conversations/${id}`)).busy, "the chat to be free");
+    await world.settled(id);
+    const [stopped] = await world.cards(id);
+    expect(stopped).toMatchObject({ outcome: "stopped", commits: 1, files: 1, ran: { total: 2, last: { state: "stopped" } } });
+    expect((await world.changes(id, stopped!.entry)).status).toBe(200);
+    // A request that ends well but had a command fail on the way: the card is a finished one, and counts the failure and says what the last command came to.
+    await world.request([{ cwd: "clock", command: commit("b.txt", "b", "Two") }, { cwd: "clock", command: "exit 3" }], id, { failing: true });
+    const cards = await world.cards(id);
+    expect(cards).toHaveLength(2);
+    expect(cards[1]).toMatchObject({ outcome: "completed", commits: 1, ran: { total: 2, failed: 1, last: { state: "failed", exitCode: 3 } } });
+  });
+}, 240_000);
+
 mac("RW-05 the cards stay in their place in the chat's history, after other requests and after the Host restarts", async () => {
   await reviewing(async world => {
     await world.repo("clock");
@@ -288,6 +310,21 @@ mac("RW-08 Approve is a yes for this request's work, once: with and without a co
   });
 }, 240_000);
 
+mac("RW-08c three answers to one card at the same moment (two devices, or a double press): one is recorded and the others are refused, and what the card keeps is that one", async () => {
+  await reviewing(async world => {
+    await world.repo("clock");
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    const [card] = await world.cards(id);
+    const asked = world.sent.length;
+    const replies = await Promise.all([world.answer(id, card!.entry, { verdict: "approved", comment: "first" }), world.answer(id, card!.entry, { verdict: "skipped" }),
+      world.answer(id, card!.entry, { verdict: "approved", comment: "third" })]);
+    expect(replies.map(reply => reply.status).sort()).toEqual([200, 409, 409]);
+    const winner = await replies.find(reply => reply.status === 200)!.json() as { answer: Answer };
+    expect((await world.cards(id))[0]!.answer).toEqual(winner.answer);
+    expect(world.sent.length).toBe(asked);
+  });
+}, 240_000);
+
 mac("RW-08b an answer that is not one of the three, a comment that is not text or is too long, a card that is not there, and comments that are not well formed are refused and leave the card open", async () => {
   await reviewing(async world => {
     await world.repo("clock");
@@ -349,3 +386,67 @@ mac("RW-15 Skip answers the card with nothing said and nothing sent, and its cha
     expect(view.folders[0]!.committed!.commits.map(item => item.subject)).toEqual(["One"]);
   });
 }, 240_000);
+
+mac("RW-13 the conversation list marks a chat whose latest asking card is unanswered, until it is approved, changes are requested or it is skipped; a quiet card and no card are not marked", async () => {
+  await reviewing(async world => {
+    await world.repo("clock");
+    const marked = async (id: number) => (await world.f.json<any>("/api/conversations")).items.find((item: any) => item.id === id)?.review === true;
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    expect(await marked(id)).toBe(true);
+    const [first] = await world.cards(id);
+    expect((await world.answer(id, first!.entry, { verdict: "approved" })).status).toBe(200);
+    expect(await marked(id)).toBe(false);
+    await world.request([{ cwd: "clock", command: commit("b.txt", "b", "Two") }], id);
+    expect(await marked(id)).toBe(true);
+    // Two cards wait: answering the older leaves the mark, answering the newer takes it away.
+    await world.request([{ cwd: "clock", command: commit("c.txt", "c", "Three") }], id);
+    const [, second, third] = await world.cards(id);
+    expect((await world.answer(id, second!.entry, { verdict: "skipped" })).status).toBe(200);
+    expect(await marked(id)).toBe(true);
+    const before = world.sent.length;
+    world.script([{ cwd: "clock", command: commit("d.txt", "d", "Four") }]);
+    expect((await world.answer(id, third!.entry, { verdict: "changes", comment: "More" })).status).toBe(200);
+    await world.until(async () => !(await world.f.json<any>(`/api/conversations/${id}`)).busy && world.sent.length > before, "the follow-up");
+    await world.settled(id);
+    expect(await marked(id)).toBe(true);
+    const fourth = (await world.cards(id)).at(-1)!;
+    expect((await world.answer(id, fourth.entry, { verdict: "approved" })).status).toBe(200);
+    expect(await marked(id)).toBe(false);
+    // Nothing to review, nothing marked.
+    const quiet = await world.request([{ cwd: "clock", command: "true" }]);
+    expect(await marked(quiet)).toBe(false);
+  });
+}, 300_000);
+
+mac("RW-16 'Review finished work' is a permission, Ask by default: Allow adds a quiet card nothing asks of and nothing marks, Block adds none, Ask again asks; the Coding group has the row only with the gate", async () => {
+  await reviewing(async world => {
+    const rows = async () => (await world.f.json<any>("/api/permissions/@muse")).objects.coding[0].actions as { id: string; label: string; effective: string; scope: string }[];
+    expect((await rows()).find(row => row.id === "ox.code.review")).toMatchObject({ label: "Review finished work", effective: "ask", scope: "fallback" });
+    const put = async (policy: string | null) => expect((await world.f.api("/api/permissions", "PUT", { scope: "action", id: "ox.code.review", policy })).status).toBe(200);
+    await world.repo("clock");
+    const marked = async (id: number) => (await world.f.json<any>("/api/conversations")).items.find((item: any) => item.id === id)?.review === true;
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    expect((await world.cards(id))[0]!.quiet).toBeUndefined();
+    await put("allow");
+    expect((await rows()).find(row => row.id === "ox.code.review")).toMatchObject({ effective: "allow", scope: "action" });
+    await world.request([{ cwd: "clock", command: commit("b.txt", "b", "Two") }], id);
+    const second = (await world.cards(id))[1]!;
+    expect(second).toMatchObject({ quiet: true, commits: 1, answer: null });
+    expect((await world.answer(id, second.entry, { verdict: "approved" })).status).toBe(409);
+    expect((await world.changes(id, second.entry)).status).toBe(200);
+    const quietOnly = await world.request([{ cwd: "clock", command: commit("c.txt", "c", "Three") }]);
+    expect(await marked(quietOnly)).toBe(false);
+    await put("block");
+    await world.request([{ cwd: "clock", command: commit("d.txt", "d", "Four") }], id);
+    expect(await world.cards(id)).toHaveLength(2);
+    await put(null);
+    await world.request([{ cwd: "clock", command: commit("e.txt", "e", "Five") }], id);
+    const cards = await world.cards(id);
+    expect(cards).toHaveLength(3);
+    expect(cards[2]!.quiet).toBeUndefined();
+  });
+  await reviewing(async world => {
+    const ids = (await world.f.json<any>("/api/permissions/@muse")).objects.coding[0].actions.map((action: { id: string }) => action.id);
+    expect(ids).toEqual(["ox.code.run", "ox.code.start"]);
+  }, { extra: { OPENOX_REVIEW_CARD: "0" } });
+}, 300_000);
