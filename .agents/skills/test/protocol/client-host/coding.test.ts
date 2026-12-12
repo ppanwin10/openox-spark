@@ -1035,7 +1035,7 @@ mac("CR-38 what changed while a project was being made is honoured: the connecti
 const hasNode = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].some(path => existsSync(path));
 const journey = process.platform === "darwin" && hasNode ? test : test.skip;
 
-journey("CW-J1 from the phone: asked for a small program, the agent starts a project in the shared folder, writes it, tests it, runs it and commits it on a branch of its own; two cards in all, and its answer says where the project is", async () => {
+journey("CW-J1 from the phone: asked for a small program, the agent starts a project in the shared folder, writes it, tests it, runs it and commits it on a branch of its own; two cards in all, its answer says where the project is, and the project can be reviewed from the phone", async () => {
   const request = "Please make me a time clock app in Project: a small node program that prints the time, with a test, and commit it.";
   const files: Record<string, string> = {
     "clock.js": "const now = () => new Date().toISOString().slice(11, 19);\nif (require.main === module) console.log(`It is ${now()}`);\nmodule.exports = { now };\n",
@@ -1080,6 +1080,22 @@ journey("CW-J1 from the phone: asked for a small program, the agent starts a pro
     expect(await page.getByTestId("run-card-chip").innerText()).toBe("Done · 2 commands");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await shot(page, "cw-j1-phone-done");
+    // The review from the phone (decision 0111): what the agent made is committed, and the card's button opens it: the project, its branch, the commit, the files and a file's diff.
+    expect((await page.getByTestId("run-card-changes").innerText()).trim()).toContain("Changed 2 files");
+    await page.getByTestId("run-card-changes").evaluate(node => (node as HTMLElement).click());
+    await page.getByTestId("changes-committed-title").waitFor({ timeout: 15_000 });
+    expect(await page.getByTestId("changes-repo").innerText()).toBe("Project/clock");
+    expect(await page.getByTestId("changes-branch").innerText()).toBe("On ox/clock");
+    expect(await page.getByTestId("changes-committed-title").innerText()).toBe("Committed · 1 commit");
+    expect(await page.getByTestId("change-commit-subject").innerText()).toBe("Add the time clock");
+    expect(await page.locator("[data-testid=change-row][data-scope=committed]").evaluateAll(rows => rows.map(row => (row as HTMLElement).dataset.path).sort())).toEqual(["clock.js", "test.js"]);
+    expect(await page.getByTestId("changes-empty").innerText()).toBe("No uncommitted changes");
+    await shot(page, "cw-j1-phone-review");
+    await page.locator("[data-testid=change-row][data-path='clock.js']").click();
+    await page.getByTestId("change-diff").waitFor({ state: "visible" });
+    expect(await page.getByTestId("change-diff").innerText()).toContain("+const now");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await shot(page, "cw-j1-phone-review-diff");
     // What is on the Mac: the files, the repository the Host made, the agent's branch with its commit on top of the first one, the owner's `main` where it was, and a program that runs.
     for (const [name, content] of Object.entries(files)) expect(await readFile(join(project, name), "utf8")).toBe(content);
     expect(gitIn(project, "branch", "--show-current")).toBe("ox/clock");
@@ -1088,7 +1104,7 @@ journey("CW-J1 from the phone: asked for a small program, the agent starts a pro
     expect(gitIn(project, "status", "--porcelain")).toBe("");
     expect(Bun.spawnSync([["/opt/homebrew/bin/node", "/usr/local/bin/node"].find(existsSync)!, "clock.js"], { cwd: project }).stdout.toString()).toMatch(/^It is \d\d:\d\d:\d\d\n$/);
     expect((await readdir(join(home, "Project"))).sort()).toEqual(["clock", "readme.txt", "src"]);
-  }, { OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_RUN_CARD: "1", OPENOX_RUN_CHANGES: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_RUN_LIMITS: "1" }, plan, true);
+  }, { OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_RUN_CARD: "1", OPENOX_RUN_CHANGES: "1", OPENOX_CHANGES_COMMITTED: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_RUN_LIMITS: "1" }, plan, true);
 }, 240_000);
 
 mac("CR-37 the Start a project card at 390, in English and Chinese, light and dark: the Host's words, nothing English left in the Chinese card, and Deny leaves nothing", async () => {

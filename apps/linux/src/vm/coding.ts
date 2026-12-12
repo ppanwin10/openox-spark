@@ -7,7 +7,7 @@ import { OxError, type FunctionCall, type FunctionHandler } from "@openox/agent/
 import type { FolderGrant } from "./folders";
 import type { VMContext } from "./context";
 import type { CommandLog } from "../command-log";
-import { runChangesEnabled } from "../config";
+import { changesCommittedEnabled, runChangesEnabled } from "../config";
 import { HTTPError } from "../http";
 import { Approvals, recordApproval } from "./approvals";
 import { FunctionApprovals } from "./skills-approval";
@@ -257,6 +257,8 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
     return folderOf(call);
   };
 
+  const reader = log && runChangesEnabled() ? changesReader(grants, home, dataRoot, log) : undefined;
+
   return { handlers: {
     "ox.code.run": async call => {
       await allowed(call);
@@ -292,6 +294,8 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
                 GIT_AUTHOR_NAME: "OpenOx agent", GIT_AUTHOR_EMAIL: "agent@openox.local", GIT_COMMITTER_NAME: "OpenOx agent", GIT_COMMITTER_EMAIL: "agent@openox.local", npm_config_update_notifier: "false",
                 OX_CODE_RUN: marker, ...process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {} };
               context.logs.info("code", `run folder=${now.id} network=${network} seconds=${seconds}`);
+              // Decision 0111: where the repository stands as the request's first command in it begins, for the Changes sheet's committed group.
+              await reader?.mark(call.conversationId, policies.requestOf(call) ?? "", { id: now.id, place: now.path, cwd: relative(folder, cwd) }, call.signal);
               card?.started();
               const result = await runSandboxed({ cwd, command, profile, env, marker, signal: call.signal, timeoutMs: seconds * 1_000, register: controller => { running.add(controller); return () => running.delete(controller); },
                 ...card ? { onOutput: chunk => card.output(chunk) } : {} });
@@ -320,16 +324,24 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
       }));
     },
   }, close: async () => { await Promise.all([...running].map(controller => controller.killNow())); },
-  ...log && runChangesEnabled() ? { changes: changesReader(grants, home, dataRoot, log) } : {} };
+  ...reader ? { changes: reader } : {} };
 }
 
 export interface ChangeFile { path: string; status: "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflict"; added?: number; deleted?: number; binary?: true; from?: string }
-export interface FolderChanges { id: string; folder: string; git: boolean; files: ChangeFile[]; more: number; partial?: true; error?: "timedOut" | "failed" }
+export interface FolderChanges { id: string; folder: string;
+  /** Decision 0111: where the repository is inside the share (absent for the share's root). */ inside?: string; git: boolean;
+  /** Decision 0111: the checked-out branch; null when HEAD is detached. */ branch?: string | null;
+  files: ChangeFile[]; more: number; partial?: true; error?: "timedOut" | "failed";
+  /** Decision 0111: what the request committed since its first command ran in the repository; absent while HEAD is where the request began. */ committed?: CommittedChanges }
+export interface CommittedChanges { commits: { hash: string; subject: string }[]; moreCommits: number; files: ChangeFile[]; more: number; partial?: true; error?: "timedOut" | "failed" }
 export interface ChangesReader {
   /** How many git processes were started (a test counts them). */
   readonly runs: number;
+  /** Decision 0111: read where the repository stands, just before the request's first command runs in it, and keep that with the request's commands. A read that does not work is kept as not worked, so that it is tried once for the request; `signal` is the command's own (Stop). */
+  mark(chat: number, request: string, where: { id: string; place: string; cwd: string }, signal?: AbortSignal): Promise<void>;
   list(chat: number): Promise<{ now: number; folders: FolderChanges[] }>;
-  diff(chat: number, folder: string, path: string): Promise<{ path: string; binary: boolean; cut: boolean; text: string }>;
+  /** `options` (decision 0111): the repository inside the share and the group the file is in. */
+  diff(chat: number, folder: string, path: string, options?: { inside?: string; scope?: string }): Promise<{ path: string; binary: boolean; cut: boolean; text: string }>;
 }
 
 const knob = (name: string, fallback: number) => { const value = Number(process.env[name]); return Number.isFinite(value) && value > 0 ? value : fallback; };
@@ -436,6 +448,37 @@ function parseNumstat(output: string) {
   }
   return counts;
 }
+/** The tree git has built in: what a repository with no commit yet is compared with (decision 0111). */
+const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const commitLimit = 20;
+/** What is kept in place of a baseline that could not be read (a repository git cannot answer for, or one that was slow): it is not read again for the request, and it never reaches a command line. */
+const failedBase = "failed";
+/** `git diff-tree -r --name-status -z -M`: a letter (and a score for a rename), then the path, or for a rename the old path and the new one. An output that was cut may end in half an entry, which is left out. */
+function parseTreeStatus(output: string, cut: boolean) {
+  const tokens = output.split("\0"), found: Array<Pick<ChangeFile, "path" | "status" | "from">> = [];
+  if (cut) tokens.pop();
+  for (let index = 0; index < tokens.length;) {
+    const code = tokens[index]!;
+    if (!code) { index += 1; continue; }
+    const pair = code[0] === "R" || code[0] === "C", first = tokens[index + 1], second = tokens[index + 2];
+    if (first === undefined || pair && second === undefined) break;
+    index += pair ? 3 : 2;
+    const status = code[0] === "A" || code[0] === "C" ? "added" : code[0] === "D" ? "deleted" : code[0] === "R" ? "renamed" : code[0] === "U" ? "conflict" : "modified";
+    found.push({ path: pair ? second! : first, status, ...code[0] === "R" ? { from: first } : {} });
+  }
+  return found;
+}
+/** A commit's subject is text from git: one line, with what reads in another order or not at all shown as its code, and cut at 200 characters. */
+const subjectOf = (text: string) => { const line = oneLine(text), letters = [...line]; return letters.length > 200 ? `${letters.slice(0, 200).join("")}…` : line; };
+/** `git log -z --format=%h%x1f%s`: a record for each commit, its short hash and its subject. */
+function parseLog(output: string, cut: boolean) {
+  const records = output.split("\0");
+  if (cut) records.pop();
+  return records.filter(Boolean).flatMap(record => {
+    const at = record.indexOf("\u001f");
+    return at < 0 ? [] : [{ hash: record.slice(0, at), subject: subjectOf(record.slice(at + 1)) }];
+  });
+}
 /** The filters (`filter.<name>.clean`, `.smudge`, `.process`) that git read from anywhere but the guarded `.git/config` and its `config.worktree`: a file that config includes is not guarded, so the agent can
  * write it and name a filter there, one that hides a change or never answers. `output` is `git config -z --show-origin --name-only --get-regexp …` (an origin and a name, each ended by a NUL). They are set to
  * nothing in the environment, which beats every file and carries any name as it is (it is never part of a command); a filter set to nothing does not run. A name is carried as text, and a filter may be named
@@ -466,7 +509,7 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
   let runs = 0;
 
   /** One git call: in the sandbox, for at most the bound, keeping the first `head` bytes of what it prints. Its errors are not shown, so that they cannot be mixed with its answer. */
-  const git = async (folder: string, args: string, head: number, env: Record<string, string> = {}) => {
+  const git = async (folder: string, args: string, head: number, env: Record<string, string> = {}, bound?: number, signal?: AbortSignal) => {
     runs += 1;
     const scratch = await mkdtemp(join(await realpath(tmpdir()), "ox-changes-")), marker = crypto.randomUUID();
     try {
@@ -477,7 +520,7 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
       // not the one a `commondir` file there would name, which would bring in a configuration the agent wrote.
       const run: Record<string, string> = { PATH: toolPaths(home).join(":"), HOME: scratch, TMPDIR: join(scratch, "tmp"), LANG: "C", LC_ALL: "C", NO_COLOR: "1", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1",
         GIT_COMMON_DIR: join(folder, ".git"), OX_CODE_RUN: marker, ...process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {}, ...env };
-      return await runSandboxed({ cwd: folder, command: `exec ${program()} ${flags} ${args} 2>/dev/null`, profile, env: run, marker, signal: new AbortController().signal, timeoutMs: limits().ms, head });
+      return await runSandboxed({ cwd: folder, command: `exec ${program()} ${flags} ${args} 2>/dev/null`, profile, env: run, marker, signal: signal ?? new AbortController().signal, timeoutMs: bound ?? limits().ms, head });
     } finally { await rm(scratch, { recursive: true, force: true }).catch(() => {}); }
   };
 
@@ -490,9 +533,10 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
   };
 
   /** What a reading of a folder is: what to show, and the environment that sets to nothing the filters that something other than the guarded `.git/config` defines (see `unguardedFilters`). */
-  interface Reading { changes: FolderChanges; neutral: Record<string, string> }
-  async function listing(grant: FolderGrant, folder: string): Promise<Reading> {
-    const base: FolderChanges = { id: grant.id, folder: grant.name, git: false, files: [], more: 0 };
+  interface Reading { changes: FolderChanges; neutral: Record<string, string>;
+    /** Decision 0111: what HEAD pointed to when it was read ("" for a repository with no commit yet; absent when it could not be read). */ head?: string }
+  async function listing(grant: FolderGrant, folder: string, rel = ""): Promise<Reading> {
+    const base: FolderChanges = { id: grant.id, folder: grant.name, ...rel ? { inside: rel } : {}, git: false, files: [], more: 0 };
     const reading = (changes: FolderChanges, neutral: Record<string, string> = {}): Reading => ({ changes, neutral });
     const inside = await git(folder, "rev-parse --is-inside-work-tree", 64);
     if (inside.timedOut) return reading({ ...base, error: "timedOut" });
@@ -520,23 +564,98 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
       const count = (entry.from === undefined ? plainly : paired).get(entry.path);
       return { ...entry, ...count === "binary" ? { binary: true as const } : count ? { added: count.added, deleted: count.deleted } : {} };
     });
-    return reading({ ...base, git: true, files: files.slice(0, state.files), more: Math.max(0, files.length - state.files), ...status.truncated ? { partial: true as const } : {} }, neutral);
+    const changes: FolderChanges = { ...base, git: true, files: files.slice(0, state.files), more: Math.max(0, files.length - state.files), ...status.truncated ? { partial: true as const } : {} };
+    if (!changesCommittedEnabled()) return reading(changes, neutral);
+    // Decision 0111: the branch, and where HEAD is, for the committed group (which is read once for each HEAD).
+    const named = await git(folder, "symbolic-ref --short -q HEAD", 512), tip = await git(folder, "rev-parse --verify --quiet HEAD", 128);
+    const branch = named.timedOut ? undefined : named.exitCode === 0 ? plain(named.output).trim() : named.exitCode === 1 ? null : undefined;
+    const head = tip.timedOut ? undefined : tip.exitCode === 0 ? tip.output.trim() : tip.exitCode === 1 ? "" : undefined;
+    return { changes: { ...changes, ...branch !== undefined ? { branch } : {} }, neutral, ...head !== undefined ? { head } : {} };
   }
+
+  /** Decision 0111: the repository a command's folder is in: the nearest folder from there up to the share's root that holds a `.git`. It is read only if that is a directory (not a file or a link: a worktree or
+   * a submodule, which 0108 left out) and every folder on the way is real. No `.git` on the way is the share's root, "not a repository", as before. */
+  const repoOf = async (shareFolder: string, cwd: string) => {
+    const parts = cwd.split("/").filter(Boolean);
+    for (let depth = parts.length; depth >= 0; depth--) {
+      const rel = parts.slice(0, depth).join("/"), dir = rel ? join(shareFolder, rel) : shareFolder;
+      const entry = await lstat(join(dir, ".git")).catch(() => undefined);
+      if (entry) return { rel, ok: entry.isDirectory() && await realpath(dir).then(real => real === dir, () => false) };
+    }
+    return { rel: "", ok: false };
+  };
+  /** Decision 0111: the repositories the latest request's commands ran in (a share and a folder inside it), in the order they first ran, each once. */
+  const repositories = async (chat: number) => {
+    const found = new Map<string, { id: string; name: string; place: string; rel: string; ok: boolean; root: string }>();
+    for (const item of log.repos(chat)) {
+      const shared = await share(item.id, item.path).catch(() => undefined);
+      if (!shared) continue;
+      const { rel, ok } = await repoOf(shared.folder, item.cwd), key = `${item.id}\0${rel}`;
+      if (!found.has(key)) found.set(key, { id: item.id, name: item.name, place: item.path, rel, ok, root: rel ? join(shared.folder, rel) : shared.folder });
+    }
+    return [...found.values()];
+  };
+  const baseKey = (repo: { id: string; rel: string }) => `${repo.id}\0${repo.rel}`;
+  /** The baseline kept for a repository, if reading it worked. */
+  const baselineOf = (chat: number, repo: { id: string; rel: string }) => { const kept = log.base(chat, baseKey(repo)); return kept === failedBase ? undefined : kept; };
+
+  /** Decision 0111: the commits since the request's baseline and the files that differ between the baseline and HEAD, read once for each HEAD (tree against tree: no filter runs and nothing is written). The baseline is a hash
+   * the Host read, or "empty" for a repository that had no commit; it goes into the command text because nothing else can be in it. */
+  const groups = new Map<string, CommittedChanges>();
+  async function committedGroup(root: string, base: string, head: string, neutral: Record<string, string>): Promise<CommittedChanges | undefined> {
+    if (head === base) return undefined;
+    const key = `${root}\0${base}\0${head}`, held = groups.get(key);
+    if (held) return held;
+    const state = limits(), tree = base === "empty" ? emptyTree : base, range = base === "empty" ? "HEAD" : `${base}..HEAD`, common = "--no-ext-diff --no-textconv";
+    const failure = (error: "timedOut" | "failed"): CommittedChanges => ({ commits: [], moreCommits: 0, files: [], more: 0, error });
+    const count = await git(root, `rev-list --count ${range} --`, 32, neutral);
+    if (count.timedOut) return failure("timedOut");
+    const total = Number(count.output.trim());
+    if (count.exitCode !== 0 || !Number.isInteger(total)) return failure("failed");
+    const history = await git(root, `log --no-show-signature --format=%h%x1f%s -z --max-count=${commitLimit} ${range} --`, state.listing, neutral);
+    const names = await git(root, `diff-tree -r ${common} --name-status -z -M ${tree} HEAD --`, state.listing, neutral);
+    const numbers = await git(root, `diff-tree -r ${common} --numstat -z -M ${tree} HEAD --`, state.listing, neutral);
+    if ([history, names, numbers].some(run => run.timedOut)) return failure("timedOut");
+    if ([history, names, numbers].some(run => !run.truncated && run.exitCode !== 0)) return failure("failed");
+    const counted = parseNumstat(numbers.output);
+    const files = parseTreeStatus(names.output, names.truncated).map((entry): ChangeFile => {
+      const counts = counted.get(entry.path);
+      return { ...entry, ...counts === "binary" ? { binary: true as const } : counts ? { added: counts.added, deleted: counts.deleted } : {} };
+    });
+    const commits = parseLog(history.output, history.truncated);
+    const group: CommittedChanges = { commits, moreCommits: Math.max(0, total - commits.length), files: files.slice(0, state.files), more: Math.max(0, files.length - state.files), ...names.truncated ? { partial: true as const } : {} };
+    groups.set(key, group);
+    if (groups.size > 32) groups.delete(groups.keys().next().value!);
+    return group;
+  }
+
+  /** What a file's diff shows: the first lines (bounded), a binary file said so, the control characters left out. */
+  const shaped = (result: Awaited<ReturnType<typeof git>>, path: string) => {
+    if (result.timedOut) throw new HTTPError(502, "Git took too long to read this file");
+    // Git says 1 for a difference with --no-index; a run that was stopped for having printed enough has no code.
+    if (!result.truncated && result.exitCode !== 0 && result.exitCode !== 1) throw new HTTPError(502, "Git couldn't read this file");
+    if (/^Binary files .* differ$/m.test(result.output)) return { path, binary: true, cut: false, text: "" };
+    const state = limits(), lines = plain(result.output).split("\n"), endsWithNewline = lines.at(-1) === "";
+    if (endsWithNewline) lines.pop();
+    const tooLong = lines.length > state.lines, shown = tooLong ? lines.slice(0, state.lines) : lines;
+    // A diff that was cut by size may end in half a line: nothing is added to it, so that it stays within the bound.
+    return { path, binary: false, cut: result.truncated || tooLong, text: `${shown.join("\n")}${shown.length && (tooLong || endsWithNewline && !result.truncated) ? "\n" : ""}` };
+  };
 
   // One reading at a time for each folder, and its answer reused for a moment, so that screens asking together cost one run. A reading that began before a command changed state (asked, started or ended)
   // is not reused after it: the command may have written meanwhile. The one that follows waits for the one that runs, and every call that comes meanwhile shares it: at most one running and one waiting.
   const slots = new Map<string, { current?: { version: number; until: number; promise: Promise<Reading> }; next?: Promise<Reading> }>();
-  const read = async (id: string, place: string) => {
+  const read = async (id: string, place: string, rel = "") => {
     // A share that is gone or moved is not found at once, whatever a read a moment ago found.
     const { grant, folder } = await share(id, place);
-    const key = `${id}\0${place}`, slot = slots.get(key) ?? {}, held = slot.current, version = log.version;
+    const key = `${id}\0${place}\0${rel}`, slot = slots.get(key) ?? {}, held = slot.current, version = log.version;
     slots.set(key, slot);
     if (held && held.version === version && held.until > Date.now()) return held.promise;
     // One that has not begun yet will begin after this call, and serves it.
     if (slot.next) return slot.next;
     const begin = () => {
       slot.next = undefined;
-      const now = { version: log.version, until: Infinity, promise: listing(grant, folder) };
+      const now = { version: log.version, until: Infinity, promise: listing(grant, rel ? join(folder, rel) : folder, rel) };
       slot.current = now;
       now.promise.then(() => { now.until = Date.now() + limits().reuse; }, () => { if (slot.current === now) slot.current = undefined; });
       return now.promise;
@@ -548,17 +667,64 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
 
   return {
     get runs() { return runs; },
+    async mark(chat, request, where, signal) {
+      if (!changesCommittedEnabled()) return;
+      try {
+        const { folder } = await share(where.id, where.place);
+        const { rel, ok } = await repoOf(folder, where.cwd), key = baseKey({ id: where.id, rel });
+        if (!ok || log.base(chat, key) !== undefined) return;
+        // Bounded far below a command's own time, and tried once for the request and the repository: one that git is slow to answer for has no committed group, and its commands wait for this once, at most.
+        const head = await git(rel ? join(folder, rel) : folder, "rev-parse --verify --quiet HEAD", 128, {}, 3_000, signal);
+        const value = head.timedOut ? undefined : head.exitCode === 0 ? head.output.trim() : head.exitCode === 1 ? "empty" : undefined;
+        log.setBase(chat, request, key, value === "empty" || value && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value) ? value : failedBase);
+      } catch { /* the sheet then has no committed group for that repository */ }
+    },
     async list(chat) {
+      if (changesCommittedEnabled()) {
+        // Decision 0111: an entry for each repository the commands ran in; one that cannot be read safely is said to be no repository.
+        const repos = await repositories(chat);
+        const folders = (await Promise.all(repos.map(async (repo): Promise<FolderChanges | undefined> => {
+          if (!repo.ok) return { id: repo.id, folder: repo.name, ...repo.rel ? { inside: repo.rel } : {}, git: false, files: [], more: 0 };
+          const reading = await read(repo.id, repo.place, repo.rel).catch(() => undefined);
+          if (!reading) return undefined;
+          const base = baselineOf(chat, repo);
+          const committed = base && reading.changes.git && reading.head ? await committedGroup(repo.root, base, reading.head, reading.neutral).catch(() => undefined) : undefined;
+          return { ...reading.changes, ...committed ? { committed } : {} };
+        }))).filter((item): item is FolderChanges => !!item);
+        if (log.repos(chat).length && !folders.length) throw new HTTPError(404, "These folders aren't shared any more");
+        return { now: Date.now(), folders };
+      }
       const known = log.folders(chat);
       const folders = (await Promise.all(known.map(item => read(item.id, item.path).catch(() => undefined)))).filter((item): item is Reading => !!item).map(item => item.changes);
       if (known.length && !folders.length) throw new HTTPError(404, "These folders aren't shared any more");
       return { now: Date.now(), folders };
     },
-    async diff(chat, folderID, path) {
-      const known = log.folders(chat).find(item => item.id === folderID);
-      if (!known) throw new HTTPError(404, "No command of this chat ran in that folder");
-      const { folder } = await share(known.id, known.path);
-      const { changes: listed, neutral } = await read(known.id, known.path);
+    async diff(chat, folderID, path, options) {
+      let folder: string, listed: FolderChanges, neutral: Record<string, string>;
+      if (changesCommittedEnabled()) {
+        // Decision 0111: the repository inside the share and the group the file is in; what the chat's commands did not run in, and what git did not list for that group, is not found.
+        const scope = options?.scope ?? "uncommitted";
+        if (scope !== "uncommitted" && scope !== "committed") throw new HTTPError(404, "That file isn't among the changes");
+        const repo = (await repositories(chat)).find(item => item.id === folderID && item.rel === (options?.inside ?? "") && item.ok);
+        if (!repo) throw new HTTPError(404, "No command of this chat ran in that folder");
+        const reading = await read(repo.id, repo.place, repo.rel);
+        if (scope === "committed") {
+          const base = baselineOf(chat, repo);
+          const committed = base && reading.changes.git && reading.head ? await committedGroup(repo.root, base, reading.head, reading.neutral) : undefined;
+          const file = base && path && !path.includes("\0") ? committed?.files.find(item => item.path === path) : undefined;
+          if (!base || !file) throw new HTTPError(404, "That file isn't among the changes");
+          if (file.binary) return { path, binary: true, cut: false, text: "" };
+          const result = await git(repo.root, `diff-tree -p --no-ext-diff --no-textconv --no-color -U3 -M ${base === "empty" ? emptyTree : base} HEAD -- "$OX_CHANGE_PATH"${file.from ? ' "$OX_CHANGE_FROM"' : ""}`,
+            limits().bytes, { ...reading.neutral, OX_CHANGE_PATH: path, ...file.from ? { OX_CHANGE_FROM: file.from } : {} });
+          return shaped(result, path);
+        }
+        folder = repo.root; listed = reading.changes; neutral = reading.neutral;
+      } else {
+        const known = log.folders(chat).find(item => item.id === folderID);
+        if (!known) throw new HTTPError(404, "No command of this chat ran in that folder");
+        folder = (await share(known.id, known.path)).folder;
+        ({ changes: listed, neutral } = await read(known.id, known.path));
+      }
       // Only what git itself listed: the path is looked up, never trusted.
       const file = path && !path.includes("\0") && listed.git ? listed.files.find(item => item.path === path) : undefined;
       if (!file) throw new HTTPError(404, "That file isn't among the changes");
@@ -571,15 +737,7 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
       const operand = untracked && path === "-" ? "./-" : path;
       const result = await git(folder, untracked ? `diff --no-index ${common} -- /dev/null "$OX_CHANGE_PATH"` : `diff-index -p ${common} -M HEAD -- "$OX_CHANGE_PATH"${file.from ? ' "$OX_CHANGE_FROM"' : ""}`,
         state.bytes, { ...neutral, OX_CHANGE_PATH: operand, ...file.from ? { OX_CHANGE_FROM: file.from } : {} });
-      if (result.timedOut) throw new HTTPError(502, "Git took too long to read this file");
-      // Git says 1 for a difference with --no-index; a run that was stopped for having printed enough has no code.
-      if (!result.truncated && result.exitCode !== 0 && result.exitCode !== 1) throw new HTTPError(502, "Git couldn't read this file");
-      if (/^Binary files .* differ$/m.test(result.output)) return { path, binary: true, cut: false, text: "" };
-      const lines = plain(result.output).split("\n"), endsWithNewline = lines.at(-1) === "";
-      if (endsWithNewline) lines.pop();
-      const tooLong = lines.length > state.lines, shown = tooLong ? lines.slice(0, state.lines) : lines;
-      // A diff that was cut by size may end in half a line: nothing is added to it, so that it stays within the bound.
-      return { path, binary: false, cut: result.truncated || tooLong, text: `${shown.join("\n")}${shown.length && (tooLong || endsWithNewline && !result.truncated) ? "\n" : ""}` };
+      return shaped(result, path);
     },
   };
 }

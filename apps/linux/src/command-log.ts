@@ -23,7 +23,9 @@ const clean = (text: string) => text.replace(controls, "");
 const active = (state: CommandState) => state === "waiting" || state === "queued" || state === "running";
 
 interface Held { entry: CommandEntry; path: string; chunks: Buffer[]; kept: number; total: number; text?: { output: string; cut: boolean } }
-interface Chat { request: string; held: Held[]; endedAt: number | null }
+interface Chat { request: string; held: Held[]; endedAt: number | null;
+  /** Decision 0111: where each repository the request's commands ran in stood just before its first command there: a commit's hash, or "empty" for a repository with no commit yet. Memory only, as the commands are. */
+  bases: Map<string, string> }
 
 export class CommandLog {
   private readonly chats = new Map<number, Chat>();
@@ -40,7 +42,7 @@ export class CommandLog {
   ask(chat: number, request: string, info: CommandAsk): CommandHandle {
     let state = this.chats.get(chat);
     // The next request's first command replaces what the last one ran.
-    if (!state || state.request !== request) state = { request, held: [], endedAt: null };
+    if (!state || state.request !== request) state = { request, held: [], endedAt: null, bases: new Map() };
     state.endedAt = null;
     this.chats.delete(chat);
     this.chats.set(chat, state);
@@ -117,6 +119,21 @@ export class CommandLog {
   }
   /** How many changes of state (a command asked, queued, started, ended or dropped, a request ended) there have been, so that a reading made before one can be told from one made after it. */
   get version() { return this.states; }
+  /** Decision 0111: the folders (a share and the folder inside it, as given for the command) the latest request's commands ran in, in the order they first ran, each pair once. */
+  repos(chat: number) {
+    const seen = new Map<string, { id: string; name: string; path: string; cwd: string }>();
+    for (const { entry, path } of this.chats.get(chat)?.held ?? []) {
+      const cwd = entry.inside ?? "";
+      seen.set(`${entry.folderId}\0${cwd}`, { id: entry.folderId, name: entry.folder, path, cwd });
+    }
+    return [...seen.values()];
+  }
+  /** Decision 0111: where a repository stood when the latest request's first command ran in it (see `Chat.bases`); the first reading for a request is kept, and one for a request that is no longer the chat's latest is not. */
+  base(chat: number, key: string) { return this.chats.get(chat)?.bases.get(key); }
+  setBase(chat: number, request: string, key: string, value: string) {
+    const state = this.chats.get(chat);
+    if (state && state.request === request && !state.bases.has(key)) state.bases.set(key, value);
+  }
   clear() { for (const chat of [...this.told.keys()]) this.untell(chat); this.chats.clear(); }
 
   /** The chats it keeps are the five used most recently; one with a command still waiting, queued or running is not let go. */

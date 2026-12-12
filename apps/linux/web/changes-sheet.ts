@@ -5,12 +5,18 @@ import { t } from "./i18n";
 /** Decision 0108: what the agent changed in the shared git folders this chat's commands ran in: the files git lists, and one file's diff, read from the Host when the sheet opens and again while a command works. Nothing is kept. */
 export type ChangeStatus = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflict";
 export interface ChangeFile { path: string; status: ChangeStatus; added?: number; deleted?: number; binary?: true; from?: string }
-export interface FolderChanges { id: string; folder: string; git: boolean; files: ChangeFile[]; more: number; partial?: true; error?: "timedOut" | "failed" }
+/** Decision 0111: what the request committed since its first command ran in the repository. */
+export interface CommittedChanges { commits: { hash: string; subject: string }[]; moreCommits: number; files: ChangeFile[]; more: number; partial?: true; error?: "timedOut" | "failed" }
+export interface FolderChanges { id: string; folder: string; /** Decision 0111: where the repository is inside the share (absent for the share's own folder). */ inside?: string; git: boolean;
+  /** Decision 0111: the checked-out branch; null when HEAD is detached. */ branch?: string | null; files: ChangeFile[]; more: number; partial?: true; error?: "timedOut" | "failed"; committed?: CommittedChanges }
 export interface ChangesView { now: number; folders: FolderChanges[] }
 interface Diff { path: string; binary: boolean; cut: boolean; text: string }
 
-/** How many files the folders say changed (the ones listed and the ones left out), for the card's button. */
-export const changedFiles = (view: ChangesView | null) => view ? view.folders.reduce((total, folder) => total + folder.files.length + folder.more, 0) : 0;
+/** How many files the repositories say changed (the ones listed and the ones left out; a file that is in both groups counts once), for the card's button. */
+export const changedFiles = (view: ChangesView | null) => view ? view.folders.reduce((total, folder) => {
+  const paths = new Set([...folder.files, ...folder.committed?.files ?? []].map(file => file.path));
+  return total + paths.size + folder.more + (folder.committed?.more ?? 0);
+}, 0) : 0;
 
 const refreshMs = 2_000;
 const words: Record<ChangeStatus, "changeModified" | "changeAdded" | "changeDeleted" | "changeRenamed" | "changeUntracked" | "changeConflict"> = {
@@ -37,7 +43,8 @@ function split(path: string) {
 }
 /** `running` says whether a command still works (the list is read again every two seconds while it does); `onClose` is told when the sheet has gone. */
 export function openChangesSheet(options: { chat: number; running(): boolean; onClose?(): void }): ChangesSheet {
-  type Shown = { folder: string; file: ChangeFile };
+  type Scope = "committed" | "uncommitted";
+  type Shown = { folder: string; inside: string; scope: Scope; file: ChangeFile };
   let view: ChangesView | null = null, failed = false, loading = false, again = false, closed = false, open: Shown | undefined, diff: Diff | undefined, diffFailed = false, listScroll = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -61,14 +68,15 @@ export function openChangesSheet(options: { chat: number; running(): boolean; on
     }, () => {});
   };
 
-  const rowFor = (folder: string, path: string) => [...list.querySelectorAll<HTMLElement>(".change-row")].find(row => row.dataset.folder === folder && row.dataset.path === path);
+  const rowFor = (folder: string, inside: string, scope: Scope, path: string) => [...list.querySelectorAll<HTMLElement>(".change-row")]
+    .find(row => row.dataset.folder === folder && (row.dataset.inside ?? "") === inside && row.dataset.scope === scope && row.dataset.path === path);
   function countText(file: ChangeFile) { return file.binary || file.added === undefined ? undefined : `+${file.added} −${file.deleted ?? 0}`; }
-  function rowOf(folder: FolderChanges, file: ChangeFile) {
+  function rowOf(folder: FolderChanges, file: ChangeFile, scope: Scope = "uncommitted") {
     const word = t(words[file.status]);
     const label = file.binary || file.added === undefined ? t("changeRowNameNoCounts", { path: file.path, word }) : t("changeRowName", { path: file.path, word, added: file.added, deleted: file.deleted ?? 0 });
     const { dir, name } = split(file.path);
     const counts = countText(file);
-    const row = h("button", { type: "button", className: "change-row", "data-testid": "change-row", "data-status": file.status, "data-folder": folder.id, "data-path": file.path, "aria-label": label, onclick: () => enter(folder.id, file) },
+    const row = h("button", { type: "button", className: "change-row", "data-testid": "change-row", "data-status": file.status, "data-folder": folder.id, ...folder.inside ? { "data-inside": folder.inside } : {}, "data-scope": scope, "data-path": file.path, "aria-label": label, onclick: () => enter(folder, file, scope) },
       h("span", { className: "change-status", "data-testid": "change-status" }, word),
       h("span", { className: "change-where" },
         h("span", { className: "change-path", "data-testid": "change-path" }, h("span", { className: "change-dir", "data-testid": "change-dir" }, dir), h("span", { className: "change-name", "data-testid": "change-name" }, name)),
@@ -76,16 +84,38 @@ export function openChangesSheet(options: { chat: number; running(): boolean; on
       counts ? h("span", { className: "change-counts", "data-testid": "change-counts" }, h("span", { className: "change-added" }, `+${file.added}`), " ", h("span", { className: "change-deleted" }, `−${file.deleted ?? 0}`)) : "");
     return row;
   }
+  /** Decision 0111: what the request committed in a repository: how many commits, each commit's subject and short hash, and the files that differ between where the request began and HEAD. */
+  function committedGroup(folder: FolderChanges, group: CommittedChanges): Node[] {
+    const total = group.commits.length + group.moreCommits;
+    const nodes: Node[] = [h("p", { className: "changes-group", "data-testid": "changes-committed-title" }, !total ? t("changesCommittedNone") : total === 1 ? t("changesCommittedOne") : t("changesCommitted", { n: total }))];
+    if (group.error) nodes.push(h("div", { className: "changes-note", "data-testid": "changes-committed-error" }, h("p", {}, t("changesError")),
+      h("button", { type: "button", className: "button secondary small", "data-testid": "changes-committed-retry", onclick: () => void load() }, t("changesRetry"))));
+    for (const commit of group.commits) nodes.push(h("div", { className: "change-commit", "data-testid": "change-commit" },
+      h("span", { className: "change-commit-subject", "data-testid": "change-commit-subject" }, commit.subject), h("span", { className: "change-commit-hash", "data-testid": "change-commit-hash" }, commit.hash)));
+    if (group.moreCommits) nodes.push(h("p", { className: "changes-more", "data-testid": "changes-more-commits" }, group.moreCommits === 1 ? t("changesMoreCommitsOne") : t("changesMoreCommits", { n: group.moreCommits })));
+    for (const file of group.files) nodes.push(rowOf(folder, file, "committed"));
+    if (group.partial) nodes.push(h("p", { className: "changes-more", "data-testid": "changes-committed-more" }, t("changesMoreUnknown")));
+    else if (group.more) nodes.push(h("p", { className: "changes-more", "data-testid": "changes-committed-more" }, group.more === 1 ? t("changesMoreOne") : t("changesMore", { n: group.more })));
+    return nodes;
+  }
   function drawList() {
     // A person moving through the list by keyboard keeps their place when it is drawn again, and one who pressed Try again finds the focus on what came of it.
     const held = document.activeElement instanceof HTMLElement && list.contains(document.activeElement) ? document.activeElement.dataset : undefined;
-    const placed = held?.path !== undefined && held.folder !== undefined ? { folder: held.folder, path: held.path } : undefined;
-    const retried = held?.testid === "changes-retry";
+    const placed = held?.path !== undefined && held.folder !== undefined ? { folder: held.folder, inside: held.inside ?? "", scope: held.scope === "committed" ? "committed" as const : "uncommitted" as const, path: held.path } : undefined;
+    const retried = held?.testid === "changes-retry" || held?.testid === "changes-committed-retry" ? held.testid : undefined;
     const parts: Node[] = [];
     if (failed && !view) parts.push(h("div", { className: "changes-note", "data-testid": "changes-error" }, h("p", {}, t("changesError")), h("button", { type: "button", className: "button secondary small", "data-testid": "changes-retry", onclick: () => void load() }, t("changesRetry"))));
     for (const folder of view?.folders ?? []) {
       const section = h("section", { className: "changes-folder", "data-testid": "changes-folder" });
-      section.append(h("p", { className: "changes-where", "data-testid": "changes-where" }, t("changesWhere", { folder: folder.folder })));
+      // Decision 0111: a Host that reads the repository the commands ran in says which one, on which branch and what was committed; one that does not says what it always did.
+      const named = folder.inside !== undefined || folder.branch !== undefined || !!folder.committed;
+      if (!named) section.append(h("p", { className: "changes-where", "data-testid": "changes-where" }, t("changesWhere", { folder: folder.folder })));
+      else {
+        section.append(h("p", { className: "changes-repo", "data-testid": "changes-repo" }, folder.inside ? `${folder.folder}/${folder.inside}` : folder.folder));
+        if (folder.branch !== undefined) section.append(h("p", { className: "changes-branch", "data-testid": "changes-branch" }, folder.branch === null ? t("changesDetached") : t("changesBranch", { branch: folder.branch })));
+        if (folder.committed) section.append(...committedGroup(folder, folder.committed));
+        if (folder.git) section.append(h("p", { className: "changes-group", "data-testid": "changes-uncommitted-title" }, t("changesUncommitted")));
+      }
       if (folder.error) section.append(h("div", { className: "changes-note", "data-testid": "changes-error" }, h("p", {}, t("changesError")), h("button", { type: "button", className: "button secondary small", "data-testid": "changes-retry", onclick: () => void load() }, t("changesRetry"))));
       else if (!folder.git) section.append(h("p", { className: "changes-note", "data-testid": "changes-not-repo" }, t("changesNotRepo")));
       else if (!folder.files.length) section.append(h("p", { className: "changes-note", "data-testid": "changes-empty" }, t("changesEmpty")));
@@ -98,8 +128,8 @@ export function openChangesSheet(options: { chat: number; running(): boolean; on
     }
     if (view && !view.folders.length) parts.push(h("p", { className: "changes-note", "data-testid": "changes-empty" }, t("changesEmpty")));
     list.replaceChildren(...parts);
-    if (placed && !list.hidden) rowFor(placed.folder, placed.path)?.focus({ preventScroll: true });
-    else if (retried && !list.hidden) (list.querySelector<HTMLElement>("[data-testid=changes-retry]") ?? list.querySelector<HTMLElement>(".change-row") ?? close).focus({ preventScroll: true });
+    if (placed && !list.hidden) rowFor(placed.folder, placed.inside, placed.scope, placed.path)?.focus({ preventScroll: true });
+    else if (retried && !list.hidden) (list.querySelector<HTMLElement>(`[data-testid=${retried}]`) ?? list.querySelector<HTMLElement>(".change-row") ?? close).focus({ preventScroll: true });
   }
   function drawDiff() {
     if (!open) return;
@@ -118,7 +148,7 @@ export function openChangesSheet(options: { chat: number; running(): boolean; on
     copy.hidden = !diff || binary || !diff.text;
   }
 
-  const diffURL = (shown: Shown) => `/api/conversations/${options.chat}/changes/diff?folder=${encodeURIComponent(shown.folder)}&path=${encodeURIComponent(shown.file.path)}`;
+  const diffURL = (shown: Shown) => `/api/conversations/${options.chat}/changes/diff?folder=${encodeURIComponent(shown.folder)}${shown.inside ? `&inside=${encodeURIComponent(shown.inside)}` : ""}${shown.scope === "committed" ? "&scope=committed" : ""}&path=${encodeURIComponent(shown.file.path)}`;
   async function load() {
     if (closed) return;
     // One read at a time; a change that comes while it runs is read right after.
@@ -129,7 +159,7 @@ export function openChangesSheet(options: { chat: number; running(): boolean; on
       failed = false;
       const shown = open;
       if (shown) {
-        const folder = view.folders.find(item => item.id === shown.folder), file = folder?.files.find(item => item.path === shown.file.path);
+        const folder = view.folders.find(item => item.id === shown.folder && (item.inside ?? "") === shown.inside), file = (shown.scope === "committed" ? folder?.committed?.files : folder?.files)?.find(item => item.path === shown.file.path);
         if (file) {
           shown.file = file;
           // A reading that fails leaves what is on screen; one that arrives after the person has gone back or opened another file is not theirs.
@@ -152,9 +182,9 @@ export function openChangesSheet(options: { chat: number; running(): boolean; on
     diff = next; diffFailed = !next;
     drawDiff();
   }
-  function enter(folder: string, file: ChangeFile) {
+  function enter(folder: FolderChanges, file: ChangeFile, scope: Scope) {
     listScroll = body.scrollTop;
-    const shown = open = { folder, file };
+    const shown = open = { folder: folder.id, inside: folder.inside ?? "", scope, file };
     diff = undefined;
     list.hidden = true; reader.hidden = false; back.hidden = false;
     body.scrollTop = 0;
@@ -168,7 +198,7 @@ export function openChangesSheet(options: { chat: number; running(): boolean; on
     list.hidden = false; reader.hidden = true; back.hidden = true; copy.hidden = true;
     title.textContent = t("changesTitle"); title.title = "";
     body.scrollTop = listScroll;
-    const row = refocus && was ? rowFor(was.folder, was.file.path) : undefined;
+    const row = refocus && was ? rowFor(was.folder, was.inside, was.scope, was.file.path) : undefined;
     (row ?? close).focus({ preventScroll: true });
   }
 

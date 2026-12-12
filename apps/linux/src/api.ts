@@ -16,7 +16,7 @@ import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { remoteAccessEnabled } from "./config";
-import { runChangesEnabled } from "./config";
+import { changesCommittedEnabled, runChangesEnabled } from "./config";
 import { fastOpenEnabled } from "./config";
 import { readRegistration, type NativePush } from "./native-push";
 import { framePolicy, pagePolicy, preparePage, unavailablePage, type Unavailable } from "./file-page";
@@ -390,7 +390,9 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   if (action === "changes" && method === "GET" && (parts.length === 2 || parts.length === 3 && parts[2] === "diff") && host.commands && runChangesEnabled() && host.folderChanges) {
     await host.profile.summary(id);
     if (parts.length === 2) return json(await host.folderChanges.list(id));
-    return json(await host.folderChanges.diff(id, url.searchParams.get("folder") ?? "", url.searchParams.get("path") ?? ""));
+    // Decision 0111 (OPENOX_CHANGES_COMMITTED): the repository inside the share and the group the file is in; without the gate the parameters are not read.
+    const repository = changesCommittedEnabled() ? { inside: url.searchParams.get("inside") ?? "", scope: url.searchParams.get("scope") ?? "uncommitted" } : undefined;
+    return json(await host.folderChanges.diff(id, url.searchParams.get("folder") ?? "", url.searchParams.get("path") ?? "", repository));
   }
   if (!action) {
     if (method === "GET") {

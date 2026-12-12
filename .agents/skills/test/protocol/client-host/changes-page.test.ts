@@ -47,10 +47,10 @@ async function world(f: Fixture) {
   const folderPath = (await f.json<{ folders: { id: string; path: string }[] }>("/api/folders")).folders.find(folder => folder.id === "Project")!.path;
   const chat = await working(f, model);
   const log = f.host.commands!;
-  const ask = (command = "npm test", purpose = "Run the tests") => log.ask(chat, "request-1", { purpose, folder: "Project", folderId: "Project", folderPath, command });
+  const ask = (command = "npm test", purpose = "Run the tests", inside?: string) => log.ask(chat, "request-1", { purpose, folder: "Project", folderId: "Project", folderPath, ...inside ? { inside } : {}, command });
   /** A command that ran and ended, and the request with it. */
   const ran = () => { const handle = ask(); handle.started(); handle.ended({ exitCode: 0, durationMs: 1_200, truncated: false, output: "ok\n" }); log.requestEnded(chat, "request-1"); return handle; };
-  return { chat, log, ask, ran, model };
+  return { chat, log, ask, ran, model, folderPath };
 }
 const open = (f: Fixture, cookie: string, width: number, chat: number, options: { language?: "en" | "zh"; dark?: boolean; touch?: boolean } = {}) => f.open(cookie, width, { ...options, hash: `#/c/${chat}` });
 /** Everything in the card and the sheet is inside the screen. */
@@ -604,5 +604,205 @@ mac("CH-P11 while a command works, a diff that failed to open is read again by t
       expect(await page.getByTestId("change-diff").innerText()).toContain("new for src/new-file.ts");
       expect(await page.getByTestId("change-diff").innerText()).not.toContain("new for a.txt");
     }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 240_000);
+
+// Decision 0111 (CH-P12 to CH-P15, OPENOX_CHANGES_COMMITTED): the sheet follows the repository the commands ran in and shows what the request committed. The Host's record of commands is driven directly,
+// the baseline is read by the Host's own reader, and the agent's work is done in a real repository; what the Host answers is proved in changes-committed.test.ts.
+const onCommitted = { ...on, OPENOX_CHANGES_COMMITTED: "1" };
+/** A home folder whose project holds a repository in a subfolder, `clock`, with one commit that has only a readme; the share's own folder is not a repository. */
+async function homeWithClock() {
+  const home = await realpath(await mkdtemp(join("/Users/Shared", "ox-changes-page-")));
+  const clock = join(home, "Project/clock");
+  await mkdir(clock, { recursive: true });
+  const git = async (...args: string[]) => {
+    const spawned = Bun.spawn(["git", ...identity, ...args], { cwd: clock, env: { ...process.env, ...gitEnv }, stdout: "pipe", stderr: "pipe" });
+    const [out, error, code] = await Promise.all([new Response(spawned.stdout).text(), new Response(spawned.stderr).text(), spawned.exited]);
+    if (code !== 0) throw new Error(`git ${args.join(" ")}: ${error}`);
+    return out;
+  };
+  const write = async (path: string, text: string) => { await mkdir(join(clock, path, ".."), { recursive: true }); await writeFile(join(clock, path), text); };
+  await git("init", "-q");
+  await write("readme.md", "A time clock.\n");
+  await git("add", "-A");
+  await git("commit", "-q", "-m", "first");
+  return { home, clock, git, write };
+}
+/** The agent's work in the project, after the request's first command began there: a branch of its own, two commits, and one more edit that is not committed (unless `leaveClean`). */
+async function clockWork(repo: Awaited<ReturnType<typeof homeWithClock>>, leaveClean = false) {
+  await repo.git("checkout", "-q", "-b", "ox/clock");
+  await repo.write("clock.js", "line one\nline two\n");
+  await repo.git("add", "-A"); await repo.git("commit", "-q", "-m", "Add the clock");
+  await repo.write("test.js", "check one\nsay PASS\nexit\n");
+  await repo.git("add", "-A"); await repo.git("commit", "-q", "-m", "Add the test");
+  if (!leaveClean) await repo.write("clock.js", "line one\nline two\nline three\n");
+}
+/** The request begins with a command in the project (the baseline is read as that command starts), and ends after the agent's work. */
+async function clockRequest(f: Fixture, repo: Awaited<ReturnType<typeof homeWithClock>>, leaveClean = false) {
+  const { chat, ask, log, folderPath } = await world(f);
+  const handle = ask("node test.js", "Run the test", "clock");
+  await f.host.folderChanges!.mark(chat, "request-1", { id: "Project", place: folderPath, cwd: "clock" });
+  handle.started();
+  await clockWork(repo, leaveClean);
+  handle.ended({ exitCode: 0, durationMs: 900, truncated: false, output: "PASS\n" });
+  log.requestEnded(chat, "request-1");
+  return chat;
+}
+const inScope = (page: Page, scope: "committed" | "uncommitted") => page.locator(`[data-testid=change-row][data-scope=${scope}]`);
+const openChanges = async (page: Page) => { await page.getByTestId("run-card-changes").waitFor({ state: "visible", timeout: 20_000 }); await page.getByTestId("run-card-changes").evaluate(node => (node as HTMLElement).click()); await sheetReady(page); };
+
+mac("CH-P12 the sheet for a project in a subfolder that the agent committed: its path, the branch, the commits, the committed files and what is not committed; Mac 1280 in English (light) and phone 390 in Chinese (dark)", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const chat = await clockRequest(f, repo);
+      const page = await open(f, f.mac, 1280, chat);
+      // The card counts each file once: clock.js is in both groups, test.js is committed.
+      await page.getByTestId("run-card-changes").waitFor({ state: "visible", timeout: 20_000 });
+      expect((await page.getByTestId("run-card-changes").innerText()).trim()).toContain("Changed 2 files");
+      await openChanges(page);
+      expect(await page.getByTestId("changes-repo").innerText()).toBe("Project/clock");
+      expect(await page.getByTestId("changes-branch").innerText()).toBe("On ox/clock");
+      expect(await page.getByTestId("changes-committed-title").innerText()).toBe("Committed · 2 commits");
+      const commits = page.getByTestId("change-commit");
+      expect(await commits.count()).toBe(2);
+      expect(await commits.nth(0).getByTestId("change-commit-subject").innerText()).toBe("Add the test");
+      expect(await commits.nth(1).getByTestId("change-commit-subject").innerText()).toBe("Add the clock");
+      expect(await commits.nth(0).getByTestId("change-commit-hash").innerText()).toMatch(/^[0-9a-f]{7,}$/);
+      expect(await inScope(page, "committed").evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.path))).toEqual(["clock.js", "test.js"]);
+      expect(await inScope(page, "committed").first().getByTestId("change-status").innerText()).toBe("Added");
+      expect(await page.getByTestId("changes-uncommitted-title").innerText()).toBe("Not committed");
+      expect(await inScope(page, "uncommitted").evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.path))).toEqual(["clock.js"]);
+      expect(await inScope(page, "uncommitted").first().getByTestId("change-status").innerText()).toBe("Modified");
+      expect(await fits(page)).toBe(true);
+      await shot(page, "changes-committed-en-1280");
+      const phone = await open(f, f.phone, 390, chat, { language: "zh", dark: true, touch: true });
+      await openChanges(phone);
+      expect(await phone.getByTestId("changes-repo").innerText()).toBe("Project/clock");
+      expect(await phone.getByTestId("changes-branch").innerText()).toBe("当前分支：ox/clock");
+      expect(await phone.getByTestId("changes-committed-title").innerText()).toBe("已提交 · 2 个提交");
+      expect(await phone.getByTestId("changes-uncommitted-title").innerText()).toBe("未提交");
+      expect(await inScope(phone, "committed").count()).toBe(2);
+      expect(await fits(phone)).toBe(true);
+      await shot(phone, "changes-committed-zh-390");
+    }, { HOME: repo.home, ...onCommitted });
+  } finally { await cleanUp(repo.home); }
+}, 240_000);
+
+mac("CH-P13 the card's button for a run that committed everything, and without the gate", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const chat = await clockRequest(f, repo, true);
+      const page = await open(f, f.mac, 1280, chat);
+      // Nothing is uncommitted, and the button is there all the same: what the run made is committed.
+      await page.getByTestId("run-card-changes").waitFor({ state: "visible", timeout: 20_000 });
+      expect((await page.getByTestId("run-card-changes").innerText()).trim()).toContain("Changed 2 files");
+      await openChanges(page);
+      await page.getByTestId("changes-committed-title").waitFor();
+      expect(await inScope(page, "committed").count()).toBe(2);
+      expect(await inScope(page, "uncommitted").count()).toBe(0);
+      expect(await page.getByTestId("changes-empty").innerText()).toBe("No uncommitted changes");
+    }, { HOME: repo.home, ...onCommitted });
+  } finally { await cleanUp(repo.home); }
+  // Without the gate the share's own folder is read, which is not a repository: no button, as before.
+  const plain = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const chat = await clockRequest(f, plain);
+      const page = await open(f, f.mac, 1280, chat);
+      await page.getByTestId("scroll-bottom").waitFor({ state: "attached" });
+      await Bun.sleep(1_500);
+      expect(await page.getByTestId("run-card-changes").isVisible()).toBe(false);
+    }, { HOME: plain.home, ...on });
+  } finally { await cleanUp(plain.home); }
+}, 240_000);
+
+mac("CH-P14 a file's diff is the one of its group, Back returns to the same row, and Copy is there", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const chat = await clockRequest(f, repo);
+      const page = await open(f, f.mac, 1280, chat);
+      await openChanges(page);
+      // The same file in both groups: each row opens its own diff.
+      await inScope(page, "committed").filter({ hasText: "clock.js" }).click();
+      await page.getByTestId("change-diff").waitFor({ state: "visible" });
+      expect(await page.getByTestId("change-diff").innerText()).toContain("+line two");
+      expect(await page.getByTestId("change-diff").innerText()).not.toContain("line three");
+      expect(await page.getByTestId("changes-copy").isVisible()).toBe(true);
+      await shot(page, "changes-committed-diff-en-1280");
+      await page.getByTestId("changes-back").click();
+      expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.scope)).toBe("committed");
+      await inScope(page, "uncommitted").filter({ hasText: "clock.js" }).click();
+      await page.getByTestId("change-diff").waitFor({ state: "visible" });
+      expect(await page.getByTestId("change-diff").innerText()).toContain("+line three");
+      expect(await page.getByTestId("change-diff").innerText()).not.toContain("+line one");
+      await page.getByTestId("changes-back").click();
+      expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.scope)).toBe("uncommitted");
+      // A file only the commits have.
+      await inScope(page, "committed").filter({ hasText: "test.js" }).click();
+      await page.getByTestId("change-diff").waitFor({ state: "visible" });
+      expect(await page.getByTestId("change-diff").innerText()).toContain("+say PASS");
+      // While a command works the sheet reads again every two seconds, and a file that only the commits have stays open (it is looked for among the committed files).
+      const folderPath = (await f.json<{ folders: { id: string; path: string }[] }>("/api/folders")).folders.find(folder => folder.id === "Project")!.path;
+      const again = f.host.commands!.ask(chat, "request-1", { purpose: "Run it again", folder: "Project", folderId: "Project", folderPath, inside: "clock", command: "node test.js" });
+      again.started();
+      await Bun.sleep(4_500);
+      expect(await page.getByTestId("changes-title").innerText()).toBe("test.js");
+      expect(await page.getByTestId("change-diff").isVisible()).toBe(true);
+      again.ended({ exitCode: 0, durationMs: 100, truncated: false, output: "PASS\n" });
+    }, { HOME: repo.home, ...onCommitted });
+  } finally { await cleanUp(repo.home); }
+}, 240_000);
+
+mac("CH-P15 the states: detached, more commits than shown, history rewritten (no commits, files that differ), a committed group that could not be read, and a folder that is not a repository", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const chat = await clockRequest(f, repo);
+      const page = await open(f, f.mac, 1280, chat);
+      await page.getByTestId("run-card-changes").waitFor({ state: "visible", timeout: 20_000 });
+      const file = (path: string, status = "added") => ({ path, status, added: 1, deleted: 0 });
+      const entry = (extra: object) => ({ id: "Project", folder: "Project", inside: "clock", git: true, branch: "ox/clock", files: [], more: 0, ...extra });
+      let answer: unknown = { now: Date.now(), folders: [] };
+      await page.route(/\/api\/conversations\/\d+\/changes(\?|$)/, route => route.fulfill({ contentType: "application/json", body: JSON.stringify(answer) }));
+      const openSheet = async () => { await page.getByTestId("run-card-changes").evaluate(node => (node as HTMLElement).click()); await sheetReady(page); };
+      const close = async () => { await page.getByTestId("changes-close").click(); await page.getByTestId("changes-sheet").waitFor({ state: "detached" }); };
+      // Detached, and more commits than the sheet lists.
+      answer = { now: Date.now(), folders: [entry({ branch: null, committed: { commits: [{ hash: "abc1234", subject: "Only commit shown" }], moreCommits: 5, files: [file("a.js")], more: 0 } })] };
+      await openSheet();
+      expect(await page.getByTestId("changes-branch").innerText()).toBe("Not on a branch");
+      expect(await page.getByTestId("changes-committed-title").innerText()).toBe("Committed · 6 commits");
+      expect(await page.getByTestId("changes-more-commits").innerText()).toBe("and 5 more commits");
+      await close();
+      // History rewritten: HEAD behind where the request began, so no commits but files that differ now.
+      answer = { now: Date.now(), folders: [entry({ committed: { commits: [], moreCommits: 0, files: [file("b.js", "deleted")], more: 0 } })] };
+      await openSheet();
+      expect(await page.getByTestId("changes-committed-title").innerText()).toBe("Committed");
+      expect(await page.getByTestId("change-commit").count()).toBe(0);
+      expect(await inScope(page, "committed").count()).toBe(1);
+      await close();
+      // The committed group could not be read: it says so and offers Try again, which reads again.
+      answer = { now: Date.now(), folders: [entry({ files: [file("c.js", "modified")], committed: { commits: [], moreCommits: 0, files: [], more: 0, error: "failed" } })] };
+      await openSheet();
+      expect(await page.getByTestId("changes-committed-error").innerText()).toContain("Couldn't read the changes");
+      expect(await inScope(page, "uncommitted").count()).toBe(1);
+      // Try again when it still fails leaves the focus on that button, for the next press.
+      const reread = page.waitForResponse(/\/api\/conversations\/\d+\/changes(\?|$)/);
+      await page.getByTestId("changes-committed-retry").click();
+      await reread;
+      await Bun.sleep(300);
+      expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("changes-committed-retry");
+      answer = { now: Date.now(), folders: [entry({ committed: { commits: [{ hash: "abc1234", subject: "Now it reads" }], moreCommits: 0, files: [file("a.js")], more: 0 } })] };
+      await page.getByTestId("changes-committed-retry").click();
+      await page.getByTestId("change-commit").waitFor({ state: "visible" });
+      await close();
+      // A repository the Host would not read (a worktree, a link): named, and not a repository.
+      answer = { now: Date.now(), folders: [{ id: "Project", folder: "Project", inside: "wt", git: false, files: [], more: 0 }] };
+      await openSheet();
+      expect(await page.getByTestId("changes-repo").innerText()).toBe("Project/wt");
+      expect(await page.getByTestId("changes-not-repo").innerText()).toBe("This folder isn't a git repository");
+    }, { HOME: repo.home, ...onCommitted });
   } finally { await cleanUp(repo.home); }
 }, 240_000);
