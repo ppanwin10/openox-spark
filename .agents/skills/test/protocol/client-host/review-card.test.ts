@@ -37,6 +37,14 @@ type World = { f: Fixture; home: string; project: string;
   request(steps: Step[], chat?: number, options?: { failing?: true }): Promise<number>;
   /** What the model will do the next time it is asked, without a message being sent (a follow-up that the Host starts). */
   script(steps: Step[]): void;
+  /** The model's next `execute` is this source, written by hand (it may ask the person); `results` holds what each `execute` returned. */
+  raw(source: string): void;
+  results: string[];
+  /** Sends "go" in a new chat or in the chat `chat` and returns the chat's id without waiting for the request to end. */
+  send(chat?: number): Promise<number>;
+  /** The question the request waits on, once it has asked. */
+  asked(id: number): Promise<{ id: string; prompt: string; options: string[]; allowsCustomAnswer?: boolean }>;
+  reply(id: number, promptId: string, answer: string): Promise<Response>;
   answer(id: number, entry: number, body: object): Promise<Response>;
   /** What the model was sent, request by request. */
   sent: Wire[][];
@@ -110,11 +118,23 @@ async function reviewing(work: (world: World) => Promise<void>, options: { extra
         return id;
       };
       const answer = (id: number, entry: number, body: object) => f.api(`/api/conversations/${id}/review/${entry}`, "POST", body);
+      const raw = (source: string) => { sources.push(source); };
+      const send = async (chat?: number) => {
+        const id = chat ?? (await f.json<any>("/api/conversations", "POST", {})).id as number;
+        await f.json(`/api/conversations/${id}/messages`, "POST", { text: "go" });
+        return id;
+      };
+      const asked = async (id: number) => {
+        let pending: any;
+        await until(async () => (pending = (await f.json<any>(`/api/conversations/${id}`)).pendingPrompt) !== undefined && pending !== null, "the question");
+        return pending as { id: string; prompt: string; options: string[]; allowsCustomAnswer?: boolean };
+      };
+      const reply = (id: number, promptId: string, text: string) => f.api(`/api/conversations/${id}/respond`, "POST", { promptId, answer: text });
       const query = (values: Record<string, string | undefined>) => new URLSearchParams(Object.entries(values).flatMap(([key, value]) => value === undefined ? [] : [[key, value]])).toString();
       const changes = (id: number, entry: number, q: { range?: string } = {}) => f.api(`/api/conversations/${id}/review/${entry}/changes?${query(q)}`);
       const diff = (id: number, entry: number, q: { folder?: string; inside?: string; scope?: string; range?: string; path: string }) =>
         f.api(`/api/conversations/${id}/review/${entry}/changes/diff?${query({ folder: "Project", ...q })}`);
-      await work({ f, home, project, git, write, repo, request, script, answer, sent, cards, items, settled, changes, diff, until });
+      await work({ f, home, project, git, write, repo, request, script, raw, results, send, asked, reply, answer, sent, cards, items, settled, changes, diff, until });
     }, { HOME: home, OPENOX_FOLDER_ACCESS: "1", OPENOX_CODING_WORK: "1", OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_RUN_CARD: "1", OPENOX_RUN_CHANGES: "1", OPENOX_CHANGES_COMMITTED: "1",
       OPENOX_REVIEW_CARD: "1", OPENOX_CHANGES_REUSE_MS: "50", ...options.extra }, { browser: false });
   } finally {
@@ -592,4 +612,89 @@ mac("RW-16 'Review finished work' is a permission, Ask by default: Allow adds a 
     const ids = (await world.f.json<any>("/api/permissions/@muse")).objects.coding[0].actions.map((action: { id: string }) => action.id);
     expect(ids).toEqual(["ox.code.run", "ox.code.start"]);
   }, { extra: { OPENOX_REVIEW_CARD: "0" } });
+}, 300_000);
+
+// Decision 0113 §3 (AQ): the agent asks in the middle of a request that changes a repository.
+const run = (cwd: string, command: string) => `await ox.code.run({ purpose: "Step", folder: "Project", cwd: ${JSON.stringify(cwd)}, command: ${JSON.stringify(command)} })`;
+const choose = (body: string, options: string[]) => `await ox.user.choose({ purpose: "Ask", body: ${JSON.stringify(body)}, options: ${JSON.stringify(options)} })`;
+const said = (world: World) => JSON.parse(/R:(.*):R/s.exec(world.results.at(-1)!)![1]!) as Record<string, any>;
+
+mac("AQ-02 AQ-03 a question asked in the middle of a request waits for the person with no review card yet; the answer reaches the agent as it was given, and the request ends with one card that counts what ran before and after it", async () => {
+  await reviewing(async world => {
+    await world.repo("clock");
+    world.raw(`const out = {}; out.one = ${run("clock", commit("a.txt", "a", "One"))}; out.chosen = ${choose("Which storage should the app use?", ["Local file (recommended)", "A database"])};`
+      + ` out.two = ${run("clock", commit("b.txt", "b", "Two"))}; return "R:" + JSON.stringify(out) + ":R";`);
+    const id = await world.send();
+    const question = await world.asked(id);
+    expect(question).toMatchObject({ prompt: "Which storage should the app use?", options: ["Local file (recommended)", "A database"], allowsCustomAnswer: true });
+    expect((await world.f.json<any>(`/api/conversations/${id}`)).busy).toBe(true);
+    expect(await world.cards(id)).toEqual([]);
+    expect((await world.reply(id, question.id, "Local file (recommended)")).status).toBe(200);
+    const ended = async (count: number) => world.until(async () => !(await world.f.json<any>(`/api/conversations/${id}`)).busy && world.results.length === count, "the request to end");
+    await ended(1);
+    await world.settled(id);
+    expect(said(world).chosen).toBe("Local file (recommended)");
+    const first = await world.cards(id);
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ outcome: "completed", commits: 2, files: 2, ran: { total: 2, failed: 0 }, answer: null });
+
+    // The person's own words are the answer as typed.
+    world.raw(`const out = {}; out.chosen = ${choose("Which file name?", ["clock.json", "times.json"])}; out.three = ${run("clock", commit("c.txt", "c", "Three"))}; return "R:" + JSON.stringify(out) + ":R";`);
+    await world.send(id);
+    const second = await world.asked(id);
+    expect(await world.cards(id)).toHaveLength(1);
+    expect((await world.reply(id, second.id, "Call it times.json, sorted by day")).status).toBe(200);
+    await ended(2);
+    await world.settled(id);
+    expect(said(world).chosen).toBe("Call it times.json, sorted by day");
+    const cards = await world.cards(id);
+    expect(cards).toHaveLength(2);
+    expect(cards[1]).toMatchObject({ commits: 1, ran: { total: 1, failed: 0 } });
+  });
+}, 300_000);
+
+mac("AQ-04 a need is a question with the options \"I've done it\" and \"Skip\": the agent receives the one the person tapped, as written, and each request ends with its card", async () => {
+  await reviewing(async world => {
+    await world.repo("clock");
+    const need = (name: string) => `const out = {}; out.need = ${choose("Please install Node 20 on your Mac, then tell me.", ["I've done it", "Skip"])}; out.run = ${run("clock", commit(name, name, `Add ${name}`))}; return "R:" + JSON.stringify(out) + ":R";`;
+    world.raw(need("a.txt"));
+    const id = await world.send();
+    const done = await world.asked(id);
+    expect(done).toMatchObject({ prompt: "Please install Node 20 on your Mac, then tell me.", options: ["I've done it", "Skip"], allowsCustomAnswer: true });
+    expect((await world.reply(id, done.id, "I've done it")).status).toBe(200);
+    await world.until(async () => !(await world.f.json<any>(`/api/conversations/${id}`)).busy && world.results.length === 1, "the first request to end");
+    await world.settled(id);
+    expect(said(world).need).toBe("I've done it");
+    world.raw(need("b.txt"));
+    await world.send(id);
+    const skipped = await world.asked(id);
+    expect((await world.reply(id, skipped.id, "Skip")).status).toBe(200);
+    await world.until(async () => !(await world.f.json<any>(`/api/conversations/${id}`)).busy && world.results.length === 2, "the second request to end");
+    await world.settled(id);
+    expect(said(world).need).toBe("Skip");
+    expect((await world.cards(id)).map(card => card.commits)).toEqual([1, 1]);
+  });
+}, 300_000);
+
+mac("AQ-05 a question waiting while the Host restarts is not left answering nothing: the chat is free, a late answer is refused plainly, and the cards of earlier requests are as they were", async () => {
+  await reviewing(async world => {
+    await world.repo("clock");
+    world.raw(`const out = {}; out.one = ${run("clock", commit("a.txt", "a", "One"))}; return "R:" + JSON.stringify(out) + ":R";`);
+    const id = await world.send();
+    await world.until(async () => !(await world.f.json<any>(`/api/conversations/${id}`)).busy && world.results.length === 1, "the first request to end");
+    await world.settled(id);
+    const before = await world.cards(id);
+    expect(before).toHaveLength(1);
+    world.raw(`const out = {}; out.two = ${run("clock", commit("b.txt", "b", "Two"))}; out.chosen = ${choose("Which name?", ["clock.json", "times.json"])}; return "R:" + JSON.stringify(out) + ":R";`);
+    await world.send(id);
+    const question = await world.asked(id);
+    await world.f.restart();
+    const view = await world.f.json<any>(`/api/conversations/${id}`);
+    expect(view.pendingPrompt ?? null).toBeNull();
+    expect(view.busy).toBe(false);
+    const late = await world.reply(id, question.id, "times.json");
+    expect(late.status).toBe(400);
+    expect(await late.json()).toEqual({ error: "This request is no longer waiting for an answer" });
+    expect((await world.cards(id)).slice(0, 1)).toEqual(before);
+  });
 }, 300_000);

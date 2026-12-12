@@ -795,3 +795,67 @@ mac("RW-17c comments on same-named files of two shares are kept apart, and are s
     }, { HOME: home, ...on });
   } finally { await cleanUp(home); }
 }, 300_000);
+
+// Decision 0113 §3 (AQ-06): the question the agent asks in a coding request, on a paired phone, with the Run card above it and the message box floating under it.
+mac("AQ-06 the question card in a coding chat: with the Run card above it and the floating message box, at 320 and 390 in English (light) and Chinese (dark), with the longest labels and an unbreakable word nothing is cut or covered and every button is 44 points high; the answer stays on the card and the review card follows", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const model = await useModel(f);
+      expect((await f.api("/api/folders", "POST", { path: "~/Project", access: "readWrite" })).status).toBe(201);
+      expect((await f.api("/api/permissions", "PUT", { scope: "action", id: "ox.code.run", policy: "allow" })).status).toBeLessThan(300);
+      const hash = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678abcdef0123456789";
+      const body = `I can keep the times in a plain file next to the program, or in a small database. Which should the clock use?\nA file is simpler to read and to back up; a database is faster once there are thousands of entries. Or I can start again from commit ${hash}.`;
+      const options = ["Keep the times in a plain file beside the program, backed up daily (recommended)", "A small database with an index on the date, so that a year of entries opens fast", `Start again from commit ${hash}`, "Something else, which I will describe"];
+      const command = "echo one > times.txt && git add -A && git commit -qm 'Add the times file'";
+      const source = `await ox.code.run({ purpose: "Add the times file", folder: "Project", cwd: "clock", command: ${JSON.stringify(command)} }); `
+        + `return await ox.user.choose({ purpose: "Ask", body: ${JSON.stringify(body)}, options: ${JSON.stringify(options)} });`;
+      model.plan = request => request.messages.at(-1)?.role === "tool" ? completions("Done: the times are kept in times.txt.") : callTool("execute", { purpose: "Run it", source });
+      const chat = await newChat(f);
+      await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Build me a time clock" });
+      const waiting = await f.until(() => view(f, chat), value => !!value.pendingPrompt);
+      expect(waiting.pendingPrompt).toMatchObject({ prompt: body, options });
+      // Nothing is hidden: what is pressed is what is on top at its middle, once it is scrolled into view, and nothing is wider than the screen.
+      const reachable = async (page: Page) => {
+        const targets = page.locator("[data-testid=pending-choice] button, [data-testid=pending-choice] input");
+        const count = await targets.count();
+        const verdicts: string[] = [];
+        for (let index = 0; index < count; index++) {
+          const target = targets.nth(index);
+          await target.scrollIntoViewIfNeeded();
+          verdicts.push(await target.evaluate(element => {
+            const box = element.getBoundingClientRect(), top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+            const clipped = element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1;
+            return `${element.tagName.toLowerCase()}:${Math.round(box.height) >= 44 ? "44+" : Math.round(box.height)}:${!!top && (element === top || element.contains(top))}:${!clipped}:${box.right <= innerWidth + 0.5}`;
+          }));
+        }
+        return verdicts;
+      };
+      const ok = (tag: string) => `${tag}:44+:true:true:true`;
+      for (const [language, dark, width] of [["en", false, 390], ["zh", true, 390], ["en", false, 320]] as const) {
+        const phone = await open(f, f.phone, width, chat, { language, dark, touch: true });
+        const card = phone.getByTestId("pending-choice");
+        await card.waitFor({ state: "visible", timeout: 20_000 });
+        await phone.getByTestId("run-card").waitFor({ state: "visible", timeout: 20_000 });
+        expect(await phone.getByTestId("choice-option").allInnerTexts()).toEqual(options);
+        await shot(phone, `aq-06-question-${language}-${width}`);
+        expect(await reachable(phone)).toEqual([ok("button"), ok("button"), ok("button"), ok("button"), ok("input"), ok("button")]);
+        expect(await unnamed(phone, "[data-testid=pending-choice]")).toEqual([]);
+        expect(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        // The question itself is not under the Run card or the message box when it is brought into view, and its words (an unbreakable one too) stay inside its own box.
+        await phone.getByTestId("pending-choice").locator(".request-prompt").scrollIntoViewIfNeeded();
+        expect(await phone.locator("[data-testid=pending-choice] .request-prompt").evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+        expect(await phone.locator("[data-testid=pending-choice] .request-prompt").evaluate(element => { const box = element.getBoundingClientRect(), top = document.elementFromPoint(box.left + 12, box.top + 8); return !!top && element.contains(top); })).toBe(true);
+      }
+      const phone = await open(f, f.phone, 390, chat, { language: "en", touch: true });
+      await phone.getByTestId("choice-option").first().click();
+      await phone.getByTestId("resolved-choice").waitFor({ state: "visible", timeout: 20_000 });
+      expect(await phone.getByTestId("resolved-choice").innerText()).toContain(options[0]!);
+      await phone.getByTestId("review-card").waitFor({ state: "visible", timeout: 30_000 });
+      expect(await phone.getByTestId("review-card-title").innerText()).toBe("Ready to review · clock");
+      expect(await phone.getByTestId("review-card-numbers").innerText()).toBe("1 commit · 1 file · +1 −0");
+      expect(await cardsOf(f, chat)).toHaveLength(1);
+      await shot(phone, "aq-06-answered-en-390");
+    }, { HOME: repo.home, ...on, OPENOX_CODING_ASK: "1" });
+  } finally { await cleanUp(repo.home); }
+}, 300_000);

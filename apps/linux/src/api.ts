@@ -16,7 +16,7 @@ import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { remoteAccessEnabled } from "./config";
-import { changesCommittedEnabled, reviewCardEnabled, runChangesEnabled } from "./config";
+import { changesCommittedEnabled, codingAskEnabled, reviewCardEnabled, runChangesEnabled } from "./config";
 import { reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
 import { fastOpenEnabled, offlineEditsEnabled } from "./config";
 import { readRegistration, type NativePush } from "./native-push";
@@ -300,7 +300,7 @@ async function settingsBody(host: Host) {
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
       ...(combineEnabled() ? { combine: true } : {}),
-      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}) } } : {}),
+      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),

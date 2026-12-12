@@ -1,0 +1,50 @@
+import { expect, test } from "bun:test";
+import { codingAskGuidance } from "../../../../../apps/linux/src/vm/coding-guidance";
+import { fixture } from "./fixtures/model-browser";
+import { completions } from "./fixtures/provider-fakes";
+
+/** Decision 0113 §3 and §4 (OPENOX_CODING_ASK, needs OPENOX_CODING_WORK): what the model is told about asking and about what a person can rely on. The cases about the waiting card sit with the review card's, in review-card.test.ts (AQ-02 to AQ-05). */
+const deepseekChat = "https://api.deepseek.com/chat/completions";
+const textOf = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value);
+// The folders line the model has always been sent (decision 0096): with the gate off it is the whole of what this module adds.
+const folders = "Folders the user shared from this computer are under mounts/<name>/ (list mounts/ to see them); some are read-only. Files there can't be deleted or moved by the agent. "
+  + "Ask the user to share a folder in Settings, Folders when they mention files you can't find.";
+
+/** The limits section of the system text the model is sent for one message, and whether the page is told the question card is for a phone, on a Host with these gates. */
+async function limits(env: Record<string, string>) {
+  let text = "", asking: unknown;
+  await fixture(async f => {
+    f.on(deepseekChat, async hit => {
+      const system = (JSON.parse(hit.body).messages as { role: string; content: unknown }[]).find(message => message.role === "system");
+      text = /<host_limits>\n([\s\S]*?)\n<\/host_limits>/.exec(textOf(system?.content))?.[1] ?? "";
+      return completions("DONE");
+    });
+    expect((await f.api("/api/settings/providers/deepseek/key", "PUT", { key: "sk-test-abcd1234" })).status).toBe(200);
+    const settings = await f.json<any>("/api/settings"), model = settings.providers.find((entry: any) => entry.id === "deepseek").models[0].id as string;
+    asking = settings.features?.codingAsk;
+    await f.json("/api/settings/default-model", "PUT", { provider: "deepseek", modelId: model });
+    const id = (await f.json<any>("/api/conversations", "POST", {})).id as number;
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "hello" });
+    for (let tries = 0; tries < 300 && (!text || (await f.json<any>(`/api/conversations/${id}`)).busy); tries++) await Bun.sleep(50);
+  }, { OPENOX_FOLDER_ACCESS: "1", ...env }, { browser: false });
+  return { text, asking };
+}
+
+test("AQ-01 the guidance on asking and on what a person can rely on, and the question card made for a phone, come only with OPENOX_CODING_ASK and coding work; with either off the text and the page are as they were", async () => {
+  const { text: off, asking: offFeature } = await limits({ OPENOX_CODING_WORK: "1" });
+  const { text: withoutCoding, asking: withoutCodingFeature } = await limits({ OPENOX_CODING_ASK: "1" });
+  const { text: on, asking: onFeature } = await limits({ OPENOX_CODING_WORK: "1", OPENOX_CODING_ASK: "1" });
+  expect([offFeature, withoutCodingFeature, onFeature]).toEqual([undefined, undefined, true]);
+  expect(off).toContain(folders);
+  for (const paragraph of codingAskGuidance) {
+    expect(off).not.toContain(paragraph);
+    expect(withoutCoding).not.toContain(paragraph);
+    expect(on).toContain(paragraph);
+  }
+  // With the gate on, the only difference is the guidance, added after what was there.
+  expect(on.replace(` ${codingAskGuidance.join(" ")}`, "")).toBe(off);
+  // What 0113 §3 and §4 ask the agent to be told.
+  for (const phrase of ["cannot be inferred", "recommend", "one thing at a time", "\"Go ahead\"", "\"Change the plan\"", "\"I've done it\"", "\"Skip\"", "Never ask for a password, key or code",
+    "exit code other than 0", "what you checked and what you did not", "not at the share's root", "Never say you took a screenshot", "do not open the person's apps"])
+    expect(on).toContain(phrase);
+}, 300_000);

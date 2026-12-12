@@ -635,6 +635,10 @@ details.code pre.result { color: var(--text-secondary); }
 .watch-approval .request-head .request-info { width: 44px; height: 44px; min-width: 44px; }
 .watch-approval-target { overflow-wrap: anywhere; }
 .request-custom { display: flex; gap: 8px; }
+/* Decision 0113 (§3, OPENOX_CODING_ASK): the question card on a phone. A long question or label wraps inside the card, and every button is 44 points high. */
+.request-card.roomy .request-prompt { overflow-wrap: anywhere; }
+.request-card.roomy .request-options .button { height: auto; min-height: 44px; padding-block: 10px; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.request-card.roomy .request-custom .button { min-height: 44px; }
 .request-card .stack .label { display: flex; align-items: center; gap: 6px; }
 .request-card .tag { margin-left: 0; }
 .request-card.resolved { padding: 10px 14px; border-radius: 18px; background: transparent; }

@@ -198,6 +198,8 @@ const runCardOn = () => runSignals() && state.settings?.features?.runCard === tr
 const runChangesOn = () => runCardOn() && state.settings?.features?.runChanges === true;
 /** Decision 0113: the review card a finished coding request leaves in its chat (with the card hidden when the Host's gate is off, as for the combine card). */
 const reviewCardOn = () => runChangesOn() && state.settings?.features?.reviewCard === true;
+/** Decision 0113 (§3): the question card is made for a phone: long labels wrap and every button is 44 points high. */
+const codingAskOn = () => state.settings?.features?.codingAsk === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
 /** Decision 0080: where OpenOx runs and whether it keeps working while the person is away. */
@@ -4781,7 +4783,7 @@ function renderConversation(initial = false) {
     const content = JSON.stringify(kind);
     // Decision 0076: a card waiting across requests isn't redrawn as the chat starts and stops working (a redraw reloads its page preview, and WebKit then moves the list).
     const waitingCard = handoffs() && kind.type === "confirm" && !!(kind as PromptKind).promptId;
-    const signature = content + (state.expanded.has(block.id) ? "+" : "") + (liveTrace ? "~" : "") + (kind.type === "confirm" ? String(pending) : "")
+    const signature = content + (state.expanded.has(block.id) ? "+" : "") + (liveTrace ? "~" : "") + (kind.type === "confirm" ? String(pending) + (codingAskOn() ? ":roomy" : "") : "")
       + (museMode() && !waitingCard ? `:actions:${view.messageActions?.revision ?? "unready"}:${view.busy}` : "")
       + (kind.type === "userText" ? `${editable}:${view.summary.id}` : "") + (kind.type === "thinking" ? `@${block.createdAt}` : "")
       // Decision 0058: a "locked" line shows the unlock choice only while it's open, so its block redraws when that changes.
@@ -5387,7 +5389,7 @@ function activity(block: Block, liveTrace = false) {
 
 function requestCard(block: Block, pending: boolean) {
   const kind = block.kind as Kind & { prompt: string; options: string[]; answer?: string; promptId?: string };
-  const card = h("div", { className: "request-card", "data-testid": kind.promptId ? "pending-choice" : "resolved-choice" }, h("p", { className: "request-prompt" }, hostText(kind.prompt)));
+  const card = h("div", { className: `request-card${codingAskOn() ? " roomy" : ""}`, "data-testid": kind.promptId ? "pending-choice" : "resolved-choice" }, h("p", { className: "request-prompt" }, hostText(kind.prompt)));
   if (kind.promptId && pending && state.route.name === "chat" && state.route.id !== null) {
     const id = state.route.id;
     const respond = async (answer: string) => {
