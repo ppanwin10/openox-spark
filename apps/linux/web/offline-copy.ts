@@ -7,13 +7,15 @@
 import { useCopy } from "./client";
 
 /** A kept read: when it was read, and its answer once read back or recorded (`id`, `bytes`: where and how big it's stored). */
-type Entry = { at: number; body?: unknown; id?: string; bytes?: number; /** Kept by a full copy's rules (0107), not 0081's. */ full?: true };
+type Entry = { at: number; body?: unknown; id?: string; bytes?: number; /** Kept by a full copy's rules (0107), not 0081's. */ full?: true;
+  /** Decision 0105 (2b-3a): the change number the page had heard when it was read, in `numbersLog`. */ n?: number };
 /** Decision 0081's copy as one record, before 0105's step 2: read once, then moved to the store below. */
 type Saved = { version: 1; savedAt: number; entries: [string, { at: number; body: unknown }][]; avatar?: string };
 /** Decision 0105, step 2 (2b-1): each kept read is sealed on its own, under a random ID, so a write seals only what changed; this index, sealed too, says
  * which is where, how big and when it was read. Nothing about a read, not even its path, is stored in the clear. A copy read back holds its index and what
  * the page has asked for in memory; the rest is read from storage when asked for. */
-type Index = { version: 3; savedAt: number; entries: [string, { id: string; at: number; bytes: number; full?: 1 }][]; avatar?: string;
+type Index = { version: 3; savedAt: number; entries: [string, { id: string; at: number; bytes: number; full?: 1; n?: number }][]; avatar?: string;
+  /** Decision 0105 (2b-3a): the change log the reads' numbers are from. */ log?: string;
   /** Decision 0107 (2b-2b): the workspace it's of (see `workspaceOf`), so a tab adds another's reads only to a copy of its own workspace. */ workspace?: string };
 type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
 type Box = Sealed & { at: number; bytes?: number };
@@ -71,6 +73,13 @@ const version = (meta: { id: string; at: number }) => `${meta.id}@${meta.at}`;
 /** A copy's workspace: the Host's content epoch, profile and Host (a reset, another profile or Host is another copy). */
 const workspaceOf = (settings: unknown) => { const read = settings as { contentEpoch?: unknown; profile?: { id?: unknown }; host?: { id?: unknown } } | undefined;
   return JSON.stringify([read?.contentEpoch ?? null, read?.profile?.id ?? null, read?.host?.id ?? null]); };
+/** Decision 0105 (2b-3a, a full copy with the change log): the copy kept current. Each kept read has the change number the page had heard when it was read,
+ * in this log; a change marks the kept reads it covers that are older (with its number), and they're read again in the background. */
+let numbersLog: string | undefined;
+/** The reads a change made old: the newest such change's number, and when it was marked (a read is read again once its marks have settled). */
+const old = new Map<string, { seq: number; at: number }>();
+type ChangeNumber = { log: string; seq: number };
+let current: { now(): ChangeNumber | undefined; read(path: string): Promise<"ok" | "gone" | "away" | "failed"> } | undefined;
 /** `recorded`: something was read from the Host since this page started (a copy only read back is not). */
 let offline = false, dirty = false, recorded = false, timer: ReturnType<typeof setTimeout> | undefined, lastSave = 0;
 /** Counts wipes: a save that began before one is undone, not kept. */
@@ -153,8 +162,12 @@ export const copyOn = () => gate === true && possible();
 /** The agent's identity keeps its name and picture only, not its identity document (0081 point 1). */
 const reduced = (path: string, body: unknown) => path === "/api/identity" && body && typeof body === "object"
   ? { ...body as object, soul: { path: "SOUL.md", exists: false, text: null, revision: "missing" } } : body;
-function record(path: string, body: unknown) {
+function record(path: string, body: unknown, at?: ChangeNumber) {
   if (offline || gate === false || neverKept.some(pattern => pattern.test(path))) return;
+  // The session carries its own number (2b-3a), and says which log numbers are from: what was read after it is at least that current.
+  const own = path === "/api/session" ? (body as { changes?: ChangeNumber } | null)?.changes : undefined;
+  if (own && typeof own.log === "string" && Number.isSafeInteger(own.seq)) { if (own.log !== numbersLog) switchLog(own.log); at = own; }
+  else if (at && numbersLog === undefined) numbersLog = at.log;
   // Only what 0081 doesn't keep counts as a full copy's (the to-dos summary is 0081's).
   const kept0081 = allowed.some(pattern => pattern.test(path)), fullRead = !kept0081 && fullOnly.some(pattern => pattern.test(path));
   if (!kept0081 && !(full && fullRead)) return;
@@ -166,15 +179,21 @@ function record(path: string, body: unknown) {
   // A chat keeps its newest messages; nothing is copied deeply here: a long chat is read again and again while it works, and it's written out at most
   // every 30 s (and when the page is hidden or closed).
   body = chatView.test(path) ? newest(body) : full ? body : reduced(path, body);
+  const previous = entries.get(path);
+  // A number from another log (an answer begun before the Host started a new one) says nothing here.
+  const n = at && at.log === numbersLog ? at.seq : undefined;
+  // An answer from before the one kept (begun before it, ending after) doesn't replace it (2b-3a).
+  if (n !== undefined && previous?.n !== undefined && previous.n > n) return;
   // What a full copy's rules change is marked, so it goes once the copy is no longer full: what only it keeps, the identity with its document, a chat longer
   // than 0081 keeps. The rest (the reads a start needs among them) is the same either way, and stays.
   const blocks = (body as { blocks?: unknown[] } | null)?.blocks;
-  const changes = full && (fullRead || path === "/api/identity" || chatView.test(path) && Array.isArray(blocks) && blocks.length > base.messages);
+  const marks = full && (fullRead || path === "/api/identity" || chatView.test(path) && Array.isArray(blocks) && blocks.length > base.messages);
   if (path === "/api/conversations") pruneChats(body);
   // Newest last: the map's order is the order things were read. A read kept before keeps its place in storage (the answer there till the next write).
-  const previous = entries.get(path);
   entries.delete(path);
-  entries.set(path, { at: Date.now(), body, ...previous?.id ? { id: previous.id, bytes: previous.bytes } : {}, ...changes ? { full: true as const } : {} });
+  entries.set(path, { at: Date.now(), body, ...previous?.id ? { id: previous.id, bytes: previous.bytes } : {}, ...marks ? { full: true as const } : {}, ...n === undefined ? {} : { n } });
+  // Read after the change that made it old: current. Begun before it: still old (2b-3a).
+  if (n !== undefined && n >= (old.get(path)?.seq ?? Infinity)) old.delete(path);
   changed.add(path);
   recorded = true;
   if (gate) schedule();
@@ -272,9 +291,11 @@ async function write() {
       }
       const at = Date.now();
       listed = [];
-      for (const [path, entry] of trimmed()) if (entry.id) listed.push([path, { id: entry.id, at: entry.at, bytes: entry.bytes ?? 0, ...entry.full ? { full: 1 as const } : {} }]);
+      for (const [path, entry] of trimmed()) if (entry.id) listed.push([path, { id: entry.id, at: entry.at, bytes: entry.bytes ?? 0, ...entry.full ? { full: 1 as const } : {},
+        ...entry.n === undefined ? {} : { n: entry.n } }]);
       const ids = new Set(listed.map(([, meta]) => meta.id));
-      const index = await seal(key, JSON.stringify({ version: 3, savedAt: at, entries: listed, ...avatar ? { avatar } : {}, ...workspace === undefined ? {} : { workspace } } satisfies Index));
+      const index = await seal(key, JSON.stringify({ version: 3, savedAt: at, entries: listed, ...avatar ? { avatar } : {}, ...workspace === undefined ? {} : { workspace },
+        ...numbersLog === undefined ? {} : { log: numbersLog } } satisfies Index));
       const bytes = listed.reduce((sum, [, meta]) => sum + meta.bytes, index.data.byteLength);
       // One transaction: the new reads, the index, and nothing it doesn't list (a page writes what it holds, as 0081's single record did). A read it lists
       // that's no longer stored (another tab's write let go of it) means nothing is written this time.
@@ -331,7 +352,8 @@ async function addOthers(db: IDBDatabase, key: CryptoKey, fresh: Set<string>) {
     // The stored answer is the newer (or this page has none, or no longer holds its own): kept as a place to read from. A start's own reads stay in memory as
     // this page read them.
     fresh.delete(path);
-    entries.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...held.test(path) && entry?.body !== undefined ? { body: entry.body } : {}, ...meta.full ? { full: true as const } : {} });
+    entries.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...held.test(path) && entry?.body !== undefined ? { body: entry.body } : {}, ...meta.full ? { full: true as const } : {},
+      ...numberOf(meta, index.log) });
     added = true;
   }
   // In the order things were read. (A chat deleted on the Host goes when this page next reads the chats list: its list may be older than the other tab's.)
@@ -339,6 +361,123 @@ async function addOthers(db: IDBDatabase, key: CryptoKey, fresh: Set<string>) {
   const sorted = [...entries].sort((a, b) => a[1].at - b[1].at);
   entries.clear();
   for (const [path, entry] of sorted) entries.set(path, entry);
+}
+
+/** Decision 0105 (2b-3a): a kept read's number from a stored index, when it's from this copy's log (or the copy has none yet). */
+function numberOf(meta: { n?: number }, log: string | undefined) {
+  if (log !== undefined && numbersLog === undefined) numbersLog = log;
+  return meta.n !== undefined && log !== undefined && log === numbersLog ? { n: meta.n } : {};
+}
+/** Numbers from another log say nothing in this one: the kept reads have none until they're read again, and its marks go. */
+function switchLog(log: string) {
+  const known = numbersLog !== undefined;
+  numbersLog = log;
+  if (!known) return;
+  dropNumbers();
+}
+function dropNumbers() {
+  for (const entry of entries.values()) delete entry.n;
+  old.clear();
+}
+/** Clear keeps the log (reads go on taking numbers in it); signing out, a reset or the gate off forget it. */
+function forgetNumbers(keepLog = false) {
+  if (!keepLog) numbersLog = undefined;
+  old.clear();
+  clearTimeout(rereadTimer);
+  rereadTimer = undefined;
+}
+/** What a change covers among the kept reads (decision 0105, 2b-3a): a chat's own, its run card, or what each kind of change is read from. */
+const covers: Record<string, RegExp[]> = {
+  settings: [/^\/api\/settings$/, /^\/api\/settings\/(?:models|usage)(?:\?|$)/, /^\/api\/run-limit$/, /^\/api\/voice-input$/, /^\/api\/media\/voices$/],
+  devices: [/^\/api\/session$/], identity: [/^\/api\/identity$/], review: [/^\/api\/review(?:[?/]|$)/], skills: [/^\/api\/skills$/],
+  todos: [/^\/api\/todos(?:\?|$)/], goals: [/^\/api\/goals(?:\/|$)/], watches: [/^\/api\/watches(?:[?/]|$)/], schedules: [/^\/api\/schedules(?:\?|$)/],
+  discovery: [/^\/api\/(?:feed|ideas)(?:\?|$)/], library: [/^\/api\/(?:library|spaces)(?:[?/]|$)/], computer: [/^\/api\/computer$/],
+  services: [/^\/api\/connectors$/], repositories: [/^\/api\/connectors$/],
+};
+function covered(key: string): RegExp[] {
+  const [kind, id] = key.split(":");
+  if (kind === "conversation" && /^\d{1,15}$/.test(id ?? "")) return [new RegExp(`^/api/conversations/${id}$`), /^\/api\/conversations(?:\/main)?$/, /^\/api\/settings\/usage(?:\?|$)/];
+  if (kind === "commands" && /^\d{1,15}$/.test(id ?? "")) return [new RegExp(`^/api/conversations/${id}/commands$`)];
+  return id === undefined ? covers[kind ?? ""] ?? [] : [];
+}
+function mark(path: string, seq: number) { old.set(path, { seq: Math.max(old.get(path)?.seq ?? 0, seq), at: Date.now() }); }
+/** Decision 0105 (2b-3a): with a full copy and the change log, the page's number (`now`), and how a kept read is read again (`read`). */
+export function keepCurrent(now: () => ChangeNumber | undefined, read: (path: string) => Promise<"ok" | "gone" | "away" | "failed">) { current = { now, read }; }
+/** A change heard: the kept reads it covers that were read before it are read again in the background. */
+export function copyChanged(key: string, seq: number, log: string) {
+  if (!full || !current || log !== numbersLog) return;
+  const paths = covered(key);
+  if (!paths.length) return;
+  for (const [path, entry] of entries) if ((entry.n === undefined || entry.n < seq) && paths.some(pattern => pattern.test(path))) mark(path, seq);
+  rereadSoon();
+}
+/** The oldest number among the kept reads (reads without one are read again anyway). */
+function oldestNumber(): ChangeNumber | undefined {
+  if (numbersLog === undefined) return undefined;
+  let oldest = Infinity;
+  for (const entry of entries.values()) if (entry.n !== undefined) oldest = Math.min(oldest, entry.n);
+  return Number.isFinite(oldest) ? { log: numbersLog, seq: oldest } : undefined;
+}
+type CatchUp = { log: string; seq: number; changed?: [string, number][]; reload?: true };
+/** The Host answers (each stream's `ready`): the copy asks what changed since its oldest kept read, apart from the page's own number, which it doesn't move.
+ * What changed is read again; the reads it shows unchanged take its number, so the next catch-up asks from there; reads without a number are read again once.
+ * A copy the log can't vouch for (another log, too old) is read again whole, oldest first. */
+export async function copyCatchUp(feed: ChangeNumber, changes: (since: ChangeNumber) => Promise<CatchUp | undefined>) {
+  if (merging) await merging;
+  if (!full || !current || offline) return;
+  if (numbersLog === undefined) numbersLog = feed.log;
+  const since = oldestNumber();
+  const answer = since ? await changes(since).catch(() => undefined) : undefined;
+  if (!full || offline) return;
+  if (answer && answer.log !== numbersLog) switchLog(answer.log);
+  // Numbers ahead of the log (a Host folder put back from before them) say nothing: every read is read again, and numbered anew.
+  else if (answer && since && since.seq > answer.seq) dropNumbers();
+  const byDifference = !!answer?.changed && since?.log === answer.log && since.seq <= answer.seq;
+  for (const [path, entry] of entries) if (entry.n === undefined || answer && !byDifference) mark(path, answer?.seq ?? 0);
+  if (byDifference) {
+    for (const [key, seq] of answer!.changed!) copyChanged(key, seq, answer!.log);
+    let moved = false;
+    for (const [path, entry] of entries) if (entry.n !== undefined && entry.n < answer!.seq && !old.has(path)) { entry.n = answer!.seq; moved = true; }
+    if (moved) schedule();
+  }
+  rereadSoon();
+}
+/** The Host answers again (or the copy stopped showing in its place): old reads are read again. */
+export function resumeCopyRereads() { if (old.size) rereadSoon(); }
+let rereadTimer: ReturnType<typeof setTimeout> | undefined, rereading = false;
+/** Marks settle 2 s: a chat that keeps changing is read again once it has stopped, and a timer already set isn't put off by more marks. */
+function rereadSoon(wait = 2_000) {
+  if (rereadTimer !== undefined) return;
+  rereadTimer = setTimeout(() => { rereadTimer = undefined; void rereadOld(); }, Math.max(0, wait));
+}
+/** Two at a time, chats first and the oldest numbers first (so a pass cut short still moves the copy on), whether or not they're on screen; only while the
+ * Host answers (not offline, nor while the copy shows in its place). */
+async function rereadOld() {
+  if (rereading) return;
+  rereading = true;
+  try {
+    for (;;) {
+      if (!current || offline || preview || gate !== true) return;
+      for (const path of [...old.keys()]) if (!entries.has(path)) old.delete(path);
+      const now = Date.now(), settled = [...old].filter(([, marked]) => now - marked.at >= 2_000).map(([path]) => path);
+      if (!settled.length) { if (old.size) rereadSoon(2_000 - (now - Math.min(...[...old.values()].map(marked => marked.at)))); return; }
+      const rank = (path: string) => 2 * (entries.get(path)?.n ?? -1) + (chatView.test(path) ? 0 : 1);
+      const next = settled.sort((a, b) => rank(a) - rank(b)).slice(0, 2), marks = next.map(path => old.get(path));
+      const results = await Promise.all(next.map(path => current!.read(path)));
+      for (const [index, path] of next.entries()) {
+        // The Host can't be reached: it stays old, read once it answers again.
+        if (results[index] === "away") continue;
+        // Gone from the Host, or not given to this device here: it leaves the copy.
+        if (results[index] === "gone") forget(path);
+        // Failed (the Host's own error): it loses its number, so it's read again at each catch-up and doesn't hold the copy's number back.
+        const entry = entries.get(path);
+        if (results[index] === "failed" && entry?.n !== undefined) { delete entry.n; schedule(); }
+        // Done until the next change, unless one came while it was read.
+        if (old.get(path) === marks[index]) old.delete(path);
+      }
+      if (results.includes("away")) return;
+    }
+  } finally { rereading = false; }
 }
 
 /** The Host's gate, from its settings. Off, nothing is kept, and a copy kept before is deleted (files `held` in message boxes stay). */
@@ -350,6 +489,7 @@ export function setCopyEnabled(on: boolean, held: string[] = []) {
   entries.clear();
   changed.clear();
   seen.clear();
+  forgetNumbers();
   merged = false;
   if (localStorage.getItem(marker)) void wipeCopy({ off: true, held });
 }
@@ -377,6 +517,7 @@ window.addEventListener("storage", (event: StorageEvent) => {
 function setFullCopy(on: boolean) {
   if (full === on) return;
   full = on;
+  if (!on) old.clear();
   if (on && !merged && !offline && possible() && localStorage.getItem(marker) === "1") merging = mergeStored().finally(() => { merging = undefined; });
   if (gate && (recorded || merged)) schedule();
 }
@@ -395,7 +536,7 @@ async function mergeStored() {
       const entry = entries.get(path);
       // The answers read with the index (a start's, the chats list, the chat it opens on) come with it: pruning needs the Main chat's.
       const body = stored.bodies.get(path);
-      if (!entry) older.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...body === undefined ? {} : { body }, ...meta.full ? { full: true as const } : {} });
+      if (!entry) older.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...body === undefined ? {} : { body }, ...meta.full ? { full: true as const } : {}, ...numberOf(meta, stored.index.log) });
       // Read again here: its answer is newer, in the same place in storage.
       else if (!entry.id) { entry.id = meta.id; entry.bytes = meta.bytes; }
     } else if (stored?.legacy) for (const [path, entry] of stored.legacy.entries) if (!entries.has(path)) { older.set(path, { at: entry.at, body: entry.body }); changed.add(path); }
@@ -452,11 +593,12 @@ function load(stored: Stored) {
   entries.clear();
   changed.clear();
   merged = true;
+  numbersLog = stored.index?.log;
   if (stored.index) {
     for (const [path, meta] of stored.index.entries) {
       const body = stored.bodies.get(path);
       seen.add(version(meta));
-      entries.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...body === undefined ? {} : { body }, ...meta.full ? { full: true as const } : {} });
+      entries.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...body === undefined ? {} : { body }, ...meta.full ? { full: true as const } : {}, ...numberOf(meta, stored.index.log) });
     }
     avatar = stored.index.avatar;
     saved = { at: stored.index.savedAt, bytes: stored.bytes };
@@ -544,6 +686,7 @@ function forgetAll(stop: boolean) {
   entries.clear();
   changed.clear();
   seen.clear();
+  forgetNumbers(!stop);
   merged = false;
   avatar = undefined;
   saved = null;
@@ -691,4 +834,4 @@ export const offlineShell = () => !!document.querySelector('meta[name="openox-of
 export const copyTime = () => saved?.at ?? null;
 
 useCopy({ record, forget, replay: path => bodyOf(path), offline: () => offline, previewing: () => preview, kept: path => gate === true && entries.has(path),
-  full: () => gate === true && full });
+  full: () => gate === true && full, number: () => current?.now() });

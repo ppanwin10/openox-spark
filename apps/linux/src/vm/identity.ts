@@ -21,7 +21,8 @@ export const identityModule: VMFactory = context => {
         if (request.method === "GET") return json(await context.profile().identity.document());
         if (request.method === "PUT") {
           const input = identityInput(soulPatchSchema, await payload(request));
-          return json(await context.profile().identity.saveDocument(input.text, input.expectedSourceRevision));
+          // Decision 0105 (2b-3a): a full copy keeps the document, so saving it is numbered too.
+          const saved = await context.profile().identity.saveDocument(input.text, input.expectedSourceRevision); changed(); return json(saved);
         }
       }
       if (!parts.length && request.method === "PATCH") {

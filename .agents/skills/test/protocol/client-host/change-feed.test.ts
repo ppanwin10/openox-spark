@@ -344,6 +344,42 @@ test("Change feed CF-04 (decision 0105, 2a) a Host closed and started again keep
   } finally { await rm(data, { recursive: true, force: true }); }
 });
 
+// Decision 0105 (2b-3a): what a full copy keeps current is numbered whoever changes it: the person's memory edit, the identity's document, the voice input engine.
+test("Change feed CF-05b (decision 0105, 2b-3a) the person's memory edit, the identity's document and the voice input engine are numbered (review, identity, settings), as the agent's own writes are", async () => {
+  const prior = process.env.OPENOX_VOICE_INPUT;
+  process.env.OPENOX_VOICE_INPUT = "1";
+  try {
+    await fixture(true, async ({ api, stream }) => {
+      const opened = await stream();
+      await opened.ready();
+      const heard = (event: string) => opened.until(sent => numbered(sent).some(item => item.event === event), `${event} numbered`);
+      expect((await api("/api/settings/memory", "PUT", { text: "CF-05b: the person's own note" })).status).toBe(200);
+      await heard("review");
+      expect((await api("/api/identity/document", "PUT", { text: "CF-05b: the agent's document", expectedSourceRevision: "missing" })).status).toBe(200);
+      await heard("identity");
+      expect((await api("/api/voice-input", "PUT", { engine: "auto" })).status).toBe(200);
+      await heard("settings");
+    });
+  } finally { if (prior === undefined) delete process.env.OPENOX_VOICE_INPUT; else process.env.OPENOX_VOICE_INPUT = prior; }
+});
+
+// Decision 0105 (2b-3a): a device's copy asks what changed since its own number without a stream.
+test("Change feed CF-05c (decision 0105, 2b-3a) /api/changes says what a stream's ready would for a number: what changed since, or to read everything; without the change log it isn't there", async () => {
+  await fixture(true, async ({ host, api, stream }) => {
+    const opened = await stream();
+    const start = (await opened.ready()).feed as { log: string; seq: number };
+    host.emit({ type: "goals" });
+    host.emit({ type: "skills" });
+    await opened.until(sent => numbered(sent).length >= 2, "two changes");
+    const asked = await (await api(`/api/changes?since=${start.log}.${start.seq}`)).json();
+    const ready = (await (await stream(`${start.log}.${start.seq}`)).ready()).feed;
+    expect(asked).toEqual(ready);
+    expect(asked).toEqual({ log: start.log, seq: start.seq + 2, changed: [["goals", start.seq + 1], ["skills", start.seq + 2]] });
+    expect(await (await api(`/api/changes?since=${crypto.randomUUID()}.1`)).json()).toEqual({ log: start.log, seq: start.seq + 2, reload: true });
+  });
+  await fixture(false, async ({ api }) => { expect((await api("/api/changes?since=x.1")).status).toBe(404); });
+});
+
 test("Change feed CF-05 (decision 0105, 2a) what changed more than 30 days ago is dropped and the floor rises past it, so a number from then reads everything and one from today hears today's changes", async () => {
   const data = await mkdtemp(join(tmpdir(), "ox-change-feed-"));
   try {

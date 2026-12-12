@@ -54,9 +54,10 @@ const recalled = <T>(path: string) => structuredClone(lastReads.get(path)) as T;
 
 /** Decision 0081: this device's copy of what it read from the Host (offline-copy.ts). Reads are kept; an offline start answers from it, and while the Host
  * is away a page's data or a chat read before (as with the reads above) is answered from it too, but never sign-in or settings. */
-type CopyHooks = { record(path: string, body: unknown): void; forget(path: string): void; replay(path: string): Promise<unknown>; offline(): boolean; kept(path: string): boolean;
+type CopyHooks = { record(path: string, body: unknown, at?: { log: string; seq: number }): void; forget(path: string): void; replay(path: string): Promise<unknown>; offline(): boolean; kept(path: string): boolean;
   /** Decision 0105: the page opens from the copy until the Host answers. */ previewing(): boolean;
-  /** Decision 0107: the copy keeps everything a person can open (in the apps). */ full(): boolean };
+  /** Decision 0107: the copy keeps everything a person can open (in the apps). */ full(): boolean;
+  /** Decision 0105 (2b-3a): the change number the page has heard, which a read begun now is at least as current as. */ number(): { log: string; seq: number } | undefined };
 let copy: CopyHooks | undefined;
 export function useCopy(hooks: CopyHooks) { copy = hooks; }
 const copyReads = /^\/api\/conversations(?:\/main|\/\d+)?$/;
@@ -95,8 +96,9 @@ let lighterViews = false, sessionFromCopy = false;
 export const setLighterViews = (on: boolean) => { lighterViews = on; };
 const chatViewPath = /^\/api\/conversations\/\d+$/;
 
-export async function api<T>(path: string, init: RequestInit & { json?: unknown; probe?: boolean } = {}): Promise<T> {
-  const { json, probe, ...rest } = init, method = (init.method ?? "GET").toUpperCase();
+export async function api<T>(path: string, init: RequestInit & { json?: unknown; probe?: boolean; /** Decision 0105 (2b-3a): the Host's answer or its failure, never one
+  kept here instead (the copy reading itself again). */ live?: boolean } = {}): Promise<T> {
+  const { json, probe, live, ...rest } = init, method = (init.method ?? "GET").toUpperCase();
   if (copy?.offline()) {
     // An offline start: what was read before comes from the copy. A change needs the Host; a read this device never made fails like one the Host didn't answer.
     if (method !== "GET") throw new HostAwayError();
@@ -130,10 +132,11 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown;
     ...(lighterViews && method === "GET" && chatViewPath.test(path) ? { "x-openox-view": "page" } : {}),
     ...(json === undefined ? {} : { "content-type": "application/json" }), ...rest.headers as Record<string, string> | undefined };
   const sent = json === undefined ? await phoneBody(rest.body, headers) : JSON.stringify(json);
+  const at = method === "GET" ? copy?.number() : undefined;
   let unanswered: unknown;
   const response = await fetch(path, { ...rest, credentials: "same-origin", headers, body: sent }).catch((error: unknown) => {
     if (method === "GET" && !probe) miss(path);
-    if ((keep && lastReads.has(path) || copied) && isNetworkError(error)) { unanswered = error; return null; }
+    if (!live && (keep && lastReads.has(path) || copied) && isNetworkError(error)) { unanswered = error; return null; }
     if (typeof error === "object" && error) failedMethods.set(error, method);
     throw error;
   });
@@ -150,7 +153,7 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown;
   const body = await response.json().catch(() => ({})) as { error?: string; code?: string };
   if (response.status === 401) { lastReads.clear(); unauthorized(); }
   // A proxy in front of a Host that isn't running (Tailscale Serve) answers 502–504.
-  if (!response.ok && [502, 503, 504].includes(response.status)) {
+  if (!live && !response.ok && [502, 503, 504].includes(response.status)) {
     if (keep && lastReads.has(path)) return recalled<T>(path);
     const kept = copied ? await copy!.replay(path) : undefined;
     if (kept !== undefined) return structuredClone(kept) as T;
@@ -159,7 +162,7 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown;
   if (/^\/api\/conversations\/\d+$/.test(path) && (method === "GET" && response.status === 404 || method === "DELETE" && response.ok)) copy?.forget(path);
   if (!response.ok) throw new APIError(response.status, body.error ?? `${t("error")} (${response.status})`, typeof body.code === "string" ? body.code : undefined);
   if (keep) remember(path, body);
-  if (method === "GET") copy?.record(path, body);
+  if (method === "GET") copy?.record(path, body, at);
   return body as T;
 }
 

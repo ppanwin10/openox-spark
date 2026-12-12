@@ -78,6 +78,7 @@ import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFr
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
+import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
 import { combineCardItem, combineCardKey, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
@@ -1869,6 +1870,8 @@ let feedStream = 0;
 let feedMissed = 0;
 /** The open stream's log, whether what its `ready` brought has been read (so it vouches for its number), and the changes heard on it since, with when. */
 let feedState: { stream: number; log: string; vouched: boolean; heard: { seq: number; at: number }[] } | undefined;
+/** Decision 0105 (2b-3a): the newest change number heard since the stream's `ready` (the Host's number then): a read begun now is at least that current. */
+let feedNow: { log: string; seq: number } | undefined;
 /** The events the Host numbers: each one heard moves the number on once it has settled. */
 const numberedEvents = ["conversation", "commands", "settings", "devices", "skills", "pages", "services", "repositories", "secrets", "schedules", "todos", "goals",
   "library", "identity", "approvalHistory", "computer", "discovery", "notifications", "review", "watches"];
@@ -1895,9 +1898,27 @@ function feedSettled(cursor: { log: string; seq: number }, stream: number) {
 function feedHeard(event: Event) {
   const current = feedState, match = /^([0-9a-f-]{36})\.(\d{1,15})$/.exec((event as MessageEvent).lastEventId ?? "");
   if (!current || !match || match[1] !== current.log || current.stream !== feedStream) return;
-  current.heard.push({ seq: Number(match[2]), at: Date.now() });
+  const seq = Number(match[2]);
+  current.heard.push({ seq, at: Date.now() });
   setTimeout(feedPromote, feedWait() + 50);
+  if (feedNow?.log !== match[1] || seq > feedNow.seq) feedNow = { log: match[1], seq };
+  // Decision 0105 (2b-3a): what it changed is read again in the copy, where it's kept.
+  let data: { id?: unknown; conversationId?: unknown } = {};
+  try { data = JSON.parse((event as MessageEvent).data) as typeof data; } catch {}
+  copyChanged(event.type === "conversation" ? `conversation:${data.id}` : event.type === "commands" ? `commands:${data.conversationId}` : event.type, seq, match[1]);
 }
+/** Decision 0105 (2b-3a): how the copy reads a kept read again in the background (not while the Host is away), and the number a read begun now has. */
+keepCurrent(() => feedNow ?? feedCursor, async path => {
+  if (!state.online || hostAway()) return "away";
+  try { await api(path, { probe: true, live: true }); return "ok"; }
+  catch (error) {
+    // Gone from the Host, or not given to this device here (the relay refuses some reads): it leaves the copy.
+    if (error instanceof APIError && (error.status === 404 || error.status === 403)) return "gone";
+    // The connection going (a network error, or a proxy's 502–504 as the page finds the Host away): read once it answers again. The Host's own errors fail.
+    const going = error instanceof APIError ? [502, 503, 504].includes(error.status) && (!state.online || hostAway()) : error instanceof HostAwayError || isNetworkError(error);
+    return going ? "away" : "failed";
+  }
+});
 /** Decision 0105 (2a): reads the Host didn't answer since what the number vouches for began to be read, each read again by its own loader where the page
  * knows one (those a drop makes by itself); any other means `refresh()`. */
 const missedReloads: [RegExp, () => void][] = [
@@ -1950,6 +1971,11 @@ function connectEvents() {
     const changed = feed?.changed && feedCursor?.log === feed.log && missed ? feed.changed : undefined;
     // Decision 0081: the Host answers again: the live workspace replaces the copy.
     if (offlineStart()) { goLive(); return; }
+    // Decision 0105 (2b-3a): the copy catches up from its own oldest number (the page's stays its own).
+    if (feed) {
+      feedNow = { log: feed.log, seq: feed.seq };
+      void copyCatchUp(feed, since => api<Feed>(`/api/changes?since=${encodeURIComponent(`${since.log}.${since.seq}`)}`, { probe: true, live: true }));
+    }
     // Decision 0105: the Host answered while the page showed this device's copy (or waited for it after): everything is read again in place (state.online
     // is false, below).
     const fromPreview = waitingForHost;
@@ -1964,7 +1990,7 @@ function connectEvents() {
     // and nothing is read again for it (a read finishing after the wipe would keep the copy again).
     if (!state.online && fromPreview) {
       state.online = true; renderOffline();
-      void checkSession().then(() => { if (state.paired && !leavingForLive) void refresh().then(() => { afterPreview(); askFullCopy(); if (appShell()) void flushQueue(); if (feed) feedSettled(feed, stream); }); });
+      void checkSession().then(() => { if (state.paired && !leavingForLive) void refresh().then(() => { afterPreview(); askFullCopy(); resumeCopyRereads(); if (appShell()) void flushQueue(); if (feed) feedSettled(feed, stream); }); });
     }
     else if (!state.online) {
       state.online = true; renderOffline();

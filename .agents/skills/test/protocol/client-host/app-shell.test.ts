@@ -136,7 +136,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
     host.localPort = port;
     const { token } = await host.devices.add("Fixture reader", "cli");
     const api = (path: string, method = "GET", body?: unknown) => native(`${origin}${path}`, { method,
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(method === "POST" && (path === "/api/spaces" || path === "/api/schedules") ? { "idempotency-key": crypto.randomUUID() } : {}) },
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(method === "POST" && (path === "/api/spaces" || path === "/api/schedules" || path === "/api/goals") ? { "idempotency-key": crypto.randomUUID() } : {}) },
       ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }) });
     const post = (path: string, body: unknown) => native(`${origin}${path}`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body) });
     const mac = (await post("/api/local-workspace", { grant: host.devices.createWorkspaceGrant().grant, name: "Mac browser" })).headers.get("set-cookie")!.split(";")[0]!;
@@ -5784,12 +5784,15 @@ const storedCopy = (page: Page, look = "") => page.evaluate(async look => {
     if (!box && !records.size) return null;
     const open = async (sealed: Sealed) => new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.iv }, key!, sealed.data));
     const texts: string[] = [], entries: [string, { body: { blocks?: unknown[] } | null }][] = [], placed: Record<string, { id: string; mark: string; bytes: number }> = {}, missing: string[] = [];
+    // Decision 0105 (2b-3a): each kept read's change number.
+    const numbers: Record<string, number | undefined> = {};
     const listed = new Set<string>();
     if (key && index) {
       const text = await open(index);
       texts.push(text);
-      for (const [path, meta] of (JSON.parse(text) as { entries: [string, { id: string }][] }).entries) {
+      for (const [path, meta] of (JSON.parse(text) as { entries: [string, { id: string; n?: number }][] }).entries) {
         listed.add(meta.id);
+        numbers[path] = meta.n;
         const record = records.get(meta.id);
         if (!record) { missing.push(path); continue; }
         const body = await open(record);
@@ -5809,7 +5812,8 @@ const storedCopy = (page: Page, look = "") => page.evaluate(async look => {
       records: placed, missing, orphans: [...records.keys()].filter(id => !listed.has(id)),
       exportable: key ? await crypto.subtle.exportKey("raw", key).then(() => true, () => false) : false, extractable: key?.extractable ?? false,
       inPlain: look ? texts.some(text => text.includes(look)) : false, inStored: look ? [box, ...records.values()].some(sealed => !!sealed && raw(sealed).includes(look)) : false,
-      bytes: box?.bytes ?? box?.data.byteLength ?? 0, at: box?.at ?? 0 };
+      bytes: box?.bytes ?? box?.data.byteLength ?? 0, at: box?.at ?? 0, numbers,
+      /** The kept reads whose answers hold `look`. */ found: look ? entries.filter(([, entry]) => JSON.stringify(entry.body).includes(look)).map(([path]) => path) : [] };
   } finally { db.close(); }
 }, look);
 /** The page goes to the background, as a phone app does, which writes its copy out at once. */
@@ -8342,3 +8346,168 @@ test("App shell CF-20c (decision 0107, 2b-2b) two tabs of a browser keeping a fu
     await page.context().close();
   });
 }, 240_000);
+
+// Decision 0105 (step 2, 2b-3a): a full copy kept current with the change log.
+async function keptCurrentFixture(work: (fixture: Fixture) => Promise<void>, { fast = false } = {}) {
+  const prior = process.env.OPENOX_CHANGE_FEED;
+  process.env.OPENOX_CHANGE_FEED = "1";
+  try { await fullCopyFixture(work, { fast }); }
+  finally { if (prior === undefined) delete process.env.OPENOX_CHANGE_FEED; else process.env.OPENOX_CHANGE_FEED = prior; }
+}
+const chatRead = (id: number) => `/api/conversations/${id}`;
+/** The page's GET reads from now on (path and query), other than its stream. */
+const readsOf = (page: Page) => {
+  const reads: string[] = [];
+  page.on("request", request => { const url = new URL(request.url()); if (request.method() === "GET" && url.pathname.startsWith("/api/") && url.pathname !== "/api/events") reads.push(url.pathname + url.search); });
+  return reads;
+};
+
+test("App shell CF-24b (decision 0105, 2b-3a) with a full copy and the change log, what changes on the Host is read again into the copy in the background, shown or not: a message in a kept chat that isn't open, a memory edit in Settings; a kept chat deleted on the Host leaves it; a kept chat that didn't change isn't read again", async () => {
+  await keptCurrentFixture(async ({ open, ids, api, say }) => {
+    const page = await open(390, { hash: `#/c/${ids.main}`, native: true });
+    await page.getByTestId("user-message").first().waitFor();
+    await visit(page, [...ids.sides.map(id => `#/c/${id}`), "#/memory", `#/c/${ids.main}`]);
+    await until(async () => { await background(page); const copy = await storedCopy(page); return !!copy && ids.sides.every(id => keeps(copy, chatRead(id))) && keeps(copy, "/api/review"); }, "the copy");
+    const before = (await storedCopy(page))!.blocks[chatRead(ids.sides[0]!)] ?? 0;
+    await Bun.sleep(1_500);
+    const reads = readsOf(page);
+    await say(ids.sides[0]!, "CF-24b: a change elsewhere");
+    expect((await api("/api/settings/memory", "PUT", { text: "CF-24b: memory edited on the computer" })).status).toBe(200);
+    expect((await api(chatRead(ids.sides[2]!), "DELETE")).status).toBeLessThan(300);
+    await until(async () => { await background(page); const copy = await storedCopy(page, "CF-24b: memory edited on the computer");
+      return (copy?.blocks[chatRead(ids.sides[0]!)] ?? 0) > before && copy?.inPlain === true && !keeps(copy, chatRead(ids.sides[2]!)); }, "the copy current", 20_000);
+    expect([reads.includes(chatRead(ids.sides[0]!)), reads.includes(chatRead(ids.sides[1]!))]).toEqual([true, false]);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CF-24c (decision 0105, 2b-3a) a kept read begun before a change and ending after it is still old, and read again; an answer from before the one kept doesn't replace it", async () => {
+  await keptCurrentFixture(async ({ open, ids, api, host }) => {
+    const page = await open(390, { hash: `#/c/${ids.main}`, native: true });
+    await page.getByTestId("user-message").first().waitFor();
+    await visit(page, ["#/goals", `#/c/${ids.main}`]);
+    await until(async () => { await background(page); return keeps(await storedCopy(page), "/api/goals"); }, "the goals kept");
+    const stale = await (await api("/api/goals")).json();
+    // The next read of the goals (the copy's own, in the background: they aren't shown) is held, and answers what they were before the change.
+    let release!: () => void, asked = false;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/goals", async route => {
+      if (asked || route.request().method() !== "GET") return route.continue();
+      asked = true;
+      await held;
+      await route.fulfill({ json: stale });
+    });
+    host.emit({ type: "goals" });
+    await until(async () => asked, "the copy reading the goals again", 15_000);
+    expect((await api("/api/goals", "POST", { title: "CF-24c: a goal set meanwhile", outcome: "Read again" })).status).toBe(201);
+    await Bun.sleep(500);
+    release();
+    await until(async () => { await background(page); return (await storedCopy(page, "CF-24c: a goal set meanwhile"))?.found.includes("/api/goals") === true; }, "the goals read again", 20_000);
+    await page.unroute("**/api/goals");
+    // A read the page began for the screen before a change, which ends after the copy has read the newer answer (the page left meanwhile, so nothing reads
+    // it again after), doesn't replace it.
+    const before = await (await api("/api/goals")).json();
+    let releaseOld!: () => void, askedOld = false;
+    const heldOld = new Promise<void>(resolve => { releaseOld = resolve; });
+    await page.route("**/api/goals", async route => {
+      if (askedOld || route.request().method() !== "GET") return route.continue();
+      askedOld = true;
+      await heldOld;
+      await route.fulfill({ json: before });
+    });
+    await visit(page, ["#/goals"]);
+    await until(async () => askedOld, "the page reading the goals", 15_000);
+    await visit(page, [`#/c/${ids.main}`]);
+    expect((await api("/api/goals", "POST", { title: "CF-24c: a second goal", outcome: "Kept" })).status).toBe(201);
+    await until(async () => { await background(page); return (await storedCopy(page, "CF-24c: a second goal"))?.found.includes("/api/goals") === true; }, "the newer answer kept", 20_000);
+    releaseOld();
+    await Bun.sleep(1_500);
+    await background(page);
+    await Bun.sleep(2_500);
+    await background(page);
+    expect((await storedCopy(page, "CF-24c: a second goal"))?.found).toContain("/api/goals");
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CF-24d (decision 0105, 2b-3a) without a full copy (a browser that said no) the change log reads again only what's shown, as before: a kept chat changed elsewhere isn't read in the background", async () => {
+  await keptCurrentFixture(async ({ open, ids, say }) => {
+    const page = await open(390, { hash: `#/c/${ids.main}` });
+    await page.getByTestId("user-message").first().waitFor();
+    await visit(page, [`#/c/${ids.sides[0]}`, `#/c/${ids.main}`]);
+    await until(async () => { await background(page); return keeps(await storedCopy(page), chatRead(ids.sides[0]!)); }, "the copy");
+    await Bun.sleep(1_500);
+    const reads = readsOf(page);
+    await say(ids.sides[0]!, "CF-24d: a change elsewhere");
+    await Bun.sleep(5_000);
+    expect(reads.filter(path => path === chatRead(ids.sides[0]!))).toEqual([]);
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell CF-24 (decision 0105, 2b-3a) opening from a full copy with the change log, the copy catches up by difference: what changed while the page was closed (a chat not open, memory) is read again, and a kept read that didn't change since isn't", async () => {
+  await keptCurrentFixture(async ({ open, ids, api, say }) => {
+    const page = await open(390, { hash: `#/c/${ids.main}`, native: true });
+    await page.getByTestId("user-message").first().waitFor();
+    // A change to a chat the page reads after it: its kept read is current for it.
+    await say(ids.sides[1]!, "CF-24: changed before it was read");
+    await visit(page, [`#/c/${ids.sides[0]}`, `#/c/${ids.sides[1]}`, "#/memory", `#/c/${ids.main}`]);
+    await keptChat(page, ids.main, { hold: false });
+    await until(async () => { await background(page); const copy = await storedCopy(page); return !!copy && keeps(copy, chatRead(ids.sides[0]!)) && keeps(copy, chatRead(ids.sides[1]!)) && keeps(copy, "/api/review"); }, "the copy");
+    const kept = (await storedCopy(page))!, before = kept.blocks[chatRead(ids.sides[0]!)] ?? 0, number = kept.numbers[chatRead(ids.sides[1]!)], url = page.url();
+    expect(number).toEqual(expect.any(Number));
+    await page.goto("about:blank");
+    await say(ids.sides[0]!, "CF-24: changed while the page was closed");
+    expect((await api("/api/settings/memory", "PUT", { text: "CF-24: memory edited while the page was closed" })).status).toBe(200);
+    const reads = readsOf(page);
+    await page.goto(url);
+    await page.getByTestId("user-message").first().waitFor();
+    await until(async () => { await background(page); const copy = await storedCopy(page, "CF-24: memory edited while the page was closed");
+      return (copy?.blocks[chatRead(ids.sides[0]!)] ?? 0) > before && copy?.inPlain === true; }, "what changed read again", 20_000);
+    // Not read again: the kept chat that didn't change, though a change to it came before it was read (the page reads again only what it shows); its
+    // number moves on, so the next catch-up asks from there.
+    expect(reads.filter(path => path === chatRead(ids.sides[1]!))).toEqual([]);
+    await until(async () => { await background(page); return ((await storedCopy(page))?.numbers[chatRead(ids.sides[1]!)] ?? 0) > number!; }, "its number moved on");
+    await page.context().close();
+  }, { fast: true });
+}, 150_000);
+
+test("App shell CF-24e (decision 0105, 2b-3a) a kept chat that keeps changing isn't read again into the copy until its changes have stopped for 2 s, and doesn't hold up another changed once meanwhile", async () => {
+  await keptCurrentFixture(async ({ open, ids, host }) => {
+    const page = await open(390, { hash: `#/c/${ids.main}`, native: true });
+    await page.getByTestId("user-message").first().waitFor();
+    await visit(page, [`#/c/${ids.sides[0]}`, `#/c/${ids.sides[1]}`, `#/c/${ids.main}`]);
+    await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, chatRead(ids.sides[0]!)) && keeps(copy, chatRead(ids.sides[1]!)); }, "the copy");
+    await Bun.sleep(1_500);
+    const reads = readsOf(page), count = (id: number) => reads.filter(path => path === chatRead(id)).length;
+    // One chat changes once; the other every 300 ms for about 5 s.
+    host.emit({ type: "conversation", id: ids.sides[0] });
+    for (let turn = 0; turn < 16; turn++) { host.emit({ type: "conversation", id: ids.sides[1] }); await Bun.sleep(300); }
+    const during = [count(ids.sides[0]!), count(ids.sides[1]!)];
+    await until(async () => count(ids.sides[1]!) > 0, "the changing chat read once it settled", 8_000);
+    await Bun.sleep(2_500);
+    expect([during, count(ids.sides[1]!)]).toEqual([[1, 0], 1]);
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell CF-24f (decision 0105, 2b-3a) a kept read the Host itself can't answer (a 503 while it's reachable) fails, loses its number and doesn't stop the copy reading the others again", async () => {
+  await keptCurrentFixture(async ({ open, ids, host }) => {
+    const page = await open(390, { hash: "#/memory", native: true });
+    await page.getByTestId("app-sidebar-title").or(page.getByTestId("composer-input")).first().waitFor().catch(() => {});
+    await Bun.sleep(1_000);
+    await visit(page, [`#/c/${ids.sides[0]}`, `#/c/${ids.sides[1]}`, `#/c/${ids.main}`]);
+    await until(async () => { await background(page); const copy = await storedCopy(page);
+      return keeps(copy, "/api/review") && keeps(copy, chatRead(ids.sides[0]!)) && keeps(copy, chatRead(ids.sides[1]!)); }, "the copy");
+    await Bun.sleep(1_500);
+    // Memory, read first (so its number is the oldest, and it's read again first), answers the Host's own 503.
+    await page.route("**/api/review", route => route.request().method() === "GET" ? route.fulfill({ status: 503, json: { error: "Memory is unavailable on this Host." } }) : route.continue());
+    const reads = readsOf(page);
+    host.emit({ type: "review" });
+    host.emit({ type: "conversation", id: ids.sides[0] });
+    host.emit({ type: "conversation", id: ids.sides[1] });
+    await until(async () => reads.includes(chatRead(ids.sides[0]!)) && reads.includes(chatRead(ids.sides[1]!)), "both chats read again", 10_000);
+    await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, "/api/review") && copy?.numbers["/api/review"] === undefined; }, "memory without a number", 10_000);
+    await page.context().close();
+  });
+}, 90_000);

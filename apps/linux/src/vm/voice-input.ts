@@ -101,6 +101,8 @@ export function voiceInput(context: VMContext, media: MediaClient) {
       const body = await payload<{ engine?: unknown }>(request);
       if (typeof body.engine !== "string" || !(body.engine === "auto" || (engines as string[]).includes(body.engine))) throw new HTTPError(400, "Unknown voice input engine");
       await writeFile(file, JSON.stringify({ engine: body.engine }), { mode: 0o600 }); await chmod(file, 0o600);
+      // Decision 0105 (2b-3a): numbered with the settings, so a device's full copy of Settings › Voice is read again.
+      context.emit({ type: "settings" });
       return json(await view());
     },
   };

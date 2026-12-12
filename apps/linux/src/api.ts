@@ -783,6 +783,8 @@ async function settingsRoute(host: Host, request: Request, parts: string[], owne
       const body = await payload<{ text?: unknown }>(request);
       if (typeof body.text !== "string" || new TextEncoder().encode(body.text).length > 512 * 1024) throw new HTTPError(400, "Memory is limited to 512 KiB of text");
       await host.profile.setMemory(body.text);
+      // Decision 0105 (2b-3a): numbered, as the agent's own memory writes are, so a device's full copy of memory is read again.
+      host.emit({ type: "review" });
       return json({ text: host.profile.memoryText });
     }
   }
@@ -962,6 +964,13 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       return json({ revoked: true }, { headers: { "set-cookie": clearedCookie(request, host.browserCookieName) } });
     }
     if (group === "events" && request.method === "GET") return events(host, request, device, url);
+    // Decision 0105 (2b-3a): what changed since a number, as a stream's `ready` says, without a stream: a device's copy catches up by it.
+    if (group === "changes" && request.method === "GET") {
+      if (!host.changeLog) throw new HTTPError(404, "Not found");
+      const since = /^([0-9a-f-]{36})\.(\d{1,15})$/.exec(url.searchParams.get("since") ?? "");
+      host.changeLog.contentEpoch(host.contentEpoch);
+      return json(host.changeLog.since(since?.[1], since ? Number(since[2]) : undefined));
+    }
     if (group === "push" && rest[0] === "native" && rest.length === 1 && host.nativePush) return await nativePushRoute(host, host.nativePush, request, device);
     if (group === "push" && !rest.length) return await push(host, request, device);
     // Decision 0100: how long a request may work before it pauses and asks whether to keep going (the person's choice); without the gate this is as any unknown route.
