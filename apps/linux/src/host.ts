@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
+import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type ReviewCard, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
 import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, signInRefused, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
@@ -7,11 +7,12 @@ import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
 import { computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
-import { proactiveMessagesEnabled } from "./config";
+import { proactiveMessagesEnabled, reviewCardEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
-import { Notifications, noticeText, preview, type Notice, type NoticeText } from "./notifications";
+import { Notifications, noticeText, preview, reviewNotice, type Notice, type NoticeText } from "./notifications";
+import { reviewName } from "./review";
 import { NativePush } from "./native-push";
 import { changeFeedEnabled, nativePushEnabled, offlineEditsEnabled, remoteAccessEnabled } from "./config";
 import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
@@ -561,13 +562,43 @@ export class Host {
     if (outcome.outcome === "failed" && !outcome.stopped && mine && runSignalsEnabled()) void this.failedNotice(id, outcome, requestID, request);
     // Decision 0100: a request that used its allowance says so in its chat, and tells the person.
     if (outcome.paused && mine && runLimitsEnabled()) void this.pausedLine(id, outcome.paused, requestID, request);
+    // Decision 0113: a request the person made that changed a git repository in a shared folder comes back as one review card, and its notice says what is ready.
+    const review = mine && requestID && reviewCardEnabled() ? this.trackReview(this.reviewCard(id, outcome, requestID)) : undefined;
     if (outcome.outcome !== "completed") return;
     const body = preview(outcome.text ?? ""), named = requestID ? this.followTitles.get(requestID) : undefined, routineTitled = requestID ? this.routineTitles.get(requestID) : undefined;
-    void this.profile.summary(id).then(summary => {
+    void Promise.all([this.profile.summary(id), review]).then(([summary, card]) => {
+      const ready = card ? { name: reviewName(card), files: card.files, uncommitted: card.uncommitted } : undefined;
       if (!summary.temporary) this.notify({ ...(this.inbox && requestID ? { id: stableID(`notification:${this.profile.id}:${id}:${requestID}`) } : {}), tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "normal",
         // The Main chat's own title is its first message, so its updates are named by the request they answer.
-        title: language => routineTitled?.(language) ?? named ?? (summary.mainChat && request?.trim() ? preview(request) : summary.title), body: language => body || noticeText(language, "finished") });
+        title: language => routineTitled?.(language) ?? named ?? (summary.mainChat && request?.trim() ? preview(request) : summary.title),
+        body: language => ready ? reviewNotice(language, ready.name, ready.files, ready.uncommitted) : body || noticeText(language, "finished") });
     }, error => this.logs.warning("notifications", describe(error)));
+  }
+
+  private readonly reviewing = new Set<Promise<unknown>>();
+  private readonly reviewBuilding = new Set<string>();
+  private trackReview<T>(work: Promise<T>) {
+    const tracked = work.catch(error => { this.logs.warning("review", describe(error)); return undefined; });
+    this.reviewing.add(tracked);
+    void tracked.finally(() => this.reviewing.delete(tracked));
+    return tracked;
+  }
+  /** Decision 0113: the review cards being built have been added or given up (a test waits for it). */
+  async reviewIdle() { while (this.reviewing.size) await Promise.allSettled([...this.reviewing]); }
+  /** Decision 0113: the card for a request, built from what git and the record of its commands say; none when nothing in a shared git repository changed, or when the request already has one. */
+  private async reviewCard(id: number, outcome: RunOutcome, request: string) {
+    const reader = this.folderChanges, commands = this.commands;
+    if (!reader || !commands || this.reviewBuilding.has(request)) return undefined;
+    this.reviewBuilding.add(request);
+    try {
+      if (await this.profile.reviewCardEntry(id, request) !== null) return undefined;
+      const snapshot = await reader.snapshot(id);
+      if (!snapshot) return undefined;
+      const { repos, ...numbers } = snapshot;
+      const card: ReviewCard = { request, at: Date.now(), outcome: outcome.outcome === "completed" ? "completed" : outcome.stopped || outcome.paused ? "stopped" : "failed", repos, ...numbers, ran: commands.summary(id, request) };
+      await this.profile.reviewCard(id, card);
+      return card;
+    } finally { this.reviewBuilding.delete(request); }
   }
 
   /** Decision 0100: what a request the person made may use before it pauses: the person's hour (a test sets the time and the steps by hand), and five steps a minute of it. */

@@ -24,6 +24,8 @@ const active = (state: CommandState) => state === "waiting" || state === "queued
 
 interface Held { entry: CommandEntry; path: string; chunks: Buffer[]; kept: number; total: number; text?: { output: string; cut: boolean } }
 interface Chat { request: string; held: Held[]; endedAt: number | null;
+  /** Decision 0113: how many commands the request asked for and how many of them failed or timed out, for the review card (`held` keeps only the last twenty). */
+  count: number; failed: number;
   /** Decision 0111: where each repository the request's commands ran in stood just before its first command there: a commit's hash, or "empty" for a repository with no commit yet. Memory only, as the commands are. */
   bases: Map<string, string> }
 
@@ -42,8 +44,9 @@ export class CommandLog {
   ask(chat: number, request: string, info: CommandAsk): CommandHandle {
     let state = this.chats.get(chat);
     // The next request's first command replaces what the last one ran.
-    if (!state || state.request !== request) state = { request, held: [], endedAt: null, bases: new Map() };
+    if (!state || state.request !== request) state = { request, held: [], endedAt: null, count: 0, failed: 0, bases: new Map() };
     state.endedAt = null;
+    state.count += 1;
     this.chats.delete(chat);
     this.chats.set(chat, state);
     const entry: CommandEntry = { id: crypto.randomUUID(), purpose: info.purpose, folder: info.folder, folderId: info.folderId, ...info.inside ? { inside: info.inside } : {}, command: info.command, state: "waiting",
@@ -68,6 +71,8 @@ export class CommandLog {
       ended: result => {
         if (!active(entry.state)) return;
         entry.state = result.stopped ? "stopped" : result.timedOut ? "timedOut" : result.exitCode === 0 ? "done" : "failed";
+        const live = this.chats.get(chat);
+        if (live?.held.includes(held) && (entry.state === "failed" || entry.state === "timedOut")) live.failed += 1;
         entry.endedAt = this.now();
         entry.exitCode = result.exitCode;
         if (result.signal) entry.signal = result.signal;
@@ -80,6 +85,7 @@ export class CommandLog {
       dropped: () => {
         const current = this.chats.get(chat);
         if (!current || !active(entry.state)) return;
+        if (current.held.includes(held)) current.count -= 1;
         current.held = current.held.filter(item => item !== held);
         // A chat left with nothing to show is told too, or its screens would keep the last state they read.
         if (!current.held.length) { this.chats.delete(chat); this.untell(chat); this.states += 1; this.changed(chat); } else this.tell(chat, true);
@@ -107,6 +113,14 @@ export class CommandLog {
       return { ...held.entry, output: held.text.output, cut: held.text.cut };
     });
     return { commands, running: commands.some(entry => entry.state === "running" || entry.state === "queued"), endedAt: state.endedAt, now: this.now() };
+  }
+
+  /** Decision 0113: what the request's commands came to, for the review card: how many were asked for, how many failed or timed out, and the last one. Nothing for a request that is no longer the chat's latest. */
+  summary(chat: number, request: string) {
+    const state = this.chats.get(chat);
+    if (!state || state.request !== request) return { total: 0, failed: 0 };
+    const last = state.held.at(-1)?.entry;
+    return { total: state.count, failed: state.failed, ...last ? { last: { purpose: last.purpose, state: last.state, ...last.exitCode !== undefined ? { exitCode: last.exitCode } : {} } } : {} };
   }
 
   forget(chat: number) { this.chats.delete(chat); this.untell(chat); }

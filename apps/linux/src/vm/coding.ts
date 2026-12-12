@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { OxError, type FunctionCall, type FunctionHandler } from "@openox/agent/linux";
+import { OxError, type FunctionCall, type FunctionHandler, type ReviewRepo } from "@openox/agent/linux";
 import type { FolderGrant } from "./folders";
 import type { VMContext } from "./context";
 import type { CommandLog } from "../command-log";
@@ -342,7 +342,16 @@ export interface ChangesReader {
   list(chat: number): Promise<{ now: number; folders: FolderChanges[] }>;
   /** `options` (decision 0111): the repository inside the share and the group the file is in. */
   diff(chat: number, folder: string, path: string, options?: { inside?: string; scope?: string }): Promise<{ path: string; binary: boolean; cut: boolean; text: string }>;
+  /** Decision 0113: where each repository the latest request's commands ran in stood when it began and stands now, and what that comes to, for the review card; nothing when there is nothing to review. */
+  snapshot(chat: number): Promise<ReviewSnapshot | undefined>;
+  /** Decision 0113: the changes a review card keeps: what its request committed (range "request") or what the branch holds since it left the default branch (range "branch"), and the files not committed now. */
+  review(repos: ReviewRepo[], range: ReviewRange): Promise<ReviewChanges>;
+  /** Decision 0113: one file's diff of a review card, in the group and the range it is in. */
+  reviewDiff(repos: ReviewRepo[], folder: string, path: string, options: { inside?: string; scope?: string; range?: ReviewRange }): Promise<{ path: string; binary: boolean; cut: boolean; text: string }>;
 }
+export type ReviewRange = "request" | "branch";
+export interface ReviewSnapshot { repos: ReviewRepo[]; commits: number; files: number; added: number; deleted: number; uncommitted: number }
+export interface ReviewChanges { now: number; canBranch: boolean; folders: FolderChanges[] }
 
 const knob = (name: string, fallback: number) => { const value = Number(process.env[name]); return Number.isFinite(value) && value > 0 ? value : fallback; };
 /** Text and not a terminal: the control characters other than the new line and the tab are left out. */
@@ -602,19 +611,19 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
   /** Decision 0111: the commits since the request's baseline and the files that differ between the baseline and HEAD, read once for each HEAD (tree against tree: no filter runs and nothing is written). The baseline is a hash
    * the Host read, or "empty" for a repository that had no commit; it goes into the command text because nothing else can be in it. */
   const groups = new Map<string, CommittedChanges>();
-  async function committedGroup(root: string, base: string, head: string, neutral: Record<string, string>): Promise<CommittedChanges | undefined> {
+  async function committedGroup(root: string, base: string, head: string, neutral: Record<string, string>, tip = "HEAD"): Promise<CommittedChanges | undefined> {
     if (head === base) return undefined;
-    const key = `${root}\0${base}\0${head}`, held = groups.get(key);
+    const key = `${root}\0${base}\0${head}\0${tip}`, held = groups.get(key);
     if (held) return held;
-    const state = limits(), tree = base === "empty" ? emptyTree : base, range = base === "empty" ? "HEAD" : `${base}..HEAD`, common = "--no-ext-diff --no-textconv";
+    const state = limits(), tree = base === "empty" ? emptyTree : base, range = base === "empty" ? tip : `${base}..${tip}`, common = "--no-ext-diff --no-textconv";
     const failure = (error: "timedOut" | "failed"): CommittedChanges => ({ commits: [], moreCommits: 0, files: [], more: 0, error });
     const count = await git(root, `rev-list --count ${range} --`, 32, neutral);
     if (count.timedOut) return failure("timedOut");
     const total = Number(count.output.trim());
     if (count.exitCode !== 0 || !Number.isInteger(total)) return failure("failed");
     const history = await git(root, `log --no-show-signature --format=%h%x1f%s -z --max-count=${commitLimit} ${range} --`, state.listing, neutral);
-    const names = await git(root, `diff-tree -r ${common} --name-status -z -M ${tree} HEAD --`, state.listing, neutral);
-    const numbers = await git(root, `diff-tree -r ${common} --numstat -z -M ${tree} HEAD --`, state.listing, neutral);
+    const names = await git(root, `diff-tree -r ${common} --name-status -z -M ${tree} ${tip} --`, state.listing, neutral);
+    const numbers = await git(root, `diff-tree -r ${common} --numstat -z -M ${tree} ${tip} --`, state.listing, neutral);
     if ([history, names, numbers].some(run => run.timedOut)) return failure("timedOut");
     if ([history, names, numbers].some(run => !run.truncated && run.exitCode !== 0)) return failure("failed");
     const counted = parseNumstat(numbers.output);
@@ -663,6 +672,37 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
     if (!held || held.until !== Infinity) return begin();
     slot.next = held.promise.then(() => undefined, () => undefined).then(begin);
     return slot.next;
+  };
+
+  const hash = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+  const baseOk = (value: string) => value === "empty" || hash.test(value);
+  /** Decision 0113: where the branch the repository is on left the default branch (main, else master): none on the default branch itself, on a branch with nothing of its own, or when git cannot say. */
+  const branchBase = async (root: string, reading: Reading) => {
+    const branch = reading.changes.branch;
+    if (!branch || !reading.head) return undefined;
+    for (const name of ["main", "master"]) {
+      if (name === branch) return undefined;
+      if ((await git(root, `rev-parse --verify --quiet refs/heads/${name}`, 128, reading.neutral)).exitCode !== 0) continue;
+      const base = await git(root, `merge-base ${name} HEAD`, 128, reading.neutral);
+      const found = base.exitCode === 0 ? base.output.trim() : "";
+      return hash.test(found) && found !== reading.head ? found : undefined;
+    }
+    return undefined;
+  };
+  /** The diff of a file that git lists as not committed. Only what git itself listed: the path is looked up, never trusted. */
+  const uncommittedDiff = async (folder: string, listed: FolderChanges, neutral: Record<string, string>, path: string) => {
+    const file = path && !path.includes("\0") && listed.git ? listed.files.find(item => item.path === path) : undefined;
+    if (!file) throw new HTTPError(404, "That file isn't among the changes");
+    if (file.binary) return { path, binary: true, cut: false, text: "" };
+    // A repository inside the folder is one entry that ends with a slash: it is not a file to read.
+    if (path.endsWith("/")) return { path, binary: false, cut: false, text: "" };
+    const state = limits(), common = "--no-ext-diff --no-textconv --no-color -U3";
+    const untracked = file.status === "untracked" || (await git(folder, "rev-parse --verify --quiet HEAD", 128)).exitCode !== 0;
+    // `git diff --no-index` reads a bare "-" as the standard input, `--` or not: as a path it is "./-".
+    const operand = untracked && path === "-" ? "./-" : path;
+    const result = await git(folder, untracked ? `diff --no-index ${common} -- /dev/null "$OX_CHANGE_PATH"` : `diff-index -p ${common} -M HEAD -- "$OX_CHANGE_PATH"${file.from ? ' "$OX_CHANGE_FROM"' : ""}`,
+      state.bytes, { ...neutral, OX_CHANGE_PATH: operand, ...file.from ? { OX_CHANGE_FROM: file.from } : {} });
+    return shaped(result, path);
   };
 
   return {
@@ -726,18 +766,67 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
         folder = (await share(known.id, known.path)).folder;
         ({ changes: listed, neutral } = await read(known.id, known.path));
       }
-      // Only what git itself listed: the path is looked up, never trusted.
-      const file = path && !path.includes("\0") && listed.git ? listed.files.find(item => item.path === path) : undefined;
+      return uncommittedDiff(folder, listed, neutral, path);
+    },
+    async snapshot(chat) {
+      const found: ReviewRepo[] = [];
+      let commits = 0, files = 0, added = 0, deleted = 0, uncommitted = 0;
+      for (const repo of (await repositories(chat)).filter(item => item.ok)) {
+        const reading = await read(repo.id, repo.place, repo.rel).catch(() => undefined);
+        if (!reading || !reading.changes.git || reading.changes.error || reading.head === undefined) continue;
+        const base = baselineOf(chat, repo), head = reading.head;
+        const group = base && head ? await committedGroup(repo.root, base, head, reading.neutral).catch(() => undefined) : undefined;
+        const counted = group && !group.error ? group : undefined, left = reading.changes.files.length + reading.changes.more;
+        if (!counted && !left) continue;
+        found.push({ id: repo.id, folder: repo.name, place: repo.place, ...repo.rel ? { inside: repo.rel } : {}, ...reading.changes.branch !== undefined ? { branch: reading.changes.branch } : {}, base: base ?? "", head: head || null });
+        if (counted) {
+          commits += counted.commits.length + counted.moreCommits;
+          files += new Set(counted.files.map(file => file.path)).size + counted.more;
+          for (const file of counted.files) { added += file.added ?? 0; deleted += file.deleted ?? 0; }
+        }
+        uncommitted += left;
+      }
+      return found.length ? { repos: found, commits, files, added, deleted, uncommitted } : undefined;
+    },
+    async review(repos, range) {
+      const folders: FolderChanges[] = [];
+      let canBranch = false;
+      for (const repo of repos) {
+        const shared = await share(repo.id, repo.place).catch(() => undefined);
+        if (!shared) continue;
+        const rel = repo.inside ?? "", where = await repoOf(shared.folder, rel);
+        if (!where.ok || where.rel !== rel) { folders.push({ id: repo.id, folder: repo.folder, ...rel ? { inside: rel } : {}, git: false, files: [], more: 0 }); continue; }
+        const reading = await read(repo.id, repo.place, rel).catch(() => undefined);
+        if (!reading) continue;
+        const root = rel ? join(shared.folder, rel) : shared.folder, branched = await branchBase(root, reading);
+        if (branched) canBranch = true;
+        const kept = repo.head !== null && baseOk(repo.base) && hash.test(repo.head) && repo.base !== repo.head;
+        const committed = range === "branch" && branched ? await committedGroup(root, branched, reading.head!, reading.neutral).catch(() => undefined)
+          : kept ? await committedGroup(root, repo.base, repo.head!, reading.neutral, repo.head!).catch(() => undefined) : undefined;
+        folders.push({ ...reading.changes, ...committed ? { committed } : {} });
+      }
+      if (repos.length && !folders.length) throw new HTTPError(404, "These folders aren't shared any more");
+      return { now: Date.now(), canBranch, folders };
+    },
+    async reviewDiff(repos, folderID, path, options) {
+      const repo = repos.find(item => item.id === folderID && (item.inside ?? "") === (options.inside ?? ""));
+      if (!repo) throw new HTTPError(404, "That folder isn't in this review");
+      const scope = options.scope ?? "uncommitted";
+      if (scope !== "uncommitted" && scope !== "committed") throw new HTTPError(404, "That file isn't among the changes");
+      const { folder } = await share(repo.id, repo.place);
+      const rel = repo.inside ?? "", where = await repoOf(folder, rel);
+      if (!where.ok || where.rel !== rel) throw new HTTPError(404, "That folder isn't in this review");
+      const root = rel ? join(folder, rel) : folder, reading = await read(repo.id, repo.place, rel);
+      if (scope === "uncommitted") return uncommittedDiff(root, reading.changes, reading.neutral, path);
+      const branched = options.range === "branch" ? await branchBase(root, reading) : undefined;
+      const base = branched ?? repo.base, end = branched ? reading.head : repo.head, tip = branched ? "HEAD" : end ?? "";
+      const known = !!end && baseOk(base) && hash.test(end) && base !== end;
+      const group = known ? await committedGroup(root, base, end, reading.neutral, tip) : undefined;
+      const file = known && path && !path.includes("\0") ? group?.files.find(item => item.path === path) : undefined;
       if (!file) throw new HTTPError(404, "That file isn't among the changes");
       if (file.binary) return { path, binary: true, cut: false, text: "" };
-      // A repository inside the folder is one entry that ends with a slash: it is not a file to read.
-      if (path.endsWith("/")) return { path, binary: false, cut: false, text: "" };
-      const state = limits(), common = "--no-ext-diff --no-textconv --no-color -U3";
-      const untracked = file.status === "untracked" || (await git(folder, "rev-parse --verify --quiet HEAD", 128)).exitCode !== 0;
-      // `git diff --no-index` reads a bare "-" as the standard input, `--` or not: as a path it is "./-".
-      const operand = untracked && path === "-" ? "./-" : path;
-      const result = await git(folder, untracked ? `diff --no-index ${common} -- /dev/null "$OX_CHANGE_PATH"` : `diff-index -p ${common} -M HEAD -- "$OX_CHANGE_PATH"${file.from ? ' "$OX_CHANGE_FROM"' : ""}`,
-        state.bytes, { ...neutral, OX_CHANGE_PATH: operand, ...file.from ? { OX_CHANGE_FROM: file.from } : {} });
+      const result = await git(root, `diff-tree -p --no-ext-diff --no-textconv --no-color -U3 -M ${base === "empty" ? emptyTree : base} ${tip} -- "$OX_CHANGE_PATH"${file.from ? ' "$OX_CHANGE_FROM"' : ""}`,
+        limits().bytes, { ...reading.neutral, OX_CHANGE_PATH: path, ...file.from ? { OX_CHANGE_FROM: file.from } : {} });
       return shaped(result, path);
     },
   };

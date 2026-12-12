@@ -34,7 +34,7 @@ import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PhoneCard, type SkillNote, type Step } from "./transcript";
+import { assistantError, assistantSeed, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PhoneCard, type ReviewAnswer, type ReviewCard, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, HistorySkills, type AttachedSkill } from "./history-skills";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { InboxStore } from "./inbox";
@@ -2193,6 +2193,44 @@ export class LinuxProfile {
   async combineCardEntry(id: number, importId: string, kind: "card" | "undone" = "card") {
     const found = (await this.entries(this.reference(id), 2_000)).find(record => combineCardOf(record)?.[kind]?.import === importId);
     return found ? found.id as number : null;
+  }
+
+  /** Decision 0113: a finished request's review card, a Host card appended in a commit after the reply. Returns its entry. */
+  async reviewCard(id: number, card: ReviewCard) {
+    const conversation = await this.handle(id);
+    let entry = 0;
+    await conversation.commit(async tx => { entry = (await tx.appendEntry(id as ConversationId, { kind: reviewCardKind, data: { card: structuredClone(card) as never } })).id as number; }, context);
+    this.changed(id);
+    return entry;
+  }
+
+  /** Decision 0113: the review cards of a chat, oldest first, each with the answer the person gave it. */
+  async reviewCards(id: number) {
+    const found = (await this.entries(this.reference(id), 2_000)).flatMap(record => { const parts = reviewCardOf(record); return parts ? [{ entry: record.id as number, ...parts }] : []; });
+    return found.flatMap(item => item.card ? [{ entry: item.entry, card: item.card, answer: found.filter(other => other.answer?.of === item.entry).at(-1)?.answer }] : []);
+  }
+
+  /** Decision 0113: the entry of the card a request already added to the chat (a step cut off by a restart, or the same end told twice, finds it rather than adding a second). */
+  async reviewCardEntry(id: number, request: string) {
+    return (await this.reviewCards(id)).find(item => item.card.request === request)?.entry ?? null;
+  }
+
+  private readonly answering = new Map<number, Promise<unknown>>();
+  /** Decision 0113: the person's answer to a card, once: one at a time for a chat, so that two answers do not both find it open. */
+  async reviewAnswer(id: number, of: number, fields: Omit<ReviewAnswer, "of" | "at">) {
+    const run = async () => {
+      const found = (await this.reviewCards(id)).find(item => item.entry === of);
+      if (!found) return { state: "missing" as const };
+      if (found.answer) return { state: "answered" as const, answer: found.answer };
+      const answer: ReviewAnswer = { of, at: Date.now(), ...fields };
+      const conversation = await this.handle(id);
+      await conversation.commit(async tx => { await tx.appendEntry(id as ConversationId, { kind: reviewCardKind, data: { answer: structuredClone(answer) as never } }); }, context);
+      this.changed(id);
+      return { state: "recorded" as const, answer };
+    };
+    const next = (this.answering.get(id) ?? Promise.resolve()).then(run, run);
+    this.answering.set(id, next.catch(() => undefined));
+    return next;
   }
 
   /** Decision 0083: which of these chats are still there (not removed, or kept hidden for a chat forked from it), in one read of the catalog. */

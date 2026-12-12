@@ -7,6 +7,7 @@ export * from "./vm";
 export { userInput, assistantError } from "./transcript";
 export { type PhoneCard, type PhoneCardAction } from "./transcript";
 export { combineCardKind, combineCardOf, type CombineCard, type CombineUndone } from "./transcript";
+export { reviewCardKind, reviewCardOf, type ReviewAnswer, type ReviewCard, type ReviewCommand, type ReviewRepo, type ReviewVerdict } from "./transcript";
 export { phoneKinds, type PhoneKind } from "./phone-contracts";
 export { continuationPrompt, defaultSoul, evidenceReply, isEvidenceModelMessage } from "./evidence";
 export type { TranscriptMessage } from "./transcript";

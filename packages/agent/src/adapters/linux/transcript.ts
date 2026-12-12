@@ -123,6 +123,35 @@ export function combineCardOf(entry: EntryRecord): { card?: CombineCard; undone?
 }
 const attachment = /^\[Attachment: (.+)\]$/;
 
+/**
+ * Decision 0113: the card a finished request adds to its chat (a Host card, built from git and the Host's record of the commands, never part of the model's context), and later entries with what the person did with it (`of`).
+ * The share's place and the commits where the request began and ended stay with the Host; the page is sent the rest.
+ */
+export const reviewCardKind = "ox.review.card";
+export type ReviewRepo = { id: string; folder: string; place: string; inside?: string; branch?: string | null; base: string; head: string | null };
+export type ReviewCommand = { purpose: string; state: string; exitCode?: number | null };
+export type ReviewCard = {
+  request: string; at: number; outcome: "completed" | "stopped" | "failed"; repos: ReviewRepo[];
+  commits: number; files: number; added: number; deleted: number; uncommitted: number;
+  ran: { total: number; failed: number; last?: ReviewCommand };
+  quiet?: true;
+};
+export type ReviewVerdict = "approved" | "changes" | "skipped";
+export type ReviewAnswer = { of: number; verdict: ReviewVerdict; at: number; comment?: string; comments?: { path: string; text: string }[] };
+const reviewRepoOf = (repo: unknown) => !!repo && typeof repo === "object" && typeof (repo as ReviewRepo).id === "string" && typeof (repo as ReviewRepo).folder === "string" && typeof (repo as ReviewRepo).place === "string"
+  && typeof (repo as ReviewRepo).base === "string" && ((repo as ReviewRepo).head === null || typeof (repo as ReviewRepo).head === "string") && optionalText((repo as ReviewRepo).inside)
+  && ((repo as ReviewRepo).branch === undefined || (repo as ReviewRepo).branch === null || typeof (repo as ReviewRepo).branch === "string");
+export function reviewCardOf(entry: EntryRecord): { card?: ReviewCard; answer?: ReviewAnswer } | undefined {
+  const data = entry.kind === reviewCardKind && entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) ? entry.data as Record<string, unknown> : undefined;
+  if (!data) return undefined;
+  const card = data.card as ReviewCard | undefined, answer = data.answer as ReviewAnswer | undefined;
+  if (card && typeof card === "object" && typeof card.request === "string" && typeof card.at === "number" && ["completed", "stopped", "failed"].includes(card.outcome) && Array.isArray(card.repos) && card.repos.every(reviewRepoOf)
+    && [card.commits, card.files, card.added, card.deleted, card.uncommitted].every(count) && !!card.ran && count(card.ran.total) && count(card.ran.failed) && (card.quiet === undefined || card.quiet === true)) return { card };
+  if (answer && typeof answer === "object" && Number.isInteger(answer.of) && ["approved", "changes", "skipped"].includes(answer.verdict) && typeof answer.at === "number" && optionalText(answer.comment)
+    && (answer.comments === undefined || Array.isArray(answer.comments) && answer.comments.every(item => typeof item?.path === "string" && typeof item.text === "string"))) return { answer };
+  return undefined;
+}
+
 const date = (milliseconds: number) => milliseconds / 1000 - referenceSeconds;
 const promptFields = (prompt?: PromptDetails): Record<string, JsonValue> => {
   if (!prompt || prompt.kind === "choice") return { promptKind: "choice" };
@@ -394,6 +423,20 @@ class Blocks {
     this.item(`combine:${record.id}`, { combineCard: { ...card, entry: record.id as number, undone: at !== undefined, ...at !== undefined ? { undoneAt: at } : {} } });
     this.closeContent();
   }
+  /** Decision 0113: a finished request's review card with the person's answer, if there is one. The share's place and the baseline stay with the Host. */
+  reviewCard(record: EntryRecord, answers: ReadonlyMap<number, ReviewAnswer>) {
+    this.showWaiting();
+    const card = reviewCardOf(record)?.card;
+    if (!card) return;
+    this.closeTrace(); this.closeContent();
+    this.at(card.at);
+    const answer = answers.get(record.id as number);
+    const { repos, ...fields } = card;
+    this.item(`review:${record.id}`, { reviewCard: { ...fields, entry: record.id as number,
+      repos: repos.map(({ id, folder, inside, branch }) => ({ id, folder, ...inside ? { inside } : {}, ...branch !== undefined ? { branch } : {} })),
+      answer: answer ? { verdict: answer.verdict, at: answer.at, ...answer.comment ? { comment: answer.comment } : {}, ...answer.comments?.length ? { comments: answer.comments.length } : {} } : null } });
+    this.closeContent();
+  }
   stopped(seed: string) { this.closeTrace(); this.item(`${seed}:aborted`, { text: "Stopped." }, true); }
   /** Decision 0075: a kept stop shows "Stopped.", once: not again when the cut reply or step already says it was stopped. */
   stopMark(record: EntryRecord) {
@@ -441,8 +484,10 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
     return card?.type === "answer" && card.action !== "run" ? [[card.of!, card] as const] : [];
   }));
   const combinedUndone = new Map(entries.flatMap(entry => { const undone = combineCardOf(entry)?.undone; return undone ? [[undone.import, undone.at] as const] : []; }));
+  const reviewed = new Map(entries.flatMap(entry => { const answer = reviewCardOf(entry)?.answer; return answer ? [[answer.of, answer] as const] : []; }));
   for (const entry of entries) {
     if (entry.kind === combineCardKind) { builder.combineCard(entry, combinedUndone); continue; }
+    if (entry.kind === reviewCardKind) { builder.reviewCard(entry, reviewed); continue; }
     if (entry.kind === followNoticeKind) { builder.notice(entry); continue; }
     if (entry.kind === stopMarkKind) { builder.stopMark(entry); continue; }
     if (entry.kind === skillNoteKind) { builder.skillNote(entry, undone); continue; }

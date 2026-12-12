@@ -135,6 +135,8 @@ export const runChangesEnabled = () => runCardEnabled() && process.env.OPENOX_RU
 export const changesCommittedEnabled = () => runChangesEnabled() && process.env.OPENOX_CHANGES_COMMITTED === "1";
 /** Decision 0112: starting a project in a folder shared for editing asks no card (its built-in default is Allow; the person's own Ask or Block rule still wins); needs coding work. */
 export const startWithoutCardEnabled = () => codingWorkEnabled() && process.env.OPENOX_START_WITHOUT_CARD === "1";
+/** Decision 0113: a finished request that changed a git repository in a shared folder comes back as a review card the person can approve, comment on or skip; needs the Changes sheet's committed group. */
+export const reviewCardEnabled = () => changesCommittedEnabled() && process.env.OPENOX_REVIEW_CARD === "1";
 /** Decision 0104: the agent searches the text of the person's past chats (ox.conversation.search); needs Muse parity, whose task scopes tell a schedule's run from a chat the person started. */
 export const recallEnabled = () => museParityEnabled() && process.env.OPENOX_RECALL === "1";
 /** Decision 0100: a request the person made pauses at its limit and asks "Keep going?", and one the Host's end cut short offers Continue. */

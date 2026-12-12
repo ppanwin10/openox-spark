@@ -16,7 +16,8 @@ import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { remoteAccessEnabled } from "./config";
-import { changesCommittedEnabled, runChangesEnabled } from "./config";
+import { changesCommittedEnabled, reviewCardEnabled, runChangesEnabled } from "./config";
+import { reviewFileComments, reviewLimits, reviewMessage } from "./review";
 import { fastOpenEnabled, offlineEditsEnabled } from "./config";
 import { readRegistration, type NativePush } from "./native-push";
 import { framePolicy, pagePolicy, preparePage, unavailablePage, type Unavailable } from "./file-page";
@@ -299,7 +300,7 @@ async function settingsBody(host: Host) {
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
       ...(combineEnabled() ? { combine: true } : {}),
-      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}) } } : {}),
+      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
@@ -395,6 +396,48 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     // Decision 0111 (OPENOX_CHANGES_COMMITTED): the repository inside the share and the group the file is in; without the gate the parameters are not read.
     const repository = changesCommittedEnabled() ? { inside: url.searchParams.get("inside") ?? "", scope: url.searchParams.get("scope") ?? "uncommitted" } : undefined;
     return json(await host.folderChanges.diff(id, url.searchParams.get("folder") ?? "", url.searchParams.get("path") ?? "", repository));
+  }
+  // Decision 0113 (OPENOX_REVIEW_CARD): the changes a review card keeps, read when asked and kept nowhere. A card that is not this chat's is not found.
+  if (action === "review" && reviewCardEnabled() && method === "GET" && host.commands && host.folderChanges && /^[1-9]\d*$/.test(parts[2] ?? "")
+    && (parts.length === 4 && parts[3] === "changes" || parts.length === 5 && parts[3] === "changes" && parts[4] === "diff")) {
+    await host.profile.summary(id);
+    const found = (await host.profile.reviewCards(id)).find(item => item.entry === Number(parts[2]));
+    if (!found) throw new HTTPError(404, "That review isn't in this chat");
+    const range = url.searchParams.get("range") ?? "request";
+    if (range !== "request" && range !== "branch") throw new HTTPError(400, "Choose the range request or branch");
+    if (parts.length === 4) return json(await host.folderChanges.review(found.card.repos, range));
+    return json(await host.folderChanges.reviewDiff(found.card.repos, url.searchParams.get("folder") ?? "", url.searchParams.get("path") ?? "", { inside: url.searchParams.get("inside") ?? "", scope: url.searchParams.get("scope") ?? "uncommitted", range }));
+  }
+  // Decision 0113: the person's answer to a review card, once: Approve (a comment stays on the card), Request changes (the comments go to the chat as the person's message) or Skip.
+  if (action === "review" && reviewCardEnabled() && method === "POST" && parts.length === 3 && /^[1-9]\d*$/.test(parts[2] ?? "") && host.commands) {
+    await host.profile.summary(id);
+    const body = await payload<{ verdict?: unknown; comment?: unknown; comments?: unknown }>(request, 64 * 1024);
+    const verdict = body.verdict;
+    if (verdict !== "approved" && verdict !== "changes" && verdict !== "skipped") throw new HTTPError(400, "Choose approved, changes or skipped");
+    if (body.comment !== undefined && typeof body.comment !== "string") throw new HTTPError(400, "A comment is text");
+    const comment = typeof body.comment === "string" ? body.comment.trim() : "";
+    if (comment.length > reviewLimits.comment) throw new HTTPError(413, "A comment is limited to 4,000 characters");
+    const comments = reviewFileComments(body.comments);
+    if (verdict === "changes" && !comment && !comments.length) throw new HTTPError(400, "Say what should change");
+    const entry = Number(parts[2]);
+    const found = (await host.profile.reviewCards(id)).find(item => item.entry === entry);
+    if (!found) throw new HTTPError(404, "That review isn't in this chat");
+    if (found.answer) throw new HTTPError(409, "This review was answered already");
+    if (verdict === "changes" && host.profile.busy(id)) throw new HTTPError(409, "This conversation is still working");
+    const kept = verdict === "skipped" ? {} : { ...comment ? { comment } : {}, ...verdict === "changes" && comments.length ? { comments } : {} };
+    const recorded = await host.profile.reviewAnswer(id, entry, { verdict, ...kept });
+    if (recorded.state !== "recorded") throw new HTTPError(recorded.state === "missing" ? 404 : 409, recorded.state === "missing" ? "That review isn't in this chat" : "This review was answered already");
+    if (verdict === "changes") {
+      const text = reviewMessage(found.card, comment, comments);
+      await host.profile.ready(id);
+      if (!relayed) host.relayChats.delete(id);
+      host.logs.info("conversation", `review changes conversation=${id} characters=${text.length} files=${comments.length}`);
+      host.submit(id, text, [], undefined, undefined, undefined, undefined, clientTimeZone(request)).then(result => {
+        if (result.outcome === "failed") host.logs.warning("conversation", `run failed conversation=${id}: ${result.error}`);
+      }, error => host.logs.error("conversation", `run error conversation=${id}: ${error instanceof Error ? error.message : String(error)}`));
+    }
+    const { at, comment: said, comments: filed } = recorded.answer;
+    return json({ answer: { verdict, at, ...said ? { comment: said } : {}, ...filed?.length ? { comments: filed.length } : {} } });
   }
   if (!action) {
     if (method === "GET") {

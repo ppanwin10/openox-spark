@@ -33,6 +33,12 @@ const texts: Record<NoticeLanguage, Record<NoticeText, string> & { attention(nam
     attention: name => `“${name}”需要你处理` },
 };
 export const noticeText = (language: NoticeLanguage, key: NoticeText) => texts[language][key];
+/** Decision 0113: what a finished request's notice says once its review card was added: what changed, and that it is ready to review. */
+export const reviewNotice = (language: NoticeLanguage, name: string, files: number, uncommitted: number) => {
+  const count = files > 0 ? files : uncommitted, plural = count === 1 ? "" : "s";
+  if (language === "zh-Hans") return files > 0 ? `${name}：${count} 个文件有更改，等你审阅` : `${name}：${count} 个文件还没提交，等你审阅`;
+  return files > 0 ? `${name}: ${count} file${plural} changed, ready to review` : `${name}: ${count} file${plural} not committed, ready to review`;
+};
 export const attentionTitle = (language: NoticeLanguage, name: string) => texts[language].attention(name);
 
 const services = [/^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /^web\.push\.apple\.com$/, /(^|\.)notify\.windows\.com$/];
