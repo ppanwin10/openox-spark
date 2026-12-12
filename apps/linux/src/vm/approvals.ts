@@ -87,7 +87,7 @@ const functionLabels: Record<string, string> = {
   "ox.identity.get": "Read Agent identity", "ox.identity.update": "Change Agent identity", "ox.identity.setSoul": "Save Agent guidance",
   "ox.memory.propose": "Save a memory suggestion", "ox.skill.propose": "Save a Skill suggestion",
   "ox.conversation.delete": "Delete Conversation", "ox.skill.delete": "Delete a skill", "ox.provider.generate": "Run a model", "ox.provider.delete": "Delete a model provider",
-  "ox.code.run": "Run a command in a shared folder", "ox.code.network": "Use the internet for a command",
+  "ox.code.run": "Run a command in a shared folder", "ox.code.network": "Use the internet for a command", "ox.code.start": "Start a project in a shared folder",
 };
 const stores = new Map<string, Approvals>();
 
@@ -95,7 +95,7 @@ export function builtInActions() {
   const asked = Object.entries(functionLabels).filter(([id]) => (!["ox.plan.capture", "ox.todo.preferences"].includes(id) || proactiveAgentEnabled())
     && ((!id.startsWith("ox.todo.") && !id.startsWith("ox.watch.")
     && !["ox.memory.propose", "ox.skill.propose"].includes(id)) || personalAgentEnabled()) && (!/^ox\.(goal|library|space|feed|idea|identity|network)\./.test(id) || museParityEnabled())
-    && (!id.startsWith("ox.code.") || codingWorkEnabled() && id === "ox.code.run"))
+    && (!id.startsWith("ox.code.") || codingWorkEnabled() && (id === "ox.code.run" || id === "ox.code.start")))
     .map(([id, label]) => ({ id, label, default: "ask" as Policy }));
   const known = [...builtIn].filter(id => !(id in functionLabels) && (id !== "ox.conversation.search" || recallEnabled())).map(id => ({ id, label: labels[id] ?? id, default: defaultPolicy(id) }));
   return [...asked, ...known].map(action => ({ ...action, group: action.id.split(".")[1] ?? "app" }));

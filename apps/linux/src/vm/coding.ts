@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { OxError, type FunctionCall, type FunctionHandler } from "@openox/agent/linux";
@@ -303,6 +303,22 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
         } catch (error) { card?.dropped(); throw error; }
       }));
     },
+    "ox.code.start": async call => {
+      await allowed(call);
+      const name = String(call.args.name);
+      checkProjectName(name);
+      // Asked like a command, one at a time in the chat; the share and the place are looked at again after the card, which can take a long time.
+      return call.untimed(() => chat(call.conversationId, async () => {
+        const { grant, folder } = await allowed(call);
+        await freeName(folder, name);
+        await approvals.require(call, { action: "ox.code.start", title: "Start a project", args: { purpose: call.args.purpose, folder: grant.name, name },
+          disclosure: `This makes a new folder, ${name}, in ${oneLine(grant.name)}, with a git repository of its own and a branch, ox/${name}, for the agent's work. Nothing else is changed.` });
+        const { folder: now } = await allowed(call);
+        const made = await startProject({ folder: now, name, home, recheck: async () => (await allowed(call)).folder });
+        context.logs.info("code", `start folder=${grant.id}`);
+        return { path: made.path, display: made.path.startsWith(`${home}/`) ? `~${made.path.slice(home.length)}` : made.path, folder: grant.id, cwd: name, branch: made.branch };
+      }));
+    },
   }, close: async () => { await Promise.all([...running].map(controller => controller.killNow())); },
   ...log && runChangesEnabled() ? { changes: changesReader(grants, home, dataRoot, log) } : {} };
 }
@@ -332,6 +348,58 @@ const commandPreview = (command: string) => {
   const left = lines.length - shown.length;
   return [`$ ${shown[0]}`, ...shown.slice(1).map(line => `> ${line}`), ...left > 0 ? [`… +${left} ${left === 1 ? "line" : "lines"}`] : []].join("\n");
 };
+/** Decision 0110: a project's name is one folder's name: letters, digits, dots, underscores and hyphens, never beginning with a dot or a hyphen, never holding "..", never ending in a dot, ".lock" (the rules of the branch ox/{name})
+ * or ".git" (the sandbox guards paths ending in `.git/config` and the like by name, so a project called `app.git` could never have a `config` or `hooks` folder). */
+const projectName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function checkProjectName(name: string) {
+  if (!projectName.test(name) || name.includes("..") || name.endsWith(".") || name.endsWith(".lock") || name.endsWith(".git")) throw new OxError("invalid_argument", "A project's name is letters, digits, dots, underscores and hyphens (up to 64), not beginning with a dot or a hyphen and not ending with a dot, .lock or .git.", "Choose another name.");
+}
+async function freeName(folder: string, name: string) {
+  if (await lstat(join(folder, name)).then(() => true, () => false)) throw new OxError("conflict", `Something called ${name} is already in that folder.`, "Choose another name; nothing was changed.");
+}
+
+/** Decision 0110: a new folder holding a git repository that the Host makes, because a command cannot (the sandbox refuses a new `.git`). Git runs in a staging folder of the Host's own in the temporary folders,
+ * which commands cannot see, with nothing of the person's or the agent's configuration in its way (no global or system configuration, no template and so no hooks, no signing); the folder moves into place
+ * once the place has been looked at again, and whatever goes wrong leaves nothing behind. */
+export async function startProject(options: { folder: string; name: string; home: string;
+  /** The Host's own check just before the move: Stop, a share taken away or made read-only while git was working; it gives the share's folder as it is now. */ recheck?: () => Promise<string>;
+  /** Test hooks: `between` runs after git is done, before the place is looked at again; `move` puts the folder in place (a rename). */ between?: () => Promise<void>; move?: typeof rename }) {
+  const { folder, name, home } = options;
+  checkProjectName(name);
+  const target = join(folder, name);
+  await freeName(folder, name);
+  const git = process.env.OX_TEST_GIT || Bun.which("git", { PATH: toolPaths(home).join(":") });
+  if (!git) throw new OxError("unavailable", "git isn't installed on this computer, so a project can't be started.", "Tell the user; do not try another way to make a repository.");
+  const stage = await mkdtemp(join(await realpath(tmpdir()), "ox-start-"));
+  try {
+    const repo = join(stage, name);
+    await mkdir(repo);
+    const env: Record<string, string> = { PATH: toolPaths(home).join(":"), HOME: stage, LANG: "C", LC_ALL: "C", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", NO_COLOR: "1",
+      GIT_AUTHOR_NAME: "OpenOx agent", GIT_AUTHOR_EMAIL: "agent@openox.local", GIT_COMMITTER_NAME: "OpenOx agent", GIT_COMMITTER_EMAIL: "agent@openox.local", ...process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {} };
+    // No hooks and no signing on any step, besides the environment above that leaves the person's configuration out.
+    const step = (...args: string[]) => new Promise<void>((done, fail) => execFile(git, ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { cwd: repo, env, timeout: 15_000, maxBuffer: 64 * 1024 },
+      error => error ? fail(new OxError("operation_failed", "git could not start the project.", "Tell the user; nothing was made.")) : done()));
+    await step("init", "-q", "--template=", "--initial-branch=main");
+    await step("commit", "-q", "--allow-empty", "-m", `Start ${name}`);
+    await step("checkout", "-q", "-b", `ox/${name}`);
+    await options.between?.();
+    if (options.recheck && await options.recheck() !== folder) throw new OxError("conflict", "The shared folder changed while the project was being made.", "Nothing was made; ask again.");
+    await freeName(folder, name);
+    try { await (options.move ?? rename)(repo, target); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw new OxError("operation_failed", "The project's folder could not be put in place.", "Tell the user; nothing was made.");
+      // The folder is on another drive than the Host's temporary folders: it is copied into a new folder (nothing in the way is followed or merged into), which is taken out again if the copy fails.
+      let made = false;
+      try { await mkdir(target); made = true; await cp(repo, target, { recursive: true, force: false, preserveTimestamps: true }); }
+      catch {
+        if (made) await rm(target, { recursive: true, force: true }).catch(() => {});
+        throw new OxError("operation_failed", "The project's folder could not be put in place.", "Tell the user; nothing was made.");
+      }
+    }
+    return { path: target, branch: `ox/${name}` };
+  } finally { await rm(stage, { recursive: true, force: true }).catch(() => {}); }
+}
+
 /** What git's two letters for a file mean for the person, the worse one first. `A` in the second place is a file added with intent-to-add. */
 const changeOf = (index: string, tree: string): ChangeFile["status"] => {
   if (index === "?") return "untracked";

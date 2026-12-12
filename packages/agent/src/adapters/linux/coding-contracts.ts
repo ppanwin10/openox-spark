@@ -12,7 +12,7 @@ export const codingContracts = {
       + "(.git itself and its hooks, config, modules and worktrees, .gitmodules, .husky, .vscode, .env, .envrc, .npmrc, hook-runner and tool-version files); it can read only that folder, the system and the tools installed on this Mac "
       + "(not the rest of the user's home, other drives or temporary folders, and nothing of their keys or this app's own data); it cannot open apps or reach other programs; "
       + "and it cannot use the network unless you set network: true (the user is asked each time, naming the command). "
-      + "Tools that need to write elsewhere (swift build, xcodebuild, global package caches) fail; git init, git clone and git worktree are not possible; npm install needs network: true. "
+      + "Tools that need to write elsewhere (swift build, xcodebuild, global package caches) fail; git init is not possible in a command (ox.code.start begins a new project with a repository), and git clone and git worktree are not possible either; npm install needs network: true. "
       + "Commands run only in chats the user starts, not in a schedule. "
       + "The user is asked before the command runs and sees the folder and the whole command, so write the command to do one clear thing. Commits are made as \"OpenOx agent\". "
       + "Returns exitCode (null if it was stopped), stopped (the user pressed Stop, or the Host closed) or timedOut (it ran past timeoutSeconds: default 120, at most 1800) when so, durationMs, "
@@ -36,6 +36,26 @@ export const codingContracts = {
       durationMs: Type.Integer(),
       output: Type.String(),
       truncated: Type.Boolean(),
+    }, strict),
+  },
+  "ox.code.start": {
+    description: "Start a new project: make a new folder inside a folder the user shared with this Host with editing allowed, holding a git repository of its own (a command cannot make one, so the Host does) "
+      + "with an empty first commit on `main` and the branch `ox/<name>` checked out for your work: `await ox.code.start({ purpose, folder, name })`. "
+      + "`folder` is the shared folder's id, as listed by ox.fs.list on mounts/; `name` is the new folder's name: letters, digits, dots, underscores and hyphens, up to 64, not beginning with a dot or a hyphen and not ending with a dot, `.lock` or `.git`. "
+      + "The user is asked before it is made. It fails if something with that name is already there (nothing is replaced). "
+      + "Returns path (the full path on the user's computer: tell the user where the project is), display (the same with ~), folder, cwd (pass it as `cwd` to ox.code.run; write files with ox.fs.write under mounts/<folder>/<name>/) and branch. "
+      + "Only in chats the user starts, not in a schedule.",
+    inputSchema: Type.Object({
+      purpose,
+      folder: Type.String({ minLength: 1, maxLength: 80, description: "The shared folder's id (it must be shared with editing allowed)." }),
+      name: Type.String({ minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$", description: "The new project folder's name." }),
+    }, strict),
+    outputSchema: Type.Object({
+      path: Type.String(),
+      display: Type.String(),
+      folder: Type.String(),
+      cwd: Type.String(),
+      branch: Type.String(),
     }, strict),
   },
 };

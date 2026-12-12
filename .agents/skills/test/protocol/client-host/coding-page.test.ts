@@ -80,3 +80,48 @@ test("CR-21 with the coding gate off the Folders page and its picker say nothing
     expect(await page.locator("label.folder-access").nth(1).innerText()).toBe("Read and edit: it can also save new files here");
   }, { OPENOX_CODING_WORK: "0" });
 }, 120_000);
+
+test("CW-16 the page that lets the agent run commands names every device paired with this computer, in both languages, and a revoked device goes from it; with the gate off nothing is said", async () => {
+  await withFolders(async f => {
+    const listed = async () => (await f.json<{ devices: { id: string; name: string; kind: string }[] }>("/api/devices")).devices;
+    const paired = (await listed()).filter(device => device.kind !== "local").map(device => device.name);
+    const local = (await listed()).find(device => device.kind === "local")!;
+    expect(paired).toContain("QA phone");
+    const page = await open(f, 1280, {});
+    await page.getByTestId("folders-commands-devices").waitFor();
+    const said = await text(page, "folders-commands-devices");
+    expect(said).toMatch(/^Every device paired with this computer can ask your agent to run commands in these folders: /);
+    for (const name of paired) expect(said).toContain(name);
+    // The computer itself is not a device paired with it.
+    expect(said).not.toContain(local.name);
+    await shot(page, "cw-16-devices-en-1280");
+    expect(await fits(page)).toBe(true);
+    const compact = await open(f, 390, { language: "zh", dark: true, touch: true });
+    await compact.getByTestId("folders-commands-devices").waitFor();
+    const zh = await text(compact, "folders-commands-devices");
+    expect(zh).toMatch(/^与这台电脑配对的每台设备（.+）都可以让助手在这些文件夹里运行命令。$/);
+    for (const name of paired) expect(zh).toContain(name);
+    expect(zh).not.toContain("这台 Mac");
+    expect(zh).not.toMatch(/[A-Za-z]和|和[A-Za-z]/);
+    await compact.getByTestId("folders-commands-devices").scrollIntoViewIfNeeded();
+    await shot(compact, "cw-16-devices-zh-390");
+    expect(await fits(compact)).toBe(true);
+    // A device that is revoked is no longer named.
+    const phone = (await listed()).find(device => device.name === "QA phone")!;
+    expect((await f.api(`/api/devices/${phone.id}`, "DELETE")).status).toBeLessThan(300);
+    const again = await open(f, 1280, {});
+    await again.getByTestId("folders-commands-devices").waitFor();
+    expect(await text(again, "folders-commands-devices")).not.toContain("QA phone");
+    // With nothing paired but the Host's own entry, no one is named and no sentence is drawn.
+    const alone = await open(f, 1280, {});
+    await alone.route("**/api/devices", route => route.fulfill({ json: { devices: [local] } }));
+    await alone.reload();
+    await alone.getByTestId("folders-commands-note").waitFor();
+    expect(await alone.getByTestId("folders-commands-devices").count()).toBe(0);
+  }, { OPENOX_CODING_WORK: "1" });
+  await withFolders(async f => {
+    const page = await open(f, 1280, {});
+    await page.getByTestId("folders-settings").waitFor();
+    expect(await page.getByTestId("folders-commands-devices").count()).toBe(0);
+  }, {});
+}, 180_000);

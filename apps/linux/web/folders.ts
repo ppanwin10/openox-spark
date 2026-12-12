@@ -1,13 +1,15 @@
 import { api, ask, failed, menu, sheet, toast } from "./client";
 import { h, icon } from "./dom";
-import { t } from "./i18n";
+import { locale, spacedLatin, t } from "./i18n";
 
 type Folder = { id: string; name: string; display: string; access: "readOnly" | "readWrite"; mount: string; commands?: boolean };
 type Browse = { path: string; parent: string | null; folders: { name: string; path: string }[] };
 
-/** Rich pages, folder access gate: Settings → Folders, the folders on this computer the agent may read (and, if allowed, save into). With the coding gate (decision 0096) it also says where it may run commands. */
-export async function foldersSettings(options: { live(): boolean; refresh(): void }) {
+/** Rich pages, folder access gate: Settings → Folders, the folders on this computer the agent may read (and, if allowed, save into). With the coding gate (decision 0096) it also says where it may run commands,
+ * and that every device paired with this computer may ask for that (the plan's "who may ask": one Profile, so no device is left out of the sentence). */
+export async function foldersSettings(options: { live(): boolean; refresh(): void; deviceNames(): Promise<string[]> }) {
   const { folders, commands } = await api<{ folders: Folder[]; commands?: boolean }>("/api/folders");
+  const names = commands ? await options.deviceNames().catch(() => []) : [];
   if (!options.live()) return null;
   const setAccess = (folder: Folder, access: Folder["access"]) => api("/api/folders", { method: "POST", json: { path: folder.display, access } }).then(() => { toast(t("saved")); options.refresh(); }, failed);
   const row = (folder: Folder) => {
@@ -25,7 +27,8 @@ export async function foldersSettings(options: { live(): boolean; refresh(): voi
   };
   return h("div", { className: "skills-settings folders-settings", "data-testid": "folders-settings" },
     h("div", { className: "skills-head" },
-      ...commands ? [h("div", { className: "intro-group" }, h("p", { className: "settings-intro" }, t("foldersBody")), h("p", { className: "settings-intro", "data-testid": "folders-commands-note" }, t("foldersCommandsBody")))]
+      ...commands ? [h("div", { className: "intro-group" }, h("p", { className: "settings-intro" }, t("foldersBody")), h("p", { className: "settings-intro", "data-testid": "folders-commands-note" }, t("foldersCommandsBody")),
+        names.length ? h("p", { className: "settings-intro", "data-testid": "folders-commands-devices" }, spacedLatin(t("foldersCommandsDevices", { names: new Intl.ListFormat(locale === "zh-Hans" ? "zh-CN" : "en-GB", { type: "conjunction" }).format(names) }))) : null)]
         : [h("p", { className: "settings-intro" }, t("foldersBody"))],
       h("div", { className: "setting-actions" }, h("button", { type: "button", className: "button primary small", "data-testid": "folder-add", onclick: () => pickFolder(options.refresh, !!commands) }, icon("plus", 16), h("span", {}, t("folderAdd"))))),
     h("section", { className: "permission-page permission-section skills-section", "data-testid": "folders-section" }, h("h3", {}, t("foldersShared")),

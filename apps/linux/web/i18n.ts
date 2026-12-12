@@ -688,6 +688,7 @@ const en = {
   foldersShared: "Shared folders",
   foldersCommandsBody: "In a folder you allow editing, your agent can also run commands (tests, builds, git). It asks before each one and shows you the whole command. Commands run in a sandbox: they can change only that folder, can read only that folder and the tools on this Mac (not your keys or your other files), and can't use the internet unless you allow it.",
   folderCommands: "Can run commands",
+  foldersCommandsDevices: "Every device paired with this computer can ask your agent to run commands in these folders: {names}.",
   folderReadWriteCommandsHint: "Read and edit: it can also save new files here and run commands here (it asks first)",
   foldersEmpty: "No folders shared yet.",
   folderAdd: "Share a folder",
@@ -3821,6 +3822,7 @@ const zh: Strings = {
   foldersShared: "已共享的文件夹",
   foldersCommandsBody: "在你允许编辑的文件夹里，助手还可以运行命令（测试、构建、git）。每条命令运行前都会先问你，并给你看完整的命令。命令在沙盒里运行：只能改动这个文件夹，只能读取这个文件夹和这台 Mac 上的工具（读不到你的密钥和其他文件），没有你的允许也不能上网。",
   folderCommands: "可运行命令",
+  foldersCommandsDevices: "与这台电脑配对的每台设备（{names}）都可以让助手在这些文件夹里运行命令。",
   folderReadWriteCommandsHint: "可读可编辑：还可以把新文件存到这里，并在这里运行命令（运行前会先问你）",
   foldersEmpty: "还没有共享文件夹。",
   folderAdd: "共享文件夹",
@@ -6488,6 +6490,9 @@ const hostZh: Record<string, string> = {
   "Delete Conversation": "删除对话", "Delete a skill": "删除技能", "Run a model": "调用模型", "Delete a model provider": "删除模型服务商",
   "Search past chats": "搜索过往对话", "Run a command in a shared folder": "在共享文件夹中运行命令", "Use the internet for a command": "让命令使用网络",
   "This runs in {0}, in a sandbox that can only change that folder.": "在 {0} 里运行，沙盒内只能改动这个文件夹。",
+  "Start a project": "新建项目", "Start a project in a shared folder": "在共享文件夹中新建项目",
+  "This makes a new folder, {0}, in {1}, with a git repository of its own and a branch, ox/{2}, for the agent's work. Nothing else is changed.":
+    "这会在 {1} 里新建文件夹 {0}，里面带有独立的 git 仓库，以及供助手工作的分支 ox/{2}。不会改动其他任何内容。",
   "This command may use the internet and reach services on this computer (installs, downloads, git push, a local server). It still can only change {0}.":
     "这条命令可能会联网，也可能访问这台电脑上的服务（安装、下载、git push、本地服务器），但仍然只能改动 {0}。",
   "… +{0} lines": "… 另有 {0} 行", "… +1 line": "… 另有 1 行",

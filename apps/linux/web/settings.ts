@@ -1665,7 +1665,7 @@ async function services(target: HTMLElement, settings: Settings, live: () => boo
     pendingConnector = undefined;
     connectorPage = mountConnectors(target, settings, { live, heading, advanced: () => { serviceAdvanced = true; renderBody(); }, presentPage: id => host.presentPage(id), initial,
       ...(richSettings() && settings.features?.folders ? { extra: async () => {
-        const page = await foldersSettings({ live, refresh: () => connectorPage?.refresh() });
+        const page = await foldersSettings({ live, refresh: () => connectorPage?.refresh(), deviceNames: () => api<{ devices: Device[] }>("/api/devices").then(listed => listed.devices.filter(device => device.kind !== "local").map(device => device.name)) });
         return page && h("section", { className: "connector-folders", "data-testid": "connector-folders" }, h("h3", { className: "connector-section-title" }, t("foldersOnMac")), page);
       } } : {}) });
     return;
