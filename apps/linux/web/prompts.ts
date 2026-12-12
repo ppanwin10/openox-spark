@@ -31,7 +31,7 @@ function detailView(detail: string) {
   try { parsed = JSON.parse(detail); } catch {}
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Object.keys(parsed).length) return h("pre", { className: "request-detail" }, detail);
   return h("dl", { className: "request-detail fields" }, ...Object.entries(parsed as Record<string, unknown>).flatMap(([key, value]) => [
-    h("dt", {}, key), h("dd", {}, typeof value === "string" ? value : JSON.stringify(value, null, 2))]));
+    h("dt", {}, key), h("dd", key === "command" ? { className: "command" } : {}, typeof value === "string" ? value : JSON.stringify(value, null, 2))]));
 }
 
 async function respond(context: PromptContext, card: HTMLElement, body: Record<string, unknown>) {
@@ -131,6 +131,24 @@ function feedPublicationSummary(kind: PromptKind) {
 
 const sourceLine = (title: string) => title.includes(" - ") ? title.replace(" - ", " · ") : `Ox · ${title}`;
 
+const commandCards = new Set(["Run a command", "Use the internet for a command"]);
+const commandMore = /^… \+\d+ lines?$/;
+/** The Host writes a command into these cards' words as "$ first line", "> the next lines" and "… +N lines", and ends with one sentence of its own. Found there, counting
+ * back from that last line (so that nothing before it, a purpose or a name, can pass for the command), it is drawn as code between the words around it; not found, the words stay as they are. */
+function promptView(kind: PromptKind) {
+  const words = (lines: string[]) => lines.length ? [h("p", { className: "request-prompt" }, hostText(lines.join("\n")))] : [];
+  const lines = (kind.prompt ?? "").split("\n"), sentence = lines.length - 1;
+  if (!commandCards.has(kind.title ?? "") || sentence < 1) return words(lines);
+  const moreAt = commandMore.test(lines[sentence - 1]!) ? sentence - 1 : sentence;
+  let first = moreAt - 1;
+  while (first >= 0 && lines[first]!.startsWith("> ")) first--;
+  if (first < 0 || !lines[first]!.startsWith("$ ")) return words(lines);
+  const code = lines.slice(first, moreAt).map(line => line.slice(2)).join("\n");
+  return [...words(lines.slice(0, first)),
+    h("div", { className: "request-command", "data-testid": "approval-command" }, h("pre", {}, code), moreAt < sentence ? h("div", { className: "request-command-more" }, hostText(lines[moreAt]!)) : null),
+    ...words(lines.slice(sentence))];
+}
+
 export function approvalCard(kind: PromptKind, context: PromptContext) {
   if (!kind.promptId || !context.pending) return resolved(kind, "resolved-approval");
   const detail = kind.detail, watch = watchApprovals.has(kind.title ?? "");
@@ -140,7 +158,7 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
     icon("info", 18)) : null;
   const card = h("div", { className: `request-card${watch ? " watch-approval" : ""}`, "data-testid": "pending-approval" },
     h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" }, sourceLine(hostText(kind.title) || t("approve"))), info),
-    h("p", { className: "request-prompt" }, hostText(kind.prompt)),
+    ...promptView(kind),
     watch ? watchSummary(kind) : kind.title === "Publish Feed updates" ? feedPublicationSummary(kind) : scheduleSummary(kind));
   card.append(h("div", { className: "request-options" }, ...kind.options.filter(option => option in approvalLabels).map(option => h("button", { type: "button",
     className: `button ${option === "Approve" || option === "Approve once" || option === "Let OpenOx try" ? "primary" : "secondary"}`, "data-testid": `approval-${option.toLowerCase().replaceAll("'", "").replaceAll(" ", "-")}`,
