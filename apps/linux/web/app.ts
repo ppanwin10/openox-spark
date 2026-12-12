@@ -22,6 +22,8 @@ import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, 
 import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./browser-panel";
 import { openProductPanel } from "./product-panel";
 import { mountRunCard, type RunCard } from "./run-card";
+import { openChangesSheet } from "./changes-sheet";
+import { reviewCardItem, reviewCardKey, type ReviewCardItem, type ReviewHost } from "./review-card";
 let browserPanel: BrowserPanel | undefined, computerView: BrowserPanel | undefined;
 /** Decision 0103: the Run card below the chat's header, for the commands the agent runs. */
 let runCard: RunCard | undefined;
@@ -97,6 +99,8 @@ import { clearMessageActions, closeMessageMenus, messageControls, messageMoreBut
 import type { MessageActionsView, MessageRef, MessageSource, MessageTarget, SubmissionProof } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 
 type Summary = { id: number; title: string; model: ModelChoice | null; createdAt: number; lastActivity: number | null; unread: boolean; favorite: boolean; busy: boolean; temporary?: boolean; background?: boolean; recallOff?: boolean;
+  /** Decision 0113: a review card of this chat still asks. */
+  review?: true;
   /** Decision 0062. */
   archived?: boolean;
   /** Decision 0083: the device an import brought it from, while the import can be undone. */
@@ -118,7 +122,9 @@ type FollowNote = { kind: string; reason?: string; message?: string; name?: stri
   cause?: string; steps?: number; workedMs?: number; limitMs?: number; limitSteps?: number };
 type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem;
   /** Decision 0082 (12b): This iPhone's card after a reply. */
-  phoneCard?: PhoneCardItem; combineCard?: CombineCardItem };
+  phoneCard?: PhoneCardItem; combineCard?: CombineCardItem;
+  /** Decision 0113: the card a finished coding request leaves, with the person's answer. */
+  reviewCard?: ReviewCardItem };
 /** Decision 0072: a skill learned or updated from this chat. */
 type SkillNoteItem = { change: "learned" | "updated"; name: string; title: string; entry: number; undone: boolean };
 type Trace = { entries: { kind: string; invocation?: Invocation; reasoning?: { id: string; text: string; ref?: string }; card?: Block; note?: FollowNote }[]; completedAt?: number };
@@ -190,6 +196,8 @@ const runSignals = () => clearStatus() && state.settings?.features?.runSignals =
 const runCardOn = () => runSignals() && state.settings?.features?.runCard === true;
 /** Decision 0108: the Run card's "Changed N files" button and the sheet of what changed in a git folder. */
 const runChangesOn = () => runCardOn() && state.settings?.features?.runChanges === true;
+/** Decision 0113: the review card a finished coding request leaves in its chat (with the card hidden when the Host's gate is off, as for the combine card). */
+const reviewCardOn = () => runChangesOn() && state.settings?.features?.reviewCard === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
 /** Decision 0080: where OpenOx runs and whether it keeps working while the person is away. */
@@ -1111,7 +1119,7 @@ async function loadView() {
       if (view.summary.temporary) temporaryID = id;
       syncLive(view);
       const rendered = renderConversation();
-      if (!view.summary.temporary && !state.conversations.some(item => item.id === id && item.title === view.summary.title && item.busy === view.busy)) scheduleList();
+      if (!view.summary.temporary && !state.conversations.some(item => item.id === id && item.title === view.summary.title && item.busy === view.busy && (item.review === true) === (view.summary.review === true))) scheduleList();
       if (view.summary.unread && document.visibilityState === "visible" && !readOnly()) void api(`/api/conversations/${id}/read`, { method: "POST" }).then(scheduleList, () => {});
       if (rendered && root) await readRenderedNotices(id, ids, view, root, epoch, proactiveIds);
       if (state.view === view && shownId() === id) syncAutomaticAgentPanel();
@@ -2524,6 +2532,8 @@ function groupLabel(time: number) {
 const chatTitle = (item: { title: string; from?: ImportedFrom }) => importedTitle(item.title, item.from) || t("untitled");
 /** Decision 0083: "From iPhone" on a chat an import added, while it can be undone (the imported Main chat's title says it already). */
 const chatFrom = (item: Summary) => combineOn() && item.from && !item.from.mainChat && item.from.until > Date.now() ? fromLabel(item.from) : "";
+/** Decision 0113: the mark on a chat whose finished request waits for the person's review. */
+const chatReview = (item: Summary) => reviewCardOn() && item.review === true;
 
 function renderSidebarList() {
   const list = sidebar?.querySelector<HTMLElement>(".conversation-list");
@@ -2555,7 +2565,7 @@ function renderSidebarList() {
     let at: Element | null = list.firstElementChild;
     for (const item of sides) {
       const key = `conversation-${item.id}`, badge = counts.has(item.id) ? `n${counts.get(item.id)}` : item.unread ? "u" : "";
-      const from = chatFrom(item), signature = [chatTitle(item), item.id === current, item.busy, badge, shell && item.favorite, from].join("\u0000");
+      const from = chatFrom(item), signature = [chatTitle(item), item.id === current, item.busy, badge, shell && item.favorite, from, chatReview(item)].join("\u0000");
       let entry = existing.get(key);
       existing.delete(key);
       if (!entry) {
@@ -2576,8 +2586,9 @@ function renderSidebarList() {
         if (title.textContent !== chatTitle(item)) title.textContent = chatTitle(item);
         const spinner = row.querySelector(":scope > .ox-loader");
         if (item.busy && !spinner) title.after(loader(12)); else if (!item.busy) spinner?.remove();
-        for (const old of row.querySelectorAll(":scope > .muse-chat-notice-count, :scope > .dot, :scope > .chat-pin, :scope > .chat-from")) old.remove();
+        for (const old of row.querySelectorAll(":scope > .muse-chat-notice-count, :scope > .dot, :scope > .chat-pin, :scope > .chat-from, :scope > .chat-review")) old.remove();
         if (from) row.append(h("span", { className: "chat-from", "data-testid": `chat-from-${item.id}` }, from));
+        if (chatReview(item)) row.append(h("span", { className: "chat-review", "data-testid": `chat-review-${item.id}` }, t("reviewMark")));
         if (shell && item.favorite) row.append(h("span", { className: "chat-pin", role: "img", "aria-label": t("appPinned"), "data-testid": `chat-pinned-${item.id}` }, icon("pin", 14)));
         const mark = indicator(item.id, item.unread);
         if (mark) row.append(mark);
@@ -2610,6 +2621,7 @@ function renderSidebarList() {
     ...items.map(item => h("a", { href: `#/c/${item.id}`, className: `conversation-row${item.id === current ? " active" : ""}`, "data-testid": `conversation-${item.id}`,
       "aria-current": item.id === current ? "page" : null, onclick: () => closeDrawer() },
       h("span", { className: "row-title" }, chatTitle(item)),
+      chatReview(item) ? h("span", { className: "chat-review", "data-testid": `chat-review-${item.id}` }, t("reviewMark")) : null,
       item.busy ? h("span", { className: "row-loader", role: "img", "aria-label": t("working") }, loader(12))
         : item.unread ? h("span", { className: "dot unread", role: "img", "aria-label": "unread" }) : null))])
     : [h("p", { className: "empty-list", "data-testid": "conversation-search-empty" }, query ? t("noMatches") : t("noConversations"))]));
@@ -4930,6 +4942,7 @@ function itemKey(item: Item) {
   if (item.skillNote) return `skill:${item.skillNote.entry}:${item.skillNote.undone}`;
   if (item.phoneCard) return phoneCardKey(item.phoneCard);
   if (item.combineCard) return `${combineCardKey(item.combineCard)}:${combineOn()}`;
+  if (item.reviewCard) return `review:${reviewCardKey(item.reviewCard)}:${reviewCardOn()}`;
   return `page:${JSON.stringify(item.page)}:${item.page ? isPageOpen(item.page.id) : false}`;
 }
 
@@ -5161,6 +5174,13 @@ const combineCards: CombineHost = {
   machine: () => connectionEnv().machine,
 };
 
+/** Decision 0113: a finished coding request's review card; its Review changes opens the sheet on what that request did, and an answer reads the chat again. */
+const reviewCards: ReviewHost = {
+  get chat() { return shownId() as number; },
+  open: card => { openChangesSheet({ chat: shownId() as number, running: () => false, review: { entry: card.entry, comments: !card.quiet && !card.answer } }); },
+  changed: () => { void loadView(); void loadConversations().catch(() => {}); },
+};
+
 /** Decision 0072: a quiet line where a skill was learned or updated from this chat, with Undo. */
 function skillNoteLine(note: SkillNoteItem) {
   const id = shownId();
@@ -5236,6 +5256,7 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
       : item.phoneCard ? phoneCardItem(item.phoneCard, phoneCards)
       // With the gate off the card isn't shown (the chat keeps it).
       : item.combineCard ? combineOn() ? combineCardItem(item.combineCard, combineCards) : h("div", { hidden: true, "data-testid": "combine-card-off" })
+      : item.reviewCard ? reviewCardOn() ? reviewCardItem(item.reviewCard, reviewCards) : h("div", { hidden: true, "data-testid": "review-card-off" })
       : item.page ? pageItem(item.page, promptContext(pending)) : h("div");
     element.dataset.key = key;
     // Rich pages, like Muse: on phones a tap on the message shows its actions (desktop shows them on hover).
@@ -5281,7 +5302,7 @@ function arrange(view: View): Block[] {
     const to = starts[n + 1] ?? blocks.length, part = blocks.slice(from, to), working = to === blocks.length && view.busy && !state.optimistic;
     // The last thing the request did: a Host line after it came between requests.
     const done = part.findLastIndex(block => ["thinking", "confirm", "toolStopped"].includes(block.kind.type)
-      || block.kind.type === "agentContent" && itemsOf(block).some(item => !item.followThrough && !item.skillNote && !item.phoneCard && !item.combineCard));
+      || block.kind.type === "agentContent" && itemsOf(block).some(item => !item.followThrough && !item.skillNote && !item.phoneCard && !item.combineCard && !item.reviewCard));
     const head = part[0]!.kind.type === "userText" ? part[0] : undefined;
     const traces: Block[] = [], entries: Trace["entries"] = [], body: Block[] = [];
     part.forEach((block, index) => {

@@ -1,0 +1,135 @@
+// Decision 0113 (OPENOX_REVIEW_CARD): the card a finished coding request leaves in its chat: what changed and what ran, as the Host read it, and the person's three answers
+// (Approve once, Request changes with comments, Skip), the way into the changes, and a link to stop being asked. A quiet card is one line with the way into the changes.
+import { api, APIError, toast } from "./client";
+import { h, icon } from "./dom";
+import { locale, t } from "./i18n";
+import { clearDrafts, drafts, draftsEvent } from "./review-drafts";
+
+export interface ReviewAnswerItem { verdict: "approved" | "changes" | "skipped"; at: number; comment?: string; comments?: number }
+export interface ReviewCardItem {
+  entry: number; request: string; at: number; outcome: "completed" | "stopped" | "failed";
+  repos: { id: string; folder: string; inside?: string; branch?: string | null }[];
+  commits: number; files: number; added: number; deleted: number; uncommitted: number;
+  ran: { total: number; failed: number; last?: { purpose: string; state: string; exitCode?: number | null } };
+  quiet?: true; answer: ReviewAnswerItem | null;
+}
+export interface ReviewHost {
+  chat: number;
+  /** The Changes sheet on what this card's request did. */
+  open(card: ReviewCardItem): void;
+  /** The card was answered: read the chat again. */
+  changed(): void;
+}
+
+const clock = (at: number) => new Date(at).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+const count = (n: number, one: "reviewCommitsOne" | "reviewFilesOne" | "reviewLeftOne" | "reviewRanOne", many: "reviewCommits" | "reviewFiles" | "reviewLeft" | "reviewRan") => n === 1 ? t(one) : t(many, { n });
+/** The project as the person knows it: the folder the repository is in (the project the agent started), or the share's own name. */
+export const reviewName = (card: ReviewCardItem) => card.repos[0]?.inside?.split("/").at(-1) ?? card.repos[0]?.folder ?? "";
+/** What makes the card draw again: its answer, or a change in what it says. */
+export const reviewCardKey = (card: ReviewCardItem) => JSON.stringify([card.entry, card.outcome, card.quiet ?? false, card.answer, card.commits, card.files, card.added, card.deleted, card.uncommitted, card.ran]);
+
+const stateWord = (state: string, code?: number | null) => state === "failed" ? t("reviewStateFailed", { code: code ?? "?" }) : state === "stopped" ? t("reviewStateStopped") : state === "timedOut" ? t("reviewStateTimedOut") : t("reviewStateDone");
+
+export function reviewCardItem(card: ReviewCardItem, host: ReviewHost): HTMLElement {
+  const name = reviewName(card), quiet = card.quiet === true, answer = card.answer;
+  // A card that is answered, or that asks nothing, no longer says it is ready to review.
+  const title = card.outcome === "completed" ? t(quiet || answer ? "reviewTitleKept" : "reviewTitleDone", { name }) : t(card.outcome === "stopped" ? "reviewTitleStopped" : "reviewTitleFailed", { name });
+  const branch = card.repos[0]?.branch;
+  const lines: HTMLElement[] = [];
+  if (card.commits) lines.push(h("p", { className: "review-card-line", "data-testid": "review-card-numbers" },
+    [count(card.commits, "reviewCommitsOne", "reviewCommits"), count(card.files, "reviewFilesOne", "reviewFiles"), t("reviewLines", { added: card.added, deleted: card.deleted })].join(" · ")));
+  if (card.uncommitted) lines.push(h("p", { className: "review-card-line review-card-left", "data-testid": "review-card-left" }, count(card.uncommitted, "reviewLeftOne", "reviewLeft")));
+  if (!quiet && card.ran.total) {
+    lines.push(h("p", { className: "review-card-line", "data-testid": "review-card-ran" },
+      `${count(card.ran.total, "reviewRanOne", "reviewRan")} · ${card.ran.failed ? t("reviewFailed", { n: card.ran.failed }) : t("reviewAllWorked")}`));
+    if (card.ran.last) lines.push(h("p", { className: "review-card-line review-card-last", "data-testid": "review-card-last", "data-state": card.ran.last.state },
+      t("reviewLast", { purpose: card.ran.last.purpose, state: stateWord(card.ran.last.state, card.ran.last.exitCode) })));
+  }
+  const open = h("button", { type: "button", className: "review-card-open", "data-testid": "review-card-open", onclick: () => host.open(card) }, t("reviewOpen"), icon("chevron", 14)) as HTMLButtonElement;
+  const root = h("section", { className: "review-card", role: "group", "aria-label": title, "data-testid": "review-card", "data-state": quiet ? "quiet" : answer?.verdict ?? "asking", "data-outcome": card.outcome },
+    h("div", { className: "review-card-head" },
+      h("span", { className: "review-card-icon", "aria-hidden": "true" }, icon(answer?.verdict === "approved" ? "check" : "code", 18)),
+      h("div", { className: "review-card-text" },
+        h("h3", { className: "review-card-title", "data-testid": "review-card-title" }, title),
+        !quiet && branch !== undefined ? h("p", { className: "review-card-branch", "data-testid": "review-card-branch" }, branch === null ? t("changesDetached") : t("reviewBranch", { branch })) : ""),
+      ), ...lines, open);
+
+  if (quiet) return root;
+  if (answer) {
+    root.append(h("p", { className: "review-card-answer", "data-testid": "review-card-answer" },
+      t(answer.verdict === "approved" ? "reviewApproved" : answer.verdict === "changes" ? "reviewChangesAsked" : "reviewSkipped", { time: clock(answer.at) })));
+    if (answer.comment) root.append(h("p", { className: "review-card-said", "data-testid": "review-card-said" }, answer.comment));
+    if (answer.comments) root.append(h("p", { className: "review-card-line", "data-testid": "review-card-filed" }, answer.comments === 1 ? t("reviewSentOne") : t("reviewSent", { n: answer.comments })));
+    return root;
+  }
+
+  let box = false, intent: "note" | "changes" = "note", busy = false;
+  const area = h("textarea", { className: "field review-card-comment", rows: "3", maxlength: "4000", hidden: true, "data-testid": "review-card-comment", "aria-label": t("reviewCommentApprove") }) as HTMLTextAreaElement;
+  const note = h("p", { className: "review-card-note", hidden: true, "data-testid": "review-card-comment-note" }, t("reviewCommentNote"));
+  const ready = h("p", { className: "review-card-line", hidden: true, "data-testid": "review-card-ready" });
+  const approve = h("button", { type: "button", className: "button small primary", "data-testid": "review-card-approve", onclick: () => void send("approved") }, t("reviewApprove")) as HTMLButtonElement;
+  const request = h("button", { type: "button", className: "button small secondary", "data-testid": "review-card-changes", onclick: () => asking() }, t("reviewRequest")) as HTMLButtonElement;
+  const skip = h("button", { type: "button", className: "button small ghost", "data-testid": "review-card-skip", onclick: () => void send("skipped") }, t("reviewSkip")) as HTMLButtonElement;
+  const cancel = h("button", { type: "button", className: "button small ghost", hidden: true, "data-testid": "review-card-cancel", onclick: () => { box = false; intent = "note"; area.value = ""; draw(); } }, t("reviewCancel")) as HTMLButtonElement;
+  const toggle = h("button", { type: "button", className: "link-button", "data-testid": "review-card-comment-toggle", onclick: () => { box = true; intent = "note"; draw(); area.focus(); } }, t("reviewAddComment")) as HTMLButtonElement;
+  const stop = h("button", { type: "button", className: "link-button", "data-testid": "review-card-stop-asking", onclick: () => void stopAsking() }, t("reviewStopAsking")) as HTMLButtonElement;
+
+  const filed = () => drafts(host.chat, card.entry);
+  function draw() {
+    const changes = box && intent === "changes", items = filed().length;
+    area.hidden = !box; note.hidden = !box;
+    area.placeholder = changes ? t("reviewCommentChanges") : t("reviewCommentApprove");
+    area.setAttribute("aria-label", area.placeholder);
+    approve.hidden = changes; skip.hidden = changes; cancel.hidden = !changes; toggle.hidden = box;
+    request.textContent = changes ? t("reviewSend") : t("reviewRequest");
+    request.className = `button small ${changes ? "primary" : "secondary"}`;
+    ready.hidden = !items;
+    ready.textContent = items === 1 ? t("reviewReadyOne") : t("reviewReady", { n: items });
+    for (const control of [approve, request, skip, cancel, toggle, stop, area]) control.disabled = busy;
+  }
+  /** Request changes: the first press opens the box for what should change; a press with something written (or comments on files) sends it. */
+  function asking() {
+    const nothing = !area.value.trim() && !filed().length;
+    if (!box || nothing) { box = true; intent = "changes"; draw(); area.focus(); return; }
+    intent = "changes";
+    void send("changes");
+  }
+  async function send(verdict: "approved" | "changes" | "skipped") {
+    if (busy) return;
+    const comment = area.value.trim(), files = verdict === "changes" ? filed() : [];
+    busy = true; draw();
+    try {
+      await api(`/api/conversations/${host.chat}/review/${card.entry}`, { method: "POST", json: { verdict, ...comment && verdict !== "skipped" ? { comment } : {}, ...files.length ? { comments: files } : {} } });
+      if (verdict === "changes") clearDrafts(host.chat, card.entry);
+      host.changed();
+    } catch (error) {
+      busy = false; draw();
+      const status = error instanceof APIError ? error.status : 0;
+      toast(status === 409 && /working/i.test((error as Error).message) ? t("reviewBusy") : t("reviewFailedToSend"), "error");
+      if (status === 409 && /answered/i.test((error as Error).message)) host.changed();
+    }
+  }
+  /** "Don't ask me to review": the question is turned off for the next requests (the Coding setting becomes Allow, which leaves a quiet card), and this card, which the person has just declined, is skipped. */
+  async function stopAsking() {
+    busy = true; draw();
+    try {
+      await api("/api/permissions", { method: "PUT", json: { scope: "action", id: "ox.code.review", policy: "allow" } });
+      await api(`/api/conversations/${host.chat}/review/${card.entry}`, { method: "POST", json: { verdict: "skipped" } }).catch(() => {});
+      toast(t("reviewStopped"));
+      host.changed();
+    } catch {
+      busy = false; draw();
+      toast(t("reviewFailedToSend"), "error");
+    }
+  }
+  const redraw = (event: Event) => {
+    if (!root.isConnected) { window.removeEventListener(draftsEvent, redraw); return; }
+    const detail = (event as CustomEvent<{ chat: number; entry: number }>).detail;
+    if (detail.chat === host.chat && detail.entry === card.entry) draw();
+  };
+  window.addEventListener(draftsEvent, redraw);
+  draw();
+  root.append(h("div", { className: "review-card-actions", "data-testid": "review-card-actions" }, area, note, ready,
+    h("div", { className: "review-card-buttons" }, approve, request, skip, cancel), h("div", { className: "review-card-links" }, toggle, stop)));
+  return root;
+}

@@ -1,0 +1,611 @@
+import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Locator, Page } from "../../../../../apps/linux/node_modules/playwright-core";
+import { fixture, shot, unnamed, type Fixture } from "./fixtures/model-browser";
+import { callTool, deepseekChat, lastUser, newChat, textOf, useModel, view, type Wire } from "./fixtures/held-model";
+import { completions } from "./fixtures/provider-fakes";
+
+// Decision 0113 (RW-07 to RW-17 on the page; OPENOX_REVIEW_CARD, which needs OPENOX_CHANGES_COMMITTED): the review card a finished request leaves, its answers, and the sheet behind "Review changes", on the
+// Mac browser at 1280 (English, light) and a paired phone at 390 (Chinese, dark). The agent's work is done in a real repository and the Host builds the card from what git says; the Host's record of
+// commands is driven directly, as in changes-page.test.ts. What the Host decides (the card, the routes, the answers) is proved in review-card.test.ts.
+const on = { OPENOX_FOLDER_ACCESS: "1", OPENOX_CODING_WORK: "1", OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_RUN_CARD: "1", OPENOX_RUN_CHANGES: "1", OPENOX_CHANGES_COMMITTED: "1", OPENOX_REVIEW_CARD: "1" };
+const mac = process.platform === "darwin" ? test : test.skip;
+const gitEnv = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
+const identity = ["-c", "user.name=Tester", "-c", "user.email=tester@example.com", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"];
+
+type Clock = { home: string; git(...args: string[]): Promise<string>; write(path: string, text: string): Promise<void> };
+/** A home folder whose project holds a repository in a subfolder, `clock`, with one commit on main that has only a readme; `earlier` adds a branch of its own with a commit that no request of the chat made. */
+async function homeWithClock(earlier = false): Promise<Clock> {
+  const home = await realpath(await mkdtemp(join("/Users/Shared", "ox-review-page-")));
+  const clock = join(home, "Project/clock");
+  await mkdir(clock, { recursive: true });
+  const git = async (...args: string[]) => {
+    const spawned = Bun.spawn(["git", ...identity, ...args], { cwd: clock, env: { ...process.env, ...gitEnv }, stdout: "pipe", stderr: "pipe" });
+    const [out, error, code] = await Promise.all([new Response(spawned.stdout).text(), new Response(spawned.stderr).text(), spawned.exited]);
+    if (code !== 0) throw new Error(`git ${args.join(" ")}: ${error}`);
+    return out;
+  };
+  const write = async (path: string, text: string) => { await mkdir(join(clock, path, ".."), { recursive: true }); await writeFile(join(clock, path), text); };
+  await git("init", "-q");
+  await write("readme.md", "A time clock.\n");
+  await git("add", "-A"); await git("commit", "-q", "-m", "first");
+  if (earlier) {
+    await git("checkout", "-q", "-b", "ox/clock");
+    await write("plan.md", "Show the time.\nShow the date.\n");
+    await git("add", "-A"); await git("commit", "-q", "-m", "Plan the clock");
+  }
+  return { home, git, write };
+}
+/** What the agent does in one request: a branch of its own (unless the repository already is on one), two commits, and one more edit that is not committed. */
+async function clockWork(repo: Clock, own = true) {
+  if (own) await repo.git("checkout", "-q", "-b", "ox/clock");
+  await repo.write("clock.js", "line one\nline two\n");
+  await repo.git("add", "-A"); await repo.git("commit", "-q", "-m", "Add the clock");
+  await repo.write("test.js", "check one\nsay PASS\nexit\n");
+  await repo.git("add", "-A"); await repo.git("commit", "-q", "-m", "Add the test");
+  await repo.write("clock.js", "line one\nline two\nline three\n");
+}
+/** What the agent does in the next request: it commits the edit that was left, and one more line. */
+async function moreWork(repo: Clock) {
+  await repo.write("clock.js", "line one\nline two\nline three\nline four\n");
+  await repo.git("add", "-A"); await repo.git("commit", "-q", "-m", "Show the seconds");
+}
+const cleanUp = async (home: string) => { await rm(home, { recursive: true, force: true }); if (existsSync(home)) { await Bun.sleep(600); await rm(home, { recursive: true, force: true }); } };
+
+type Card = { entry: number; quiet?: true; answer: null | { verdict: string; comment?: string; comments?: number }; commits: number; files: number; uncommitted: number };
+const cardsOf = async (f: Fixture, chat: number): Promise<Card[]> => (await view(f, chat)).blocks.flatMap((block: any) => block.kind.items ?? []).flatMap((item: any) => item.reviewCard ? [item.reviewCard as Card] : []);
+const userTexts = async (f: Fixture, chat: number) => (await view(f, chat)).blocks.flatMap((block: any) => block.kind.type === "userText" ? [block.kind.text as string] : []);
+
+/** A Host with the folder shared and a chat with one answered message, and `request`: a request of the agent that ran a command in the project, did `work`, and ended; the card is tried for as it ends, as the Host does. */
+async function world(f: Fixture) {
+  const model = await useModel(f);
+  expect((await f.api("/api/folders", "POST", { path: "~/Project", access: "readWrite" })).status).toBe(201);
+  const folderPath = (await f.json<{ folders: { id: string; path: string }[] }>("/api/folders")).folders.find(folder => folder.id === "Project")!.path;
+  const chat = await newChat(f);
+  await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Build me a time clock" });
+  const answered = await f.until(() => view(f, chat), value => !value.busy && model.requests.length === 1 && value.blocks.some((block: any) => block.kind.type === "agentContent"));
+  expect(answered.busy).toBe(false);
+  const log = f.host.commands!, reader = f.host.folderChanges!;
+  const request = async (number: number, work: () => Promise<void>, options: { outcome?: { outcome: string; stopped?: true }; exitCode?: number } = {}) => {
+    const id = `request-${number}`;
+    const handle = log.ask(chat, id, { purpose: "Run the test", folder: "Project", folderId: "Project", folderPath, inside: "clock", command: "node test.js" });
+    await reader.mark(chat, id, { id: "Project", place: folderPath, cwd: "clock" });
+    handle.started();
+    await work();
+    handle.ended({ exitCode: options.exitCode ?? 0, durationMs: 900, truncated: false, output: "PASS\n" });
+    log.requestEnded(chat, id);
+    await (f.host as unknown as { reviewCard(chat: number, outcome: { outcome: string; stopped?: true }, request: string): Promise<unknown> }).reviewCard(chat, options.outcome ?? { outcome: "completed" }, id);
+  };
+  return { chat, model, request };
+}
+const open = (f: Fixture, cookie: string, width: number, chat: number, options: { language?: "en" | "zh"; dark?: boolean; touch?: boolean } = {}) => f.open(cookie, width, { ...options, hash: `#/c/${chat}` });
+/** Everything in the card and the sheet is inside the screen. */
+const fits = (page: Page) => page.evaluate(() => {
+  const inside = [...document.querySelectorAll<HTMLElement>("[data-testid=review-card], [data-testid=review-card] *, dialog.changes-sheet[open], dialog.changes-sheet[open] *")]
+    .filter(element => element.getClientRects().length && element.getBoundingClientRect().right > innerWidth + 0.5 && !element.closest("pre"));
+  return document.documentElement.scrollWidth <= innerWidth && inside.length === 0;
+});
+const sheetReady = async (page: Page) => { await page.getByTestId("changes-sheet").waitFor({ state: "visible" }); await page.waitForFunction(() => document.querySelector("dialog.changes-sheet")!.getAnimations().length === 0); };
+const rows = (page: Page, scope?: "committed" | "uncommitted") => page.locator(`[data-testid=change-row]${scope ? `[data-scope=${scope}]` : ""}`);
+const paths = (page: Page, scope: "committed" | "uncommitted") => rows(page, scope).evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.path));
+const times = /\d{1,2}:\d{2}/;
+const toasts = (page: Page) => page.locator("body > .toasts .toast");
+/** What a person reads: the words of an element once it is shown (innerText answers for an element that is hidden, too). */
+const shown = async (locator: Locator) => { await locator.waitFor({ state: "visible", timeout: 10_000 }); return locator.innerText(); };
+
+mac("RW-14 the card of a finished request says what changed, what is not committed and what ran, then asks; Mac 1280 English light and phone 390 Chinese dark, within the screen, every control named", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      const page = await open(f, f.mac, 1280, chat);
+      const card = page.getByTestId("review-card");
+      await card.waitFor({ state: "visible", timeout: 20_000 });
+      expect(await card.getAttribute("data-state")).toBe("asking");
+      expect(await page.getByTestId("review-card-title").innerText()).toBe("Ready to review · clock");
+      expect(await page.getByTestId("review-card-branch").innerText()).toBe("On ox/clock");
+      expect(await page.getByTestId("review-card-numbers").innerText()).toBe("2 commits · 2 files · +5 −0");
+      expect(await page.getByTestId("review-card-left").innerText()).toBe("1 file not committed");
+      expect(await page.getByTestId("review-card-ran").innerText()).toBe("Ran 1 command · all worked");
+      expect(await page.getByTestId("review-card-last").innerText()).toBe("Last: Run the test · worked");
+      expect(await card.getByRole("button").allInnerTexts()).toEqual(["Review changes", "Approve", "Request changes", "Skip", "Add a comment", "Don't ask me to review"]);
+      expect(await unnamed(page, "[data-testid=review-card]")).toEqual([]);
+      expect(await fits(page)).toBe(true);
+      // The card is in the chat after what the agent said, and the Run card's own button is not the only way in: the card has its own.
+      const [said, cardBox] = await Promise.all([page.getByText("Answer 1").first().boundingBox(), card.boundingBox()]);
+      expect(cardBox!.y).toBeGreaterThan(said!.y);
+      await shot(page, "review-card-asking-en-1280");
+      const phone = await open(f, f.phone, 390, chat, { language: "zh", dark: true, touch: true });
+      await phone.getByTestId("review-card").waitFor({ state: "visible", timeout: 20_000 });
+      expect(await phone.getByTestId("review-card-title").innerText()).toBe("待审阅 · clock");
+      expect(await phone.getByTestId("review-card-branch").innerText()).toBe("分支 ox/clock");
+      expect(await phone.getByTestId("review-card-numbers").innerText()).toBe("2 次提交 · 2 个文件 · +5 −0");
+      expect(await phone.getByTestId("review-card-left").innerText()).toBe("1 个文件还没提交");
+      expect(await phone.getByTestId("review-card-ran").innerText()).toBe("运行了 1 条命令 · 全部成功");
+      expect(await phone.getByTestId("review-card").getByRole("button").allInnerTexts()).toEqual(["查看更改", "通过", "要求修改", "跳过", "添加备注", "不再让我审阅"]);
+      expect(await unnamed(phone, "[data-testid=review-card]")).toEqual([]);
+      expect(await fits(phone)).toBe(true);
+      // What a thumb presses is at least 44 points tall.
+      for (const id of ["review-card-open", "review-card-approve", "review-card-changes", "review-card-skip", "review-card-comment-toggle", "review-card-stop-asking"]) {
+        expect([id, Math.round((await phone.getByTestId(id).boundingBox())!.height)].join(":")).toMatch(/:(4[4-9]|[5-9]\d)$/);
+      }
+      await shot(phone, "review-card-asking-zh-390-dark");
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 240_000);
+
+mac("RW-04 on the page: a request that did not finish, one the person stopped, and one whose last command failed say so in their heading and in what ran; Mac 1280 English and phone 390 Chinese dark", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo), { outcome: { outcome: "failed" } });
+      await request(2, () => moreWork(repo), { outcome: { outcome: "failed", stopped: true } });
+      await request(3, async () => { await repo.write("clock.js", "line one\nline two\nline three\nline four\nline five\n"); await repo.git("add", "-A"); await repo.git("commit", "-q", "-m", "Show the hours"); }, { exitCode: 3 });
+      const page = await open(f, f.mac, 1280, chat);
+      await page.getByTestId("review-card").nth(2).waitFor({ state: "visible", timeout: 20_000 });
+      const cards = page.getByTestId("review-card");
+      expect(await cards.evaluateAll(nodes => nodes.map(node => [(node as HTMLElement).dataset.outcome, (node as HTMLElement).dataset.state]))).toEqual([["failed", "asking"], ["stopped", "asking"], ["completed", "asking"]]);
+      expect(await cards.getByTestId("review-card-title").allInnerTexts()).toEqual(["Didn't finish · clock", "Stopped · clock", "Ready to review · clock"]);
+      // A request that did not finish can still be reviewed: what it did is there, and so are the answers.
+      expect(await cards.first().getByRole("button").allInnerTexts()).toEqual(["Review changes", "Approve", "Request changes", "Skip", "Add a comment", "Don't ask me to review"]);
+      expect(await cards.nth(2).getByTestId("review-card-ran").innerText()).toBe("Ran 1 command · 1 failed");
+      expect(await cards.nth(2).getByTestId("review-card-last").innerText()).toBe("Last: Run the test · failed (exit 3)");
+      // A last command that failed is said in red, as an ended failure is on the Run card; one that worked is quiet.
+      const colour = (index: number) => cards.nth(index).getByTestId("review-card-last").evaluate(node => getComputedStyle(node).color);
+      expect(await colour(2)).toBe("rgb(196, 37, 27)");
+      expect(await colour(0)).not.toBe("rgb(196, 37, 27)");
+      expect(await fits(page)).toBe(true);
+      await cards.nth(1).scrollIntoViewIfNeeded();
+      await shot(page, "review-card-outcomes-en-1280");
+      const phone = await open(f, f.phone, 390, chat, { language: "zh", dark: true, touch: true });
+      await phone.getByTestId("review-card").nth(2).waitFor({ state: "visible", timeout: 20_000 });
+      expect(await phone.getByTestId("review-card").getByTestId("review-card-title").allInnerTexts()).toEqual(["没有做完 · clock", "已停止 · clock", "待审阅 · clock"]);
+      expect(await phone.getByTestId("review-card").nth(2).getByTestId("review-card-ran").innerText()).toBe("运行了 1 条命令 · 1 条失败");
+      expect(await phone.getByTestId("review-card").nth(2).getByTestId("review-card-last").innerText()).toBe("最后一条：Run the test · 失败（退出码 3）");
+      expect(await fits(phone)).toBe(true);
+      await phone.getByTestId("review-card").nth(2).scrollIntoViewIfNeeded();
+      await shot(phone, "review-card-outcomes-zh-390-dark");
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 240_000);
+
+mac("RW-08 RW-15 Approve keeps a note on the card, Skip keeps none, neither sends the agent anything, and both answers are there after a reload; each card is answered once", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request, model } = await world(f);
+      await request(1, () => clockWork(repo));
+      const page = await open(f, f.mac, 1280, chat);
+      const first = page.getByTestId("review-card").first();
+      await first.waitFor({ state: "visible", timeout: 20_000 });
+      // Add a comment opens the box (the note says what Approve and Request changes do with it); Cancel is only for Request changes.
+      await first.getByTestId("review-card-comment-toggle").click();
+      expect(await first.getByTestId("review-card-comment").getAttribute("placeholder")).toBe("Add a comment (optional)");
+      expect(await shown(first.getByTestId("review-card-comment-note"))).toBe("Approve keeps your note on this card. Request changes sends it to the agent.");
+      expect(await first.getByTestId("review-card-comment-toggle").isVisible()).toBe(false);
+      await first.getByTestId("review-card-comment").fill("Looks good, I will try it tonight.");
+      await shot(page, "review-card-note-en-1280");
+      await first.getByTestId("review-card-approve").click();
+      await first.getByTestId("review-card-answer").waitFor({ state: "visible" });
+      expect(await first.getAttribute("data-state")).toBe("approved");
+      expect(await first.getByTestId("review-card-title").innerText()).toBe("Changes in clock");
+      expect(await first.getByTestId("review-card-answer").innerText()).toMatch(new RegExp(`^Approved · ${times.source}`));
+      expect(await first.getByTestId("review-card-said").innerText()).toBe("Looks good, I will try it tonight.");
+      expect(await first.getByTestId("review-card-actions").count()).toBe(0);
+      expect(await first.getByTestId("review-card-open").isVisible()).toBe(true);
+      await shot(page, "review-card-approved-en-1280");
+      // A second request in the same chat: its own card, which asks again; Skip answers it without a word.
+      await request(2, () => moreWork(repo));
+      const second = page.getByTestId("review-card").nth(1);
+      await second.waitFor({ state: "visible", timeout: 20_000 });
+      expect(await second.getAttribute("data-state")).toBe("asking");
+      expect(await second.getByTestId("review-card-numbers").innerText()).toBe("1 commit · 1 file · +2 −0");
+      await second.getByTestId("review-card-skip").click();
+      await second.getByTestId("review-card-answer").waitFor({ state: "visible" });
+      expect(await second.getAttribute("data-state")).toBe("skipped");
+      expect(await second.getByTestId("review-card-answer").innerText()).toMatch(new RegExp(`^Skipped · ${times.source}`));
+      expect(await second.getByTestId("review-card-said").count()).toBe(0);
+      await shot(page, "review-card-skipped-en-1280");
+      // Neither answer reached the agent, and both are on the Host, as the person gave them.
+      expect(model.requests.length).toBe(1);
+      expect((await cardsOf(f, chat)).map(card => [card.answer?.verdict, card.answer?.comment])).toEqual([["approved", "Looks good, I will try it tonight."], ["skipped", undefined]]);
+      expect(await userTexts(f, chat)).toEqual(["Build me a time clock"]);
+      await page.reload();
+      await page.getByTestId("review-card").nth(1).waitFor({ state: "visible", timeout: 20_000 });
+      expect(await page.getByTestId("review-card").evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.state))).toEqual(["approved", "skipped"]);
+      // An answered card still opens the changes of its request, and no longer takes comments on files.
+      await page.getByTestId("review-card-open").first().click();
+      await sheetReady(page);
+      await rows(page).first().waitFor({ state: "visible" });
+      expect(await rows(page, "committed").count()).toBe(2);
+      expect(await page.getByTestId("review-hint").count()).toBe(0);
+      await page.getByTestId("change-row").first().click();
+      await page.getByTestId("change-diff").waitFor({ state: "visible" });
+      expect(await page.getByTestId("review-file").isVisible()).toBe(false);
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 240_000);
+
+mac("RW-09 Request changes asks for words first, sends them to the agent as the person's message, says so on the card, and is told to wait while the agent works", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request, model } = await world(f);
+      await request(1, () => clockWork(repo));
+      const page = await open(f, f.mac, 1280, chat);
+      const card = page.getByTestId("review-card");
+      await card.waitFor({ state: "visible", timeout: 20_000 });
+      // The first press opens the box and changes the other buttons; with nothing written the next press sends nothing.
+      await page.getByTestId("review-card-changes").click();
+      expect(await page.getByTestId("review-card-comment").getAttribute("placeholder")).toBe("What should change?");
+      expect((await page.getByTestId("review-card-changes").innerText()).trim()).toBe("Send to the agent");
+      // It is the one thing to press now, and looks like it.
+      expect(await page.getByTestId("review-card-changes").getAttribute("class")).toContain("primary");
+      expect(await page.getByTestId("review-card-approve").isVisible()).toBe(false);
+      expect(await page.getByTestId("review-card-skip").isVisible()).toBe(false);
+      expect(await page.getByTestId("review-card-cancel").isVisible()).toBe(true);
+      await page.getByTestId("review-card-changes").click();
+      await Bun.sleep(400);
+      expect(await card.getAttribute("data-state")).toBe("asking");
+      expect(model.requests.length).toBe(1);
+      // Nothing was sent, so nothing went wrong either: no toast, and the box is still open for the words.
+      expect(await toasts(page).count()).toBe(0);
+      expect(await page.getByTestId("review-card-comment").isVisible()).toBe(true);
+      await shot(page, "review-card-changes-en-1280");
+      // Cancel puts the three answers back and empties the box.
+      await page.getByTestId("review-card-comment").fill("never mind");
+      await page.getByTestId("review-card-cancel").click();
+      expect(await page.getByTestId("review-card-approve").isVisible()).toBe(true);
+      expect(await page.getByTestId("review-card-comment").isVisible()).toBe(false);
+      // While the agent works on something else, the answer is refused and the card says why; nothing is lost.
+      model.hold();
+      await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "And what time is it?" });
+      const busy = await f.until(() => view(f, chat), value => value.busy);
+      expect(busy.busy).toBe(true);
+      await page.getByTestId("review-card-changes").click();
+      await page.getByTestId("review-card-comment").fill("Please add a test for midnight.");
+      await page.getByTestId("review-card-changes").click();
+      await toasts(page).first().waitFor({ state: "visible" });
+      expect(await toasts(page).first().innerText()).toContain("The agent is still working. Try again when it has finished.");
+      expect(await card.getAttribute("data-state")).toBe("asking");
+      expect(await page.getByTestId("review-card-comment").inputValue()).toBe("Please add a test for midnight.");
+      model.release();
+      const idle = await f.until(() => view(f, chat), value => !value.busy && model.requests.length === 2);
+      expect(idle.busy).toBe(false);
+      // Now it goes: the card says so, and the agent gets the words as the person's message and answers.
+      await page.getByTestId("review-card-changes").click();
+      await page.getByTestId("review-card-answer").waitFor({ state: "visible" });
+      expect(await card.getAttribute("data-state")).toBe("changes");
+      expect(await page.getByTestId("review-card-answer").innerText()).toMatch(new RegExp(`^Changes requested · ${times.source}`));
+      expect(await page.getByTestId("review-card-said").innerText()).toBe("Please add a test for midnight.");
+      const sent = await f.until(async () => ({ requests: model.requests.length, texts: await userTexts(f, chat) }), value => value.requests === 3 && value.texts.length === 3);
+      expect(sent.requests).toBe(3);
+      expect(lastUser(model.requests.at(-1)!)).toBe("About clock, changes requested:\nPlease add a test for midnight.");
+      expect(sent.texts.at(-1)).toBe("About clock, changes requested:\nPlease add a test for midnight.");
+      await f.until(() => view(f, chat), value => !value.busy);
+      await page.getByText("About clock, changes requested:").first().waitFor({ state: "visible" });
+      await shot(page, "review-card-changes-sent-en-1280");
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 240_000);
+
+mac("RW-07 RW-11 the sheet behind Review changes: the request's commits and files, the switch to the whole branch where there is one, and a diff without git's header; Mac 1280 English and phone 390 Chinese dark", async () => {
+  const repo = await homeWithClock(true);
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo, false));
+      const page = await open(f, f.mac, 1280, chat);
+      await page.getByTestId("review-card").waitFor({ state: "visible", timeout: 20_000 });
+      await page.getByTestId("review-card-open").click();
+      await sheetReady(page);
+      await rows(page).first().waitFor({ state: "visible" });
+      expect(await page.getByTestId("changes-repo").innerText()).toBe("Project/clock");
+      expect(await page.getByTestId("changes-branch").innerText()).toBe("On ox/clock");
+      expect(await page.getByTestId("changes-committed-title").innerText()).toBe("Committed · 2 commits");
+      expect(await page.getByTestId("change-commit-subject").allInnerTexts()).toEqual(["Add the test", "Add the clock"]);
+      expect(await paths(page, "committed")).toEqual(["clock.js", "test.js"]);
+      expect(await paths(page, "uncommitted")).toEqual(["clock.js"]);
+      expect(await page.getByTestId("review-range").getByRole("button").allInnerTexts()).toEqual(["This request", "The whole branch"]);
+      expect(await page.getByTestId("review-range-request").getAttribute("aria-pressed")).toBe("true");
+      expect(await page.getByTestId("review-range-branch").getAttribute("aria-pressed")).toBe("false");
+      expect(await fits(page)).toBe(true);
+      await shot(page, "review-sheet-request-en-1280");
+      // The whole branch also has the commit that an earlier request made on it.
+      await page.getByTestId("review-range-branch").click();
+      await page.getByTestId("changes-committed-title").filter({ hasText: "3 commits" }).waitFor();
+      expect(await page.getByTestId("review-range-branch").getAttribute("aria-pressed")).toBe("true");
+      expect(await page.getByTestId("change-commit-subject").allInnerTexts()).toEqual(["Add the test", "Add the clock", "Plan the clock"]);
+      expect(await paths(page, "committed")).toEqual(["clock.js", "plan.md", "test.js"]);
+      await shot(page, "review-sheet-branch-en-1280");
+      // A file's diff has no header lines: one line says how many places changed, then the places.
+      await page.locator("[data-testid=change-row][data-scope=committed][data-path='plan.md']").click();
+      await page.getByTestId("change-diff").waitFor({ state: "visible" });
+      expect(await page.getByTestId("review-diff-summary").innerText()).toBe("plan.md · 1 change");
+      const lines = await page.getByTestId("change-diff").locator(".change-line").evaluateAll(nodes => nodes.map(node => [(node as HTMLElement).dataset.kind, node.textContent]));
+      expect(lines.map(line => line[0])).toEqual(["summary", "hunk", "add", "add"]);
+      expect(lines.map(line => line[1]).join("\n")).not.toMatch(/^(diff --git|index |--- |\+\+\+ |new file mode)/m);
+      expect(lines.slice(2)).toEqual([["add", "+Show the time."], ["add", "+Show the date."]]);
+      await shot(page, "review-diff-en-1280");
+      // Back to the list on the other range, and the request's own range again.
+      await page.getByTestId("changes-back").click();
+      await page.getByTestId("review-range-request").click();
+      await page.getByTestId("changes-committed-title").filter({ hasText: "2 commits" }).waitFor();
+      expect(await paths(page, "committed")).toEqual(["clock.js", "test.js"]);
+      await page.getByTestId("changes-close").click();
+      // The phone, in Chinese and dark.
+      const phone = await open(f, f.phone, 390, chat, { language: "zh", dark: true, touch: true });
+      await phone.getByTestId("review-card-open").click();
+      await sheetReady(phone);
+      await rows(phone).first().waitFor({ state: "visible" });
+      expect(await phone.getByTestId("review-range").getByRole("button").allInnerTexts()).toEqual(["这次请求", "整个分支"]);
+      expect(await fits(phone)).toBe(true);
+      await shot(phone, "review-sheet-zh-390-dark");
+      await phone.locator("[data-testid=change-row][data-scope=committed][data-path='clock.js']").click();
+      await phone.getByTestId("change-diff").waitFor({ state: "visible" });
+      expect(await phone.getByTestId("review-diff-summary").innerText()).toBe("clock.js · 1 处更改");
+      expect(await fits(phone)).toBe(true);
+      await shot(phone, "review-diff-zh-390-dark");
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+  // On the default branch there is no other range to show.
+  const main = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(main, false));
+      const page = await open(f, f.mac, 1280, chat);
+      await page.getByTestId("review-card").waitFor({ state: "visible", timeout: 20_000 });
+      await page.getByTestId("review-card-open").click();
+      await sheetReady(page);
+      await rows(page).first().waitFor({ state: "visible" });
+      expect(await page.getByTestId("review-range").count()).toBe(0);
+    }, { HOME: main.home, ...on });
+  } finally { await cleanUp(main.home); }
+}, 300_000);
+
+mac("RW-17 a comment on a file: written in the sheet, kept on this device across a reload, edited, removed, counted on the card and sent with Request changes; one card's comments are not another's", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request, model } = await world(f);
+      await request(1, () => clockWork(repo));
+      const page = await open(f, f.mac, 1280, chat);
+      await page.getByTestId("review-card").waitFor({ state: "visible", timeout: 20_000 });
+      await page.getByTestId("review-card-open").click();
+      await sheetReady(page);
+      await rows(page).first().waitFor({ state: "visible" });
+      expect(await shown(page.getByTestId("review-hint"))).toBe("Open a file to read it and leave a comment. Comments are sent with Request changes.");
+      expect(await page.getByTestId("change-comment").count()).toBe(0);
+      const file = (name: string) => page.locator(`[data-testid=change-row][data-scope=committed][data-path='${name}']`);
+      await file("clock.js").click();
+      await page.getByTestId("change-diff").waitFor({ state: "visible" });
+      // Add a comment opens a box with a note on where the comment stays; Cancel leaves nothing.
+      await page.getByTestId("review-file-add").click();
+      expect(await shown(page.getByTestId("review-file-note"))).toBe("Kept on this device until you send it with Request changes.");
+      expect(await page.getByTestId("review-file-input").getAttribute("maxlength")).toBe("2000");
+      await page.getByTestId("review-file-cancel").click();
+      expect(await page.getByTestId("review-file-add").isVisible()).toBe(true);
+      await page.getByTestId("review-file-add").click();
+      await page.getByTestId("review-file-input").fill("Why is the time kept in a global?");
+      await shot(page, "review-file-comment-en-1280");
+      await page.getByTestId("review-file-save").click();
+      expect(await page.getByTestId("review-file-text").innerText()).toBe("Why is the time kept in a global?");
+      await page.getByTestId("changes-back").click();
+      // Both rows of that file say it has a comment (it is committed, and edited since); the other file has none.
+      expect(await page.locator("[data-testid=change-row][data-comment=true]").evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.scope))).toEqual(["committed", "uncommitted"]);
+      expect(await file("test.js").getAttribute("data-comment")).toBeNull();
+      expect(await file("clock.js").getAttribute("aria-label")).toContain("Comment");
+      await shot(page, "review-file-marked-en-1280");
+      await page.getByTestId("changes-close").click();
+      expect(await shown(page.getByTestId("review-card-ready"))).toBe("1 comment on a file is ready");
+      // Kept on this device: after a reload the card and the sheet still have it, and a second comment makes two.
+      await page.reload();
+      await page.getByTestId("review-card").waitFor({ state: "visible", timeout: 20_000 });
+      expect(await shown(page.getByTestId("review-card-ready"))).toBe("1 comment on a file is ready");
+      await page.getByTestId("review-card-open").click();
+      await sheetReady(page);
+      await file("test.js").click();
+      await page.getByTestId("review-file-add").click();
+      await page.getByTestId("review-file-input").fill("This test cannot fail.");
+      await page.getByTestId("review-file-save").click();
+      await page.getByTestId("changes-back").click();
+      await file("clock.js").click();
+      expect(await page.getByTestId("review-file-text").innerText()).toBe("Why is the time kept in a global?");
+      await page.getByTestId("review-file-edit").click();
+      expect(await page.getByTestId("review-file-input").inputValue()).toBe("Why is the time kept in a global?");
+      await page.getByTestId("review-file-input").fill("Keep the time in a function, please.");
+      await page.getByTestId("review-file-save").click();
+      await page.getByTestId("changes-back").click();
+      await page.getByTestId("changes-close").click();
+      expect(await shown(page.getByTestId("review-card-ready"))).toBe("2 comments on files are ready");
+      // Another card is another review: it has none of these.
+      await request(2, () => moreWork(repo));
+      const second = page.getByTestId("review-card").nth(1);
+      await second.waitFor({ state: "visible", timeout: 20_000 });
+      expect(await second.getByTestId("review-card-ready").isVisible()).toBe(false);
+      await second.getByTestId("review-card-open").click();
+      await sheetReady(page);
+      await rows(page).first().waitFor({ state: "visible" });
+      expect(await page.getByTestId("change-comment").count()).toBe(0);
+      await page.getByTestId("changes-close").click();
+      // A comment that is removed is not sent; Request changes needs no words of its own when there are comments, and sends them under the person's message.
+      await page.getByTestId("review-card-open").first().click();
+      await sheetReady(page);
+      await file("test.js").click();
+      await page.getByTestId("review-file-remove").click();
+      expect(await page.getByTestId("review-file-add").isVisible()).toBe(true);
+      await page.getByTestId("changes-back").click();
+      await page.getByTestId("changes-close").click();
+      expect(await shown(page.getByTestId("review-card-ready").first())).toBe("1 comment on a file is ready");
+      await page.getByTestId("review-card-changes").first().click();
+      await page.getByTestId("review-card-comment").first().fill("Mostly fine.");
+      await page.getByTestId("review-card-changes").first().click();
+      await page.getByTestId("review-card-answer").first().waitFor({ state: "visible" });
+      expect(await shown(page.getByTestId("review-card-filed").first())).toBe("1 comment on a file was sent");
+      const sent = await f.until(() => userTexts(f, chat), value => value.length === 2);
+      expect(sent.at(-1)).toBe("About clock, changes requested:\nMostly fine.\n\nComments on files:\n- clock/clock.js: Keep the time in a function, please.");
+      expect(lastUser(model.requests.at(-1)!)).toBe(sent.at(-1)!);
+      expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("openox.review."))).then(keys => keys.length)).toBe(0);
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 300_000);
+
+mac("RW-13 RW-16 the chat list marks a chat whose review waits; Don't ask me to review turns the question off, the Permissions page has the row and its note, and the next request leaves a quiet card without buttons", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      const page = await open(f, f.mac, 1280, chat);
+      await page.getByTestId("review-card").waitFor({ state: "visible", timeout: 20_000 });
+      // Next to the chat's title, in the list on the left, for as long as the card asks.
+      const mark = page.getByTestId(`chat-review-${chat}`);
+      await mark.waitFor({ state: "visible" });
+      expect((await mark.innerText()).trim()).toBe("Review");
+      await shot(page, "review-mark-en-1280");
+      await page.getByTestId("review-card-skip").click();
+      await page.getByTestId("review-card-answer").waitFor({ state: "visible" });
+      await mark.waitFor({ state: "detached" });
+      // The next request asks again, and the person turns the question off from the card.
+      await request(2, () => moreWork(repo));
+      const second = page.getByTestId("review-card").nth(1);
+      await second.waitFor({ state: "visible", timeout: 20_000 });
+      await mark.waitFor({ state: "visible" });
+      await second.getByTestId("review-card-stop-asking").click();
+      await toasts(page).first().waitFor({ state: "visible" });
+      expect(await toasts(page).first().innerText()).toContain("Done. You can turn this back on in Settings › Permissions › Coding.");
+      // The card that was declined is skipped, and the chat has nothing left to review.
+      await second.getByTestId("review-card-answer").waitFor({ state: "visible" });
+      expect(await second.getAttribute("data-state")).toBe("skipped");
+      await mark.waitFor({ state: "detached" });
+      const policy = async () => (await f.json<any>("/api/permissions/@muse")).objects.coding[0].actions.find((action: { id: string }) => action.id === "ox.code.review").policy as string | null;
+      expect(await policy()).toBe("allow");
+      // The Permissions page: the row, set to Allow, and the note that says what each choice does.
+      const settings = await open(f, f.mac, 1280, chat);
+      await settings.goto(`${new URL(settings.url()).origin}/#/settings/permissions`);
+      await settings.getByTestId("permission-objects").waitFor({ timeout: 15_000 });
+      await settings.getByTestId("permission-group-coding").click();
+      await settings.getByTestId("permission-policy-ox.code.review").waitFor();
+      expect(await settings.locator('[data-testid="permission-action"] .permission-row-title').allInnerTexts()).toEqual(["Run a command in a shared folder", "Start a project in a shared folder", "Review finished work"]);
+      expect((await settings.getByTestId("permission-policy-ox.code.review").innerText()).trim()).toBe("Allow");
+      expect(await settings.getByTestId("permission-review-note").innerText()).toBe("Review finished work: Ask shows a card with Approve, Request changes and Skip when a request has changed files. Allow shows a short summary without buttons. Block shows nothing.");
+      await shot(settings, "review-permissions-en-1280");
+      await settings.context().close();
+      // The next request: a quiet card, with the numbers and the way into the changes, and nothing to answer; the chat is not marked.
+      await request(3, async () => { await repo.write("clock.js", "line one\nline two\nline three\nline four\nline five\n"); await repo.git("add", "-A"); await repo.git("commit", "-q", "-m", "Show the hours"); });
+      const third = page.getByTestId("review-card").nth(2);
+      await third.waitFor({ state: "visible", timeout: 20_000 });
+      expect(await third.getAttribute("data-state")).toBe("quiet");
+      expect(await third.getByTestId("review-card-title").innerText()).toBe("Changes in clock");
+      expect(await third.getByRole("button").allInnerTexts()).toEqual(["Review changes"]);
+      expect(await third.getByTestId("review-card-numbers").innerText()).toBe("1 commit · 1 file · +1 −0");
+      await shot(page, "review-card-quiet-en-1280");
+      await third.getByTestId("review-card-open").click();
+      await sheetReady(page);
+      await rows(page).first().waitFor({ state: "visible" });
+      expect(await page.getByTestId("review-hint").count()).toBe(0);
+      expect(await paths(page, "committed")).toEqual(["clock.js"]);
+      await page.getByTestId("changes-close").click();
+      await mark.waitFor({ state: "detached" });
+      expect((await cardsOf(f, chat)).map(card => [!!card.quiet, card.answer?.verdict ?? null])).toEqual([[false, "skipped"], [false, "skipped"], [true, null]]);
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 300_000);
+
+type Step = { cwd?: string; command: string };
+const commitStep = (name: string, text: string, subject: string): Step => ({ cwd: "clock", command: `printf ${JSON.stringify(text)} > ${name} && git add -A && git commit -qm ${JSON.stringify(subject)}` });
+
+mac("RW-J1 the whole journey from a paired phone with a scripted agent and real commands: ask for a program, the card comes back by itself, read the changes and comment on a file, Request changes, the follow-up's own card, the whole branch, Approve", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      // The agent answers each message of the person with one run of commands in the project, then says it is done.
+      const sources: string[] = [], sent: Wire[][] = [];
+      f.on(deepseekChat, async hit => {
+        const messages = JSON.parse(hit.body).messages as Wire[];
+        sent.push(messages);
+        if (messages.at(-1)!.role === "tool") return completions("Done. The clock is on the ox/clock branch.");
+        return callTool("execute", { purpose: "Run it", source: sources.shift()! });
+      });
+      const script = (steps: Step[]) => sources.push(`const out = { r: [] }; ${steps.map(({ cwd, command }) =>
+        `out.r.push(await ox.code.run({ purpose: "Step", folder: "Project", command: ${JSON.stringify(command)}${cwd ? `, cwd: ${JSON.stringify(cwd)}` : ""} }).then(value => value, error => ({ error: error.code, message: error.message })));`).join("\n")}\nreturn "R:" + JSON.stringify(out) + ":R";`);
+      expect((await f.api("/api/settings/providers/deepseek/key", "PUT", { key: "sk-test-abcd1234" })).status).toBe(200);
+      const model = (await f.json<any>("/api/settings")).providers.find((entry: any) => entry.id === "deepseek").models[0].id as string;
+      await f.json("/api/settings/default-model", "PUT", { provider: "deepseek", modelId: model });
+      expect((await f.api("/api/folders", "POST", { path: "~/Project", access: "readWrite" })).status).toBe(201);
+      expect((await f.api("/api/permissions", "PUT", { scope: "action", id: "ox.code.run", policy: "allow" })).status).toBeLessThan(300);
+      script([{ cwd: "clock", command: "git checkout -q -b ox/clock" }, commitStep("clock.js", "line one\\nline two\\n", "Add the clock"), commitStep("test.js", "check one\\nsay PASS\\nexit\\n", "Add the test"),
+        { cwd: "clock", command: "printf 'line one\\nline two\\nline three\\n' > clock.js" }]);
+      const page = await f.open(f.phone, 390, { touch: true, hash: "#/side" });
+      await page.getByTestId("composer-input").fill("Build me a time clock in the clock folder");
+      await page.getByTestId("send").click();
+      // Nobody opens anything: when the agent is done the card is in the chat.
+      const first = page.getByTestId("review-card").first();
+      await first.waitFor({ state: "visible", timeout: 120_000 });
+      const chat = Number(/#\/c\/(\d+)/.exec(page.url())![1]);
+      expect(await first.getAttribute("data-state")).toBe("asking");
+      expect(await first.getByTestId("review-card-numbers").innerText()).toBe("2 commits · 2 files · +5 −0");
+      expect(await first.getByTestId("review-card-ran").innerText()).toBe("Ran 4 commands · all worked");
+      expect(await first.getByTestId("review-card-left").innerText()).toBe("1 file not committed");
+      await first.scrollIntoViewIfNeeded();
+      await shot(page, "rw-j1-1-card-en-390");
+      // Read the changes and comment on a file.
+      await first.getByTestId("review-card-open").click();
+      await sheetReady(page);
+      await rows(page).first().waitFor({ state: "visible" });
+      await page.locator("[data-testid=change-row][data-scope=committed][data-path='clock.js']").click();
+      await page.getByTestId("change-diff").waitFor({ state: "visible" });
+      await page.getByTestId("review-file-add").click();
+      await page.getByTestId("review-file-input").fill("Keep the time in a function.");
+      await shot(page, "rw-j1-2-comment-en-390");
+      await page.getByTestId("review-file-save").click();
+      await page.getByTestId("changes-close").click();
+      expect(await shown(first.getByTestId("review-card-ready"))).toBe("1 comment on a file is ready");
+      // Request changes: the words and the file comment go to the agent as the person's message, and the agent works on.
+      script([commitStep("clock.js", "line one\\nline two\\nline three\\nline four\\n", "Show the date")]);
+      await first.getByTestId("review-card-changes").click();
+      await first.getByTestId("review-card-comment").fill("Also show the date.");
+      await first.getByTestId("review-card-changes").click();
+      await first.getByTestId("review-card-answer").waitFor({ state: "visible" });
+      expect(await first.getAttribute("data-state")).toBe("changes");
+      // The follow-up ends with a card of its own, which asks again.
+      const second = page.getByTestId("review-card").nth(1);
+      await second.waitFor({ state: "visible", timeout: 120_000 });
+      expect(await second.getAttribute("data-state")).toBe("asking");
+      expect(await second.getByTestId("review-card-numbers").innerText()).toBe("1 commit · 1 file · +2 −0");
+      expect(await second.getByTestId("review-card-ran").innerText()).toBe("Ran 1 command · all worked");
+      await second.scrollIntoViewIfNeeded();
+      await shot(page, "rw-j1-3-second-card-en-390");
+      // The whole branch has both requests' commits; the request has the follow-up's.
+      await second.getByTestId("review-card-open").click();
+      await sheetReady(page);
+      await rows(page).first().waitFor({ state: "visible" });
+      expect(await page.getByTestId("change-commit-subject").allInnerTexts()).toEqual(["Show the date"]);
+      await page.getByTestId("review-range-branch").click();
+      await page.getByTestId("changes-committed-title").filter({ hasText: "3 commits" }).waitFor();
+      expect(await page.getByTestId("change-commit-subject").allInnerTexts()).toEqual(["Show the date", "Add the test", "Add the clock"]);
+      await shot(page, "rw-j1-4-branch-en-390");
+      await page.getByTestId("changes-close").click();
+      // Approve, with a word.
+      await second.getByTestId("review-card-comment-toggle").click();
+      await second.getByTestId("review-card-comment").fill("Thanks, that is what I wanted.");
+      await second.getByTestId("review-card-approve").click();
+      await second.getByTestId("review-card-answer").waitFor({ state: "visible" });
+      expect(await second.getAttribute("data-state")).toBe("approved");
+      await shot(page, "rw-j1-5-approved-en-390");
+      // What the agent was told and what stayed between the person and the cards.
+      const message = "About clock, changes requested:\nAlso show the date.\n\nComments on files:\n- clock/clock.js: Keep the time in a function.";
+      expect(await userTexts(f, chat)).toEqual(["Build me a time clock in the clock folder", message]);
+      expect(sent.filter(messages => messages.at(-1)!.role === "user").length).toBe(2);
+      expect(textOf(sent.filter(messages => messages.at(-1)!.role === "user").at(-1)!.at(-1)!.content)).toContain(message);
+      expect((await cardsOf(f, chat)).map(card => [card.answer?.verdict, card.answer?.comment, card.answer?.comments])).toEqual([["changes", "Also show the date.", 1], ["approved", "Thanks, that is what I wanted.", undefined]]);
+      expect((await f.json<{ items: { id: number; review?: true }[] }>("/api/conversations")).items.find(item => item.id === chat)?.review).toBeUndefined();
+      expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("openox.review.")).length)).toBe(0);
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 360_000);

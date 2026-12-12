@@ -264,12 +264,14 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
       button(t("ppReset"), "permission-reset-object", () => void reset(`computer:${selected.id}`, name), "ghost danger"),
       note(steps ? t("ppComputerBoundary", { agent: about.agent }) : t("ppComputerAppBoundary", { agent: about.agent, app: selected.name })));
   }
-  /** Decision 0112: the two actions of the shared folders (run a command, start a project); a page of its own, one level, as Past chats has. */
+  /** Decision 0112: the two actions of the shared folders (run a command, start a project); a page of its own, one level, as Past chats has. Decision 0113: with the review card on, a third row says whether a finished request asks to be reviewed. */
   function drawCoding(rows: ObjectRow[], about: { agent: string }) {
     bridge.heading(t("ppCoding"), true);
-    frame(section("", ...(rows.find(row => row.id === "@coding")?.actions ?? []).map(action => policy(action))),
+    const actions = rows.find(row => row.id === "@coding")?.actions ?? [];
+    frame(section("", ...actions.map(action => policy(action))),
       button(t("ppReset"), "permission-reset-object", () => void reset("coding:@coding", t("ppCoding")), "ghost danger"),
-      note(t("ppCodingBoundary", { agent: about.agent })));
+      note(t("ppCodingBoundary", { agent: about.agent })),
+      ...actions.some(action => action.id === "ox.code.review") ? [note(t("ppCodingReview"), "permission-review-note")] : []);
   }
   /** Decision 0104: the one action that lets the agent search past chats; a page of its own, one level, because there is one row. */
   function drawPastChats(rows: ObjectRow[], about: { agent: string }) {

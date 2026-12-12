@@ -3055,6 +3055,53 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .changes-reader .button { margin-top: 8px; }
 .changes-reader .button[hidden] { display: none; }
 
+/* Decision 0113: the review card a finished coding request leaves in its chat (the same card as the combine and phone cards), its answers, and the review sheet's range switch and file comments. */
+.review-card { display: grid; gap: 4px; margin: 2px 0 6px; padding: 14px 16px 16px; border-radius: 20px; background: var(--surface); }
+.review-card p { margin: 0; }
+.review-card [hidden] { display: none; }
+.review-card-head { display: flex; align-items: flex-start; gap: 10px; }
+.review-card-icon { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 10%)); color: var(--text-secondary); }
+.review-card[data-state="approved"] .review-card-icon { background: light-dark(#DDF4E4, #12351F); color: light-dark(#17692F, #7BE39A); }
+.review-card-text { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; padding-top: 1px; }
+.review-card-title { margin: 0; font-size: 15px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.review-card-branch { color: var(--text-secondary); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.review-card-line { font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.review-card-left { color: light-dark(#9A5B00, #FFB340); }
+.review-card-last { color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.review-card-last[data-state="failed"], .review-card-last[data-state="timedOut"] { color: light-dark(#C4251B, #FF6B61); }
+.review-card-open { display: inline-flex; align-self: flex-start; align-items: center; gap: 2px; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--accent-text, var(--accent)); font: inherit; font-size: 14px; line-height: 20px; font-weight: 600; cursor: pointer; }
+.review-card-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.review-card[data-state="quiet"] { padding: 10px 16px; gap: 2px; }
+.review-card[data-state="quiet"] .review-card-icon { width: 28px; height: 28px; }
+.review-card-actions { display: grid; gap: 10px; margin-top: 10px; }
+.review-card-comment { resize: vertical; min-height: 72px; }
+.review-card-note { color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.review-card-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.review-card-links { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.review-card-links .link-button, .review-file .link-button { color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.review-card-answer { margin-top: 8px; color: var(--text-secondary); font-size: 14px; line-height: 20px; font-weight: 500; }
+.review-card[data-state="approved"] .review-card-answer { color: light-dark(#17692F, #7BE39A); }
+.review-card-said { padding: 8px 12px; border-radius: 12px; background: var(--surface-secondary); font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  .review-card-buttons .button { min-height: 44px; }
+  .review-card-open, .review-card-links .link-button, .review-file .link-button { display: inline-flex; align-items: center; min-height: 44px; }
+}
+.review-range { display: flex; gap: 4px; padding: 3px; border-radius: 999px; background: var(--surface-secondary); }
+.review-range-option { flex: 1; min-height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: none; color: var(--text-secondary); font: inherit; font-size: 14px; line-height: 20px; font-weight: 500; cursor: pointer; }
+.review-range-option[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgb(0 0 0 / 12%); }
+.review-range-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.review-hint { margin: 0; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.change-comment { flex: none; padding: 1px 7px; border-radius: 999px; background: light-dark(#FFEFD6, #3F2C0B); color: light-dark(#9A5B00, #FFB340); font-size: 11px; line-height: 16px; font-weight: 500; white-space: nowrap; }
+.change-line[data-kind="summary"] { margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border); color: var(--text-secondary); font-family: inherit; font-size: 13px; }
+.review-file { display: grid; justify-items: start; gap: 6px; margin-bottom: 10px; }
+.review-file[hidden] { display: none; }
+.review-file-text { justify-self: stretch; margin: 0; padding: 8px 12px; border-radius: 12px; background: var(--surface-secondary); font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-file-input { justify-self: stretch; resize: vertical; min-height: 88px; }
+.review-file-note { margin: 0; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.review-file-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.review-file .button { margin-top: 0; }
+.chat-review { flex: none; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: light-dark(#FFEFD6, #3F2C0B); color: light-dark(#9A5B00, #FFB340); font-size: 11px; line-height: 16px; font-weight: 500; white-space: nowrap; }
+
 /* Reply choices and suggestions: rows on a lighter surface than the reply bubble (the owner asked for clearer contrast than Muse's dashed rows);
    the chosen one gets a solid outline and a check, the rest fade and lock. */
 :root { --row-surface: light-dark(#FFFFFF, #333436); --row-hover: light-dark(#F4F4F5, #3C3D40); --row-edge: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.08)); }
