@@ -31,6 +31,8 @@ export { HTTPError, json } from "./http";
 
 const fileLimit = 32 * 1024 * 1024;
 const textLimit = 200 * 1024;
+/** Decision 0107 (2c): the most files a device asks about at once. */
+const statLimit = 500;
 const types: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8", ".md": "text/plain; charset=utf-8", ".csv": "text/csv; charset=utf-8", ".json": "application/json; charset=utf-8",
   ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
@@ -601,6 +603,15 @@ async function files(host: Host, request: Request, url: URL, parts: string[], de
     if (method === "GET") return json({ path, entries: await host.profile.listFiles(path) });
     if (method === "DELETE") { await changed(host.profile.removeFile(parameter(url, "path"))); return json({ deleted: true }); }
   }
+  // Decision 0107 (0105, step 2, 2c): a device's full copy asks about the files it keeps (a file can change with nothing numbered): each one's size and time,
+  // or that it's gone. A read: nothing is emitted.
+  if (parts[0] === "stat" && parts.length === 1 && method === "POST") {
+    if (!fullCopyEnabled()) throw new HTTPError(404, "Not found");
+    const { paths } = await payload<{ paths?: unknown }>(request);
+    if (!Array.isArray(paths) || paths.length > statLimit || !paths.every(path => typeof path === "string")) throw new HTTPError(400, `Send the paths to look at, up to ${statLimit}`);
+    return json({ files: await Promise.all((paths as string[]).map(path => host.profile.statFile(path)
+      .then(file => file.kind === "file" ? { path, size: file.size, modified: file.modified } : { path, gone: true as const }, () => ({ path, gone: true as const })))) });
+  }
   if (parts[0] === "page" && method === "GET") {
     const path = parameter(url, "path");
     const page = await preparePage(host.profile, path, request.signal);
@@ -990,7 +1001,9 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       || appShellEnabled() && (rest[0] === "keep-awake" || !rest.length && request.method === "GET")
       // Decision 0080: the Always-on card's readings, and Open at Login from the Mac app.
       || alwaysOnEnabled() && ["readiness", "login-item"].includes(rest[0] ?? ""))) return await host.computer.route(request, url, rest, device);
-    return await host.withContentRequest(request, request.method !== "GET" && (["conversations", "files", "canvas", "pages", "todos", "notifications", "schedules", "routines",
+    // Decision 0107 (2c): asking about kept files is a read, though it's posted.
+    const reading = group === "files" && rest.length === 1 && rest[0] === "stat";
+    return await host.withContentRequest(request, request.method !== "GET" && !reading && (["conversations", "files", "canvas", "pages", "todos", "notifications", "schedules", "routines",
       "review", "watches", "goals", "library", "spaces", "feed", "ideas", "identity", "connectors", "permissions", "approvals"].includes(group ?? "")
       || group === "settings" && rest[0] === "quiet-discovery"), async () => {
     if (group === "conversations") {

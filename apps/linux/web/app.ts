@@ -8,7 +8,7 @@ import { accountName } from "./model-sign-in";
 import { modelLabel, openModelPicker } from "./model-picker";
 import { awayActive, awayAvailable, awayBack, awayBanner, awayCardBlock, awaySend, awaySpaceBanner, awayState, drawAwayLine, onAwayChange, reportAway, type AwaySpace } from "./away";
 import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOfflinePage, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
-import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile } from "./file-viewer";
+import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHost, saveFile, sayNeedsHost } from "./file-viewer";
 import { hostText, locale, spacedLatin, t } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { failedMethod, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
@@ -79,7 +79,7 @@ import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./co
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
 import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
-import { copyReached, fillCopy } from "./offline-copy";
+import { checkCopiedFiles, copyFiles, copyReached, fillCopy } from "./offline-copy";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
 import { combineCardItem, combineCardKey, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
@@ -1466,6 +1466,8 @@ function drawConnection(snapshot = monitor.snapshot()) {
   if (connectionPill) root.setAttribute("data-conn-pill", connectionPill.querySelector(".connection-pill-copy") ? "2" : "1"); else root.removeAttribute("data-conn-pill");
   if (away) root.dataset.hostAway = env.machine; else delete root.dataset.hostAway;
   root.style.setProperty("--conn-answer-later", JSON.stringify(updating ? t("fastOpenWait") : say("connAnswerLater", env)));
+  // Decision 0107 (2c): what a file or a page says while it waits for the Host follows (in a moment while updating, then when it's back).
+  refreshNeedsHost();
   if (was !== away) awayChanged(away);
   else if (away && !updating) desktopAway(screenNote());
   refreshComputerPage("connection");
@@ -1923,7 +1925,7 @@ keepCurrent(() => feedNow ?? feedCursor, async path => {
   }
 });
 /** Decision 0105 (2b-3b): what a full copy reads in that wasn't read here yet: every chat, newest first, with its run card, then the pages a person can open,
- * at the addresses they read on opening (the Library and Space pages come with files, in 2c). */
+ * at the addresses they read on opening (not the Library, files or Space pages: files are kept as they're opened, 2c, and Space pages come with 2d). */
 const fillPages = ["/api/review", "/api/review?summary=1", "/api/identity", "/api/todos", "/api/todos?summary=1", "/api/watches", "/api/watches?summary=1",
   "/api/schedules", "/api/schedules?summary=1", "/api/goals", "/api/feed?limit=60&includeHidden=false", "/api/ideas?limit=60&includeHidden=false", "/api/skills",
   "/api/connectors", "/api/settings/models", "/api/settings/usage?period=week", "/api/settings/usage?period=all", "/api/settings/usage?period=today",
@@ -1939,6 +1941,10 @@ async function mayFill() {
   if (shell) return shell.platform === "macos" || (await shell.network?.().catch(() => null))?.fill === true;
   return matchMedia("(hover: hover) and (pointer: fine)").matches && (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData !== true;
 }
+/** Decision 0107 (2c): the files a full copy keeps as they're opened: larger ones where this device fills, none on the Host's own computer, read while the Host
+ * answers. */
+copyFiles({ may: mayFill, own: () => state.deviceID === "local-host", connected: () => state.online && !hostAway() });
+sayNeedsHost(() => updatingNow() ? t("fastOpenWait") : say("connNeedsHost", connectionEnv()));
 /** Decision 0105 (2a): reads the Host didn't answer since what the number vouches for began to be read, each read again by its own loader where the page
  * knows one (those a drop makes by itself); any other means `refresh()`. */
 const missedReloads: [RegExp, () => void][] = [
@@ -1991,8 +1997,9 @@ function connectEvents() {
     const changed = feed?.changed && feedCursor?.log === feed.log && missed ? feed.changed : undefined;
     // Decision 0081: the Host answers again: the live workspace replaces the copy.
     if (offlineStart()) { goLive(); return; }
-    // Decision 0107 (2b-4): the copy's reach time moves on.
+    // Decision 0107 (2b-4): the copy's reach time moves on; and the Host is asked about the files it keeps (2c).
     copyReached();
+    checkCopiedFiles();
     // Decision 0105 (2b-3a): the copy catches up from its own oldest number (the page's stays its own).
     if (feed) {
       feedNow = { log: feed.log, seq: feed.seq };
@@ -2081,7 +2088,7 @@ function connectEvents() {
   events.addEventListener("todos", refreshPersonal);
   events.addEventListener("todos", refreshGoals);
   events.addEventListener("goals", refreshGoals);
-  events.addEventListener("library", () => { refreshPins(); refreshLibrary(); refreshDiscovery(); if (museMode()) { refreshMuseAgent(); window.dispatchEvent(new Event("ox-search-changed")); } });
+  events.addEventListener("library", () => { refreshPins(); refreshLibrary(); refreshDiscovery(); checkCopiedFiles(); if (museMode()) { refreshMuseAgent(); window.dispatchEvent(new Event("ox-search-changed")); } });
   events.addEventListener("identity", () => { if (museMode()) refreshMuseAgent(); });
   events.addEventListener("commands", event => {
     try { runCard?.changed((JSON.parse((event as MessageEvent).data) as { conversationId: number }).conversationId); } catch {}
@@ -5434,7 +5441,7 @@ function fileMenu(entry: Entry, parent: string, anchor: HTMLElement) {
   const current = () => state.route.name === "files" && state.route.path === parent && anchor.isConnected;
   menu(anchor, [
     ...(entry.kind === "file" ? [{ label: t("open"), icon: "file" as const, testID: "menu-open", run: () => openFile(entry.path) },
-      { label: t("download"), icon: "download" as const, testID: "menu-download", run: () => { location.href = fileURL(entry.path, true); } }] : []),
+      { label: t("download"), icon: "download" as const, testID: "menu-download", run: () => saveFile(entry.path) }] : []),
     ...(managed ? [] : [{ label: t("move"), icon: "forward" as const, testID: "menu-move", run: async () => {
       const target = await ask({ title: t("move"), ...(museMode() ? { message: t("fileMoveScope", { path: entry.path }) } : {}),
         input: { value: entry.path, label: t("movePrompt") }, confirm: t("save") });

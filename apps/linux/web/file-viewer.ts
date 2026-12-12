@@ -1,8 +1,9 @@
-import { api, APIError, ask, download, failed, formDialog, getContentEpoch, sheet } from "./client";
+import { api, APIError, ask, download, failed, formDialog, getContentEpoch, sheet, toast } from "./client";
 import { highlight } from "./code";
 import { h, icon, type IconName } from "./dom";
-import { hostText, t } from "./i18n";
+import { hostText, spacedLatin, t } from "./i18n";
 import { markdown, type Resolve } from "./markdown";
+import { copiedFile, copyFile, fullCopyOffered, offlineStart } from "./offline-copy";
 import { approvalCard, formCard, pageHandoffCard, type Field, type PageCard } from "./prompts";
 import { closeViewerIn, openViewer, viewerOpenIn } from "./viewer";
 import { zoomable } from "./mermaid";
@@ -24,6 +25,119 @@ type PageSession = { id: string; used: boolean; epoch: number; contentEpoch: num
 export const fileURL = (path: string, download = false) => `/api/files/content?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`;
 export const pageURL = (path: string) => `/api/files/page?path=${encodeURIComponent(path)}`;
 const frameURL = (path: string, version: string) => `/api/files/frame?path=${encodeURIComponent(path)}${version ? `&v=${encodeURIComponent(version)}` : ""}`;
+
+/** Decision 0107 (0105, step 2, 2c): the files opened here are kept with a full copy (offline-copy.ts) and show from it while the Host can't be reached. The page
+ * knows it can't (or it's the offline start), and says of what isn't kept what the other pages say. */
+const hostAway = () => fullCopyOffered() && (document.documentElement.hasAttribute("data-host-away") || offlineStart());
+let needsHostLine = () => spacedLatin(t("connNeedsHost", { machine: t(document.documentElement.dataset.hostAway === "mac" ? "connMachineMac" : "connMachineComputer") }));
+const needsHost = () => needsHostLine();
+/** What the other pages say of what waits for the Host (app.ts: when it's back, or in a moment while it's updating). */
+export function sayNeedsHost(line: () => string) { needsHostLine = line; }
+/** What says it waits for the Host says it as the connection changes (in a moment while updating, then when it's back), app.ts asking at each change. */
+export function refreshNeedsHost() {
+  const line = needsHost();
+  for (const element of document.querySelectorAll<HTMLElement>("[data-needs-host]")) {
+    if (element.dataset.needsHost === line) continue;
+    element.dataset.needsHost = line;
+    const words = element.querySelector<HTMLElement>("[data-needs-host-words]") ?? (element.querySelector("svg") ? null : element);
+    if (words) words.textContent = line;
+    for (const name of ["aria-label", "title"]) if (element.hasAttribute(name)) element.setAttribute(name, line);
+  }
+}
+/** The path a file's own address names (an image's, a player's, a link's; its version and download aside), or null for any other address. */
+function addressed(url: string | null | undefined) {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url, location.href);
+    return parsed.origin === location.origin && parsed.pathname === "/api/files/content" ? parsed.searchParams.get("path") || null : null;
+  } catch { return null; }
+}
+/** What shows from the copy: one address for each file, let go once nothing on the page shows it. */
+const shownFromCopy = new Map<string, string>();
+let sweeping: ReturnType<typeof setInterval> | undefined;
+function copyAddress(path: string, blob: Blob) {
+  let address = shownFromCopy.get(path);
+  if (!address) { address = URL.createObjectURL(blob); shownFromCopy.set(path, address); }
+  sweeping ??= setInterval(() => {
+    const used = new Set([...document.querySelectorAll("img, video, audio, source")].map(element => element.getAttribute("src")));
+    for (const [kept, unused] of shownFromCopy) if (!used.has(unused)) { URL.revokeObjectURL(unused); shownFromCopy.delete(kept); }
+    if (!shownFromCopy.size) { clearInterval(sweeping); sweeping = undefined; }
+  }, 30_000);
+  return address;
+}
+type Media = HTMLImageElement | HTMLMediaElement | HTMLSourceElement;
+/** Images and players that failed before the page knew the Host was away (put right once it knows), images shown as tiles meanwhile (put back once it's
+ * back), and what else follows it going and coming back (an open viewer, a Space's frame). */
+const failedEarly = new Set<Media>(), tiles = new Map<HTMLElement, HTMLImageElement>(), awayWatchers = new Set<(away: boolean) => void>();
+/** A file's image or player, from the copy where it's kept; an image that isn't is a quiet tile of its size that says when it will be. */
+async function showKept(element: Media, path: string) {
+  const blob = await copiedFile(path);
+  if (!hostAway() || addressed(element.getAttribute("src")) !== path) return;
+  if (blob) {
+    element.setAttribute("src", copyAddress(path, blob));
+    if (element instanceof HTMLSourceElement && element.parentElement instanceof HTMLMediaElement) element.parentElement.load();
+  } else if (element instanceof HTMLImageElement && element.isConnected) {
+    const line = needsHost(), width = Number(element.getAttribute("width")) || 0, height = Number(element.getAttribute("height")) || 0;
+    const fitted = !!element.closest(".file-thumb, .library-file-thumb"), small = fitted || width > 0 && width <= 96;
+    const tile = h("span", { className: `image-needs-host${small ? " small" : ""}`, role: "img", "aria-label": line, title: line, "data-testid": "image-needs-host", "data-needs-host": line,
+      style: !fitted && width && height ? `width: ${width}px; height: ${height}px` : null }, small ? icon("image", 18) : line);
+    element.replaceWith(tile);
+    tiles.set(tile, element);
+  }
+}
+document.addEventListener("error", event => {
+  const element = event.target;
+  if (!(element instanceof HTMLImageElement || element instanceof HTMLMediaElement || element instanceof HTMLSourceElement)) return;
+  const path = addressed(element.getAttribute("src"));
+  if (!path) return;
+  if (!hostAway()) {
+    if (failedEarly.size > 200) for (const early of failedEarly) if (!early.isConnected) failedEarly.delete(early);
+    failedEarly.add(element);
+    return;
+  }
+  // Without the Host the copy answers for it, not the element's own fallback.
+  event.stopPropagation();
+  void showKept(element, path);
+}, true);
+let wasAway = false;
+new MutationObserver(() => {
+  const away = hostAway();
+  if (away === wasAway) return;
+  wasAway = away;
+  if (away) for (const element of failedEarly) { const path = addressed(element.getAttribute("src")); if (path && element.isConnected) void showKept(element, path); }
+  failedEarly.clear();
+  if (!away) for (const [tile, image] of tiles) { tiles.delete(tile); if (!tile.isConnected) continue; tile.replaceWith(image); image.setAttribute("src", image.getAttribute("src") ?? ""); }
+  for (const watcher of awayWatchers) watcher(away);
+}).observe(document.documentElement, { attributes: true, attributeFilter: ["data-host-away"] });
+// A file's image shown, or its video or audio played, from the Host: kept with a full copy (read again: it loaded straight from the Host).
+document.addEventListener("load", event => { if (event.target instanceof HTMLImageElement) { const path = addressed(event.target.getAttribute("src")); if (path) copyFile(path); } }, true);
+document.addEventListener("play", event => {
+  if (event.target instanceof HTMLMediaElement) { const path = addressed(event.target.currentSrc || event.target.getAttribute("src")); if (path) copyFile(path); }
+}, true);
+// A file downloaded: kept from the Host, or saved from the copy without it.
+document.addEventListener("click", event => {
+  if (event.defaultPrevented || event.button !== 0) return;
+  const link = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null, path = addressed(link?.getAttribute("href"));
+  if (!link || !path || !link.hasAttribute("download") && !new URL(link.href).searchParams.has("download")) return;
+  if (!hostAway()) { copyFile(path); return; }
+  event.preventDefault();
+  void saveKept(path, link.getAttribute("download") || (path.split("/").at(-1) ?? path));
+});
+async function saveKept(path: string, name: string) {
+  const blob = await copiedFile(path);
+  if (!blob) { toast(needsHost()); return; }
+  const address = URL.createObjectURL(blob), link = h("a", { href: address, download: name, hidden: true });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(address), 30_000);
+}
+/** A file saved to this device (Files' Download): from the Host, and kept with a full copy; without it, from the copy. */
+export function saveFile(path: string) {
+  if (hostAway()) { void saveKept(path, path.split("/").at(-1) ?? path); return; }
+  copyFile(path);
+  location.href = fileURL(path, true);
+}
 const images = /\.(png|jpe?g|gif|webp|svg)$/i, videos = /\.(mp4|webm|mov)$/i, audios = /\.(mp3|wav|m4a|aac|ogg|opus|flac)$/i, pages = /\.html?$/i;
 const languages: Record<string, string> = { json: "json", py: "python", sh: "bash", bash: "bash", zsh: "bash", swift: "swift", js: "javascript", mjs: "javascript",
   cjs: "javascript", ts: "javascript", tsx: "javascript", jsx: "javascript" };
@@ -210,7 +324,8 @@ async function checkCards() {
   const folders = new Map<string, Embed[]>();
   for (const card of cards) folders.set(card.folder, [...(folders.get(card.folder) ?? []), card]);
   await Promise.all([...folders].map(async ([folder, list]) => {
-    const entries = await api<{ entries: Entry[] }>(`/api/files?path=${encodeURIComponent(folder)}`).then(result => result.entries, () => null);
+    // Decision 0107 (2c): the Host's list, or none: one kept may be older than the file (a file the agent wrote names no change).
+    const entries = await api<{ entries: Entry[] }>(`/api/files?path=${encodeURIComponent(folder)}`, { live: fullCopyOffered() }).then(result => result.entries, () => null);
     for (const card of list) if (card.isConnected) card.update(entries);
   }));
 }
@@ -238,6 +353,8 @@ abstract class Embed extends HTMLElement {
   disconnectedCallback() { cards.delete(this); }
   update(entries: Entry[] | null) {
     const entry = entries?.find(item => item.name === this.name);
+    // Decision 0107 (2c): without the Host the list is the copy's, which may be older than the file: not named there isn't deleted.
+    if (entries && !entry && hostAway()) { if (this.version === null) this.load(""); return; }
     if (entries && !entry) { this.markDeleted(); return; }
     if (!entry && this.version !== null) return;
     const version = entry ? `${entry.size}:${entry.modified}` : "";
@@ -268,12 +385,32 @@ class CanvasCard extends Embed {
       this.surface.style.height = `${value}px`;
       this.surface.querySelector(".canvas-placeholder")?.remove();
     },
-    unavailable: () => this.fail(t("pageUnavailable")),
-    left: () => this.fail(t("pageLeft")),
+    unavailable: () => this.failed(t("pageUnavailable")),
+    left: () => this.failed(t("pageLeft")),
+  };
+  /** Decision 0107 (2c): a page isn't kept with the copy (that's 2d): without the Host its frame says when it can be shown, and shows it once it's back. */
+  private awaitingHost = false;
+  /** A frame that fails while the Host is away waits for it, and loads again once it's back. */
+  private failed(reason: string) {
+    if (hostAway()) this.waitForHost(); else this.fail(reason);
+  }
+  /** Says when it can be shown (kept current as the connection changes), and loads once the Host is back. */
+  private waitForHost() {
+    this.awaitingHost = true;
+    const line = needsHost();
+    this.fail(line);
+    const shown = this.surface?.querySelector<HTMLElement>(".canvas-placeholder");
+    if (shown) { shown.dataset.needsHost = line; shown.lastElementChild?.setAttribute("data-needs-host-words", ""); }
+  }
+  private readonly awayChanged = (away: boolean) => {
+    if (this.gone) return;
+    if (away && this.surface?.classList.contains("failed")) this.waitForHost();
+    if (!away && this.awaitingHost) { this.awaitingHost = false; this.load(this.version ?? ""); }
   };
 
   connectedCallback() {
     if (this.frame) shown.add(this.frame);
+    awayWatchers.add(this.awayChanged);
     super.connectedCallback();
   }
   attributeChangedCallback() {
@@ -281,6 +418,7 @@ class CanvasCard extends Embed {
   }
   disconnectedCallback() {
     super.disconnectedCallback();
+    awayWatchers.delete(this.awayChanged);
     retire(this.frame);
   }
   protected show() {
@@ -297,6 +435,7 @@ class CanvasCard extends Embed {
     if (this.warning) this.warning.hidden = true;
     retire(this.frame);
     this.version = version;
+    if (hostAway()) { this.waitForHost(); return; }
     this.frame = pageFrame(this.path, version, this.dataset.title || this.name, this.events, true);
     surface.className = "canvas-surface loading";
     surface.style.height = "";
@@ -463,14 +602,21 @@ export function openFile(path: string) {
   let signature = "";
   let page: HTMLIFrameElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let generation = 0, saving = false;
+  let generation = 0, saving = false, quietFailure = false, copied = false;
   const questions = new Questions(() => view.dialog);
   const dirty = () => !!editing && editing.editor.value !== editing.baseline;
   const active = (request = generation) => !muse || view.open() && request === generation && epoch === getContentEpoch();
   const changed = () => { clearTimeout(timer); timer = setTimeout(() => void refresh().catch(unavailable), 400); };
+  // Decision 0107 (2c): a file that failed before the page knew the Host was away shows from the copy once it knows; one waiting for the Host, once it's back.
+  const awayChanged = (away: boolean) => {
+    const playing = [...body.querySelectorAll("video, audio")].some(media => !(media as HTMLMediaElement).paused);
+    const waiting = away ? quietFailure && !!body.querySelector('[data-testid="file-unavailable"]')
+      : !!body.querySelector('[data-testid="file-needs-host"]') || copied && !playing;
+    if (view.open() && waiting) void load();
+  };
   const view = sheet({ testID: "file-viewer", className: "file-viewer", label: name,
     onClose: () => { generation++; controller.abort(); clearTimeout(timer); window.removeEventListener("ox-files", changed); window.removeEventListener("ox-search-changed", changed);
-      closeViewerIn(view.dialog); dropFrame(page); page = undefined; },
+      awayWatchers.delete(awayChanged); closeViewerIn(view.dialog); dropFrame(page); page = undefined; },
     canClose: async () => {
       if (muse && saving) return false;
       if (viewerOpenIn(view.dialog)) { closeViewerIn(view.dialog); return false; }
@@ -486,9 +632,15 @@ export function openFile(path: string) {
     "data-testid": "file-download" }, icon("download", 20));
   const newTabLink = () => h("a", { href: `/#/file/${path.split("/").map(encodeURIComponent).join("/")}`, target: "_blank", rel: "noopener noreferrer", className: "icon-button outlined", "aria-label": t("openInNewTab"),
     title: t("openInNewTab"), "data-testid": "file-new-tab", "data-new-tab": "true" }, icon("external", 20));
-  const entry = async () => (await api<{ entries: Entry[] }>(`/api/files?path=${encodeURIComponent(folder)}`, muse ? { signal: controller.signal } : {})).entries.find(item => item.name === name);
+  // Decision 0107 (2c): the Host's list, or its failure (then the copy shows the file, once the page knows the Host is away), never one kept, which may be older.
+  const entry = async () => (await api<{ entries: Entry[] }>(`/api/files?path=${encodeURIComponent(folder)}`,
+    { ...muse ? { signal: controller.signal } : {}, live: fullCopyOffered() })).entries.find(item => item.name === name);
   const unavailable = (error: unknown) => {
     if (!active()) return;
+    // Decision 0107 (2c): the Host away, what the copy keeps shows instead, or when it will be; a file the Host said is missing or refused stays so.
+    const known = error instanceof APIError && (error.status === 404 || error.status === 403);
+    if (hostAway() && !known) { void load(); return; }
+    quietFailure = !known;
     const denied = error instanceof APIError && (error.status === 403 || error.code === "permission_denied"
       || /^(EACCES|EPERM):/.test(error.message) || error.message === "Symbolic links in Profile storage are not followed");
     dropFrame(page);
@@ -510,11 +662,50 @@ export function openFile(path: string) {
           "data-new-tab": "true" }, t("open")),
         h("a", { href: fileURL(path, true), download: name, className: "button primary", "data-testid": "file-card-download" }, t("download")))));
   };
-  const showMarkdown = (source: string) => {
+  const showMarkdown = (source: string, editable = true) => {
     editing = null;
-    const edit = h("button", { type: "button", className: "button secondary file-edit", "data-testid": "file-edit", onclick: () => startEditing(source) }, t("edit"));
-    actions.replaceChildren(edit, downloadLink());
+    const edit = editable ? h("button", { type: "button", className: "button secondary file-edit", "data-testid": "file-edit", onclick: () => startEditing(source) }, t("edit")) : null;
+    actions.replaceChildren(...edit ? [edit] : [], downloadLink());
     body.replaceChildren(h("div", { className: "file-document" }, h("div", { className: "markdown", "data-testid": "file-markdown" }, markdown(source, resolverFor(folder), t("copyCode")))));
+  };
+  const showImage = (src: string, failure: () => void) => {
+    const image = h("img", { src, alt: name, draggable: "false", "data-testid": "file-image" });
+    const stage = h("div", { className: "diagram-stage file-stage", tabindex: "0", role: "group", "aria-label": name, "data-testid": "file-stage" }, image);
+    actions.replaceChildren(downloadLink());
+    body.replaceChildren(stage);
+    image.addEventListener("load", () => zoomable(stage, image, image.naturalWidth || 1200, image.naturalHeight || 900), { once: true });
+    image.addEventListener("error", failure, { once: true });
+  };
+  const showMedia = (src: string) => {
+    actions.replaceChildren(downloadLink());
+    body.replaceChildren(h("div", { className: "file-media" }, h(kind === "video" ? "video" : "audio", { controls: true, preload: "metadata", src, "aria-label": name, "data-testid": `file-${kind}`,
+      ...(kind === "video" ? { playsinline: true } : {}) })));
+  };
+  const showCode = (source: string) => {
+    actions.replaceChildren(downloadLink());
+    body.replaceChildren(h("div", { className: "file-document" },
+      h("pre", { className: "file-code", "data-testid": "file-code" }, h("code", {}, ...highlight(source, languages[extension(path)] ?? "")))));
+  };
+  /** Decision 0107 (2c): without the Host, a file kept here shows from the copy (read-only); one that isn't says when it will. */
+  const needed = () => {
+    actions.replaceChildren();
+    const line = needsHost();
+    body.replaceChildren(h("div", { className: "file-card", role: "status", "data-testid": "file-needs-host", "data-needs-host": line }, icon(fileIcon(path), 32),
+      h("strong", { "data-needs-host-words": "" }, line)));
+  };
+  const fromCopy = async (request: number) => {
+    dropFrame(page);
+    page = undefined;
+    const blob = kind === "page" ? null : await copiedFile(path);
+    const source = blob && (kind === "markdown" || kind === "code") && blob.size <= textLimit ? await blob.text().catch(() => null) : null;
+    if (!active(request)) return;
+    copied = !!blob;
+    if (!blob) needed();
+    else if (kind === "image") showImage(copyAddress(path, blob), () => { if (active(request)) needed(); });
+    else if (kind === "video" || kind === "audio") showMedia(copyAddress(path, blob));
+    else if (source !== null && kind === "markdown") showMarkdown(source, false);
+    else if (source !== null) showCode(source);
+    else card({ name, size: blob.size, modified: 0 }, "", false);
   };
   const startEditing = (source: string) => {
     const editor: HTMLTextAreaElement = h("textarea", { className: "file-editor", "aria-label": name, spellcheck: "false", "data-testid": "file-editor" });
@@ -552,31 +743,29 @@ export function openFile(path: string) {
   };
   const load = async () => {
     const request = ++generation;
+    quietFailure = false;
+    copied = false;
     if (muse) {
       actions.replaceChildren();
       body.replaceChildren(h("div", { className: "file-card", role: "status", "data-testid": "file-loading" },
         h("span", { className: "spinner", "aria-hidden": "true" }), h("p", {}, t("stateLoading"))));
     }
+    if (hostAway()) { await fromCopy(request).catch(() => { if (active(request)) needed(); }); return; }
     try {
       const found = muse ? await entry() : await entry().catch(() => undefined);
       if (!active(request)) return;
       if (muse && !found) throw new APIError(404, t("fileMissing"));
       const current = found ? `${found.size}:${found.modified}` : "";
+      // Decision 0107 (2c): what's opened here is kept with a full copy (an image once it shows, as any image shown).
       if (kind === "image") {
         signature = current;
-        const image = h("img", { src: `${fileURL(path)}&v=${encodeURIComponent(current)}`, alt: name, draggable: "false", "data-testid": "file-image" });
-        const stage = h("div", { className: "diagram-stage file-stage", tabindex: "0", role: "group", "aria-label": name, "data-testid": "file-stage" }, image);
-        actions.replaceChildren(downloadLink());
-        body.replaceChildren(stage);
-        image.addEventListener("load", () => zoomable(stage, image, image.naturalWidth || 1200, image.naturalHeight || 900), { once: true });
-        image.addEventListener("error", () => { if (active(request)) unavailable(new Error(t("fileUnavailable"))); }, { once: true });
+        showImage(`${fileURL(path)}&v=${encodeURIComponent(current)}`, () => { if (active(request)) unavailable(new Error(t("fileUnavailable"))); });
         return;
       }
       if (kind === "video" || kind === "audio") {
         signature = current;
-        actions.replaceChildren(downloadLink());
-        body.replaceChildren(h("div", { className: "file-media" }, h(kind, { controls: true, preload: "metadata", src: fileURL(path), "aria-label": name, "data-testid": `file-${kind}`,
-          ...(kind === "video" ? { playsinline: true } : {}) })));
+        showMedia(fileURL(path));
+        copyFile(path);
         return;
       }
       if (kind === "page") {
@@ -595,10 +784,8 @@ export function openFile(path: string) {
       const source = await text(path, muse ? controller.signal : undefined);
       if (!view.open() || editing || !active(request)) return;
       signature = current;
-      if (kind === "markdown") { showMarkdown(source); return; }
-      actions.replaceChildren(downloadLink());
-      body.replaceChildren(h("div", { className: "file-document" },
-        h("pre", { className: "file-code", "data-testid": "file-code" }, h("code", {}, ...highlight(source, languages[extension(path)] ?? "")))));
+      if (kind === "markdown") showMarkdown(source); else showCode(source);
+      copyFile(path);
     } catch (error) { if (active(request)) unavailable(error); }
   };
   const refresh = async () => {
@@ -611,6 +798,7 @@ export function openFile(path: string) {
   };
   window.addEventListener("ox-files", changed);
   if (muse) window.addEventListener("ox-search-changed", changed);
+  awayWatchers.add(awayChanged);
   void load().catch(unavailable);
 }
 

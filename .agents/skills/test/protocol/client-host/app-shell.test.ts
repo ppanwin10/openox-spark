@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
@@ -95,8 +96,10 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
     const last = plain(body.messages.findLast(message => message.role === "user")?.content);
     if (last.includes("Slow task")) await Bun.sleep(Number(/Slow task (\d+(?:\.\d+)?)/.exec(last)?.[1] ?? 2.5) * 1_000);
     const long = /Long reply (\d+)/.exec(last)?.[1], times = Number(/ x(\d+)/.exec(last)?.[1] ?? 4);
-    const content = long ? `Reply ${long}. ${"This answer is long enough to fill a phone screen so the chat has to scroll. ".repeat(times)}${long === "6" ? "NEWEST LINE" : "End."}`
-      : Object.entries(replies).find(([prompt]) => last.includes(prompt))?.[1] ?? "Done.";
+    // "Reply with: …": that line, as the reply (a photo in Markdown, CF-30b).
+    const said = /Reply with: ([^\n]+)/.exec(last)?.[1];
+    const content = said ?? (long ? `Reply ${long}. ${"This answer is long enough to fill a phone screen so the chat has to scroll. ".repeat(times)}${long === "6" ? "NEWEST LINE" : "End."}`
+      : Object.entries(replies).find(([prompt]) => last.includes(prompt))?.[1] ?? "Done.");
     const chunk = (value: object, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
       choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
     // Decision 0061: a reply that streams in, a sentence at a time, as a real model's does ("Stream reply slow": a sentence every quarter second; "Stream reply
@@ -5790,7 +5793,13 @@ const storedCopy = (page: Page, look = "") => page.evaluate(async look => {
     });
     const keys = new Map(await all("keys")), data = new Map(await all("data")), records = new Map(await all("entries") as [string, Sealed][]);
     const key = keys.get("copy") as CryptoKey | undefined, index = data.get("index") as Sealed | undefined, single = data.get("copy") as Sealed | undefined, box = index ?? single;
-    if (!box && !records.size) return null;
+    // Decision 0107 (2c): files kept count too (see `storedFiles`), without their parts being read.
+    const parts = !db.objectStoreNames.contains("parts") ? 0 : await new Promise<number>((resolve, reject) => {
+      const request = db.transaction("parts").objectStore("parts").count();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    if (!box && !records.size && !data.has("files") && !parts) return null;
     const open = async (sealed: Sealed) => new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.iv }, key!, sealed.data));
     const texts: string[] = [], entries: [string, { body: { blocks?: unknown[] } | null }][] = [], placed: Record<string, { id: string; mark: string; bytes: number }> = {}, missing: string[] = [];
     // Decision 0105 (2b-3a): each kept read's change number.
@@ -7757,7 +7766,8 @@ test("App shell CF-17 (decision 0105, 2b-1) a copy kept by the previous build (0
     const moved = (await storedCopy(page))!;
     expect([moved.single, moved.missing, moved.orphans]).toEqual([false, [], []]);
     expect(kept.filter(path => !moved.paths.includes(path))).toEqual([]);
-    expect(await page.evaluate(async () => (await indexedDB.databases()).find(db => db.name === "ox-offline")?.version)).toBe(3);
+    // Version 4 since 2c (the kept files' parts).
+    expect(await page.evaluate(async () => (await indexedDB.databases()).find(db => db.name === "ox-offline")?.version)).toBe(4);
     await page.context().close();
   });
 }, 150_000);
@@ -7797,7 +7807,7 @@ test("App shell CF-18 (decision 0105, 2b-1) nothing the copy keeps is stored in 
       } finally { db.close(); }
       return { stores: stores.sort(), records, text: parts.join("\n") };
     });
-    expect(dump.stores).toEqual(["data", "entries", "files", "keys"]);
+    expect(dump.stores).toEqual(["data", "entries", "files", "keys", "parts"]);
     expect(dump.records).toBeGreaterThan(4);
     for (const secret of [title, text, "/api/", "conversations", "feed", "Birthday gift for Mia", "Book a tee time"]) expect([secret, dump.text.includes(secret)]).toEqual([secret, false]);
     await page.context().close();
@@ -9016,3 +9026,562 @@ test("App shell CF-25d (decision 0107, 2b-4) a page the Host itself serves 31 da
     await page.context().close();
   }));
 }, 180_000);
+
+// Decision 0107 (0105, step 2, 2c): the files opened on a device, kept with a full copy.
+/** A PNG of noise (from `seed`), `width` by `height`: about as large as its pixels, as noise doesn't compress. */
+function noisePNG(width: number, height: number, seed: number) {
+  const row = width * 3 + 1, raw = Buffer.alloc(row * height);
+  let state = seed >>> 0;
+  for (let at = 0; at < raw.length; at++) if (at % row) { state = (Math.imul(state, 1103515245) + 12345) >>> 0; raw[at] = state >>> 24; }
+  const chunk = (type: string, data: Buffer) => {
+    const head = Buffer.alloc(8), tail = Buffer.alloc(4);
+    head.writeUInt32BE(data.length);
+    head.write(type, 4, "latin1");
+    tail.writeUInt32BE(Bun.hash.crc32(Buffer.concat([head.subarray(4), data])) >>> 0);
+    return Buffer.concat([head, data, tail]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+/** A WAV of `bytes`: a quiet tone (`pitch` tells one from another), 8 kHz mono. */
+function toneWAV(bytes: number, pitch = 4) {
+  const samples = bytes - 44, wav = Buffer.alloc(bytes);
+  wav.write("RIFF", 0); wav.writeUInt32LE(bytes - 8, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8_000, 24); wav.writeUInt32LE(8_000, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write("data", 36); wav.writeUInt32LE(samples, 40);
+  for (let at = 0; at < samples; at++) wav[44 + at] = 128 + Math.round(20 * Math.sin(at / pitch));
+  return wav;
+}
+/** A video the page plays: a second of colour recorded on it (WebM), padded to `bytes` with an EBML Void element, which players skip. */
+async function paddedWebM(page: Page, bytes: number) {
+  const recorded = Buffer.from(await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 160;
+    canvas.height = 120;
+    const context = canvas.getContext("2d")!, recorder = new MediaRecorder(canvas.captureStream(25), { mimeType: "video/webm;codecs=vp8" }), chunks: Blob[] = [];
+    recorder.ondataavailable = event => chunks.push(event.data);
+    let frame = 0;
+    const painting = setInterval(() => { context.fillStyle = `hsl(${frame++ * 20}, 70%, 50%)`; context.fillRect(0, 0, 160, 120); }, 40);
+    const stopped = new Promise(resolve => { recorder.onstop = resolve; });
+    recorder.start();
+    await new Promise(resolve => setTimeout(resolve, 1_200));
+    recorder.stop();
+    await stopped;
+    clearInterval(painting);
+    let text = "";
+    for (const byte of new Uint8Array(await new Blob(chunks).arrayBuffer())) text += String.fromCharCode(byte);
+    return btoa(text);
+  }), "base64");
+  const padding = bytes - recorded.length - 9, head = Buffer.alloc(9);
+  head[0] = 0xec;
+  head[1] = 0x01;
+  head.writeUIntBE(padding, 3, 6);
+  return Buffer.concat([recorded, head, Buffer.alloc(padding)]);
+}
+const sha256 = (bytes: Uint8Array | string) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+/** The files the copy keeps, read with the page's own key (null when nothing of them is stored): each file's size, the Host's time for it, its type, when it
+ * was kept and last opened, what it takes stored, its parts and whether each is stored, and the stored parts no file names. Only the list is decrypted;
+ * `digest` decrypts that one file, for its SHA-256. */
+const storedFiles = (page: Page, digest = "") => page.evaluate(async digest => {
+  if (!(await indexedDB.databases()).some(db => db.name === "ox-offline")) return null;
+  const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+  try {
+    type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
+    type Kept = { size: number; modified: number; type: string; kept: number; opened: number; bytes: number; parts: string[] };
+    const keys = (store: string) => !db.objectStoreNames.contains(store) ? Promise.resolve([] as string[]) : new Promise<string[]>((resolve, reject) => {
+      const request = db.transaction(store).objectStore(store).getAllKeys();
+      request.onsuccess = () => resolve(request.result.map(String));
+      request.onerror = () => reject(request.error);
+    });
+    const get = <T>(store: string, key: string) => !db.objectStoreNames.contains(store) ? Promise.resolve(undefined) : new Promise<T | undefined>((resolve, reject) => {
+      const request = db.transaction(store).objectStore(store).get(key);
+      request.onsuccess = () => resolve(request.result as T | undefined);
+      request.onerror = () => reject(request.error);
+    });
+    const key = await get<CryptoKey>("keys", "copy"), box = await get<Sealed>("data", "files"), parts = await keys("parts");
+    if (!box && !parts.length) return null;
+    const open = async (sealed: Sealed) => new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.iv }, key!, sealed.data));
+    const list = key && box ? (JSON.parse(new TextDecoder().decode(await open(box))) as { files: [string, Kept][] }).files : [];
+    const stored = new Set(parts), named = new Set(list.flatMap(([, file]) => file.parts));
+    let found: string | undefined;
+    const asked = list.find(([path]) => path === digest)?.[1], lengths: number[] = [];
+    if (asked) {
+      const plain: Uint8Array<ArrayBuffer>[] = [];
+      for (const id of asked.parts) { const part = await get<Sealed>("parts", id); if (part) { lengths.push(part.data.byteLength); plain.push(await open(part)); } }
+      if (plain.length === asked.parts.length) found = [...new Uint8Array(await crypto.subtle.digest("SHA-256", await new Blob(plain).slice(0, asked.size).arrayBuffer()))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+    }
+    return { paths: list.map(([path]) => path), orphans: parts.filter(id => !named.has(id)).length, digest: found, lengths, listKeys: box ? Object.keys(box).sort() : [],
+      files: Object.fromEntries(list.map(([path, file]) => [path, { size: file.size, modified: file.modified, type: file.type, kept: file.kept, opened: file.opened, bytes: file.bytes,
+        parts: file.parts.length, whole: file.parts.every(id => stored.has(id)) }])) as Record<string, { size: number; modified: number; type: string; kept: number; opened: number;
+          bytes: number; parts: number; whole: boolean }> };
+  } finally { db.close(); }
+}, digest);
+/** Which of `needles` (plain ASCII) the page's database holds in the clear: a store's name, a key, a field's name or value, or the bytes of any value. */
+const inTheClear = (page: Page, needles: string[]) => page.evaluate(async needles => {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+  const found = new Set<string>(), bytes = new TextDecoder("windows-1252");
+  const look = (text: string) => { for (const needle of needles) if (text.includes(needle)) found.add(needle); };
+  const scan = (value: unknown): void => {
+    if (value instanceof ArrayBuffer) look(bytes.decode(new Uint8Array(value)));
+    else if (ArrayBuffer.isView(value)) look(bytes.decode(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)));
+    else if (value instanceof CryptoKey) return;
+    else if (value && typeof value === "object") for (const [name, inner] of Object.entries(value)) { look(name); scan(inner); }
+    else look(String(value));
+  };
+  try {
+    for (const store of [...db.objectStoreNames]) {
+      look(store);
+      await new Promise<void>((resolve, reject) => {
+        const request = db.transaction(store).objectStore(store).openCursor();
+        request.onsuccess = () => { const cursor = request.result; if (!cursor) { resolve(); return; } look(String(cursor.key)); scan(cursor.value); cursor.continue(); };
+        request.onerror = () => reject(request.error);
+      });
+    }
+  } finally { db.close(); }
+  return [...found];
+}, needles);
+/** The page's asks about the files it keeps (`POST /api/files/stat`) from now on, each with the paths it named. */
+const statsOf = (page: Page) => {
+  const asked: string[][] = [];
+  page.on("request", request => { if (request.method() === "POST" && new URL(request.url()).pathname === "/api/files/stat") asked.push((request.postDataJSON() as { paths?: string[] } | null)?.paths ?? []); });
+  return asked;
+};
+/** A file opened in the viewer from its folder's list on the Files page (read from the Host, or with it away from what was kept). */
+async function viewFile(page: Page, path: string) {
+  const at = path.lastIndexOf("/");
+  await page.getByTestId("file-viewer").waitFor({ state: "detached" });
+  await visit(page, [`#/files/${path.slice(0, at).split("/").map(encodeURIComponent).join("/")}`], 300);
+  await page.getByTestId("file-row").filter({ hasText: path.slice(at + 1) }).first().click();
+  await page.getByTestId("file-viewer").waitFor();
+}
+async function closeFile(page: Page) {
+  await page.getByTestId("file-close").click();
+  await page.getByTestId("file-viewer").waitFor({ state: "detached" });
+}
+/** Whether the viewer's player plays what it shows, and where it's from (`blob`: what was kept). */
+const playing = (page: Page, testID: string) => page.getByTestId(testID).evaluate(async (media: HTMLMediaElement) => {
+  media.muted = true;
+  await media.play().catch(() => {});
+  for (let waited = 0; waited < 5_000 && !(media.currentTime > 0); waited += 100) await new Promise(resolve => setTimeout(resolve, 100));
+  return { from: media.currentSrc.split(":")[0], plays: media.currentTime > 0, error: media.error?.code ?? null };
+});
+/** Whether an image shows, and where it's from. */
+const imageShown = (page: Page, selector: string) => page.locator(selector).first().evaluate((image: HTMLImageElement) =>
+  ({ from: image.currentSrc.split(":")[0], shown: image.complete && image.naturalWidth > 0 })).catch(() => ({ from: "", shown: false }));
+const awayLine = "Available when your Mac is back";
+/** Padmé (at least 64 KB): what a kept file of this size takes, padded as a whole. */
+const padme = (length: number) => {
+  if (length <= 65_536) return 65_536;
+  const exponent = Math.floor(Math.log2(length)), step = 2 ** (exponent - Math.floor(Math.log2(exponent)) - 1);
+  return Math.ceil(length / step) * step;
+};
+
+test("App shell CF-30b (decision 0107, 2c) in the iPhone app a full copy keeps the files opened on it (a photo shown in a chat; an image, a 40 MB video, audio and a Markdown file opened in the viewer; a PDF downloaded) with nothing about them in the clear; with the Host away each shows from the copy (the video plays, the download saves the same bytes), Files lists its folders as last seen, a file never opened says it's there when the Mac is back, a photo never shown is a quiet tile that says so, and so does a Space's frame", async () => {
+  await keptCurrentFixture(async ({ host, open, ids, api, say, stopHost, startHost }) => {
+    const folder = "artifacts/cf30b", at = (name: string) => `${folder}/${name}`, unseenPhoto = "artifacts/cf30b-elsewhere/harbour.png";
+    const notes = "# CF-30b notes\n\nZephyr lighthouse marmalade 3307.\n";
+    const pdf = Buffer.concat([Buffer.from("%PDF-1.4\n% CF-30b guide\n"), Buffer.alloc(300_000, 7), Buffer.from("\n%%EOF\n")]);
+    const made: Record<string, string | Buffer> = { [at("beach.png")]: noisePNG(160, 120, 1), [unseenPhoto]: noisePNG(160, 120, 2), [at("dunes.png")]: noisePNG(200, 150, 3),
+      [at("tone.wav")]: toneWAV(120_000), [at("notes.md")]: notes, [at("guide.pdf")]: pdf, [at("never-opened.txt")]: "CF-30b: never opened here" };
+    for (const [path, bytes] of Object.entries(made)) await host.profile.writeFile(path, bytes);
+    const chat = async (line: string) => { const id = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id; await say(id, `Reply with: ${line}`); return id; };
+    const shown = await chat(`The beach. ![Beach](${at("beach.png")})`), unseen = await chat(`The harbour. ![Harbour](${unseenPhoto})`);
+    const page = await open(390, { hash: `#/c/${shown}`, native: true, phone: true, network: { fill: true } });
+    await until(async () => (await imageShown(page, ".inline-image img")).shown, "the photo shown", 15_000);
+    const clip = await paddedWebM(page, 40 * 1024 * 1024);
+    // As an upload writes it (a single write is limited to 32 MB).
+    await host.profile.writeFileStream(at("clip.webm"), (async function* () { for (let offset = 0; offset < clip.length; offset += 1024 * 1024) yield clip.subarray(offset, offset + 1024 * 1024); })(), 1024 ** 3);
+    // Opened in the viewer: an image, the video, audio and a Markdown file; the PDF downloaded.
+    await viewFile(page, at("dunes.png"));
+    await until(async () => (await imageShown(page, '[data-testid="file-image"]')).shown, "the image");
+    await closeFile(page);
+    for (const [name, testID] of [["clip.webm", "file-video"], ["tone.wav", "file-audio"], ["notes.md", "file-markdown"]] as const) {
+      await viewFile(page, at(name));
+      await page.getByTestId(testID).waitFor();
+      await closeFile(page);
+    }
+    await viewFile(page, at("guide.pdf"));
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("file-card-download").click()]);
+    expect(sha256(await readFile((await download.path())!))).toBe(sha256(pdf));
+    await closeFile(page);
+    // Files' lists, and a Space.
+    const trip = ids.spaces["Trip planner"]!;
+    await visit(page, ["#/files", "#/files/artifacts", `#/spaces/${trip}`], 1_000);
+    await page.getByTestId("canvas-frame").waitFor();
+    const kept = ["beach.png", "dunes.png", "clip.webm", "tone.wav", "notes.md", "guide.pdf"].map(at).sort();
+    await until(async () => { await background(page); const stored = await storedFiles(page), copy = await storedCopy(page);
+      return kept.every(path => stored?.files[path]?.whole === true) && keeps(copy, `/api/files?path=${encodeURIComponent(folder)}`) && keeps(copy, chatRead(unseen)); }, "the files kept", 60_000);
+    const stored = (await storedFiles(page, at("clip.webm")))!;
+    expect([[...stored.paths].sort(), stored.files[at("clip.webm")]!.parts, stored.orphans, stored.digest]).toEqual([kept, 10, 0, sha256(clip)]);
+    // Padded as a whole: what its parts hold is a whole number of Padmé's steps for its size (1 MiB for 32 to 64 MiB), not its size.
+    const inParts = stored.lengths.reduce((sum, length) => sum + length - 16, 0);
+    expect([inParts % 1_048_576, inParts >= clip.length]).toEqual([0, true]);
+    // Nothing about a file in the clear: no path, name, type or text.
+    expect(await inTheClear(page, ["cf30b", "beach", "dunes", "clip.webm", "notes.md", "guide.pdf", "Zephyr lighthouse", "image/png", "video/webm", "audio/wav", "application/pdf",
+      "/api/files", "%PDF"])).toEqual([]);
+    // Nor its size or time: the list is stored as its seal only, and a file's last part is padded (the beach photo, in one part).
+    const beach = (await storedFiles(page, at("beach.png")))!, photo = beach.files[at("beach.png")]!;
+    expect([beach.listKeys, photo.parts, beach.lengths.includes(photo.size + 16), (beach.lengths[0] ?? 0) >= 65_536 + 16]).toEqual([["data", "iv"], 1, false, true]);
+    // Opened again (nothing held in the page), then the Host away.
+    await page.evaluate(() => { location.hash = "#/main"; });
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(1_000);
+    stopHost();
+    // The photo shown before, from the copy: its chat opened at once, before the page knows the Host is away, so the photo fails first and is put right once
+    // it knows. One never shown is a quiet tile that says when it will be.
+    await visit(page, [`#/c/${shown}`], 300);
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await until(async () => JSON.stringify(await imageShown(page, ".inline-image img")) === JSON.stringify({ from: "blob", shown: true }), "the photo from the copy", 15_000);
+    await visit(page, [`#/c/${unseen}`], 1_000);
+    await page.getByTestId("image-needs-host").waitFor({ timeout: 15_000 });
+    expect(await page.getByTestId("image-needs-host").innerText()).toBe(awayLine);
+    // Files as last seen, and each file from the copy.
+    await visit(page, ["#/files/artifacts"], 1_000);
+    await page.getByTestId("file-row").filter({ hasText: "cf30b" }).first().waitFor({ timeout: 10_000 });
+    await viewFile(page, at("dunes.png"));
+    await until(async () => JSON.stringify(await imageShown(page, '[data-testid="file-image"]')) === JSON.stringify({ from: "blob", shown: true }), "the image from the copy");
+    await closeFile(page);
+    for (const [name, testID] of [["clip.webm", "file-video"], ["tone.wav", "file-audio"]] as const) {
+      await viewFile(page, at(name));
+      expect([name, await playing(page, testID)]).toEqual([name, { from: "blob", plays: true, error: null }]);
+      await closeFile(page);
+    }
+    await viewFile(page, at("notes.md"));
+    expect(await page.getByTestId("file-markdown").innerText()).toContain("Zephyr lighthouse marmalade 3307.");
+    await closeFile(page);
+    await viewFile(page, at("guide.pdf"));
+    const [saved] = await Promise.all([page.waitForEvent("download"), page.getByTestId("file-card-download").click()]);
+    expect(sha256(await readFile((await saved.path())!))).toBe(sha256(pdf));
+    await closeFile(page);
+    // A file never opened here says when it will be.
+    await viewFile(page, at("never-opened.txt"));
+    expect((await page.getByTestId("file-needs-host").innerText()).trim()).toBe(awayLine);
+    await closeFile(page);
+    // A Space says so in its frame, at once: no page is asked for while the Host is away.
+    const framed: string[] = [];
+    page.on("request", request => { if (new URL(request.url()).pathname === "/api/files/frame") framed.push(request.url()); });
+    await visit(page, [`#/spaces/${trip}`], 1_000);
+    await until(async () => (await page.getByTestId("canvas-surface").innerText().catch(() => "")).includes(awayLine), "the Space's line", 15_000);
+    expect(framed).toEqual([]);
+    // A Markdown file shown from the copy can't be edited there; once the Host is back, the viewer shows it from the Host, with Edit.
+    await viewFile(page, at("notes.md"));
+    await page.getByTestId("file-markdown").waitFor();
+    expect(await page.getByTestId("file-edit").count()).toBe(0);
+    await startHost();
+    await page.getByTestId("file-edit").waitFor({ timeout: 30_000 });
+    await closeFile(page);
+    // A page shown in a chat (its card kept as the chat is drawn again), asked for just before the Host went away and failing once it's away, waits for it,
+    // and loads again once it's back.
+    await host.profile.writeFile(at("plan.html"), "<!doctype html><title>Plan</title><p>CF-30b plan</p>");
+    const planned = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+    await say(planned, `Reply with: A plan. ![Plan](${at("plan.html")})`);
+    const frames = (url: URL) => url.pathname === "/api/files/frame", held: Route[] = [], hold = (route: Route) => { held.push(route); };
+    await page.route(frames, hold);
+    await visit(page, [`#/c/${planned}`], 500);
+    await until(async () => held.length > 0, "the page asked for");
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away again", 20_000);
+    await page.unroute(frames, hold);
+    for (const route of held) await route.abort().catch(() => {});
+    const surface = () => page.getByTestId("canvas-surface").first().innerText().catch(() => "");
+    await until(async () => (await surface()).includes(awayLine), "the frame waits for the Host", 15_000);
+    await startHost();
+    await until(async () => await page.getByTestId("canvas-frame").count() > 0 && !(await surface()).includes(awayLine), "the frame again", 30_000);
+    // A page the agent wrote after its folder was listed here (nothing names the change): without the Host, the copy's list doesn't name it, which isn't its
+    // being deleted.
+    const late = at("late.html"), lateChat = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+    await say(lateChat, `Reply with: A late page. ![Late](${late})`);
+    await visit(page, [`#/c/${lateChat}`], 1_000);
+    await page.getByTestId("embed-removed").waitFor({ timeout: 15_000 });
+    await host.profile.writeFile(late, "<!doctype html><title>Late</title><p>CF-30b late</p>");
+    await until(async () => { await background(page); return keeps(await storedCopy(page), chatRead(lateChat)); }, "the late chat kept");
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away once more", 20_000);
+    await visit(page, ["#/main", `#/c/${lateChat}`], 1_000);
+    await until(async () => (await surface()).includes(awayLine), "the late page waits for the Host", 15_000);
+    expect(await page.getByTestId("embed-removed").count()).toBe(0);
+    await page.context().close();
+  });
+}, 420_000);
+
+test("App shell CF-30c (decision 0107, 2c) a file larger than a read at once (2 MB) is kept only where the device fills: of a 1 MB and a 10 MB file opened, a phone's browser keeps the first, and so does the iPhone app on cellular, until it's on Wi-Fi, when it keeps the second too", async () => {
+  await fullCopyFixture(async ({ host, open }) => {
+    const small = "artifacts/cf30c/small.wav", large = "artifacts/cf30c/large.wav", made = { [small]: toneWAV(1024 * 1024, 3), [large]: toneWAV(10_300_000, 5) };
+    for (const [path, bytes] of Object.entries(made)) await host.profile.writeFile(path, bytes);
+    const openBoth = async (page: Page) => { for (const path of [small, large]) { await viewFile(page, path); await page.getByTestId("file-audio").waitFor(); await closeFile(page); } };
+    // A phone's browser (touch) that keeps everything.
+    const browser = await open(390, { phone: true, answer: "yes" });
+    await browser.getByTestId("user-message").first().waitFor();
+    await openBoth(browser);
+    await until(async () => (await storedFiles(browser))?.files[small]?.whole === true, "the 1 MB file kept");
+    await Bun.sleep(3_000);
+    expect((await storedFiles(browser))!.paths).toEqual([small]);
+    await browser.context().close();
+    // The iPhone app on cellular, then on Wi-Fi.
+    const app = await open(390, { native: true, phone: true, network: { fill: false, network: "cellular" } });
+    await app.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ again: 400 })));
+    await app.getByTestId("user-message").first().waitFor();
+    await openBoth(app);
+    await until(async () => (await storedFiles(app))?.files[small]?.whole === true, "the 1 MB file kept in the app");
+    await Bun.sleep(3_000);
+    expect((await storedFiles(app))!.paths).toEqual([small]);
+    await network(app, { fill: true, network: "wifi" });
+    await until(async () => (await storedFiles(app))?.files[large]?.whole === true, "the 10 MB file kept on Wi-Fi", 20_000);
+    const kept = (await storedFiles(app, large))!;
+    // Stored padded as a whole (Padmé on its size), not part by part.
+    expect([kept.digest, kept.lengths.reduce((sum, length) => sum + length - 16, 0)]).toEqual([sha256(made[large]!), padme(made[large]!.length)]);
+    await app.context().close();
+  });
+}, 150_000);
+
+test("App shell CF-30d (decision 0107, 2c) kept files are kept current: when the stream comes back, one read asks the Host about them; a file a command changed (nothing numbered) is read again while the app may fill, and leaves the copy while it may not; a file removed leaves it", async () => {
+  await fullCopyFixture(async ({ host, open, stopHost, startHost }) => {
+    const [a, b, c] = ["a", "b", "c"].map(name => `artifacts/cf30d/${name}.md`) as [string, string, string];
+    for (const path of [a, b, c]) await host.profile.writeFile(path, `CF-30d: ${path} as first written`);
+    const page = await open(390, { native: true, phone: true, network: { fill: true } });
+    // Each file here counts as larger than a read at once, so whether a changed one is read again is the app's to say.
+    await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ fileOnce: 8 })));
+    await page.getByTestId("user-message").first().waitFor();
+    for (const path of [a, b, c]) { await viewFile(page, path); await page.getByTestId("file-markdown").waitFor(); await closeFile(page); }
+    await until(async () => { const stored = await storedFiles(page); return [a, b, c].every(path => stored?.files[path]?.whole === true); }, "three files kept");
+    await Bun.sleep(2_000);
+    const asked = statsOf(page);
+    /** The stream drops (the Host's server stops), files change on the Host with nothing numbered, and it comes back. */
+    const meanwhile = async (change: () => Promise<unknown>) => { stopHost(); await Bun.sleep(1_500); await change(); await startHost(); };
+    const changed = "CF-30d: a, changed by a command";
+    await meanwhile(async () => { await host.profile.writeFile(a, changed); await host.profile.removeFile(c); });
+    await until(async () => { const stored = await storedFiles(page); return !!stored && !stored.paths.includes(c) && (await storedFiles(page, a))?.digest === sha256(changed); },
+      "the changed file read again and the removed one gone", 30_000);
+    await Bun.sleep(3_000);
+    expect(asked.map(paths => [...paths].sort())).toEqual([[a, b, c].sort()]);
+    // The app on cellular: a file changed meanwhile leaves the copy.
+    await network(page, { fill: false, network: "cellular" });
+    await meanwhile(() => host.profile.writeFile(b, "CF-30d: b, changed by a command"));
+    await until(async () => !(await storedFiles(page))?.paths.includes(b), "the changed file gone", 30_000);
+    expect((await storedFiles(page))!.paths).toEqual([a]);
+    // Back on Wi-Fi, a kept file that grew past the limit for one file leaves the copy, rather than staying as it was.
+    await network(page, { fill: true });
+    await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ fileOnce: 8, fileMost: 4_000 })));
+    await meanwhile(() => host.profile.writeFile(a, "CF-30d: a, grown. ".repeat(400)));
+    await until(async () => !(await storedFiles(page))?.paths.includes(a), "the grown file gone", 30_000);
+    await page.context().close();
+  });
+}, 150_000);
+
+test("App shell CF-30e (decision 0107, 2c) over the files' own cap the file opened least recently goes first, and no kept read goes", async () => {
+  await fullCopyFixture(async ({ host, open }) => {
+    const paths = [1, 2, 3, 4].map(n => `artifacts/cf30e/tone-${n}.wav`) as [string, string, string, string];
+    for (const [index, path] of paths.entries()) await host.profile.writeFile(path, toneWAV(100_000, index + 2));
+    const page = await open(390, { native: true, phone: true, network: { fill: true } });
+    await page.getByTestId("user-message").first().waitFor();
+    const opened = async (path: string) => { await viewFile(page, path); await page.getByTestId("file-audio").waitFor(); await closeFile(page); };
+    for (const path of paths.slice(0, 3)) { await opened(path); await until(async () => (await storedFiles(page))?.files[path]?.whole === true, `${path} kept`); }
+    // A cap the three fit in, and not a fourth.
+    const three = (await storedFiles(page))!, cap = Object.values(three.files).reduce((sum, file) => sum + file.bytes, 0) + 50_000;
+    await page.evaluate(cap => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ files: cap, mark: 0 })), cap);
+    // The first opened again: the second is now the one opened least recently.
+    await Bun.sleep(50);
+    await opened(paths[0]);
+    await until(async () => ((await storedFiles(page))?.files[paths[0]]?.opened ?? 0) > three.files[paths[0]]!.opened, "opened again");
+    await background(page);
+    const reads = (await storedCopy(page))!.paths;
+    await opened(paths[3]);
+    await until(async () => (await storedFiles(page))?.files[paths[3]]?.whole === true, "the fourth kept");
+    const after = (await storedFiles(page))!;
+    expect([[...after.paths].sort(), after.orphans]).toEqual([[paths[0], paths[2], paths[3]].sort(), 0]);
+    await background(page);
+    const now = (await storedCopy(page))!.paths;
+    expect(reads.filter(path => !now.includes(path))).toEqual([]);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CF-30f (decision 0107, 2c) the files go with the copy each time it goes (Clear, the copy's gate off, the full copy's gate off, signing out, 30 days without the Host), and a file over the limit for one file is never kept", async () => {
+  await fullCopyFixture(async ({ host, open, ids, stopHost, startHost }) => {
+    const small = "artifacts/cf30f/small.wav", large = "artifacts/cf30f/large.wav";
+    await host.profile.writeFile(small, toneWAV(60_000, 3));
+    await host.profile.writeFile(large, toneWAV(400_000, 5));
+    /** The small file opened, and kept. */
+    const keep = async (page: Page, when: string) => {
+      await viewFile(page, small);
+      await page.getByTestId("file-audio").waitFor();
+      await closeFile(page);
+      await until(async () => (await storedFiles(page))?.files[small]?.whole === true, `the file kept ${when}`, 15_000);
+    };
+    const gone = (page: Page, what: string) => until(async () => !(await storedFiles(page))?.paths.length, `the files gone: ${what}`, 30_000);
+    /** The Host started again with a gate as given. */
+    const restart = async (gate: string, value: string) => { process.env[gate] = value; stopHost(); await Bun.sleep(500); await startHost(); };
+    const page = await open(1280, { phone: true, answer: "yes", hash: `#/c/${ids.main}` });
+    await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ fileMost: 300_000 })));
+    await page.getByTestId("app-sidebar-title").waitFor();
+    // Over the limit for one file: never kept.
+    await viewFile(page, large);
+    await page.getByTestId("file-audio").waitFor();
+    await closeFile(page);
+    await keep(page, "at first");
+    await Bun.sleep(2_000);
+    expect((await storedFiles(page))!.paths).toEqual([small]);
+    // Data controls counts the files with the reads; then Clear.
+    await visit(page, ["#/settings/data"]);
+    const reads = (await storedCopy(page))!.bytes, files = Object.values((await storedFiles(page))!.files).reduce((sum, file) => sum + file.bytes, 0);
+    const shownKB = async () => { const [, amount = "0", unit] = /^(\d+(?:\.\d)?) (KB|MB)/.exec(await page.getByTestId("data-copy-meta").innerText().catch(() => "")) ?? []; return Number(amount) * (unit === "MB" ? 1024 : 1); };
+    await until(async () => await shownKB() >= Math.floor((reads + files) / 1024), "the copy's size with its files");
+    await page.getByTestId("data-copy-clear").click();
+    await page.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
+    await gone(page, "Clear");
+    await page.keyboard.press("Escape");
+    // The copy's gate off, and the full copy's (each on again once the page has heard so: its copy written in full again).
+    for (const gate of ["OPENOX_OFFLINE_COPY", "OPENOX_FULL_COPY"]) {
+      await keep(page, `before ${gate} off`);
+      await restart(gate, "0");
+      await gone(page, gate);
+      await restart(gate, "1");
+      await until(async () => { await background(page); return (await storedCopy(page))?.expires === 1; }, `the full copy again after ${gate}`, 30_000);
+    }
+    // Signing out.
+    await keep(page, "before signing out");
+    await visit(page, ["#/settings/general"]);
+    await page.getByTestId("muse-settings-logout").click();
+    await page.getByTestId("dialog").locator('button[type="submit"]').click();
+    await until(async () => await storedFiles(page) === null, "everything gone after signing out");
+    await page.context().close();
+    // 30 days without the Host: an offline start wipes the copy, files and all.
+    const other = await open(1280, { phone: true, answer: "yes", serviceWorkers: true, hash: `#/c/${ids.main}` });
+    await other.getByTestId("app-sidebar-title").waitFor();
+    await until(async () => await other.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await keep(other, "in a browser with its offline page");
+    await until(async () => { await background(other); return (await storedCopy(other))?.expires === 1; }, "the copy");
+    stopHost();
+    await other.clock.install({ time: Date.now() + 31 * day });
+    await other.reload();
+    await other.getByTestId("offline-no-copy").waitFor({ timeout: 15_000 });
+    expect(await storedFiles(other)).toBeNull();
+    await other.context().close();
+  });
+}, 300_000);
+
+test("App shell CF-30i (decision 0107, 2c) a Clear while files are being read in keeps none of them: those asked for before it aren't read in after it, nor written", async () => {
+  await fullCopyFixture(async ({ host, open, api, say }) => {
+    const photos = [1, 2, 3].map(n => `artifacts/cf30i/photo-${n}.png`);
+    for (const [index, path] of photos.entries()) await host.profile.writeFile(path, noisePNG(160, 120, index + 11));
+    const chat = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+    await say(chat, `Reply with: Three photos. ${photos.map((path, index) => `![Photo ${index + 1}](${path})`).join(" ")}`);
+    const page = await open(390, { native: true, phone: true, network: { fill: true } });
+    await page.getByTestId("user-message").first().waitFor();
+    await until(async () => { await background(page); return !!(await storedCopy(page)); }, "the copy");
+    // The copy's own reads of the photos are held (the page's images load theirs): the three are asked for together, and the first is being read in when the
+    // copy is cleared.
+    const contents = (url: URL) => url.pathname === "/api/files/content", held: Route[] = [];
+    const hold = (route: Route) => { if (route.request().resourceType() === "fetch") held.push(route); else void route.continue(); };
+    await page.route(contents, hold);
+    await visit(page, [`#/c/${chat}`], 500);
+    await until(async () => held.length > 0, "a photo being read in");
+    await visit(page, ["#/settings/data"]);
+    await page.getByTestId("data-copy-clear").click();
+    await page.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
+    await page.keyboard.press("Escape");
+    await Bun.sleep(1_000);
+    await page.unroute(contents, hold);
+    for (const route of held) await route.continue().catch(() => {});
+    await Bun.sleep(4_000);
+    await background(page);
+    expect((await storedFiles(page))?.paths ?? []).toEqual([]);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CF-30j (decision 0107, 2c) an offline start in a browser that keeps everything: a page in a chat that was written after its folder was listed here waits for the Host; the copy's list not naming it isn't its being deleted", async () => {
+  await fullCopyFixture(async ({ host, open, api, say, stopHost }) => {
+    const folder = "artifacts/cf30j", late = `${folder}/late.html`;
+    await host.profile.writeFile(`${folder}/other.md`, "# CF-30j\n");
+    const chat = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+    await say(chat, `Reply with: A late page. ![Late](${late})`);
+    const page = await open(1280, { phone: true, serviceWorkers: true, answer: "yes", hash: `#/c/${chat}` });
+    // Not written yet: its folder's list from the Host doesn't name it. Then the agent writes it (nothing numbered).
+    await page.getByTestId("embed-removed").waitFor({ timeout: 15_000 });
+    await host.profile.writeFile(late, "<!doctype html><title>Late</title><p>CF-30j late</p>");
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, chatRead(chat)) && keeps(copy, `/api/files?path=${encodeURIComponent(folder)}`); },
+      "the chat and its folder's list kept");
+    stopHost();
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start");
+    await visit(page, [`#/c/${chat}`], 1_000);
+    await until(async () => (await page.getByTestId("canvas-surface").first().innerText().catch(() => "")).includes(awayLine), "the page waits for the Host", 15_000);
+    expect(await page.getByTestId("embed-removed").count()).toBe(0);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CF-30g (decision 0107, 2c) a browser that keeps only what's opened (it said no) keeps no files, as before, nor does the Host's own computer with a full copy; with the Host away a file opened before says it's there when the Mac is back, in the viewer, and a photo is a quiet tile that says so", async () => {
+  await fullCopyFixture(async ({ host, open, api, say, stopHost }) => {
+    const photo = "artifacts/cf30g/photo.png", notes = "artifacts/cf30g/notes.md";
+    await host.profile.writeFile(photo, noisePNG(160, 120, 7));
+    await host.profile.writeFile(notes, "# CF-30g notes\n");
+    const chat = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+    await say(chat, `Reply with: A photo. ![Photo](${photo})`);
+    // The Host's own computer keeps no files, even with a full copy: its page reads the Host where it is.
+    const own = await open(1280, { answer: "yes", hash: `#/c/${chat}` }), ownAsked = statsOf(own);
+    await until(async () => (await imageShown(own, ".inline-image img")).shown, "the photo shown on the Host's computer", 15_000);
+    await viewFile(own, notes);
+    await own.getByTestId("file-markdown").waitFor();
+    await closeFile(own);
+    await until(async () => { await background(own); return keeps(await storedCopy(own), "/api/files"); }, "its full copy");
+    await Bun.sleep(2_000);
+    expect([(await storedFiles(own))?.paths ?? [], ownAsked]).toEqual([[], []]);
+    await own.context().close();
+    const page = await open(1280, { phone: true, serviceWorkers: true, hash: `#/c/${chat}` }), asked = statsOf(page);
+    await until(async () => (await imageShown(page, ".inline-image img")).shown, "the photo shown", 15_000);
+    await viewFile(page, notes);
+    await page.getByTestId("file-markdown").waitFor();
+    await closeFile(page);
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await until(async () => { await background(page); return keeps(await storedCopy(page), chatRead(chat)); }, "the chat kept");
+    await Bun.sleep(3_000);
+    await background(page);
+    // As before: no files, no Files list, and nothing asked about files.
+    expect([(await storedFiles(page))?.paths ?? [], keeps(await storedCopy(page), "/api/files"), asked]).toEqual([[], false, []]);
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await viewFile(page, notes);
+    expect((await page.getByTestId("file-needs-host").innerText()).trim()).toBe(awayLine);
+    await closeFile(page);
+    // An offline start: the chat from the copy, its photo a quiet tile.
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start");
+    await visit(page, [`#/c/${chat}`], 1_000);
+    await page.getByTestId("image-needs-host").waitFor({ timeout: 15_000 });
+    expect(await page.getByTestId("image-needs-host").innerText()).toBe(awayLine);
+    await page.context().close();
+  });
+  // The full copy's gate off: nothing changes with the Host away. A photo that can't load stays an image, and a file opened says what it said before.
+  const prior = process.env.OPENOX_FULL_COPY;
+  delete process.env.OPENOX_FULL_COPY;
+  try {
+    await offlineFixture(true, async ({ host, open, api, say, stopHost }) => {
+      const photo = "artifacts/cf30g/off.png", notes = "artifacts/cf30g/off.md";
+      await host.profile.writeFile(photo, noisePNG(160, 120, 9));
+      await host.profile.writeFile(notes, "# CF-30g off\n");
+      const chat = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+      await say(chat, `Reply with: A photo. ![Photo](${photo}) [Notes](${notes})`);
+      const page = await open(1280, { phone: true, serviceWorkers: true, hash: `#/c/${chat}` });
+      await until(async () => (await imageShown(page, ".inline-image img")).shown, "the photo shown", 15_000);
+      await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+      await until(async () => { await background(page); return keeps(await storedCopy(page), chatRead(chat)); }, "the chat kept");
+      stopHost();
+      await page.reload();
+      await until(async () => await offlinePage(page), "the offline start");
+      await visit(page, [`#/c/${chat}`], 1_000);
+      await until(async () => await page.locator(".inline-image img").first().evaluate((image: HTMLImageElement) => image.complete).catch(() => false), "the photo tried", 15_000);
+      expect([await page.getByTestId("image-needs-host").count(), (await imageShown(page, ".inline-image img")).shown]).toEqual([0, false]);
+      await page.getByRole("link", { name: "Notes" }).first().click();
+      await page.getByTestId("file-unavailable").waitFor({ timeout: 15_000 });
+      expect(await page.getByTestId("file-needs-host").count()).toBe(0);
+      await page.context().close();
+    });
+  } finally { if (prior === undefined) delete process.env.OPENOX_FULL_COPY; else process.env.OPENOX_FULL_COPY = prior; }
+}, 150_000);

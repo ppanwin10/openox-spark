@@ -4,7 +4,7 @@
  * - AES-GCM, with a key the page can use but not read out (non-extractable), kept with the copy in this origin's IndexedDB. In the apps that's the
  *   Host's own storage, which goes when the Host is removed; on Apple devices WebKit protects stored keys with the Keychain. Plain only in memory.
  * - An offline start (the Host's one-file page, opened by the app or the service worker) reads from it; every change then waits for the Host. */
-import { useCopy } from "./client";
+import { api, useCopy } from "./client";
 
 /** A kept read: when it was read, and its answer once read back or recorded (`id`, `bytes`: where and how big it's stored). */
 type Entry = { at: number; body?: unknown; id?: string; bytes?: number; /** Kept by a full copy's rules (0107), not 0081's. */ full?: true;
@@ -25,6 +25,12 @@ type Index = { version: 3; savedAt: number; entries: [string, Meta][]; avatar?: 
   reached?: number; expires?: 1 };
 type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
 type Box = Sealed & { at: number; bytes?: number };
+/** Decision 0107 (0105, step 2, 2c): a file a full copy keeps: its size and the Host's time for it (as the Host gave them before it was read), its type, when it
+ * was kept and last opened here, what its parts take stored, and their ids (each part sealed on its own, in the `parts` store). */
+type CopiedFile = { size: number; modified: number; type: string; kept: number; opened: number; bytes: number; parts: string[] };
+/** The list of kept files, sealed, beside the index ("files" in `data`), with when it was written: nothing about a file is stored in the clear, its size and
+ * time included. */
+type FileList = { version: 1; at: number; files: [string, CopiedFile][] };
 
 /** The answers the copy may keep: these GET paths (with their query), nothing else. Never credentials, devices, logs, memory, a Space's page or a file. */
 const allowed = [/^\/api\/session$/, /^\/api\/settings$/, /^\/api\/identity$/, /^\/api\/conversations$/, /^\/api\/conversations\/main$/,
@@ -32,10 +38,11 @@ const allowed = [/^\/api\/session$/, /^\/api\/settings$/, /^\/api\/identity$/, /
   /^\/api\/spaces\/navigation$/, /^\/api\/library(?:\?[^#]*)?$/, /^\/api\/connectors$/, /^\/api\/computer$/, /^\/api\/computer\/readiness$/,
   /^\/api\/schedules(?:\?summary=1)?$/, /^\/api\/todos\?summary=1$/];
 /** Decision 0107 (0105, step 2, 2b-2a): a full copy keeps these too: memory and its suggestions, the agent's skills, every to-do, watches, a chat's run card
- * and the Settings sections a person reads (and the identity with its document, and every chat with all its messages). */
+ * and the Settings sections a person reads (and the identity with its document, and every chat with all its messages). Decision 0107 (2c): and the Files
+ * page's lists and a Space's own read, so Files, the viewer and a Space open without the Host. */
 const fullOnly = [/^\/api\/review(?:\?summary=1)?$/, /^\/api\/review\/[^/?#]+$/, /^\/api\/skills$/, /^\/api\/todos(?:\?[^#]*)?$/, /^\/api\/watches(?:\?[^#]*)?$/,
   /^\/api\/watches\/[^/?#]+$/, /^\/api\/conversations\/\d+\/commands$/, /^\/api\/settings\/models$/, /^\/api\/settings\/usage(?:\?period=[a-z]+)?$/,
-  /^\/api\/run-limit$/, /^\/api\/voice-input$/, /^\/api\/media\/voices$/];
+  /^\/api\/run-limit$/, /^\/api\/voice-input$/, /^\/api\/media\/voices$/, /^\/api\/files\?path=[^&#]*$/, /^\/api\/spaces\/[A-Za-z0-9-]{1,64}$/];
 /** What carries a credential, or is kept nowhere, is never kept, whatever the lists above say: devices and pairing, saved passwords, the secure store,
  * provider sign-ins and ADC, connector sign-in flows, the outside connection, data controls' exports and resets, browser data, and the Changes sheet (0108). */
 const neverKept = [/^\/api\/(?:devices|passwords|secrets|data-controls|browser-data)(?:[/?#]|$)/, /^\/api\/settings\/(?:providers|connections)(?:[/?#]|$)/,
@@ -45,10 +52,16 @@ const chatView = /^\/api\/conversations\/\d+$/;
 const held = /^\/api\/(?:session|settings|conversations\/main)$/;
 const base = { chats: 20, messages: 200, others: 40, bytes: 200 * 1024 * 1024, avatar: 512 * 1024, every: 30_000,
   /** Decision 0105 (2b-3b): how long filling waits before asking again whether this device fills now, and how much it reads in before it writes. */
-  again: 60_000, step: 4 * 1024 * 1024 };
-/** A full copy has no limit of chats, messages or other reads; for everything but files, 1 GB in the apps and 0081's 200 MB in a browser (2b-2b). */
-const fullBase = { ...base, chats: Infinity, messages: Infinity, others: Infinity, bytes: 1024 * 1024 * 1024 };
-const fullBrowser = { ...fullBase, bytes: base.bytes };
+  again: 60_000, step: 4 * 1024 * 1024,
+  /** Decision 0107 (2c): the files a full copy keeps, apart from the reads: `files` in all; one of up to `fileOnce` read at once, a larger one only where this
+   * device fills, none over `fileMost` (shown from the copy, it's decrypted whole); stored in parts of `part`; asked about every `check`. */
+  files: 200 * 1024 * 1024, fileOnce: 2 * 1024 * 1024, fileMost: 50 * 1024 * 1024, part: 4 * 1024 * 1024, check: 600_000,
+  /** How long a kept file counts as just opened (shown again sooner, its list isn't written again). */
+  mark: 60_000 };
+/** A full copy has no limit of chats, messages or other reads; for everything but files, 1 GB in the apps and 0081's 200 MB in a browser (2b-2b), and files
+ * on their own, 1 GB in the apps (up to 100 MB each) and 200 MB in a browser (up to 50 MB each). */
+const fullBase = { ...base, chats: Infinity, messages: Infinity, others: Infinity, bytes: 1024 * 1024 * 1024, files: 1024 * 1024 * 1024, fileMost: 100 * 1024 * 1024 };
+const fullBrowser = { ...fullBase, bytes: base.bytes, files: base.files, fileMost: base.fileMost };
 /** Decision 0107 (2b-2b): the Host offers a full copy (its gate, with the copy's), and whether this page is in the apps. */
 let offer = { offered: false, inApp: false };
 /** The workspace this page's copy is of (see `workspaceOf`), from the settings the page has (read whether or not the copy keeps them). */
@@ -102,6 +115,12 @@ const lateMarks = new Map<string, number>();
 let fillReady = false, heardReady = false, fillBytes = 0, fillTimer: ReturnType<typeof setTimeout> | undefined;
 /** Decision 0107 (2b-4): when this page last reached the Host, and the latest time the stored copy knows. */
 let reachedAt: number | undefined, knownReached: number | undefined;
+/** Decision 0107 (2c): files this page was asked to keep (shown, played, opened or downloaded) and hasn't looked at yet; those larger than a read at once it
+ * couldn't keep yet, kept once this device fills (while the page lives); and how it keeps them (see `copyFiles`). */
+const filesAsked = new Set<string>(), filesWanted = new Set<string>();
+let fileHooks: { may(): Promise<boolean>; own(): boolean; connected(): boolean } | undefined;
+let filesTimer: ReturnType<typeof setTimeout> | undefined, wantedTimer: ReturnType<typeof setTimeout> | undefined, checkTimer: ReturnType<typeof setTimeout> | undefined,
+  nextCheck: ReturnType<typeof setTimeout> | undefined, checking = false, checkAgain = false;
 /** `recorded`: something was read from the Host since this page started (a copy only read back is not). */
 let offline = false, dirty = false, recorded = false, timer: ReturnType<typeof setTimeout> | undefined, lastSave = 0;
 /** Counts wipes: a save that began before one is undone, not kept. */
@@ -117,8 +136,9 @@ const native = () => (window as unknown as { openoxNative?: Native }).openoxNati
 function database() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     let settled = false;
-    const request = indexedDB.open(DB, 3);
-    request.onupgradeneeded = () => { for (const store of ["keys", "data", "files", "entries"]) if (!request.result.objectStoreNames.contains(store)) request.result.createObjectStore(store); };
+    // Version 4 (decision 0107, 2c) adds the kept files' parts; what the earlier stores hold stays.
+    const request = indexedDB.open(DB, 4);
+    request.onupgradeneeded = () => { for (const store of ["keys", "data", "files", "entries", "parts"]) if (!request.result.objectStoreNames.contains(store)) request.result.createObjectStore(store); };
     request.onsuccess = () => {
       const db = request.result;
       // Another page changing the database (a newer build's, or a wipe deleting it) isn't held up by this one.
@@ -351,8 +371,9 @@ async function write() {
         ...numbersLog === undefined ? {} : { log: numbersLog }, ...reached === undefined ? {} : { reached }, ...offer.offered ? { expires: 1 as const } : {} } satisfies Index));
       const bytes = listed.reduce((sum, [, meta]) => sum + meta.bytes, index.data.byteLength);
       // One transaction: the new reads, the index, and nothing it doesn't list (a page writes what it holds, as 0081's single record did). A read it lists
-      // that's no longer stored (another tab's write let go of it) means nothing is written this time.
-      await transact(db, ["data", "entries"], (data, records) => {
+      // that's no longer stored (another tab's write let go of it) means nothing is written this time. A copy that's no longer full keeps no files (2c).
+      const fileless = !full;
+      await transact(db, ["data", "entries", "parts"], (data, records, parts) => {
         const keys = records.getAllKeys();
         keys.onsuccess = () => {
           const now = new Set(keys.result.map(String));
@@ -362,6 +383,7 @@ async function write() {
           for (const id of now) if (!ids.has(id)) records.delete(id);
           data.put({ ...index, at, bytes } satisfies Box, "index");
           data.delete("copy");
+          if (fileless) { data.delete("files"); parts.clear(); }
         };
       });
       return { at, bytes, reached };
@@ -449,7 +471,7 @@ const covers: Record<string, RegExp[]> = {
   settings: [/^\/api\/settings$/, /^\/api\/settings\/(?:models|usage)(?:\?|$)/, /^\/api\/run-limit$/, /^\/api\/voice-input$/, /^\/api\/media\/voices$/],
   devices: [/^\/api\/session$/], identity: [/^\/api\/identity$/], review: [/^\/api\/review(?:[?/]|$)/], skills: [/^\/api\/skills$/],
   todos: [/^\/api\/todos(?:\?|$)/], goals: [/^\/api\/goals(?:\/|$)/], watches: [/^\/api\/watches(?:[?/]|$)/], schedules: [/^\/api\/schedules(?:\?|$)/],
-  discovery: [/^\/api\/(?:feed|ideas)(?:\?|$)/], library: [/^\/api\/(?:library|spaces)(?:[?/]|$)/], computer: [/^\/api\/computer$/],
+  discovery: [/^\/api\/(?:feed|ideas)(?:\?|$)/], library: [/^\/api\/(?:library|spaces)(?:[?/]|$)/, /^\/api\/files\?path=/], computer: [/^\/api\/computer$/],
   services: [/^\/api\/connectors$/], repositories: [/^\/api\/connectors$/],
 };
 function covered(key: string): RegExp[] {
@@ -850,6 +872,11 @@ function forgetAll(stop: boolean) {
   dirty = false;
   clearTimeout(timer);
   timer = undefined;
+  // The files asked for or waiting to be kept go too; what's opened from then on is kept again (2c).
+  filesAsked.clear();
+  filesWanted.clear();
+  for (const waiting of [filesTimer, wantedTimer, checkTimer]) clearTimeout(waiting);
+  filesTimer = wantedTimer = checkTimer = undefined;
   // Off stays off (nothing is held then either).
   if (stop && gate) gate = undefined;
 }
@@ -865,15 +892,15 @@ export function keptNamed(also: string[] = []) {
   also.forEach(name);
   return named;
 }
-/** Clear: the copy goes, and files waiting with messages (with the key they need) stay; the marker stays while there are some. The gate off: so do files no
- * waiting message names (the app's too), and once none are left, everything. A stop: everything. */
+/** Clear: the copy goes, with the files kept as they were opened (2c), and files waiting with messages (with the key they need) stay; the marker stays while
+ * there are some. The gate off: so do files no waiting message names (the app's too), and once none are left, everything. A stop: everything. */
 async function removeCopy(stop: boolean, off = false, held: string[] = []) {
   if (stop) { await deleteDatabase(); return; }
   const named = off ? keptNamed(held) : null;
   let files = 0;
   try {
     files = await withDatabase(async db => {
-      await transact(db, ["data", "entries"], (data, records) => { data.delete("copy"); data.delete("index"); records.clear(); });
+      await transact(db, ["data", "entries", "parts"], (data, records, parts) => { data.delete("copy"); data.delete("index"); data.delete("files"); records.clear(); parts.clear(); });
       if (named) for (const id of (await call<IDBValidKey[]>(db, "files", "readonly", store => store.getAllKeys())).map(String))
         if (!named.has(id)) await call(db, "files", "readwrite", store => store.delete(id));
       return await call<number>(db, "files", "readonly", store => store.count());
@@ -923,15 +950,241 @@ window.addEventListener("storage", (event: StorageEvent) => {
   forgetAll(stop);
 });
 
-/** For Data controls: the copy's size and when it was last saved, or null without one. */
+/** For Data controls: the copy's size (with the files it keeps, 2c) and when it was last saved, or null without one. */
 export async function copyInfo(): Promise<{ at: number; bytes: number } | null> {
-  if (saved) return saved;
-  if (!localStorage.getItem(marker) || !possible()) return null;
+  if (!localStorage.getItem(marker) || !possible()) return saved;
   try {
     return await withDatabase(async db => {
-      const box = await call<Box | undefined>(db, "data", "readonly", store => store.get("index")) ?? await call<Box | undefined>(db, "data", "readonly", store => store.get("copy"));
-      return box ? { at: box.at, bytes: box.bytes ?? box.data.byteLength } : null;
+      const box = (name: string) => call<Box | undefined>(db, "data", "readonly", store => store.get(name)), size = (stored: Box) => ({ at: stored.at, bytes: stored.bytes ?? stored.data.byteLength });
+      const index = saved ? undefined : await box("index") ?? await box("copy"), reads = saved ?? (index ? size(index) : null);
+      // The files' size and time are sealed with their list (2c).
+      const sealed = await call<Sealed | undefined>(db, "data", "readonly", store => store.get("files")), key = sealed ? await cryptoKey(db, false) : undefined;
+      const list = sealed && key ? JSON.parse(await unseal(key, sealed)) as FileList : undefined;
+      if (list?.version !== 1) return reads;
+      const bytes = list.files.reduce((sum, [, file]) => sum + file.bytes, sealed!.data.byteLength);
+      return { at: Math.max(reads?.at ?? 0, list.at), bytes: (reads?.bytes ?? 0) + bytes };
     });
+  } catch { return saved; }
+}
+
+/** Decision 0107 (0105, step 2, 2c): the files opened on this device, kept with a full copy. A file shown (an image), played, opened in the viewer or
+ * downloaded is read again from the Host (it loads straight from it, not through the page's reads) and kept, encrypted with the copy's key: up to 2 MB at
+ * once, larger only where this device fills (2b-3b), none over 100 MB in the apps or 50 MB in a browser. Over the files' own cap the least recently opened
+ * go first. Without the Host, a kept file shows from the copy. `may`: whether this device fills now; `own`: this is the Host's own computer, which keeps no
+ * files (its page reads the Host where it is); `connected`: the Host answers. */
+export function copyFiles(hooks: NonNullable<typeof fileHooks>) { fileHooks = hooks; }
+/** Whether the Host offers a full copy (so what's kept shows without it, and what isn't says when it will). */
+export const fullCopyOffered = () => offer.offered;
+const keepsFiles = () => gate === true && full && possible() && !offline && !!fileHooks && !fileHooks.own();
+/** A file shown, played, opened or downloaded from the Host: kept, or marked opened now if it's kept already. */
+export function copyFile(path: string) {
+  if (!path || !keepsFiles()) return;
+  filesAsked.add(path);
+  filesTimer ??= setTimeout(() => { filesTimer = undefined; void keepAsked(); }, 300);
+}
+const fileAddress = (path: string) => `/api/files/content?path=${encodeURIComponent(path)}`;
+async function storedFiles(db: IDBDatabase, key: CryptoKey) {
+  const box = await call<Sealed | undefined>(db, "data", "readonly", store => store.get("files"));
+  const list = box ? JSON.parse(await unseal(key, box)) as FileList : undefined;
+  return new Map(list?.version === 1 ? list.files : []);
+}
+/** A wipe since `at` (this page's, or another tab's it may not have heard of yet). */
+const wipedSince = (at: number) => { try { return ((JSON.parse(localStorage.getItem(wiped) ?? "{}") as { at?: number }).at ?? 0) >= at; } catch { return false; } };
+/** Changes the kept files' list as stored, in turn with other tabs: `change` edits it (false: nothing to write), `added` are the parts of what it adds, and the
+ * parts of files it drops or replaces go; then, over the files' cap, the least recently opened go first. Nothing is written after a wipe since `since`. */
+async function changeFiles(change: (list: Map<string, CopiedFile>) => boolean, { added = new Map<string, Sealed>(), since = Date.now(), run = generation } = {}) {
+  const locked = <T>(work: () => Promise<T>) => navigator.locks ? navigator.locks.request("ox.offlineCopy.files", work) as Promise<T> : work();
+  // Nothing after a wipe since this was asked for (here or in another tab), and no file added once this page keeps none (it said no, or the gate went off).
+  const current = () => run === generation && !wipedSince(since) && (!added.size || keepsFiles());
+  const written = await locked(() => withDatabase(async db => {
+    const key = await cryptoKey(db, true);
+    if (!key || !current()) return false;
+    const list = await storedFiles(db, key), before = new Set([...list.values()].flatMap(file => file.parts));
+    if (!change(list)) return false;
+    let total = [...list.values()].reduce((sum, file) => sum + file.bytes, 0);
+    for (const [path, file] of [...list].sort((a, b) => a[1].opened - b[1].opened)) { if (total <= limits().files) break; list.delete(path); total -= file.bytes; }
+    const kept = new Set([...list.values()].flatMap(file => file.parts));
+    const box = list.size ? await seal(key, JSON.stringify({ version: 1, at: Date.now(), files: [...list] } satisfies FileList)) : undefined;
+    // Sealing waits: a wipe meanwhile means nothing is written.
+    if (!current()) return false;
+    await transact(db, ["data", "parts"], (data, parts) => {
+      for (const [id, part] of added) if (kept.has(id)) parts.put(part, id);
+      for (const id of before) if (!kept.has(id)) parts.delete(id);
+      if (box) data.put(box satisfies Sealed, "files"); else data.delete("files");
+    });
+    return true;
+  }));
+  // Wiped as this was written (another tab's wipe lands in its own time): what it wrote goes too.
+  if (written && (run !== generation || wipedSince(since))) await removeCopy(run !== generation ? lastWipeStopped : wipedStop());
+  else if (written) localStorage.setItem(marker, "1");
+}
+const wipedStop = () => { try { return (JSON.parse(localStorage.getItem(wiped) ?? "{}") as { stop?: unknown }).stop === true; } catch { return false; } };
+/** The files asked for: those kept already are marked opened now; the Host is asked about the others (one read), which are kept where this device may. */
+async function keepAsked() {
+  const asked = [...filesAsked], now = Date.now(), unkept: string[] = [], run = generation;
+  filesAsked.clear();
+  if (!keepsFiles()) return;
+  try {
+    await changeFiles(list => {
+      let marked = false;
+      for (const path of asked) {
+        const file = list.get(path);
+        if (!file) unkept.push(path);
+        else if (now - file.opened >= limits().mark) { file.opened = now; marked = true; }
+      }
+      return marked;
+    }, { run });
+  } catch { return; }
+  if (unkept.length) await keepNew(unkept, run);
+}
+/** The Host's word on these files (500 at a time): each one's size and time; one it doesn't have isn't there. Undefined when it didn't answer. */
+async function statFiles(paths: string[]) {
+  const found = new Map<string, { size: number; modified: number }>();
+  try {
+    for (let at = 0; at < paths.length; at += 500) {
+      const { files } = await api<{ files: ({ path: string; size: number; modified: number } | { path: string; gone: true })[] }>("/api/files/stat",
+        { method: "POST", json: { paths: paths.slice(at, at + 500) } });
+      for (const file of files) if (!("gone" in file)) found.set(file.path, { size: file.size, modified: file.modified });
+    }
+  } catch { return undefined; }
+  return found;
+}
+/** Whether this device may read a file of this size into the copy now (`may` is asked once, when it's needed). */
+const readable = async (size: number, may: () => Promise<boolean>) => size <= limits().fileMost && (size <= limits().fileOnce || await may());
+const askOnce = () => { let answer: Promise<boolean> | undefined; return () => answer ??= fileHooks!.may().catch(() => false); };
+/** Files not kept yet, asked about (one read) and read in one at a time where this device may now; a larger one it may not read yet waits until it may. */
+async function keepNew(paths: string[], run: number) {
+  const found = await statFiles(paths), may = askOnce();
+  if (run !== generation) return;
+  if (!found) { if (filesWanted.size) wantLater(); return; }
+  for (const path of paths) {
+    const file = found.get(path);
+    filesWanted.delete(path);
+    if (!file || file.size > limits().fileMost) continue;
+    const allowed = await readable(file.size, may);
+    if (run !== generation) return;
+    if (!allowed) { filesWanted.add(path); continue; }
+    if (!keepsFiles() || !fileHooks!.connected()) break;
+    await readFile(path, file, run).catch(() => {});
+  }
+  if (run === generation && filesWanted.size) wantLater();
+}
+/** Larger files wait for this device to fill, asked again as filling is (2b-3b). */
+function wantLater() {
+  const run = generation;
+  wantedTimer ??= setTimeout(async () => {
+    wantedTimer = undefined;
+    if (run !== generation || !filesWanted.size || !keepsFiles()) return;
+    if (fileHooks!.connected() && await fileHooks!.may().catch(() => false)) await keepNew([...filesWanted], run); else wantLater();
+  }, limits().again);
+}
+/** Reads a file from the Host into the copy: sealed in parts as it comes, then stored with the list in one write. Its time is the one the Host gave before it
+ * was read, so a change meanwhile shows at the next check, and it's read again. */
+async function readFile(path: string, found: { size: number; modified: number }, run: number) {
+  const since = Date.now(), { part, fileMost } = limits(), key = await withDatabase(db => cryptoKey(db, true));
+  const response = key && run === generation ? await fetch(fileAddress(path), { credentials: "same-origin" }) : undefined;
+  if (!key || !response?.ok || !response.body || run !== generation) { await response?.body?.cancel().catch(() => {}); return; }
+  const parts = new Map<string, Sealed>(), reader = response.body.getReader();
+  const sealPart = async (bytes: Uint8Array<ArrayBuffer>) => {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    parts.set(crypto.randomUUID(), { iv, data: await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes) });
+  };
+  let buffer = new Uint8Array(part), filled = 0, size = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > fileMost || run !== generation) { await reader.cancel().catch(() => {}); return; }
+    for (let offset = 0; offset < value.byteLength;) {
+      const take = Math.min(part - filled, value.byteLength - offset);
+      buffer.set(value.subarray(offset, offset + take), filled);
+      filled += take;
+      offset += take;
+      if (filled === part) { await sealPart(buffer); buffer = new Uint8Array(part); filled = 0; }
+    }
+  }
+  // The file padded as a whole (the list keeps its size; the parts' room past it is zeros), so what's stored shows only its order of size.
+  for (let pad = padded(size) - size; pad > 0;) {
+    const take = Math.min(part - filled, pad);
+    filled += take;
+    pad -= take;
+    if (filled === part) { await sealPart(buffer); buffer = new Uint8Array(part); filled = 0; }
+  }
+  if (filled) await sealPart(buffer.slice(0, filled));
+  const type = response.headers.get("content-type") ?? "", bytes = [...parts.values()].reduce((sum, sealed) => sum + sealed.data.byteLength, 0), now = Date.now();
+  await changeFiles(list => {
+    list.set(path, { size, modified: found.modified, type, kept: now, opened: list.get(path)?.opened ?? now, bytes, parts: [...parts.keys()] });
+    return true;
+  }, { added: parts, since, run });
+}
+/** Padmé: a length rounded up so it shows only its order of size (at most 12% more), and never under 64 KB. */
+function padded(length: number) {
+  if (length <= 65_536) return 65_536;
+  const exponent = Math.floor(Math.log2(length)), step = 2 ** (exponent - Math.floor(Math.log2(exponent)) - 1);
+  return Math.ceil(length / step) * step;
+}
+/** Decision 0107 (2c): the kept files kept current. A file can change with nothing numbered (the agent's commands write files too), so the copy asks the Host about
+ * the files it keeps, in one read, as its stream comes up (at the start and at each catch-up), after a Library change, and every 10 minutes while the Host
+ * answers. One that changed is read again where this device may read it (2 MB or less, or where it fills) and leaves the copy otherwise; one that's gone
+ * leaves it. */
+export function checkCopiedFiles() {
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(() => { checkTimer = undefined; void checkFiles(); }, 1_500);
+}
+async function checkFiles() {
+  if (!keepsFiles()) return;
+  clearTimeout(nextCheck);
+  nextCheck = setTimeout(checkCopiedFiles, limits().check);
+  // One asked for while another runs follows it.
+  if (checking) { checkAgain = true; return; }
+  if (!fileHooks!.connected()) return;
+  checking = true;
+  const run = generation;
+  try {
+    const list = await withDatabase(async db => { const key = await cryptoKey(db, false); return key ? await storedFiles(db, key) : new Map<string, CopiedFile>(); });
+    const found = list.size ? await statFiles([...list.keys()]) : undefined;
+    if (!found || !keepsFiles() || run !== generation) return;
+    const may = askOnce(), again: string[] = [], gone = new Set<string>();
+    for (const [path, kept] of list) {
+      const now = found.get(path);
+      if (!now) gone.add(path);
+      else if (now.size !== kept.size || now.modified !== kept.modified) { if (await readable(now.size, may)) again.push(path); else gone.add(path); }
+    }
+    if (gone.size) await changeFiles(stored => [...gone].filter(path => stored.delete(path)).length > 0, { run });
+    for (const path of again) {
+      if (run !== generation || !keepsFiles() || !fileHooks!.connected()) break;
+      await readFile(path, found.get(path)!, run).catch(() => {});
+    }
+  } catch {} finally {
+    checking = false;
+    if (checkAgain) { checkAgain = false; checkCopiedFiles(); }
+  }
+}
+/** Decision 0107 (2c): a kept file, decrypted in memory only, to show or save without the Host (null when it isn't kept); it counts as opened. */
+export async function copiedFile(path: string): Promise<Blob | null> {
+  if (!possible() || localStorage.getItem(marker) !== "1") return null;
+  let broken = false;
+  try {
+    const blob = await withDatabase(async db => {
+      const key = await cryptoKey(db, false), file = key ? (await storedFiles(db, key)).get(path) : undefined;
+      if (!key || !file) return null;
+      const parts = await new Promise<(Sealed | undefined)[]>((resolve, reject) => {
+        const transaction = db.transaction("parts"), store = transaction.objectStore("parts"), requests = file.parts.map(id => store.get(id));
+        transaction.oncomplete = () => resolve(requests.map(request => request.result as Sealed | undefined));
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
+      });
+      broken = parts.some(sealed => !sealed);
+      if (broken) return null;
+      const plain = await Promise.all(parts.map(sealed => crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed!.iv }, key, sealed!.data))).catch(() => null);
+      broken = !plain;
+      // Its last part was padded: the list keeps its size.
+      return plain && new Blob(plain).slice(0, file.size, file.type);
+    });
+    if (blob) copyFile(path);
+    // A file whose parts are gone or can't be read leaves the list, so it's kept again when next opened with the Host there.
+    if (broken) void changeFiles(list => list.delete(path)).catch(() => {});
+    return blob;
   } catch { return null; }
 }
 

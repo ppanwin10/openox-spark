@@ -380,6 +380,38 @@ test("Change feed CF-05c (decision 0105, 2b-3a) /api/changes says what a stream'
   await fixture(false, async ({ api }) => { expect((await api("/api/changes?since=x.1")).status).toBe(404); });
 });
 
+// Decision 0107 (0105, step 2, 2c): a device's full copy asks the Host about the files it keeps, as a file can change with nothing numbered.
+test("Change feed CF-30h (decision 0107, 2c) POST /api/files/stat answers each path's size and time, or that it's gone (missing, outside the Profile, a folder), for up to 500 paths, only with the full copy's gate; it's a read: nothing numbered, and not a content write", async () => {
+  const gates = ["OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_OFFLINE_COPY", "OPENOX_FULL_COPY"], prior = gates.map(key => [key, process.env[key]] as const);
+  const stat = (api: Fixture["api"], body: unknown) => api("/api/files/stat", "POST", body);
+  try {
+    for (const key of gates) process.env[key] = "1";
+    delete process.env.OPENOX_FULL_COPY;
+    await fixture(true, async ({ api }) => { expect((await stat(api, { paths: ["files/cf30h.txt"] })).status).toBe(404); });
+    process.env.OPENOX_FULL_COPY = "1";
+    await fixture(true, async ({ host, data, api, stream }) => {
+      const kept = "artifacts/cf30h/kept.txt", outside = join(data, "change-log.json");
+      await host.profile.writeFile(kept, "CF-30h: kept");
+      const { modified } = await host.profile.statFile(kept);
+      const opened = await stream();
+      await opened.ready();
+      const answer = await stat(api, { paths: [kept, "artifacts/cf30h/missing.txt", "../outside.txt", outside, "artifacts/cf30h"] });
+      expect([answer.status, existsSync(outside)]).toEqual([200, true]);
+      expect(await answer.json()).toEqual({ files: [{ path: kept, size: 12, modified }, { path: "artifacts/cf30h/missing.txt", gone: true }, { path: "../outside.txt", gone: true },
+        { path: outside, gone: true }, { path: "artifacts/cf30h", gone: true }] });
+      expect((await stat(api, { paths: Array.from({ length: 500 }, (_, n) => `artifacts/${n}.txt`) })).status).toBe(200);
+      for (const body of [{ paths: Array.from({ length: 501 }, (_, n) => `artifacts/${n}.txt`) }, { paths: kept }, { paths: [3] }, {}]) expect((await stat(api, body)).status).toBe(400);
+      // A read: nothing is numbered (no Library change)…
+      await Bun.sleep(300);
+      expect(numbered(opened.sent)).toEqual([]);
+      // …and not a content write: a workspace with a content epoch refuses a change without it, and answers this.
+      Object.defineProperty(host, "contentEpoch", { get: () => 7, configurable: true });
+      expect((await api("/api/files/folder", "POST", { path: "artifacts/cf30h/new" })).status).toBe(409);
+      expect((await stat(api, { paths: [kept] })).status).toBe(200);
+    });
+  } finally { for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+});
+
 test("Change feed CF-05 (decision 0105, 2a) what changed more than 30 days ago is dropped and the floor rises past it, so a number from then reads everything and one from today hears today's changes", async () => {
   const data = await mkdtemp(join(tmpdir(), "ox-change-feed-"));
   try {
