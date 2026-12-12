@@ -7,6 +7,7 @@ import { scheduleCard, type PageHost, type ScheduleRow } from "./capabilities";
 import { hostText, locale, t } from "./i18n";
 import { openTaskDialog, taskNext, type ReminderTodo, type ScheduledTask } from "./scheduled-tasks";
 import { markdown } from "./markdown";
+import { editsLater, editsOn, waitingToSync } from "./offline-edits";
 
 let generation = 0, showCompleted = false, expandedGoals = false;
 let activeView: { context: PageHost; id: string | null; busy(): boolean } | undefined;
@@ -199,7 +200,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
       "aria-label": t(goal.completed ? "goalReopen" : "goalComplete"), onchange: () => {
         const next = input.checked;
         input.checked = goal.completed;
-        void mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, completed: next } }));
+        void mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, completed: next }, waits: true }));
       } });
     return h("label", { className: "goal-complete-control" }, input);
   };
@@ -233,6 +234,11 @@ export async function renderGoals(context: PageHost, id: string | null) {
           : !rows.length && !goal.completed ? h("button", { type: "button", className: "button secondary", "data-testid": "goal-follow",
             onclick: () => context.draftChat(t("pfGoalFollowDraft", { id: goal.id, title: goal.title })) }, t("pfGoalFollow")) : null)];
     };
+    // Decision 0105 (step 3, 3a): a goal changed here without the Host says so until the Host has it, and the page says when it goes.
+    const waiting = (goal: Goal) => waitingToSync(goal.id) ? h("small", { className: "goal-waiting", "data-testid": "goal-waiting" }, t("editWaiting")) : null;
+    // Kept with a goal listed (with none, nothing on the page can change without the Host), shown while the Host is away (showEditsLater()).
+    const later = editsLater(), laterNote = editsOn() && state.goals.length ? h("p", { className: "muted goal-edits-later", "data-testid": "goal-edits-later",
+      "data-edits-later": true, hidden: !later }, later ?? "") : null;
     const progress = (goal: Goal) => {
       if (!goal.todoIds.length) return t("goalNoLinkedTasks");
       const done = goal.todoIds.filter(key => todos.get(key)?.completed).length;
@@ -283,12 +289,12 @@ export async function renderGoals(context: PageHost, id: string | null) {
             { label: t("rename"), icon: "pencil", testID: "goal-rename", run: async () => {
               const title = await ask({ title: t("goalRename"), input: { value: goal.title, label: t("goalTitle") }, confirm: t("save") });
               // From the goal dialog, the dialog reopens with the new title (it used to close).
-              if (title?.trim() && title.trim() !== goal.title) await mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, title: title.trim() } }),
+              if (title?.trim() && title.trim() !== goal.title) await mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, title: title.trim() }, waits: true }),
                 fromDialog ? () => { before(); void renderGoals(context, goal.id); } : undefined);
             } },
             { label: t("goalAddSubgoal"), icon: "plus", testID: "goal-subgoal", run: () => { before(); context.draftChat(t("goalSubgoalDraft", { title: goal.title })); } },
             { label: t(goal.completed ? "goalReopenShort" : "goalCompleteShort"), icon: "check", testID: "goal-complete-menu",
-              run: () => { before(); void mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, completed: !goal.completed } })); } },
+              run: () => { before(); void mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, completed: !goal.completed }, waits: true })); } },
             { label: t("delete"), icon: "trash", destructive: true, testID: "goal-delete-menu", run: async () => {
               if (await ask({ title: t("goalDelete"), message: t("goalDeleteBody", { title: goal.title }), confirm: t("delete"), destructive: true }) !== "confirm") return;
               before(); await mutate(() => api(`/api/goals/${goal.id}`, { method: "DELETE", json: { expectedRevision: goal.revision } }));
@@ -345,14 +351,14 @@ export async function renderGoals(context: PageHost, id: string | null) {
       };
       const row = (goal: Goal) => h("div", { className: "muse-goal-row rich-goal-row", "data-testid": `goal-row-${goal.id}` }, complete(goal),
         h("button", { type: "button", className: "goal-open", "data-testid": `goal-open-${goal.id}`, onclick: () => openGoal(goal) },
-          h("strong", {}, goal.title), from(goal), prefs.subtitles ? h("span", { className: "goal-row-status" }, status(goal)) : null), rowMenu(goal));
+          h("strong", {}, goal.title), from(goal), waiting(goal), prefs.subtitles ? h("span", { className: "goal-row-status" }, status(goal)) : null), rowMenu(goal));
       const order = (goals: Goal[]) => prefs.sort ? [...goals].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) : goals;
       const tracking = order(state.goals.filter(goal => !goal.completed)), completed = order(state.goals.filter(goal => goal.completed));
       const shown = expandedGoals ? tracking : tracking.slice(0, 10);
       const areas = [["health", "heart", "goalAreaHealth"], ["relationships", "users", "goalAreaRelationships"], ["finance", "dollar", "goalAreaFinance"], ["career", "briefcase", "goalAreaCareer"],
         ["interests", "palette", "goalAreaInterests"], ["productivity", "laptop", "goalAreaProductivity"], ["else", "checkSquare", "goalAreaElse"]] as const;
       content.replaceChildren(h("header", { className: "muse-goals-title" }, h("h1", {}, t("museGoals")), more),
-        h("div", { className: "goal-tracking" }, h("span", { className: "goal-tracking-dot", "aria-hidden": "true" }), t("goalTracking")),
+        h("div", { className: "goal-tracking" }, h("span", { className: "goal-tracking-dot", "aria-hidden": "true" }), t("goalTracking")), ...laterNote ? [laterNote] : [],
         ...(tracking.length ? shown.map(row) : [h("p", { className: "muted goals-empty", "data-testid": "goals-empty" }, t("goalEmpty"))]),
         ...(tracking.length > shown.length ? [h("button", { type: "button", className: "goals-show-more", "data-testid": "goals-show-more", onclick: () => { expandedGoals = true; rerender(); } },
           icon("grip", 16), t("goalShowMore", { count: tracking.length - shown.length }))] : []),
@@ -374,11 +380,11 @@ export async function renderGoals(context: PageHost, id: string | null) {
         ]) }, icon("more"));
       const list = (goals: Goal[]) => goals.map(goal => h("div", { className: "muse-goal-row" }, complete(goal),
         h("button", { type: "button", className: "goal-open", "data-testid": `goal-open-${goal.id}`, onclick: () => { location.hash = goalHash(goal.id); } },
-          h("strong", {}, goal.title), from(goal), h("span", {}, goal.outcome), goal.todoIds.length ? h("small", {}, progress(goal)) : null,
+          h("strong", {}, goal.title), from(goal), waiting(goal), h("span", {}, goal.outcome), goal.todoIds.length ? h("small", {}, progress(goal)) : null,
           planning ? h("small", { "data-testid": `goal-follow-state-${goal.id}` }, t(scopeError ? "pfGoalScopeUnavailable" : following(goal) ? "pfGoalFollowing" : "pfGoalNotFollowing")) : null)));
       const tracking = state.goals.filter(goal => !goal.completed), completed = state.goals.filter(goal => goal.completed);
       content.replaceChildren(h("header", { className: "muse-goals-title" }, h("h1", {}, t("museGoals")), more),
-        h("div", { className: "goal-tracking" }, h("span", { className: "goal-tracking-dot", "aria-hidden": "true" }), t("goalTracking")),
+        h("div", { className: "goal-tracking" }, h("span", { className: "goal-tracking-dot", "aria-hidden": "true" }), t("goalTracking")), ...laterNote ? [laterNote] : [],
         ...(tracking.length ? list(tracking) : [h("p", { className: "muted goals-empty", "data-testid": "goals-empty" }, t("goalEmpty"))]),
         ...(showCompleted && completed.length ? [h("h2", { className: "goal-completed-heading" }, t("goalCompleted")), ...list(completed)] : []),
         progressNotice, error, reload);

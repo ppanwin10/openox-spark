@@ -125,6 +125,8 @@ let filesTimer: ReturnType<typeof setTimeout> | undefined, wantedTimer: ReturnTy
 let offline = false, dirty = false, recorded = false, timer: ReturnType<typeof setTimeout> | undefined, lastSave = 0;
 /** Counts wipes: a save that began before one is undone, not kept. */
 let generation = 0, lastWipeStopped = false;
+/** Decision 0105 (step 3, 3a): told of each wipe, and whether it stopped the copy (the changes made without the Host go with it). */
+const wipeHooks = new Set<(stop: boolean) => void>();
 let saved: { at: number; bytes: number } | null = null;
 /** That a copy may exist, so a page with the gate off looks for one to delete, and nothing else opens the database. */
 const marker = "ox.offlineCopy";
@@ -136,9 +138,10 @@ const native = () => (window as unknown as { openoxNative?: Native }).openoxNati
 function database() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     let settled = false;
-    // Version 4 (decision 0107, 2c) adds the kept files' parts; what the earlier stores hold stays.
-    const request = indexedDB.open(DB, 4);
-    request.onupgradeneeded = () => { for (const store of ["keys", "data", "files", "entries", "parts"]) if (!request.result.objectStoreNames.contains(store)) request.result.createObjectStore(store); };
+    // Version 4 (decision 0107, 2c) adds the kept files' parts, and 5 (decision 0105, step 3, 3a) the changes made without the Host; what the earlier
+    // stores hold stays.
+    const request = indexedDB.open(DB, 5);
+    request.onupgradeneeded = () => { for (const store of ["keys", "data", "files", "entries", "parts", "outbox"]) if (!request.result.objectStoreNames.contains(store)) request.result.createObjectStore(store); };
     request.onsuccess = () => {
       const db = request.result;
       // Another page changing the database (a newer build's, or a wipe deleting it) isn't held up by this one.
@@ -879,6 +882,8 @@ function forgetAll(stop: boolean) {
   filesTimer = wantedTimer = checkTimer = undefined;
   // Off stays off (nothing is held then either).
   if (stop && gate) gate = undefined;
+  // Decision 0105 (step 3, 3a): the changes made without the Host go with it.
+  for (const run of wipeHooks) run(stop);
 }
 /** Tells other tabs of a wipe, and whether it stopped the copy (signed out, revoked, reset) or only cleared it. */
 const wiped = "ox.offlineCopy.wiped";
@@ -900,7 +905,9 @@ async function removeCopy(stop: boolean, off = false, held: string[] = []) {
   let files = 0;
   try {
     files = await withDatabase(async db => {
-      await transact(db, ["data", "entries", "parts"], (data, records, parts) => { data.delete("copy"); data.delete("index"); data.delete("files"); records.clear(); parts.clear(); });
+      await transact(db, ["data", "entries", "parts", "outbox"], (data, records, parts, outbox) => {
+        data.delete("copy"); data.delete("index"); data.delete("files"); records.clear(); parts.clear(); outbox.clear();
+      });
       if (named) for (const id of (await call<IDBValidKey[]>(db, "files", "readonly", store => store.getAllKeys())).map(String))
         if (!named.has(id)) await call(db, "files", "readwrite", store => store.delete(id));
       return await call<number>(db, "files", "readonly", store => store.count());
@@ -911,9 +918,9 @@ async function removeCopy(stop: boolean, off = false, held: string[] = []) {
   localStorage.removeItem(marker);
   if (off) await deleteDatabase();
 }
-/** Deletes the copy on this device. Data controls › Clear: the copy (files waiting with messages stay). `off`, the gate turned off: also kept files no
- * waiting message names, and then everything once those are sent. `stop`, signing out, a revoked device, a reset workspace: everything, with the
- * messages waiting to be sent and what was being written offline. */
+/** Deletes the copy on this device, with the changes made without the Host (decision 0105, 3a). Data controls › Clear: the copy (files waiting with
+ * messages stay). `off`, the gate turned off: also kept files no waiting message names, and then everything once those are sent. `stop`, signing out, a
+ * revoked device, a reset workspace: everything, with the messages waiting to be sent and what was being written offline. */
 export async function wipeCopy({ stop = false, off = false, held = [] as string[] } = {}) {
   // Nothing was ever kept here (the gate is off): storage and the apps are left as they are.
   const kept = gate === true || !!localStorage.getItem(marker);
@@ -1254,6 +1261,41 @@ export const offlineStart = () => offline;
 export const offlineShell = () => !!document.querySelector('meta[name="openox-offline"]');
 /** When the copy shown was saved. */
 export const copyTime = () => saved?.at ?? null;
+
+/** Decision 0105 (step 3, 3a): the changes made without the Host (offline-edits.ts), sealed with the copy's key as one record in their own store, so
+ * nothing about them is stored in the clear, not even how many there are. They go with the copy, each time it goes (`onCopyWiped`). */
+const editsRecord = "edits";
+export function onCopyWiped(run: (stop: boolean) => void) { wipeHooks.add(run); }
+/** The copy's workspace (see `workspaceOf`), from the settings the page has. */
+export const copyWorkspace = () => workspace;
+export async function readEdits(): Promise<unknown> {
+  if (!possible() || !localStorage.getItem(marker)) return undefined;
+  return await withDatabase(async db => {
+    const key = await cryptoKey(db, false), sealed = key ? await call<Sealed | undefined>(db, "outbox", "readonly", store => store.get(editsRecord)) : undefined;
+    return key && sealed ? JSON.parse(await unseal(key, sealed)) as unknown : undefined;
+  });
+}
+/** Writes them (null: deletes them). Written as the copy was wiped, they go too. */
+export async function writeEdits(value: unknown) {
+  if (value === null) {
+    if (possible() && localStorage.getItem(marker)) await withDatabase(db => call(db, "outbox", "readwrite", store => store.delete(editsRecord)));
+    return;
+  }
+  // Kept only with the copy's gate on (not after signing out, nor before the Host's settings say so).
+  if (!possible() || gate !== true) throw new Error("This device can't keep changes.");
+  const run = generation;
+  await withDatabase(async db => {
+    const key = await cryptoKey(db, true);
+    if (!key) throw new Error("No key");
+    const sealed = await seal(key, JSON.stringify(value));
+    if (run === generation) await call(db, "outbox", "readwrite", store => store.put(sealed, editsRecord));
+  });
+  if (run !== generation) {
+    if (lastWipeStopped) await deleteDatabase(); else await withDatabase(db => call(db, "outbox", "readwrite", store => store.delete(editsRecord))).catch(() => {});
+    throw new Error("Wiped");
+  }
+  localStorage.setItem(marker, "1");
+}
 
 useCopy({ record, forget, replay: path => bodyOf(path), offline: () => offline, previewing: () => preview, kept: path => gate === true && entries.has(path),
   full: () => gate === true && full, number: () => current?.now() });

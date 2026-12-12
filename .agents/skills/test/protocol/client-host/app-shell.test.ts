@@ -7766,8 +7766,8 @@ test("App shell CF-17 (decision 0105, 2b-1) a copy kept by the previous build (0
     const moved = (await storedCopy(page))!;
     expect([moved.single, moved.missing, moved.orphans]).toEqual([false, [], []]);
     expect(kept.filter(path => !moved.paths.includes(path))).toEqual([]);
-    // Version 4 since 2c (the kept files' parts).
-    expect(await page.evaluate(async () => (await indexedDB.databases()).find(db => db.name === "ox-offline")?.version)).toBe(4);
+    // Version 4 since 2c (the kept files' parts), 5 since step 3, 3a (the changes made without the Host).
+    expect(await page.evaluate(async () => (await indexedDB.databases()).find(db => db.name === "ox-offline")?.version)).toBe(5);
     await page.context().close();
   });
 }, 150_000);
@@ -7807,7 +7807,7 @@ test("App shell CF-18 (decision 0105, 2b-1) nothing the copy keeps is stored in 
       } finally { db.close(); }
       return { stores: stores.sort(), records, text: parts.join("\n") };
     });
-    expect(dump.stores).toEqual(["data", "entries", "files", "keys", "parts"]);
+    expect(dump.stores).toEqual(["data", "entries", "files", "keys", "outbox", "parts"]);
     expect(dump.records).toBeGreaterThan(4);
     for (const secret of [title, text, "/api/", "conversations", "feed", "Birthday gift for Mia", "Book a tee time"]) expect([secret, dump.text.includes(secret)]).toEqual([secret, false]);
     await page.context().close();
@@ -9585,3 +9585,547 @@ test("App shell CF-30g (decision 0107, 2c) a browser that keeps only what's open
     });
   } finally { if (prior === undefined) delete process.env.OPENOX_FULL_COPY; else process.env.OPENOX_FULL_COPY = prior; }
 }, 150_000);
+
+// Decision 0105 (step 3, 3a): changes made without the Host go back as operations (OPENOX_OFFLINE_EDITS): to-dos and goals, here with a full copy.
+async function editsFixture(work: (fixture: Fixture) => Promise<void>) {
+  const prior = process.env.OPENOX_OFFLINE_EDITS;
+  process.env.OPENOX_OFFLINE_EDITS = "1";
+  try { await fullCopyFixture(work); }
+  finally { if (prior === undefined) delete process.env.OPENOX_OFFLINE_EDITS; else process.env.OPENOX_OFFLINE_EDITS = prior; }
+}
+type SentChange = { id: string; kind: string; item?: string; revision?: number; at: number; fields: Record<string, unknown> };
+/** Every change the page sends the Host to apply, as it's sent. */
+const changesSent = (page: Page) => {
+  const sent: SentChange[] = [];
+  page.on("request", request => { if (request.method() === "POST" && new URL(request.url()).pathname === "/api/changes/apply") sent.push(request.postDataJSON() as SentChange); });
+  return sent;
+};
+/** The pill's line counting the changes that wait for the Host ("" without one). */
+const waitingLine = (page: Page) => page.getByTestId("connection-pill-waiting").innerText().then(text => text.trim(), () => "");
+/** A to-do's row on the To-dos page. */
+const todoRow = (page: Page, title: string) => page.locator('[data-testid="todo-row"]', { hasText: title });
+/** Which of these elements (by selector) the connection pill covers. */
+const underPill = (page: Page, selectors: string[]) => page.evaluate(selectors => {
+  const pill = document.querySelector('[data-testid="connection-pill"]')!.getBoundingClientRect();
+  return selectors.filter(selector => [...document.querySelectorAll(selector)].some(element => {
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.left < pill.right && box.right > pill.left && box.top < pill.bottom && box.bottom > pill.top;
+  }));
+}, selectors);
+/** What the page stores on this device, as stored: each IndexedDB record's store, key and value (bytes as text), and local and session storage; and the
+ * changes waiting (`waiting`), read with the page's own key (null without their store). */
+const storedPlainly = (page: Page) => page.evaluate(async () => {
+  const text = (value: unknown): string => value instanceof ArrayBuffer ? new TextDecoder("latin1").decode(value)
+    : ArrayBuffer.isView(value) ? new TextDecoder("latin1").decode(new Uint8Array(value.buffer, value.byteOffset, value.byteLength))
+    : value && typeof value === "object" && !(value instanceof CryptoKey) ? Object.entries(value).map(([key, inner]) => `${key}:${text(inner)}`).join(" ") : String(value);
+  const stored: string[] = [];
+  let waiting: Record<string, unknown>[] | null = null;
+  if ((await indexedDB.databases()).some(db => db.name === "ox-offline")) {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+    try {
+      const all = (name: string) => new Promise<[IDBValidKey, unknown][]>((resolve, reject) => {
+        const transaction = db.transaction(name), keys = transaction.objectStore(name).getAllKeys(), values = transaction.objectStore(name).getAll();
+        transaction.oncomplete = () => resolve(keys.result.map((key, at) => [key, values.result[at]]));
+        transaction.onerror = () => reject(transaction.error);
+      });
+      for (const name of db.objectStoreNames) for (const [key, value] of await all(name)) stored.push(`${name}/${String(key)}=${text(value)}`);
+      if (db.objectStoreNames.contains("outbox")) {
+        const key = (await all("keys")).find(([name]) => name === "copy")?.[1] as CryptoKey | undefined;
+        waiting = [];
+        for (const [, value] of await all("outbox")) {
+          const sealed = value as { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
+          const plain = key ? JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.iv }, key, sealed.data))) as { edits?: Record<string, unknown>[] } : {};
+          waiting.push(...plain.edits ?? []);
+        }
+      }
+    } finally { db.close(); }
+  }
+  for (const storage of [localStorage, sessionStorage]) for (const key of Object.keys(storage)) stored.push(`${key}=${storage.getItem(key)}`);
+  return { stored, waiting };
+});
+/** Renames a goal from its row's menu on the Goals page, and waits for the new title. */
+async function renameGoal(page: Page, id: string, title: string) {
+  await page.getByTestId(`goal-row-menu-${id}`).click();
+  await page.getByTestId("goal-rename").click();
+  await page.getByTestId("dialog-input").fill(title);
+  await page.getByTestId("dialog-confirm").click();
+  await until(async () => (await page.getByTestId(`goal-row-${id}`).innerText().catch(() => "")).includes(title), `${title} shown`);
+}
+/** Holds the page's changes on their way to the Host until `release()`. */
+async function holdChanges(page: Page) {
+  const held: Route[] = [];
+  const hold = (route: Route) => { held.push(route); };
+  await page.route("**/api/changes/apply", hold);
+  return { held, release: async () => { await page.unroute("**/api/changes/apply", hold); for (const route of held.splice(0)) await route.continue(); } };
+}
+const awayNote = "Changes go to your Mac when it's back";
+
+test("App shell OE-01 (decision 0105, step 3, 3a) without the Host a to-do ticked, one renamed and one added (and ticked) show at once, each marked Waiting to sync, the pill counting them, across a reload; the Host back, they go in order, each once, and the marks go", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const rent = (await host.profile.todos.create({ title: "Pay rent" }, crypto.randomUUID())).todo;
+    const plants = (await host.profile.todos.create({ title: "Water the plants" }, crypto.randomUUID())).todo;
+    const page = await open(390, { answer: "yes", serviceWorkers: true, hash: "#/todos" });
+    const sent = changesSent(page);
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "Pay rent").waitFor();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await until(async () => { await background(page); return keeps(await storedCopy(page), "/api/todos"); }, "the to-dos kept");
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await page.getByTestId(`todo-toggle-${rent.id}`).click();
+    await until(async () => await page.getByTestId(`todo-toggle-${rent.id}`).getAttribute("aria-checked") === "true", "ticked at once");
+    await page.getByTestId(`todo-open-${plants.id}`).click();
+    await page.getByTestId("todo-edit").click();
+    await page.getByTestId("todo-title").fill("Water the ferns");
+    await page.getByTestId("todo-save").click();
+    await until(async () => (await page.getByTestId("todo-detail").innerText().catch(() => "")).includes("Water the ferns"), "renamed at once");
+    await page.getByTestId("todos-back").click();
+    await page.getByTestId("todo-new").click();
+    await page.getByTestId("todo-title").fill("Buy stamps");
+    await page.getByTestId("todo-save").click();
+    await todoRow(page, "Buy stamps").waitFor();
+    await todoRow(page, "Buy stamps").locator('[data-testid^="todo-toggle-"]').click();
+    await until(async () => await todoRow(page, "Buy stamps").locator('[data-testid^="todo-toggle-"]').getAttribute("aria-checked") === "true", "the new one ticked at once");
+    const marks = () => Promise.all(["Pay rent", "Water the ferns", "Buy stamps"].map(title => todoRow(page, title).getByTestId("todo-waiting").innerText().catch(() => "")));
+    expect(await marks()).toEqual(["Waiting to sync", "Waiting to sync", "Waiting to sync"]);
+    expect([await waitingLine(page), (await page.getByTestId("todo-edits-later").innerText()).trim(), sent]).toEqual(["4 changes wait for your Mac", awayNote, []]);
+    // The count is the pill's second line, and the page makes room for it: it covers neither the To-dos' title nor New task.
+    expect(await underPill(page, ['[data-testid="todo-new"]', ".topbar-title"])).toEqual([]);
+    await shot(page, "oe01-todos-waiting-390");
+    // Kept across a reload: the offline start shows them the same.
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start");
+    await page.getByTestId("todo-filter-all").click();
+    await until(async () => (await marks()).every(mark => mark === "Waiting to sync") && await waitingLine(page) === "4 changes wait for your Mac", "the changes shown again", 15_000);
+    // Back: in order, one at a time, each once; the new to-do's tick goes to the to-do the Host made.
+    await startHost();
+    await until(async () => sent.length === 4 && !await offlinePage(page) && await page.getByTestId("todo-waiting").count() === 0 && await waitingLine(page) === "", "everything sent", 60_000);
+    const todos = await host.profile.todos.list(), stamps = todos.filter(todo => todo.title === "Buy stamps");
+    expect(sent.map(change => [change.kind, change.item ?? null, change.fields])).toEqual([["todo.update", rent.id, { completed: true }], ["todo.update", plants.id, { title: "Water the ferns" }],
+      ["todo.create", null, { title: "Buy stamps" }], ["todo.update", stamps[0]?.id ?? "", { completed: true }]]);
+    expect(new Set(sent.map(change => change.id)).size).toBe(4);
+    expect([todos.find(todo => todo.id === rent.id)?.completed, todos.find(todo => todo.id === plants.id)?.title, stamps.length, stamps[0]?.completed]).toEqual([true, "Water the ferns", 1, true]);
+    await page.getByTestId("todo-filter-all").click();
+    await until(async () => await todoRow(page, "Water the ferns").count() === 1 && await todoRow(page, "Buy stamps").count() === 1, "the Host's to-dos shown");
+    await page.context().close();
+  });
+}, 240_000);
+
+test("App shell OE-01b (decision 0105, 3a) a change the Host couldn't make doesn't go silently: a to-do deleted on another device meanwhile, ticked and renamed here, is named once (by the name it showed here) and takes its other change with it; two the Host refuses for one to-do are named once, even if the first was closed meanwhile; nothing is left waiting", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const stamps = (await host.profile.todos.create({ title: "Buy stamps" }, crypto.randomUUID())).todo;
+    const rent = (await host.profile.todos.create({ title: "Pay rent" }, crypto.randomUUID())).todo;
+    const page = await open(390, { answer: "yes", hash: "#/todos" });
+    await recordToasts(page);
+    await page.reload();
+    const sent = changesSent(page);
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "Pay rent").waitFor();
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await page.getByTestId(`todo-toggle-${stamps.id}`).click();
+    await page.getByTestId(`todo-open-${stamps.id}`).click();
+    await page.getByTestId("todo-edit").click();
+    await page.getByTestId("todo-title").fill("Buy stamps and envelopes");
+    await page.getByTestId("todo-save").click();
+    await until(async () => (await page.getByTestId("todo-detail").innerText().catch(() => "")).includes("Buy stamps and envelopes"), "renamed at once");
+    await page.getByTestId("todos-back").click();
+    await page.getByTestId(`todo-toggle-${rent.id}`).click();
+    await page.getByTestId(`todo-open-${rent.id}`).click();
+    await page.getByTestId("todo-edit").click();
+    await page.getByTestId("todo-title").fill("Pay the rent");
+    await page.getByTestId("todo-save").click();
+    await until(async () => (await page.getByTestId("todo-detail").innerText().catch(() => "")).includes("Pay the rent"), "renamed at once");
+    await page.getByTestId("todos-back").click();
+    await until(async () => await waitingLine(page) === "4 changes wait for your Mac", "four waiting");
+    // Meanwhile another device deletes it, and the Host won't take either of Pay rent's changes; the second's answer comes once the first was said.
+    await host.profile.todos.delete(stamps.id, stamps.revision);
+    let refusals = 0, release = () => {};
+    const said = new Promise<void>(resolve => { release = resolve; });
+    const refuse = async (route: Route) => {
+      const change = route.request().postDataJSON() as SentChange;
+      if (change.item !== rent.id) { await route.continue(); return; }
+      if (++refusals === 2) await said;
+      await route.fulfill({ json: { id: change.id, result: "refused", reason: "Not taken" } });
+    };
+    await page.route("**/api/changes/apply", refuse);
+    await startHost();
+    // Named by the name it shows here; closed before the second refusal comes, it isn't said again.
+    const refused = page.getByTestId("toast-error").filter({ hasText: "Your change to “Pay the rent” couldn't be made." });
+    await refused.waitFor({ timeout: 60_000 });
+    await refused.getByTestId("toast-dismiss").click();
+    await refused.waitFor({ state: "detached" });
+    release();
+    await until(async () => await waitingLine(page) === "" && await page.getByTestId("todo-waiting").count() === 0 && refusals === 2, "everything answered", 60_000);
+    await page.getByTestId("todo-filter-all").click();
+    await until(async () => await todoRow(page, "Buy stamps").count() === 0, "the deleted one gone");
+    await Bun.sleep(2_000);
+    // (Saved, for each rename kept here, isn't what's checked.)
+    expect([sent.map(change => [change.item, change.fields]), (await toastsSeen(page)).filter(text => text !== "Saved")]).toEqual([
+      [[stamps.id, { completed: true }], [rent.id, { completed: true }], [rent.id, { title: "Pay the rent" }]],
+      ["“Buy stamps and envelopes” was deleted on another device, so your change to it wasn't made.", "Your change to “Pay the rent” couldn't be made."]]);
+    expect([(await storedPlainly(page)).waiting, await page.getByTestId(`todo-toggle-${rent.id}`).getAttribute("aria-checked"), await todoRow(page, "Pay rent").count()])
+      .toEqual([[], "false", 1]);
+    await shot(page, "oe01b-not-made-390");
+    // Said once: not again on the next load.
+    await page.reload();
+    await todoRow(page, "Pay rent").waitFor();
+    await Bun.sleep(1_500);
+    expect(await toastsSeen(page)).toEqual([]);
+    await page.context().close();
+  });
+}, 180_000);
+
+test("App shell OE-02/03 (decision 0105, 3a) two devices change goals without the Host: a title on one and done on the other are both kept; the same title changed on both keeps the later change, whichever device comes back first", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const goal = async (title: string) => (await host.profile.goals.create({ title, outcome: `${title} by summer` }, crypto.randomUUID())).goal;
+    const trip = await goal("Plan the trip"), spanish = await goal("Learn Spanish"), piano = await goal("Practise piano");
+    const a = await open(1280, { hash: "#/goals" }), b = await open(1280, { hash: "#/goals", phone: true });
+    for (const page of [a, b]) await page.getByTestId(`goal-row-${piano.id}`).waitFor();
+    const away = async () => { stopHost(); await until(async () => await hostAwayNow(a) && await hostAwayNow(b), "both away", 20_000); };
+    const settled = (page: Page, what: string) => until(async () => await waitingLine(page) === "" && await page.getByTestId("goal-waiting").count() === 0, what, 30_000);
+    const now = (id: string) => host.profile.goals.get(id);
+    // Round 1 (OE-02 and OE-03): B comes back first.
+    await away();
+    // With goals listed, the page says where what's changed goes (an empty Goals page, with nothing to change, doesn't: CS-20 with the gates on).
+    await until(async () => (await a.getByTestId("goal-edits-later").innerText().catch(() => "")).trim() === awayNote, "the Goals page's line");
+    await renameGoal(a, trip.id, "Plan the Japan trip");
+    await b.getByTestId(`goal-complete-${trip.id}`).click();
+    await renameGoal(b, spanish.id, "Learn Spanish with B");
+    await Bun.sleep(1_500);
+    await renameGoal(a, spanish.id, "Learn Spanish with A");
+    expect([await waitingLine(a), await waitingLine(b), (await a.getByTestId(`goal-row-${spanish.id}`).getByTestId("goal-waiting").innerText()).trim()])
+      .toEqual(["2 changes wait for your Mac", "2 changes wait for your Mac", "Waiting to sync"]);
+    await shot(a, "oe02-goals-waiting-1280");
+    const heldA = await holdChanges(a);
+    await startHost();
+    await settled(b, "B's changes in");
+    await heldA.release();
+    await settled(a, "A's changes in");
+    expect([(await now(trip.id)).title, (await now(trip.id)).completed, (await now(spanish.id)).title]).toEqual(["Plan the Japan trip", true, "Learn Spanish with A"]);
+    // Round 2 (OE-03): A comes back first.
+    await away();
+    await renameGoal(b, piano.id, "Practise piano with B");
+    await Bun.sleep(1_500);
+    await renameGoal(a, piano.id, "Practise piano with A");
+    const heldB = await holdChanges(b);
+    await startHost();
+    await settled(a, "A's change in");
+    await heldB.release();
+    await settled(b, "B's change in");
+    expect((await now(piano.id)).title).toBe("Practise piano with A");
+    for (const page of [a, b]) await until(async () => (await page.getByTestId(`goal-row-${piano.id}`).innerText().catch(() => "")).includes("Practise piano with A"), "the result shown");
+  });
+}, 240_000);
+
+test("App shell OE-04 (decision 0105, 3a) a device whose clock is 10 minutes fast dates its change by the Host's clock, so a change made after it on another device still wins", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const dentist = (await host.profile.goals.create({ title: "Book the dentist", outcome: "Booked before June" }, crypto.randomUUID())).goal;
+    const fast = await open(1280, { hash: "#/goals" });
+    await fast.clock.install({ time: Date.now() + 10 * 60_000 });
+    await fast.reload();
+    const other = await open(1280, { hash: "#/goals", phone: true });
+    for (const page of [fast, other]) await page.getByTestId(`goal-row-${dentist.id}`).waitFor();
+    expect(await fast.evaluate(() => Date.now()) - Date.now()).toBeGreaterThan(9 * 60_000);
+    const sent = changesSent(fast);
+    stopHost();
+    await until(async () => await hostAwayNow(fast) && await hostAwayNow(other), "both away", 20_000);
+    const made = Date.now();
+    await renameGoal(fast, dentist.id, "Book the dentist (fast clock)");
+    await Bun.sleep(2_000);
+    await renameGoal(other, dentist.id, "Book the dentist (two seconds later)");
+    // The fast device comes back first; its change counts from when it was made, so the later one still wins.
+    const held = await holdChanges(other);
+    await startHost();
+    await until(async () => sent.length === 1 && await waitingLine(fast) === "", "the fast device's change in", 30_000);
+    await held.release();
+    await until(async () => await waitingLine(other) === "", "the other's change in", 30_000);
+    expect(Math.abs(sent[0]!.at - made)).toBeLessThan(5_000);
+    expect((await host.profile.goals.get(dentist.id)).title).toBe("Book the dentist (two seconds later)");
+  });
+}, 180_000);
+
+test("App shell OE-05 (decision 0105, 3a) a change whose answer is lost (the connection drops once the Host has applied it) is sent again and applied once", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const passport = (await host.profile.todos.create({ title: "Renew passport" }, crypto.randomUUID())).todo;
+    const page = await open(390, { answer: "yes", hash: "#/todos" });
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "Renew passport").waitFor();
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await page.getByTestId(`todo-toggle-${passport.id}`).click();
+    await page.getByTestId("todo-new").click();
+    await page.getByTestId("todo-title").fill("Post the letter");
+    await page.getByTestId("todo-save").click();
+    await until(async () => await waitingLine(page) === "2 changes wait for your Mac", "both waiting");
+    // The Host takes each change the first time it's sent, but its answer doesn't come back.
+    const sent: string[] = [], lost = new Set<string>();
+    const drop = async (route: Route) => {
+      const { id } = route.request().postDataJSON() as { id: string };
+      sent.push(id);
+      if (lost.has(id)) { await route.continue(); return; }
+      lost.add(id);
+      await route.fetch();
+      await route.abort("connectionreset");
+    };
+    await page.route("**/api/changes/apply", drop);
+    await startHost();
+    await until(async () => await waitingLine(page) === "" && await page.getByTestId("todo-waiting").count() === 0, "both in", 60_000);
+    expect([sent.length, sent[0] === sent[1], sent[2] === sent[3], sent[0] !== sent[2]]).toEqual([4, true, true, true]);
+    const todos = await host.profile.todos.list(), renewed = todos.find(todo => todo.id === passport.id);
+    expect([renewed?.revision, renewed?.completed, todos.filter(todo => todo.title === "Post the letter").length]).toEqual([2, true, 1]);
+  });
+}, 180_000);
+
+test("App shell OE-05b (decision 0105, 3a) a change goes only on the Host's own word about it: answered 503, 403, a 400 that doesn't say it can't be read, or a 200 that doesn't name it, it stays waiting, unsaid, and is then applied once; one the Host says it can't read (400, invalid_change) goes, said once", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const passport = (await host.profile.todos.create({ title: "Renew passport" }, crypto.randomUUID())).todo;
+    const visa = (await host.profile.todos.create({ title: "Apply for a visa" }, crypto.randomUUID())).todo;
+    const page = await open(390, { answer: "yes", hash: "#/todos" });
+    await recordToasts(page);
+    await page.reload();
+    const sent = changesSent(page);
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "Apply for a visa").waitFor();
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await page.getByTestId(`todo-toggle-${passport.id}`).click();
+    await page.getByTestId(`todo-toggle-${visa.id}`).click();
+    await until(async () => await waitingLine(page) === "2 changes wait for your Mac", "both waiting");
+    // The first is answered 503 (the Host busy), 403 (a relay or proxy that won't take it), 400 without saying it can't be read (a proxy's), and a 200 that
+    // isn't about it, then reaches the Host; the second is one the Host says it can't read.
+    const replies: [string, number, unknown][] = [["503", 503, { error: "Not now" }], ["403", 403, { error: "Not available from here" }], ["400", 400, { error: "Bad request" }],
+      ["200 {}", 200, {}]];
+    const answered: string[] = [];
+    const answer = async (route: Route) => {
+      const reply = (route.request().postDataJSON() as SentChange).item === passport.id ? replies.shift()
+        : ["400 invalid_change", 400, { error: "Send one change", code: "invalid_change" }] as [string, number, unknown];
+      answered.push(reply?.[0] ?? "200");
+      if (!reply) await route.continue();
+      else await route.fulfill({ status: reply[1], json: reply[2] });
+    };
+    await page.route("**/api/changes/apply", answer);
+    await startHost();
+    await until(async () => answered.length >= 4, "answered 503, 403, 400 and a 200 not about it", 60_000);
+    // Still waiting: its row says so, it's kept, and nothing is said.
+    expect([answered, await todoRow(page, "Renew passport").getByTestId("todo-waiting").count(), (await storedPlainly(page)).waiting?.length, await toastsSeen(page)])
+      .toEqual([["503", "403", "400", "200 {}"], 1, 2, []]);
+    await until(async () => (await storedPlainly(page)).waiting?.length === 0, "both answered", 90_000);
+    await Bun.sleep(1_000);
+    const [renewed, applied] = [await host.profile.todos.get(passport.id), await host.profile.todos.get(visa.id)];
+    expect([answered, new Set(sent.filter(change => change.item === passport.id).map(change => change.id)).size, renewed.revision, renewed.completed, applied.revision,
+      applied.completed, await toastsSeen(page)]).toEqual([["503", "403", "400", "200 {}", "200", "400 invalid_change"], 1, 2, true, 1, false,
+      ["Your change to “Apply for a visa” couldn't be made."]]);
+    await page.context().close();
+  });
+}, 240_000);
+
+test("App shell OE-05c (decision 0105, 3a) a page opened while changes wait, with the Host there, sends them once it has read them, without a reconnect, even when reading them is slow", async () => {
+  await editsFixture(async ({ host, origin, open, stopHost, startHost }) => {
+    const letter = (await host.profile.todos.create({ title: "Post the letter" }, crypto.randomUUID())).todo;
+    const page = await open(390, { answer: "yes", hash: "#/todos" });
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "Post the letter").waitFor();
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await page.getByTestId(`todo-toggle-${letter.id}`).click();
+    await until(async () => await waitingLine(page) === "1 change waits for your Mac" && (await storedPlainly(page)).waiting?.length === 1, "the change kept");
+    // The page closes and the Host comes back; the page opens again, this device's database answering it 2.5 seconds late each time it's opened.
+    const context = page.context();
+    await page.close();
+    await startHost();
+    const again = await context.newPage();
+    await again.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await again.addInitScript(() => {
+      const open = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = function (this: IDBFactory, ...args: Parameters<IDBFactory["open"]>) {
+        const request = open.apply(this, args);
+        let success: ((this: IDBRequest, event: Event) => unknown) | null = null;
+        Object.defineProperty(request, "onsuccess", { configurable: true, get: () => success, set: (value: typeof success) => { success = value; } });
+        request.addEventListener("success", event => { setTimeout(() => success?.call(request, event), 2_500); });
+        return request;
+      };
+    });
+    const sent = changesSent(again), streams: string[] = [];
+    again.on("request", request => { if (new URL(request.url()).pathname === "/api/events") streams.push(request.url()); });
+    await again.goto(`${origin}/#/todos`);
+    await until(async () => sent.length === 1 && (await host.profile.todos.get(letter.id)).completed, "the change sent", 20_000);
+    await again.getByTestId("todo-filter-all").click();
+    await until(async () => await todoRow(again, "Post the letter").count() === 1 && await todoRow(again, "Post the letter").getByTestId("todo-waiting").count() === 0, "its mark gone");
+    expect([sent.map(change => [change.item, change.fields]), streams.length]).toEqual([[[letter.id, { completed: true }]], 1]);
+    await context.close();
+  });
+}, 180_000);
+
+test("App shell OE-12 (decision 0105, 3a) with OPENOX_OFFLINE_EDITS off a change without the Host waits as before: it can't be made, nothing is kept and nothing is sent", async () => {
+  await gatesOff(["OPENOX_OFFLINE_EDITS"], () => fullCopyFixture(async ({ host, api, open, stopHost, startHost }) => {
+    expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.offlineEdits).toBeUndefined();
+    const call = (await host.profile.todos.create({ title: "Call grandma" }, crypto.randomUUID())).todo;
+    const page = await open(390, { answer: "yes", hash: "#/todos" });
+    const sent = changesSent(page);
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "Call grandma").waitFor();
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await page.getByTestId(`todo-toggle-${call.id}`).click();
+    await page.getByTestId("toast-info").filter({ hasText: "Can't do that right now: your Mac can't be reached." }).waitFor();
+    expect([await page.getByTestId(`todo-toggle-${call.id}`).getAttribute("aria-checked"), await page.getByTestId("todo-waiting").count(),
+      await page.getByTestId("todo-edits-later").count(), await waitingLine(page), (await storedPlainly(page)).waiting ?? []]).toEqual(["false", 0, 0, "", []]);
+    await startHost();
+    await until(async () => !await hostAwayNow(page), "the Host back", 20_000);
+    await Bun.sleep(3_000);
+    expect([sent, (await host.profile.todos.get(call.id)).revision]).toEqual([[], 1]);
+  }));
+}, 120_000);
+
+test("App shell OE-12b (decision 0105, 3a) with the gate on, To-dos and Goals still catch up by difference after a quiet drop: the line saying where changes go shows and goes in place, reading nothing while the Host is away", async () => {
+  const prior = process.env.OPENOX_CHANGE_FEED;
+  process.env.OPENOX_CHANGE_FEED = "1";
+  try {
+    await editsFixture(async ({ host, open }) => {
+      await host.profile.todos.create({ title: "Water the plants" }, crypto.randomUUID());
+      await host.profile.goals.create({ title: "Learn Spanish", outcome: "Hold an everyday conversation" }, crypto.randomUUID());
+      for (const [hash, line] of [["#/goals", "goal-edits-later"], ["#/todos", "todo-edits-later"]] as const) {
+        const page = await open(390, { hash });
+        await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "300"));
+        await page.reload();
+        await (hash === "#/goals" ? page.getByText("Learn Spanish") : todoRow(page, "Water the plants")).waitFor();
+        await page.waitForTimeout(2_000);
+        let shown = "";
+        // Long enough for the page to know the Host is away (it says where changes go), then back.
+        const quiet = await dropAndReturn(page, async () => {
+          await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+          shown = await page.getByTestId(line).isVisible() ? (await page.getByTestId(line).innerText()).trim() : "";
+        });
+        // Once back it's hidden again (its attribute: an emptied line would look hidden too).
+        expect([hash, shown, quiet.reads.map(pathOf).filter(path => wholeSet.includes(path)), await page.getByTestId(line).getAttribute("hidden")])
+          .toEqual([hash, awayNote, [], ""]);
+        await page.context().close();
+      }
+    });
+  } finally { if (prior === undefined) delete process.env.OPENOX_CHANGE_FEED; else process.env.OPENOX_CHANGE_FEED = prior; }
+}, 180_000);
+
+test("App shell OE-13 (decision 0105, 3a) what waits goes with the copy: Clear asks first (Cancel keeps it); a device the Host no longer knows keeps nothing; signing out takes it even on its way; with the gate turned off nothing waits, and the copy stays", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const table = (await host.profile.todos.create({ title: "Book a table" }, crypto.randomUUID())).todo;
+    const stored = async (page: Page) => (await storedPlainly(page)).waiting?.length ?? 0;
+    const tickAway = async (page: Page) => {
+      stopHost();
+      await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+      await page.getByTestId(`todo-toggle-${table.id}`).click();
+      await until(async () => await waitingLine(page) === "1 change waits for your Mac" && await stored(page) === 1, "one change waiting");
+    };
+    const opened = async (phone = false) => {
+      const page = await open(1280, { answer: "yes", phone, hash: "#/todos" });
+      await page.getByTestId("todo-filter-all").click();
+      await todoRow(page, "Book a table").waitFor();
+      return page;
+    };
+    // Clear asks first: Cancel keeps the change, Clear takes it with the copy.
+    const page = await opened(), sent = changesSent(page);
+    await tickAway(page);
+    await visit(page, ["#/settings/data"]);
+    await page.getByTestId("data-copy-clear").click();
+    const question = page.getByTestId("data-copy-clear-confirm");
+    expect(await question.innerText()).toContain("1 change hasn't reached your Mac. Clear it too?");
+    await shot(page, "oe13-clear-question-1280");
+    await question.getByTestId("dialog-cancel").click();
+    expect([await waitingLine(page), await stored(page)]).toEqual(["1 change waits for your Mac", 1]);
+    await page.getByTestId("data-copy-clear").click();
+    await page.getByTestId("data-copy-clear-confirm").getByTestId("dialog-confirm").click();
+    await until(async () => await waitingLine(page) === "" && await stored(page) === 0, "the change cleared with the copy");
+    await page.keyboard.press("Escape");
+    await startHost();
+    await until(async () => !await hostAwayNow(page), "the Host back", 20_000);
+    await Bun.sleep(2_000);
+    expect([sent, (await host.profile.todos.get(table.id)).completed]).toEqual([[], false]);
+    await page.context().close();
+    // A device the Host no longer knows (revoked while the Host was away): its change goes with the copy, unsent.
+    const phone = await opened(true), phoneSent = changesSent(phone);
+    const device = (await phone.evaluate(() => fetch("/api/session").then(response => response.json())) as { device: { id: string } }).device.id;
+    await tickAway(phone);
+    host.devices.revoke(device);
+    await startHost();
+    await until(async () => await storedCopy(phone) === null && await phone.evaluate(() => localStorage.getItem("ox.offlineCopy")) === null, "the copy and the change gone", 30_000);
+    await Bun.sleep(2_000);
+    expect([(await storedPlainly(phone)).waiting, await phone.evaluate(() => localStorage.getItem("ox.offlineCopy"))]).toEqual([null, null]);
+    expect([phoneSent, (await host.profile.todos.get(table.id)).completed]).toEqual([[], false]);
+    await phone.context().close();
+    // Signing out while the change is on its way: it goes with everything else, and nothing is written back after.
+    const out = await opened(true), held = await holdChanges(out);
+    await tickAway(out);
+    await startHost();
+    await until(async () => held.held.length === 1, "the change on its way", 30_000);
+    await visit(out, ["#/settings/general"]);
+    await out.getByTestId("muse-settings-logout").click();
+    await out.getByTestId("dialog").locator('button[type="submit"]').click();
+    await until(async () => (await storedPlainly(out)).waiting === null && await out.evaluate(() => localStorage.getItem("ox.offlineCopy")) === null, "everything gone after signing out", 30_000);
+    for (const route of held.held.splice(0)) await route.abort();
+    await Bun.sleep(2_000);
+    expect([(await storedPlainly(out)).waiting, (await host.profile.todos.get(table.id)).completed]).toEqual([null, false]);
+    await out.context().close();
+    // The gate turned off: the change waiting goes, the copy stays.
+    const other = await opened(), otherSent = changesSent(other);
+    await tickAway(other);
+    process.env.OPENOX_OFFLINE_EDITS = "0";
+    await startHost();
+    await until(async () => !await hostAwayNow(other) && await waitingLine(other) === "" && await stored(other) === 0 && await other.getByTestId("todo-waiting").count() === 0,
+      "nothing waiting with the gate off", 30_000);
+    await Bun.sleep(2_000);
+    await background(other);
+    expect([otherSent, (await host.profile.todos.get(table.id)).completed, keeps(await storedCopy(other), "/api/todos")]).toEqual([[], false, true]);
+  });
+}, 240_000);
+
+test("App shell OE-14 (decision 0105, 3a) nothing about a change waiting is stored in the clear: not its to-do or goal, its fields, its id or its time", async () => {
+  await editsFixture(async ({ host, open, stopHost }) => {
+    const secret = `oe14-${crypto.randomUUID().slice(0, 8)}`;
+    const taxes = (await host.profile.todos.create({ title: "File taxes" }, crypto.randomUUID())).todo;
+    const lisbon = (await host.profile.goals.create({ title: "Visit Lisbon", outcome: "Booked by May" }, crypto.randomUUID())).goal;
+    const page = await open(1280, { answer: "yes", hash: "#/goals" });
+    await page.getByTestId(`goal-row-${lisbon.id}`).waitFor();
+    await visit(page, ["#/todos"]);
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "File taxes").waitFor();
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await page.getByTestId(`todo-toggle-${taxes.id}`).click();
+    await page.getByTestId("todo-new").click();
+    await page.getByTestId("todo-title").fill(`Ask about ${secret}`);
+    await page.getByTestId("todo-save").click();
+    await visit(page, ["#/goals"]);
+    await renameGoal(page, lisbon.id, `Lisbon ${secret}`);
+    await until(async () => await waitingLine(page) === "3 changes wait for your Mac", "three waiting");
+    await background(page);
+    const { stored, waiting } = await storedPlainly(page);
+    const sealed = JSON.stringify(waiting);
+    const needles = [secret, taxes.id, lisbon.id, "todo.update", "todo.create", "goal.update", ...(waiting ?? []).flatMap(edit => [String(edit.id), String(edit.at)])];
+    // Sealed, they're all there.
+    expect([waiting?.length, needles.filter(needle => !sealed.includes(needle))]).toEqual([3, []]);
+    // In the clear, none: not in IndexedDB's keys or bytes, nor in local or session storage.
+    expect(needles.filter(needle => stored.some(entry => entry.includes(needle)))).toEqual([]);
+  });
+}, 120_000);
+
+test("App shell OE-15 (decision 0105, 3a) with changes waiting, what never changes without the Host still waits for it: devices and sign-ins, the secure store, permissions and Data controls say they're there when the Mac is back", async () => {
+  await editsFixture(async ({ host, open, stopHost }) => {
+    const insurance = (await host.profile.todos.create({ title: "Renew insurance" }, crypto.randomUUID())).todo;
+    const page = await open(1280, { answer: "yes", hash: "#/todos" });
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "Renew insurance").waitFor();
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await page.getByTestId(`todo-toggle-${insurance.id}`).click();
+    await until(async () => await waitingLine(page) === "1 change waits for your Mac", "one change waiting");
+    for (const hash of ["#/settings/security", "#/settings/secrets", "#/settings/permissions", "#/settings/connections"]) {
+      await visit(page, [hash]);
+      await until(async () => (await page.getByTestId("settings-body").innerText().catch(() => "")).includes("Not available right now. It'll be here when your Mac is back."), `${hash} waits for the Mac`, 12_000);
+    }
+    // Data controls: only this device's copy; nothing of the Host's (import, export, reset).
+    await visit(page, ["#/settings/data"]);
+    await page.getByTestId("data-copy-clear").waitFor();
+    expect([await page.getByTestId("muse-data-import").count(), await page.getByTestId("muse-data-export").count(), await page.getByTestId("muse-data-reset").count(),
+      await waitingLine(page)]).toEqual([0, 0, 0, "1 change waits for your Mac"]);
+  });
+}, 120_000);

@@ -97,9 +97,34 @@ let lighterViews = false, sessionFromCopy = false;
 export const setLighterViews = (on: boolean) => { lighterViews = on; };
 const chatViewPath = /^\/api\/conversations\/\d+$/;
 
-export async function api<T>(path: string, init: RequestInit & { json?: unknown; probe?: boolean; /** Decision 0105 (2b-3a): the Host's answer or its failure, never one
-  kept here instead (the copy reading itself again). */ live?: boolean } = {}): Promise<T> {
-  const { json, probe, live, ...rest } = init, method = (init.method ?? "GET").toUpperCase();
+/** Decision 0105 (step 3, 3a): a change made without the Host waits as an operation (offline-edits.ts): `capture` keeps one, answering what the page is
+ * told, or nothing when it can't wait; `shown` applies those waiting to what a read answers; `clock` hears the Host's time with each of its answers. */
+type EditHooks = { capture(path: string, method: string, body: unknown): Promise<unknown>; shown(path: string, body: unknown): unknown; clock(host: number): void };
+let edits: EditHooks | undefined;
+export function useEdits(hooks: EditHooks) { edits = hooks; }
+/** What this page or this device kept of a read, without asking the Host (decision 0105, 3a: a change made without it is compared with what was shown). */
+export async function keptRead<T>(path: string): Promise<T | undefined> {
+  if (lastReads.has(path)) return recalled<T>(path);
+  const kept = await copy?.replay(path);
+  return kept === undefined ? undefined : structuredClone(kept) as T;
+}
+
+type APIInit = RequestInit & { json?: unknown; probe?: boolean; /** Decision 0105 (2b-3a): the Host's answer or its failure, never one kept here instead (the copy
+  reading itself again). */ live?: boolean; /** Decision 0105 (step 3, 3a): without the Host, this change may wait as an operation (to-dos and goals). */ waits?: boolean };
+export async function api<T>(path: string, init: APIInit = {}): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
+  let body: T;
+  try { body = await reach<T>(path, init); }
+  catch (error) {
+    if (!(error instanceof HostAwayError) || !init.waits || !edits) throw error;
+    const kept = await edits.capture(path, method, init.json).catch(() => undefined);
+    if (kept === undefined) throw error;
+    return kept as T;
+  }
+  return method === "GET" && edits ? edits.shown(path, body) as T : body;
+}
+async function reach<T>(path: string, init: APIInit): Promise<T> {
+  const { json, probe, live, waits: _waits, ...rest } = init, method = (init.method ?? "GET").toUpperCase();
   if (copy?.offline()) {
     // An offline start: what was read before comes from the copy. A change needs the Host; a read this device never made fails like one the Host didn't answer.
     if (method !== "GET") throw new HostAwayError();
@@ -150,6 +175,8 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown;
     throw unanswered;
   }
   noteBuild(response.headers.get("x-openox-web"));
+  const date = response.headers.get("date");
+  if (date) edits?.clock(Date.parse(date));
   if (method === "GET" && !response.ok && response.status !== 404 && !probe) miss(path);
   const body = await response.json().catch(() => ({})) as { error?: string; code?: string };
   if (response.status === 401) { lastReads.clear(); unauthorized(); }

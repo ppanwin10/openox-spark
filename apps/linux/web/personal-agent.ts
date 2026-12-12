@@ -6,6 +6,7 @@ import { h, icon, loader } from "./dom";
 import { hostText, locale, t, type StringKey } from "./i18n";
 import { closeReadNotifications, openNotifications } from "./notifications";
 import { dateAt, showScheduledTask } from "./scheduled-tasks";
+import { editsLater, editsOn, waitingToSync } from "./offline-edits";
 
 export type PersonalSummary = { available: false } | { available: true; unreadCount: number; limit: number; warning: string | null;
   conversationCounts?: { id: number; unreadCount: number }[] };
@@ -291,7 +292,8 @@ export function openNoticeDetails(id: string, host: NoticeHost) {
   noticeSheet = { id, close: view.close, refresh: load }; void load();
 }
 
-function editTodo(todo: Todo | undefined, refresh: () => void, chooseTime = false) {
+/** `waits`: from the To-dos page, where a change made without the Host waits for it (decision 0105, step 3, 3a). */
+function editTodo(todo: Todo | undefined, refresh: () => void, chooseTime = false, waits = false) {
   const planning = document.documentElement.hasAttribute("data-proactive"), deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const dateOnly = () => planning && todo?.dueAt === null ? todo.plannedFor : null;
   let zone = dateOnly()?.timeZone ?? deviceZone;
@@ -392,7 +394,7 @@ function editTodo(todo: Todo | undefined, refresh: () => void, chooseTime = fals
       form.setAttribute("aria-busy", "true");
       save.textContent = t("personalSaving");
       await api(todo ? `/api/todos/${todo.id}` : "/api/todos",
-        { method: todo ? "PATCH" : "POST", json: body, ...(todo ? {} : { headers: { "idempotency-key": key } }) });
+        { method: todo ? "PATCH" : "POST", json: body, ...(todo ? {} : { headers: { "idempotency-key": key } }), waits });
       baseline = snapshot();
       view.close();
       toast(t("saved"));
@@ -441,7 +443,7 @@ export async function renderPersonal(context: PageHost, kind: PersonalPage, id: 
     if (!active()) return;
     const restore = keepFocus(context.main), scroll = context.main.querySelector(".personal-page")?.scrollTop ?? 0;
     const actions = !available ? [] : kind === "todos" && id === null
-      ? [h("button", { type: "button", className: "button primary", "data-testid": "todo-new", onclick: () => editTodo(undefined, refresh) }, icon("plus", 16), t("todoNew"))]
+      ? [h("button", { type: "button", className: "button primary", "data-testid": "todo-new", onclick: () => editTodo(undefined, refresh, false, true) }, icon("plus", 16), t("todoNew"))]
       : kind === "inbox" ? [h("button", { type: "button", className: "icon-button", "aria-label": t("noticePermission"), title: t("noticePermission"),
         "data-testid": "inbox-permissions", onclick: () => openNotifications() }, icon("gear"))] : [];
     context.main.replaceChildren(context.topbar(title, ...actions), h("div", { className: `page personal-page ${kind}-page`, "data-testid": `${kind}-page` },
@@ -463,26 +465,31 @@ export async function renderPersonal(context: PageHost, kind: PersonalPage, id: 
           const button = event.currentTarget as HTMLButtonElement;
           button.disabled = true;
           button.setAttribute("aria-busy", "true");
-          try { await api(`/api/todos/${item.id}`, { method: "PATCH", json: { completed: !item.completed, expectedRevision: item.revision } }); refresh(); }
+          try { await api(`/api/todos/${item.id}`, { method: "PATCH", json: { completed: !item.completed, expectedRevision: item.revision }, waits: true }); refresh(); }
           catch (error) { failed(error); }
           finally { button.disabled = false; button.removeAttribute("aria-busy"); }
         } }, h("span", { className: "todo-check" }, item.completed ? icon("check", 15) : null));
       const remove = (item: Todo) => h("button", { type: "button", className: "icon-button", "aria-label": t("delete"), title: t("delete"),
         "data-testid": `todo-delete-${item.id}`, onclick: () => void deleteTodo(item, () => { if (id) location.hash = "#/todos"; else refresh(); }) }, icon("trash", 18));
       const warning = result.warning ? h("p", { className: "form-error", role: "alert" }, hostText(result.warning)) : null;
+      // Decision 0105 (step 3, 3a): what was changed here without the Host says so until the Host has it, and the page says when it goes.
+      const waiting = (item: Todo) => waitingToSync(item.id) ? h("span", { className: "small todo-waiting", "data-testid": "todo-waiting" }, t("editWaiting")) : null;
+      const later = editsLater(), laterNote = editsOn() ? [h("p", { className: "personal-note todo-edits-later", "data-testid": "todo-edits-later", "data-edits-later": true,
+        hidden: !later }, later ?? "")] : [];
       if (id) {
         if (!todo) throw new Error(t("todoUnavailable"));
         const plannedDate = plannedDateText(todo);
         shell(h("a", { href: "#/todos", className: "personal-back", "data-testid": "todos-back" }, icon("back", 16), t("todoTasks")),
           h("article", { className: "group personal-detail", "data-testid": "todo-detail" },
             h("div", { className: "personal-detail-head" }, toggle(todo), h("h2", {}, todo.title), remove(todo)),
+            waiting(todo),
             todo.notes ? h("p", { className: "personal-detail-body" }, todo.notes) : null,
             note(reminderText(todo), "todo-reminder-state"),
             todo.dueAt ? note(`${t("todoDue", { time: dateText(todo.dueAt, todo.timeZone) })}${todo.timeZone ? ` · ${todo.timeZone}` : ""}`) : plannedDate ? note(plannedDate) : null,
             document.documentElement.hasAttribute("data-proactive") && todo.conversationId !== undefined && todo.reminder === "pending" && !todo.completed
               ? note(t("pfDeliveryNote")) : null,
-            h("div", { className: "personal-detail-actions" }, h("button", { type: "button", className: "button secondary", "data-testid": "todo-edit", onclick: () => editTodo(todo, refresh) }, icon("pencil", 16), t("edit")))),
-          ...(warning ? [warning] : []), note(t("todoHostNote")));
+            h("div", { className: "personal-detail-actions" }, h("button", { type: "button", className: "button secondary", "data-testid": "todo-edit", onclick: () => editTodo(todo, refresh, false, true) }, icon("pencil", 16), t("edit")))),
+          ...(warning ? [warning] : []), ...laterNote, note(t("todoHostNote")));
         return;
       }
       const shown = result.todos.filter(item => taskFilter === "all" || item.completed === (taskFilter === "completed"));
@@ -491,11 +498,11 @@ export async function renderPersonal(context: PageHost, kind: PersonalPage, id: 
           "data-testid": `todo-filter-${filter}`, onclick: () => { taskFilter = filter; refresh(); } }, t(filter === "open" ? "todoOpenFilter" : filter === "completed" ? "todoCompletedFilter" : "todoAllFilter"))));
       // Rich pages: no preview labels or limits; reminders arrive in chat, not an Inbox.
       const rich = document.documentElement.hasAttribute("data-rich-pages");
-      shell(h("div", { className: "personal-intro" }, rich ? null : h("span", { className: "tag subtle" }, t("personalPreview")), note(t("todoIntro"))), filters,
+      shell(h("div", { className: "personal-intro" }, rich ? null : h("span", { className: "tag subtle" }, t("personalPreview")), note(t("todoIntro"))), ...laterNote, filters,
         ...(warning ? [warning] : []),
         shown.length ? h("div", { className: "group" }, ...shown.map(item => h("div", { className: `row todo-row${item.completed ? " completed" : ""}`, "data-testid": "todo-row", "data-todo": item.id },
           toggle(item), h("a", { href: `#/todos/${item.id}`, className: "personal-open", "aria-label": t("todoOpen", { name: item.title }), "data-testid": `todo-open-${item.id}` },
-            h("span", { className: "row-name" }, item.title),
+            h("span", { className: "row-name" }, item.title), waiting(item),
             item.notes ? h("span", { className: "muted small clamp" }, item.notes) : null,
             h("span", { className: "muted small", "data-testid": "todo-reminder-state" },
               [item.dueAt ? dateText(item.dueAt, item.timeZone) : plannedDateText(item), reminderText(item)].filter(Boolean).join(" · "))), remove(item))))

@@ -175,6 +175,8 @@ export interface LinuxProfileOptions {
   planning?: { defaultReminderTime(): string | null; quietDiscovery?(): boolean };
   onApprovalRecorded?(): void;
   messageActionsEpoch?(): number;
+  /** Decision 0105 (step 3, 3a): to-dos and goals keep the time each field last changed, so a change a device made without the Host wins only where it's the latest. */
+  fieldTimes?: boolean;
 }
 export interface StreamUpdate { ref: string; kind: "text" | "reasoning"; offset: number; delta: string; final?: true }
 export interface ConversationSummary {
@@ -393,11 +395,11 @@ export class LinuxProfile {
     return profile;
   }
 
-  get todos() { return this.todoStore ??= new TodoStore(this.runtime.harness); }
+  get todos() { return this.todoStore ??= new TodoStore(this.runtime.harness, this.options.fieldTimes === true); }
   get inbox() { return this.inboxStore ??= new InboxStore(this.runtime.harness); }
   get review() { return this.reviewStore ??= new ReviewStore(this.runtime.harness); }
   get watches() { return this.watchStore ??= new WatchStore(this.runtime.harness); }
-  get goals() { return this.goalStore ??= new GoalStore(this.runtime.harness); }
+  get goals() { return this.goalStore ??= new GoalStore(this.runtime.harness, this.options.fieldTimes === true); }
   get library() { return this.libraryStore ??= new LibraryStore(this.runtime.harness, this.readArtwork); }
   get discovery() { return this.discoveryStore ??= new DiscoveryStore(this.runtime.harness); }
   get quietDiscovery() { return new QuietDiscoveryStore(this.runtime.harness); }

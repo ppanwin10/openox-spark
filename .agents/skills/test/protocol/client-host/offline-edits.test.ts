@@ -1,0 +1,437 @@
+import { afterAll, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Value } from "typebox/value";
+import { Host } from "../../../../../apps/linux/src/host";
+import { startServer } from "../../../../../apps/linux/src/server";
+import { goalSchema } from "../../../../../packages/agent/src/adapters/linux/goal-contracts";
+import { todoSchema } from "../../../../../packages/agent/src/adapters/linux/todo-contracts";
+import { keepReceipt, type Edits } from "../../../../../packages/agent/src/adapters/linux/field-times";
+
+// Decision 0105, step 3, slice 3a (OE-H1…OE-H12): with OPENOX_OFFLINE_EDITS the Host dates each field of a to-do and a goal as it changes, and applies one
+// change a device made without it (POST /api/changes/apply): a create once; an update on the revision it was made on; once the item has moved on, each field
+// only if the device's time for it is later than the field's own (the latest wins, per field). A change it doesn't take is refused, one to an item that's
+// gone says so, and each is answered the same when it comes again, across a restart; one the Host can't save now (its disk full) waits on the device. The
+// times and the answers are kept in an edits record beside each store's own document, which stays as it was, so a build without this still reads it; a
+// reminder going off keeps them. With the gate off nothing changes.
+const gates = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_MUSE_APP_SHELL", "OPENOX_OFFLINE_COPY", "OPENOX_OFFLINE_EDITS"];
+const saved = gates.map(key => [key, process.env[key]] as const);
+afterAll(() => saved.forEach(([key, value]) => { if (value === undefined) delete process.env[key]; else process.env[key] = value; }));
+
+type Item = { id: string; title: string; revision: number; completed: boolean; createdAt: string; updatedAt: string; changed?: Record<string, number>; outcome?: string;
+  notes?: string; dueAt?: string | null; timeZone?: string | null; completedAt?: string | null; reminder?: string | null };
+type Answer = { id: string; result: string; item?: Item; reason?: string };
+type Times = { revision: number; fields: Record<string, number> };
+type Fixture = { host: Host; events: string[]; api(path: string, method?: string, body?: unknown, headers?: Record<string, string>): Promise<Response>; apply(change: object): Promise<Answer>;
+  create(kind: "todos" | "goals", body: object): Promise<Item>; patch(kind: "todos" | "goals", id: string, body: object): Promise<Item>;
+  read(kind: "todos" | "goals", id: string): Promise<Item | undefined>; restart(on?: boolean): Promise<void>;
+  /** When each field of an item last changed, as its store's edits record keeps it (with the revision they were written at). */
+  times(kind: "todos" | "goals", id: string): Promise<Times | undefined>;
+  /** Every stored revision (base or delta) of the Profile's documents of these kinds, as an older build would read them from its database. */
+  stored(kinds: string[]): { kind: string; content: unknown }[] };
+
+function gate(on: boolean) {
+  for (const key of gates) process.env[key] = "1";
+  if (!on) delete process.env.OPENOX_OFFLINE_EDITS;
+}
+
+async function fixture(on: boolean, work: (fixture: Fixture) => Promise<void>) {
+  gate(on);
+  const data = await mkdtemp(join(tmpdir(), "ox-offline-edits-"));
+  const open = () => Host.open({ data, hostID: "Offline edits fixture", version: "fixture", quiet: true });
+  let host = await open(), server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
+  const port = server.port!, origin = `http://127.0.0.1:${port}`;
+  const events: string[] = [];
+  let unsubscribe = host.subscribe(event => events.push(event.type));
+  try {
+    const { token } = await host.devices.add("Fixture device", "cli");
+    const api = (path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) => fetch(`${origin}${path}`, { method,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...method === "POST" && /^\/api\/(?:todos|goals)$/.test(path) ? { "idempotency-key": crypto.randomUUID() } : {}, ...headers },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const json = async <T>(response: Response) => {
+      if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
+      return await response.json() as T;
+    };
+    const apply = async (change: object) => json<Answer>(await api("/api/changes/apply", "POST", change));
+    const create = async (kind: "todos" | "goals", body: object) => {
+      const made = await json<{ todo?: Item; goal?: Item }>(await api(`/api/${kind}`, "POST", body));
+      return (made.todo ?? made.goal)!;
+    };
+    const patch = async (kind: "todos" | "goals", id: string, body: object) => json<Item>(await api(`/api/${kind}/${id}`, "PATCH", body));
+    const read = async (kind: "todos" | "goals", id: string) => {
+      const list = await json<{ todos?: Item[]; goals?: Item[] }>(await api(`/api/${kind}`));
+      return (list.todos ?? list.goals)!.find(item => item.id === id);
+    };
+    const restart = async (next = on) => {
+      server.stop(true);
+      unsubscribe();
+      await host.close();
+      gate(next);
+      host = await open();
+      server = await startServer(host, { hostname: "127.0.0.1", port });
+      unsubscribe = host.subscribe(event => events.push(event.type));
+    };
+    const times = async (kind: "todos" | "goals", id: string) => (await (kind === "todos" ? host.profile.todos : host.profile.goals).edits())?.changed[id];
+    const stored = (kinds: string[]) => {
+      const db = new Database(join(data, "profiles", host.settings.profile.id, "state", "state.sqlite"), { readonly: true });
+      try {
+        // A document's kind is stored as JSON.
+        return (db.query(`SELECT d.kind AS kind, r.content AS content FROM documents d JOIN document_revisions r ON r.document_id = d.id WHERE d.kind IN (${kinds.map(() => "?").join(", ")})`)
+          .all(...kinds.map(kind => JSON.stringify(kind))) as { kind: string; content: string }[]).map(row => ({ kind: JSON.parse(row.kind) as string, content: JSON.parse(row.content) as unknown }));
+      } finally { db.close(); }
+    };
+    await work({ get host() { return host; }, events, api, apply, create, patch, read, restart, times, stored });
+  } finally {
+    unsubscribe();
+    server.stop(true);
+    await host.close();
+    await rm(data, { recursive: true, force: true });
+  }
+}
+
+const later = async () => { await Bun.sleep(15); const at = Date.now(); await Bun.sleep(15); return at; };
+
+test("Offline edits OE-H1 (decision 0105, 3a) without OPENOX_OFFLINE_EDITS: no apply route, no feature in settings, and the routes keep no field times (no edits record is made)", async () => {
+  await fixture(false, async ({ api, create, patch, stored }) => {
+    expect((await api("/api/changes/apply", "POST", { id: crypto.randomUUID(), kind: "todo.create", at: Date.now(), fields: { title: "Away" } })).status).toBe(404);
+    const settings = await (await api("/api/settings")).json() as { features: Record<string, unknown> };
+    expect([settings.features.offlineCopy, settings.features.offlineEdits]).toEqual([true, undefined]);
+    const todo = await create("todos", { title: "Plain" });
+    const goal = await create("goals", { title: "Plain goal", outcome: "Done when done" });
+    const renamed = await patch("todos", todo.id, { title: "Plainer", completed: true, expectedRevision: 1 });
+    const done = await patch("goals", goal.id, { title: "Plainer goal", completed: true, expectedRevision: 1 });
+    expect((await api(`/api/todos/${todo.id}`, "DELETE", { expectedRevision: 2 })).status).toBe(200);
+    expect([todo, goal, renamed, done].map(item => "changed" in item)).toEqual([false, false, false, false]);
+    expect(stored(["ox.todos.edits", "ox.goals.edits"])).toEqual([]);
+  });
+});
+
+test("Offline edits OE-H2 (decision 0105, 3a) the Host's own routes date each field as it changes: on create every field, then only what a change changes; an item from before counts its updatedAt; the items themselves carry nothing new", async () => {
+  await fixture(true, async ({ api, create, patch, restart, times }) => {
+    expect((await (await api("/api/settings")).json() as { features: Record<string, unknown> }).features.offlineEdits).toBe(true);
+    const todo = await create("todos", { title: "Buy milk" }), made = Date.parse(todo.createdAt);
+    expect(await times("todos", todo.id)).toEqual({ revision: 1, fields: { title: made, completed: made, dueAt: made } });
+    await Bun.sleep(15);
+    const renamed = await patch("todos", todo.id, { title: "Buy oat milk", notes: "Two cartons", expectedRevision: 1 });
+    expect(await times("todos", todo.id)).toEqual({ revision: 2, fields: { title: Date.parse(renamed.updatedAt), completed: made, dueAt: made } });
+    await Bun.sleep(15);
+    const done = await patch("todos", todo.id, { completed: true, expectedRevision: 2 });
+    expect(await times("todos", todo.id)).toEqual({ revision: 3, fields: { title: Date.parse(renamed.updatedAt), completed: Date.parse(done.updatedAt), dueAt: made } });
+    await Bun.sleep(15);
+    const due = await patch("todos", todo.id, { dueAt: new Date(Date.now() + 86_400_000).toISOString(), timeZone: "Europe/London", expectedRevision: 3 });
+    const dated = (await times("todos", todo.id))!;
+    expect([dated.revision, dated.fields.dueAt]).toEqual([4, Date.parse(due.updatedAt)]);
+    // The same value saved again changes nothing, so it isn't dated again.
+    await Bun.sleep(15);
+    await patch("todos", todo.id, { title: "Buy oat milk", completed: true, expectedRevision: 4 });
+    expect(await times("todos", todo.id)).toEqual({ revision: 5, fields: dated.fields });
+
+    const goal = await create("goals", { title: "Run a 10k", outcome: "Under an hour" }), started = Date.parse(goal.createdAt);
+    expect(await times("goals", goal.id)).toEqual({ revision: 1, fields: { title: started, outcome: started, completed: started } });
+    await Bun.sleep(15);
+    const outcome = await patch("goals", goal.id, { outcome: "Under 55 minutes", expectedRevision: 1 });
+    await Bun.sleep(15);
+    const finished = await patch("goals", goal.id, { completed: true, expectedRevision: 2 });
+    expect(await times("goals", goal.id)).toEqual({ revision: 3, fields: { title: started, outcome: Date.parse(outcome.updatedAt), completed: Date.parse(finished.updatedAt) } });
+    expect([todo, renamed, done, due, goal, outcome, finished].map(item => "changed" in item)).toEqual([false, false, false, false, false, false, false]);
+
+    // Made with the gate off: no times. Changed with it on, the fields it doesn't change count the item's updatedAt from before.
+    await restart(false);
+    const old = await create("todos", { title: "Old to-do" });
+    const oldGoal = await create("goals", { title: "Old goal", outcome: "Kept" });
+    await restart(true);
+    expect([await times("todos", old.id), await times("goals", oldGoal.id)]).toEqual([undefined, undefined]);
+    await Bun.sleep(15);
+    const touched = await patch("todos", old.id, { completed: true, expectedRevision: 1 });
+    expect(await times("todos", old.id)).toEqual({ revision: 2, fields: { title: Date.parse(old.updatedAt), completed: Date.parse(touched.updatedAt), dueAt: Date.parse(old.updatedAt) } });
+    const touchedGoal = await patch("goals", oldGoal.id, { title: "Old goal, renamed", expectedRevision: 1 });
+    expect(await times("goals", oldGoal.id)).toEqual({ revision: 2, fields: { title: Date.parse(touchedGoal.updatedAt), outcome: Date.parse(oldGoal.updatedAt), completed: Date.parse(oldGoal.updatedAt) } });
+  });
+});
+
+test("Offline edits OE-H3 (decision 0105, 3a) a create is applied once: the change's id is its key, and the same change again answers what it did the first time", async () => {
+  await fixture(true, async ({ api, apply, events }) => {
+    const todo = { id: crypto.randomUUID(), kind: "todo.create", at: Date.now(), fields: { title: "Made away", notes: "On the train" } };
+    const first = await apply(todo);
+    expect([first.id, first.result, first.item?.title, first.item?.notes, first.item?.revision]).toEqual([todo.id, "applied", "Made away", "On the train", 1]);
+    expect(events).toContain("todos");
+    const again = await apply(todo);
+    expect([again.result, again.item?.id]).toEqual(["applied", first.item!.id]);
+    const goal = { id: crypto.randomUUID(), kind: "goal.create", at: Date.now(), fields: { title: "Learn to swim", outcome: "Swim 50 m", notes: "Lessons on Sunday" } };
+    const made = await apply(goal), twice = await apply(goal);
+    expect([made.result, made.item?.title, made.item?.outcome, twice.result, twice.item?.id]).toEqual(["applied", "Learn to swim", "Swim 50 m", "applied", made.item!.id]);
+    expect(events).toContain("goals");
+    const todos = (await (await api("/api/todos")).json() as { todos: Item[] }).todos, goals = (await (await api("/api/goals")).json() as { goals: Item[] }).goals;
+    expect([todos.filter(item => item.title === "Made away").length, goals.filter(item => item.title === "Learn to swim").length]).toEqual([1, 1]);
+  });
+});
+
+test("Offline edits OE-H4 (decision 0105, 3a) an update made on the item's current revision is applied, its fields dated with the device's time, and devices hear of it", async () => {
+  await fixture(true, async ({ create, apply, events, times }) => {
+    const todo = await create("todos", { title: "Water the plants" }), goal = await create("goals", { title: "Read more", outcome: "A book a month" });
+    events.length = 0;
+    const at = await later(), due = new Date(Date.now() + 86_400_000).toISOString();
+    const answer = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at, fields: { title: "Water the ferns", completed: true, dueAt: due, timeZone: "Asia/Shanghai" } });
+    expect([answer.result, answer.item?.title, answer.item?.completed, answer.item?.dueAt, answer.item?.timeZone, answer.item?.revision]).toEqual(["applied", "Water the ferns", true, due, "Asia/Shanghai", 2]);
+    expect([await times("todos", todo.id), "changed" in answer.item!]).toEqual([{ revision: 2, fields: { title: at, completed: at, dueAt: at } }, false]);
+    expect(events).toEqual(expect.arrayContaining(["todos", "notifications"]));
+    const changed = await apply({ id: crypto.randomUUID(), kind: "goal.update", item: goal.id, revision: 1, at: await later(), fields: { outcome: "Two books a month", completed: true } });
+    expect([changed.result, changed.item?.outcome, changed.item?.completed, typeof changed.item?.completedAt, changed.item?.revision]).toEqual(["applied", "Two books a month", true, "string", 2]);
+    expect(events).toContain("goals");
+    // A device's clock ahead of the Host's can't date a change after now.
+    const ahead = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 2, at: Date.now() + 3_600_000, fields: { title: "Water the palms" } });
+    expect([ahead.result, (await times("todos", todo.id))!.fields.title! <= Date.now()]).toEqual(["applied", true]);
+  });
+});
+
+test("Offline edits OE-H5 (decision 0105, 3a) once the item moved on, each field the change sets is applied only if the device's time is later than the field's own: different fields both kept, the same field the latest", async () => {
+  await fixture(true, async ({ create, patch, apply, read, restart }) => {
+    const todo = await create("todos", { title: "Call the plumber" });
+    const before = await later();
+    // Renamed on the Host after the device's change was made (revision 2); its completion unchanged since it was made.
+    await patch("todos", todo.id, { title: "Call the plumber today", expectedRevision: 1 });
+    const after = await later();
+    const older = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at: before, fields: { title: "Call Mario", completed: true } });
+    expect([older.result, older.item?.title, older.item?.completed, older.item?.revision]).toEqual(["merged", "Call the plumber today", true, 3]);
+    const newer = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at: after, fields: { title: "Call Luigi" } });
+    expect([newer.result, newer.item?.title, newer.item?.revision]).toEqual(["merged", "Call Luigi", 4]);
+    // Older than every field it sets: nothing changes.
+    const stale = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at: before, fields: { title: "Call nobody" } });
+    expect([stale.result, stale.item?.title, stale.item?.revision]).toEqual(["merged", "Call Luigi", 4]);
+    expect((await read("todos", todo.id))?.revision).toBe(4);
+    // A reminder's time and its zone change together, dated as one (its time): set on the device after the time last changed, before a Host rename, both
+    // are taken.
+    const vet = await create("todos", { title: "Take the cat to the vet", dueAt: new Date(Date.now() + 86_400_000).toISOString(), timeZone: "Europe/London" });
+    const rescheduled = await later();
+    await patch("todos", vet.id, { title: "Take Tom to the vet", expectedRevision: 1 });
+    const next = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    const both = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: vet.id, revision: 1, at: rescheduled, fields: { dueAt: next, timeZone: "America/New_York" } });
+    expect([both.result, both.item?.dueAt, both.item?.timeZone, both.item?.title]).toEqual(["merged", next, "America/New_York", "Take Tom to the vet"]);
+
+    const goal = await create("goals", { title: "Save for a bike", outcome: "€800 by June" });
+    const early = await later();
+    await patch("goals", goal.id, { outcome: "€900 by June", expectedRevision: 1 });
+    const late = await later();
+    const a = await apply({ id: crypto.randomUUID(), kind: "goal.update", item: goal.id, revision: 1, at: early, fields: { outcome: "€700 by May", title: "Save for a road bike" } });
+    expect([a.result, a.item?.outcome, a.item?.title]).toEqual(["merged", "€900 by June", "Save for a road bike"]);
+    const b = await apply({ id: crypto.randomUUID(), kind: "goal.update", item: goal.id, revision: 1, at: late, fields: { completed: true, outcome: "€1,000 by July" } });
+    expect([b.result, b.item?.outcome, b.item?.completed, b.item?.title]).toEqual(["merged", "€1,000 by July", true, "Save for a road bike"]);
+
+    // An item from before the gate: every field counts its updatedAt.
+    await restart(false);
+    const old = await create("todos", { title: "Old" });
+    await Bun.sleep(15);
+    const moved = await patch("todos", old.id, { completed: true, expectedRevision: 1 });
+    await restart(true);
+    const ago = Date.parse(moved.updatedAt) - 5;
+    const lost = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: old.id, revision: 1, at: ago, fields: { title: "Older" } });
+    const won = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: old.id, revision: 1, at: await later(), fields: { title: "Newer" } });
+    expect([lost.result, lost.item?.title, won.result, won.item?.title]).toEqual(["merged", "Old", "merged", "Newer"]);
+  });
+});
+
+test("Offline edits OE-H6 (decision 0105, 3a) an item that's gone says so; a field the kind doesn't take, another kind or a value the Host refuses is refused, and nothing changes; an item or kind named like an object's own property is no such thing, and the goals stay writable", async () => {
+  await fixture(true, async ({ host, api, create, patch, apply, read }) => {
+    const todo = await create("todos", { title: "Gone soon" });
+    expect((await api(`/api/todos/${todo.id}`, "DELETE", { expectedRevision: 1 })).status).toBe(200);
+    const gone = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at: Date.now(), fields: { completed: true } });
+    expect([gone.result, gone.item]).toEqual(["gone", undefined]);
+    const goal = await create("goals", { title: "Kept", outcome: "Stays" });
+    const kept = await create("todos", { title: "Kept to-do" });
+    const refusals = [
+      { kind: "todo.update", item: kept.id, revision: 1, fields: { notes: "New notes" } },
+      { kind: "goal.update", item: goal.id, revision: 1, fields: { notes: "New notes" } },
+      { kind: "goal.update", item: goal.id, revision: 1, fields: { title: "Fine", todoIds: [] } },
+      { kind: "todo.delete", item: kept.id, revision: 1, fields: {} },
+      { kind: "todo.update", item: kept.id, revision: 1, fields: { title: "   " } },
+      { kind: "todo.create", fields: { title: "With a reminder", completed: true } },
+    ];
+    for (const change of refusals) {
+      const answer = await apply({ id: crypto.randomUUID(), at: Date.now(), ...change });
+      expect([change.kind, answer.result, typeof answer.reason]).toEqual([change.kind, "refused", "string"]);
+    }
+    expect([(await read("todos", kept.id))?.revision, (await read("todos", kept.id))?.title, (await read("goals", goal.id))?.revision]).toEqual([1, "Kept to-do", 1]);
+    expect((await (await api("/api/todos")).json() as { todos: Item[] }).todos.some(item => item.title === "With a reminder")).toBe(false);
+    // Not a change at all.
+    expect((await api("/api/changes/apply", "POST", { kind: "todo.update", fields: {} })).status).toBe(400);
+    // An update names its item by its id: anything else (an object's own property) isn't read as a change.
+    for (const kind of ["todo.update", "goal.update"]) for (const item of ["__proto__", "constructor"]) {
+      const reply = await api("/api/changes/apply", "POST", { id: crypto.randomUUID(), kind, item, revision: 1, at: Date.now(), fields: { title: "Crafted" } });
+      expect([kind, item, reply.status]).toEqual([kind, item, 400]);
+    }
+    // Asked directly, the stores have no such item; and a kind named like one is refused, as any kind that doesn't wait.
+    for (const item of ["__proto__", "constructor", "toString"]) for (const fields of [{ title: "Crafted" }, {}]) {
+      const answers = [await host.profile.todos.applyUpdate(crypto.randomUUID(), item, 1, Date.now(), fields),
+        await host.profile.goals.applyUpdate(crypto.randomUUID(), item, 1, Date.now(), fields)];
+      expect([item, fields, ...answers.map(answer => answer.result)]).toEqual([item, fields, "gone", "gone"]);
+    }
+    for (const kind of ["__proto__", "constructor", "toString"]) expect([kind, (await apply({ id: crypto.randomUUID(), kind, at: Date.now(), fields: { title: "Crafted" } })).result]).toEqual([kind, "refused"]);
+    // Goals are still made, changed and deleted, and a change to one still applies.
+    const still = await create("goals", { title: "Still writable", outcome: "Made, changed and deleted" });
+    expect((await patch("goals", still.id, { title: "Still writable, really", expectedRevision: 1 })).revision).toBe(2);
+    expect((await api(`/api/goals/${still.id}`, "DELETE", { expectedRevision: 2 })).status).toBe(200);
+    expect((await apply({ id: crypto.randomUUID(), kind: "goal.update", item: goal.id, revision: 1, at: Date.now(), fields: { completed: true } })).result).toBe("applied");
+  });
+});
+
+test("Offline edits OE-H7 (decision 0105, 3a) a change sent again (its answer lost), even after the Host restarts and the item moves on, is answered as the first time and not applied again", async () => {
+  await fixture(true, async ({ create, patch, apply, read, restart }) => {
+    const todo = await create("todos", { title: "Once" });
+    const update = { id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at: await later(), fields: { title: "Only once" } };
+    const made = { id: crypto.randomUUID(), kind: "todo.create", at: Date.now(), fields: { title: "Created once" } };
+    const first = await apply(update), created = await apply(made);
+    expect([first.result, first.item?.revision, created.result]).toEqual(["applied", 2, "applied"]);
+    await restart();
+    await patch("todos", todo.id, { title: "Renamed on the Mac", expectedRevision: 2 });
+    const again = await apply(update), createdAgain = await apply(made);
+    expect([again.result, again.item?.title, again.item?.revision]).toEqual(["applied", "Renamed on the Mac", 3]);
+    expect([createdAgain.result, createdAgain.item?.id]).toEqual(["applied", created.item!.id]);
+    expect((await read("todos", todo.id))?.revision).toBe(3);
+  });
+});
+
+test("Offline edits OE-H8 (decision 0105, 3a) applying a change is a content write: one sent for another workspace (its content epoch) is refused before it's read, as any change is", async () => {
+  await fixture(true, async ({ host, api, create }) => {
+    const todo = await create("todos", { title: "Before a reset" });
+    // As after a reset (Data controls): the workspace's epoch has moved on.
+    Object.defineProperty(host, "contentEpoch", { get: () => 7, configurable: true });
+    const change = { id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at: Date.now(), fields: { title: "From the old workspace" } };
+    expect((await api("/api/changes/apply", "POST", change, { "x-openox-content-epoch": "6" })).status).toBe(409);
+    const current = await api("/api/changes/apply", "POST", change, { "x-openox-content-epoch": "7" });
+    expect([current.status, (await current.json() as Answer).result]).toEqual([200, "applied"]);
+  });
+});
+
+test("Offline edits OE-H9 (decision 0105, 3a) the to-dos' and goals' own documents stay as a build without this reads them: with changes applied they hold no times or answers, which are in their edits records; a deleted item's times go with it, and times written before the gate was off no longer count once the item changed without them", async () => {
+  await fixture(true, async live => {
+    const { api, create, patch, apply, read, restart, times, stored } = live;
+    const todo = await create("todos", { title: "Pay the gas bill" }), goal = await create("goals", { title: "Paint the fence", outcome: "Two coats" });
+    const gone = await create("todos", { title: "Short-lived" });
+    await patch("todos", todo.id, { title: "Pay the gas and power bills", expectedRevision: 1 });
+    const made = await apply({ id: crypto.randomUUID(), kind: "todo.create", at: Date.now(), fields: { title: "Made away" } });
+    const merged = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at: Date.now(), fields: { completed: true } });
+    const changed = await apply({ id: crypto.randomUUID(), kind: "goal.update", item: goal.id, revision: 1, at: Date.now(), fields: { outcome: "Three coats", completed: true } });
+    const added = await apply({ id: crypto.randomUUID(), kind: "goal.create", at: Date.now(), fields: { title: "Fix the gate", outcome: "It closes" } });
+    expect([made.result, merged.result, changed.result, added.result]).toEqual(["applied", "merged", "applied", "applied"]);
+    expect((await api(`/api/todos/${gone.id}`, "DELETE", { expectedRevision: 1 })).status).toBe(200);
+    // Every revision stored of the two documents: nothing named changed or applied, at any depth (a delta's path included).
+    const names = (value: unknown): string[] => Array.isArray(value) ? value.flatMap(names) : value && typeof value === "object"
+      ? Object.entries(value).flatMap(([key, inner]) => [key, ...names(inner)]) : typeof value === "string" ? [value] : [];
+    const own = stored(["ox.todos", "ox.goals"]);
+    expect([own.some(row => row.kind === "ox.todos"), own.some(row => row.kind === "ox.goals")]).toEqual([true, true]);
+    expect(own.filter(row => names(row.content).some(name => name === "changed" || name === "applied"))).toEqual([]);
+    // What they hold reads as before: each item exactly as its strict schema has always been, here and in what devices and the agent are answered.
+    const todos = (await (await api("/api/todos")).json() as { todos: Item[] }).todos, goals = (await (await api("/api/goals")).json() as { goals: Item[] }).goals;
+    expect([...todos.filter(item => !Value.Check(todoSchema, item)), ...goals.filter(item => !Value.Check(goalSchema, item))]).toEqual([]);
+    expect([made.item, merged.item, changed.item, added.item].map(item => item && "changed" in item)).toEqual([false, false, false, false]);
+    // The edits records hold the times, and the answers.
+    expect(stored(["ox.todos.edits", "ox.goals.edits"]).map(row => row.kind).filter((kind, at, all) => all.indexOf(kind) === at).sort()).toEqual(["ox.goals.edits", "ox.todos.edits"]);
+    const todoTimes = await times("todos", todo.id), goalTimes = await times("goals", goal.id);
+    expect([todoTimes?.revision, (await read("todos", todo.id))?.revision, Object.keys(todoTimes?.fields ?? {}).sort()]).toEqual([3, 3, ["completed", "dueAt", "title"]]);
+    expect([goalTimes?.revision, Object.keys(goalTimes?.fields ?? {}).sort()]).toEqual([2, ["completed", "outcome", "title"]]);
+    expect([Object.keys((await live.host.profile.todos.edits())!.applied).length, Object.keys((await live.host.profile.goals.edits())!.applied).length]).toEqual([2, 2]);
+    // A deleted item's times went with it, a to-do's or a goal's.
+    expect(await times("todos", gone.id)).toBeUndefined();
+    const brief = await create("goals", { title: "Brief goal", outcome: "Gone soon" });
+    expect((await times("goals", brief.id))?.revision).toBe(1);
+    expect((await api(`/api/goals/${brief.id}`, "DELETE", { expectedRevision: 1 })).status).toBe(200);
+    expect(await times("goals", brief.id)).toBeUndefined();
+    // Changed with the gate off, an item's times from before don't count: its updatedAt does.
+    const before = Date.now();
+    await Bun.sleep(15);
+    await restart(false);
+    const offline = await patch("goals", goal.id, { title: "Paint the fence white", expectedRevision: 2 });
+    await restart(true);
+    expect((await times("goals", goal.id))?.revision).toBe(2);
+    const late = await apply({ id: crypto.randomUUID(), kind: "goal.update", item: goal.id, revision: 2, at: before, fields: { title: "Paint the fence blue" } });
+    expect([late.result, late.item?.title, Date.parse(offline.updatedAt) > before]).toEqual(["merged", "Paint the fence white", true]);
+  });
+});
+
+test("Offline edits OE-H10 (decision 0105, 3a) a reminder going off on the Host changes no field, so a device's earlier change still wins where it's later: on a to-do from before the gate, on one made on the device (dated by the device's time) and on one whose fields keep their own times; a goal made on the device is dated by its time too", async () => {
+  await fixture(false, async live => {
+    const { create, patch, apply, read, restart, times } = live;
+    const zone = "Europe/London", soon = () => new Date(Date.now() + 2_500).toISOString();
+    /** Once it's due, the reminder goes off as the Host's own timer sends it (which may have got there first). */
+    const rings = async (id: string, dueAt: string) => {
+      await Bun.sleep(Math.max(0, Date.parse(dueAt) - Date.now()) + 50);
+      await live.host.profile.todos.queueDue((todo, notice) => ({ id: notice, tag: `todo-${todo.id}`, targetUrl: `/#/todos/${todo.id}`, urgency: "normal",
+        title: { en: "Reminder", "zh-Hans": "提醒" }, body: { en: todo.title, "zh-Hans": todo.title }, occurredAt: todo.dueAt! }));
+      for (let tries = 0; tries < 100 && (await read("todos", id))?.reminder !== "queued"; tries++) await Bun.sleep(20);
+      return (await read("todos", id))!;
+    };
+    // From before the gate (no times of its own): ticked on the device, then its reminder goes off on the Host, then the tick arrives and is taken.
+    const garden = await create("todos", { title: "Water the garden", dueAt: soon(), timeZone: zone });
+    const ticked = await later();
+    await restart(true);
+    expect([(await rings(garden.id, garden.dueAt!)).revision, await times("todos", garden.id).then(entry => entry?.revision)]).toEqual([2, 2]);
+    const tick = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: garden.id, revision: 1, at: ticked, fields: { completed: true } });
+    expect([tick.result, tick.item?.completed]).toEqual(["merged", true]);
+    // Made on the device with its reminder already past, then ticked there before the Host had it: made at the device's time, so the reminder that goes off
+    // as soon as the Host has it doesn't beat the tick.
+    const made = await later(), past = new Date(Date.now() - 60_000).toISOString(), tickedThere = await later();
+    const parcel = await apply({ id: crypto.randomUUID(), kind: "todo.create", at: made, fields: { title: "Post the parcel", dueAt: past, timeZone: zone } });
+    expect([parcel.result, (await times("todos", parcel.item!.id))?.fields.completed]).toEqual(["applied", made]);
+    expect((await rings(parcel.item!.id, past)).revision).toBe(2);
+    const posted = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: parcel.item!.id, revision: 1, at: tickedThere, fields: { completed: true } });
+    expect([posted.result, posted.item?.completed]).toEqual(["merged", true]);
+    // Fields with times of their own keep them when the reminder goes off: a device change made before a Host rename takes its done (later than the
+    // to-do's own) and not its title (the Host's is later).
+    const vet = await create("todos", { title: "Book the vet", dueAt: soon(), timeZone: zone });
+    const between = await later();
+    await patch("todos", vet.id, { title: "Book the vet for Rex", expectedRevision: 1 });
+    const renamed = (await times("todos", vet.id))!.fields.title;
+    expect([(await rings(vet.id, vet.dueAt!)).revision, await times("todos", vet.id)]).toEqual([3, { revision: 3, fields: expect.objectContaining({ title: renamed }) }]);
+    const both = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: vet.id, revision: 1, at: between, fields: { title: "Book the vet for Max", completed: true } });
+    expect([both.result, both.item?.title, both.item?.completed]).toEqual(["merged", "Book the vet for Rex", true]);
+    // A goal made on the device and renamed there before the Host had it, which then moves on without its title changing (a status update): made at the
+    // device's time, so the rename is still later than the title's own time, and taken.
+    const planned = await later(), renamedThere = await later();
+    await Bun.sleep(50);
+    const trip = await apply({ id: crypto.randomUUID(), kind: "goal.create", at: planned, fields: { title: "Plan a trip", outcome: "Booked by May" } });
+    expect((await times("goals", trip.item!.id))?.fields.title).toBe(planned);
+    await live.host.profile.goals.update(trip.item!.id, { expectedRevision: 1, status: "Looked at flights to Lisbon", headline: "Flights checked" });
+    const renamedTrip = await apply({ id: crypto.randomUUID(), kind: "goal.update", item: trip.item!.id, revision: 1, at: renamedThere, fields: { title: "Plan a trip to Lisbon" } });
+    expect([renamedTrip.result, renamedTrip.item?.title, renamedTrip.item?.revision]).toEqual(["merged", "Plan a trip to Lisbon", 3]);
+  });
+}, 30_000);
+
+test("Offline edits OE-H11 (decision 0105, 3a) the answers kept for changes sent again are bounded: those more than 30 days older than the newest go, and past 10,000 the oldest go", () => {
+  const day = 24 * 60 * 60 * 1000, now = Date.now(), receipt = (at: number) => ({ at, result: "applied" as const, id: crypto.randomUUID() });
+  const edits: Edits = { changed: {}, applied: { old: receipt(now - 31 * day), recent: receipt(now - 29 * day) } };
+  keepReceipt(edits, "new", receipt(now));
+  expect(Object.keys(edits.applied).sort()).toEqual(["new", "recent"]);
+  const full: Edits = { changed: {}, applied: Object.fromEntries(Array.from({ length: 10_000 }, (_, at) => [`r${at}`, receipt(now - day + at)])) };
+  keepReceipt(full, "newest", receipt(now));
+  expect([Object.keys(full.applied).length, "r0" in full.applied, "r1" in full.applied, "newest" in full.applied]).toEqual([10_000, false, true, true]);
+});
+
+test("Offline edits OE-H12 (decision 0105, 3a) a Host that can't save (its disk full) answers 503 and changes nothing, so the device keeps the change and sends it again; only what can't be read as a change is said to be so (400, invalid_change)", async () => {
+  await fixture(true, async ({ host, api, create, apply, read }) => {
+    const todo = await create("todos", { title: "Pay the water bill" }), goal = await create("goals", { title: "Run a 10k", outcome: "Under an hour" });
+    const full = () => Promise.reject(new Error("SQLITE_FULL: database or disk is full"));
+    const stores = [host.profile.todos, host.profile.goals] as const, saved = stores.map(store => [store.applyCreate, store.applyUpdate] as const);
+    for (const store of stores) Object.assign(store, { applyCreate: full, applyUpdate: full });
+    const changes = [
+      { kind: "todo.update", item: todo.id, revision: 1, fields: { completed: true } }, { kind: "todo.create", fields: { title: "Never made" } },
+      { kind: "goal.update", item: goal.id, revision: 1, fields: { title: "Run a half marathon" } }, { kind: "goal.create", fields: { title: "Never made", outcome: "Ever" } },
+    ];
+    try {
+      for (const change of changes) {
+        const reply = await api("/api/changes/apply", "POST", { id: crypto.randomUUID(), at: Date.now(), ...change });
+        const body = await reply.json() as { code?: string; result?: string };
+        expect([change.kind, reply.status, body.code, body.result]).toEqual([change.kind, 503, undefined, undefined]);
+      }
+    } finally { stores.forEach((store, at) => Object.assign(store, { applyCreate: saved[at]![0], applyUpdate: saved[at]![1] })); }
+    expect([(await read("todos", todo.id))?.revision, (await read("goals", goal.id))?.revision]).toEqual([1, 1]);
+    expect((await (await api("/api/todos")).json() as { todos: Item[] }).todos.some(item => item.title === "Never made")).toBe(false);
+    // What isn't a change says so, with its own code; once the Host can save, the same change applies.
+    for (const body of [{ kind: "todo.update", fields: {} }, { id: crypto.randomUUID(), kind: "goal.update", item: "constructor", revision: 1, at: Date.now(), fields: {} }]) {
+      const reply = await api("/api/changes/apply", "POST", body);
+      expect([reply.status, (await reply.json() as { code?: string }).code]).toEqual([400, "invalid_change"]);
+    }
+    expect((await apply({ id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at: Date.now(), fields: { completed: true } })).result).toBe("applied");
+  });
+});

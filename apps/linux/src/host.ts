@@ -13,7 +13,7 @@ import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
 import { Notifications, noticeText, preview, type Notice, type NoticeText } from "./notifications";
 import { NativePush } from "./native-push";
-import { changeFeedEnabled, nativePushEnabled, remoteAccessEnabled } from "./config";
+import { changeFeedEnabled, nativePushEnabled, offlineEditsEnabled, remoteAccessEnabled } from "./config";
 import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
 import { caffeinateCommand, holdAwake, type Hold } from "./keep-awake";
 import { RelayChats } from "./remote-access/relay-chats";
@@ -339,7 +339,7 @@ export class Host {
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => quietDiscoveryEnabled(host.settings) } } : {}),
       ...(museParityEnabled() ? { messageActionsEpoch: () => host.contentEpoch } : {}),
-      identityEnabled: museParityEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
+      identityEnabled: museParityEnabled(), fieldTimes: offlineEditsEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
       models: withSendTimes(providers.models), onChange: id => host.changed(id), onStream: (id, update) => host.emit({ type: "stream", id, ...update }),
       onSettled: (id, outcome, requestID, request) => host.finished(id, outcome, requestID, request), onAttention: (id, request) => host.attention(id, request),
       onHandoff: (id, text, title) => host.handoffAnswered(id, text, title),

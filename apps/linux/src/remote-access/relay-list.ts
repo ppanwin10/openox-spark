@@ -6,7 +6,9 @@ const any = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 
 /** The API groups the pilot serves: chat and the workspace. */
 export const relayRoutes: Readonly<Record<string, readonly string[]>> = {
-  session: ["GET"], health: ["GET"], events: ["GET"], changes: ["GET"], presence: ["PUT"], logout: ["POST"], push: ["GET", "POST", "DELETE"], "remote-access": ["GET"],
+  session: ["GET"], health: ["GET"], events: ["GET"], presence: ["PUT"], logout: ["POST"], push: ["GET", "POST", "DELETE"], "remote-access": ["GET"],
+  // Decision 0105: a device's copy catches up by what changed, and what it changed without the Host goes back to it (step 3, 3a: POST /api/changes/apply).
+  changes: ["GET", "POST"],
   conversations: any, files: any, canvas: any, search: any, media: any, "product-image": ["GET"], "voice-input": any, "web-search": any, identity: any, approvals: any, notifications: any,
   todos: any, goals: any, spaces: any, feed: any, ideas: any, library: any, review: any, skills: any, pages: any, shopping: any, schedules: any, watches: any, routines: any, settings: any,
   // The person's devices and rules can be read from anywhere but only changed at the computer; so is the hour after which a request pauses (decision 0100).

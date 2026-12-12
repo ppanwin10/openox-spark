@@ -78,6 +78,7 @@ import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFr
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
+import { editsOn, editsReady, editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater } from "./offline-edits";
 import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
 import { checkCopiedFiles, copyFiles, copyReached, fillCopy } from "./offline-copy";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
@@ -737,6 +738,8 @@ async function loadSettings() {
   // Decision 0107 (0105, 2b-2): with the Host's full copy, everything a person can open is kept, in the apps, and in a browser that said yes when asked.
   offerFullCopy(keepCopy && state.settings.features?.fullCopy === true, !!nativeShell(), state.settings);
   setCopyEnabled(keepCopy, [...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
+  // Decision 0105 (step 3, 3a): to-dos and goals changed without the Host wait as operations, with the copy.
+  setEditsEnabled(keepCopy && state.settings.features?.offlineEdits === true);
   // Decision 0105: chat views come without the messages list the page never reads; and the next start may open from the copy.
   setLighterViews(state.settings.features?.fastOpen === true);
   setFastOpenHint(keepCopy && state.settings.features?.fastOpen === true);
@@ -1303,6 +1306,7 @@ function connectionEnv(): ConnectionEnv {
   return { machine: state.settings?.host.platform === "darwin" ? "mac" : "computer", device: thisDevice(), address: location.host, route: reachOf(location.hostname, true),
     retry: () => { void checkHost().then(check => { if (offlineStart() && check.kind === "ok") goLive(true); else heardBack(check); }); },
     ...offlineStart() && copyTime() !== null ? { copyAt: copyTime()! } : {},
+    ...editsWaiting() ? { waiting: editsWaiting() } : {},
     ...native?.showHosts ? { switchHost: () => native.showHosts() } : {},
     ...awayAvailable() && !awaySpace() ? { away: () => awayCardBlock() } : {},
     open: openConnection };
@@ -1462,8 +1466,8 @@ function drawConnection(snapshot = monitor.snapshot()) {
     was = root.hasAttribute("data-host-away");
   connectionPill = renderPill(connectionPill, snapshot, { ...env, updating: updating && previewSaid });
   // Pages make room for the pill under the header, so it covers none of their titles (the chat's list scrolls under it, as under the header).
-  // Decision 0081: "2" when it has a second line (the copy's time), which needs more room.
-  if (connectionPill) root.setAttribute("data-conn-pill", connectionPill.querySelector(".connection-pill-copy") ? "2" : "1"); else root.removeAttribute("data-conn-pill");
+  // Decision 0081: "2" when it has a second line (the copy's time, or decision 0105 (3a)'s count of the changes waiting), which needs more room.
+  if (connectionPill) root.setAttribute("data-conn-pill", connectionPill.querySelector(".connection-pill-lines") ? "2" : "1"); else root.removeAttribute("data-conn-pill");
   if (away) root.dataset.hostAway = env.machine; else delete root.dataset.hostAway;
   root.style.setProperty("--conn-answer-later", JSON.stringify(updating ? t("fastOpenWait") : say("connAnswerLater", env)));
   // Decision 0107 (2c): what a file or a page says while it waits for the Host follows (in a moment while updating, then when it's back).
@@ -1489,6 +1493,8 @@ function awayChanged(away: boolean) {
   updatePresence(state.view);
   if (state.route.name === "chat" && state.view) renderConversation();
   desktopAway(away && !updatingNow() ? screenNote() : null);
+  // Decision 0105 (step 3, 3a): the To-dos and Goals pages' line, in place (drawing them again would read while the Host is away).
+  showEditsLater();
 }
 // The stream is watched while the page shows: a stream gone quiet is replaced, one stuck opening (a sleeping Mac can leave it half-open) is too, and while the
 // Host is away it's asked every few seconds.
@@ -1642,6 +1648,23 @@ async function flushQueueNow() {
   if (liveQueue().some(item => item.state === "waiting" && !held.has(item.chat) && !waiting.some(earlier => earlier.id === item.id))) scheduleFlush(0);
   else if (held.size) scheduleFlush(15_000);
 }
+/** What waited for the Host goes once it's back: decision 0105 (step 3, 3a)'s changes made without it first, once the Host's settings say they're still
+ * this workspace's and still taken, then the messages (0064, C7). */
+function flushWaiting() {
+  if (!appShell()) return;
+  if (!editsOn()) { void flushQueue(); return; }
+  // As the page starts, the changes waiting may still be being read: what goes is decided once they have been.
+  void editsReady().then(() => {
+    if (!editsWaiting()) { void flushQueue(); return; }
+    void loadSettings().then(() => flushEdits(), () => {}).finally(() => void flushQueue());
+  });
+}
+/** Decision 0105 (step 3, 3a): the To-dos and Goals pages show the changes waiting, and a line while the Host is away; the pill counts them. */
+function redrawEditPages() {
+  if (state.route.name === "todos" && !document.querySelector("dialog[open], .menu")) void renderPersonal(pageHost, "todos", state.route.id);
+  refreshGoals();
+}
+onEditsChanged(() => { drawConnection(); redrawEditPages(); });
 /** Decision 0081 point 4: while the Host is away, photos and files added to a message are kept on this device, encrypted, and go with it once the Host is
  * back: each is uploaded once, then the message is sent. A kept file's path is "kept:" (a browser's) or "native:" (the app's), its id, then its name. */
 const keptPath = /^(?:kept|native):[^/]+\//;
@@ -2019,17 +2042,17 @@ function connectEvents() {
     // and nothing is read again for it (a read finishing after the wipe would keep the copy again).
     if (!state.online && fromPreview) {
       state.online = true; renderOffline();
-      void checkSession().then(() => { if (state.paired && !leavingForLive) void refresh().then(() => { afterPreview(); askFullCopy(); resumeCopyRereads(); if (appShell()) void flushQueue(); if (feed) feedSettled(feed, stream); }); });
+      void checkSession().then(() => { if (state.paired && !leavingForLive) void refresh().then(() => { afterPreview(); askFullCopy(); resumeCopyRereads(); flushWaiting(); if (feed) feedSettled(feed, stream); }); });
     }
     else if (!state.online) {
       state.online = true; renderOffline();
       // Decision 0105 (2a): only what changed while the stream was down is read again, and the open chat or page (it may show what was kept, or nothing).
       // The computer's readiness isn't a numbered change (it comes with the Host's own events): it's read again too (0080).
-      if (changed) { catchUp(source, changed, true); for (const run of missed!) run(); void reloadRoute(); if (alwaysOn()) void loadReadiness(); if (appShell()) void flushQueue(); feedSettled(feed!, stream); }
-      else void refresh().then(() => { if (appShell()) void flushQueue(); if (feed) feedSettled(feed, stream); });
+      if (changed) { catchUp(source, changed, true); for (const run of missed!) run(); void reloadRoute(); if (alwaysOn()) void loadReadiness(); flushWaiting(); feedSettled(feed!, stream); }
+      else void refresh().then(() => { flushWaiting(); if (feed) feedSettled(feed, stream); });
     }
     else {
-      if (chatAttention()) scheduleView(); if (appShell()) void flushQueue();
+      if (chatAttention()) scheduleView(); flushWaiting();
       // Decision 0080: a change between the page's first read and its stream starting isn't missed (after a drop, refresh() above reads it again).
       if (alwaysOn()) void loadReadiness();
       // Decision 0105 (2a): the first stream brings what changed after the start's session, which its reads might have missed; one that replaced a stream

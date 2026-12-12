@@ -22,6 +22,8 @@ export type ConnectionEnv = {
   away?: () => HTMLElement | null;
   /** Decision 0105: the page shows this device's copy while the Host answers (said after half a second). */
   updating?: boolean;
+  /** Decision 0105 (step 3, 3a): how many changes made without the Host wait for it. */
+  waiting?: number;
 };
 
 const words = (env: ConnectionEnv) => ({ machine: t(env.machine === "mac" ? "connMachineMac" : "connMachineComputer"),
@@ -62,7 +64,9 @@ export function renderPill(current: HTMLButtonElement | null, snapshot: Snapshot
   const phase = env.updating && (snapshot.phase === "connected" || snapshot.phase === "waiting") ? "updating" : snapshot.phase;
   // The same words stay the same nodes, so a tap that has begun on the pill isn't lost to a redraw.
   const copy = env.copyAt !== undefined && snapshot.phase === "unreachable" ? say("connCopyFrom", env, { time: clock(env.copyAt) }) : null;
-  const key = `${phase}:${snapshot.cause ?? ""}:${text}:${copy ?? ""}`;
+  // Decision 0105 (step 3, 3a): the changes waiting for the Host, counted on the second line (in place of the copy's time) until it's back.
+  const waiting = env.waiting && snapshot.phase !== "back" ? say(env.waiting === 1 ? "editsWaitOne" : "editsWaitMany", env, { count: String(env.waiting) }) : null;
+  const key = `${phase}:${snapshot.cause ?? ""}:${text}:${waiting ?? copy ?? ""}`;
   if (pill.dataset.key === key && pill.isConnected) return pill;
   pill.dataset.key = key;
   pill.dataset.phase = phase;
@@ -72,8 +76,9 @@ export function renderPill(current: HTMLButtonElement | null, snapshot: Snapshot
   pill.setAttribute("aria-live", "polite");
   const glyph: IconName = snapshot.phase === "back" ? "check" : snapshot.phase === "reconnecting" || phase === "updating" ? "reload" : glyphs[snapshot.cause ?? "unknown"];
   // Decision 0081: an offline start says, on a second line, that what's shown is this device's copy.
-  pill.replaceChildren(icon(glyph, 15), copy ? h("span", { className: "connection-pill-lines" }, h("span", {}, text),
-    h("span", { className: "connection-pill-copy", "data-testid": "connection-pill-copy" }, copy)) : h("span", {}, text),
+  pill.replaceChildren(icon(glyph, 15), waiting || copy ? h("span", { className: "connection-pill-lines" }, h("span", {}, text),
+    waiting ? h("span", { className: "connection-pill-waiting", "data-testid": "connection-pill-waiting" }, waiting)
+      : h("span", { className: "connection-pill-copy", "data-testid": "connection-pill-copy" }, copy)) : h("span", {}, text),
     ...snapshot.phase === "unreachable" ? [icon("chevron", 13)] : []);
   if (!pill.isConnected) document.body.append(pill);
   return pill;

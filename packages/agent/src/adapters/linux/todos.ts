@@ -4,7 +4,8 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { OxError } from "./functions";
 import { cancelNotice, enqueueNotice, InboxState, type InboxDraft } from "./inbox";
-import { todoDraftSchema, todoPatchSchema, todoSchema, type Todo } from "./todo-contracts";
+import { todoDraftSchema, todoPatchSchema, todoSchema, type Todo, type TodoPatch } from "./todo-contracts";
+import { dateFields, dateNew, editsDoc, fieldTime, forgetItem, keepReceipt, keepTimes, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
 
 const recordSchema = Type.Object({
   todo: todoSchema, reminderId: Type.Union([Type.String({ format: "uuid" }), Type.Null()]),
@@ -14,15 +15,21 @@ const stateSchema = Type.Object({
   requests: Type.Record(Type.String(), Type.Object({ fingerprint: Type.String(), id: Type.String({ format: "uuid" }) }, { additionalProperties: false })),
 }, { additionalProperties: false });
 type State = Static<typeof stateSchema>;
+type TodoRecord = State["records"][string];
 const initial = (): State => ({ records: {}, requests: {} });
 const Todos = defineDoc<State>({
   kind: "ox.todos", version: 1, scope: "session", initial,
   checkpointWhen: (_, __, info) => info.deltasSinceBase >= 31,
 });
+/** Decision 0105 (step 3, 3a): the to-dos' edits record (see field-times.ts). */
+const TodoEdits = editsDoc("ox.todos.edits");
 const context = BACKGROUND_CONTEXT;
 const hash = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
 const invalid = (message: string) => new OxError("invalid_argument", message, "Use a nonempty title and, for a reminder, an offset-bearing timestamp with its explicit IANA time zone.");
 const conflict = () => new OxError("conflict", "This Todo changed. Read the latest version before saving again.", "List Todos and use the current revision; do not blindly repeat this write.");
+/** Decision 0105 (step 3, 3a): the fields a to-do dates, and the patch fields each covers: a reminder's time is its instant, zone and planned date together. */
+const datedValues = (todo: Todo) => ({ title: todo.title, completed: todo.completed, dueAt: [todo.dueAt, todo.timeZone, todo.plannedFor ?? null] });
+const datedAs: Record<string, string> = { title: "title", completed: "completed", dueAt: "dueAt", timeZone: "dueAt", plannedFor: "dueAt" };
 
 export function todoInput<T extends TSchema>(schema: T, value: unknown): Static<T> {
   if (!Value.Check(schema, value)) throw invalid([...Value.Errors(schema, value)].slice(0, 3).map(error => `${error.instancePath || "/"} ${error.message}`).join("; "));
@@ -56,7 +63,13 @@ function timing(dueAt: string | null, timeZone: string | null) {
 
 export class TodoStore {
   private readonly harness: Harness;
-  constructor(harness: Harness) { this.harness = harness; }
+  /** Decision 0105 (step 3, 3a): each field is dated as it changes (OPENOX_OFFLINE_EDITS); without it nothing is written to the edits record. */
+  private readonly dated: boolean;
+  constructor(harness: Harness, dated = false) { this.harness = harness; this.dated = dated; }
+  /** The edits record in a transaction, when fields are dated. */
+  private async editsIn(tx: Tx) { return this.dated ? validEdits(await tx.doc(TodoEdits)) : undefined; }
+  /** Decision 0105 (step 3, 3a): the edits record as stored (undefined: never written). */
+  async edits() { const stored = await this.harness.snapshot(TodoEdits, context); return stored && validEdits(stored as Edits); }
   async contentEmpty() {
     const state = validate(await this.harness.snapshot(Todos, context) ?? initial());
     return !Object.keys(state.records).length && !Object.keys(state.requests).length;
@@ -72,6 +85,9 @@ export class TodoStore {
     return this.owned(state, id).todo;
   }
 
+  /** A to-do by its id (own keys only: `__proto__` is no to-do). */
+  private found(state: State, id: string) { return Object.hasOwn(state.records, id) ? state.records[id] : undefined; }
+
   private owned(state: State, id: string) {
     if (!Object.hasOwn(state.records, id)) throw new OxError("not_found", "This Todo is unavailable in the current Profile.", "List Todos before choosing one.");
     return state.records[id]!;
@@ -79,6 +95,11 @@ export class TodoStore {
 
   /** `reminderUsed`: the Todo's reminder already went off elsewhere (decision 0083: a device that joined this computer alerted it before handing it over). */
   async create(value: unknown, key: string, origin?: { conversationId: number }, options: { reminderUsed?: boolean } = {}) {
+    const prepared = this.prepare(value, key, origin);
+    return this.harness.commit(async tx => this.insert(validate(await tx.doc(Todos)), prepared, options, await this.editsIn(tx)), context);
+  }
+
+  private prepare(value: unknown, key: string, origin?: { conversationId: number }) {
     if (!/^[A-Za-z0-9._:-]{1,160}$/.test(key)) throw invalid("Provide a stable Idempotency-Key of 1-160 ASCII letters, numbers, dots, colons, underscores or hyphens.");
     const input = todoInput(todoDraftSchema, value);
     const title = input.title.trim();
@@ -89,23 +110,25 @@ export class TodoStore {
     if (input.plannedFor) timing(`${input.plannedFor.date}T00:00:00Z`, input.plannedFor.timeZone);
     const draft = { title, notes: input.notes ?? "", ...timing(input.dueAt ?? null, input.timeZone ?? null),
       ...(input.plannedFor !== undefined ? { plannedFor: input.plannedFor } : {}), ...(origin ? { conversationId: origin.conversationId } : {}) };
-    const request = hash(key), fingerprint = hash(JSON.stringify(draft));
-    return this.harness.commit(async tx => {
-      const state = validate(await tx.doc(Todos));
-      const previous = state.requests[request];
-      if (previous) {
-        if (previous.fingerprint !== fingerprint || !Object.hasOwn(state.records, previous.id)) throw new OxError("conflict", "This request key belongs to a different or deleted Todo.", "Inspect the current Todos; use a new key only for a genuinely new creation.");
-        return { todo: Value.Clone(state.records[previous.id]!.todo), replayed: true };
-      }
-      if (Object.keys(state.records).length >= 500 || Object.keys(state.requests).length >= 5_000) throw new OxError("limit_exceeded", "This preview's Todo or creation-receipt limit was reached.", "Keep the Profile intact and review retention before creating more Todos.");
-      const id = crypto.randomUUID(), now = new Date().toISOString();
-      const used = draft.dueAt !== null && options.reminderUsed === true;
-      const todo: Todo = { id, ...draft, completed: false, revision: 1, reminder: draft.dueAt === null ? null : used ? "queued" : "pending", reminderQueuedAt: used ? now : null,
-        createdAt: now, updatedAt: now };
-      state.records[id] = { todo, reminderId: todo.reminder ? crypto.randomUUID() : null };
-      state.requests[request] = { fingerprint, id };
-      return { todo: Value.Clone(todo), replayed: false };
-    }, context);
+    return { draft, request: hash(key), fingerprint: hash(JSON.stringify(draft)) };
+  }
+
+  /** `made`: when a device made it without the Host (its fields are dated then). */
+  private insert(state: State, { draft, request, fingerprint }: ReturnType<TodoStore["prepare"]>, options: { reminderUsed?: boolean } = {}, edits?: Edits, made?: number) {
+    const previous = state.requests[request];
+    if (previous) {
+      if (previous.fingerprint !== fingerprint || !Object.hasOwn(state.records, previous.id)) throw new OxError("conflict", "This request key belongs to a different or deleted Todo.", "Inspect the current Todos; use a new key only for a genuinely new creation.");
+      return { todo: Value.Clone(state.records[previous.id]!.todo), replayed: true };
+    }
+    if (Object.keys(state.records).length >= 500 || Object.keys(state.requests).length >= 5_000) throw new OxError("limit_exceeded", "This preview's Todo or creation-receipt limit was reached.", "Keep the Profile intact and review retention before creating more Todos.");
+    const id = crypto.randomUUID(), at = Date.now(), now = new Date(at).toISOString();
+    const used = draft.dueAt !== null && options.reminderUsed === true;
+    const todo: Todo = { id, ...draft, completed: false, revision: 1, reminder: draft.dueAt === null ? null : used ? "queued" : "pending", reminderQueuedAt: used ? now : null,
+      createdAt: now, updatedAt: now };
+    state.records[id] = { todo, reminderId: todo.reminder ? crypto.randomUUID() : null };
+    state.requests[request] = { fingerprint, id };
+    if (edits) dateNew(edits, id, Object.keys(datedValues(todo)), made ?? at);
+    return { todo: Value.Clone(todo), replayed: false };
   }
 
   async update(id: string, value: unknown) {
@@ -114,33 +137,77 @@ export class TodoStore {
       const state = validate(await tx.doc(Todos));
       const record = this.owned(state, id), todo = record.todo;
       if (todo.revision !== patch.expectedRevision || todo.revision >= Number.MAX_SAFE_INTEGER) throw conflict();
-      const title = (patch.title ?? todo.title).trim();
-      if (!title) throw invalid("Enter a Todo title.");
-      const next = { title, notes: patch.notes ?? todo.notes, completed: patch.completed ?? todo.completed,
-        ...timing(patch.dueAt === undefined ? todo.dueAt : patch.dueAt, patch.timeZone === undefined ? todo.timeZone : patch.timeZone) };
-      const plannedFor = patch.plannedFor === undefined ? todo.plannedFor : patch.plannedFor;
-      if (plannedFor) timing(`${plannedFor.date}T00:00:00Z`, plannedFor.timeZone);
-      const rescheduled = next.dueAt !== todo.dueAt || next.timeZone !== todo.timeZone;
-      const now = new Date().toISOString();
-      if (next.completed || rescheduled) {
-        cancelNotice(await tx.doc(InboxState), record.reminderId, now);
-        record.reminderId = !next.completed && next.dueAt !== null ? crypto.randomUUID() : null;
-        todo.reminder = record.reminderId === null ? null : "pending";
-        todo.reminderQueuedAt = null;
-      }
-      Object.assign(todo, next, { ...(plannedFor === undefined ? {} : { plannedFor: next.dueAt === null ? plannedFor : null }),
-        revision: todo.revision + 1, updatedAt: now });
+      const now = Date.now(), edits = await this.editsIn(tx);
+      await this.change(tx, record, patch, now, edits && { edits, at: now });
       return Value.Clone(todo);
+    }, context);
+  }
+
+  /** A checked patch, in the transaction: the reminder follows the time and completion, and each field it changes is dated (decision 0105, 3a). */
+  private async change(tx: Tx, record: TodoRecord, patch: Omit<TodoPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number }) {
+    const todo = record.todo, before = { values: datedValues(todo), updatedAt: todo.updatedAt, revision: todo.revision };
+    const title = (patch.title ?? todo.title).trim();
+    if (!title) throw invalid("Enter a Todo title.");
+    const next = { title, notes: patch.notes ?? todo.notes, completed: patch.completed ?? todo.completed,
+      ...timing(patch.dueAt === undefined ? todo.dueAt : patch.dueAt, patch.timeZone === undefined ? todo.timeZone : patch.timeZone) };
+    const plannedFor = patch.plannedFor === undefined ? todo.plannedFor : patch.plannedFor;
+    if (plannedFor) timing(`${plannedFor.date}T00:00:00Z`, plannedFor.timeZone);
+    const rescheduled = next.dueAt !== todo.dueAt || next.timeZone !== todo.timeZone;
+    const now = new Date(time).toISOString();
+    if (next.completed || rescheduled) {
+      cancelNotice(await tx.doc(InboxState), record.reminderId, now);
+      record.reminderId = !next.completed && next.dueAt !== null ? crypto.randomUUID() : null;
+      todo.reminder = record.reminderId === null ? null : "pending";
+      todo.reminderQueuedAt = null;
+    }
+    Object.assign(todo, next, { ...(plannedFor === undefined ? {} : { plannedFor: next.dueAt === null ? plannedFor : null }),
+      revision: todo.revision + 1, updatedAt: now });
+    if (dating) dateFields(dating.edits, todo, datedValues, before, dating.at);
+  }
+
+  /** Decision 0105 (step 3, 3a): a to-do made on a device without the Host, created once (`change`, the change's id, is its key), its fields dated when the
+   * device made it (`at`, never later than now), so what the device changed on it after isn't beaten by when it arrived. */
+  async applyCreate(change: string, value: unknown, at: number): Promise<AppliedChange<Todo>> {
+    const prepared = this.prepare(value, change);
+    return this.harness.commit(async tx => {
+      const state = validate(await tx.doc(Todos)), edits = validEdits(await tx.doc(TodoEdits)), key = hash(change), receipt = receiptFor(edits, key);
+      if (receipt) { const kept = this.found(state, receipt.id); return { result: receipt.result, item: kept && Value.Clone(kept.todo), changed: false }; }
+      const { todo, replayed } = this.insert(state, prepared, {}, edits, Math.min(at, Date.now()));
+      keepReceipt(edits, key, { at: Date.now(), result: "applied", id: todo.id });
+      return { result: "applied", item: todo, changed: !replayed };
+    }, context);
+  }
+
+  /** Decision 0105 (step 3, 3a): a change made on a device without the Host to the to-do as it was at `revision`, at the device's time `at`: applied if the
+   * to-do is still at that revision; once it has moved on, each field only if `at` is later than the field's own time (the latest wins, per field). The same
+   * change sent again is answered as the first time. */
+  async applyUpdate(change: string, id: string, revision: number, at: number, fields: Record<string, unknown>): Promise<AppliedChange<Todo>> {
+    const { expectedRevision: _, ...patch } = todoInput(todoPatchSchema, { ...fields, expectedRevision: revision });
+    return this.harness.commit(async tx => {
+      const state = validate(await tx.doc(Todos)), edits = validEdits(await tx.doc(TodoEdits)), key = hash(change), receipt = receiptFor(edits, key);
+      if (receipt) { const kept = this.found(state, receipt.id); return { result: receipt.result, item: kept && Value.Clone(kept.todo), changed: false }; }
+      const record = this.found(state, id);
+      if (!record) return { result: "gone", changed: false };
+      const moved = record.todo.revision !== revision;
+      const taken = moved ? Object.fromEntries(Object.entries(patch).filter(([field]) => at > fieldTime(edits, record.todo, datedAs[field] ?? field))) as typeof patch : patch;
+      const changed = Object.keys(taken).length > 0;
+      if (changed && record.todo.revision >= Number.MAX_SAFE_INTEGER) throw conflict();
+      if (changed) await this.change(tx, record, taken, Date.now(), { edits, at });
+      keepReceipt(edits, key, { at: Date.now(), result: moved ? "merged" : "applied", id });
+      return { result: moved ? "merged" : "applied", item: Value.Clone(record.todo), changed };
     }, context);
   }
 
   /** `keepNotice`: a reminder already queued still goes out (decision 0083: Undo removes a Todo whose reminder was the computer's to send). */
   async delete(id: string, expectedRevision: number, options: { keepNotice?: boolean } = {}) {
+    // Decision 0105 (step 3, 3a): its times go with it, from an edits record that exists (none is made for this).
+    const edits = this.dated || await this.harness.snapshot(TodoEdits, context) !== undefined;
     await this.harness.commit(async tx => {
       const state = validate(await tx.doc(Todos)), record = this.owned(state, id);
       if (record.todo.revision !== expectedRevision) throw conflict();
       if (!options.keepNotice) cancelNotice(await tx.doc(InboxState), record.reminderId, new Date().toISOString());
       delete state.records[id];
+      if (edits) forgetItem(validEdits(await tx.doc(TodoEdits)), id);
     }, context);
     return { deleted: true as const };
   }
@@ -153,14 +220,17 @@ export class TodoStore {
       const due = Object.values(state.records).filter(record => !record.todo.completed && record.todo.reminder === "pending" && record.todo.dueAt !== null && record.todo.dueAt <= now
         && !skip?.(record.todo));
       if (!due.length) return [];
-      const inbox = await tx.doc(InboxState);
+      const inbox = await tx.doc(InboxState), edits = await this.editsIn(tx);
       return due.map(record => {
         if (!record.reminderId || record.todo.revision >= Number.MAX_SAFE_INTEGER) throw new OxError("unavailable", "A Todo reminder has invalid identity or revision.");
+        const before = { revision: record.todo.revision, updatedAt: record.todo.updatedAt };
         const notice = enqueueNotice(inbox, make(record.todo, record.reminderId), now);
         record.todo.reminder = "queued";
         record.todo.reminderQueuedAt = now;
         record.todo.updatedAt = now;
         record.todo.revision++;
+        // Decision 0105 (step 3, 3a): no field changed, so each keeps its time (a device's change made before this still wins where it's later).
+        if (edits) keepTimes(edits, record.todo.id, before, record.todo.revision, Object.keys(datedValues(record.todo)));
         return { todo: Value.Clone(record.todo), notice: Value.Clone(notice) };
       });
     }, context);

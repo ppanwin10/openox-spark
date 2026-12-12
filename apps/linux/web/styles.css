@@ -784,6 +784,12 @@ body:has(.personal-page) .dialog:not(.sheet) .button { min-height: 44px; }
 .todo-toggle[aria-busy="true"] { opacity: 0.45; }
 .personal-open { display: grid; flex: 1; align-content: center; gap: 4px; min-width: 0; min-height: 52px; padding: 8px 0; text-decoration: none; }
 .todo-row.completed .personal-open > .row-name { color: var(--text-secondary); text-decoration: line-through; }
+/* Decision 0105 (step 3, 3a): a quiet mark on what was changed here without the Host, until the Host has it. */
+.todo-waiting, .goal-waiting { display: inline-flex; align-items: center; justify-self: start; gap: 6px; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
+.todo-waiting::before, .goal-waiting::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: light-dark(#B26A00, #FFB340); }
+.personal-detail > .todo-waiting { margin: -6px 0 6px; }
+.goal-edits-later { margin: -4px 0 12px; font-size: 14px; line-height: 20px; }
+.personal-intro + .todo-edits-later { margin: -8px 4px 16px; }
 .notification-row { min-height: 84px; gap: 14px; text-decoration: none; }
 .notification-row:not(.unread) .row-name { font-weight: 500; color: var(--text-secondary); }
 .notification-row > svg { flex: none; color: var(--text-tertiary); }
@@ -3650,7 +3656,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 /* Decision 0081: an offline start's pill says, on a second line, when the copy it shows was saved. */
 :root[data-app-shell] .connection-pill > .connection-pill-lines { display: flex; flex-direction: column; text-align: left; }
 :root[data-app-shell] .connection-pill .connection-pill-lines > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:root[data-app-shell] .connection-pill .connection-pill-copy { font: 400 13px/17px var(--font); opacity: 0.8; }
+:root[data-app-shell] .connection-pill :is(.connection-pill-copy, .connection-pill-waiting) { font: 400 13px/17px var(--font); opacity: 0.8; }
 .data-device-copy .data-copy-meta { margin-top: 2px; }
 /* Decision 0107 (2b-2b): what a browser keeps, under its copy. */
 .data-copy-mode { margin-top: 8px; }
@@ -3666,6 +3672,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   padding-top: calc(var(--app-top) + 54px); }
 :root[data-app-shell][data-conn-pill="2"] .shell.app-shell > :is(.main, .muse-workbench) > :is(.page, .computer-page, .muse-connectors-page, .muse-goals-page, .muse-library-page, .muse-discovery-page, .muse-desktop-page) {
   padding-top: calc(var(--app-top) + 72px); }
+/* Decision 0105 (step 3, 3a): pages with the shared top bar (Tasks, Activity, Memory, Files) move it below a two-line pill (the changes waiting, or the
+   copy's time), so the pill covers neither its title nor its buttons */
+:root[data-app-shell][data-conn-pill="2"] .shell.app-shell > .main > .workspace-header:not(.conversation-header) { padding-top: calc(var(--app-top) + 66px); }
 :root[data-app-shell] .connection-pill[data-tone="back"] { cursor: default; }
 :root[data-app-shell] .connection-pill[data-tone="back"] > svg { color: light-dark(#17692F, #7BE39A); }
 :root[data-app-shell] .connection-pill:active:not([data-tone="back"]) { transform: scale(0.97); }

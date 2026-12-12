@@ -119,6 +119,25 @@ loop. Disabling either gate retains this private document. Back up with the
 owning Profile; native/downgrade presentation and real-model quality require
 separate evidence.
 
+With `OPENOX_OFFLINE_EDITS` (decision 0105, step 3, 3a), `ox.todos` and `ox.goals`
+are unchanged: their strict schemas gain nothing, so a build without the gate's
+code still reads them. Beside each, a version-1 session document
+(`ox.todos.edits`, `ox.goals.edits`), written in the same transaction, keeps
+`changed`: per item, when each dated field last changed, in milliseconds (a
+to-do's title, completion and reminder time; a goal's title, outcome and
+completion), with the item revision they were written at; and `applied`: hashed
+change ids (applied or merged, with the item's id) for 30 days and at most
+10,000, so a device's change sent again is answered as before and not applied
+twice. An item made on a device is dated by the device's time (never later than
+the Host's). Times count only at the item's current revision; an item changed
+since without them (the gate off) or never dated counts its `updatedAt` for
+every field. A reminder going off changes no field: the times move to the new
+revision, and an item without them gets them, each at its `updatedAt` from
+before. Deleting an item removes its entry, gate on or off. With the gate off
+nothing creates or dates these documents; an older build ignores them. A
+browser's copy (IndexedDB `ox-offline`, version 5) keeps the device's waiting
+changes as one AES-GCM record in its `outbox` store, wiped with the copy.
+
 Version-1 private `ox.library` in that same Profile stores at most 500 named
 Space bindings/5,000 create receipts and 1,000 explicit audio-classification
 records/tombstones. It references original file-owner identities, not copied

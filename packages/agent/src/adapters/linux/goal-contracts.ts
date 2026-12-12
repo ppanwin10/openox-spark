@@ -34,6 +34,7 @@ export const goalSchema = Type.Object({
   id: identity, ...fields, scheduleIds: Type.Optional(fields.scheduleIds), activity: Type.Optional(Type.Array(goalActivitySchema, { maxItems: goalActivityLimit })), completed: Type.Boolean(), completedAt: Type.Union([instant, Type.Null()]),
   revision, createdAt: instant, updatedAt: instant,
 }, strict);
+export type GoalPatch = Static<typeof goalPatchSchema>;
 export type Goal = Static<typeof goalSchema>;
 export const goalTaskLimits = { requests: 12, operations: 32, sources: 8, milliseconds: 120_000 };
 export interface GoalTaskBinding { id: string; conversationId: number; model: ModelChoice; timeZone: string }

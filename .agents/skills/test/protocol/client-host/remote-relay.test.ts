@@ -108,6 +108,8 @@ test("RA-45 through the relay only what is on its list is served; the bridge, th
     expect((await r.send({ method: "PUT", path: "/api/permissions", token: true, body: "{}" })).status).toBe(403);
     // So is the hour after which a request pauses (decision 0100): read from anywhere, changed only at the computer.
     expect([relayDecision("GET", "/api/run-limit", false), relayDecision("PUT", "/api/run-limit", false)]).toEqual(["allow", 403]);
+    // A device's copy catches up from anywhere, and what it changed without the Host goes back from anywhere too (decision 0105, step 3, 3a).
+    expect([relayDecision("GET", "/api/changes", false), relayDecision("POST", "/api/changes/apply", false)]).toEqual(["allow", "allow"]);
     // What a command printed (decision 0103) is read at home and at the computer, not through the relay, although the chat itself is served.
     expect([relayDecision("GET", "/api/conversations/5/commands", false), relayDecision("GET", "/api/conversations/5", false)]).toEqual([403, "allow"]);
     const commands = await r.get("/api/conversations/5/commands", { token: true });
@@ -147,6 +149,15 @@ test("RA-45b a group named like an object property is simply not there (never a 
     // A route that is served stays served by every spelling that reaches it.
     expect((await r.get("/api//conversations", { token: true })).status).toBe(200);
   });
+}, 60_000);
+
+test("RA-45c (decision 0105, step 3, 3a) a change made on a device without the Host goes back to it through the relay and is applied", async () => {
+  await withRelay(async r => {
+    const id = crypto.randomUUID();
+    const reply = await r.send({ method: "POST", path: "/api/changes/apply", token: true, body: JSON.stringify({ id, kind: "todo.create", at: Date.now(), fields: { title: "Sent through the relay" } }) });
+    expect([reply.status, reply.json().id, reply.json().result]).toEqual([200, id, "applied"]);
+    expect((await r.f.host.profile.todos.list()).map(todo => todo.title)).toContain("Sent through the relay");
+  }, { OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" });
 }, 60_000);
 
 test("RA-46 a request through the relay is seen at the address the tunnel reported, never as local; a loopback or unusable address is refused", async () => {

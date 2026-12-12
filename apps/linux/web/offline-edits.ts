@@ -1,0 +1,298 @@
+/** Decision 0105 (step 3, 3a): changes made on this device without the Host wait as operations, in order, sealed in the copy's database, and go to the
+ * Host once it's back (POST /api/changes/apply), one at a time, each applied once: to-dos (add, done or not, title, due date and reminder) and goals
+ * (add, title, outcome, done). Each keeps its own id, the item and the revision it was made on, the fields it changed, and its time on the Host's clock
+ * (this device's, corrected by how far it was from the Host's when the Host last answered). Reads show them at once, and what they change says it's
+ * waiting to sync. Security settings, keys, sign-ins, permissions, devices and data controls never wait: they need the Host itself. */
+import type { Goal, Todo } from "@openox/agent/linux";
+import { api, APIError, keptRead, toast, useEdits } from "./client";
+import { spacedLatin, t } from "./i18n";
+import { copyOn, copyPossible, copyWorkspace, onCopyWiped, readEdits, writeEdits } from "./offline-copy";
+
+type Kind = "todo.create" | "todo.update" | "goal.create" | "goal.update";
+/** `name`: the item's title as it showed once changed, to name it if the change can't be made. */
+type Edit = { id: string; kind: Kind; item?: string; revision?: number; at: number; fields: Record<string, unknown>; name: string; workspace: string };
+type Stored = { version: 1; offset?: number; edits: Edit[] };
+type Answer = { id: string; result: "applied" | "merged" | "gone" | "refused"; item?: { id: string; revision: number } };
+const results: readonly unknown[] = ["applied", "merged", "gone", "refused"];
+type Fields = Record<string, unknown>;
+
+/** The Host's gate, with a copy this page keeps. */
+let on = false, known = false;
+/** The changes waiting, in order, as stored; `loading`: being read from storage. */
+let edits: Edit[] = [], loading: Promise<void> | undefined;
+/** How far the Host's clock is ahead of this device's (ms), as last heard, and as stored. */
+let offset: number | undefined, storedOffset: number | undefined, keepingOffset = false;
+/** Counts wipes: what began before one doesn't write after it. */
+let generation = 0;
+const listeners = new Set<() => void>();
+const changed = () => { for (const run of listeners) run(); };
+/** Other tabs of this browser hear that the changes waiting changed (nothing is said about them). */
+const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("ox.offlineEdits") : undefined;
+channel?.addEventListener("message", () => { if (on) void load(); });
+const locked = <T>(name: string, work: () => Promise<T>) => navigator.locks ? navigator.locks.request(name, work) as Promise<T> : work();
+const record = (value: unknown): value is Fields => !!value && typeof value === "object" && !Array.isArray(value);
+const iso = (at: number) => new Date(at).toISOString();
+/** The changes of the workspace this page shows (another's, kept before a reset or from another profile, are never shown or sent). */
+const current = () => edits.filter(edit => edit.workspace === copyWorkspace());
+
+/** The Host's gate, from its settings (after the copy's). Off, the changes waiting go: with the copy, when its gate is off too, or on their own. */
+export function setEditsEnabled(enabled: boolean) {
+  const next = enabled && copyPossible();
+  if (known && next === on) return;
+  known = true;
+  on = next;
+  if (on) { void load(); return; }
+  generation++;
+  const had = edits.length > 0;
+  edits = [];
+  storedOffset = undefined;
+  if (copyOn()) void writeEdits(null).catch(() => {});
+  if (had) changed();
+}
+export const editsOn = () => on;
+/** Settles once the changes waiting have been read from storage (as the page starts, they may still be on their way). */
+export const editsReady = () => on && loading ? loading.catch(() => {}) : Promise.resolve();
+/** The page redraws what shows the changes waiting (the pill, the To-dos and Goals pages). */
+export function onEditsChanged(run: () => void) { listeners.add(run); }
+export const editsWaiting = () => on ? current().length : 0;
+/** A to-do or goal changed here (or made here) whose change hasn't reached the Host. */
+export const waitingToSync = (id: string) => on && current().some(edit => edit.item === id || edit.kind.endsWith(".create") && edit.id === id);
+/** The page's line while the Host can't be reached: what's changed here goes to it once it's back. */
+export const editsLater = () => on && document.documentElement.hasAttribute("data-host-away")
+  ? spacedLatin(t("editsGoLater", { machine: t(document.documentElement.dataset.hostAway === "computer" ? "connMachineComputer" : "connMachineMac") })) : null;
+/** The pages keep that line (`data-edits-later`) while the gate is on, shown only while the Host is away: going away or coming back changes it in place.
+ * A page drawn again then would read while the Host can't answer, and once it's back the page would read everything instead of what changed (0105, 2a). */
+export function showEditsLater() {
+  const text = editsLater();
+  for (const note of document.querySelectorAll<HTMLElement>("[data-edits-later]")) { note.hidden = !text; note.textContent = text ?? ""; }
+}
+
+function load() {
+  const run = generation;
+  return loading = (async () => {
+    let stored: Stored | undefined;
+    // Not read now: what this page holds stays as it is.
+    try { stored = await readEdits() as Stored | undefined; } catch { return; }
+    if (!on || run !== generation) return;
+    edits = stored?.version === 1 && Array.isArray(stored.edits) ? stored.edits : [];
+    storedOffset = stored?.offset;
+    offset ??= storedOffset;
+    changed();
+  })();
+}
+/** Changes the stored list in turn with other tabs (`change` gets it as stored), with the offset as last heard. */
+async function save(change: (list: Edit[]) => Edit[]) {
+  const run = generation;
+  await locked("ox.offlineEdits", async () => {
+    const stored = await readEdits().catch(() => undefined) as Stored | undefined;
+    if (run !== generation) throw new Error("Wiped");
+    const list = change(stored?.version === 1 ? stored.edits : edits);
+    await writeEdits({ version: 1, ...offset === undefined ? {} : { offset }, edits: list } satisfies Stored);
+    if (run !== generation) throw new Error("Wiped");
+    edits = list;
+    storedOffset = offset;
+  });
+  channel?.postMessage(0);
+}
+onCopyWiped(stop => {
+  generation++;
+  const had = edits.length > 0;
+  edits = [];
+  storedOffset = undefined;
+  clearTimeout(retry);
+  // Signed out, revoked or reset: nothing is kept again until the Host's settings say so.
+  if (stop) { on = false; known = false; }
+  if (had) changed();
+});
+
+/** The Host answered: how far its clock is from this device's. Its Date says the second, so the middle of it is taken. Kept for a start without the Host
+ * when it moved by more than a couple of seconds. */
+function clock(host: number) {
+  if (!Number.isFinite(host)) return;
+  const heard = offset = host + 500 - Date.now();
+  if (!on || keepingOffset || storedOffset !== undefined && Math.abs(heard - storedOffset) < 2_000) return;
+  keepingOffset = true;
+  void (loading ?? Promise.resolve()).then(() => storedOffset !== undefined && Math.abs(heard - storedOffset) < 2_000 ? undefined : save(list => list))
+    .catch(() => {}).finally(() => { keepingOffset = false; });
+}
+
+/** A change the page asked for while the Host is away: kept, when it's one that may wait, and answered as the Host would (the item as it now shows).
+ * Only what it changes is kept; a change with nothing to change answers the item as it is. Undefined: it can't wait. */
+async function capture(path: string, method: string, body: unknown): Promise<unknown> {
+  if (!on) return undefined;
+  await loading;
+  const target = /^\/api\/(todos|goals)(?:\/([0-9a-f-]{36}))?$/.exec(path), workspace = copyWorkspace();
+  if (!target || !record(body) || workspace === undefined) return undefined;
+  const todo = target[1] === "todos", id = target[2];
+  const made = (fields: Fields | undefined) => fields && { kind: (todo ? "todo.create" : "goal.create") as Kind, fields, name: String(fields.title) };
+  const change = method === "POST" && !id ? made(todo ? newTodo(body) : newGoal(body)) : method === "PATCH" && id ? await update(todo, id, body) : undefined;
+  if (!change) return undefined;
+  if ("unchanged" in change) return change.unchanged;
+  const edit: Edit = { id: crypto.randomUUID(), kind: change.kind, ...id ? { item: id, revision: body.expectedRevision as number } : {}, at: Date.now() + (offset ?? 0),
+    fields: change.fields, name: change.name, workspace };
+  await save(list => [...list, edit]);
+  changed();
+  if (!id) return todo ? { todo: createdTodo(edit), replayed: false } : { goal: createdGoal(edit), replayed: false };
+  return (await shownItem(todo, id))!;
+}
+const text = (value: unknown) => typeof value === "string" ? value : undefined;
+/** A new to-do's fields: its title, and its notes and reminder time when it has them. */
+function newTodo(body: Fields): Fields | undefined {
+  const title = text(body.title)?.trim(), timing = timingOf(body);
+  if (!title || !timing || Object.keys(body).some(key => !["title", "notes", "dueAt", "timeZone", "localDueAt"].includes(key))) return undefined;
+  const notes = text(body.notes) ?? "";
+  return { title, ...notes ? { notes } : {}, ...timing.dueAt ? timing : {} };
+}
+function newGoal(body: Fields): Fields | undefined {
+  const title = text(body.title)?.trim(), outcome = text(body.outcome)?.trim(), notes = text(body.notes) ?? "";
+  if (!title || !outcome || Object.keys(body).some(key => !["title", "outcome", "notes"].includes(key))) return undefined;
+  return { title, outcome, ...notes ? { notes } : {} };
+}
+/** A reminder's time as the page sends it: an instant, or (with planning) a local time in this device's zone, which is its instant here. */
+function timingOf(body: Fields): { dueAt: string | null; timeZone: string | null } | undefined {
+  const local = text(body.localDueAt), zone = body.timeZone === null ? null : text(body.timeZone);
+  if (local !== undefined) {
+    if (zone !== Intl.DateTimeFormat().resolvedOptions().timeZone || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(local) || !Number.isFinite(Date.parse(local))) return undefined;
+    return { dueAt: new Date(local).toISOString(), timeZone: zone };
+  }
+  if (body.dueAt === undefined && body.timeZone === undefined) return { dueAt: null, timeZone: null };
+  const dueAt = body.dueAt === null ? null : text(body.dueAt);
+  return dueAt === undefined || zone === undefined || (dueAt === null) !== (zone === null) ? undefined : { dueAt: dueAt && new Date(dueAt).toISOString(), timeZone: zone };
+}
+/** A change to a to-do or goal as shown: the fields it changes (title, done, a to-do's reminder time, a goal's outcome), or the item when it changes
+ * nothing. Anything else it would change (notes, links) waits for the Host. */
+async function update(todo: boolean, id: string, body: Fields): Promise<{ kind: Kind; fields: Fields; name: string } | { unchanged: unknown } | undefined> {
+  const revision = body.expectedRevision, item = await shownItem(todo, id) as Fields | undefined;
+  if (!item || !Number.isSafeInteger(revision) || (revision as number) < 1) return undefined;
+  const fields: Fields = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (key === "expectedRevision" || ["dueAt", "timeZone", "localDueAt"].includes(key) && todo) continue;
+    const same = JSON.stringify(key === "title" || key === "outcome" ? text(value)?.trim() : value) === JSON.stringify(item[key]);
+    if (same) continue;
+    if (key === "completed" && typeof value === "boolean" || key === "title" && text(value)?.trim() || key === "outcome" && !todo && text(value)?.trim()) fields[key] = typeof value === "string" ? value.trim() : value;
+    else return undefined;
+  }
+  if (todo && ["dueAt", "timeZone", "localDueAt"].some(key => key in body)) {
+    const timing = timingOf(body);
+    if (!timing) return undefined;
+    if (timing.dueAt !== item.dueAt || timing.timeZone !== item.timeZone) Object.assign(fields, timing);
+  }
+  return Object.keys(fields).length ? { kind: todo ? "todo.update" : "goal.update", fields, name: text(fields.title) ?? String(item.title) } : { unchanged: item };
+}
+/** A to-do or goal as this page shows it: as last read, with the changes waiting. */
+async function shownItem(todo: boolean, id: string) {
+  const path = todo ? "/api/todos" : "/api/goals", read = await keptRead<Fields>(path);
+  const list = read && shown(path, read) as { todos?: Fields[]; goals?: Fields[] };
+  return (todo ? list?.todos : list?.goals)?.find(item => item.id === id);
+}
+
+function createdTodo(edit: Edit): Todo {
+  const dueAt = text(edit.fields.dueAt) ?? null;
+  return { id: edit.id, title: String(edit.fields.title), notes: text(edit.fields.notes) ?? "", completed: false, dueAt, timeZone: text(edit.fields.timeZone) ?? null,
+    revision: 1, reminder: dueAt ? "pending" : null, reminderQueuedAt: null, createdAt: iso(edit.at), updatedAt: iso(edit.at) };
+}
+function createdGoal(edit: Edit): Goal {
+  const notes = text(edit.fields.notes) ?? "", first = notes.split("\n").map(line => line.trim()).find(Boolean) ?? "";
+  return { id: edit.id, title: String(edit.fields.title), outcome: String(edit.fields.outcome), notes, category: null, todoIds: [],
+    activity: [{ at: iso(edit.at), kind: "created", headline: "", detail: first.slice(0, 500) }], completed: false, completedAt: null, revision: 1,
+    createdAt: iso(edit.at), updatedAt: iso(edit.at) };
+}
+/** A change to a to-do as the Host makes it: done cancels its reminder, a new time sets one. */
+function changedTodo(todo: Todo, edit: Edit): Todo {
+  const next: Todo = { ...todo, ...edit.fields as Partial<Todo>, updatedAt: iso(edit.at) };
+  const rescheduled = next.dueAt !== todo.dueAt || next.timeZone !== todo.timeZone;
+  if (next.completed || rescheduled) { next.reminder = !next.completed && next.dueAt !== null ? "pending" : null; next.reminderQueuedAt = null; }
+  if (rescheduled && todo.plannedFor !== undefined) next.plannedFor = next.dueAt === null ? todo.plannedFor : null;
+  return next;
+}
+const changedGoal = (goal: Goal, edit: Edit): Goal => {
+  const next: Goal = { ...goal, ...edit.fields as Partial<Goal>, updatedAt: iso(edit.at) };
+  return { ...next, completedAt: next.completed ? goal.completedAt ?? iso(edit.at) : null };
+};
+/** What a read of to-dos or goals answers, with the changes waiting applied in order: new ones added, changed ones as changed. */
+function shown(path: string, body: unknown): unknown {
+  const waiting = on ? current() : [];
+  if (!waiting.length || !record(body)) return body;
+  const list = /^\/api\/(todos|goals)$/.exec(path)?.[1], one = /^\/api\/(todos|goals)\/([0-9a-f-]{36})$/.exec(path);
+  const kind = list ?? one?.[1];
+  if (!kind) return body;
+  const todo = kind === "todos", prefix = todo ? "todo." : "goal.";
+  const apply = (items: Fields[]) => {
+    let next = items;
+    for (const edit of waiting) {
+      if (!edit.kind.startsWith(prefix)) continue;
+      if (edit.kind.endsWith(".create")) {
+        if (!next.some(item => item.id === edit.id)) next = todo ? [...next, createdTodo(edit)] : [createdGoal(edit), ...next];
+      } else next = next.map(item => item.id !== edit.item ? item : todo ? changedTodo(item as Todo, edit) : changedGoal(item as unknown as Goal, edit));
+    }
+    return next;
+  };
+  if (one) return apply([body]).find(item => item.id === one[2]) ?? body;
+  const items = body[kind];
+  return Array.isArray(items) ? { ...body, [kind]: apply(items as Fields[]) } : body;
+}
+
+let flushing = false, retry: ReturnType<typeof setTimeout> | undefined, backoff = 5_000;
+/** The Host is back: the changes waiting go in order, one at a time (one tab at a time), and one leaves the list only on the Host's own word about it, whatever
+ * that is: its answer naming the change and what it did, or that it can't read it (400, invalid_change: refused). Anything else (the connection, the Host busy, a relay or a
+ * proxy that won't take it, an answer that isn't about it) and it stays and goes again later: its id keeps the Host from applying it twice. What was changed on a to-do or goal made here goes to the one the Host made, and what was made on a change the Host applied as it was
+ * goes on the revision that change made. A change the Host couldn't make is said once for its item (by the name it last showed here); an item that's gone
+ * takes the rest of its changes with it. */
+export async function flushEdits() {
+  if (!on) return;
+  await loading;
+  if (!edits.length) return;
+  if (navigator.locks) await navigator.locks.request("ox.offlineEdits.send", { ifAvailable: true }, async lock => { if (lock) await send(); });
+  else await send();
+}
+async function send() {
+  if (flushing) return;
+  flushing = true;
+  clearTimeout(retry);
+  const run = generation, told = new Set<string>();
+  let again = false;
+  try {
+    await load();
+    for (let edit = edits[0]; edit && on && run === generation; edit = edits[0]) {
+      let answer: Answer | undefined;
+      if (edit.workspace === copyWorkspace()) {
+        try {
+          const reply = await api<unknown>("/api/changes/apply", { method: "POST", json: { id: edit.id, kind: edit.kind, ...edit.item ? { item: edit.item, revision: edit.revision } : {},
+            at: edit.at, fields: edit.fields } });
+          if (!record(reply) || reply.id !== edit.id || !results.includes(reply.result)) { again = true; break; }
+          answer = reply as Answer;
+        } catch (error) {
+          // Only the Host's word that it can't read the change (400, invalid_change) means it never will be taken. This device unknown to it (401) stays,
+          // and goes with the copy when it's wiped.
+          if (!(error instanceof APIError) || error.status !== 400 || error.code !== "invalid_change") { again = true; break; }
+          answer = { id: edit.id, result: "refused" };
+        }
+      }
+      if (run !== generation) return;
+      const item = edit.item ?? edit.id, name = edits.findLast(other => (other.item ?? other.id) === item)?.name ?? edit.name;
+      await settle(edit, answer);
+      if ((answer?.result === "gone" || answer?.result === "refused") && !told.has(item)) {
+        told.add(item);
+        toast(t(answer.result === "gone" ? "editGone" : "editRefused", { title: name }), "error");
+      }
+      changed();
+    }
+  } catch { again = true; }
+  finally { flushing = false; }
+  if (run !== generation) return;
+  if (again && current().length) { retry = setTimeout(() => void flushEdits(), backoff); backoff = Math.min(backoff * 2, 60_000); }
+  else backoff = 5_000;
+  changed();
+}
+async function settle(edit: Edit, answer: Answer | undefined) {
+  const made = edit.kind.endsWith(".create") && answer?.result === "applied" ? answer.item : undefined;
+  const moved = edit.kind.endsWith(".update") && answer?.result === "applied" && answer.item?.revision === edit.revision! + 1 ? answer.item.revision : undefined;
+  const gone = answer?.result === "gone" ? edit.item : undefined;
+  await save(list => list.filter(other => other.id !== edit.id && (gone === undefined || other.item !== gone)).flatMap(other => {
+    if (edit.kind.endsWith(".create") && other.item === edit.id) return made ? [{ ...other, item: made.id }] : [];
+    if (moved !== undefined && other.item === edit.item && other.revision === edit.revision) return [{ ...other, revision: moved }];
+    return [other];
+  }));
+}
+
+useEdits({ capture, shown, clock });
