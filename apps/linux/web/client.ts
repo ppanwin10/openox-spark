@@ -54,7 +54,8 @@ const recalled = <T>(path: string) => structuredClone(lastReads.get(path)) as T;
 
 /** Decision 0081: this device's copy of what it read from the Host (offline-copy.ts). Reads are kept; an offline start answers from it, and while the Host
  * is away a page's data or a chat read before (as with the reads above) is answered from it too, but never sign-in or settings. */
-type CopyHooks = { record(path: string, body: unknown, at?: { log: string; seq: number }): void; forget(path: string): void; replay(path: string): Promise<unknown>; offline(): boolean; kept(path: string): boolean;
+type CopyHooks = { /** `background`: the copy's own read (filling, or reading an old one again), not the page's. */
+  record(path: string, body: unknown, at?: { log: string; seq: number }, background?: boolean): void; forget(path: string): void; replay(path: string): Promise<unknown>; offline(): boolean; kept(path: string): boolean;
   /** Decision 0105: the page opens from the copy until the Host answers. */ previewing(): boolean;
   /** Decision 0107: the copy keeps everything a person can open (in the apps). */ full(): boolean;
   /** Decision 0105 (2b-3a): the change number the page has heard, which a read begun now is at least as current as. */ number(): { log: string; seq: number } | undefined };
@@ -162,7 +163,7 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown;
   if (/^\/api\/conversations\/\d+$/.test(path) && (method === "GET" && response.status === 404 || method === "DELETE" && response.ok)) copy?.forget(path);
   if (!response.ok) throw new APIError(response.status, body.error ?? `${t("error")} (${response.status})`, typeof body.code === "string" ? body.code : undefined);
   if (keep) remember(path, body);
-  if (method === "GET") copy?.record(path, body, at);
+  if (method === "GET") copy?.record(path, body, at, live === true);
   return body as T;
 }
 
@@ -736,6 +737,8 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
    * opening on, that it can't open from its copy (the app opens the Host as before), and asks for the live page in its place (a newer Host build: a reload
    * would open the saved page again). */
   opening?: boolean; fastOpen?(on: boolean, build: string): void; openingFailed?(): void; openLive?(): void;
+  /** Decision 0105 (2b-3b, iPhone build 23): whether the page fills its copy now (Wi-Fi or a wired connection, or charging; not in Low Data Mode), and why. */
+  network?(): Promise<{ fill: boolean; network: string; expensive: boolean; constrained: boolean; charging: boolean; lowPower: boolean } | null>;
   /** Decision 0081 (build 12): a pick kept for a waiting message across restarts (true, or why not), and what's kept. */
   keep?(id: string): Promise<true | string>; kept?(): Promise<(NativeFile & { at?: number })[]>;
   /** Decision 0082: on This iPhone, Add a Host (scan), the "Set up a computer" guide, the model sheet, and Delete everything (after the page's confirm). */

@@ -38,6 +38,7 @@
 		5BE5B3842ACC5E7DE7E31ABF /* WorkspaceWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B71B5543D93F7185AD52B25 /* WorkspaceWebView.swift */; };
 		5C315FC4B199E04C27744032 /* PowerWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF96AD5BE8DF84D54F073375 /* PowerWatch.swift */; };
 		5E42D5B56B72E143C2CB400C /* Log.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3168F8EA166E8DA4FF55D2 /* Log.swift */; };
+		5F142979EBA477383AA4FC09 /* NativeNetwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A9E78DB787B359290D790C8 /* NativeNetwork.swift */; };
 		609B2376405AAFD68C09C543 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0196DB4DA71A6BEA63625C9D /* Assets.xcassets */; };
 		7225D9F875B5B7D2728A9C86 /* PhoneCoreRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = F92E386A856E4B9CE52F6E93 /* PhoneCoreRuntime.swift */; };
 		748A79776ABD9ACD8584F6D0 /* ComputerAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6E774FF589336A24E7872B1 /* ComputerAPI.swift */; };
@@ -103,6 +104,7 @@
 		8893785B0A13EFACD193D952 /* OpenOxApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenOxApp.swift; sourceTree = "<group>"; };
 		8D617B1093D7C2057DBA85DF /* PhoneCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCore.swift; sourceTree = "<group>"; };
 		971A74CB6AB0A3BD9F5E60D0 /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceView.swift; sourceTree = "<group>"; };
+		9A9E78DB787B359290D790C8 /* NativeNetwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeNetwork.swift; sourceTree = "<group>"; };
 		B250CDD06226C07F9C60659C /* LocalHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalHost.swift; sourceTree = "<group>"; };
 		B3302D15A733428F430F41C5 /* HostRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostRecord.swift; sourceTree = "<group>"; };
 		B6E774FF589336A24E7872B1 /* ComputerAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputerAPI.swift; sourceTree = "<group>"; };
@@ -234,6 +236,7 @@
 				17285EA3DA3F90085914A557 /* Info.plist */,
 				DCD90BCD8E16A2D32B358D23 /* InfoPlist.xcstrings */,
 				7294C27A5A8B23ED93C9A80C /* NativeFiles.swift */,
+				9A9E78DB787B359290D790C8 /* NativeNetwork.swift */,
 				EB114C5D038AB96D658D199E /* OpenOx.entitlements */,
 				D670F9CB0638011726A3ADDE /* OpenOxApp.swift */,
 				1EA59280AEB29A14EE24AA07 /* PrivacyInfo.xcprivacy */,
@@ -455,6 +458,7 @@
 				483E431C0A473A2DFAE2DCC1 /* Log.swift in Sources */,
 				D94F479B37968B8EA8DD7018 /* NativeCombine.swift in Sources */,
 				1EAA53CDF16FEA8ACFFBEE8C /* NativeFiles.swift in Sources */,
+				5F142979EBA477383AA4FC09 /* NativeNetwork.swift in Sources */,
 				E6323897F5447C22BE782FB4 /* NativeProbe.swift in Sources */,
 				758C3171CF851F99CCA76649 /* OfflineShell.swift in Sources */,
 				C05595508809E56931E8D2CA /* OpenOxApp.swift in Sources */,
@@ -510,7 +514,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 22;
+				CURRENT_PROJECT_VERSION = 23;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = "$(OX_NATIVE_TEAM)";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -581,7 +585,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 22;
+				CURRENT_PROJECT_VERSION = 23;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = "$(OX_NATIVE_TEAM)";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

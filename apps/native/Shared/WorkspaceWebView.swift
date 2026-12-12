@@ -130,6 +130,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             if host.kind == .thisIPhone {
                 view.configuration.userContentController.addScriptMessageHandler(NativeCombine(host: host), contentWorld: .page, name: NativeCombine.handlerName)
             }
+            // Decision 0105 (2b-3b): a computer's page asks whether to fill its copy now (Wi-Fi, or charging).
+            view.configuration.userContentController.removeScriptMessageHandler(forName: NativeNetwork.handlerName, contentWorld: .page)
+            if host.kind == .remote {
+                view.configuration.userContentController.addScriptMessageHandler(NativeNetwork(host: host), contentWorld: .page, name: NativeNetwork.handlerName)
+            }
             #endif
         }
         #if DEBUG
@@ -480,7 +485,9 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
 
     private static func bridgeScript(leave: Bool, opening: Bool = false) -> String {
         #if os(iOS)
-        let platform = "ios", platformScript = ""
+        let platform = "ios"
+        // Decision 0105 (2b-3b, build 23): whether the page fills its copy now.
+        let platformScript = "\n            ...(window.webkit.messageHandlers.openoxNativeNetwork ? { network() { return window.webkit.messageHandlers.openoxNativeNetwork.postMessage({}); } } : {}),"
         #else
         let platform = "macos"
         let platformScript = "\n            appZoom(on) { handler.postMessage({ action: \"app-zoom\", on: on === true }); },"

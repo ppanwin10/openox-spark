@@ -7,7 +7,7 @@ import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import { ScheduleStore } from "../../../../../apps/linux/src/vm/schedules-store";
 import type { Recurrence } from "../../../../../apps/linux/src/vm/schedules-recurrence";
-import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
+import type { Browser, Page, Route } from "../../../../../apps/linux/node_modules/playwright-core";
 
 // Decision 0056, the Muse app shell (AS-01…): an in-process Host with the owner's gates, the scripted model, a synthetic two-display bridge,
 // and seeded chats and Spaces in every placement.
@@ -43,7 +43,11 @@ type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; heig
   holdDecodes?: boolean;
   /** Decision 0085 (with `native`): the app's away chat, as a stand-in keeping the app's state (`window.__away`: its state, each call, and `set()` to change it as
    * the app would, which tells the page as the app does). */
-  away?: boolean };
+  away?: boolean;
+  /** Decision 0105 (2b-3b, with `native`): the app's `network()` (iPhone build 23): what it answers, from `window.__network` (changed in place; `asks` counts). */
+  network?: { fill: boolean; network?: string };
+  /** Decision 0107 (2b-2b): what this browser has answered whether to keep a full copy (other pages: no). */
+  answer?: "yes" };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> }; modelBase: string;
   api(path: string, method?: string, body?: unknown): Promise<Response>; open(width: number, options?: OpenOptions): Promise<Page>; say(id: number, text: string): Promise<void>;
   /** Decision 0064: what the Host sent the Mac app's bridge, and a message from the bridge to the Host. */
@@ -205,7 +209,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         reducedMotion: options.reducedMotion ? "reduce" : "no-preference" });
       if (process.env.OX_ENGINE) context.on("page", page => { page.on("pageerror", error => console.error("PAGEERROR", error.message)); page.on("console", message => { if (message.type() === "error") console.error("CONSOLE-ERROR", message.text()); }); });
       // The iPhone app's bridge (build 7): record what the page asks of it.
-      if (options.native) await context.addInitScript(({ files, withAway }) => {
+      if (options.native) await context.addInitScript(({ files, withAway, network }) => {
         const calls = { haptics: [] as string[], edge: [] as boolean[], picks: [] as string[], uploads: [] as string[], discards: [] as string[] };
         const awayBridge = withAway ? (() => {
           const state = { computer: "Percy's MacBook", on: false, model: true, active: false, waiting: false, offered: false, chat: false };
@@ -264,9 +268,14 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         } : {};
         // Decision 0064 (build 11): the app's own check of why the Host can't be reached; `window.__probe` holds what it finds.
         const probe = () => Promise.resolve((window as unknown as { __probe?: string }).__probe ? { kind: (window as unknown as { __probe: string }).__probe } : null);
+        // Decision 0105 (2b-3b, build 23): whether the page fills its copy now.
+        const networkNow = network ? { asks: 0, ...network } : null;
+        if (networkNow) Object.defineProperty(window, "__network", { value: networkNow });
+        const networkBridge = networkNow ? { network() { networkNow.asks++; return Promise.resolve({ fill: networkNow.fill, network: networkNow.network ?? "wifi", expensive: false,
+          constrained: false, charging: false, lowPower: false }); } } : {};
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() { (calls as { hosts?: number }).hosts = ((calls as { hosts?: number }).hosts ?? 0) + 1; }, fullControl() {},
-          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, probe, ...picker, ...awayBridge }), writable: false, configurable: false });
-      }, { files: options.nativeFiles === true, withAway: options.away === true });
+          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, probe, ...picker, ...awayBridge, ...networkBridge }), writable: false, configurable: false });
+      }, { files: options.nativeFiles === true, withAway: options.away === true, network: options.network ?? null });
       // Decision 0105 (1c): the apps' bridge for their saved page.
       if (options.savedPageBridge) await context.addInitScript(() => {
         Object.defineProperty(window, "__documentId", { value: crypto.randomUUID() });
@@ -335,9 +344,9 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       })() : mac;
       const [name, ...value] = cookie.split("=");
       await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
-      // Decision 0107 (2b-2b): as it has seen the first run, this browser has said whether to keep a full copy (no: 0081's copy). Unless `asked`.
-      await context.addInitScript(({ release, asked }) => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release);
-        if (!asked) if (localStorage.getItem("ox.fullCopy") === null) localStorage.setItem("ox.fullCopy", "no"); }, { release: latestRelease, asked: options.asked === true });
+      // Decision 0107 (2b-2b): as it has seen the first run, this browser has said whether to keep a full copy (no: 0081's copy). Unless `asked`, or `answer`.
+      await context.addInitScript(({ release, asked, answer }) => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release);
+        if (!asked) if (localStorage.getItem("ox.fullCopy") === null) localStorage.setItem("ox.fullCopy", answer ?? "no"); }, { release: latestRelease, asked: options.asked === true, answer: options.answer ?? null });
       const page = await context.newPage();
       await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
       // Two connectors, Gmail connected, in the directory's own shape.
@@ -5787,10 +5796,15 @@ const storedCopy = (page: Page, look = "") => page.evaluate(async look => {
     // Decision 0105 (2b-3a): each kept read's change number.
     const numbers: Record<string, number | undefined> = {};
     const listed = new Set<string>();
+    // Decision 0107 (2b-4): when a page last reached the Host, and whether the copy goes after 30 days without.
+    let reached: number | undefined, expires: number | undefined;
     if (key && index) {
       const text = await open(index);
       texts.push(text);
-      for (const [path, meta] of (JSON.parse(text) as { entries: [string, { id: string; n?: number }][] }).entries) {
+      const parsed = JSON.parse(text) as { entries: [string, { id: string; n?: number }][]; reached?: number; expires?: number };
+      reached = parsed.reached;
+      expires = parsed.expires;
+      for (const [path, meta] of parsed.entries) {
         listed.add(meta.id);
         numbers[path] = meta.n;
         const record = records.get(meta.id);
@@ -5812,7 +5826,7 @@ const storedCopy = (page: Page, look = "") => page.evaluate(async look => {
       records: placed, missing, orphans: [...records.keys()].filter(id => !listed.has(id)),
       exportable: key ? await crypto.subtle.exportKey("raw", key).then(() => true, () => false) : false, extractable: key?.extractable ?? false,
       inPlain: look ? texts.some(text => text.includes(look)) : false, inStored: look ? [box, ...records.values()].some(sealed => !!sealed && raw(sealed).includes(look)) : false,
-      bytes: box?.bytes ?? box?.data.byteLength ?? 0, at: box?.at ?? 0, numbers,
+      bytes: box?.bytes ?? box?.data.byteLength ?? 0, at: box?.at ?? 0, numbers, reached, expires,
       /** The kept reads whose answers hold `look`. */ found: look ? entries.filter(([, entry]) => JSON.stringify(entry.body).includes(look)).map(([path]) => path) : [] };
   } finally { db.close(); }
 }, look);
@@ -7949,7 +7963,7 @@ test("App shell CF-23 (decision 0107, 2b-2a) in the app, with the Host away, wha
     for (const hash of ["#/todos", "#/schedules"]) {
       await visit(page, [hash], 1_500);
       const text = await page.locator("main").innerText();
-      expect([hash, text.includes("when your Mac is back"), await page.locator('[role="alert"]').count()]).toEqual([hash, false, 0]);
+      expect([hash, text.includes("when your Mac is back"), await page.locator('[role="alert"]').allInnerTexts()]).toEqual([hash, false, []]);
     }
     // A Settings section a full copy keeps (voice input), not a page's read: from the copy too.
     await visit(page, ["#/settings/voice"]);
@@ -8354,6 +8368,13 @@ async function keptCurrentFixture(work: (fixture: Fixture) => Promise<void>, { f
   try { await fullCopyFixture(work, { fast }); }
   finally { if (prior === undefined) delete process.env.OPENOX_CHANGE_FEED; else process.env.OPENOX_CHANGE_FEED = prior; }
 }
+/** `work` with these gates off, whatever the environment says (a regression runs with the owner's gates on). */
+async function gatesOff(names: string[], work: () => Promise<void>) {
+  const prior = names.map(name => [name, process.env[name]] as const);
+  for (const name of names) delete process.env[name];
+  try { await work(); }
+  finally { for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+}
 const chatRead = (id: number) => `/api/conversations/${id}`;
 /** The page's GET reads from now on (path and query), other than its stream. */
 const readsOf = (page: Page) => {
@@ -8511,3 +8532,487 @@ test("App shell CF-24f (decision 0105, 2b-3a) a kept read the Host itself can't 
     await page.context().close();
   });
 }, 90_000);
+
+// Decision 0105 (step 2, 2b-3b): a full copy is filled with what wasn't read here yet, where the device fills.
+/** Chats made on the Host (each with a message), never opened on the page. */
+async function chatsMade(api: Fixture["api"], say: Fixture["say"], count: number, label: string) {
+  const made: number[] = [];
+  for (let n = 1; n <= count; n++) {
+    const id = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+    await say(id, `${label} chat ${n}`);
+    made.push(id);
+  }
+  return made;
+}
+/** The pages filling reads in, where the Host answers them (one it doesn't answer isn't kept). */
+async function fillablePages(api: Fixture["api"]) {
+  const answered: string[] = [];
+  for (const path of ["/api/review", "/api/todos", "/api/watches", "/api/schedules", "/api/goals", "/api/feed?limit=60&includeHidden=false", "/api/ideas?limit=60&includeHidden=false",
+    "/api/skills", "/api/connectors", "/api/settings/models", "/api/settings/usage?period=week", "/api/voice-input"]) if ((await api(path)).status === 200) answered.push(path);
+  return answered;
+}
+/** Every page read filling makes (app.ts), whether or not the Host answers it here. */
+const fillOrder = ["/api/review", "/api/review?summary=1", "/api/identity", "/api/todos", "/api/todos?summary=1", "/api/watches", "/api/watches?summary=1", "/api/schedules",
+  "/api/schedules?summary=1", "/api/goals", "/api/feed?limit=60&includeHidden=false", "/api/ideas?limit=60&includeHidden=false", "/api/skills", "/api/connectors",
+  "/api/settings/models", "/api/settings/usage?period=week", "/api/settings/usage?period=all", "/api/settings/usage?period=today", "/api/voice-input", "/api/media/voices", "/api/run-limit"];
+/** What the app's `network()` answers from now on, and how often the page has asked. */
+const network = (page: Page, now: { fill: boolean; network?: string }) => page.evaluate(now => { Object.assign((window as unknown as { __network: object }).__network, now); }, now);
+const asks = (page: Page) => page.evaluate(() => (window as unknown as { __network: { asks: number } }).__network.asks);
+
+test("App shell CF-28/28b (decision 0105, 2b-3b) in the iPhone app with a full copy and the change log, what wasn't read here (every chat, the pages) is read into the copy while the app says it fills, never more than two at once; nothing while it says not, and filling stops when its answer changes; then, the Host away, each opens from the copy", async () => {
+  await keptCurrentFixture(async ({ open, ids, api, say, stopHost }) => {
+    const made = await chatsMade(api, say, 6, "CF-28"), chats = [...ids.sides, ...made], pages = await fillablePages(api);
+    const page = await open(390, { hash: `#/c/${ids.main}`, native: true, phone: true, network: { fill: false, network: "cellular" } });
+    const reads = readsOf(page), filled = () => chats.filter(id => reads.includes(chatRead(id))).length;
+    await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ again: 400 })));
+    await page.getByTestId("user-message").first().waitFor();
+    // On cellular: asked, and asked again; nothing read in.
+    await until(async () => await asks(page) > 1, "the app asked, and again", 15_000);
+    expect(filled()).toBe(0);
+    // On Wi-Fi, with each chat's read held a moment to show how many go at once. The answer changes (Low Data Mode) once two are in: at most the pair already
+    // asked for follows.
+    let flying = 0, most = 0;
+    const chatRoute = (url: URL) => chatPath.test(url.pathname);
+    const counting = async (route: Route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      flying++; most = Math.max(most, flying);
+      await Bun.sleep(300);
+      await route.continue().catch(() => {});
+      flying--;
+    };
+    await page.route(chatRoute, counting);
+    await network(page, { fill: true, network: "wifi" });
+    await until(async () => filled() >= 2, "filling begun", 15_000);
+    await network(page, { fill: false });
+    const stopped = filled();
+    await Bun.sleep(3_000);
+    expect([filled() <= stopped + 2, filled() < chats.length]).toEqual([true, true]);
+    // Wi-Fi again: every chat and page.
+    await network(page, { fill: true });
+    await until(async () => { await background(page); const copy = await storedCopy(page); return chats.every(id => keeps(copy, chatRead(id))) && pages.every(path => keeps(copy, path)); },
+      "everything read in", 60_000);
+    expect(most).toBeLessThanOrEqual(2);
+    // Filling ends: nothing it read (or failed to) is read again by it.
+    const done = reads.length;
+    await Bun.sleep(3_000);
+    expect(reads.slice(done).filter(path => chats.some(id => path === chatRead(id)) || fillOrder.includes(path))).toEqual([]);
+    await page.unroute(chatRoute, counting);
+    // CF-28b: opened again (nothing held in the page), the Host away: each chat never opened here, and each page, from the copy.
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(1_000);
+    stopHost();
+    for (const [index, id] of made.entries()) {
+      await visit(page, [`#/c/${id}`], 1_000);
+      await page.getByTestId("user-message").filter({ hasText: `CF-28 chat ${index + 1}` }).first().waitFor({ timeout: 5_000 });
+    }
+    for (const hash of ["#/memory", "#/todos", "#/goals", "#/feed", "#/ideas", "#/schedules"]) {
+      await visit(page, [hash], 1_500);
+      const text = await page.locator("main").innerText();
+      // An alert that says something (the pages keep hidden, empty ones for their editors).
+      const alerts = (await page.locator('[role="alert"]').allInnerTexts()).filter(said => said.trim());
+      expect([hash, text.includes("when your Mac is back"), alerts]).toEqual([hash, false, []]);
+    }
+    await page.context().close();
+  });
+}, 240_000);
+
+test("App shell CF-28c (decision 0105, 2b-3b) a computer's browser that keeps everything and the Mac app fill the copy; a phone's browser and the Host's own computer don't; filling stops at 80% of a lowered cap, keeping what was read", async () => {
+  await keptCurrentFixture(async ({ open, ids, api, say }) => {
+    const made = await chatsMade(api, say, 3, "CF-28c"), chats = [...ids.sides, ...made];
+    const cases = [["a computer's browser", 1280, { phone: true, answer: "yes" }, true], ["the Mac app", 1280, { phone: true, mac: true }, true],
+      ["a phone's browser", 390, { phone: true, answer: "yes" }, false], ["the Host's own computer", 1280, { answer: "yes" }, false]] as const;
+    for (const [what, width, options, fills] of cases) {
+      const page = await open(width, { hash: `#/c/${ids.main}`, ...options });
+      await page.getByTestId("user-message").first().waitFor();
+      if (fills) await until(async () => { await background(page); const copy = await storedCopy(page); return chats.every(id => keeps(copy, chatRead(id))); }, `${what} filled`, 40_000);
+      else {
+        await Bun.sleep(8_000);
+        await until(async () => { await background(page); return !!(await storedCopy(page)); }, `${what}'s copy`);
+        const copy = await storedCopy(page);
+        expect([what, chats.filter(id => keeps(copy, chatRead(id)))]).toEqual([what, []]);
+      }
+      await page.context().close();
+    }
+    // A computer's browser that said no, then yes in another tab: it fills without its stream connecting again.
+    {
+      const page = await open(1280, { hash: `#/c/${ids.main}`, phone: true });
+      await page.getByTestId("user-message").first().waitFor();
+      await Bun.sleep(4_000);
+      const other = await page.context().newPage();
+      await other.goto("about:blank");
+      await other.goto(page.url().replace(/#.*$/, "#/settings/data"));
+      await other.evaluate(() => localStorage.setItem("ox.fullCopy", "yes"));
+      await until(async () => { await background(page); const copy = await storedCopy(page); return chats.every(id => keeps(copy, chatRead(id))); }, "filled once answered yes", 40_000);
+      await page.context().close();
+    }
+    // A lowered cap: filling stops at 80% of it, and what was read stays (nothing over the cap goes). A long Main chat makes the 20% left over the cap hold the
+    // pair of chats filling may read past the line.
+    await say(ids.main, "Long reply 9 x600");
+    const page = await open(390, { hash: `#/c/${ids.main}`, native: true, phone: true, network: { fill: false } });
+    const reads = readsOf(page);
+    await page.getByTestId("user-message").first().waitFor();
+    await until(async () => { await background(page); return !!(await storedCopy(page)); }, "the start's copy");
+    await Bun.sleep(1_000);
+    await background(page);
+    const start = (await storedCopy(page))!, cap = Math.round((start.stored + 1_500) / 0.8);
+    await page.evaluate(cap => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ bytes: cap, again: 400 })), cap);
+    await network(page, { fill: true });
+    await until(async () => { await background(page); const copy = await storedCopy(page); return chats.some(id => keeps(copy, chatRead(id))); }, "filling begun", 15_000);
+    await Bun.sleep(5_000);
+    await background(page);
+    await Bun.sleep(1_000);
+    const copy = (await storedCopy(page))!, read = chats.filter(id => keeps(copy, chatRead(id)));
+    expect([read.length < chats.length, read, start.paths.every(path => keeps(copy, path))]).toEqual([true, chats.filter(id => reads.includes(chatRead(id))), true]);
+    await page.context().close();
+  });
+}, 240_000);
+
+test("App shell CF-28d (decision 0105, 2b-3b) without the change log, or without a full copy (a browser that said no), nothing is filled", async () => {
+  await gatesOff(["OPENOX_CHANGE_FEED"], () => fullCopyFixture(async ({ open, ids, api, say }) => {
+    const made = await chatsMade(api, say, 2, "CF-28d"), chats = [...ids.sides, ...made];
+    const page = await open(390, { hash: `#/c/${ids.main}`, native: true, phone: true, network: { fill: true } });
+    await page.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(8_000);
+    await until(async () => { await background(page); return !!(await storedCopy(page)); }, "the copy");
+    const copy = await storedCopy(page);
+    expect([chats.filter(id => keeps(copy, chatRead(id))), await asks(page)]).toEqual([[], 0]);
+    await page.context().close();
+  }));
+  await keptCurrentFixture(async ({ open, ids }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}`, phone: true });
+    await page.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(8_000);
+    await until(async () => { await background(page); return !!(await storedCopy(page)); }, "the copy");
+    const copy = await storedCopy(page);
+    expect(ids.sides.filter(id => keeps(copy, chatRead(id)))).toEqual([]);
+    await page.context().close();
+  });
+}, 180_000);
+
+test("App shell CF-28e (decision 0105, 2b-3b) a chat that changes while filling reads it in is read again into the copy", async () => {
+  await keptCurrentFixture(async ({ open, ids, api, say }) => {
+    const target = (await chatsMade(api, say, 2, "CF-28e")).at(-1)!;
+    const page = await open(390, { hash: `#/c/${ids.main}`, native: true, phone: true, network: { fill: false } });
+    await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ again: 400 })));
+    await page.getByTestId("user-message").first().waitFor();
+    // Filling's read of the chat is held while the chat changes, then answers what it was before.
+    const stale = await page.evaluate(async path => await (await fetch(path, { credentials: "same-origin" })).json() as unknown, chatRead(target));
+    let release!: () => void, asked = false;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const targeted = (url: URL) => url.pathname === chatRead(target);
+    const holding = async (route: Route) => {
+      if (asked || route.request().method() !== "GET") return route.continue();
+      asked = true;
+      await held;
+      await route.fulfill({ json: stale });
+    };
+    await page.route(targeted, holding);
+    await network(page, { fill: true });
+    await until(async () => asked, "filling reading the chat in", 15_000);
+    await say(target, "CF-28e: changed while read in");
+    await Bun.sleep(500);
+    release();
+    await until(async () => { await background(page); return (await storedCopy(page, "CF-28e: changed while read in"))?.found.includes(chatRead(target)) === true; }, "read again", 20_000);
+    await page.unroute(targeted, holding);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CF-28f (decision 0105, 2b-3b) over the cap, the chats filling read in go first, the oldest first; the chats the person opened stay, one opened after it was filled too, and across a reload", async () => {
+  await keptCurrentFixture(async ({ open, ids, api, say }) => {
+    const made = await chatsMade(api, say, 4, "CF-28f"), chats = [...ids.sides, ...made], opened = ids.sides[1]!;
+    const page = await open(390, { hash: `#/c/${ids.main}`, native: true, phone: true, network: { fill: false } });
+    await page.getByTestId("user-message").first().waitFor();
+    // The person opens a chat before anything is filled (so its read is older than every filled one).
+    await visit(page, [`#/c/${opened}`, `#/c/${ids.main}`]);
+    await until(async () => { await background(page); return keeps(await storedCopy(page), chatRead(opened)); }, "the opened chat kept");
+    await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ again: 400 })));
+    await network(page, { fill: true });
+    await until(async () => { await background(page); const copy = await storedCopy(page); return chats.every(id => keeps(copy, chatRead(id))); }, "everything filled", 40_000);
+    // The person opens the oldest filled chat: it's theirs now. Then the page opens again (what filling read in is known from the copy).
+    const reopened = ids.sides[0]!;
+    await visit(page, [`#/c/${reopened}`, `#/c/${ids.main}`]);
+    await background(page);
+    await Bun.sleep(1_000);
+    await background(page);
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await Bun.sleep(1_500);
+    // A cap a little under what's kept: a chat or two must go at the next write.
+    // (The cap counts the reads kept, not the index.)
+    const before = (await storedCopy(page))!, kept = Object.values(before.records).reduce((sum, record) => sum + record.bytes, 0);
+    const cap = kept - Math.round((before.records[chatRead(made[0]!)]?.bytes ?? 2_000) * 1.5);
+    await page.evaluate(cap => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ bytes: cap, again: 400, every: 0 })), cap);
+    await until(async () => { await background(page); const copy = await storedCopy(page); return chats.some(id => !keeps(copy, chatRead(id))); }, "trimmed to the cap", 15_000);
+    const copy = (await storedCopy(page))!, gone = chats.filter(id => !keeps(copy, chatRead(id)));
+    expect([keeps(copy, chatRead(opened)), keeps(copy, chatRead(reopened)), keeps(copy, chatRead(ids.main)), gone])
+      .toEqual([true, true, true, chats.filter(id => id !== opened && id !== reopened).slice(0, gone.length)]);
+    await page.context().close();
+  });
+}, 150_000);
+
+test("App shell CF-28g (decision 0105, 2b-3b) while the copy can't be written (a full device), filling stops; it goes on once writes work again", async () => {
+  await keptCurrentFixture(async ({ open, ids, api, say }) => {
+    const made = await chatsMade(api, say, 6, "CF-28g"), chats = [...ids.sides, ...made];
+    const page = await open(390, { hash: `#/c/${ids.main}`, native: true, phone: true, network: { fill: false } });
+    const reads = readsOf(page), filled = () => chats.filter(id => reads.includes(chatRead(id))).length;
+    await page.getByTestId("user-message").first().waitFor();
+    await until(async () => { await background(page); return !!(await storedCopy(page)); }, "the start's copy");
+    // What's read in is written at once (a step of one byte), and writing a read fails, as on a device that's full.
+    await page.evaluate(() => {
+      sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ again: 400, step: 1 }));
+      const put = IDBObjectStore.prototype.put;
+      Object.defineProperty(window, "__put", { value: put, configurable: true });
+      IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["put"]>) {
+        if (this.name === "entries") throw new DOMException("The device is full.", "QuotaExceededError");
+        return put.apply(this, args);
+      };
+    });
+    await network(page, { fill: true });
+    await until(async () => filled() >= 1, "filling begun", 15_000);
+    await Bun.sleep(3_000);
+    expect(filled()).toBeLessThanOrEqual(2);
+    // Writes work again: filling goes on, and everything is read in.
+    await page.evaluate(() => { IDBObjectStore.prototype.put = (window as unknown as { __put: IDBObjectStore["put"] }).__put; });
+    await until(async () => { await background(page); const copy = await storedCopy(page); return chats.every(id => keeps(copy, chatRead(id))); }, "everything read in", 40_000);
+    await page.context().close();
+  });
+}, 150_000);
+
+// Decision 0107 (0105, step 2, 2b-4): a copy that hasn't reached its Host for 30 days goes before anything shows.
+const day = 24 * 60 * 60 * 1000;
+/** The full copy, with fast opening and the apps' saved page. */
+async function expiringFixture(work: (fixture: Fixture) => Promise<void>) {
+  const prior = process.env.OPENOX_FULL_COPY;
+  process.env.OPENOX_FULL_COPY = "1";
+  try { await savedOpeningFixture(work); }
+  finally { if (prior === undefined) delete process.env.OPENOX_FULL_COPY; else process.env.OPENOX_FULL_COPY = prior; }
+}
+/** Whether anything of the copy (a chat's message) shows in the page at any point, from its next load on. */
+const watchCopyShown = (page: Page) => page.addInitScript(() => {
+  new MutationObserver(() => { if (document.querySelector('[data-testid="user-message"]')) (window as unknown as { sawCopy: boolean }).sawCopy = true; })
+    .observe(document, { childList: true, subtree: true });
+});
+const copyShown = (page: Page) => page.evaluate(() => (window as unknown as { sawCopy?: boolean }).sawCopy === true);
+/** The messages waiting to be sent, by queue. */
+const waiting = (page: Page) => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("ox.queue.") && localStorage.getItem(key) !== "[]"));
+const hostAwayNow = (page: Page) => page.evaluate(() => document.documentElement.hasAttribute("data-host-away"));
+/** The copy's index without its reach time or mark, as a copy kept before 2b-4 has it (sealed again with the page's own key). */
+const forgetReach = (page: Page) => page.evaluate(async () => {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+  try {
+    const get = <T>(store: string, key: string) => new Promise<T>((resolve, reject) => { const request = db.transaction(store).objectStore(store).get(key); request.onsuccess = () => resolve(request.result as T); request.onerror = () => reject(request.error); });
+    const key = await get<CryptoKey>("keys", "copy"), box = await get<{ iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer }>("data", "index");
+    const index = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: box.iv }, key, box.data))) as Record<string, unknown>;
+    delete index.reached; delete index.expires;
+    const iv = crypto.getRandomValues(new Uint8Array(12)), data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(index)));
+    await new Promise<void>((resolve, reject) => { const transaction = db.transaction("data", "readwrite"); transaction.objectStore("data").put({ ...box, iv, data }, "index");
+      transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error); });
+  } finally { db.close(); }
+});
+const wipedAt = (page: Page) => page.evaluate(() => (JSON.parse(localStorage.getItem("ox.offlineCopy.wiped") ?? "{}") as { at?: number }).at ?? 0);
+
+test("App shell CF-25 (decision 0107, 2b-4) a copy that hasn't reached its Host for 30 days isn't shown: the app's saved page, opening, hands back without showing it; with the Host there the usual start keeps it and sends what waits; with the Host away the app's offline start wipes it all, the waiting messages too, and the app is told; back, a usual start keeps again", async () => {
+  await expiringFixture(async ({ api, origin, open, ids, stopHost, startHost }) => {
+    const page = await open(390, { hash: `#/c/${ids.main}`, savedPageBridge: true });
+    await keptChat(page, ids.main, { hold: false });
+    const kept = (await storedCopy(page))!;
+    expect([kept.expires, (kept.reached ?? 0) > Date.now() - 60_000]).toEqual([1, true]);
+    const shell = await (await fetch(`${origin}/offline.html`)).text();
+    let body: string | null = shell;
+    await serveSaved(page, origin, () => body);
+    await watchCopyShown(page);
+    /** A message left waiting (the Host away), then the page closed. */
+    const leaveWaiting = async (text: string) => {
+      stopHost();
+      await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+      await page.getByTestId("composer-input").fill(text);
+      await page.getByTestId("send").click();
+      await until(async () => (await waiting(page)).length === 1, "the message waits");
+      await page.goto("about:blank");
+    };
+    /** What the app's bridge says next (`opening`), set from a blank page at the address, where nothing of the app runs. */
+    const setOpening = async (opening: boolean) => {
+      body = "<!doctype html><title>blank</title>";
+      await page.goto("about:blank");
+      await page.goto(`${origin}/`);
+      await page.evaluate(opening => { localStorage.setItem("ox-test.opening", opening ? "1" : "0"); localStorage.setItem("ox-test.calls", "[]"); }, opening);
+      await page.goto("about:blank");
+    };
+    /** The app opens its saved page (`opening`: at once, as fast opening does; or as 0081's offline start, the Host not answering). */
+    const openSaved = async (opening: boolean) => {
+      await setOpening(opening);
+      body = shell;
+      await page.goto(`${origin}/#/c/${ids.main}`);
+    };
+    /** The app opens the Host's own page (it answered). */
+    const openLive = async () => {
+      await setOpening(false);
+      body = null;
+      await page.goto(`${origin}/#/c/${ids.main}`);
+      await page.getByTestId("user-message").first().waitFor();
+    };
+    // 31 days on, the Host there: the saved page hands back without showing the copy, and doesn't wipe it; the usual start sends what waits and keeps it.
+    await leaveWaiting("CF-25 waiting with the Host there");
+    await startHost();
+    await page.clock.install({ time: Date.now() + 31 * day });
+    await openSaved(true);
+    await until(async () => (await bridgeCalls(page)).length > 0, "handed back to the app", 15_000);
+    expect([await bridgeCalls(page), await copyShown(page), !!(await storedCopy(page))]).toEqual([[["openingFailed"]], false, true]);
+    await openLive();
+    await until(async () => JSON.stringify(await (await api(chatRead(ids.main))).json()).includes("CF-25 waiting with the Host there"), "the waiting message sent", 20_000);
+    await until(async () => { await background(page); return ((await storedCopy(page))?.reached ?? 0) > Date.now() + 30 * day; }, "kept, reached now", 20_000);
+    expect(await wipedAt(page)).toBe(0);
+    // 31 days after that, the Host away: the saved page hands back without showing the copy; the app's offline start then wipes it, before anything shows.
+    await leaveWaiting("CF-25 waiting with the Host away");
+    await page.clock.setSystemTime(Date.now() + 62 * day);
+    await openSaved(true);
+    await until(async () => (await bridgeCalls(page)).length > 0, "handed back to the app", 15_000);
+    expect([await bridgeCalls(page), await copyShown(page)]).toEqual([[["openingFailed"]], false]);
+    await openSaved(false);
+    await page.getByTestId("offline-no-copy").waitFor({ timeout: 15_000 });
+    const calls = await page.evaluate(() => JSON.parse(localStorage.getItem("ox-test.calls") ?? "[]") as unknown[][]);
+    expect([calls.some(call => call[0] === "offlineCopy" && call[1] === false), await copyShown(page), await storedCopy(page), await waiting(page)]).toEqual([true, false, null, []]);
+    // The Host back: a usual start keeps again, and nothing that waited is sent.
+    await startHost();
+    await openLive();
+    await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, chatRead(ids.main)) && (copy?.reached ?? 0) > Date.now() + 61 * day; }, "kept again", 20_000);
+    expect(JSON.stringify(await (await api(chatRead(ids.main))).json())).not.toContain("CF-25 waiting with the Host away");
+    await page.context().close();
+  });
+}, 180_000);
+
+test("App shell CF-25b (decision 0107, 2b-4) the copy's reach time moves on while the page stays connected without a read: when its stream comes back, the time is written, and the copy counts from it, not from its reads", async () => {
+  await keptCurrentFixture(async ({ open, ids, stopHost, startHost }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}`, serviceWorkers: true, answer: "yes" });
+    await page.clock.install();
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await until(async () => { await background(page); return !!(await storedCopy(page))?.reached; }, "the copy with its reach time");
+    // Every read refused from now on but the stream's (what's on its way lands first), then 29 days on: without a read, nothing moves the time yet.
+    const refused = (url: URL) => url.pathname.startsWith("/api/") && url.pathname !== "/api/events";
+    await page.route(refused, route => route.abort());
+    await Bun.sleep(1_000);
+    await background(page);
+    const before = (await storedCopy(page))!.reached!, hours = 29 * day;
+    await page.clock.setSystemTime(Date.now() + hours);
+    await Bun.sleep(1_500);
+    await background(page);
+    expect(((await storedCopy(page))?.reached ?? 0) < before + hours).toBe(true);
+    // The stream comes back: the time is written.
+    stopHost();
+    await Bun.sleep(1_500);
+    await startHost();
+    await until(async () => { await background(page); return ((await storedCopy(page))?.reached ?? 0) >= before + hours; }, "the reach time written", 30_000);
+    // An offline start 31 days after its reads (two after the Host was last reached): the copy opens.
+    await page.unroute(refused);
+    stopHost();
+    await page.clock.setSystemTime(before + 31 * day);
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start");
+    await page.getByTestId("user-message").first().waitFor({ timeout: 15_000 });
+    expect(await wipedAt(page)).toBe(0);
+    await page.context().close();
+  });
+}, 120_000);
+
+test("App shell CF-25c (decision 0107, 2b-4) a browser's offline start: at 29 days without the Host the copy opens; at 31 it goes before anything shows, with a message waiting and its photo, and the page says nothing is kept; the Host back, it keeps again", async () => {
+  await fullCopyFixture(async ({ open, ids, stopHost, startHost }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}`, serviceWorkers: true, answer: "yes" });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await until(async () => { await background(page); return (await storedCopy(page))?.expires === 1; }, "the copy");
+    stopHost();
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start");
+    await page.getByTestId("composer").waitFor();
+    // A message waiting, with a photo.
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    await page.getByTestId("attach-input").setInputFiles({ name: "beach.png", mimeType: "image/png", buffer: png });
+    await until(async () => await page.getByTestId("attachment-chip").count() === 1, "the photo kept");
+    await page.getByTestId("composer-input").fill("CF-25c waiting");
+    await page.getByTestId("send").click();
+    await until(async () => await page.getByTestId("queued-message").count() === 1, "the message waits");
+    // 29 days on: the copy opens.
+    await page.clock.install({ time: Date.now() + 29 * day });
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start at 29 days");
+    await page.getByTestId("user-message").first().waitFor();
+    // 31 days on: it goes before anything shows.
+    await page.clock.setSystemTime(Date.now() + 31 * day);
+    await watchCopyShown(page);
+    await page.reload();
+    await page.getByTestId("offline-no-copy").waitFor({ timeout: 15_000 });
+    // (The browser's answer stays: read on this page, as the fixture sets it again on every load.)
+    expect([await copyShown(page), await storedCopy(page), await waiting(page), (await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name))).includes("ox-offline"),
+      await page.evaluate(() => localStorage.getItem("ox.fullCopy"))]).toEqual([false, null, [], false, "yes"]);
+    // The Host back: the page goes live and keeps again.
+    await startHost();
+    for (const end = Date.now() + 25_000; Date.now() < end && await offlinePage(page); await Bun.sleep(300)) {}
+    expect(await offlinePage(page)).toBe(false);
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await until(async () => { await background(page); return ((await storedCopy(page))?.reached ?? 0) > Date.now() + 30 * day; }, "kept again", 20_000);
+    // The browser's answer stays (it isn't asked again).
+    expect(await page.evaluate(() => localStorage.getItem("ox.fullCopy"))).toBe("yes");
+    await page.context().close();
+  });
+}, 150_000);
+
+test("App shell CF-25d (decision 0107, 2b-4) a page the Host itself serves 31 days on has reached it: the copy stays, with what was kept, and the message left waiting is sent; an offline start wipes a copy kept before 2b-4 31 days after its newest read; with the gate off, nothing is wiped", async () => {
+  await fullCopyFixture(async ({ api, origin, open, ids, stopHost, startHost }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}`, serviceWorkers: true, answer: "yes" });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await visit(page, [`#/c/${ids.sides[0]}`, `#/c/${ids.main}`]);
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await until(async () => { await background(page); const copy = await storedCopy(page); return copy?.expires === 1 && keeps(copy, chatRead(ids.sides[0]!)); }, "the copy");
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await page.getByTestId("composer-input").fill("CF-25d waiting");
+    await page.getByTestId("send").click();
+    await until(async () => (await waiting(page)).length === 1, "the message waits");
+    await page.goto("about:blank");
+    await startHost();
+    // 31 days on, the page served by the Host: nothing wiped, what was kept stays (read in, not replaced), and the waiting message is sent.
+    await page.clock.install({ time: Date.now() + 31 * day });
+    await page.goto(`${origin}/#/c/${ids.main}`);
+    await page.getByTestId("user-message").first().waitFor();
+    await until(async () => JSON.stringify(await (await api(chatRead(ids.main))).json()).includes("CF-25d waiting"), "the waiting message sent", 20_000);
+    await until(async () => { await background(page); const copy = await storedCopy(page); return (copy?.reached ?? 0) > Date.now() + 30 * day && keeps(copy, chatRead(ids.sides[0]!)); }, "kept, with what was kept", 20_000);
+    expect([await wipedAt(page), await waiting(page)]).toEqual([0, []]);
+    // A copy kept before 2b-4 (no reach time of its own; what only a full copy keeps in it) counts from its newest read: an offline start 31 days after it wipes it.
+    const home = (url: URL) => url.origin === origin && url.pathname === "/";
+    const blank = (route: Route) => route.request().resourceType() === "document"
+      ? route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>blank</title>" }) : route.continue();
+    // From a blank page at the address (nothing of the app runs, so nothing writes meanwhile).
+    await page.route(home, blank);
+    await page.goto("about:blank");
+    await page.goto(`${origin}/`);
+    await forgetReach(page);
+    expect((await storedCopy(page))?.reached).toBeUndefined();
+    await page.unroute(home, blank);
+    stopHost();
+    await page.clock.setSystemTime(await page.evaluate(() => Date.now()) + 31 * day);
+    await page.goto("about:blank");
+    await page.goto(`${origin}/#/c/${ids.main}`);
+    await page.getByTestId("offline-no-copy").waitFor({ timeout: 15_000 });
+    expect(await storedCopy(page)).toBeNull();
+    await page.context().close();
+  });
+  // The gate off (0081's copy only): an offline start 31 days on opens the copy.
+  await gatesOff(["OPENOX_FULL_COPY"], () => offlineFixture(true, async ({ open, ids, stopHost }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}`, serviceWorkers: true });
+    await page.getByTestId("app-sidebar-title").waitFor();
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await until(async () => { await background(page); return !!(await storedCopy(page)); }, "the copy");
+    expect((await storedCopy(page))?.expires).toBeUndefined();
+    stopHost();
+    await page.clock.install({ time: Date.now() + 31 * day });
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start");
+    await page.getByTestId("user-message").first().waitFor({ timeout: 15_000 });
+    expect(await wipedAt(page)).toBe(0);
+    await page.context().close();
+  }));
+}, 180_000);

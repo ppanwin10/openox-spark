@@ -79,6 +79,7 @@ import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./co
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
 import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
+import { copyReached, fillCopy } from "./offline-copy";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
 import { combineCardItem, combineCardKey, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
@@ -1906,6 +1907,8 @@ function feedHeard(event: Event) {
   let data: { id?: unknown; conversationId?: unknown } = {};
   try { data = JSON.parse((event as MessageEvent).data) as typeof data; } catch {}
   copyChanged(event.type === "conversation" ? `conversation:${data.id}` : event.type === "commands" ? `commands:${data.conversationId}` : event.type, seq, match[1]);
+  // Decision 0107 (2b-4): and the Host was reached.
+  copyReached();
 }
 /** Decision 0105 (2b-3a): how the copy reads a kept read again in the background (not while the Host is away), and the number a read begun now has. */
 keepCurrent(() => feedNow ?? feedCursor, async path => {
@@ -1919,6 +1922,23 @@ keepCurrent(() => feedNow ?? feedCursor, async path => {
     return going ? "away" : "failed";
   }
 });
+/** Decision 0105 (2b-3b): what a full copy reads in that wasn't read here yet: every chat, newest first, with its run card, then the pages a person can open,
+ * at the addresses they read on opening (the Library and Space pages come with files, in 2c). */
+const fillPages = ["/api/review", "/api/review?summary=1", "/api/identity", "/api/todos", "/api/todos?summary=1", "/api/watches", "/api/watches?summary=1",
+  "/api/schedules", "/api/schedules?summary=1", "/api/goals", "/api/feed?limit=60&includeHidden=false", "/api/ideas?limit=60&includeHidden=false", "/api/skills",
+  "/api/connectors", "/api/settings/models", "/api/settings/usage?period=week", "/api/settings/usage?period=all", "/api/settings/usage?period=today",
+  "/api/voice-input", "/api/media/voices"];
+fillCopy(() => [...state.conversations.filter(chat => !chat.temporary).flatMap(chat => [`/api/conversations/${chat.id}`,
+  ...runCardOn() ? [`/api/conversations/${chat.id}/commands`] : []]), ...fillPages, ...state.settings?.features?.runLimits ? ["/api/run-limit"] : []], mayFill);
+/** Decision 0105 (2b-3b): whether this device fills its copy now: the iPhone app on Wi-Fi or while charging, as it says (build 23; an earlier one doesn't); the
+ * Mac app, and a browser on a computer (a mouse or trackpad) unless it asks to save data; never a phone's browser, which can't tell its network, nor the
+ * Host's own computer, which reads it where it is. */
+async function mayFill() {
+  if (state.deviceID === "local-host") return false;
+  const shell = nativeShell();
+  if (shell) return shell.platform === "macos" || (await shell.network?.().catch(() => null))?.fill === true;
+  return matchMedia("(hover: hover) and (pointer: fine)").matches && (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData !== true;
+}
 /** Decision 0105 (2a): reads the Host didn't answer since what the number vouches for began to be read, each read again by its own loader where the page
  * knows one (those a drop makes by itself); any other means `refresh()`. */
 const missedReloads: [RegExp, () => void][] = [
@@ -1971,6 +1991,8 @@ function connectEvents() {
     const changed = feed?.changed && feedCursor?.log === feed.log && missed ? feed.changed : undefined;
     // Decision 0081: the Host answers again: the live workspace replaces the copy.
     if (offlineStart()) { goLive(); return; }
+    // Decision 0107 (2b-4): the copy's reach time moves on.
+    copyReached();
     // Decision 0105 (2b-3a): the copy catches up from its own oldest number (the page's stays its own).
     if (feed) {
       feedNow = { log: feed.log, seq: feed.seq };
@@ -5721,6 +5743,7 @@ async function start() {
   const previewing = (savedOpening || !offlineShell()) && !localWorkspaceGrant && !linkedCode && !onPhone() && (!savedOpening || buildNamed()) && await previewCopy();
   // The saved page with nothing to show from: the app opens the Host as before.
   if (savedOpening && !previewing) { nativeShell()?.openingFailed?.(); return; }
+  // Decision 0107 (2b-4): a copy 30 days without the Host isn't shown (opening from it checked); a page the Host itself served has just reached it.
   // From the first moment, the Host is known to be away: what fails while the copy loads stays quiet.
   if (offlineStart()) monitor.startedAway();
   const local = localWorkspaceGrant;

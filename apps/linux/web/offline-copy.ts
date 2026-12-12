@@ -8,15 +8,21 @@ import { useCopy } from "./client";
 
 /** A kept read: when it was read, and its answer once read back or recorded (`id`, `bytes`: where and how big it's stored). */
 type Entry = { at: number; body?: unknown; id?: string; bytes?: number; /** Kept by a full copy's rules (0107), not 0081's. */ full?: true;
-  /** Decision 0105 (2b-3a): the change number the page had heard when it was read, in `numbersLog`. */ n?: number };
+  /** Decision 0105 (2b-3a): the change number the page had heard when it was read, in `numbersLog`. */ n?: number;
+  /** Decision 0105 (2b-3b): read in by filling and not opened here since (over the cap, these go first, the oldest chats first), and a chat's own last activity. */
+  filled?: true; activity?: number };
 /** Decision 0081's copy as one record, before 0105's step 2: read once, then moved to the store below. */
 type Saved = { version: 1; savedAt: number; entries: [string, { at: number; body: unknown }][]; avatar?: string };
+/** What the index keeps of a read (decision 0105, step 2). */
+type Meta = { id: string; at: number; bytes: number; full?: 1; n?: number; filled?: 1; act?: number };
 /** Decision 0105, step 2 (2b-1): each kept read is sealed on its own, under a random ID, so a write seals only what changed; this index, sealed too, says
  * which is where, how big and when it was read. Nothing about a read, not even its path, is stored in the clear. A copy read back holds its index and what
  * the page has asked for in memory; the rest is read from storage when asked for. */
-type Index = { version: 3; savedAt: number; entries: [string, { id: string; at: number; bytes: number; full?: 1; n?: number }][]; avatar?: string;
+type Index = { version: 3; savedAt: number; entries: [string, Meta][]; avatar?: string;
   /** Decision 0105 (2b-3a): the change log the reads' numbers are from. */ log?: string;
-  /** Decision 0107 (2b-2b): the workspace it's of (see `workspaceOf`), so a tab adds another's reads only to a copy of its own workspace. */ workspace?: string };
+  /** Decision 0107 (2b-2b): the workspace it's of (see `workspaceOf`), so a tab adds another's reads only to a copy of its own workspace. */ workspace?: string;
+  /** Decision 0107 (2b-4): when a page last reached the Host, and that it was written with the Host's full copy on, so it goes after 30 days without. */
+  reached?: number; expires?: 1 };
 type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
 type Box = Sealed & { at: number; bytes?: number };
 
@@ -37,7 +43,9 @@ const neverKept = [/^\/api\/(?:devices|passwords|secrets|data-controls|browser-d
 const chatView = /^\/api\/conversations\/\d+$/;
 /** Small reads a start needs (and the Main chat's id, which pruning keeps): held in memory, never only in storage. */
 const held = /^\/api\/(?:session|settings|conversations\/main)$/;
-const base = { chats: 20, messages: 200, others: 40, bytes: 200 * 1024 * 1024, avatar: 512 * 1024, every: 30_000 };
+const base = { chats: 20, messages: 200, others: 40, bytes: 200 * 1024 * 1024, avatar: 512 * 1024, every: 30_000,
+  /** Decision 0105 (2b-3b): how long filling waits before asking again whether this device fills now, and how much it reads in before it writes. */
+  again: 60_000, step: 4 * 1024 * 1024 };
 /** A full copy has no limit of chats, messages or other reads; for everything but files, 1 GB in the apps and 0081's 200 MB in a browser (2b-2b). */
 const fullBase = { ...base, chats: Infinity, messages: Infinity, others: Infinity, bytes: 1024 * 1024 * 1024 };
 const fullBrowser = { ...fullBase, bytes: base.bytes };
@@ -80,6 +88,20 @@ let numbersLog: string | undefined;
 const old = new Map<string, { seq: number; at: number }>();
 type ChangeNumber = { log: string; seq: number };
 let current: { now(): ChangeNumber | undefined; read(path: string): Promise<"ok" | "gone" | "away" | "failed"> } | undefined;
+/** Decision 0105 (2b-3b): with a full copy and the change log, what wasn't read here yet is read in: the page's list in order (every chat, then the pages a
+ * person can open), and the items kept lists name (each memory suggestion, each watch); `may`: whether this device fills now. */
+let filling: { list(): string[]; may(): Promise<boolean> } | undefined;
+const fillItems = new Set<string>();
+/** Read in since the page started (or found gone, or failed): not read in again till it starts again. */
+const fillTried = new Set<string>();
+/** Paths read in the background now (filling, and reading old ones again), and the changes heard meanwhile for one filling reads in (it isn't kept yet, so
+ * nothing marks it): it's marked once kept. (Whether a read is the page's own or the copy's goes with the read itself: `record`'s `background`.) */
+const reading = new Set<string>();
+const lateMarks = new Map<string, number>();
+/** `fillReady`: the start's reads and the copy's catch-up are done. `fillBytes`: what's been read in since the last write. */
+let fillReady = false, heardReady = false, fillBytes = 0, fillTimer: ReturnType<typeof setTimeout> | undefined;
+/** Decision 0107 (2b-4): when this page last reached the Host, and the latest time the stored copy knows. */
+let reachedAt: number | undefined, knownReached: number | undefined;
 /** `recorded`: something was read from the Host since this page started (a copy only read back is not). */
 let offline = false, dirty = false, recorded = false, timer: ReturnType<typeof setTimeout> | undefined, lastSave = 0;
 /** Counts wipes: a save that began before one is undone, not kept. */
@@ -162,8 +184,11 @@ export const copyOn = () => gate === true && possible();
 /** The agent's identity keeps its name and picture only, not its identity document (0081 point 1). */
 const reduced = (path: string, body: unknown) => path === "/api/identity" && body && typeof body === "object"
   ? { ...body as object, soul: { path: "SOUL.md", exists: false, text: null, revision: "missing" } } : body;
-function record(path: string, body: unknown, at?: ChangeNumber) {
-  if (offline || gate === false || neverKept.some(pattern => pattern.test(path))) return;
+function record(path: string, body: unknown, at?: ChangeNumber, background = false) {
+  if (offline || gate === false) return;
+  // Decision 0107 (2b-4): the Host answered.
+  reachedAt = Date.now();
+  if (neverKept.some(pattern => pattern.test(path))) return;
   // The session carries its own number (2b-3a), and says which log numbers are from: what was read after it is at least that current.
   const own = path === "/api/session" ? (body as { changes?: ChangeNumber } | null)?.changes : undefined;
   if (own && typeof own.log === "string" && Number.isSafeInteger(own.seq)) { if (own.log !== numbersLog) switchLog(own.log); at = own; }
@@ -189,14 +214,34 @@ function record(path: string, body: unknown, at?: ChangeNumber) {
   const blocks = (body as { blocks?: unknown[] } | null)?.blocks;
   const marks = full && (fullRead || path === "/api/identity" || chatView.test(path) && Array.isArray(blocks) && blocks.length > base.messages);
   if (path === "/api/conversations") pruneChats(body);
+  if (full) noteItems(path, body);
   // Newest last: the map's order is the order things were read. A read kept before keeps its place in storage (the answer there till the next write).
   entries.delete(path);
-  entries.set(path, { at: Date.now(), body, ...previous?.id ? { id: previous.id, bytes: previous.bytes } : {}, ...marks ? { full: true as const } : {}, ...n === undefined ? {} : { n } });
+  // What filling read in stays so until the page itself reads it; reading it again in the background doesn't change that (2b-3b).
+  const filled = background ? previous ? previous.filled : true as const : undefined, activity = chatView.test(path) ? activityOf(body) : undefined;
+  entries.set(path, { at: Date.now(), body, ...previous?.id ? { id: previous.id, bytes: previous.bytes } : {}, ...marks ? { full: true as const } : {}, ...n === undefined ? {} : { n },
+    ...filled ? { filled } : {}, ...activity === undefined ? {} : { activity } });
   // Read after the change that made it old: current. Begun before it: still old (2b-3a).
   if (n !== undefined && n >= (old.get(path)?.seq ?? Infinity)) old.delete(path);
   changed.add(path);
   recorded = true;
   if (gate) schedule();
+  // A chat, a suggestion or a watch that wasn't there is read in too (2b-3b).
+  if (fillReady && /^\/api\/(?:conversations|review|watches)$/.test(path)) rereadSoon();
+}
+/** A chat's own last activity (or when it began), from its view. */
+function activityOf(body: unknown) {
+  const summary = (body as { summary?: { lastActivity?: unknown; createdAt?: unknown } } | null)?.summary, value = summary?.lastActivity ?? summary?.createdAt;
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+/** Decision 0105 (2b-3b): what a kept list names that a person can open on its own (each memory suggestion, each watch), read in after the page's list. */
+function noteItems(path: string, body: unknown) {
+  const items = path === "/api/review" ? (body as { candidates?: { id?: unknown }[] } | null)?.candidates
+    : path === "/api/watches" ? (body as { watches?: { id?: unknown }[] } | null)?.watches : undefined;
+  if (!Array.isArray(items)) return;
+  const prefix = `${path}/`;
+  for (const item of [...fillItems]) if (item.startsWith(prefix)) fillItems.delete(item);
+  for (const item of items) if (typeof item?.id === "string" && item.id) fillItems.add(prefix + encodeURIComponent(item.id));
 }
 /** Chats deleted on another device: once the Host's list is read (whole, under its 500), chats it no longer has go, the Main chat aside. */
 function pruneChats(body: unknown) {
@@ -223,7 +268,11 @@ function schedule() {
   timer = setTimeout(() => { timer = undefined; void persist(); }, Math.max(2_000, lastSave + limits().every - Date.now()));
 }
 addEventListener("pagehide", () => { if (dirty) void persist(); });
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && dirty) void persist(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden" && dirty) void persist();
+  // Filling waits while the page is hidden (2b-3b).
+  if (document.visibilityState === "visible" && fillReady) rereadSoon();
+});
 
 /** A chat keeps its newest messages. */
 function newest(body: unknown) {
@@ -243,8 +292,10 @@ function trimmed(): [string, Entry][] {
   const rest = [...entries].filter(([path]) => !chatView.test(path) && !/^\/api\/(?:session|settings|conversations(?:\/main)?)$/.test(path));
   for (const [path] of rest.slice(0, Math.max(0, rest.length - others))) drop(path);
   let total = [...entries.values()].reduce((sum, entry) => sum + (entry.bytes ?? 0), 0);
+  // Over the cap, chats filling read in (and not opened here since) go first, the oldest chats first; then the chats read least recently (2b-3b).
+  const order = (a: Entry, b: Entry) => (a.filled ? 0 : 1) - (b.filled ? 0 : 1) || (a.filled && b.filled ? (a.activity ?? a.at) - (b.activity ?? b.at) : a.at - b.at);
   while (total > bytes) {
-    const oldest = [...entries].filter(([path]) => chatView.test(path)).sort((a, b) => a[1].at - b[1].at)[0];
+    const oldest = [...entries].filter(([path]) => chatView.test(path)).sort((a, b) => order(a[1], b[1]))[0];
     if (!oldest) break;
     drop(oldest[0]);
     total -= oldest[1].bytes ?? 0;
@@ -292,10 +343,12 @@ async function write() {
       const at = Date.now();
       listed = [];
       for (const [path, entry] of trimmed()) if (entry.id) listed.push([path, { id: entry.id, at: entry.at, bytes: entry.bytes ?? 0, ...entry.full ? { full: 1 as const } : {},
-        ...entry.n === undefined ? {} : { n: entry.n } }]);
+        ...entry.n === undefined ? {} : { n: entry.n }, ...entry.filled ? { filled: 1 as const } : {}, ...entry.activity === undefined ? {} : { act: entry.activity } }]);
       const ids = new Set(listed.map(([, meta]) => meta.id));
+      // Decision 0107 (2b-4): the latest time a page reached the Host, and that the copy goes after 30 days without (the Host's full copy on).
+      const reached = Math.max(reachedAt ?? 0, knownReached ?? 0) || undefined;
       const index = await seal(key, JSON.stringify({ version: 3, savedAt: at, entries: listed, ...avatar ? { avatar } : {}, ...workspace === undefined ? {} : { workspace },
-        ...numbersLog === undefined ? {} : { log: numbersLog } } satisfies Index));
+        ...numbersLog === undefined ? {} : { log: numbersLog }, ...reached === undefined ? {} : { reached }, ...offer.offered ? { expires: 1 as const } : {} } satisfies Index));
       const bytes = listed.reduce((sum, [, meta]) => sum + meta.bytes, index.data.byteLength);
       // One transaction: the new reads, the index, and nothing it doesn't list (a page writes what it holds, as 0081's single record did). A read it lists
       // that's no longer stored (another tab's write let go of it) means nothing is written this time.
@@ -311,14 +364,16 @@ async function write() {
           data.delete("copy");
         };
       });
-      return { at, bytes };
+      return { at, bytes, reached };
     }));
     // Wiped while this was written (signed out, or cleared in another tab): what it wrote goes too.
     if (run !== generation) { await removeCopy(lastWipeStopped); return; }
     for (const [, meta] of listed) seen.add(version(meta));
     // A full copy keeps everything: what's written is let go from memory (the page holds what it uses) and read from storage when asked for.
     if (full) for (const [path, entry] of stored) if (entries.get(path) === entry && !held.test(path)) entry.body = undefined;
-    saved = result;
+    saved = { at: result.at, bytes: result.bytes };
+    knownReached = result.reached;
+    fillBytes = 0;
     localStorage.setItem(marker, "1");
     native()?.offlineCopy?.(true);
   } catch {
@@ -340,6 +395,7 @@ async function addOthers(db: IDBDatabase, key: CryptoKey, fresh: Set<string>) {
   if (!box || workspace === undefined) return;
   const index = JSON.parse(await unseal(key, box)) as Index;
   if (index.version !== 3 || index.workspace !== workspace) return;
+  if (index.reached !== undefined) knownReached = Math.max(knownReached ?? 0, index.reached);
   let added = false;
   for (const [path, meta] of index.entries) {
     if (seen.has(version(meta))) continue;
@@ -352,7 +408,7 @@ async function addOthers(db: IDBDatabase, key: CryptoKey, fresh: Set<string>) {
     // The stored answer is the newer (or this page has none, or no longer holds its own): kept as a place to read from. A start's own reads stay in memory as
     // this page read them.
     fresh.delete(path);
-    entries.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...held.test(path) && entry?.body !== undefined ? { body: entry.body } : {}, ...meta.full ? { full: true as const } : {},
+    entries.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...held.test(path) && entry?.body !== undefined ? { body: entry.body } : {}, ...meta.full ? { full: true as const } : {}, ...fillMarks(meta),
       ...numberOf(meta, index.log) });
     added = true;
   }
@@ -363,6 +419,8 @@ async function addOthers(db: IDBDatabase, key: CryptoKey, fresh: Set<string>) {
   for (const [path, entry] of sorted) entries.set(path, entry);
 }
 
+/** Decision 0105 (2b-3b): what filling read in, and a chat's own activity, from a stored index. */
+const fillMarks = (meta: Meta) => ({ ...meta.filled ? { filled: true as const } : {}, ...meta.act === undefined ? {} : { activity: meta.act } });
 /** Decision 0105 (2b-3a): a kept read's number from a stored index, when it's from this copy's log (or the copy has none yet). */
 function numberOf(meta: { n?: number }, log: string | undefined) {
   if (log !== undefined && numbersLog === undefined) numbersLog = log;
@@ -409,6 +467,8 @@ export function copyChanged(key: string, seq: number, log: string) {
   const paths = covered(key);
   if (!paths.length) return;
   for (const [path, entry] of entries) if ((entry.n === undefined || entry.n < seq) && paths.some(pattern => pattern.test(path))) mark(path, seq);
+  // Being read in by filling (not kept yet, so nothing above marks it): marked once it's kept (2b-3b).
+  for (const path of reading) if (!entries.has(path) && paths.some(pattern => pattern.test(path))) lateMarks.set(path, Math.max(lateMarks.get(path) ?? 0, seq));
   rereadSoon();
 }
 /** The oldest number among the kept reads (reads without one are read again anyway). */
@@ -423,6 +483,7 @@ type CatchUp = { log: string; seq: number; changed?: [string, number][]; reload?
  * What changed is read again; the reads it shows unchanged take its number, so the next catch-up asks from there; reads without a number are read again once.
  * A copy the log can't vouch for (another log, too old) is read again whole, oldest first. */
 export async function copyCatchUp(feed: ChangeNumber, changes: (since: ChangeNumber) => Promise<CatchUp | undefined>) {
+  heardReady = true;
   if (merging) await merging;
   if (!full || !current || offline) return;
   if (numbersLog === undefined) numbersLog = feed.log;
@@ -440,15 +501,75 @@ export async function copyCatchUp(feed: ChangeNumber, changes: (since: ChangeNum
     for (const [path, entry] of entries) if (entry.n !== undefined && entry.n < answer!.seq && !old.has(path)) { entry.n = answer!.seq; moved = true; }
     if (moved) schedule();
   }
+  // What wasn't read here yet is read in once what changed has been (2b-3b).
+  fillReady = true;
   rereadSoon();
 }
-/** The Host answers again (or the copy stopped showing in its place): old reads are read again. */
-export function resumeCopyRereads() { if (old.size) rereadSoon(); }
-let rereadTimer: ReturnType<typeof setTimeout> | undefined, rereading = false;
-/** Marks settle 2 s: a chat that keeps changing is read again once it has stopped, and a timer already set isn't put off by more marks. */
+/** The Host answers again (or the copy stopped showing in its place): old reads are read again, and what wasn't read yet is read in. */
+export function resumeCopyRereads() { if (old.size || fillReady) rereadSoon(); }
+/** Decision 0105 (2b-3b): what a full copy reads in that wasn't read here (`list`, in order), and whether this device fills now (`may`). */
+export function fillCopy(list: () => string[], may: () => Promise<boolean>) { filling = { list, may }; }
+/** Decision 0107 (2b-4): the Host answered without a read (a stream up, a change heard): the copy's reach time moves on, written at least each hour. */
+export function copyReached() {
+  if (offline || gate !== true) return;
+  reachedAt = Date.now();
+  if (offer.offered && localStorage.getItem(marker) === "1" && reachedAt - (knownReached ?? 0) > 3_600_000) schedule();
+}
+const keeps = (path: string) => !neverKept.some(pattern => pattern.test(path))
+  && (allowed.some(pattern => pattern.test(path)) || full && fullOnly.some(pattern => pattern.test(path)));
+/** What wasn't read here yet, in order: the page's list (every chat, then the pages), then what kept lists name. */
+function toFill() {
+  const paths: string[] = [];
+  for (const path of [...filling?.list() ?? [], ...fillItems]) if (!entries.has(path) && !fillTried.has(path) && keeps(path) && !temporaryChats.has(path)) paths.push(path);
+  return paths;
+}
+/** Asked again in a while, when this device doesn't fill now. */
+function fillLater() {
+  if (fillTimer !== undefined) return;
+  fillTimer = setTimeout(() => { fillTimer = undefined; if (fillReady) rereadSoon(0); }, limits().again);
+}
+/** Reads in the next two not read here yet: false when there's nothing to read in now (nothing left, over 80% of the cap, hidden, or this device doesn't fill
+ * now). After each 4 MB read in, the copy is written before more is read, so what's written is let go; a write that fails stops filling for a while. */
+async function fillNext() {
+  if (!filling || !full || !fillReady || !possible() || document.visibilityState !== "visible") return false;
+  const stored = [...entries.values()].reduce((sum, entry) => sum + (entry.bytes ?? 0), 0);
+  if (stored + fillBytes >= limits().bytes * 0.8) return false;
+  const next = toFill().slice(0, 2);
+  if (!next.length) return false;
+  // What's read in but not written (a write failed): written first, and nothing more is read in until it is.
+  if (fillBytes >= limits().step) { await persist(); if (fillBytes >= limits().step) { fillLater(); return false; } }
+  if (!await filling.may().catch(() => false)) { fillLater(); return false; }
+  // A change heard meanwhile is read first; the page may have gone offline or stopped keeping a full copy.
+  if (old.size) return true;
+  if (!current || offline || preview || gate !== true || !full) return false;
+  for (const path of next) reading.add(path);
+  let results: Awaited<ReturnType<NonNullable<typeof current>["read"]>>[];
+  try { results = await Promise.all(next.map(path => current!.read(path))); }
+  finally { for (const path of next) reading.delete(path); }
+  for (const [index, path] of next.entries()) {
+    const late = lateMarks.get(path);
+    lateMarks.delete(path);
+    // The Host can't be reached: read in once it answers again.
+    if (results[index] === "away") continue;
+    fillTried.add(path);
+    if (results[index] === "gone") forget(path);
+    const kept = results[index] === "ok" ? entries.get(path) : undefined;
+    if (!kept) continue;
+    if (kept.body !== undefined) fillBytes += JSON.stringify(kept.body).length;
+    // Changed while it was read in: read again, as any kept read a change makes old.
+    if (late !== undefined && (kept.n === undefined || kept.n < late)) mark(path, late);
+  }
+  if (results.includes("away")) return false;
+  // Written (which lets go of what's read in, and counts from zero again); a write that fails leaves the count, so filling stops for a while.
+  if (fillBytes >= limits().step) { await persist(); if (fillBytes >= limits().step) { fillLater(); return false; } }
+  return true;
+}
+let rereadTimer: ReturnType<typeof setTimeout> | undefined, rereading = false, rereadAgain = false;
+/** Marks settle 2 s: a chat that keeps changing is read again once it has stopped, and a timer already set isn't put off by more marks. One that comes due
+ * during a pass runs again once the pass ends. */
 function rereadSoon(wait = 2_000) {
   if (rereadTimer !== undefined) return;
-  rereadTimer = setTimeout(() => { rereadTimer = undefined; void rereadOld(); }, Math.max(0, wait));
+  rereadTimer = setTimeout(() => { rereadTimer = undefined; if (rereading) rereadAgain = true; else void rereadOld(); }, Math.max(0, wait));
 }
 /** Two at a time, chats first and the oldest numbers first (so a pass cut short still moves the copy on), whether or not they're on screen; only while the
  * Host answers (not offline, nor while the copy shows in its place). */
@@ -460,10 +581,16 @@ async function rereadOld() {
       if (!current || offline || preview || gate !== true) return;
       for (const path of [...old.keys()]) if (!entries.has(path)) old.delete(path);
       const now = Date.now(), settled = [...old].filter(([, marked]) => now - marked.at >= 2_000).map(([path]) => path);
-      if (!settled.length) { if (old.size) rereadSoon(2_000 - (now - Math.min(...[...old.values()].map(marked => marked.at)))); return; }
+      if (!settled.length) {
+        if (old.size) { rereadSoon(2_000 - (now - Math.min(...[...old.values()].map(marked => marked.at)))); return; }
+        // Nothing changed is waiting: what wasn't read here yet is read in (2b-3b).
+        if (await fillNext()) continue;
+        return;
+      }
       const rank = (path: string) => 2 * (entries.get(path)?.n ?? -1) + (chatView.test(path) ? 0 : 1);
       const next = settled.sort((a, b) => rank(a) - rank(b)).slice(0, 2), marks = next.map(path => old.get(path));
-      const results = await Promise.all(next.map(path => current!.read(path)));
+      for (const path of next) reading.add(path);
+      const results = await Promise.all(next.map(path => current!.read(path))).finally(() => { for (const path of next) reading.delete(path); });
       for (const [index, path] of next.entries()) {
         // The Host can't be reached: it stays old, read once it answers again.
         if (results[index] === "away") continue;
@@ -477,7 +604,10 @@ async function rereadOld() {
       }
       if (results.includes("away")) return;
     }
-  } finally { rereading = false; }
+  } finally {
+    rereading = false;
+    if (rereadAgain) { rereadAgain = false; rereadSoon(0); }
+  }
 }
 
 /** The Host's gate, from its settings. Off, nothing is kept, and a copy kept before is deleted (files `held` in message boxes stay). */
@@ -520,11 +650,14 @@ function setFullCopy(on: boolean) {
   if (!on) old.clear();
   if (on && !merged && !offline && possible() && localStorage.getItem(marker) === "1") merging = mergeStored().finally(() => { merging = undefined; });
   if (gate && (recorded || merged)) schedule();
+  // Turned on once the Host has answered with the change log (a browser that says yes): what wasn't read here yet is read in (2b-3b).
+  if (on && heardReady && !offline) { fillReady = true; rereadSoon(); }
 }
 /** What's stored, read in behind what this page has read since it started (which is newer): kept places, not answers (each is read when asked for). */
 async function mergeStored() {
   try {
-    const stored = await readStored();
+    // The Host has answered this page, so the copy is read in whatever its age (2b-4).
+    const stored = await readStored(false);
     if (!full || merged) return;
     // Only this workspace's copy is read in: one of another (reset while this device was closed, another profile or Host) is replaced by the first write,
     // as before. This page's settings were read just before.
@@ -536,7 +669,7 @@ async function mergeStored() {
       const entry = entries.get(path);
       // The answers read with the index (a start's, the chats list, the chat it opens on) come with it: pruning needs the Main chat's.
       const body = stored.bodies.get(path);
-      if (!entry) older.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...body === undefined ? {} : { body }, ...meta.full ? { full: true as const } : {}, ...numberOf(meta, stored.index.log) });
+      if (!entry) older.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...body === undefined ? {} : { body }, ...meta.full ? { full: true as const } : {}, ...fillMarks(meta), ...numberOf(meta, stored.index.log) });
       // Read again here: its answer is newer, in the same place in storage.
       else if (!entry.id) { entry.id = meta.id; entry.bytes = meta.bytes; }
     } else if (stored?.legacy) for (const [path, entry] of stored.legacy.entries) if (!entries.has(path)) { older.set(path, { at: entry.at, body: entry.body }); changed.add(path); }
@@ -544,6 +677,7 @@ async function mergeStored() {
     entries.clear();
     for (const [path, entry] of [...older, ...newer]) entries.set(path, entry);
     if (stored?.index && !avatar) avatar = stored.index.avatar;
+    if (stored?.index?.reached !== undefined) knownReached = Math.max(knownReached ?? 0, stored.index.reached);
     merged = true;
     // Chats deleted on another device: the chats list read here (or the stored one, until this page reads it) leaves out what's no longer there.
     const list = entries.get("/api/conversations")?.body;
@@ -551,7 +685,14 @@ async function mergeStored() {
   } catch {}
 }
 
-type Stored = { index?: Index; legacy?: Saved; bodies: Map<string, unknown>; bytes: number };
+type Stored = { index?: Index; legacy?: Saved; bodies: Map<string, unknown>; bytes: number; /** 2b-4: gone 30 days without the Host. */ expired?: true };
+/** Decision 0107 (0105, step 2, 2b-4): a copy kept with the Host's full copy on (one from before 2b-4: holding what only a full copy keeps) that hasn't reached
+ * the Host for 30 days (one from before: since its newest read). */
+const expiry = 30 * 24 * 60 * 60 * 1000;
+function expired(index: Index) {
+  const last = index.reached ?? index.entries.reduce((latest, [, meta]) => Math.max(latest, meta.at), 0);
+  return (index.expires === 1 || index.entries.some(([, meta]) => meta.full === 1)) && last > 0 && Date.now() - last > expiry;
+}
 /** The reads a start needs, and what it opens on: the chats list and the chat its address names, or else the Main chat. Read with the index, so the page
  * shows them at once, as when the whole copy was read (decision 0105, 1b). */
 function startReads(bodies: Map<string, unknown>) {
@@ -559,8 +700,9 @@ function startReads(bodies: Map<string, unknown>) {
   return ["/api/conversations", named ? `/api/conversations/${named}` : typeof main === "number" ? `/api/conversations/${main}` : ""].filter(Boolean);
 }
 /** The copy as stored, decrypted in memory only: its index, with the answers to the reads a start needs (the rest are read back when asked for), or
- * 0081's single record from before, whole (moved to the new store by this page's next write). */
-async function readStored(): Promise<Stored | undefined> {
+ * 0081's single record from before, whole (moved to the new store by this page's next write). `fresh`: a copy past 30 days without the Host is only said to
+ * be so (2b-4); a page the Host has answered reads it in all the same. */
+async function readStored(fresh = true): Promise<Stored | undefined> {
   return await withDatabase(async db => {
     const key = await cryptoKey(db, false);
     if (!key) return undefined;
@@ -568,6 +710,8 @@ async function readStored(): Promise<Stored | undefined> {
     if (box) {
       const index = JSON.parse(await unseal(key, box)) as Index, bodies = new Map<string, unknown>();
       if (index.version !== 3) return undefined;
+      // Nothing of a copy gone 30 days without the Host is read (2b-4).
+      if (fresh && expired(index)) return { expired: true, bodies, bytes: 0 } satisfies Stored;
       // Several reads in one transaction, then decrypted together.
       const read = async (paths: string[]) => {
         const records = await new Promise<(Sealed | undefined)[]>((resolve, reject) => {
@@ -598,9 +742,10 @@ function load(stored: Stored) {
     for (const [path, meta] of stored.index.entries) {
       const body = stored.bodies.get(path);
       seen.add(version(meta));
-      entries.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...body === undefined ? {} : { body }, ...meta.full ? { full: true as const } : {}, ...numberOf(meta, stored.index.log) });
+      entries.set(path, { at: meta.at, id: meta.id, bytes: meta.bytes, ...body === undefined ? {} : { body }, ...meta.full ? { full: true as const } : {}, ...fillMarks(meta), ...numberOf(meta, stored.index.log) });
     }
     avatar = stored.index.avatar;
+    knownReached = stored.index.reached;
     saved = { at: stored.index.savedAt, bytes: stored.bytes };
   } else if (stored.legacy) {
     // Moved over: the next write seals each read on its own, and deletes the single record.
@@ -638,6 +783,7 @@ export async function openCopy() {
   try {
     const stored = await readStored();
     if (!stored) return false;
+    if (stored.expired) { await expire(); return false; }
     load(stored);
     return entries.get("/api/session")?.body !== undefined && entries.get("/api/settings")?.body !== undefined;
   } catch { return false; }
@@ -662,6 +808,8 @@ export async function previewCopy() {
   try {
     // A copy that takes longer than this to read isn't faster than the Host.
     const stored = await Promise.race([readStored(), new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 1_500))]);
+    // Past 30 days without the Host (2b-4): not shown. It goes only if the Host can't be reached (an offline start); one that answers has reached it.
+    if (stored?.expired) return false;
     const settings = stored?.bodies.get("/api/settings") as { features?: { fastOpen?: boolean } } | undefined;
     if (!stored || stored.bodies.get("/api/session") === undefined || settings?.features?.fastOpen !== true) return false;
     load(stored);
@@ -687,6 +835,15 @@ function forgetAll(stop: boolean) {
   changed.clear();
   seen.clear();
   forgetNumbers(!stop);
+  // Filling starts again with the next catch-up (2b-3b); the copy's reach time goes with it (2b-4).
+  fillItems.clear();
+  fillTried.clear();
+  lateMarks.clear();
+  fillReady = false;
+  fillBytes = 0;
+  clearTimeout(fillTimer);
+  fillTimer = undefined;
+  knownReached = undefined;
   merged = false;
   avatar = undefined;
   saved = null;
@@ -738,13 +895,25 @@ export async function wipeCopy({ stop = false, off = false, held = [] as string[
   if (!off) localStorage.setItem(wiped, JSON.stringify({ at: Date.now(), stop }));
   native()?.offlineCopy?.(false);
   if (!stop) { await removeCopy(false, off, held); return; }
+  await removeEverything();
+}
+/** The copy, the messages waiting to be sent and what was being written offline, and the files of waiting messages (the app's too). */
+async function removeEverything() {
   localStorage.removeItem(marker);
   for (const key of Object.keys(localStorage)) if (key.startsWith("ox.queue.") || key === "ox.live-carry") localStorage.removeItem(key);
   // The database goes before anything is waited for, so a page that reloads at once (a reset) has it deleted all the same.
   const deleted = deleteDatabase();
-  // The files of waiting messages go too; the apps keep theirs.
   for (const file of await native()?.kept?.().catch(() => []) ?? []) void native()?.discard?.(file.id);
   await deleted;
+}
+/** Decision 0107 (0105, step 2, 2b-4): a copy gone 30 days without the Host goes whole, as at a sign-out, before anything is shown; the browser's answer stays,
+ * and the page goes on as a device without one (keeping what it reads from then on). */
+async function expire() {
+  forgetAll(false);
+  knownReached = undefined;
+  localStorage.setItem(wiped, JSON.stringify({ at: Date.now(), stop: false }));
+  native()?.offlineCopy?.(false);
+  await removeEverything();
 }
 // Another tab wiped it (signed out, or cleared it in Data controls): this one lets go of what it holds too.
 window.addEventListener("storage", (event: StorageEvent) => {
