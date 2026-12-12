@@ -692,7 +692,8 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
           return { ...reading.changes, ...committed ? { committed } : {} };
         }))).filter((item): item is FolderChanges => !!item);
         if (log.repos(chat).length && !folders.length) throw new HTTPError(404, "These folders aren't shared any more");
-        return { now: Date.now(), folders };
+        // Decision 0112 §2: a share's root that is no repository says nothing once a repository is shown (a model's first `git status` at the root); alone it explains an empty sheet, and one that could not be read keeps its Try again.
+        return { now: Date.now(), folders: folders.some(item => item.git) ? folders.filter(item => item.git || item.inside !== undefined || item.error !== undefined) : folders };
       }
       const known = log.folders(chat);
       const folders = (await Promise.all(known.map(item => read(item.id, item.path).catch(() => undefined)))).filter((item): item is Reading => !!item).map(item => item.changes);

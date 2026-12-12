@@ -6,19 +6,19 @@ import { keepFocus } from "./capabilities";
 import type { Settings } from "./settings";
 
 type Policy = "allow" | "ask" | "block";
-type Group = "connectors" | "websites" | "spaces" | "scheduledTasks" | "protocols" | "computer" | "conversations";
+type Group = "connectors" | "websites" | "spaces" | "scheduledTasks" | "protocols" | "computer" | "coding" | "conversations";
 type Action = { id: string; label: string; group: "read" | "write" | "background"; available: boolean; reason?: string; policy: Policy | null; effective: Policy; scope: string };
 type ObjectRow = { id: string; name: string; actions: Action[]; available: boolean; custom: boolean; reason?: string; enabled?: boolean };
 type Snapshot = { available: boolean; revision: number; publicLookup?: boolean; defaults: { connectors: "some" | "ask"; web: "some" | "ask" };
-  advancedOverrides: boolean; groups: { id: Group; count: number }[]; objects: Record<Exclude<Group, "computer" | "conversations">, ObjectRow[]> & { computer?: ObjectRow[]; conversations?: ObjectRow[] };
+  advancedOverrides: boolean; groups: { id: Group; count: number }[]; objects: Record<Exclude<Group, "computer" | "coding" | "conversations">, ObjectRow[]> & { computer?: ObjectRow[]; coding?: ObjectRow[]; conversations?: ObjectRow[] };
   computerAbout?: { agent: string } };
 type Intent = { requestId: string; expectedRevision: number };
 type Proof = { requestId: string; revision: number; outcome: "committed" | "superseded" | "unconfirmed"; inputApplied?: boolean; replayed?: boolean };
 type Bridge = { live(): boolean; heading(title: string, sub: boolean): void; advanced(): void };
 // Decision 0093: Computer is only there when the Host sends it (OPENOX_COMPUTER_TRUST).
-// Decision 0104: Past chats is only there when the Host sends it (OPENOX_RECALL).
+// Decision 0104: Past chats is only there when the Host sends it (OPENOX_RECALL). Decision 0112: so is Coding (OPENOX_CODING_WORK).
 const groups: Record<Group, StringKey> = { connectors: "museConnectors", websites: "ppWebsites", spaces: "librarySpaces", scheduledTasks: "ppScheduledTasks", protocols: "ppProtocols",
-  computer: "ppComputer", conversations: "ppPastChats" };
+  computer: "ppComputer", coding: "ppCoding", conversations: "ppPastChats" };
 const protocolTitles: Record<string, StringKey> = { ssh: "ppSSH", smtp: "ppSMTP", imap: "ppIMAP", database: "ppDatabase", ftp: "ppFTP", dns: "ppDNS", tcp: "ppTCP", udp: "ppUDP" };
 const protocolBodies: Record<string, StringKey> = { ssh: "dpSSHBody", smtp: "dpSMTPBody", imap: "dpIMAPBody", database: "dpDatabaseBody", ftp: "dpFTPBody", dns: "ppDNSBoundary", tcp: "dpTCPBody", udp: "dpUDPBody" };
 const protocolIcons: Record<string, IconName> = { ssh: "code", smtp: "mail", imap: "mail", database: "file", ftp: "transfer", dns: "globe", tcp: "globe", udp: "globe" };
@@ -31,11 +31,13 @@ const validAction = (row: Action) => row && typeof row.id === "string" && typeof
   && typeof row.available === "boolean" && (row.policy === null || row.policy in titles) && row.effective in titles;
 const valid = (value: Snapshot) => value?.available === true && Number.isSafeInteger(value.revision) && value.revision >= 0
   && ["some", "ask"].includes(value.defaults?.connectors) && ["some", "ask"].includes(value.defaults?.web)
-  && Object.keys(groups).every(id => (id === "computer" || id === "conversations") && value.objects?.[id] === undefined
+  && Object.keys(groups).every(id => (id === "computer" || id === "coding" || id === "conversations") && value.objects?.[id] === undefined
     || Array.isArray(value.objects?.[id as Group]) && value.objects[id as Group]!.length <= 1001
     && value.objects[id as Group]!.every(row => row && typeof row.id === "string" && typeof row.name === "string"
       && (id === "protocols" ? row.id in protocolTitles && typeof row.available === "boolean" && typeof row.enabled === "boolean" : Array.isArray(row.actions) && row.actions.every(validAction))))
   && (value.objects.computer === undefined || value.objects.computer.some(row => row.id === "@computer")
+    && typeof value.computerAbout?.agent === "string")
+  && (value.objects.coding === undefined || value.objects.coding.some(row => row.id === "@coding")
     && typeof value.computerAbout?.agent === "string")
   && (value.objects.conversations === undefined || value.objects.conversations.some(row => row.id === "@conversations")
     && typeof value.computerAbout?.agent === "string");
@@ -210,6 +212,7 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
     }
     const rows = snapshot.objects[group] ?? [];
     if (group === "computer" && snapshot.computerAbout) return drawComputer(rows, snapshot.computerAbout);
+    if (group === "coding" && snapshot.computerAbout) return drawCoding(rows, snapshot.computerAbout);
     if (group === "conversations" && snapshot.computerAbout) return drawPastChats(rows, snapshot.computerAbout);
     if (group === "protocols") {
       bridge.heading(t("ppProtocols"), true);
@@ -260,6 +263,13 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
     frame(section("", ...selected.actions.map(action => steps ? policy(action) : policy(action, t("ppComputerUseApp", { app: selected.name })))),
       button(t("ppReset"), "permission-reset-object", () => void reset(`computer:${selected.id}`, name), "ghost danger"),
       note(steps ? t("ppComputerBoundary", { agent: about.agent }) : t("ppComputerAppBoundary", { agent: about.agent, app: selected.name })));
+  }
+  /** Decision 0112: the two actions of the shared folders (run a command, start a project); a page of its own, one level, as Past chats has. */
+  function drawCoding(rows: ObjectRow[], about: { agent: string }) {
+    bridge.heading(t("ppCoding"), true);
+    frame(section("", ...(rows.find(row => row.id === "@coding")?.actions ?? []).map(action => policy(action))),
+      button(t("ppReset"), "permission-reset-object", () => void reset("coding:@coding", t("ppCoding")), "ghost danger"),
+      note(t("ppCodingBoundary", { agent: about.agent })));
   }
   /** Decision 0104: the one action that lets the agent search past chats; a page of its own, one level, because there is one row. */
   function drawPastChats(rows: ObjectRow[], about: { agent: string }) {

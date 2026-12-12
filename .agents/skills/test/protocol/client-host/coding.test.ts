@@ -1134,3 +1134,213 @@ mac("CR-37 the Start a project card at 390, in English and Chinese, light and da
     expect(existsSync(join(home, "Project/clock"))).toBe(false);
   }, {}, undefined, true);
 }, 180_000);
+
+mac("CR-39 with OPENOX_START_WITHOUT_CARD a project is started with no card in a folder shared for editing; the person's own Ask rule asks as before and a Block rule refuses; without the gate it asks; a schedule's run and the relay are still refused (decision 0112 section 1)", async () => {
+  const startRow = async (f: Fixture) => (await f.json<any>("/api/permissions")).builtIn.actions.find((action: { id: string }) => action.id === "ox.code.start");
+  const rule = async (f: Fixture, policy: string | null) => expect((await f.api("/api/permissions", "PUT", { scope: "action", id: "ox.code.start", policy })).status).toBeLessThan(300);
+  await coding(async ({ f, home, cards, run }) => {
+    // No rule of the person's: no card at all, and Permissions says the default is Allow.
+    const { out } = await run(`out.s = ${start("clock")};`);
+    expect(cards).toHaveLength(0);
+    expect(out.s).toMatchObject({ cwd: "clock", branch: "ox/clock" });
+    expect(gitIn(join(home, "Project/clock"), "branch", "--show-current")).toBe("ox/clock");
+    expect(await startRow(f)).toMatchObject({ label: "Start a project in a shared folder", default: "allow" });
+    // The person's own Ask rule asks as before, with the same card and buttons.
+    await rule(f, "ask");
+    const asked = await run(`out.s = ${start("second")};`);
+    expect(cards.map(card => card.prompt.split("\n")[0])).toEqual(["Start a project"]);
+    expect(cards[0]!.options).toEqual(["Approve", "Approve for this task", "Always approve", "Deny"]);
+    expect(asked.out.s.cwd).toBe("second");
+    // A Block rule refuses, and nothing is made.
+    await rule(f, "block");
+    const blocked = await run(`out.s = ${start("third")};`);
+    expect(blocked.out.s.error).toBe("permission_denied");
+    expect(existsSync(join(home, "Project/third"))).toBe(false);
+    expect(cards).toHaveLength(1);
+  }, { OPENOX_START_WITHOUT_CARD: "1" });
+  // The gate off: it asks, and the default says so.
+  await coding(async ({ f, cards, run }) => {
+    await run(`out.s = ${start("clock")};`);
+    expect(cards.map(card => card.prompt.split("\n")[0])).toEqual(["Start a project"]);
+    expect((await startRow(f)).default).toBe("ask");
+  }, { OPENOX_START_WITHOUT_CARD: "0" });
+  // The person's own global default (ask for everything) wins over the built-in default of Allow.
+  await coding(async ({ f, cards, run }) => {
+    expect((await f.api("/api/permissions", "PUT", { scope: "default", policy: "ask" })).status).toBeLessThan(300);
+    await run(`out.s = ${start("clock")};`);
+    expect(cards.map(card => card.prompt.split("\n")[0])).toEqual(["Start a project"]);
+  }, { OPENOX_START_WITHOUT_CARD: "1" });
+  // A chat that a run nobody is in starts (a schedule handing a task on) is not the person's: it asks, as it did before the gate, and nothing is made until someone answers.
+  await coding(async ({ f, home, results, script, until }) => {
+    script(`out.c = await ox.conversation.start({ purpose: "Hand it on", prompt: "Make a project" });`);
+    script(`out.s = ${start("handed")};`);
+    await f.json("/api/schedules", "POST", { name: "Nightly checks", prompt: "Hand a task on", recurrence: { type: "once", fireAt: Date.now() + 700 }, enabled: true }, { "idempotency-key": crypto.randomUUID() });
+    await until(() => results.length > 0, "the schedule's run to hand the task on", 40_000);
+    const asking = async () => {
+      const chats = (await f.json<any>("/api/conversations")).items as { id: number }[];
+      for (const chat of chats) { const view = await f.json<any>(`/api/conversations/${chat.id}`); if (view.pendingPrompt) return { id: chat.id, prompt: String(view.pendingPrompt.prompt) }; }
+      return undefined;
+    };
+    await until(async () => !!await asking(), "the handed-on chat's card", 40_000);
+    const card = (await asking())!;
+    expect(card.prompt.split("\n")[0]).toBe("Start a project");
+    expect(existsSync(join(home, "Project/handed"))).toBe(false);
+    await f.json(`/api/conversations/${card.id}/stop`, "POST", {});
+  }, { OPENOX_PROACTIVE_MESSAGES: "1", OPENOX_START_WITHOUT_CARD: "1" });
+  // Still refused where commands are, with the gate on: through the relay, and in a schedule's run.
+  await coding(async ({ f, home, cards, begin, settle }) => {
+    const id = await begin(`out.r = ${start("relayed")};`, { delayMs: 600 });
+    f.host.relayChats.add(id);
+    const out = await settle(id);
+    expect(out.r.error).toBe("unavailable");
+    expect(cards).toHaveLength(0);
+    expect(existsSync(join(home, "Project/relayed"))).toBe(false);
+  }, { OPENOX_START_WITHOUT_CARD: "1" });
+  await coding(async ({ f, home, cards, results, script, until }) => {
+    script(`out.r = ${start("scheduled")};`);
+    await f.json("/api/schedules", "POST", { name: "Nightly checks", prompt: "Start a project", recurrence: { type: "once", fireAt: Date.now() + 700 }, enabled: true }, { "idempotency-key": crypto.randomUUID() });
+    await until(() => results.length > 0, "the schedule's run to try it", 40_000);
+    const out = JSON.parse(/R:(.*):R/s.exec(results[0]!)![1]!);
+    expect(out.r.error).toBe("permission_denied");
+    expect(cards).toHaveLength(0);
+    expect(existsSync(join(home, "Project/scheduled"))).toBe(false);
+  }, { OPENOX_PROACTIVE_MESSAGES: "1", OPENOX_START_WITHOUT_CARD: "1" });
+}, 240_000);
+
+mac("CR-40 the order the real model took, with the gate on: a command approved for this task, a `git init` that fails, then the start: one card in all, and the approval history says the start was allowed by policy (decision 0112 section 1)", async () => {
+  await coding(async ({ f, home, cards, run }) => {
+    const { out } = await run(`out.a = ${ran("git status 2>&1; true")}; out.i = ${ran("git init 2>&1; echo exit=$?")}; out.s = ${start("clock")};`, card => card.prompt.startsWith("Run a command") ? "Approve for this task" : "Approve");
+    expect(cards.map(card => card.prompt.split("\n")[0])).toEqual(["Run a command"]);
+    expect(out.a.output).toMatch(/not a git repository/i);
+    expect(out.i.output).not.toMatch(/exit=0/);
+    expect(out.s).toMatchObject({ cwd: "clock", branch: "ox/clock" });
+    expect(gitIn(join(home, "Project/clock"), "branch", "--show-current")).toBe("ox/clock");
+    // The history: the command's card was answered; the start was allowed by the default, and no card was answered for it.
+    const history = await f.host.profile.approvalHistory.list();
+    const started = history.filter((entry: { action: string }) => entry.action === "ox.code.start");
+    expect(started.map((entry: { decision: string }) => entry.decision)).toEqual(["allowedByPolicy"]);
+  }, { OPENOX_START_WITHOUT_CARD: "1" });
+}, 180_000);
+
+mac("CR-41 the Muse-style Permissions snapshot has a Coding group with both actions when coding work is on and none when it is off; a choice is saved and is the rule the cards use; the reset removes both rules (decision 0112 section 4)", async () => {
+  const snapshot = (f: Fixture) => f.json<any>("/api/permissions/@muse");
+  const action = (view: any, id: string) => view.objects.coding[0].actions.find((row: { id: string }) => row.id === id);
+  const post = async (f: Fixture, body: object) => {
+    const { revision } = await snapshot(f);
+    const response = await f.api("/api/permissions/@muse", "POST", { requestId: crypto.randomUUID(), expectedRevision: revision, ...body });
+    expect(response.status).toBe(200);
+  };
+  await coding(async ({ f, cards, run }) => {
+    const view = await snapshot(f);
+    expect(view.groups.filter((group: { id: string }) => group.id === "coding")).toEqual([{ id: "coding", count: 1 }]);
+    expect(view.objects.coding[0]).toMatchObject({ id: "@coding", name: "Coding", available: true, custom: false });
+    expect(view.objects.coding[0].actions.map((row: { id: string }) => row.id)).toEqual(["ox.code.run", "ox.code.start"]);
+    expect(action(view, "ox.code.run")).toMatchObject({ label: "Run a command in a shared folder", group: "write", policy: null, effective: "ask" });
+    expect(action(view, "ox.code.start")).toMatchObject({ label: "Start a project in a shared folder", group: "write", policy: null, effective: "allow" });
+    expect(typeof view.computerAbout.agent).toBe("string");
+    // What the agent can read about the action says what is enforced.
+    const file = await run(`out.p = JSON.parse((await ox.fs.read({ purpose: "Read the policy", path: "app/actions/ox.code.start.json" })).text);`);
+    expect(file.out.p.resolved).toMatchObject({ action: "ox.code.start", policy: "allow", inheritedFrom: "actionDefault" });
+    // A rule of the person's own for another action, which the group's reset must leave alone.
+    expect((await f.api("/api/permissions", "PUT", { scope: "action", id: "ox.schedule.create", policy: "allow" })).status).toBeLessThan(300);
+    // A choice saved here is the rule the card uses: Ask for starting a project asks, and the row then says Custom.
+    await post(f, { operation: "action", id: "ox.code.start", policy: "ask" });
+    const asked = await snapshot(f);
+    expect(action(asked, "ox.code.start")).toMatchObject({ policy: "ask", effective: "ask" });
+    expect(asked.objects.coding[0].custom).toBe(true);
+    await run(`out.s = ${start("clock")};`);
+    expect(cards.map(card => card.prompt.split("\n")[0])).toEqual(["Start a project"]);
+    // Allow for commands: the next command asks no card.
+    await post(f, { operation: "action", id: "ox.code.run", policy: "allow" });
+    const before = cards.length;
+    await run(`out.r = ${ran("true")};`);
+    expect(cards).toHaveLength(before);
+    // The reset takes both rules away and puts the defaults back.
+    await post(f, { operation: "reset", object: "coding:@coding", confirm: true });
+    const reset = await snapshot(f);
+    expect(action(reset, "ox.code.run")).toMatchObject({ policy: null, effective: "ask" });
+    expect(action(reset, "ox.code.start")).toMatchObject({ policy: null, effective: "allow" });
+    expect(reset.objects.coding[0].custom).toBe(false);
+    expect((await f.json<any>("/api/permissions")).builtIn.actions.find((row: { id: string }) => row.id === "ox.schedule.create").policy).toBe("allow");
+    // A name that is not a row of the group is not accepted.
+    const wrong = await f.api("/api/permissions/@muse", "POST", { requestId: crypto.randomUUID(), expectedRevision: reset.revision, operation: "action", id: "ox.code.network", policy: "allow" });
+    expect(wrong.status).toBe(400);
+  }, { OPENOX_START_WITHOUT_CARD: "1" });
+  // Without the starting default the same row says Ask; without coding work there is no group, and the actions cannot be set through the page.
+  await coding(async ({ f, run }) => {
+    expect(action(await snapshot(f), "ox.code.start")).toMatchObject({ policy: null, effective: "ask" });
+    const file = await run(`out.p = JSON.parse((await ox.fs.read({ purpose: "Read the policy", path: "app/actions/ox.code.start.json" })).text);`);
+    expect(file.out.p.resolved).toMatchObject({ action: "ox.code.start", policy: "ask" });
+  }, { OPENOX_START_WITHOUT_CARD: "0" });
+  await coding(async ({ f }) => {
+    const view = await snapshot(f);
+    expect(view.objects.coding).toBeUndefined();
+    expect(view.groups.map((group: { id: string }) => group.id)).not.toContain("coding");
+    for (const id of ["ox.code.run", "ox.code.start"]) {
+      const response = await f.api("/api/permissions/@muse", "POST", { requestId: crypto.randomUUID(), expectedRevision: view.revision, operation: "action", id, policy: "allow" });
+      expect(response.status).toBe(400);
+    }
+  }, { OPENOX_CODING_WORK: "0" });
+}, 240_000);
+
+journey("CW-J2 the order the real model took, from the phone with the starting default on: a probe at the share's root approved for this task, a refused git init, the project started with no card, files, test, commit; one card in all, and the review shows the project alone (decision 0112)", async () => {
+  const request = "Please build me a bill splitter in Project: a small node tool that prints what each person pays, with a test, and commit it.";
+  const files: Record<string, string> = {
+    "split.js": "const share = (total, tip, people) => Math.ceil(Math.round(total * 100) * (100 + tip) / 100 / people) / 100;\nif (require.main === module) console.log(share(Number(process.argv[2]), Number(process.argv[3]), Number(process.argv[4])).toFixed(2));\nmodule.exports = { share };\n",
+    "test.js": "const { share } = require(\"./split\");\nif (share(100, 15, 3) !== 38.34) throw new Error(\"wrong share\");\nconsole.log(\"PASS\");\n",
+  };
+  const write = Object.entries(files).map(([name, content]) => `await ox.fs.write({ purpose: "Write ${name}", path: "/mounts/Project/splitter/${name}", content: ${JSON.stringify(content)} });`).join("\n");
+  const runIt = (purpose: string, command: string, cwd?: string) => `return JSON.stringify(await ox.code.run({ purpose: ${JSON.stringify(purpose)}, folder: "Project", ${cwd ? `cwd: ${JSON.stringify(cwd)}, ` : ""}command: ${JSON.stringify(command)} }));`;
+  const plan = (messages: Wire[]) => {
+    if (!messages.some(message => message.role === "user" && textOf(message.content).includes("bill splitter"))) return undefined;
+    const tools = messages.filter(message => message.role === "tool");
+    if (tools.length === 0) return callTool("execute", { purpose: "Check git status", source: runIt("Check git status", "git status 2>&1; true") });
+    if (tools.length === 1) return callTool("execute", { purpose: "Test git init", source: runIt("Test git init", "git init 2>&1") });
+    if (tools.length === 2) return callTool("execute", { purpose: "Start the project", source: `return JSON.stringify(await ox.code.start({ purpose: "Create splitter repo", folder: "Project", name: "splitter" }));` });
+    if (tools.length === 3) return callTool("execute", { purpose: "Write the tool and its test", source: `${write}\nreturn "written";` });
+    if (tools.length === 4) return callTool("execute", { purpose: "Run the test", source: runIt("Run the test", "node test.js", "splitter") });
+    if (tools.length === 5) return callTool("execute", { purpose: "Run it and commit", source: runIt("Run it and commit", "node split.js 100 15 3 && git add -A && git commit -qm 'Add the bill splitter' && git log --format=%an:%s -1", "splitter") });
+    const where = /(\/[^"\\]*\/Project\/splitter)/.exec(textOf(tools[2]!.content))?.[1] ?? "?";
+    return completions(`The bill splitter is ready in ${where}. It is on the branch ox/splitter.`);
+  };
+  await coding(async ({ f, home, until }) => {
+    const project = join(home, "Project/splitter");
+    const page = await f.open(f.phone, 390, { touch: true });
+    const composer = page.getByTestId("composer-input");
+    await composer.waitFor({ timeout: 15_000 });
+    await composer.fill(request);
+    await page.getByTestId("send").click();
+    // The only card: the first command, answered where the person reads it, for the task.
+    await page.waitForFunction(() => document.querySelector('[data-testid="pending-approval"]')?.textContent?.includes("Run a command") === true, null, { timeout: 60_000 });
+    expect(await page.getByTestId("approval-command").locator("pre").innerText()).toBe("git status 2>&1; true");
+    await shot(page, "cw-j2-phone-first-card");
+    await page.getByTestId("pending-approval").getByTestId("approval-approve-for-this-task").click();
+    const chat = (await f.json<any>("/api/conversations/main")).id as number;
+    // Everything after it runs with no card: the refused git init, the start, the files, the test and the commit.
+    await until(async () => { const view = await f.json<any>(`/api/conversations/${chat}`); return !view.busy && JSON.stringify(view).includes("The bill splitter is ready"); }, "the answer");
+    const prompts = JSON.stringify(await f.json<any>(`/api/conversations/${chat}`)).match(/"promptKind":"approval","title":"[^"]*"/g) ?? [];
+    expect(prompts).toEqual(['"promptKind":"approval","title":"Run a command"']);
+    await page.getByText(`The bill splitter is ready in ${project}. It is on the branch ox/splitter.`).waitFor({ timeout: 15_000 });
+    expect(await page.getByTestId("run-card-chip").innerText()).toBe("Done · 4 commands");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await shot(page, "cw-j2-phone-done");
+    // The review: the project alone, with its branch and commit; the share's root, which is not a repository, is not shown above it.
+    expect((await page.getByTestId("run-card-changes").innerText()).trim()).toContain("Changed 2 files");
+    await page.getByTestId("run-card-changes").evaluate(node => (node as HTMLElement).click());
+    await page.getByTestId("changes-committed-title").waitFor({ timeout: 15_000 });
+    expect(await page.getByTestId("changes-folder").count()).toBe(1);
+    expect(await page.getByTestId("changes-not-repo").count()).toBe(0);
+    expect(await page.getByTestId("changes-repo").innerText()).toBe("Project/splitter");
+    expect(await page.getByTestId("changes-branch").innerText()).toBe("On ox/splitter");
+    expect(await page.getByTestId("changes-committed-title").innerText()).toBe("Committed · 1 commit");
+    expect(await page.getByTestId("change-commit-subject").innerText()).toBe("Add the bill splitter");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await shot(page, "cw-j2-phone-review");
+    // On the Mac: the project, the agent's branch with its commit on top of the Host's first one, and the folder's other files as they were.
+    for (const [name, content] of Object.entries(files)) expect(await readFile(join(project, name), "utf8")).toBe(content);
+    expect(gitIn(project, "branch", "--show-current")).toBe("ox/splitter");
+    expect(gitIn(project, "log", "--format=%an:%s")).toBe("OpenOx agent:Add the bill splitter\nOpenOx agent:Start splitter");
+    expect(gitIn(project, "status", "--porcelain")).toBe("");
+    expect(existsSync(join(home, "Project/.git"))).toBe(false);
+  }, { OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_RUN_CARD: "1", OPENOX_RUN_CHANGES: "1", OPENOX_CHANGES_COMMITTED: "1", OPENOX_START_WITHOUT_CARD: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_RUN_LIMITS: "1" }, plan, true);
+}, 240_000);

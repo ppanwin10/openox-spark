@@ -430,3 +430,47 @@ mac("CH-31 the committed group's git processes run once for each HEAD, not for e
     expect(await cost()).toBe(cold);
   });
 }, 240_000);
+
+mac("CH-33 the share's root, when it is not a repository, is left out while a repository is shown (a model's first `git status` at the root must not head the sheet); alone it stays, and so do two entries that are both no repository; a folder inside the share whose .git is a file stays beside a repository, and so does a root that is a repository and could not be read", async () => {
+  // Decision 0112 §2.
+  await committing(async world => {
+    await world.repo("clock");
+    const id = await world.request(["", "clock"]);
+    const { folders } = await world.changes(id);
+    expect(folders.map(folder => [folder.inside ?? "", folder.git])).toEqual([["clock", true]]);
+  });
+  await committing(async world => {
+    const id = await world.request([""]);
+    expect((await world.changes(id)).folders).toEqual([{ id: "Project", folder: "Project", git: false, files: [], more: 0 }]);
+  });
+  await committing(async world => {
+    await world.write("odd/.git", "gitdir: /elsewhere\n");
+    const id = await world.request(["", "odd"]);
+    const { folders } = await world.changes(id);
+    expect(folders.map(folder => [folder.inside ?? "", folder.git])).toEqual([["", false], ["odd", false]]);
+  });
+  // A folder inside the share that is said to be no repository (its .git is a file) stays beside a real repository; only the root's bare entry goes.
+  await committing(async world => {
+    await world.repo("clock");
+    await world.write("odd/.git", "gitdir: /elsewhere\n");
+    const id = await world.request(["", "clock", "odd"]);
+    const { folders } = await world.changes(id);
+    expect(folders.map(folder => [folder.inside ?? "", folder.git])).toEqual([["clock", true], ["odd", false]]);
+  });
+  // A root that is itself a repository and could not be read (git did not answer in time, by a marker file in it) is not left out beside the project inside it: the sheet draws it with its Try again.
+  // (A root with no .git is never read with git, so only a repository's root can be in this state.)
+  const stand = await realpath(await mkdtemp(join("/Users/Shared", "ox-committed-git-")));
+  const fake = join(stand, "git");
+  await writeFile(fake, "#!/bin/sh\ncase \"$*\" in\n  *\"rev-parse --is-inside-work-tree\"*) [ -e .hang-root ] && exec sleep 29.7;;\nesac\nexec git \"$@\"\n");
+  await chmod(fake, 0o755);
+  try {
+    await committing(async world => {
+      await world.repo("");
+      await world.repo("clock");
+      await world.write(".hang-root", "x\n");
+      const id = await world.request(["", "clock"]);
+      const { folders } = await world.changes(id);
+      expect(folders.map(folder => [folder.inside ?? "", folder.git, folder.error ?? null])).toEqual([["", false, "timedOut"], ["clock", true, null]]);
+    }, { extra: { OX_TEST_GIT: fake, OPENOX_CHANGES_MAX_MS: "1500" } });
+  } finally { await rm(stand, { recursive: true, force: true }); }
+}, 240_000);

@@ -1,6 +1,7 @@
 import { FileError, OxError, type AppFileRequest, type FileBackend, type FileInfo, type FunctionCall, type ModelChoice } from "@openox/agent/linux";
 import type { VMContext } from "./context";
 import { actionLabel, builtInActions, defaultPolicy, sourceID, type Policy } from "./approvals";
+import { startWithoutCardEnabled } from "../config";
 import { addedProvider, providerDefinition } from "./models";
 import { exposedActions, qualifiedName } from "./services/catalog";
 import type { Services } from "./services/manager";
@@ -75,6 +76,8 @@ export function appFiles(context: VMContext, services: Services) {
     };
   };
   const actionDefault = async (action: string): Promise<Policy> => {
+    // Decision 0112: what the card enforces (starting a project is Allow with its gate on).
+    if (action === "ox.code.start" && startWithoutCardEnabled()) return "allow";
     if (action.startsWith("ox.")) return defaultPolicy(action);
     const definition = await services.definitionFor(sourceID(action)).catch(() => undefined);
     const found = definition && exposedActions(definition).find(candidate => qualifiedName(definition, candidate.id) === action);

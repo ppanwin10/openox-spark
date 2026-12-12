@@ -3,7 +3,7 @@ import { OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllow
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
-import { browserTrustEnabled, codingWorkEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, personalAgentEnabled, proactiveAgentEnabled, recallEnabled } from "../config";
+import { browserTrustEnabled, codingWorkEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, startWithoutCardEnabled, personalAgentEnabled, proactiveAgentEnabled, recallEnabled } from "../config";
 import { metadataPage } from "./metadata-page";
 import { lstat, readFile } from "node:fs/promises";
 import { protocolEnabled, protocolKey, type DirectProtocol } from "./network-policy";
@@ -96,7 +96,7 @@ export function builtInActions() {
     && ((!id.startsWith("ox.todo.") && !id.startsWith("ox.watch.")
     && !["ox.memory.propose", "ox.skill.propose"].includes(id)) || personalAgentEnabled()) && (!/^ox\.(goal|library|space|feed|idea|identity|network)\./.test(id) || museParityEnabled())
     && (!id.startsWith("ox.code.") || codingWorkEnabled() && (id === "ox.code.run" || id === "ox.code.start")))
-    .map(([id, label]) => ({ id, label, default: "ask" as Policy }));
+    .map(([id, label]) => ({ id, label, default: (id === "ox.code.start" && startWithoutCardEnabled() ? "allow" : "ask") as Policy }));
   const known = [...builtIn].filter(id => !(id in functionLabels) && (id !== "ox.conversation.search" || recallEnabled())).map(id => ({ id, label: labels[id] ?? id, default: defaultPolicy(id) }));
   return [...asked, ...known].map(action => ({ ...action, group: action.id.split(".")[1] ?? "app" }));
 }

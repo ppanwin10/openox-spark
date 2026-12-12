@@ -73,6 +73,12 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
     return count > 1 ? `${text} · ${t("runCardMore", { n: count })}` : text;
   }
 
+  /** Decision 0112 section 3: how a command that failed or timed out is said while the request goes on, with its exit code and without the count. */
+  function lastWord(command: Command) {
+    if (command.state === "timedOut") return t("runCardLastTimedOut");
+    return typeof command.exitCode === "number" ? t("runCardLastFailedCode", { code: command.exitCode }) : t("runCardLastFailed");
+  }
+
   /** The card is there while a command waits, queues or runs; while the request that ran them still works (the Host says it has not ended); and for two minutes after it ended. A later request in the chat does not bring it back. */
   function shown() {
     if (!data || !data.commands.length || unavailable) return false;
@@ -87,12 +93,14 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
     main.toggleAttribute("data-run-card", visible);
     if (!visible || !data) return;
     const latest = data.commands.at(-1)!;
+    // Decision 0112 section 3: a command that failed or timed out while the request still works on is not the end of the job. It is said quietly, and red is for a request that ended on it.
+    const continuing = (latest.state === "failed" || latest.state === "timedOut") && data.endedAt === null && busy;
     root.style.setProperty("--run-card-top", `${header.offsetHeight}px`);
-    root.dataset.state = latest.state;
+    root.dataset.state = continuing ? "continuing" : latest.state;
     root.toggleAttribute("data-quiet", !!quietFor(latest));
     const heading = t("runCardTitle", { folder: latest.folder });
     if (title.textContent !== heading) title.textContent = heading;
-    const text = stateText(latest, data.commands.length);
+    const text = continuing ? lastWord(latest) : stateText(latest, data.commands.length);
     if (chip.textContent !== text) chip.textContent = text;
     if (purpose.textContent !== latest.purpose) purpose.textContent = latest.purpose;
     purpose.hidden = !latest.purpose;

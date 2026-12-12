@@ -117,7 +117,8 @@ test("RN-P1 the card through waiting, queued, running, quiet, done, failed, stop
     const second = ask("npm run build", "Build the app");
     second.started();
     second.ended({ ...finish, exitCode: 2, durationMs: 42_000, output: "", truncated: true });
-    await said(page, "Failed · exit 2 · 2 commands");
+    // The request still works: a failure is said quietly (decision 0112 §3); the sheet keeps the plain facts.
+    await said(page, "Last command failed · exit 2");
     expect(await page.getByTestId("run-card-purpose").innerText()).toBe("Build the app");
     const built = page.getByTestId("run-command").nth(1);
     await built.getByTestId("run-command-state").filter({ hasText: "Failed · exit 2 · 42 s" }).waitFor();
@@ -136,7 +137,7 @@ test("RN-P1 the card through waiting, queued, running, quiet, done, failed, stop
     const fourth = ask("make all", "Make");
     fourth.started();
     fourth.ended({ ...finish, exitCode: null, timedOut: true, durationMs: 120_000, output: "slow\n" });
-    await said(page, "Timed out · 4 commands");
+    await said(page, "Last command timed out");
     await shot(page, "run-card-timed-out-en-1280");
 
     // Stop on the card is the chat's own Stop.
@@ -221,11 +222,11 @@ test("RN-P2 the same on a phone at 390 in Chinese and dark: native copy, the she
     await sheet.getByTestId("run-command-state").filter({ hasText: "失败 · 退出码 1 · 4 分钟" }).waitFor();
     await page.getByTestId("run-sheet-close").click();
     await sheet.waitFor({ state: "detached" });
-    await said(page, "失败 · 退出码 1");
+    await said(page, "上一条命令失败 · 退出码 1");
     const second = ask("make", "构建");
     second.started();
     second.ended({ ...finish, exitCode: null, timedOut: true, durationMs: 120_000, output: "" });
-    await said(page, "已超时 · 2 条命令");
+    await said(page, "上一条命令已超时");
     const third = ask("sleep 9", "等一等");
     third.started();
     third.ended({ ...finish, exitCode: null, stopped: true, durationMs: 1_000, output: "" });
@@ -309,4 +310,46 @@ test("RN-P5 with the Browser pill showing too (the agent has a page open) the ca
     }
     await shot(page, "run-card-with-pill-en-1280");
   }, { ...on, OPENOX_BROWSER_JOBS: "1", OPENOX_AGENT_PRESENCE: "1" });
+}, 240_000);
+
+test("RN-P6 a command that failed while the request still works on is said quietly (\"Last command failed\", no red), and red \"Failed\" is for a request that ended on a failure; a later success says Done; Chinese native (decision 0112 section 3)", async () => {
+  await fixture(async f => {
+    const { chat, log, model, ask } = await world(f);
+    const page = await open(f, f.phone, 390, chat, { touch: true });
+    const card = page.getByTestId("run-card"), red = "rgb(196, 37, 27)";
+    const colour = () => chip(page).evaluate(node => getComputedStyle(node).color);
+    // The agent's own probe fails and the agent goes on: nothing about the job is lost.
+    const probe = ask("git init", "Test git init");
+    probe.started();
+    probe.ended({ ...finish, exitCode: 1, durationMs: 40, output: "fatal: could not create the repository\n" });
+    expect(await said(page, "Last command failed · exit 1")).toBe("Last command failed · exit 1");
+    expect(await card.getAttribute("data-state")).toBe("continuing");
+    expect(await colour()).not.toBe(red);
+    // The quiet tone is the card's ordinary secondary text colour, the one the purpose line has.
+    expect(await colour()).toBe(await page.getByTestId("run-card-purpose").evaluate(node => getComputedStyle(node).color));
+    expect(await page.getByTestId("run-card-purpose").innerText()).toBe("Test git init");
+    expect(await fits(page)).toBe(true);
+    await shot(page, "run-card-last-failed-en-390");
+    // Its next command succeeds: the card says Done.
+    const next = ask("node test.js", "Run the test");
+    next.started();
+    next.ended({ ...finish, exitCode: 0, durationMs: 800, output: "PASS\n" });
+    expect(await said(page, "Done · 2 commands")).toBe("Done · 2 commands");
+    expect(await card.getAttribute("data-state")).toBe("done");
+    // A command that fails and is the one the request ends on: red Failed, with how many commands there were.
+    const last = ask("npm test", "Run the tests");
+    last.started();
+    last.ended({ ...finish, exitCode: 2, durationMs: 3_000, output: "1 failing\n" });
+    await said(page, "Last command failed · exit 2");
+    log.requestEnded(chat, "request-1");
+    expect(await said(page, "Failed · exit 2 · 3 commands")).toBe("Failed · exit 2 · 3 commands");
+    expect(await card.getAttribute("data-state")).toBe("failed");
+    expect(await colour()).toBe(red);
+    await shot(page, "run-card-failed-ended-en-390");
+    // Chinese, dark: the same two words in the page's own language.
+    const zh = await open(f, f.phone, 390, chat, { language: "zh", dark: true, touch: true });
+    expect(await said(zh, "失败 · 退出码 2")).toBe("失败 · 退出码 2 · 3 条命令");
+    await shot(zh, "run-card-failed-ended-zh-dark-390");
+    model.release();
+  }, on);
 }, 240_000);
