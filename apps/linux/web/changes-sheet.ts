@@ -44,8 +44,6 @@ function split(path: string) {
   const bare = path.endsWith("/") ? path.slice(0, -1) : path, slash = bare.lastIndexOf("/");
   return { dir: bare.slice(0, slash + 1), name: path.slice(slash + 1) };
 }
-/** Decision 0113: the path a comment on a file is kept under and sent with: from the shared folder, as the agent knows it. */
-const commentPath = (inside: string | undefined, path: string) => inside ? `${inside}/${path}` : path;
 /** `running` says whether a command still works (the list is read again every two seconds while it does); `onClose` is told when the sheet has gone.
  * Decision 0113: with `review` the sheet shows what a review card kept (its own routes, a switch to the whole branch, git's header lines left out), and while the card still asks (`comments`) each file can have a comment. */
 export function openChangesSheet(options: { chat: number; running(): boolean; onClose?(): void; review?: { entry: number; comments: boolean } }): ChangesSheet {
@@ -55,6 +53,12 @@ export function openChangesSheet(options: { chat: number; running(): boolean; on
   let range: "request" | "branch" = "request", editing = false, branchable = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   const review = options.review, commentsOn = review?.comments === true;
+  /** Decision 0113: the path a comment on a file is kept under and sent with: from the shared folder, as the agent knows it, and with the share's name first when the review spans more than one share (two of them can each have a README.md). */
+  const commentPath = (id: string, inside: string | undefined, path: string) => {
+    const shares = new Set(view?.folders.map(item => item.id));
+    const name = shares.size > 1 ? view?.folders.find(item => item.id === id)?.folder : undefined;
+    return [name, inside, path].filter(Boolean).join("/");
+  };
 
   const panel = sheet({ testID: "changes-sheet", className: "product-panel changes-sheet", label: t("changesTitle"), onClose: () => { closed = true; clearInterval(timer); options.onClose?.(); } });
   const title = h("h2", { className: "product-panel-heading", "data-testid": "changes-title" }, t("changesTitle"));
@@ -82,9 +86,9 @@ export function openChangesSheet(options: { chat: number; running(): boolean; on
   function countText(file: ChangeFile) { return file.binary || file.added === undefined ? undefined : `+${file.added} −${file.deleted ?? 0}`; }
   /** Decision 0113: the files the person has written a comment on, read when the list is drawn. */
   let commented = new Set<string>();
-  const noted = (inside: string | undefined, path: string) => commentsOn && commented.has(commentPath(inside, path));
+  const noted = (folder: FolderChanges, path: string) => commentsOn && commented.has(commentPath(folder.id, folder.inside, path));
   function rowOf(folder: FolderChanges, file: ChangeFile, scope: Scope = "uncommitted") {
-    const word = t(words[file.status]), has = noted(folder.inside, file.path);
+    const word = t(words[file.status]), has = noted(folder, file.path);
     const named = file.binary || file.added === undefined ? t("changeRowNameNoCounts", { path: file.path, word }) : t("changeRowName", { path: file.path, word, added: file.added, deleted: file.deleted ?? 0 });
     const label = has ? `${named} · ${t("reviewFileMark")}` : named;
     const { dir, name } = split(file.path);
@@ -179,7 +183,7 @@ export function openChangesSheet(options: { chat: number; running(): boolean; on
     const shown = open;
     commentBox.hidden = !commentsOn || !shown;
     if (!commentsOn || !shown) return;
-    const entry = review!.entry, path = commentPath(shown.inside || undefined, shown.file.path);
+    const entry = review!.entry, path = commentPath(shown.folder, shown.inside || undefined, shown.file.path);
     const kept = drafts(options.chat, entry).find(item => item.path === path)?.text;
     const mode = editing ? "edit" : kept ? "kept" : "none", key = [path, mode, editing ? "" : kept ?? ""].join("\u0000");
     if (commentBox.dataset.key === key) return;

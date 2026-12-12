@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { handleAPI } from "../../../../../apps/linux/src/api";
+import { requestChannels } from "../../../../../apps/linux/src/auth";
+import { relayDecision } from "../../../../../apps/linux/src/remote-access/relay-list";
 import { fixture, type Fixture } from "./fixtures/model-browser";
 import { chunk, completions } from "./fixtures/provider-fakes";
 
@@ -169,6 +172,37 @@ mac("RW-03 a request that changed nothing, one in a folder that is not a reposit
     const again = await (world.f.host as unknown as { reviewCard(id: number, outcome: object, request: string): Promise<unknown> }).reviewCard(id, { outcome: "completed" }, card!.request);
     expect(again).toBeUndefined();
     expect(await world.cards(id)).toHaveLength(1);
+    // A later request that runs no command at all (a question answered in words) adds no card, though the earlier request's changes are the last the Host saw; its notice is the reply's.
+    const settled = async () => { await Bun.sleep(700); await (world.f.host as unknown as { reviewIdle(): Promise<void> }).reviewIdle(); };
+    await world.request([], id);
+    await settled();
+    expect(await world.cards(id)).toHaveLength(1);
+    await world.request([], id);
+    await settled();
+    expect(await world.cards(id)).toHaveLength(1);
+  });
+}, 240_000);
+
+mac("RW-03c files that were uncommitted before the request are not its change: a request that only reads adds no card, one that adds a file counts that file, and one that writes a file that was already uncommitted counts it", async () => {
+  await reviewing(async world => {
+    await world.repo("clock");
+    // The person's own work in the repository, from before any request: a new file, and a change to a tracked one.
+    await world.write("clock/notes.txt", "not finished\n");
+    await world.write("clock/readme.txt", "hello\nand something the person added\n");
+    await Bun.sleep(30);
+    const id = await world.request([{ cwd: "clock", command: "ls && git status --short" }]);
+    expect(await world.cards(id)).toEqual([]);
+    // A file of the request's own: the card says one file is not committed, and not three.
+    await world.request([{ cwd: "clock", command: "echo made > made.txt" }], id);
+    const [first] = await world.cards(id);
+    expect(first).toMatchObject({ commits: 0, uncommitted: 1 });
+    // Another request: what it writes into a file that was already uncommitted is its change (made.txt, from the request before, is not).
+    await world.request([{ cwd: "clock", command: "echo more >> notes.txt" }], id);
+    const second = (await world.cards(id))[1]!;
+    expect(second).toMatchObject({ commits: 0, uncommitted: 1 });
+    // A tracked file it deletes (one the person had changed) is its change as well: git now says deleted, not modified.
+    await world.request([{ cwd: "clock", command: "rm readme.txt" }], id);
+    expect((await world.cards(id))[2]).toMatchObject({ uncommitted: 1 });
   });
 }, 240_000);
 
@@ -372,6 +406,73 @@ mac("RW-09 Request changes needs a comment, sends it to the chat as the person's
   });
 }, 240_000);
 
+mac("RW-09b Request changes that the Host cannot send (the chat's model is gone) is refused before anything is recorded: the card stays open, and the same words can be sent when it can", async () => {
+  await reviewing(async world => {
+    await world.repo("clock");
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    const [card] = await world.cards(id);
+    const profile = world.f.host.profile as unknown as { ready(chat: number): Promise<void> };
+    const ready = profile.ready.bind(profile);
+    profile.ready = async () => { throw new Error("Choose an available model for this conversation"); };
+    const sent = world.sent.length;
+    try {
+      const refused = await world.answer(id, card!.entry, { verdict: "changes", comment: "Please add a test" });
+      expect(refused.status).toBeGreaterThanOrEqual(400);
+    } finally { profile.ready = ready; }
+    expect((await world.cards(id))[0]!.answer ?? null).toBeNull();
+    expect(world.sent.length).toBe(sent);
+    world.script([{ cwd: "clock", command: commit("t.txt", "t", "Add a test") }]);
+    expect((await world.answer(id, card!.entry, { verdict: "changes", comment: "Please add a test" })).status).toBe(200);
+    await world.until(async () => world.sent.length > sent, "the follow-up to run");
+    await world.settled(id);
+    expect((await world.cards(id))[0]!.answer).toMatchObject({ verdict: "changes", comment: "Please add a test" });
+  });
+}, 240_000);
+
+mac("RW-18 the relay: the review's changes and diff are refused through it, and Request changes sent through it makes the chat relay work (so the follow-up cannot run commands) while one sent at home makes it the person's own again", async () => {
+  expect(relayDecision("GET", "/api/conversations/5/review/7/changes", false)).toBe(403);
+  expect(relayDecision("GET", "/api/conversations/5/review/7/changes/diff", false)).toBe(403);
+  // The answers themselves are like a message or an answered card: allowed.
+  expect(relayDecision("POST", "/api/conversations/5/review/7", false)).not.toBe(403);
+  await reviewing(async world => {
+    await world.repo("clock");
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    const { token } = await world.f.host.devices.add("Relay phone", "cli");
+    // As the relay's listener hands a request to the Host: the same route, with the channel it came by recorded.
+    const through = async (card: number, body: object) => {
+      const request = new Request(`${world.f.origin}/api/conversations/${id}/review/${card}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", origin: world.f.origin }, body: JSON.stringify(body) });
+      requestChannels.set(request, { hostname: "relay.test", client: "203.0.113.5" });
+      return handleAPI(world.f.host, request, new URL(request.url));
+    };
+    const commits = async () => Number((await world.git("clock", "rev-list", "--count", "HEAD")).trim());
+    // An answer that sends nothing marks nothing.
+    const [first] = await world.cards(id);
+    expect((await through(first!.entry, { verdict: "approved" })).status).toBe(200);
+    expect(world.f.host.relayChats.has(id)).toBe(false);
+    // Request changes through the relay: the follow-up is relay work, and its command is refused.
+    await world.request([{ cwd: "clock", command: commit("b.txt", "b", "Two") }], id);
+    const second = (await world.cards(id))[1]!;
+    const before = await commits(), asked = world.sent.length;
+    world.script([{ cwd: "clock", command: commit("c.txt", "c", "Three") }]);
+    expect((await through(second.entry, { verdict: "changes", comment: "Add c" })).status).toBe(200);
+    expect(world.f.host.relayChats.has(id)).toBe(true);
+    await world.until(async () => !(await world.f.json<any>(`/api/conversations/${id}`)).busy && world.sent.length > asked, "the follow-up to end");
+    await Bun.sleep(500);
+    expect(await commits()).toBe(before);
+    // At home the person's own request makes the chat theirs again, and so does their own answer.
+    await world.request([{ cwd: "clock", command: commit("d.txt", "d", "Four") }], id);
+    const third = (await world.cards(id)).at(-1)!;
+    world.f.host.relayChats.add(id);
+    const askedAtHome = world.sent.length;
+    world.script([{ cwd: "clock", command: commit("e.txt", "e", "Five") }]);
+    expect((await world.answer(id, third.entry, { verdict: "changes", comment: "Add e" })).status).toBe(200);
+    expect(world.f.host.relayChats.has(id)).toBe(false);
+    await world.until(async () => !(await world.f.json<any>(`/api/conversations/${id}`)).busy && world.sent.length > askedAtHome, "the follow-up to end");
+    await world.settled(id);
+    expect(await commits()).toBe(before + 2);
+  });
+}, 300_000);
+
 mac("RW-15 Skip answers the card with nothing said and nothing sent, and its changes can still be read", async () => {
   await reviewing(async world => {
     await world.repo("clock");
@@ -386,6 +487,34 @@ mac("RW-15 Skip answers the card with nothing said and nothing sent, and its cha
     expect(view.folders[0]!.committed!.commits.map(item => item.subject)).toEqual(["One"]);
   });
 }, 240_000);
+
+mac("RW-12 the notice a finished request sends says what changed and that it is ready to review, in both languages, and says what it always did when the card only informs or the gate is off", async () => {
+  const notices = (world: World, id: number) => world.f.json<{ notifications: { tag: string; targetUrl: string; body: { en: string; "zh-Hans": string } }[] }>("/api/notifications").then(read => read.notifications.filter(notice => notice.tag === `conversation-${id}`));
+  await reviewing(async world => {
+    await world.repo("clock");
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }, { cwd: "clock", command: commit("b.txt", "b", "Two") }]);
+    const [first] = await world.f.until(() => notices(world, id), list => list.length > 0);
+    expect(first!.body).toEqual({ en: "clock: 2 files changed, ready to review", "zh-Hans": "clock：2 个文件有更改，等你审阅" });
+    expect(first!.targetUrl).toBe(`/#/c/${id}`);
+    // Only a file left uncommitted: it says that.
+    await world.request([{ cwd: "clock", command: "echo c > c.txt" }], id);
+    // With the setting on Allow the card informs and asks nothing, and the notice is the one of a finished request.
+    expect((await world.f.api("/api/permissions", "PUT", { scope: "action", id: "ox.code.review", policy: "allow" })).status).toBeLessThan(300);
+    await world.request([{ cwd: "clock", command: commit("d.txt", "d", "Four") }], id);
+    const all = await world.f.until(() => notices(world, id), list => list.length === 3);
+    expect(all).toHaveLength(3);
+    const said = all.map(notice => notice.body.en);
+    expect(said.filter(text => /ready to review/.test(text)).sort()).toEqual(["clock: 1 file not committed, ready to review", "clock: 2 files changed, ready to review"]);
+    expect(said.filter(text => !/ready to review/.test(text))).toEqual(["DONE"]);
+  });
+  // With the gate off a finished request's notice is as it was.
+  await reviewing(async world => {
+    await world.repo("clock");
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    const [only] = await world.f.until(() => notices(world, id), list => list.length > 0);
+    expect(only!.body.en).toBe("DONE");
+  }, { extra: { OPENOX_REVIEW_CARD: "0" } });
+}, 300_000);
 
 mac("RW-13 the conversation list marks a chat whose latest asking card is unanswered, until it is approved, changes are requested or it is skipped; a quiet card and no card are not marked", async () => {
   await reviewing(async world => {
@@ -415,6 +544,20 @@ mac("RW-13 the conversation list marks a chat whose latest asking card is unansw
     // Nothing to review, nothing marked.
     const quiet = await world.request([{ cwd: "clock", command: "true" }]);
     expect(await marked(quiet)).toBe(false);
+  });
+}, 300_000);
+
+mac("RW-13b a chat branched from one that has a card waiting does not inherit the mark; its own cards and answers set and clear it as in any chat", async () => {
+  await reviewing(async world => {
+    await world.repo("clock");
+    const marked = async (id: number) => (await world.f.json<any>("/api/conversations")).items.find((item: any) => item.id === id)?.review === true;
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    expect(await marked(id)).toBe(true);
+    const message = (await world.f.json<any>(`/api/conversations/${id}`)).blocks.find((block: any) => block.kind.type === "userText").kind.entry as number;
+    const branched = (await world.f.json<{ id: number }>(`/api/conversations/${id}/branch`, "POST", { entry: message })).id;
+    expect((await world.f.json<any>("/api/conversations")).items.some((item: any) => item.id === branched)).toBe(true);
+    expect(await marked(branched)).toBe(false);
+    expect(await marked(id)).toBe(true);
   });
 }, 300_000);
 

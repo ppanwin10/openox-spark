@@ -2248,6 +2248,7 @@ const en = {
   reviewSent: "{n} comments on files were sent",
   reviewBusy: "The agent is still working. Try again when it has finished.",
   reviewFailedToSend: "That didn't go through. Try again.",
+  reviewAlreadyAnswered: "This was already answered.",
   reviewStopped: "Done. You can turn this back on in Settings › Permissions › Coding.",
   reviewRangeLabel: "Show",
   reviewRangeRequest: "This request",
@@ -5461,6 +5462,7 @@ const zh: Strings = {
   reviewSent: "已发出 {n} 条文件备注",
   reviewBusy: "智能体还在工作，等它做完再试。",
   reviewFailedToSend: "没有成功，请再试一次。",
+  reviewAlreadyAnswered: "这条已经回复过了。",
   reviewStopped: "好了。想重新打开，可到 设置 › 权限 › 写代码。",
   reviewRangeLabel: "显示",
   reviewRangeRequest: "这次请求",
@@ -6667,7 +6669,7 @@ const hostZh: Record<string, string> = {
   "Delete Conversation": "删除对话", "Delete a skill": "删除技能", "Run a model": "调用模型", "Delete a model provider": "删除模型服务商",
   "Search past chats": "搜索过往对话", "Run a command in a shared folder": "在共享文件夹中运行命令", "Use the internet for a command": "让命令使用网络",
   "This runs in {0}, in a sandbox that can only change that folder.": "在 {0} 里运行，沙盒内只能改动这个文件夹。",
-  "Start a project": "新建项目", "Start a project in a shared folder": "在共享文件夹中新建项目",
+  "Start a project": "新建项目", "Start a project in a shared folder": "在共享文件夹中新建项目", "Review finished work": "审阅完成的工作",
   "This makes a new folder, {0}, in {1}, with a git repository of its own and a branch, ox/{2}, for the agent's work. Nothing else is changed.":
     "这会在 {1} 里新建文件夹 {0}，里面带有独立的 git 仓库，以及供助手工作的分支 ox/{2}。不会改动其他任何内容。",
   "This command may use the internet and reach services on this computer (installs, downloads, git push, a local server). It still can only change {0}.":

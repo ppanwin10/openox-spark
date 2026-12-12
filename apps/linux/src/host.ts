@@ -588,7 +588,8 @@ export class Host {
   /** Decision 0113: the card for a request, built from what git and the record of its commands say; none when nothing in a shared git repository changed, or when the request already has one. */
   private async reviewCard(id: number, outcome: RunOutcome, request: string) {
     const reader = this.folderChanges, commands = this.commands;
-    if (!reader || !commands || this.reviewBuilding.has(request)) return undefined;
+    // A request that ran no command of its own has nothing to show: what the Host last saw of the chat's commands is an earlier request's.
+    if (!reader || !commands || !commands.summary(id, request).total || this.reviewBuilding.has(request)) return undefined;
     this.reviewBuilding.add(request);
     try {
       if (await this.profile.reviewCardEntry(id, request) !== null) return undefined;

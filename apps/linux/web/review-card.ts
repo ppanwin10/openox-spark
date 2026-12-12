@@ -17,8 +17,10 @@ export interface ReviewHost {
   chat: number;
   /** The Changes sheet on what this card's request did. */
   open(card: ReviewCardItem): void;
-  /** The card was answered: read the chat again. */
-  changed(): void;
+  /** The card was answered: read the chat again (the answered card then replaces this one). */
+  changed(): Promise<void>;
+  /** The card grew (its box for words opened): bring `element` above the floating message box, which covers the bottom of the chat on a phone. */
+  reveal(element: HTMLElement): void;
 }
 
 const clock = (at: number) => new Date(at).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
@@ -63,7 +65,7 @@ export function reviewCardItem(card: ReviewCardItem, host: ReviewHost): HTMLElem
     return root;
   }
 
-  let box = false, intent: "note" | "changes" = "note", busy = false;
+  let box = false, intent: "note" | "changes" = "note", busy = false, actions: HTMLElement;
   const area = h("textarea", { className: "field review-card-comment", rows: "3", maxlength: "4000", hidden: true, "data-testid": "review-card-comment", "aria-label": t("reviewCommentApprove") }) as HTMLTextAreaElement;
   const note = h("p", { className: "review-card-note", hidden: true, "data-testid": "review-card-comment-note" }, t("reviewCommentNote"));
   const ready = h("p", { className: "review-card-line", hidden: true, "data-testid": "review-card-ready" });
@@ -71,10 +73,15 @@ export function reviewCardItem(card: ReviewCardItem, host: ReviewHost): HTMLElem
   const request = h("button", { type: "button", className: "button small secondary", "data-testid": "review-card-changes", onclick: () => asking() }, t("reviewRequest")) as HTMLButtonElement;
   const skip = h("button", { type: "button", className: "button small ghost", "data-testid": "review-card-skip", onclick: () => void send("skipped") }, t("reviewSkip")) as HTMLButtonElement;
   const cancel = h("button", { type: "button", className: "button small ghost", hidden: true, "data-testid": "review-card-cancel", onclick: () => { box = false; intent = "note"; area.value = ""; draw(); } }, t("reviewCancel")) as HTMLButtonElement;
-  const toggle = h("button", { type: "button", className: "link-button", "data-testid": "review-card-comment-toggle", onclick: () => { box = true; intent = "note"; draw(); area.focus(); } }, t("reviewAddComment")) as HTMLButtonElement;
+  const toggle = h("button", { type: "button", className: "link-button", "data-testid": "review-card-comment-toggle", onclick: () => { box = true; intent = "note"; draw(); openBox(); } }, t("reviewAddComment")) as HTMLButtonElement;
   const stop = h("button", { type: "button", className: "link-button", "data-testid": "review-card-stop-asking", onclick: () => void stopAsking() }, t("reviewStopAsking")) as HTMLButtonElement;
 
   const filed = () => drafts(host.chat, card.entry);
+  /** The box for words opens below what the card showed: put the cursor in it and bring it, with the buttons under it, above the message box. */
+  function openBox() {
+    area.focus({ preventScroll: true });
+    requestAnimationFrame(() => { if (root.isConnected) host.reveal(actions); });
+  }
   function draw() {
     const changes = box && intent === "changes", items = filed().length;
     area.hidden = !box; note.hidden = !box;
@@ -90,7 +97,7 @@ export function reviewCardItem(card: ReviewCardItem, host: ReviewHost): HTMLElem
   /** Request changes: the first press opens the box for what should change; a press with something written (or comments on files) sends it. */
   function asking() {
     const nothing = !area.value.trim() && !filed().length;
-    if (!box || nothing) { box = true; intent = "changes"; draw(); area.focus(); return; }
+    if (!box || nothing) { box = true; intent = "changes"; draw(); openBox(); return; }
     intent = "changes";
     void send("changes");
   }
@@ -101,26 +108,34 @@ export function reviewCardItem(card: ReviewCardItem, host: ReviewHost): HTMLElem
     try {
       await api(`/api/conversations/${host.chat}/review/${card.entry}`, { method: "POST", json: { verdict, ...comment && verdict !== "skipped" ? { comment } : {}, ...files.length ? { comments: files } : {} } });
       if (verdict === "changes") clearDrafts(host.chat, card.entry);
-      host.changed();
     } catch (error) {
       busy = false; draw();
-      const status = error instanceof APIError ? error.status : 0;
-      toast(status === 409 && /working/i.test((error as Error).message) ? t("reviewBusy") : t("reviewFailedToSend"), "error");
-      if (status === 409 && /answered/i.test((error as Error).message)) host.changed();
+      const status = error instanceof APIError ? error.status : 0, said = (error as Error).message;
+      // Answered already, from another device: nothing is wrong, and the page reads the chat to show it.
+      if (status === 409 && /answered/i.test(said)) { toast(t("reviewAlreadyAnswered")); await answered(); return; }
+      toast(status === 409 && /working/i.test(said) ? t("reviewBusy") : t("reviewFailedToSend"), "error");
+      return;
     }
+    await answered();
   }
-  /** "Don't ask me to review": the question is turned off for the next requests (the Coding setting becomes Allow, which leaves a quiet card), and this card, which the person has just declined, is skipped. */
+  /** The answer is recorded (here or from another device): the page reads the chat again, which replaces this card with its answered one. If it could not read, the card is free again rather than left switched off: a second press is told that it was answered. */
+  async function answered() {
+    await host.changed();
+    if (root.isConnected) { busy = false; draw(); }
+  }
+  /** "Don't ask me to review": the question is turned off for the next requests (the Coding setting becomes Allow, which leaves a quiet card), and this card, which the person has just declined, is skipped; if that cannot be done it stays as it was, with its buttons. */
   async function stopAsking() {
     busy = true; draw();
     try {
       await api("/api/permissions", { method: "PUT", json: { scope: "action", id: "ox.code.review", policy: "allow" } });
-      await api(`/api/conversations/${host.chat}/review/${card.entry}`, { method: "POST", json: { verdict: "skipped" } }).catch(() => {});
-      toast(t("reviewStopped"));
-      host.changed();
     } catch {
       busy = false; draw();
       toast(t("reviewFailedToSend"), "error");
+      return;
     }
+    await api(`/api/conversations/${host.chat}/review/${card.entry}`, { method: "POST", json: { verdict: "skipped" } }).catch(() => {});
+    toast(t("reviewStopped"));
+    await answered();
   }
   const redraw = (event: Event) => {
     if (!root.isConnected) { window.removeEventListener(draftsEvent, redraw); return; }
@@ -129,7 +144,8 @@ export function reviewCardItem(card: ReviewCardItem, host: ReviewHost): HTMLElem
   };
   window.addEventListener(draftsEvent, redraw);
   draw();
-  root.append(h("div", { className: "review-card-actions", "data-testid": "review-card-actions" }, area, note, ready,
-    h("div", { className: "review-card-buttons" }, approve, request, skip, cancel), h("div", { className: "review-card-links" }, toggle, stop)));
+  actions = h("div", { className: "review-card-actions", "data-testid": "review-card-actions" }, area, note, ready,
+    h("div", { className: "review-card-buttons" }, approve, request, skip, cancel), h("div", { className: "review-card-links" }, toggle, stop));
+  root.append(actions);
   return root;
 }

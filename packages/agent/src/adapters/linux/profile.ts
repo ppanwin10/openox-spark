@@ -2025,6 +2025,8 @@ export class LinuxProfile {
         delete metadata.fields.mainChat;
         delete metadata.fields.backgroundGoal;
         delete metadata.fields.messageActions;
+        // Decision 0113: the mark is of this chat's own cards, not the one it came from.
+        delete metadata.fields.reviewPending;
         if (!keepFamily) delete metadata.fields.parent;
         metadata.fields.createdAt = Date.now() / 1000 - referenceSeconds;
         metadata.fields.lineage = [id, ...lineageOf(metadata.fields)];
@@ -2200,14 +2202,16 @@ export class LinuxProfile {
 
   /** Decision 0113: a finished request's review card, a Host card appended in a commit after the reply; a card that asks marks the chat until it is answered. Returns its entry. */
   async reviewCard(id: number, card: ReviewCard) {
-    const conversation = await this.handle(id);
-    let entry = 0;
-    await conversation.commit(async tx => {
-      entry = (await tx.appendEntry(id as ConversationId, { kind: reviewCardKind, data: { card: structuredClone(card) as never } })).id as number;
-      if (!card.quiet) (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields.reviewPending = true;
-    }, context);
-    this.changed(id);
-    return entry;
+    return this.serialReview(id, async () => {
+      const conversation = await this.handle(id);
+      let entry = 0;
+      await conversation.commit(async tx => {
+        entry = (await tx.appendEntry(id as ConversationId, { kind: reviewCardKind, data: { card: structuredClone(card) as never } })).id as number;
+        if (!card.quiet) (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields.reviewPending = true;
+      }, context);
+      this.changed(id);
+      return entry;
+    });
   }
 
   /** Decision 0113: the review cards of a chat, oldest first, each with the answer the person gave it. */
@@ -2222,9 +2226,17 @@ export class LinuxProfile {
   }
 
   private readonly answering = new Map<number, Promise<unknown>>();
-  /** Decision 0113: the person's answer to a card, once: one at a time for a chat, so that two answers do not both find it open. */
+  /** Decision 0113: one change of a chat's review cards at a time (a card added, an answer given), so that two answers do not both find a card open and the chat's mark is worked out from cards that are not changing. */
+  private serialReview<T>(id: number, work: () => Promise<T>): Promise<T> {
+    const next = (this.answering.get(id) ?? Promise.resolve()).then(work, work);
+    const held = next.then(() => undefined, () => undefined);
+    this.answering.set(id, held);
+    void held.then(() => { if (this.answering.get(id) === held) this.answering.delete(id); });
+    return next;
+  }
+  /** Decision 0113: the person's answer to a card, once. */
   async reviewAnswer(id: number, of: number, fields: Omit<ReviewAnswer, "of" | "at">) {
-    const run = async () => {
+    return this.serialReview(id, async () => {
       const found = (await this.reviewCards(id)).find(item => item.entry === of);
       if (!found) return { state: "missing" as const };
       if (found.answer) return { state: "answered" as const, answer: found.answer };
@@ -2237,10 +2249,7 @@ export class LinuxProfile {
       }, context);
       this.changed(id);
       return { state: "recorded" as const, answer };
-    };
-    const next = (this.answering.get(id) ?? Promise.resolve()).then(run, run);
-    this.answering.set(id, next.catch(() => undefined));
-    return next;
+    });
   }
 
   /** Decision 0083: which of these chats are still there (not removed, or kept hidden for a chat forked from it), in one read of the catalog. */

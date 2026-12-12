@@ -293,6 +293,41 @@ mac("RW-09 Request changes asks for words first, sends them to the agent as the 
   } finally { await cleanUp(repo.home); }
 }, 240_000);
 
+/** Where a control is for a person: inside the screen, and the thing at its middle is the control itself (not the message box that floats over the bottom of the chat). */
+const reachable = (page: Page, id: string) => page.getByTestId(id).evaluate(node => {
+  const box = node.getBoundingClientRect(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+  return { inside: box.top >= 0 && box.bottom <= innerHeight && box.width > 0, hit: document.elementFromPoint(x, y)?.closest("[data-testid]")?.getAttribute("data-testid") };
+});
+
+mac("RW-14b on a phone the box for words opens above the floating message box: its buttons can be pressed without scrolling, for Request changes and for Add a comment", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      const page = await open(f, f.phone, 390, chat, { touch: true });
+      await page.getByTestId("review-card").waitFor({ state: "visible", timeout: 20_000 });
+      // A short phone screen (a small iPhone, or the keyboard's room): the card's box opens below the fold, behind the floating message box, unless the page brings it up.
+      await page.setViewportSize({ width: 390, height: 640 });
+      await Bun.sleep(300);
+      expect(await page.getByTestId("review-card-approve").evaluate(node => node.getBoundingClientRect().bottom)).toBeGreaterThan(0);
+      // The move to the box is smooth: it has ended well within a second.
+      const settle = () => Bun.sleep(1_000);
+      // Request changes: the box and the button that sends it, and Cancel, are all in view and not covered.
+      await page.getByTestId("review-card-changes").click();
+      await settle();
+      for (const id of ["review-card-comment", "review-card-changes", "review-card-cancel", "review-card-stop-asking"]) expect([id, await reachable(page, id)]).toEqual([id, { inside: true, hit: id }]);
+      await shot(page, "review-card-box-changes-en-390");
+      await page.getByTestId("review-card-cancel").click();
+      // Add a comment: the box and Approve.
+      await page.getByTestId("review-card-comment-toggle").click();
+      await settle();
+      for (const id of ["review-card-comment", "review-card-approve", "review-card-skip"]) expect([id, await reachable(page, id)]).toEqual([id, { inside: true, hit: id }]);
+      await shot(page, "review-card-box-note-en-390");
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 240_000);
+
 mac("RW-07 RW-11 the sheet behind Review changes: the request's commits and files, the switch to the whole branch where there is one, and a diff without git's header; Mac 1280 English and phone 390 Chinese dark", async () => {
   const repo = await homeWithClock(true);
   try {
@@ -609,3 +644,154 @@ mac("RW-J1 the whole journey from a paired phone with a scripted agent and real 
     }, { HOME: repo.home, ...on });
   } finally { await cleanUp(repo.home); }
 }, 360_000);
+
+mac("RW-16b the Permissions page says the review row in the person's language: Chinese, on a paired phone, dark", async () => {
+  await fixture(async f => {
+    const page = await f.open(f.phone, 390, { language: "zh", dark: true, touch: true, hash: "#/settings/permissions" });
+    await page.getByTestId("permission-objects").waitFor({ timeout: 15_000 });
+    await page.getByTestId("permission-group-coding").click();
+    await page.getByTestId("permission-policy-ox.code.review").waitFor();
+    expect(await page.locator('[data-testid="permission-action"] .permission-row-title').allInnerTexts()).toEqual(["在共享文件夹中运行命令", "在共享文件夹中新建项目", "审阅完成的工作"]);
+    expect(await shown(page.getByTestId("permission-review-note"))).toBe("审阅完成的工作：选“询问”，请求改动了文件后会出现带“通过”“要求修改”“跳过”的卡片；选“允许”只显示一段简短摘要，没有按钮；选“禁止”则什么都不显示。");
+    await shot(page, "review-permissions-zh-390-dark");
+  }, { ...on });
+}, 120_000);
+
+mac("RW-17b a comment that the device's storage refuses is kept in the page: it is shown, counted on the card and sent with Request changes", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      const page = await open(f, f.mac, 1280, chat);
+      await page.getByTestId("review-card").waitFor({ state: "visible", timeout: 20_000 });
+      // The storage is full for what this feature keeps.
+      await page.evaluate(() => {
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key: string, value: string) { if (key.startsWith("openox.review.")) throw new DOMException("The quota has been exceeded.", "QuotaExceededError"); return set.call(this, key, value); };
+      });
+      await page.getByTestId("review-card-open").click();
+      await sheetReady(page);
+      await rows(page).first().waitFor({ state: "visible" });
+      await page.locator("[data-testid=change-row][data-scope=committed][data-path='clock.js']").click();
+      await page.getByTestId("review-file-add").click();
+      await page.getByTestId("review-file-input").fill("Keep the time in a function.");
+      await page.getByTestId("review-file-save").click();
+      expect(await shown(page.getByTestId("review-file-text"))).toBe("Keep the time in a function.");
+      await page.getByTestId("changes-back").click();
+      await page.getByTestId("changes-close").click();
+      expect(await shown(page.getByTestId("review-card-ready"))).toBe("1 comment on a file is ready");
+      expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("openox.review.")))).toEqual([]);
+      // Request changes sends it all the same.
+      await page.getByTestId("review-card-changes").click();
+      await page.getByTestId("review-card-comment").fill("Please.");
+      await page.getByTestId("review-card-changes").click();
+      await page.getByTestId("review-card-answer").waitFor({ state: "visible" });
+      const sent = await f.until(() => userTexts(f, chat), value => value.length === 2);
+      expect(sent.at(-1)).toBe("About clock, changes requested:\nPlease.\n\nComments on files:\n- clock/clock.js: Keep the time in a function.");
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 240_000);
+
+mac("RW-08d a card is not left switched off: when \"Don't ask me to review\" cannot skip it, and when the answer is recorded but the chat cannot be read again; a second press is told it was answered", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      await request(2, () => moreWork(repo));
+      const page = await open(f, f.mac, 1280, chat);
+      const first = page.getByTestId("review-card").nth(0), second = page.getByTestId("review-card").nth(1);
+      await second.waitFor({ state: "visible", timeout: 20_000 });
+      const free = (card: Locator) => card.getByTestId("review-card-approve").evaluate(node => !(node as HTMLButtonElement).disabled);
+      const answers = new RegExp(`/api/conversations/${chat}/review/\\d+$`), reads = new RegExp(`/api/conversations/${chat}(\\?.*)?$`);
+      // The skip that goes with "Don't ask me to review" cannot reach the Host: the setting is changed, and the card is as it was, with its buttons.
+      await page.route(answers, route => route.abort());
+      await first.getByTestId("review-card-stop-asking").click();
+      await toasts(page).first().waitFor({ state: "visible" });
+      await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>("[data-testid=review-card-approve]")!.disabled, undefined, { timeout: 10_000 });
+      expect(await free(first)).toBe(true);
+      expect(await first.getAttribute("data-state")).toBe("asking");
+      await page.unroute(answers);
+      // An answer the Host records, and a chat the page cannot read afterwards: the card is not stuck.
+      await page.route(reads, route => route.request().method() === "GET" ? route.abort() : route.continue());
+      await second.getByTestId("review-card-approve").click();
+      await page.waitForFunction(() => !document.querySelectorAll<HTMLButtonElement>("[data-testid=review-card-approve]")[1]!.disabled, undefined, { timeout: 10_000 });
+      expect((await cardsOf(f, chat)).map(card => card.answer?.verdict ?? null)).toEqual([null, "approved"]);
+      // Pressing again is told that it was answered, and the card then shows it.
+      await page.unroute(reads);
+      await second.getByTestId("review-card-approve").click();
+      await toasts(page).filter({ hasText: "This was already answered." }).first().waitFor({ state: "visible" });
+      await page.getByTestId("review-card").nth(1).locator("[data-testid=review-card-answer]").waitFor({ state: "visible", timeout: 10_000 });
+      expect(await page.getByTestId("review-card").nth(1).getAttribute("data-state")).toBe("approved");
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 240_000);
+
+mac("RW-17c comments on same-named files of two shares are kept apart, and are sent with the share's name", async () => {
+  const home = await realpath(await mkdtemp(join("/Users/Shared", "ox-review-page-")));
+  const gitAt = async (dir: string, ...args: string[]) => {
+    const spawned = Bun.spawn(["git", ...identity, ...args], { cwd: dir, env: { ...process.env, ...gitEnv }, stdout: "pipe", stderr: "pipe" });
+    const [out, error, code] = await Promise.all([new Response(spawned.stdout).text(), new Response(spawned.stderr).text(), spawned.exited]);
+    if (code !== 0) throw new Error(`git ${args.join(" ")}: ${error}`);
+    return out;
+  };
+  try {
+    for (const share of ["Project", "Other"]) {
+      await mkdir(join(home, share), { recursive: true });
+      await gitAt(join(home, share), "init", "-q");
+      await writeFile(join(home, share, "README.md"), `${share}\n`);
+      await gitAt(join(home, share), "add", "-A");
+      await gitAt(join(home, share), "commit", "-q", "-m", "first");
+    }
+    await fixture(async f => {
+      const { chat } = await world(f);
+      expect((await f.api("/api/folders", "POST", { path: "~/Other", access: "readWrite" })).status).toBe(201);
+      const shares = (await f.json<{ folders: { id: string; path: string }[] }>("/api/folders")).folders;
+      const place = (name: string) => shares.find(folder => folder.id === name)!.path;
+      // One request that ran commands in both shares and committed a change to the README of each.
+      const log = f.host.commands!, reader = f.host.folderChanges!, id = "request-1";
+      const handles = [];
+      for (const name of ["Project", "Other"]) {
+        handles.push(log.ask(chat, id, { purpose: `Change ${name}`, folder: name, folderId: name, folderPath: place(name), command: "true" }));
+        await reader.mark(chat, id, { id: name, place: place(name), cwd: "" });
+      }
+      for (const handle of handles) handle.started();
+      for (const name of ["Project", "Other"]) {
+        await writeFile(join(home, name, "README.md"), `${name}\nchanged\n`);
+        await gitAt(join(home, name), "add", "-A");
+        await gitAt(join(home, name), "commit", "-q", "-m", `Change ${name}`);
+      }
+      for (const handle of handles) handle.ended({ exitCode: 0, durationMs: 100, truncated: false, output: "" });
+      log.requestEnded(chat, id);
+      await (f.host as unknown as { reviewCard(chat: number, outcome: { outcome: string }, request: string): Promise<unknown> }).reviewCard(chat, { outcome: "completed" }, id);
+      const page = await open(f, f.mac, 1280, chat);
+      await page.getByTestId("review-card").waitFor({ state: "visible", timeout: 20_000 });
+      expect(await page.getByTestId("review-card-numbers").innerText()).toBe("2 commits · 2 files · +2 −0");
+      await page.getByTestId("review-card-open").click();
+      await sheetReady(page);
+      await rows(page).first().waitFor({ state: "visible" });
+      const readme = (share: string) => page.locator(`[data-testid=change-row][data-folder=${share}][data-scope=committed][data-path='README.md']`);
+      for (const share of ["Project", "Other"]) {
+        await readme(share).click();
+        await page.getByTestId("review-file-add").click();
+        await page.getByTestId("review-file-input").fill(`About ${share}`);
+        await page.getByTestId("review-file-save").click();
+        await page.getByTestId("changes-back").click();
+      }
+      // Each README has its own comment (the second did not replace the first), and the sheet says so on both rows.
+      expect(await page.locator("[data-testid=change-row][data-comment=true][data-scope=committed]").evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.folder))).toEqual(["Project", "Other"]);
+      await readme("Project").click();
+      expect(await shown(page.getByTestId("review-file-text"))).toBe("About Project");
+      await page.getByTestId("changes-back").click();
+      await page.getByTestId("changes-close").click();
+      expect(await shown(page.getByTestId("review-card-ready"))).toBe("2 comments on files are ready");
+      await page.getByTestId("review-card-changes").click();
+      await page.getByTestId("review-card-comment").fill("Two shares.");
+      await page.getByTestId("review-card-changes").click();
+      await page.getByTestId("review-card-answer").waitFor({ state: "visible" });
+      const sent = await f.until(() => userTexts(f, chat), value => value.length === 2);
+      expect(sent.at(-1)).toBe("About Project, changes requested:\nTwo shares.\n\nComments on files:\n- Project/README.md: About Project\n- Other/README.md: About Other");
+    }, { HOME: home, ...on });
+  } finally { await cleanUp(home); }
+}, 300_000);

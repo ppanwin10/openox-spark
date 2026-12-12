@@ -424,14 +424,18 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     if (!found) throw new HTTPError(404, "That review isn't in this chat");
     if (found.answer) throw new HTTPError(409, "This review was answered already");
     if (found.card.quiet) throw new HTTPError(409, "This card asks nothing");
-    if (verdict === "changes" && host.profile.busy(id)) throw new HTTPError(409, "This conversation is still working");
+    if (verdict === "changes") {
+      if (host.profile.busy(id)) throw new HTTPError(409, "This conversation is still working");
+      // Before anything is recorded: a follow-up that cannot start (no model for this chat) leaves the card open and the words with the person.
+      await host.profile.ready(id);
+    }
     const kept = verdict === "skipped" ? {} : { ...comment ? { comment } : {}, ...verdict === "changes" && comments.length ? { comments } : {} };
     const recorded = await host.profile.reviewAnswer(id, entry, { verdict, ...kept });
     if (recorded.state !== "recorded") throw new HTTPError(recorded.state === "missing" ? 404 : 409, recorded.state === "missing" ? "That review isn't in this chat" : "This review was answered already");
     if (verdict === "changes") {
       const text = reviewMessage(found.card, comment, comments);
-      await host.profile.ready(id);
-      if (!relayed) host.relayChats.delete(id);
+      // Decision 0084: the words reach the agent as the person's own message. Sent through the relay the chat's work is relay work (no commands, no computer); sent at home the chat is theirs again.
+      if (relayed) host.relayChats.add(id); else host.relayChats.delete(id);
       host.logs.info("conversation", `review changes conversation=${id} characters=${text.length} files=${comments.length}`);
       host.submit(id, text, [], undefined, undefined, undefined, undefined, clientTimeZone(request)).then(result => {
         if (result.outcome === "failed") host.logs.warning("conversation", `run failed conversation=${id}: ${result.error}`);

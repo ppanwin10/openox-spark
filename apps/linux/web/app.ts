@@ -5178,7 +5178,8 @@ const combineCards: CombineHost = {
 const reviewCards: ReviewHost = {
   get chat() { return shownId() as number; },
   open: card => { openChangesSheet({ chat: shownId() as number, running: () => false, review: { entry: card.entry, comments: !card.quiet && !card.answer } }); },
-  changed: () => { void loadView(); void loadConversations().catch(() => {}); },
+  changed: async () => { await loadView().catch(() => {}); void loadConversations().catch(() => {}); },
+  reveal: element => { if (appShell()) showAboveBox(element); else element.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" }); },
 };
 
 /** Decision 0072: a quiet line where a skill was learned or updated from this chat, with Undo. */

@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { OxError, type FunctionCall, type FunctionHandler, type ReviewRepo } from "@openox/agent/linux";
 import type { FolderGrant } from "./folders";
 import type { VMContext } from "./context";
-import type { CommandLog } from "../command-log";
-import { changesCommittedEnabled, runChangesEnabled } from "../config";
+import type { CommandLog, Dirty } from "../command-log";
+import { changesCommittedEnabled, reviewCardEnabled, runChangesEnabled } from "../config";
 import { HTTPError } from "../http";
 import { Approvals, recordApproval } from "./approvals";
 import { FunctionApprovals } from "./skills-approval";
@@ -676,6 +676,16 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
 
   const hash = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
   const baseOk = (value: string) => value === "empty" || hash.test(value);
+  /** Decision 0113: how many of the files git lists as not committed are the request's: those that were not listed in this state when its first command ran in the repository, and those written since. With no list from then, every file git lists. */
+  const leftByRequest = async (root: string, changes: FolderChanges, before: Dirty | undefined) => {
+    if (!before) return changes.files.length + changes.more;
+    let mine = changes.more;
+    for (const file of changes.files) {
+      if (before.files.get(file.path) !== file.status) mine += 1;
+      else if (file.status !== "deleted" && await lstat(join(root, file.path)).then(info => info.mtimeMs >= before.at, () => false)) mine += 1;
+    }
+    return mine;
+  };
   /** Decision 0113: where the branch the repository is on left the default branch (main, else master): none on the default branch itself, on a branch with nothing of its own, or when git cannot say. */
   const branchBase = async (root: string, reading: Reading) => {
     const branch = reading.changes.branch;
@@ -713,10 +723,21 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
         const { folder } = await share(where.id, where.place);
         const { rel, ok } = await repoOf(folder, where.cwd), key = baseKey({ id: where.id, rel });
         if (!ok || log.base(chat, key) !== undefined) return;
+        const at = Date.now();
         // Bounded far below a command's own time, and tried once for the request and the repository: one that git is slow to answer for has no committed group, and its commands wait for this once, at most.
         const head = await git(rel ? join(folder, rel) : folder, "rev-parse --verify --quiet HEAD", 128, {}, 3_000, signal);
         const value = head.timedOut ? undefined : head.exitCode === 0 ? head.output.trim() : head.exitCode === 1 ? "empty" : undefined;
         log.setBase(chat, request, key, value === "empty" || value && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value) ? value : failedBase);
+        // Decision 0113 (only with its gate, so that nothing else pays for it): what is not committed already (the person's own work, or an earlier request's), so that a review card counts only what this request leaves. Within the same bound; a list that is cut or late is not kept, and the card then counts every file git lists.
+        if (!reviewCardEnabled() || signal?.aborted) return;
+        const listed = await new Promise<Reading | undefined>(resolve => {
+          const finish = (value?: Reading) => { clearTimeout(timer); signal?.removeEventListener("abort", stop); resolve(value); };
+          const stop = () => finish();
+          const timer = setTimeout(stop, 3_000);
+          signal?.addEventListener("abort", stop, { once: true });
+          read(where.id, where.place, rel).then(finish, stop);
+        });
+        if (listed?.changes.git && !listed.changes.error && !listed.changes.partial && !listed.changes.more) log.setDirty(chat, request, key, { at, files: new Map(listed.changes.files.map(file => [file.path, file.status])) });
       } catch { /* the sheet then has no committed group for that repository */ }
     },
     async list(chat) {
@@ -776,7 +797,7 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
         if (!reading || !reading.changes.git || reading.changes.error || reading.head === undefined) continue;
         const base = baselineOf(chat, repo), head = reading.head;
         const group = base && head ? await committedGroup(repo.root, base, head, reading.neutral).catch(() => undefined) : undefined;
-        const counted = group && !group.error ? group : undefined, left = reading.changes.files.length + reading.changes.more;
+        const counted = group && !group.error ? group : undefined, left = await leftByRequest(repo.root, reading.changes, log.dirty(chat, baseKey(repo)));
         if (!counted && !left) continue;
         found.push({ id: repo.id, folder: repo.name, place: repo.place, ...repo.rel ? { inside: repo.rel } : {}, ...reading.changes.branch !== undefined ? { branch: reading.changes.branch } : {}, base: base ?? "", head: head || null });
         if (counted) {

@@ -27,7 +27,11 @@ interface Chat { request: string; held: Held[]; endedAt: number | null;
   /** Decision 0113: how many commands the request asked for and how many of them failed or timed out, for the review card (`held` keeps only the last twenty). */
   count: number; failed: number;
   /** Decision 0111: where each repository the request's commands ran in stood just before its first command there: a commit's hash, or "empty" for a repository with no commit yet. Memory only, as the commands are. */
-  bases: Map<string, string> }
+  bases: Map<string, string>;
+  /** Decision 0113: the files git listed as not committed in each of those repositories just before the first command there, with their state, and when that was: what was already there is not the request's change. */
+  dirty: Map<string, Dirty> }
+/** The files that were not committed when a request's first command ran in a repository (a path and what git called it), and the time the Host looked. */
+export interface Dirty { at: number; files: Map<string, string> }
 
 export class CommandLog {
   private readonly chats = new Map<number, Chat>();
@@ -44,7 +48,7 @@ export class CommandLog {
   ask(chat: number, request: string, info: CommandAsk): CommandHandle {
     let state = this.chats.get(chat);
     // The next request's first command replaces what the last one ran.
-    if (!state || state.request !== request) state = { request, held: [], endedAt: null, count: 0, failed: 0, bases: new Map() };
+    if (!state || state.request !== request) state = { request, held: [], endedAt: null, count: 0, failed: 0, bases: new Map(), dirty: new Map() };
     state.endedAt = null;
     state.count += 1;
     this.chats.delete(chat);
@@ -147,6 +151,12 @@ export class CommandLog {
   setBase(chat: number, request: string, key: string, value: string) {
     const state = this.chats.get(chat);
     if (state && state.request === request && !state.bases.has(key)) state.bases.set(key, value);
+  }
+  /** Decision 0113: the files that were not committed when the latest request's first command ran in a repository (see `Chat.dirty`); kept in the same way as the base. */
+  dirty(chat: number, key: string) { return this.chats.get(chat)?.dirty.get(key); }
+  setDirty(chat: number, request: string, key: string, value: Dirty) {
+    const state = this.chats.get(chat);
+    if (state && state.request === request && !state.dirty.has(key)) state.dirty.set(key, value);
   }
   clear() { for (const chat of [...this.told.keys()]) this.untell(chat); this.chats.clear(); }
 
