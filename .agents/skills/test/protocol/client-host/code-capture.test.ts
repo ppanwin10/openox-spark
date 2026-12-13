@@ -4,6 +4,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { browsersOpen, browsersStarted } from "../../../../../apps/linux/src/vm/capture";
 import { CaptureMarks, hashOf } from "../../../../../apps/linux/src/vm/capture-marks";
+import { contentHash } from "../../../../../apps/linux/src/vm/content-state";
 import { fixture, type Fixture } from "./fixtures/model-browser";
 import { chunk, completions } from "./fixtures/provider-fakes";
 
@@ -316,6 +317,19 @@ test("CAP-04d a chat that came through the relay takes no picture, and a chat at
   });
 }, 300_000);
 
+test("CAP-04e the browser looks up no host name: one a page puts in a WebRTC server (here localhost, which needs no network to resolve) is refused by the browser's own resolver rule, so it cannot carry data out in a name that no proxy and no routing sees", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "ox-dns-")));
+  try {
+    await writeFile(join(root, "index.html"), page(`<p id="out">waiting</p><script>const peer = new RTCPeerConnection({ iceServers: [{ urls: "turn:localhost:3478?transport=tcp", username: "u", credential: "c" }] });`
+      + ` peer.createDataChannel("x"); peer.createOffer().then(offer => peer.setLocalDescription(offer)); document.getElementById("out").textContent = "probe ran";</script>`, ""));
+    // In a process of its own with the browser's lines on stderr: without the rule the name resolves and the browser says nothing; with it, the browser says it did not resolve the name (error -105).
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures/capture-dns-probe.ts"), root, "index.html"], { env: { ...process.env, DEBUG: "pw:browser" }, stdout: "pipe", stderr: "pipe" });
+    const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect(out).toContain("probe ran");
+    expect(err).toMatch(/Failed to resolve address for localhost\., errorcode: -105/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 120_000);
+
 test("CAP-05 a page that never finishes, at once or after it loads, is stopped at the limit and its browser is closed; more than twelve steps and a very large viewport are refused; one chat's pictures take turns and all are taken, and of four chats at once two are told to wait", async () => {
   await capturing(async world => {
     await world.write("Project/loop/index.html", page(`<script>while (true) {}</script>`, ``));
@@ -457,9 +471,13 @@ test("CAP-06c Data controls › Reset completes on a Host that has taken picture
     expect(await marks()).toHaveLength(1);
     expect((await world.f.host.captureMarks!.contentSnapshot()).files.map(file => file.path)).toEqual(["vm/state/captures.json"]);
     const prepared = await world.f.json<any>("/api/data-controls/resets", "POST", { requestId: crypto.randomUUID() });
+    const confirmedAs = contentHash(new Uint8Array(await readFile(marksFile())));
     const confirmed = await world.f.api(`/api/data-controls/resets/${prepared.requestId}/confirm`, "POST",
       { confirmationId: prepared.confirmationId, inventory: prepared.inventory, profileId: prepared.profileId, epoch: prepared.epoch, confirm: true, phrase: "RESET" });
     expect([confirmed.status, confirmed.status === 200 ? "" : await confirmed.text()]).toEqual([200, ""]);
+    expect(await marks()).toEqual([]);
+    // Recovery runs every module's hook again with the hash Reset was confirmed with, so a Reset that runs twice (it was interrupted, or a later step failed) finds the marks already cleared and is the same Reset.
+    await world.f.host.captureMarks!.resetContent(confirmedAs);
     expect(await marks()).toEqual([]);
     expect((await world.run(`out.r = ${world.capture({ path: "clock/index.html" })};`)).out.r.error).toBeUndefined();
     expect(await marks()).toHaveLength(1);

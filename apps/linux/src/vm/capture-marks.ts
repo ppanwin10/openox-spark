@@ -58,11 +58,11 @@ export class CaptureMarks {
     const file = await contentState(this.file);
     return { data: {}, files: file ? [{ path: "vm/state/captures.json", data: file.data }] : [] };
   }
-  /** Data controls: Reset clears the marks, if the file is as it was when Reset was confirmed. */
+  /** Data controls: Reset clears the marks, if the file is as it was when Reset was confirmed. A Reset that is run again after it was interrupted (recovery runs every module's hook again with the hash it was confirmed with) finds the marks already cleared: that is the same Reset, not a change. */
   async resetContent(expected: string | null | undefined) {
     await this.writing.catch(() => {});
     const file = await contentState(this.file);
-    resetSource(file, expected, !file);
+    resetSource(file, expected, !file || (await this.load()).length === 0);
     this.marks = [];
     if (file) { await this.save([]); await syncContentState(this.file); }
   }

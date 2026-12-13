@@ -294,6 +294,8 @@ export class Approvals {
     catch { throw ownerUnavailable(); }
     this.file = next;
     for (const task of this.tasks.values()) task.grants.clear();
+    // Decision 0114: an approval kept for a follow-up is withdrawn with the rest when the person changes a rule.
+    this.approvedForTask.clear(); this.carried.clear();
     if (museParityEnabled()) for (const changed of this.changes) changed();
   }
   onBrowserRevoke(close: () => Promise<void>) { this.browserRevokers.add(close); return () => { this.browserRevokers.delete(close); }; }

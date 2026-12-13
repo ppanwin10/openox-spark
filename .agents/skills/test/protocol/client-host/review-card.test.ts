@@ -976,3 +976,16 @@ mac("AC-03 an approval once, an older card, and a card answered long after do no
     await ended(world, id, 2);
   }, { extra: { ...withCarry, OX_TEST_CARRY_TTL_MS: "300" } });
 }, 300_000);
+
+mac("AC-04 changing a rule in Settings withdraws the approval that was kept for the follow-up: Request changes on the card then asks again", async () => {
+  await reviewing(async world => {
+    const { id, card } = await approvedForTask(world, "a");
+    // The person sets the command permission to Ask, hoping to take back what they approved for the task.
+    expect((await world.f.api("/api/permissions", "PUT", { scope: "action", id: "ox.code.run", policy: "ask" })).status).toBe(200);
+    world.script([{ cwd: "clock", command: commit("b.txt", "b", "Two") }]);
+    expect((await world.answer(id, card.entry, { verdict: "changes", comment: "Add b" })).status).toBe(200);
+    const again = await world.asked(id);
+    expect((await world.reply(id, again.id, "Approve")).status).toBe(200);
+    await ended(world, id, 2);
+  }, { extra: withCarry });
+}, 300_000);

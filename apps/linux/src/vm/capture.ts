@@ -112,9 +112,10 @@ export async function capturePage(options: { root: string; page: string; width: 
   const note = (text: string) => { if (notes.length < limit.notes && !notes.includes(short(text))) notes.push(short(text)); };
   const started = Date.now(), deadline = started + totalMs();
   // Nothing the page does reaches the network: a request the page makes is answered or refused here, and every connection the browser opens itself (a navigation, a window, a frame, a form, a preconnect, WebRTC) is held:
-  // TCP goes to a proxy that is not there, loopback and the local network included, and WebRTC sends no UDP of its own. The Host's own browser (browser/manager.ts) is held the same way. The browser being offline is a third layer for both.
+  // TCP goes to a proxy that is not there, loopback and the local network included, WebRTC sends no UDP of its own, and no host name is looked up (a name a page puts in a WebRTC server is resolved by the browser
+  // outside the proxy and the routing, which would carry data out in the name). The Host's own browser (browser/manager.ts) holds the first two the same way. The browser being offline is a further layer for some of this.
   const browser = await chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: false, proxy: { server: "http://127.0.0.1:1", bypass: "<-loopback>" },
-    args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp"] }).catch(() => {
+    args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"] }).catch(() => {
     throw new OxError("unavailable", "This computer's browser can't be started, so no picture could be taken.", "Tell the user the picture could not be taken; do not draw one instead.");
   });
   running += 1;
