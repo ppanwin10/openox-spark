@@ -33,7 +33,8 @@ export function relayDecision(method: string, pathname: string, upgrade: boolean
   const group = parts[0] ?? "";
   // The Mac app's bridge is for this computer's own loopback, by whatever spelling.
   if (group === "computer" && parts[1] === "bridge") return 404;
-  // Decision 0103: what a command printed is shown at home (and at the computer), not through the relay, although the chat itself is. Decision 0113: so is what a review card kept (its commits, files and diffs).
+  // Decision 0103: what a command printed is shown at home (and at the computer), not through the relay, although the chat itself is. Decision 0113: so is what a review card kept (its commits, files and diffs). The pictures of a page are the
+  // person's own files, which the relay already serves, so they are not refused.
   if (group === "conversations" && (parts[2] === "commands" || parts[2] === "changes" || parts[2] === "review" && parts[4] === "changes")) return 403;
   // Own properties only: a group named constructor or __proto__ is not a group.
   const methods = Object.hasOwn(relayRoutes, group) ? relayRoutes[group] : undefined;

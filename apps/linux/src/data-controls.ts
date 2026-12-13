@@ -20,7 +20,7 @@ const scope = {
 };
 const limits = { archive: 128 * 1_048_576, entry: 32 * 1_048_576, entries: 256, journal: 4 * 1_048_576, receipts: 500, confirmations: 2, confirmationTTL: 2 * 60_000 };
 // Decision 0083: what other devices brought when they joined this computer (vm/combine.ts) is content too.
-const vmContentPaths = ["vm/state/schedules.json", "vm/state/attachments.json", "vm/state/conversation-titles.json", "vm/state/combine-imports.json"];
+const vmContentPaths = ["vm/state/schedules.json", "vm/state/attachments.json", "vm/state/conversation-titles.json", "vm/state/combine-imports.json", "vm/state/captures.json"];
 // folders.json is the folders the owner shared with the agent (decision 0096): a setting like the services, so Reset keeps it; without it here, Reset could not complete once a folder was shared, even after it was removed.
 const retainedVMNames = new Set(["secrets.json", "services.json", "skills.json", "action-policies.json", "repositories.json", "folders.json", ...vmContentPaths.map(path => path.split("/").at(-1)!)]);
 const uuid = Type.String({ format: "uuid" }), hash = Type.String({ pattern: "^[0-9a-f]{64}$" }), count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });

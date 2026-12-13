@@ -3090,6 +3090,25 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .review-card-answer { margin-top: 8px; color: var(--text-secondary); font-size: 14px; line-height: 20px; font-weight: 500; }
 .review-card[data-state="approved"] .review-card-answer { color: light-dark(#17692F, #7BE39A); }
 .review-card-said { padding: 8px 12px; border-radius: 12px; background: var(--surface-secondary); font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Decision 0113 §5: the pictures the Host took of the page, a row of them on the card (wrapping, never scrolling sideways), and one opened full size in a sheet. */
+.review-seen { display: grid; gap: 1px; margin-top: 8px; }
+.review-seen-label { font-size: 13px; line-height: 18px; font-weight: 600; }
+.review-seen-hint { color: var(--text-secondary); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.review-seen-strip { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; margin-top: 6px; }
+/* Each picture sits in a box 128 high and at most 168 wide (as it is taken, so a phone's page is tall and narrow), and the box keeps its height while the picture loads. */
+.review-seen-item { position: relative; display: flex; align-items: center; flex: none; max-width: 100%; height: 128px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+/* The mark of a picture taken with trouble sits on the picture's own top corner (the box is taller than a wide picture), inside it so that it is never cut off at the edge of the card. */
+.review-seen-frame { position: relative; display: block; line-height: 0; }
+.review-seen-flag { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: light-dark(#FFEFD6, #3F2C0B); border: 1px solid light-dark(#9A5B00, #FFB340); color: light-dark(#9A5B00, #FFB340); font-size: 12px; line-height: 1; font-weight: 700; }
+.review-seen-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 10px; }
+.review-seen-image { display: block; width: auto; height: auto; max-width: 168px; max-height: 128px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-secondary); }
+.review-seen-gone { display: grid; justify-items: start; align-content: start; gap: 4px; width: 148px; max-width: 100%; box-sizing: border-box; padding: 10px; border: 1px dashed var(--border); border-radius: 10px; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
+.picture-title { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.picture-detail { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.picture-body { display: grid; justify-items: center; align-content: start; }
+.picture-full { display: block; max-width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--border); }
+.picture-gone { margin: 0; color: var(--text-secondary); font-size: 14px; line-height: 20px; }
+.picture-gone[hidden] { display: none; }
 @media (pointer: coarse) {
   .review-card-buttons .button { min-height: 44px; }
   .review-card-open, .review-card-links .link-button, .review-file .link-button { display: inline-flex; align-items: center; min-height: 44px; }

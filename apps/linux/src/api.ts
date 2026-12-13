@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { basename, extname, join } from "node:path";
-import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
+import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
 import { queueID } from "./message-queue";
 import { proactiveMessagesEnabled } from "./config";
@@ -18,6 +18,7 @@ import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { remoteAccessEnabled } from "./config";
 import { changesCommittedEnabled, codingAskEnabled, reviewCardEnabled, runChangesEnabled } from "./config";
 import { reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
+import { hashOf } from "./vm/capture-marks";
 import { fastOpenEnabled, offlineEditsEnabled } from "./config";
 import { readRegistration, type NativePush } from "./native-push";
 import { framePolicy, pagePolicy, preparePage, unavailablePage, type Unavailable } from "./file-page";
@@ -407,6 +408,16 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     if (range !== "request" && range !== "branch") throw new HTTPError(400, "Choose the range request or branch");
     if (parts.length === 4) return json(await host.folderChanges.review(found.card.repos, range));
     return json(await host.folderChanges.reviewDiff(found.card.repos, url.searchParams.get("folder") ?? "", url.searchParams.get("path") ?? "", { inside: url.searchParams.get("inside") ?? "", scope: url.searchParams.get("scope") ?? "uncommitted", range }));
+  }
+  // Decision 0113 §5: a picture the Host took for a card, served only while its bytes are the ones the Host saved: one the agent has written over since is not found.
+  if (action === "review" && reviewCardEnabled() && method === "GET" && parts.length === 5 && parts[3] === "picture" && /^[1-9]\d*$/.test(parts[2] ?? "") && /^(0|[1-9]\d*)$/.test(parts[4] ?? "")) {
+    await host.profile.summary(id);
+    const found = (await host.profile.reviewCards(id)).find(item => item.entry === Number(parts[2]));
+    const kept = found && !found.card.quiet ? reviewSeenOf(found.card)[Number(parts[4])] : undefined;
+    if (!kept) throw new HTTPError(404, "That picture isn't on this review");
+    const bytes = await host.pictureBytes(id, kept.path);
+    if (!bytes || hashOf(bytes) !== kept.sha) throw new HTTPError(404, "That picture is no longer as it was taken");
+    return new Response(new Uint8Array(bytes), { headers: { "content-type": "image/png", "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'" } });
   }
   // Decision 0113: the person's answer to a review card, once: Approve (a comment stays on the card), Request changes (the comments go to the chat as the person's message) or Skip.
   if (action === "review" && reviewCardEnabled() && method === "POST" && parts.length === 3 && /^[1-9]\d*$/.test(parts[2] ?? "") && host.commands) {

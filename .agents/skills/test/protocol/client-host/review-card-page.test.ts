@@ -6,6 +6,8 @@ import type { Locator, Page } from "../../../../../apps/linux/node_modules/playw
 import { fixture, shot, unnamed, type Fixture } from "./fixtures/model-browser";
 import { callTool, deepseekChat, lastUser, newChat, textOf, useModel, view, type Wire } from "./fixtures/held-model";
 import { completions } from "./fixtures/provider-fakes";
+import { capturePage, type CaptureStep } from "../../../../../apps/linux/src/vm/capture";
+import { hashOf } from "../../../../../apps/linux/src/vm/capture-marks";
 
 // Decision 0113 (RW-07 to RW-17 on the page; OPENOX_REVIEW_CARD, which needs OPENOX_CHANGES_COMMITTED): the review card a finished request leaves, its answers, and the sheet behind "Review changes", on the
 // Mac browser at 1280 (English, light) and a paired phone at 390 (Chinese, dark). The agent's work is done in a real repository and the Host builds the card from what git says; the Host's record of
@@ -83,7 +85,7 @@ async function world(f: Fixture) {
 const open = (f: Fixture, cookie: string, width: number, chat: number, options: { language?: "en" | "zh"; dark?: boolean; touch?: boolean } = {}) => f.open(cookie, width, { ...options, hash: `#/c/${chat}` });
 /** Everything in the card and the sheet is inside the screen. */
 const fits = (page: Page) => page.evaluate(() => {
-  const inside = [...document.querySelectorAll<HTMLElement>("[data-testid=review-card], [data-testid=review-card] *, dialog.changes-sheet[open], dialog.changes-sheet[open] *")]
+  const inside = [...document.querySelectorAll<HTMLElement>("[data-testid=review-card], [data-testid=review-card] *, dialog.changes-sheet[open], dialog.changes-sheet[open] *, dialog.picture-sheet[open], dialog.picture-sheet[open] *")]
     .filter(element => element.getClientRects().length && element.getBoundingClientRect().right > innerWidth + 0.5 && !element.closest("pre"));
   return document.documentElement.scrollWidth <= innerWidth && inside.length === 0;
 });
@@ -899,4 +901,132 @@ mac("AQ-06b with OPENOX_CODING_ASK off the question card is today's (no roomy cl
       }, { HOME: repo.home, ...one.gates });
     } finally { await cleanUp(repo.home); }
   }
+}, 300_000);
+
+// Decision 0113 §5 (CAP-07, OPENOX_CODE_CAPTURE): the pictures the Host took of the page the agent wrote come back on the card of the request that took them.
+const clockPage = {
+  "index.html": `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Time clock</title><link rel="stylesheet" href="style.css"></head>`
+    + `<body><main><h1>Time clock</h1><p id="time" class="time">--:--:--</p><div class="buttons"><button id="in">Clock in</button><button id="out" disabled>Clock out</button></div><ul id="log"></ul></main><script src="app.js"></script></body></html>`,
+  "style.css": `body{margin:0;min-height:100vh;display:grid;place-items:start center;background:#0f172a;color:#f8fafc;font:16px system-ui,sans-serif}main{width:min(92vw,420px);padding:48px 0}h1{font-size:22px;margin:0 0 24px}`
+    + `.time{font-size:56px;font-variant-numeric:tabular-nums;margin:0 0 24px}.buttons{display:flex;gap:12px}button{flex:1;padding:14px;border:0;border-radius:12px;font-size:17px;font-weight:600;background:#38bdf8;color:#0f172a}button:disabled{opacity:.4}ul{list-style:none;padding:0;margin:24px 0 0}li{padding:10px 0;border-top:1px solid #334155}`,
+  "app.js": `const time=document.getElementById("time"),log=document.getElementById("log"),clockIn=document.getElementById("in"),clockOut=document.getElementById("out");const tick=()=>{time.textContent=new Date().toLocaleTimeString("en-GB")};tick();setInterval(tick,1000);`
+    + `const add=text=>{const li=document.createElement("li");li.textContent=text+" "+time.textContent;log.prepend(li)};clockIn.onclick=()=>{add("Clocked in");clockIn.disabled=true;clockOut.disabled=false};clockOut.onclick=()=>{add("Clocked out");clockOut.disabled=true;clockIn.disabled=false};`,
+};
+/** What ox.code.capture does for the clock page, picture by picture: the Host's own browser takes it, it is saved in the chat's folder, and the Host marks it as taken by this request. */
+async function seenWorking(f: Fixture, chat: number, repo: Clock, request: string, looks: { width: number; height: number; steps?: CaptureStep[]; problems?: number }[]) {
+  const commit = (await repo.git("rev-parse", "--short=7", "HEAD")).trim(), paths: string[] = [];
+  for (const look of looks) {
+    const result = await capturePage({ root: join(repo.home, "Project/clock"), page: "index.html", width: look.width, height: look.height, fullPage: false, steps: look.steps ?? [], signal: new AbortController().signal });
+    const at = Date.now(), path = `conversations/${chat}/capture-clock-${new Date(at).toISOString().replace(/\D/g, "").slice(0, 14)}${String(at % 1000).padStart(3, "0")}.png`;
+    await f.host.profile.writeFile(path, result.png);
+    // `problems` is what the engine counted (CAP-08e takes it from a real capture); a look can say how many, to show the card's flag.
+    const problems = look.problems ?? result.problems;
+    await f.host.captureMarks!.record({ chat, request, path, sha: hashOf(result.png), share: "Project", page: "clock/index.html", at, commit, ...problems ? { problems } : {} });
+    paths.push(path);
+  }
+  return paths;
+}
+
+mac("CAP-07 the card shows what the Host saw of the page as a row of pictures, 'Seen working', each opening full size in a sheet; one written over since is said to have changed; Mac 1280 English light and phone 390 Chinese dark", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      let pictures: string[] = [];
+      await request(1, async () => {
+        await clockWork(repo);
+        for (const [name, text] of Object.entries(clockPage)) await repo.write(name, text);
+        pictures = await seenWorking(f, chat, repo, "request-1", [{ width: 390, height: 844 }, { width: 390, height: 844, steps: [{ click: "#in" }, { wait: 200 }] }, { width: 800, height: 420, steps: [{ click: "#in" }, { click: "#out" }, { wait: 200 }], problems: 2 }]);
+      });
+      const loaded = (page: Page) => page.waitForFunction(() => { const images = [...document.querySelectorAll<HTMLImageElement>("[data-testid=review-seen-item] img")]; return images.length > 0 && images.every(image => image.complete && image.naturalWidth > 0); });
+      const page = await open(f, f.mac, 1280, chat);
+      const card = page.getByTestId("review-card");
+      await card.waitFor({ state: "visible", timeout: 20_000 });
+      const row = page.getByTestId("review-seen"), items = row.getByTestId("review-seen-item");
+      expect(await shown(row.getByTestId("review-seen-label"))).toBe("Seen working");
+      expect(await row.getByTestId("review-seen-hint").innerText()).toBe("Taken on your computer, from the page itself");
+      expect(await items.count()).toBe(3);
+      await loaded(page);
+      expect(await items.evaluateAll(nodes => nodes.map(node => (node.querySelector("img") as HTMLImageElement).naturalWidth))).toEqual([780, 780, 1600]);
+      expect(await items.first().getAttribute("aria-label")).toMatch(/^Open the picture of clock\/index\.html · \d{1,2}:\d{2}\s?(AM|PM)? · [0-9a-f]{7}$/);
+      expect(await items.first().getAttribute("title")).toBe(await items.first().getAttribute("aria-label"));
+      // A picture taken with trouble (the Host counted two problems) wears a mark and says how many; the others are as before.
+      expect(await items.nth(2).getAttribute("aria-label")).toMatch(/ · [0-9a-f]{7} · 2 problems noted$/);
+      expect(await items.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-problems")))).toEqual([null, null, "2"]);
+      expect(await row.getByTestId("review-seen-flag").count()).toBe(1);
+      expect(await items.nth(2).getByTestId("review-seen-flag").innerText()).toBe("!");
+      // It is part of the card, between what ran and the way into the changes.
+      const [ran, seenBox, openBox] = await Promise.all([page.getByTestId("review-card-last").boundingBox(), row.boundingBox(), page.getByTestId("review-card-open").boundingBox()]);
+      expect(seenBox!.y).toBeGreaterThan(ran!.y);
+      expect(openBox!.y).toBeGreaterThan(seenBox!.y);
+      expect(await unnamed(page, "[data-testid=review-card]")).toEqual([]);
+      expect(await fits(page)).toBe(true);
+      await shot(page, "cap-07-card-en-1280");
+      // A tap opens the picture the Host saved, with the page, the time and the commit; Escape closes it.
+      await items.nth(1).click();
+      const sheet = page.getByTestId("picture-sheet");
+      await sheet.waitFor({ state: "visible" });
+      expect(await shown(page.getByTestId("picture-title"))).toBe("index.html");
+      expect(await page.getByTestId("picture-detail").innerText()).toMatch(/^\d{1,2}:\d{2}\s?(AM|PM)? · [0-9a-f]{7}$/);
+      await page.waitForFunction(() => { const image = document.querySelector<HTMLImageElement>("[data-testid=picture-full]"); return !!image && image.complete && image.naturalWidth === 780; });
+      await page.waitForFunction(() => document.querySelector("dialog.picture-sheet")!.getAnimations().length === 0);
+      expect(await fits(page)).toBe(true);
+      expect(await unnamed(page, "[data-testid=picture-sheet]")).toEqual([]);
+      await shot(page, "cap-07-sheet-en-1280");
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "detached" });
+
+      const phone = await open(f, f.phone, 390, chat, { language: "zh", dark: true, touch: true });
+      await phone.getByTestId("review-card").waitFor({ state: "visible", timeout: 20_000 });
+      const phoneRow = phone.getByTestId("review-seen"), phoneItems = phoneRow.getByTestId("review-seen-item");
+      expect(await shown(phoneRow.getByTestId("review-seen-label"))).toBe("实际运行画面");
+      expect(await phoneRow.getByTestId("review-seen-hint").innerText()).toBe("在你的电脑上，对页面本身拍摄");
+      expect(await phoneItems.count()).toBe(3);
+      await loaded(phone);
+      // The three pictures sit on one row (the phone's page is tall and narrow), so the card does not grow by a row for each.
+      expect(new Set(await phoneItems.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().top)))).size).toBe(1);
+      expect(await unnamed(phone, "[data-testid=review-card]")).toEqual([]);
+      expect(await fits(phone)).toBe(true);
+      // What a thumb presses is at least 44 points tall.
+      for (const index of [0, 1, 2]) expect(Math.round((await phoneItems.nth(index).boundingBox())!.height)).toBeGreaterThanOrEqual(44);
+      await phone.getByTestId("review-card").scrollIntoViewIfNeeded();
+      await shot(phone, "cap-07-card-zh-390-dark");
+      await phoneItems.nth(2).click();
+      await phone.getByTestId("picture-sheet").waitFor({ state: "visible" });
+      expect(await phone.getByTestId("picture-detail").innerText()).toMatch(/ · [0-9a-f]{7} · 有 2 处异常$/);
+      await phone.waitForFunction(() => { const image = document.querySelector<HTMLImageElement>("[data-testid=picture-full]"); return !!image && image.complete && image.naturalWidth === 1600; });
+      await phone.waitForFunction(() => document.querySelector("dialog.picture-sheet")!.getAnimations().length === 0);
+      expect(await fits(phone)).toBe(true);
+      await shot(phone, "cap-07-sheet-zh-390-dark");
+      await phone.getByTestId("picture-close").click();
+      await phone.getByTestId("picture-sheet").waitFor({ state: "detached" });
+
+      // A picture the agent has written over since is not the Host's: it is not shown, and says so, without saying why it is so (it may be missing or changed); the others are.
+      await f.host.profile.writeFile(pictures[0]!, "not the capture any more");
+      await page.reload();
+      await card.waitFor({ state: "visible", timeout: 20_000 });
+      await shown(page.getByTestId("review-seen-gone"));
+      expect(await page.getByTestId("review-seen-gone").innerText()).toBe("Can't show this picture now. It may have changed since it was taken.");
+      expect(await items.count()).toBe(2);
+      await loaded(page);
+      expect(await fits(page)).toBe(true);
+      await shot(page, "cap-07-changed-en-1280");
+      // One that is written over while the page is open: the sheet says so instead of showing a broken picture.
+      await f.host.profile.writeFile(pictures[1]!, "drawn by the agent");
+      await items.first().click();
+      expect(await shown(page.getByTestId("picture-gone"))).toBe("Can't show this picture now. It may have changed since it was taken.");
+      expect(await page.getByTestId("picture-full").isHidden()).toBe(true);
+      await page.keyboard.press("Escape");
+      await page.getByTestId("picture-sheet").waitFor({ state: "detached" });
+      await phone.reload();
+      await phone.getByTestId("review-card").waitFor({ state: "visible", timeout: 20_000 });
+      expect(await shown(phone.getByTestId("review-seen-gone").first())).toBe("现在无法显示这张图，它可能在拍下之后被改动过。");
+      // The second picture was written over too, while the Mac's page was open: both are said to have changed, and the third is still shown.
+      expect(await phone.getByTestId("review-seen-gone").count()).toBe(2);
+      expect(await phone.getByTestId("review-seen-item").count()).toBe(1);
+      expect(await fits(phone)).toBe(true);
+      await phone.getByTestId("review-card").scrollIntoViewIfNeeded();
+      await shot(phone, "cap-07-changed-zh-390-dark");
+    }, { HOME: repo.home, ...on, OPENOX_CODE_CAPTURE: "1" });
+  } finally { await cleanUp(repo.home); }
 }, 300_000);

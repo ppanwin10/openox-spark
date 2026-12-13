@@ -58,4 +58,38 @@ export const codingContracts = {
       branch: Type.String(),
     }, strict),
   },
+  "ox.code.capture": {
+    description: "Take a real picture of a web page you wrote, in a shared folder, and get the text it shows: `await ox.code.capture({ purpose, folder, path, width?, height?, fullPage?, name?, steps? })`. "
+      + "`folder` is the shared folder's id (read-only is enough); `path` is an .html or .htm file inside it, written without a leading slash. "
+      + "The page runs in this computer's own browser, offline: it can use the files in its own folder and below (style files, scripts, images, fonts), and nothing else. It has no network, no other folder, no server and no new windows, so a page that needs a server or a CDN cannot be captured; the result says what it could not load. "
+      + "`width` (240 to 1600, default 390) and `height` (240 to 2400, default 844) are CSS pixels, `fullPage` takes the whole page up to 6000 pixels high, and `name` (letters, digits and hyphens) is part of the picture's file name. "
+      + "`steps` (up to 12, done in order before the picture) are `{ fill: <selector>, text }`, `{ click: <selector> }`, `{ waitForText: <text> }` and `{ wait: <milliseconds, at most 2000> }`; a selector is CSS or Playwright's text= form. A step that cannot be done is reported and the picture is still taken. "
+      + "The picture is saved in this chat's folder and the Host marks it as taken from this page, at that moment, at the repository's commit; a picture you draw or save yourself carries no mark and is not evidence of anything. "
+      + "Returns path (the picture's full path: show it to the person on its own line as ![what it shows](path)), width, height, text (what the page shows, up to 4,000 characters), notes (errors the page logged and requests it made that were refused), steps (what each did) and commit (the short hash the repository was at, when there is one). "
+      + "Nothing is asked and nothing opens on the person's screen. Only in chats the user starts, not in a schedule.",
+    inputSchema: Type.Object({
+      purpose,
+      folder: Type.String({ minLength: 1, maxLength: 80, description: "The shared folder's id." }),
+      path: Type.String({ minLength: 1, maxLength: 1_024, description: "The page: an .html or .htm file inside the shared folder." }),
+      width: Type.Optional(Type.Integer({ minimum: 240, maximum: 1_600, description: "CSS pixels (default 390)." })),
+      height: Type.Optional(Type.Integer({ minimum: 240, maximum: 2_400, description: "CSS pixels (default 844)." })),
+      fullPage: Type.Optional(Type.Boolean({ description: "Take the whole page, up to 6000 pixels high." })),
+      name: Type.Optional(Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,40}$", description: "Part of the picture's file name." })),
+      steps: Type.Optional(Type.Array(Type.Union([
+        Type.Object({ fill: Type.String({ minLength: 1, maxLength: 200 }), text: Type.String({ maxLength: 500 }) }, strict),
+        Type.Object({ click: Type.String({ minLength: 1, maxLength: 200 }) }, strict),
+        Type.Object({ waitForText: Type.String({ minLength: 1, maxLength: 200 }) }, strict),
+        Type.Object({ wait: Type.Integer({ minimum: 1, maximum: 2_000 }) }, strict),
+      ]), { maxItems: 12 })),
+    }, strict),
+    outputSchema: Type.Object({
+      path: Type.String(),
+      width: Type.Integer(),
+      height: Type.Integer(),
+      text: Type.String(),
+      notes: Type.Array(Type.String()),
+      steps: Type.Array(Type.Object({ kind: Type.String(), ok: Type.Boolean(), note: Type.Optional(Type.String()) }, strict)),
+      commit: Type.Optional(Type.String()),
+    }, strict),
+  },
 };

@@ -4,6 +4,7 @@ import { api, APIError, toast } from "./client";
 import { h, icon } from "./dom";
 import { locale, t } from "./i18n";
 import { clearDrafts, drafts, draftsEvent } from "./review-drafts";
+import { seenRow, type ReviewSeenItem } from "./review-pictures";
 
 export interface ReviewAnswerItem { verdict: "approved" | "changes" | "skipped"; at: number; comment?: string; comments?: number }
 export interface ReviewCardItem {
@@ -11,6 +12,8 @@ export interface ReviewCardItem {
   repos: { id: string; folder: string; inside?: string; branch?: string | null }[];
   commits: number; files: number; added: number; deleted: number; uncommitted: number;
   ran: { total: number; failed: number; last?: { purpose: string; state: string; exitCode?: number | null } };
+  /** Decision 0113 §5: the pictures the Host took of the page during the request, oldest first. */
+  seen?: ReviewSeenItem[];
   quiet?: true; answer: ReviewAnswerItem | null;
 }
 export interface ReviewHost {
@@ -28,7 +31,7 @@ const count = (n: number, one: "reviewCommitsOne" | "reviewFilesOne" | "reviewLe
 /** The project as the person knows it: the folder the repository is in (the project the agent started), or the share's own name. */
 export const reviewName = (card: ReviewCardItem) => card.repos[0]?.inside?.split("/").at(-1) ?? card.repos[0]?.folder ?? "";
 /** What makes the card draw again: its answer, or a change in what it says. */
-export const reviewCardKey = (card: ReviewCardItem) => JSON.stringify([card.entry, card.outcome, card.quiet ?? false, card.answer, card.commits, card.files, card.added, card.deleted, card.uncommitted, card.ran]);
+export const reviewCardKey = (card: ReviewCardItem) => JSON.stringify([card.entry, card.outcome, card.quiet ?? false, card.answer, card.commits, card.files, card.added, card.deleted, card.uncommitted, card.ran, card.seen ?? null]);
 
 const stateWord = (state: string, code?: number | null) => state === "failed" ? t("reviewStateFailed", { code: code ?? "?" }) : state === "stopped" ? t("reviewStateStopped") : state === "timedOut" ? t("reviewStateTimedOut") : t("reviewStateDone");
 
@@ -47,6 +50,8 @@ export function reviewCardItem(card: ReviewCardItem, host: ReviewHost): HTMLElem
     if (card.ran.last) lines.push(h("p", { className: "review-card-line review-card-last", "data-testid": "review-card-last", "data-state": card.ran.last.state },
       t("reviewLast", { purpose: card.ran.last.purpose, state: stateWord(card.ran.last.state, card.ran.last.exitCode) })));
   }
+  // Decision 0113 §5: what the Host saw of the page, after what ran and before the way into the changes.
+  if (!quiet && card.seen?.length) lines.push(seenRow(host.chat, card.entry, card.seen));
   const open = h("button", { type: "button", className: "review-card-open", "data-testid": "review-card-open", onclick: () => host.open(card) }, t("reviewOpen"), icon("chevron", 14)) as HTMLButtonElement;
   const root = h("section", { className: "review-card", role: "group", "aria-label": title, "data-testid": "review-card", "data-state": quiet ? "quiet" : answer?.verdict ?? "asking", "data-outcome": card.outcome },
     h("div", { className: "review-card-head" },

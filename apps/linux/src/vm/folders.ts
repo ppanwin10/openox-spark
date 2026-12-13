@@ -3,9 +3,9 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { FileError, type FileBackend, type FileInfo } from "@openox/agent/linux";
 import { HTTPError, json, payload } from "../http";
-import { folderAccessEnabled, codingWorkEnabled, codingAskEnabled } from "../config";
+import { folderAccessEnabled, codingWorkEnabled, codingAskEnabled, codeCaptureEnabled, reviewCardEnabled } from "../config";
 import { codingModule } from "./coding";
-import { codingAskGuidance } from "./coding-guidance";
+import { codeCaptureGuidance, codingAskGuidance } from "./coding-guidance";
 import type { VMContext, VMFactory } from "./context";
 
 /** Folders on this computer the owner shared with the agent (OPENOX_FOLDER_ACCESS), mounted at mounts/<id>/. */
@@ -129,11 +129,11 @@ export const foldersModule: VMFactory = async (context: VMContext) => {
   };
   const view = (grant: FolderGrant) => ({ ...grant, display: grant.path === home ? "~" : `~/${relative(home, grant.path)}`, mount: `mounts/${grant.id}`, ...coding ? { commands: grant.access === "readWrite" } : {} });
   return {
-    ...coding ? { handlers: coding.handlers, close: coding.close, ...coding.changes ? { changes: coding.changes } : {} } : {},
+    ...coding ? { handlers: coding.handlers, close: coding.close, content: coding.content, ...coding.changes ? { changes: coding.changes } : {}, ...coding.captures ? { captures: coding.captures } : {} } : {},
     mounts: [{ path: "mounts", access: "readWrite", source: { kind: "backend", backend: folderBackend(() => grants) } }],
     limitations: ["Folders the user shared from this computer are under mounts/<name>/ (list mounts/ to see them); some are read-only. Files there can't be deleted or moved by the agent. Ask the user to share a folder in Settings, Folders when they mention files you can't find.",
-      // Decision 0113 (§3 and §4): with OPENOX_CODING_ASK on, when to ask and what a person can rely on.
-      ...codingAskEnabled() ? codingAskGuidance : []],
+      // Decision 0113 (§3 and §4): with OPENOX_CODING_ASK on, when to ask and what a person can rely on; (§5) with OPENOX_CODE_CAPTURE on, how to take a picture of a page.
+      ...codingAskEnabled() ? codingAskGuidance : [], ...codeCaptureEnabled() ? codeCaptureGuidance(reviewCardEnabled()) : []],
     routes: {
       folders: async (request, url, parts) => {
         if (!parts.length && request.method === "GET") return json({ folders: grants.map(view), home: "~", ...coding ? { commands: true } : {} });

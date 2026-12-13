@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type ReviewCard, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
+import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type ReviewCard, type ReviewSeen, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
 import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, signInRefused, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
@@ -13,6 +13,7 @@ import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
 import { Notifications, noticeText, preview, reviewNotice, type Notice, type NoticeText } from "./notifications";
 import { reviewName } from "./review-card";
+import { pictureFile, pictureLimit } from "./vm/capture-marks";
 import { NativePush } from "./native-push";
 import { changeFeedEnabled, nativePushEnabled, offlineEditsEnabled, remoteAccessEnabled } from "./config";
 import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
@@ -142,6 +143,8 @@ export class Host {
   changeLog?: ChangeLog;
   /** Decision 0108: what the agent changed in the shared git folders this chat's commands ran in (OPENOX_RUN_CHANGES), read when the Changes sheet asks. */
   get folderChanges() { return this.vm?.changes; }
+  /** Decision 0113 (§5): the marks on the pictures the agent took of its pages (OPENOX_CODE_CAPTURE). */
+  get captureMarks() { return this.vm?.captures; }
   private runsClosed = false;
   private runBeat?: ReturnType<typeof setInterval>;
   /** Decision 0101 (`OPENOX_KEEP_AWAKE_RUNS`): the hold on the Mac's sleep while a long request works, when it was last wanted, the requests whose chat has been told, and the last warning. */
@@ -602,11 +605,29 @@ export class Host {
       const snapshot = await reader.snapshot(id);
       if (!snapshot) return undefined;
       const { repos, ...numbers } = snapshot;
+      // Decision 0113 §5: the pictures the request took of the page it wrote; a quiet card is one line and shows none.
+      const seen = policy === "allow" ? [] : await this.pictures(id, request);
       const card: ReviewCard = { request, at: Date.now(), outcome: outcome.outcome === "completed" ? "completed" : outcome.stopped || outcome.paused ? "stopped" : "failed", repos, ...numbers, ran: commands.summary(id, request),
-        ...policy === "allow" ? { quiet: true as const } : {} };
+        ...seen.length ? { seen } : {}, ...policy === "allow" ? { quiet: true as const } : {} };
       await this.profile.reviewCard(id, card);
       return card;
     } finally { this.reviewBuilding.delete(request); }
+  }
+
+  /** Decision 0113 §5: the bytes of a picture the Host saved in a chat's folder: only a file named as the Host names them, and no larger than a picture may be. */
+  async pictureBytes(chat: number, path: string): Promise<Uint8Array | undefined> {
+    if (!pictureFile(chat, path)) return undefined;
+    try {
+      const { entry, file } = await this.profile.openFile(path);
+      return entry.size > pictureLimit ? undefined : new Uint8Array(await file.arrayBuffer());
+    } catch { return undefined; }
+  }
+  /** Decision 0113 §5: the pictures a request took that are still as the Host saved them, oldest first (the card keeps four at most). */
+  private async pictures(chat: number, request: string): Promise<ReviewSeen[]> {
+    try {
+      const marks = await this.captureMarks?.seen(chat, request, path => this.pictureBytes(chat, path)) ?? [];
+      return marks.reverse().map(({ path, sha, page, at, commit, problems }) => ({ path, sha, page, at, ...commit ? { commit } : {}, ...problems ? { problems } : {} }));
+    } catch (error) { this.logs.warning("review", `the pictures were not read: ${describe(error)}`); return []; }
   }
 
   /** Decision 0100: what a request the person made may use before it pauses: the person's hour (a test sets the time and the steps by hand), and five steps a minute of it. */

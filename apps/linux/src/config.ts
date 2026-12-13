@@ -139,6 +139,8 @@ export const startWithoutCardEnabled = () => codingWorkEnabled() && process.env.
 export const reviewCardEnabled = () => changesCommittedEnabled() && process.env.OPENOX_REVIEW_CARD === "1";
 /** Decision 0113 (§3 and §4): the agent is told when to ask the person and what they can rely on after coding work (guidance only, added to what the model is sent); needs coding work. */
 export const codingAskEnabled = () => codingWorkEnabled() && process.env.OPENOX_CODING_ASK === "1";
+/** Decision 0113 (§5): the agent takes a real picture of a page it wrote, in the Host's own browser (ox.code.capture), and the Host marks the picture as its own; needs coding work. */
+export const codeCaptureEnabled = () => codingWorkEnabled() && process.env.OPENOX_CODE_CAPTURE === "1";
 /** Decision 0104: the agent searches the text of the person's past chats (ox.conversation.search); needs Muse parity, whose task scopes tell a schedule's run from a chat the person started. */
 export const recallEnabled = () => museParityEnabled() && process.env.OPENOX_RECALL === "1";
 /** Decision 0100: a request the person made pauses at its limit and asks "Keep going?", and one the Host's end cut short offers Continue. */

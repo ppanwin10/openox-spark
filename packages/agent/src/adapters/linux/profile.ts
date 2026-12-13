@@ -2707,7 +2707,7 @@ export class LinuxProfile {
     const summary = await this.summary(id);
     const live = this.live(id);
     const entries = await this.entries(reference);
-    const { blocks, messages } = transcript(entries, { partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
+    const { blocks, messages } = transcript(entries, { chat: id, partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
       toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools, stopMarks: this.options.richAnswers, runs: this.options.clearStatus === true,
       ...this.options.clearStatus === true && this.sending.has(id) ? { startedAt: this.sendingSince.get(id) } : {} },

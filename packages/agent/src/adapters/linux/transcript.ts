@@ -20,6 +20,8 @@ export interface Step {
 export const isPublicReadOrDownload = (step: Step) => step.name === "ox.web.fetch" || step.name === "ox.web.downloadText";
 export interface LivePrompt extends PromptDetails { id: string; prompt: string; options: string[] }
 export interface LiveTranscript {
+  /** The chat the entries belong to: a card carried into a branch of another chat keeps its pictures out of this one (they are in the other chat's folder). */
+  chat?: number;
   generationRequests?: ReadonlyMap<number, "feed" | "ideas">;
   toolStops?: boolean;
   publicApprovalReceipts?: boolean;
@@ -130,10 +132,13 @@ const attachment = /^\[Attachment: (.+)\]$/;
 export const reviewCardKind = "ox.review.card";
 export type ReviewRepo = { id: string; folder: string; place: string; inside?: string; branch?: string | null; base: string; head: string | null };
 export type ReviewCommand = { purpose: string; state: string; exitCode?: number | null };
+/** Decision 0113 §5: a picture the Host took of a page during the request (ox.code.capture) and still has as it saved it: where it is and its hash stay with the Host; the card says the page, the time and the commit. */
+export type ReviewSeen = { path: string; sha: string; page: string; at: number; commit?: string; problems?: number };
 export type ReviewCard = {
   request: string; at: number; outcome: "completed" | "stopped" | "failed"; repos: ReviewRepo[];
   commits: number; files: number; added: number; deleted: number; uncommitted: number;
   ran: { total: number; failed: number; last?: ReviewCommand };
+  seen?: ReviewSeen[];
   quiet?: true;
 };
 export type ReviewVerdict = "approved" | "changes" | "skipped";
@@ -141,6 +146,9 @@ export type ReviewAnswer = { of: number; verdict: ReviewVerdict; at: number; com
 const reviewRepoOf = (repo: unknown) => !!repo && typeof repo === "object" && typeof (repo as ReviewRepo).id === "string" && typeof (repo as ReviewRepo).folder === "string" && typeof (repo as ReviewRepo).place === "string"
   && typeof (repo as ReviewRepo).base === "string" && ((repo as ReviewRepo).head === null || typeof (repo as ReviewRepo).head === "string") && optionalText((repo as ReviewRepo).inside)
   && ((repo as ReviewRepo).branch === undefined || (repo as ReviewRepo).branch === null || typeof (repo as ReviewRepo).branch === "string");
+/** The pictures a card keeps, at most four; an item that is not well formed is left out and the card is still shown. */
+export const reviewSeenOf = (card: ReviewCard): ReviewSeen[] => !Array.isArray(card.seen) ? [] : card.seen.filter(item => !!item && typeof item.path === "string" && typeof item.sha === "string"
+  && typeof item.page === "string" && typeof item.at === "number" && optionalText(item.commit) && (item.problems === undefined || Number.isInteger(item.problems) && item.problems > 0)).slice(0, 4);
 export function reviewCardOf(entry: EntryRecord): { card?: ReviewCard; answer?: ReviewAnswer } | undefined {
   const data = entry.kind === reviewCardKind && entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) ? entry.data as Record<string, unknown> : undefined;
   if (!data) return undefined;
@@ -431,9 +439,11 @@ class Blocks {
     this.closeTrace(); this.closeContent();
     this.at(card.at);
     const answer = answers.get(record.id as number);
-    const { repos, ...fields } = card;
+    const { repos, seen: _kept, ...fields } = card;
+    const seen = card.quiet ? [] : reviewSeenOf(card).filter(item => this.live.chat === undefined || item.path.startsWith(`conversations/${this.live.chat}/`));
     this.item(`review:${record.id}`, { reviewCard: { ...fields, entry: record.id as number,
       repos: repos.map(({ id, folder, inside, branch }) => ({ id, folder, ...inside ? { inside } : {}, ...branch !== undefined ? { branch } : {} })),
+      ...seen.length ? { seen: seen.map(({ page, at, commit, problems }) => ({ page, at, ...commit ? { commit } : {}, ...problems ? { problems } : {} })) } : {},
       answer: answer ? { verdict: answer.verdict, at: answer.at, ...answer.comment ? { comment: answer.comment } : {}, ...answer.comments?.length ? { comments: answer.comments.length } : {} } : null } });
     this.closeContent();
   }

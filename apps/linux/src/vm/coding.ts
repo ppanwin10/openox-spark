@@ -1,16 +1,18 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, basename, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { OxError, type FunctionCall, type FunctionHandler, type ReviewRepo } from "@openox/agent/linux";
 import type { FolderGrant } from "./folders";
-import type { VMContext } from "./context";
+import type { VMContext, VMModule } from "./context";
 import type { CommandLog, Dirty } from "../command-log";
-import { changesCommittedEnabled, reviewCardEnabled, runChangesEnabled } from "../config";
+import { changesCommittedEnabled, codeCaptureEnabled, reviewCardEnabled, runChangesEnabled } from "../config";
 import { HTTPError } from "../http";
 import { Approvals, recordApproval } from "./approvals";
 import { FunctionApprovals } from "./skills-approval";
+import { capturePage, exclusive, headOf, pageFile, type CaptureStep } from "./capture";
+import { CaptureMarks, hashOf } from "./capture-marks";
 
 /** Decision 0096: the agent runs a command in a folder the owner shared with editing allowed, inside a macOS sandbox. */
 export const outputLimit = 32 * 1024;
@@ -213,8 +215,11 @@ class Slots {
 }
 
 /** The ox.code.run function of the folders module (gate OPENOX_CODING_WORK): the grants are the folders the owner shared. `close` stops what is still running at once. `log` (decision 0103, the Run card) is told what each command does; it changes nothing for the model. */
-export function codingModule(context: VMContext, grants: () => FolderGrant[], home: string, log?: CommandLog): { handlers: Record<string, FunctionHandler>; close: () => Promise<void>; changes?: ChangesReader } {
+export function codingModule(context: VMContext, grants: () => FolderGrant[], home: string, log?: CommandLog): { handlers: Record<string, FunctionHandler>; close: () => Promise<void>; changes?: ChangesReader; captures?: CaptureMarks;
+  content: NonNullable<VMModule["content"]> } {
   const approvals = FunctionApprovals.for(context.paths.state), policies = Approvals.for(context.paths.state);
+  // The marks are Data controls content whether or not pictures are being taken now: what an earlier run left is exported and cleared with the rest.
+  const marks = CaptureMarks.for(context.paths.state), captures = codeCaptureEnabled() ? marks : undefined;
   const slots = new Slots(hostSlots), turns = new Map<number, Promise<unknown>>(), running = new Set<Controller>();
   const dataRoot = resolve(context.paths.root, "..", "..", "..");
   const chat = <T>(id: number, work: () => Promise<T>): Promise<T> => {
@@ -224,10 +229,10 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
     return next;
   };
 
-  const folderOf = async (call: FunctionCall) => {
+  const folderOf = async (call: FunctionCall, writable = true) => {
     const grant = grants().find(item => item.id === call.args.folder);
     if (!grant) throw new OxError("not_found", "That folder isn't shared with the agent.", "List mounts/ with ox.fs.list to see the shared folders and use one's id.");
-    if (grant.access !== "readWrite") throw new OxError("permission_denied", `${grant.name} is shared read-only; ask the user to allow editing in Settings, Folders.`, "Do not try another way to run commands there.");
+    if (writable && grant.access !== "readWrite") throw new OxError("permission_denied", `${grant.name} is shared read-only; ask the user to allow editing in Settings, Folders.`, "Do not try another way to run commands there.");
     const folder = await realpath(grant.path).catch(() => { throw new OxError("not_found", `${grant.name} can't be found on this computer any more.`); });
     // The share is the folder it was when it was shared: a command that swapped it, or a folder above it, for a link must not move the sandbox's root somewhere else.
     if (folder !== grant.path) throw new OxError("permission_denied", `${grant.name} has moved or changed since it was shared; ask the user to share it again in Settings, Folders.`, "Do not try another way to run commands there.");
@@ -323,8 +328,30 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
         return { path: made.path, display: made.path.startsWith(`${home}/`) ? `~${made.path.slice(home.length)}` : made.path, folder: grant.id, cwd: name, branch: made.branch };
       }));
     },
+    // Decision 0113 §5: a real picture of a page in a shared folder, taken in the Host's own browser; nothing is asked and nothing opens on the person's screen.
+    ...codeCaptureEnabled() ? { "ox.code.capture": async (call: FunctionCall) => {
+      call.signal.throwIfAborted();
+      // Like a command, only in a chat the person started and at home: what a page shows is the person's own work.
+      if (policies.scheduled(call) || context.goalTask?.(call.conversationId) || await policies.discoveryRun?.(call.conversationId)) throw new OxError("permission_denied", "The assistant takes pictures of pages only in chats the user starts.", "Tell the user to ask for this in a chat.");
+      if (context.relayOrigin?.(call.conversationId)) throw new OxError("unavailable", "A picture can't be taken from this connection. Nothing was done.", "Tell the user it can be taken at home or at the computer.");
+      const { grant, folder } = await folderOf(call, false);
+      const target = await pageFile(folder, call.args.path);
+      const base = target.name.replace(/\.html?$/i, ""), label = base === "index" ? basename(dirname(target.relative)) : base;
+      const width = Number(call.args.width ?? 390), height = Number(call.args.height ?? 844), name = String(call.args.name ?? (label.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "page")).slice(0, 41);
+      // The chat's turn, as for a command: no command of this chat runs while a page is read, so none can change the files under the read. A picture taken for a request that was stopped is not saved.
+      const result = await call.untimed(() => chat(call.conversationId, () => exclusive(() => capturePage({ root: target.root, page: target.file.slice(target.root.length + 1), width, height, fullPage: call.args.fullPage === true, steps: (call.args.steps ?? []) as CaptureStep[], signal: call.signal }))));
+      call.signal.throwIfAborted();
+      const commit = await headOf(folder, target.root);
+      const at = new Date(), stamp = `${at.toISOString().replace(/\D/g, "").slice(0, 14)}${String(at.getMilliseconds()).padStart(3, "0")}`;
+      const file = `conversations/${call.conversationId}/capture-${name}-${stamp}.png`;
+      await call.profile.writeFile(file, result.png);
+      await captures?.record({ chat: call.conversationId, request: policies.requestOf(call) ?? "", path: file, sha: hashOf(result.png), share: grant.id, page: target.relative, at: at.getTime(), ...commit ? { commit } : {}, ...result.problems ? { problems: result.problems } : {} });
+      context.logs.info("code", `capture folder=${grant.id} steps=${result.steps.length} refused=${result.notes.filter(note => note.startsWith("refused")).length}`);
+      return { path: `/${file}`, width: result.width, height: result.height, text: result.text, notes: result.notes, steps: result.steps, ...commit ? { commit } : {} };
+    } } : {},
   }, close: async () => { await Promise.all([...running].map(controller => controller.killNow())); },
-  ...reader ? { changes: reader } : {} };
+  content: { snapshot: () => marks.contentSnapshot(), reset: expected => marks.resetContent(expected["vm/state/captures.json"]) },
+  ...reader ? { changes: reader } : {}, ...captures ? { captures } : {} };
 }
 
 export interface ChangeFile { path: string; status: "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflict"; added?: number; deleted?: number; binary?: true; from?: string }

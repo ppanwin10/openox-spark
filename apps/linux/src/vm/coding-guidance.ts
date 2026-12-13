@@ -15,3 +15,15 @@ export const codingAskGuidance = [
   + "Never say you took a screenshot, and never show a drawn picture as one, unless a tool saved it; if you cannot take one, say so. "
   + "To try a page you wrote, do not open the person's apps or browser; check it with commands that run in the sandbox.",
 ];
+
+/**
+ * Decision 0113 §5 (OPENOX_CODE_CAPTURE): what the agent is told about taking a picture of a page it wrote. Added after the asking guidance, and with the gate off the text the model is sent is as it was.
+ * It says the person sees the picture on the finished request's card only when that card is on (`card`).
+ */
+export const codeCaptureGuidance = (card: boolean) => [
+  "To see a page you wrote, take its picture with ox.code.capture (the shared folder and the page's path; a phone's screen is 390 by 844; steps fill, click and wait first). "
+  + "It loads the page from its own folder in the Host's browser with no network, so what the page fetches from the internet will not show; it returns the text the page shows and what it refused, and saves the picture"
+  + (card ? ", which the person sees on the finished request's card as \"Seen working\". " : ". ")
+  + "Take it after your last change, so that it shows the code you commit, and judge the page by the text that comes back: a picture shows how a page looks, not that it works, so keep running its tests. "
+  + "A picture that ox.code.capture did not save is not a screenshot of the page running, whatever else you can render or draw: do not call it one or commit it as one. Say what you saw and what you did not; never describe a picture you did not take.",
+];

@@ -25,7 +25,7 @@ type Diff = { path: string; binary: boolean; cut: boolean; text: string };
 type Answer = { verdict: "approved" | "changes" | "skipped"; at: number; comment?: string; comments?: number };
 type Card = { entry: number; request: string; at: number; outcome: "completed" | "stopped" | "failed"; repos: { id: string; folder: string; inside?: string; branch?: string | null }[];
   commits: number; files: number; added: number; deleted: number; uncommitted: number; ran: { total: number; failed: number; last?: { purpose: string; state: string; exitCode?: number | null } };
-  quiet?: true; answer?: Answer };
+  quiet?: true; answer?: Answer; seen?: { page: string; at: number; commit?: string; problems?: number }[] };
 /** A command of a request: `cwd` is a folder inside the share (none: the share's root). */
 type Step = string | { cwd?: string; command?: string };
 type World = { f: Fixture; home: string; project: string;
@@ -697,4 +697,157 @@ mac("AQ-05 a question waiting while the Host restarts is not left answering noth
     expect(await late.json()).toEqual({ error: "This request is no longer waiting for an answer" });
     expect((await world.cards(id)).slice(0, 1)).toEqual(before);
   });
+}, 300_000);
+
+// Decision 0113 §5 (CAP, OPENOX_CODE_CAPTURE): the pictures a request took come back on its card.
+const html = `<!doctype html><html><head><meta charset="utf-8"><title>Clock</title></head><body style="margin:0;background:#123456;color:#fff"><h1>Time clock</h1></body></html>`;
+const capture = (args: object) => `await ox.code.capture({ purpose: "Look at it", folder: "Project", ...${JSON.stringify(args)} })`;
+/** A picture of each page, in order; every second one is taken at another size. */
+const looks = (pages: string[]) => pages.map((path, index) => `out.p${index} = ${capture({ path, ...index % 2 ? { width: 800, height: 400 } : {} })};`).join(" ");
+const picture = (world: World, id: number, entry: number, n: number | string) => world.f.api(`/api/conversations/${id}/review/${entry}/picture/${n}`);
+const ended = (world: World, id: number, count: number) => world.until(async () => !(await world.f.json<any>(`/api/conversations/${id}`)).busy && world.results.length === count, "the request to end");
+const stored = async (world: World, path: string) => new Uint8Array(await (await world.f.host.profile.openFile(path.replace(/^\//, ""))).file.arrayBuffer());
+const withCapture = { OPENOX_CODE_CAPTURE: "1" };
+
+mac("CAP-08 the pictures a request took come back on its card, oldest first, with the page, the time and the commit they were taken at, and are served as the files that were saved; with the gate off they are not shown", async () => {
+  await reviewing(async world => {
+    await world.repo("clock", { "index.html": html, "second.html": html });
+    world.raw(`const out = {}; out.run = ${run("clock", commit("a.txt", "a", "One"))}; ${looks(["clock/index.html", "clock/second.html"])} return "R:" + JSON.stringify(out) + ":R";`);
+    const id = await world.send();
+    await ended(world, id, 1);
+    await world.settled(id);
+    const out = said(world);
+    expect([out.p0.error, out.p1.error]).toEqual([undefined, undefined]);
+    const head = (await world.git("clock", "rev-parse", "--short=7", "HEAD")).trim();
+    const [card] = await world.cards(id);
+    expect(card!.seen).toEqual([{ page: "clock/index.html", at: expect.any(Number), commit: head }, { page: "clock/second.html", at: expect.any(Number), commit: head }]);
+    expect(card!.seen![0]!.at).toBeLessThan(card!.seen![1]!.at);
+    expect(Math.abs(card!.seen![1]!.at - Date.now())).toBeLessThan(120_000);
+    // The page is sent neither where a file is nor its hash.
+    expect(Object.keys(card!.seen![0]!).sort()).toEqual(["at", "commit", "page"]);
+
+    // What is served is the file that was saved, picture by picture (the second was taken at another size).
+    const served = await Promise.all([0, 1].map(n => picture(world, id, card!.entry, n)));
+    expect(served.map(response => [response.status, response.headers.get("content-type"), response.headers.get("cache-control"), response.headers.get("x-content-type-options")]))
+      .toEqual([[200, "image/png", "no-store", "nosniff"], [200, "image/png", "no-store", "nosniff"]]);
+    const bodies = await Promise.all(served.map(response => response.arrayBuffer().then(buffer => new Uint8Array(buffer))));
+    for (const [n, body] of bodies.entries()) expect(Buffer.from(body).equals(Buffer.from(await stored(world, out[`p${n}`].path)))).toBe(true);
+    expect(bodies.map(body => [...body.slice(0, 4)])).toEqual([[0x89, 0x50, 0x4e, 0x47], [0x89, 0x50, 0x4e, 0x47]]);
+    expect(bodies.map(body => { const view = new DataView(body.buffer); return [view.getUint32(16), view.getUint32(20)]; })).toEqual([[780, 1688], [1600, 800]]);
+    // A picture that is not on the card, a number that is not one, a card that is not there and another chat are not found.
+    for (const [chat, entry, n] of [[id, card!.entry, 2], [id, card!.entry, "-1"], [id, card!.entry, "01"], [id, card!.entry, "1.5"], [id, card!.entry, "x"], [id, card!.entry + 1, 0], [id + 1000, card!.entry, 0]] as const)
+      expect([chat, entry, n, (await picture(world, chat, entry, n)).status]).toEqual([chat, entry, n, 404]);
+    // The pictures are the person's own files, which the relay serves already as the chat's files, so the route is not refused there; what the card keeps of the changes still is.
+    expect(relayDecision("GET", `/api/conversations/${id}/review/${card!.entry}/picture/0`, false)).toBe("allow");
+    expect(relayDecision("GET", `/api/conversations/${id}/review/${card!.entry}/changes`, false)).toBe(403);
+  }, { extra: withCapture });
+
+  // With the gate off nothing is marked, and the card of the same kind of request has no pictures.
+  await reviewing(async world => {
+    await world.repo("clock", { "index.html": html });
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    expect(world.f.host.captureMarks).toBeUndefined();
+    const [card] = await world.cards(id);
+    expect(card).not.toHaveProperty("seen");
+    expect((await picture(world, id, card!.entry, 0)).status).toBe(404);
+  });
+}, 300_000);
+
+mac("CAP-08b a picture the agent writes over, in the request or after the card was made, is not the Host's: the first is left off the card, the second is no longer served though the card still lists it", async () => {
+  await reviewing(async world => {
+    await world.repo("clock", { "index.html": html, "second.html": html, "third.html": html });
+    const overwrite = (path: string) => `await ox.fs.write({ purpose: "Replace", path: ${path}, content: "not the capture any more" });`;
+    world.raw(`const out = {}; out.run = ${run("clock", commit("a.txt", "a", "One"))}; ${looks(["clock/index.html", "clock/second.html", "clock/third.html"])} ${overwrite("out.p2.path")} return "R:" + JSON.stringify(out) + ":R";`);
+    const id = await world.send();
+    await ended(world, id, 1);
+    await world.settled(id);
+    const first = said(world).p0.path as string;
+    // The third picture was written over before the request ended: the card lists the other two.
+    const [card] = await world.cards(id);
+    expect(card!.seen!.map(item => item.page)).toEqual(["clock/index.html", "clock/second.html"]);
+    expect((await picture(world, id, card!.entry, 0)).status).toBe(200);
+    world.raw(`const out = {}; ${overwrite(JSON.stringify(first))} return "R:" + JSON.stringify(out) + ":R";`);
+    await world.send(id);
+    await ended(world, id, 2);
+    expect(new TextDecoder().decode(await stored(world, first))).toBe("not the capture any more");
+    expect((await picture(world, id, card!.entry, 0)).status).toBe(404);
+    expect((await picture(world, id, card!.entry, 1)).status).toBe(200);
+    expect((await world.cards(id))[0]!.seen).toHaveLength(2);
+  }, { extra: withCapture });
+}, 300_000);
+
+mac("CAP-08d a card that names a file that is not a picture this chat's Host took (another chat's picture, one too large) serves nothing", async () => {
+  await reviewing(async world => {
+    await world.repo("clock", { "index.html": html });
+    world.raw(`const out = {}; out.run = ${run("clock", commit("a.txt", "a", "One"))}; ${looks(["clock/index.html"])} return "R:" + JSON.stringify(out) + ":R";`);
+    const id = await world.send();
+    await ended(world, id, 1);
+    await world.settled(id);
+    const [card] = await world.cards(id);
+    const real = (await world.f.host.profile.reviewCards(id))[0]!.card;
+    expect((await picture(world, id, card!.entry, 0)).status).toBe(200);
+    // The same card, with its picture's place and hash, in another chat: the picture is not that chat's.
+    const other = (await world.f.json<any>("/api/conversations", "POST", {})).id as number;
+    const copied = await world.f.host.profile.reviewCard(other, { ...real, request: "copied" });
+    expect((await picture(world, other, copied, 0)).status).toBe(404);
+    // A file of this chat named as a picture is, but not when it is larger than a picture may be.
+    const big = new Uint8Array(6 * 1024 * 1024).fill(7), place = `conversations/${id}/capture-big-20240101000000000.png`;
+    await world.f.host.profile.writeFile(place, big);
+    const sha = new Bun.CryptoHasher("sha256").update(big).digest("hex");
+    const forged = await world.f.host.profile.reviewCard(id, { ...real, request: "forged", seen: [{ path: place, sha, page: "clock/index.html", at: Date.now() }] });
+    expect((await picture(world, id, forged, 0)).status).toBe(404);
+    const small = new Uint8Array([0x89, 0x50, 0x4e, 0x47]), smallPlace = `conversations/${id}/capture-small-20240101000000000.png`;
+    await world.f.host.profile.writeFile(smallPlace, small);
+    const fine = await world.f.host.profile.reviewCard(id, { ...real, request: "forged-small", seen: [{ path: smallPlace, sha: new Bun.CryptoHasher("sha256").update(small).digest("hex"), page: "clock/index.html", at: Date.now() }] });
+    expect((await picture(world, id, fine, 0)).status).toBe(200);
+  }, { extra: withCapture });
+}, 300_000);
+
+mac("CAP-08c a card lists the last four pictures of its own request: not more, not an earlier request's, and none on a quiet card", async () => {
+  await reviewing(async world => {
+    const pages = ["p1", "p2", "p3", "p4", "p5"].map(name => `clock/${name}.html`);
+    await world.repo("clock", Object.fromEntries([...pages.map(path => [path.slice("clock/".length), html]), ["index.html", html]]));
+    world.raw(`const out = {}; out.run = ${run("clock", commit("a.txt", "a", "One"))}; ${looks(pages)} return "R:" + JSON.stringify(out) + ":R";`);
+    const id = await world.send();
+    await ended(world, id, 1);
+    await world.settled(id);
+    expect((await world.cards(id))[0]!.seen!.map(item => item.page)).toEqual(pages.slice(1));
+
+    // A later request that commits and takes no picture does not list the earlier request's.
+    await world.request([{ cwd: "clock", command: commit("b.txt", "b", "Two") }], id);
+    expect((await world.cards(id))[1]).not.toHaveProperty("seen");
+
+    // A quiet card (Allow) is one line: it lists no picture, and none is served for it.
+    expect((await world.f.api("/api/permissions", "PUT", { scope: "action", id: "ox.code.review", policy: "allow" })).status).toBe(200);
+    world.raw(`const out = {}; out.run = ${run("clock", commit("c.txt", "c", "Three"))}; ${looks(["clock/index.html"])} return "R:" + JSON.stringify(out) + ":R";`);
+    await world.send(id);
+    await ended(world, id, 3);
+    await world.settled(id);
+    const quiet = (await world.cards(id))[2]!;
+    expect(quiet.quiet).toBe(true);
+    expect(quiet).not.toHaveProperty("seen");
+    expect((await picture(world, id, quiet.entry, 0)).status).toBe(404);
+  }, { extra: withCapture });
+}, 300_000);
+
+const trouble = `<!doctype html><html><head><meta charset="utf-8"><title>Clock</title></head><body><img src="missing.png"><script>console.error("boom")</script></body></html>`;
+
+mac("CAP-08e a picture taken with trouble (a file the page could not load, an error it logged) says how many on its card and a clean one says nothing; the copy of the card in a chat branched from this one lists no picture, which are not its own", async () => {
+  await reviewing(async world => {
+    await world.repo("clock", { "index.html": html, "bad.html": trouble });
+    world.raw(`const out = {}; out.run = ${run("clock", commit("a.txt", "a", "One"))}; ${looks(["clock/index.html", "clock/bad.html"])} return "R:" + JSON.stringify(out) + ":R";`);
+    const id = await world.send();
+    await ended(world, id, 1);
+    await world.settled(id);
+    const [card] = await world.cards(id);
+    expect(card!.seen!.map(item => [item.page, item.problems])).toEqual([["clock/index.html", undefined], ["clock/bad.html", 2]]);
+    expect(card!.seen![0]).not.toHaveProperty("problems");
+    const message = (await world.f.json<any>(`/api/conversations/${id}`)).blocks.find((block: any) => block.kind.type === "userText").kind.entry as number;
+    const branched = (await world.f.json<{ id: number }>(`/api/conversations/${id}/branch`, "POST", { entry: message })).id;
+    const copies = await world.cards(branched);
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).not.toHaveProperty("seen");
+    expect((await picture(world, branched, copies[0]!.entry, 0)).status).toBe(404);
+    expect((await picture(world, id, card!.entry, 1)).status).toBe(200);
+  }, { extra: withCapture });
 }, 300_000);

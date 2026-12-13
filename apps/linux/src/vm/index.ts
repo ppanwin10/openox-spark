@@ -83,6 +83,7 @@ export async function createVM(context: VMContext, factories: readonly VMFactory
     functions,
     routes,
     changes: modules.find(module => module.changes)?.changes,
+    captures: modules.find(module => module.captures)?.captures,
     finishDiscoveryTurn: async (id: number, submission: string, answer: string) => { for (const module of modules) await module.finishDiscoveryTurn?.(id, submission, answer); },
     requestSettled: async (id: number, outcome: string, requestID: string | undefined, request: string | undefined) => {
       for (const module of modules) await module.requestSettled?.(id, outcome, requestID, request);
