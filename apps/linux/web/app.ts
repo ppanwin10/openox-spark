@@ -17,7 +17,7 @@ import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
   type SettingsHost, type SettingsTab, type Provider } from "./settings";
-import { answeredCard, approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
+import { answeredCard, answerNote, approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
 import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./browser-panel";
 import { openProductPanel } from "./product-panel";
@@ -80,7 +80,7 @@ import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFr
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
-import { editsOn, editsReady, editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater } from "./offline-edits";
+import { cardKeeps, cardNotesShown, cardsChanged, editsOn, editsReady, editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater, showingChat } from "./offline-edits";
 import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
 import { checkCopiedFiles, copyFiles, copyReached, fillCopy } from "./offline-copy";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
@@ -750,7 +750,7 @@ async function loadSettings() {
   setCopyEnabled(keepCopy, [...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
   // Decision 0105 (step 3, 3a): to-dos and goals changed without the Host wait as operations, with the copy.
   setEditsEnabled(keepCopy && state.settings.features?.offlineEdits === true, { memory: state.settings.features?.offlineMemory === true,
-    machine: state.settings.host.platform === "darwin" ? "mac" : "computer" });
+    cards: state.settings.features?.offlineCards === true, machine: state.settings.host.platform === "darwin" ? "mac" : "computer" });
   // Decision 0105: chat views come without the messages list the page never reads; and the next start may open from the copy.
   setLighterViews(state.settings.features?.fastOpen === true);
   setFastOpenHint(keepCopy && state.settings.features?.fastOpen === true);
@@ -1391,9 +1391,11 @@ function cantNow(key: "connCantNow" | "connAnswerLater" | "connNewChatLater" = "
   toast(say(key === "connCantNow" && asleep ? "connCantNowAsleep" : key, env), "info", undefined,
     { action: { label: say("connDetails", env), run: () => env.open() }, linger: 4_000 });
 }
-/** C8, C9: while the Host is away, what needs it is greyed and says why when tapped, instead of failing: a card's buttons, voice, reactions, Reply, Try again. */
-const needsHost = ['[data-testid^="pending-"] button:not(.request-info)', '[data-testid="retry-reply"]', '[data-testid="dictate"]', '[data-testid="message-react"]',
-  '[data-testid="message-reply"]'].join(", ");
+/** C8, C9: while the Host is away, what needs it is greyed and says why when tapped, instead of failing: a card's buttons, voice, reactions, Reply, Try again.
+ * Decision 0105 (step 3, 3c): a card's answer that waits on this device (`data-keeps`) is given here instead. */
+const cardButtons = '[data-testid^="pending-"] button:not(.request-info)', alsoNeedHost = ['[data-testid="retry-reply"]', '[data-testid="dictate"]',
+  '[data-testid="message-react"]', '[data-testid="message-reply"]'];
+const needsHost = [`${cardButtons}:not([data-keeps])`, ...alsoNeedHost].join(", ");
 for (const type of ["pointerdown", "click"] as const) document.addEventListener(type, event => {
   if (!document.documentElement.hasAttribute("data-host-away")) return;
   const target = (event.target as Element | null)?.closest?.(needsHost);
@@ -1404,7 +1406,7 @@ for (const type of ["pointerdown", "click"] as const) document.addEventListener(
 }, { capture: true });
 /** Decision 0083 (part 2b): This iPhone put away can be read; what would change something says why, once, with Hosts (the app's sheet: Use it again,
  * Export, Delete). The core refuses changes anyway. */
-const changesSomething = [needsHost, '[data-testid="composer-input"]', '[data-testid="send"]', '[data-testid="attach"]', '[data-testid="new-chat"]',
+const changesSomething = [cardButtons, ...alsoNeedHost, '[data-testid="composer-input"]', '[data-testid="send"]', '[data-testid="attach"]', '[data-testid="new-chat"]',
   '[data-testid="topbar-new-chat"]', '[data-testid="app-new-chat"]', '[data-testid="phone-card"] button', '[data-testid^="goal-create-"]', '[data-testid="goal-ask"]',
   '[data-testid^="goal-complete"]'].join(", ");
 function sayReadOnly() {
@@ -1481,6 +1483,7 @@ function drawConnection(snapshot = monitor.snapshot()) {
   if (connectionPill) root.setAttribute("data-conn-pill", connectionPill.querySelector(".connection-pill-lines") ? "2" : "1"); else root.removeAttribute("data-conn-pill");
   if (away) root.dataset.hostAway = env.machine; else delete root.dataset.hostAway;
   root.style.setProperty("--conn-answer-later", JSON.stringify(updating ? t("fastOpenWait") : say("connAnswerLater", env)));
+  root.style.setProperty("--conn-answer-kept", JSON.stringify(updating ? t("fastOpenWait") : say("editCardWaits", env)));
   // Decision 0107 (2c): what a file or a page says while it waits for the Host follows (in a moment while updating, then when it's back).
   refreshNeedsHost();
   if (was !== away) awayChanged(away);
@@ -1679,7 +1682,8 @@ function redrawEditPages() {
   refreshGoals();
   refreshMuseMemory();
 }
-onEditsChanged(() => { drawConnection(); redrawEditPages(); });
+// Decision 0105 (step 3, 3c): the open chat is read again only when its cards answered here, or what was said of them, changed (not as the outbox loads).
+onEditsChanged(() => { drawConnection(); redrawEditPages(); if (state.route.name === "chat" && state.route.id !== null && cardsChanged(state.route.id)) scheduleView(); });
 /** Decision 0081 point 4: while the Host is away, photos and files added to a message are kept on this device, encrypted, and go with it once the Host is
  * back: each is uploaded once, then the message is sent. A kept file's path is "kept:" (a browser's) or "native:" (the app's), its id, then its name. */
 const keptPath = /^(?:kept|native):[^/]+\//;
@@ -3203,7 +3207,9 @@ function promptContext(pending: boolean): PromptContext {
     // Decision 0059: the unlock card's buttons.
     ...state.settings?.features?.macUnlock === true ? { unlockHere: () => unlockFromHere(macName() || host),
       saveUnlock: () => saveMacPassword(macName() || host).then(done => { if (done) { macUnlock = { saved: true, choice: "saved" }; scheduleView(0); } return done; }),
-      unlockSaved: unlockState()?.saved === true } : {} };
+      unlockSaved: unlockState()?.saved === true } : {},
+    // Decision 0105 (step 3, 3c): an answer that would wait on this device while the Host is away.
+    keeps: cardKeeps };
 }
 
 function sidebarButtons() {
@@ -4872,6 +4878,9 @@ function renderConversation(initial = false) {
     : h("div", { className: "turn agent failure", "data-testid": "run-error" }, h("p", {}, hostText(view.error))));
   if (spacer) elements.push(spacer);
   reconcile(transcriptRoot, elements);
+  // Decision 0105 (step 3, 3c): what's said of a card answered here was drawn, so it goes once the person leaves the chat.
+  const notes = [...transcriptRoot.querySelectorAll<HTMLElement>('[data-testid="card-answer-note"][data-card]')].map(note => note.dataset.card!);
+  if (notes.length) cardNotesShown(notes);
   for (const controls of transcriptRoot.querySelectorAll<HTMLElement>("[data-message-actions]")) updateMessageControls(controls, messageActionHost);
   renderConversationHeader();
   updateComposer();
@@ -5393,15 +5402,18 @@ function activity(block: Block, liveTrace = false) {
 }
 
 function requestCard(block: Block, pending: boolean) {
-  const kind = block.kind as Kind & { prompt: string; options: string[]; answer?: string; promptId?: string };
-  const card = h("div", { className: `request-card${codingAskOn() ? " roomy" : ""}`, "data-testid": kind.promptId ? "pending-choice" : "resolved-choice" }, h("p", { className: "request-prompt" }, hostText(kind.prompt)));
+  const kind = block.kind as Kind & PromptKind;
+  // Decision 0105 (step 3, 3c): an option, or the person's own answer, waits on this device while the Host is away.
+  const keeps = (answer: string) => cardKeeps(kind, { answer }) ? "" : null, anyKeeps = kind.options.some(option => keeps(option) !== null) ? "" : null;
+  const card = h("div", { className: `request-card${codingAskOn() ? " roomy" : ""}`, "data-testid": kind.promptId ? "pending-choice" : "resolved-choice",
+    "data-keeps": kind.promptId ? anyKeeps : null }, h("p", { className: "request-prompt" }, hostText(kind.prompt)));
   if (kind.promptId && pending && state.route.name === "chat" && state.route.id !== null) {
     const id = state.route.id;
     const respond = async (answer: string) => {
       if (museMode() && card.getAttribute("aria-busy") === "true") return;
       if (museMode()) card.setAttribute("aria-busy", "true");
       card.querySelectorAll("button, input").forEach(element => (element as HTMLButtonElement).disabled = true);
-      await api(`/api/conversations/${id}/respond`, { method: "POST", json: { promptId: kind.promptId, answer } }).catch(error => {
+      await api(`/api/conversations/${id}/respond`, { method: "POST", json: { promptId: kind.promptId, answer }, waits: true }).catch(error => {
         if (museMode()) card.querySelectorAll("button, input").forEach(element => (element as HTMLButtonElement).disabled = false);
         failed(error);
       });
@@ -5410,10 +5422,10 @@ function requestCard(block: Block, pending: boolean) {
     };
     const custom = h("input", { className: "field", placeholder: t("customAnswer"), "aria-label": t("customAnswer"), maxlength: 2000, "data-testid": "choice-custom" });
     card.append(h("div", { className: "request-options" }, ...kind.options.map(option => h("button", { type: "button", className: "button secondary", "data-testid": "choice-option",
-      onclick: () => void respond(option) }, hostText(option)))),
+      "data-keeps": keeps(option), onclick: () => void respond(option) }, hostText(option)))),
       h("form", { className: "request-custom", onsubmit: (event: Event) => { event.preventDefault(); if (custom.value.trim()) void respond(custom.value.trim()); } },
-        custom, h("button", { type: "submit", className: "button primary" }, t("submit"))));
-  } else card.append(h("p", { className: "muted" }, kind.answer !== undefined ? t("answered", { answer: hostText(kind.answer) }) : t("notAnswered")));
+        custom, h("button", { type: "submit", className: "button primary", "data-keeps": anyKeeps }, t("submit"))));
+  } else card.append(h("p", { className: "muted" }, kind.answer !== undefined ? t("answered", { answer: hostText(kind.answer) }) : t("notAnswered")), ...[answerNote(kind) ?? []].flat());
   return card;
 }
 
@@ -5731,6 +5743,7 @@ function route() {
   const previous = state.route;
   if (museMode() && previous.name === "chat") state.attachmentDrafts.set(draftKey(previous), state.attachments);
   state.route = parseRoute();
+  showingChat(state.route.name === "chat" ? state.route.id : null);
   if (!state.paired) { if (linked) renderPairing(); return; }
   if (state.route.name === "list") {
     syncAutomaticAgentPanel();

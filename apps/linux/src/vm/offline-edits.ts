@@ -1,15 +1,23 @@
-import { contentRevision, FileError, memoryDifference, memoryParts, OxError, suggestionText, type MemoryAnswer } from "@openox/agent/linux";
+import { answerableOffline, contentRevision, FileError, memoryDifference, memoryParts, offlineApprovalAnswers, OxError, suggestionText, type CardAnswer, type MemoryAnswer,
+  type OfflineCard, type PromptResponse } from "@openox/agent/linux";
 import { offlineEditsEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMFactory, VMRoute } from "./context";
 
 /** Decision 0105 (step 3, 3a): what each kind of change a device makes without the Host may set: a to-do's title, done, due date and reminder; a goal's
- * title, outcome and done; and a new one's notes. 3b: memory, as the text the device started from and its own. Anything else (security settings, keys,
- * sign-ins, permissions, deletes) waits for the Host itself. */
+ * title, outcome and done; and a new one's notes. 3b: memory, as the text the device started from and its own. 3c: a card's answer, in its chat: an
+ * option, a form's values, or Cancel. Anything else (security settings, keys, sign-ins, permissions, deletes) waits for the Host itself. */
 const takes: Record<string, readonly string[]> = {
   "todo.create": ["title", "notes", "dueAt", "timeZone"], "todo.update": ["title", "completed", "dueAt", "timeZone"],
   "goal.create": ["title", "outcome", "notes"], "goal.update": ["title", "outcome", "completed"], "memory.text": ["base", "text"],
+  "card.answer": ["chat", "card", "answer", "values", "cancel"],
 };
+/** Decision 0105 (step 3, 3c): why a device's answer to this card isn't taken (undefined: it is): the card isn't one a device may answer without the Host
+ * (`answerableOffline`: only the agent's own questions and listed approvals), or the answer isn't one its listed action lets a device give (never Always
+ * approve or a hand-off's; for a schedule's create, not Approve for this task). */
+const refusal = (card: OfflineCard, answer: unknown) => !answerableOffline(card) ? "This card waits for the Host itself."
+  : card.kind === "approval" && !(typeof answer === "string" && offlineApprovalAnswers(card).includes(answer))
+    ? `Only ${offlineApprovalAnswers(card).join(", ")} can answer this without the Host.` : undefined;
 /** As much memory as MEMORY.md takes (512 KB, as UTF-8). */
 const memoryLimit = 512 * 1024, bytes = (text: string) => new TextEncoder().encode(text).length;
 type Change = { id: string; kind: string; item?: string; revision?: number; at: number; fields: Record<string, unknown> };
@@ -26,8 +34,8 @@ function read(value: unknown): Change {
 }
 
 /** Decision 0105 (step 3, 3a): POST /api/changes/apply applies one change a device made without the Host, once, and answers what it did: applied, merged
- * (the item had moved on: each field applied only where the device's time is the latest), gone (the item was deleted), kept (3b: memory changed on both)
- * or refused, and why. Devices hear of it as of any change to a to-do, a goal or memory. */
+ * (the item had moved on: each field applied only where the device's time is the latest), gone (the item was deleted), kept (3b: memory changed on both),
+ * ended (3c: the card no longer waits) or refused, and why. Devices hear of it as of any change to a to-do, a goal, memory or a chat. */
 export const offlineEditsModule: VMFactory = context => {
   if (!offlineEditsEnabled()) return {};
   /** Decision 0105 (step 3, 3b): the device's whole text, kept as a file the Files page shows when Review can't take its lines, named for the device and the
@@ -103,6 +111,38 @@ export const offlineEditsModule: VMFactory = context => {
     await profile.offlineMemory.keep(key, answer);
     return answer;
   };
+  /** Decision 0105 (step 3, 3c): a card answered on a device without the Host. While its chat still waits on it, the answer is given as the chat's own
+   * respond route gives it (applied); otherwise nothing is given (ended), and the answer says what the chat records: the card's answer, if it was answered
+   * (at the Mac, or on another device), or nothing (the request stopped or ended, the Host restarted). Each change is answered once: sent again, as the
+   * first time. One at a time. */
+  let cardChain: Promise<unknown> = Promise.resolve();
+  const cardAnswer = (change: Change, request: Request, response: PromptResponse) => {
+    const next = cardChain.then(() => cardOnce(change, request, response));
+    cardChain = next.catch(() => {});
+    return next;
+  };
+  const cardOnce = async (change: Change, request: Request, response: PromptResponse): Promise<CardAnswer | { result: "refused"; reason: string }> => {
+    const { chat, card } = change.fields as { chat: number; card: string }, profile = context.profile(), key = contentRevision(change.id);
+    const answered = await profile.offlineCards.answered(key);
+    if (answered) return answered;
+    const answer = typeof response === "string" ? response : undefined, waiting = profile.waitingCard(chat, card);
+    let done: CardAnswer;
+    if (waiting) {
+      const reason = refusal(waiting, answer);
+      if (reason) return { result: "refused", reason };
+      // Decision 0084: an answer that came through the relay makes the chat's work relay work, as the respond route's does.
+      context.relayWork?.(request, chat);
+      try { context.answerCard!(request, chat, card, response); }
+      catch (error) { return { result: "refused", reason: error instanceof Error ? error.message : String(error) }; }
+      done = { result: "applied" };
+    } else {
+      const outcome = await profile.cardOutcome(chat, card), reason = outcome?.card && refusal(outcome.card, answer);
+      if (reason) return { result: "refused", reason };
+      done = { result: "ended", ...outcome?.answer !== undefined ? { answer: outcome.answer.slice(0, 2_000) } : {} };
+    }
+    await profile.offlineCards.keep(key, done);
+    return done;
+  };
   const route: VMRoute = async (request, _url, parts, owner) => {
     if (parts.length !== 1 || parts[0] !== "apply" || request.method !== "POST") throw new HTTPError(404, "Not found");
     // Own keys only: a kind named like an object's property (constructor, __proto__) is no kind. Memory, the text it started from and its own, may be long.
@@ -111,14 +151,33 @@ export const offlineEditsModule: VMFactory = context => {
     if (!allowed) return refused("This change waits for the Host itself.");
     const others = Object.keys(change.fields).filter(field => !allowed.includes(field));
     if (others.length) return refused(`Only ${allowed.join(", ")} can change without the Host, not ${others.join(", ")}.`);
-    const todo = change.kind.startsWith("todo."), area = todo ? "todos" : change.kind === "memory.text" ? "review" : "goals", at = Math.min(change.at, Date.now());
+    const todo = change.kind.startsWith("todo."), at = Math.min(change.at, Date.now());
+    const area = todo ? "todos" : change.kind === "memory.text" ? "review" : change.kind === "card.answer" ? "conversation" : "goals";
     if (change.kind === "memory.text") {
       const { base, text } = change.fields;
       if (change.item !== undefined || change.revision !== undefined) return refused("A change to memory names no item.");
       if (typeof base !== "string" || typeof text !== "string") return refused("Send the memory the device started from and its own, as text.");
       if (bytes(base) > memoryLimit || bytes(text) > memoryLimit) return refused("Memory is limited to 512 KB.");
     }
+    let response: PromptResponse | undefined;
+    if (change.kind === "card.answer") {
+      const { chat, card, answer, values, cancel } = change.fields, given = [answer, values, cancel].filter(value => value !== undefined).length;
+      if (change.item !== undefined || change.revision !== undefined) return refused("A card's answer names its chat and card, not an item.");
+      if (!Number.isSafeInteger(chat) || (chat as number) < 1 || typeof card !== "string" || !/^[A-Za-z0-9-]{1,100}$/.test(card)) return refused("Name the chat and its card.");
+      if (given !== 1) return refused("Send one answer: an option, a form's values, or cancel.");
+      if (answer !== undefined && (typeof answer !== "string" || !answer.trim() || answer.length > 2_000)) return refused("An answer is 1 to 2,000 characters.");
+      if (values !== undefined && (!record(values) || Object.keys(values).length > 50 || Object.values(values).some(value => typeof value !== "string" || value.length > 16_384))) {
+        return refused("A form's values are text.");
+      }
+      if (cancel !== undefined && cancel !== true) return refused("Cancel is true or left out.");
+      response = cancel === true ? { cancel: true } : values !== undefined ? { values: values as Record<string, string> } : String(answer);
+    }
     try {
+      if (response !== undefined) {
+        const answer = await cardAnswer(change, request, response);
+        context.logs.info(area, `change card.answer ${answer.result} conversation=${String(change.fields.chat)} by=device`);
+        return json({ id: change.id, ...answer });
+      }
       if (change.kind === "memory.text") {
         const answer = await memory(change, owner);
         context.logs.info(area, `change memory.text ${answer.result}${answer.result === "kept" ? ` review=${answer.review} removed=${answer.removed} cut=${answer.cut}${answer.file ? " file" : ""}` : ""} by=device`);

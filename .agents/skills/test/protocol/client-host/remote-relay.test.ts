@@ -398,6 +398,23 @@ async function screenChats(r: Relay, plan?: (messages: Wire[], hit: Hit) => Resp
   return { answers, turns, begin, speak, firstEntry, refusal: "can't be used from this connection" };
 }
 
+test("RA-45d (decision 0105, step 3, 3c) a card answered on a device without the Host goes back through the relay and is given, as an answer through the relay's respond route is: the chat's work is relay work from then on (decision 0084)", async () => {
+  await withRelay(async r => {
+    const { f } = r;
+    const fireAt = new Date(Date.now() + 86_400_000).toISOString();
+    const { begin, speak } = await screenChats(r, messages => messages.at(-1)!.role === "user" ? callTool("execute", { purpose: "Schedule",
+      source: `return await ox.schedule.create({ purpose: "Schedule", name: "Relay plants", frequency: "once", fireAt: ${JSON.stringify(fireAt)}, prompt: "Water the plants" });` }) : undefined);
+    const home = await begin(false);
+    await speak(home, false, "Remind me to water the plants.");
+    const waiting = await f.until(() => f.json<any>(`/api/conversations/${home}`), view => !!view.pendingPrompt);
+    expect(f.host.relayChats.has(home)).toBe(false);
+    const id = crypto.randomUUID();
+    const reply = await r.send({ method: "POST", path: "/api/changes/apply", token: true,
+      body: JSON.stringify({ id, kind: "card.answer", at: Date.now(), fields: { chat: home, card: waiting.pendingPrompt.id, answer: "Approve" } }) });
+    expect([reply.status, reply.json().id, reply.json().result, f.host.relayChats.has(home)]).toEqual([200, id, "applied", true]);
+  }, { OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" });
+}, 60_000);
+
 test("RA-53 a chat started through the relay cannot use the computer, though computer use is on, and it is the person's own again when they speak at home", async () => {
   await withRelay(async r => {
     const { turns, begin, speak, refusal } = await screenChats(r);

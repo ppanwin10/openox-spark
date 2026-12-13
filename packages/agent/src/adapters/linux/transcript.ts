@@ -7,7 +7,9 @@ import { localLookupAnswer } from "./public-lookup";
 export type StepStatus = "running" | "ok" | "error";
 export interface FollowIntent { label: string; message: string }
 export type PromptKind = "choice" | "approval" | "form" | "page";
-export interface PromptDetails { kind: PromptKind; title?: string; persistentScope?: "site"; secure?: boolean; fields?: { name: string; label: string; secret?: boolean; optional?: boolean; multiline?: boolean }[]; page?: string; done?: string; detail?: string; submit?: string; login?: boolean; saveLogin?: boolean }
+export interface PromptDetails { kind: PromptKind; title?: string; persistentScope?: "site"; secure?: boolean; grants?: boolean; action?: string;
+  /** Decision 0105 (step 3, 3c): on the waiting card only, with the gate: a device may answer it without the Host (an approval, with these options). */
+  offline?: true | string[]; fields?: { name: string; label: string; secret?: boolean; optional?: boolean; multiline?: boolean }[]; page?: string; done?: string; detail?: string; submit?: string; login?: boolean; saveLogin?: boolean }
 export interface PageCard { id: string; title: string; url: string }
 export interface Step {
   name: string; purpose: string; status: StepStatus;
@@ -16,9 +18,14 @@ export interface Step {
   priorPublicApprovals?: { title: string; body: string; options: string[]; answer: string; persistentScope?: "site" }[];
   /** Decision 0076: the card this step left waiting for the person (its prompt's id); the answer is a chat entry of its own. */
   handoff?: string;
+  /** Decision 0105 (step 3, 3c): the cards this step asked (their prompts' ids), in order, each with its answer once given (one it left waiting on its own
+   * has its answer in a chat entry instead), so an answer a device gave without the Host finds what became of its card once the card no longer waits. */
+  cards?: { id: string; answer?: string }[];
 }
+/** Decision 0105 (step 3, 3c): the ids of the cards a step asked, as kept with it. */
+export const cardIDs = (step: Step) => Array.isArray(step.cards) ? step.cards.flatMap(card => typeof card?.id === "string" ? [card.id] : []) : [];
 export const isPublicReadOrDownload = (step: Step) => step.name === "ox.web.fetch" || step.name === "ox.web.downloadText";
-export interface LivePrompt extends PromptDetails { id: string; prompt: string; options: string[] }
+export interface LivePrompt extends PromptDetails { id: string; prompt: string; options: string[]; /** Decision 0105 (3c): the function whose step asked it. */ step?: string }
 export interface LiveTranscript {
   /** The chat the entries belong to: a card carried into a branch of another chat keeps its pictures out of this one (they are in the other chat's folder). */
   chat?: number;
@@ -162,9 +169,10 @@ export function reviewCardOf(entry: EntryRecord): { card?: ReviewCard; answer?: 
 
 const date = (milliseconds: number) => milliseconds / 1000 - referenceSeconds;
 const promptFields = (prompt?: PromptDetails): Record<string, JsonValue> => {
-  if (!prompt || prompt.kind === "choice") return { promptKind: "choice" };
+  if (!prompt || prompt.kind === "choice") return { promptKind: "choice", ...(prompt?.offline === true ? { offline: true } : {}) };
   return { promptKind: prompt.kind, ...(prompt.title ? { title: prompt.title } : {}), ...(prompt.detail ? { detail: prompt.detail } : {}),
     ...(prompt.persistentScope ? { persistentScope: prompt.persistentScope } : {}), ...(prompt.secure ? { secure: true } : {}),
+    ...(prompt.offline ? { offline: prompt.offline === true ? true : [...prompt.offline] } : {}),
     ...(prompt.fields ? { fields: prompt.fields.map(field => ({ ...field })) } : {}), ...(prompt.page ? { page: prompt.page } : {}),
     ...(prompt.done ? { done: prompt.done } : {}), ...(prompt.submit ? { submit: prompt.submit } : {}), ...(prompt.login ? { login: true } : {}), ...(prompt.saveLogin ? { saveLogin: true } : {}) };
 };
@@ -298,7 +306,8 @@ class Blocks {
         this.closeTrace(); this.closeContent();
         this.push(decisionID(prior.length), { type: "confirm", ...promptFields(step.prompt), prompt: step.body, options: step.options ?? [],
           ...(publicWeb && step.prompt?.kind === "approval" && (answer !== undefined || aborted) ? { publicWebApproval: true } : {}),
-          ...(answer !== undefined ? { answer } : { resolution: aborted && step.prompt?.kind === "approval" ? "Not recorded" : "Not answered" }) });
+          ...(answer !== undefined ? { answer } : { resolution: aborted && step.prompt?.kind === "approval" ? "Not recorded" : "Not answered" }),
+          ...(cardIDs(step).length ? { cards: cardIDs(step) } : {}) });
       }
       if (!pending && step.name === "ox.web.downloadText" && step.status === "ok" && step.path) {
         this.item(`${toolCallID}:download${index}`, { downloadedText: step.path });

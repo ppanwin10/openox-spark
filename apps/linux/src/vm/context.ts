@@ -1,7 +1,7 @@
 import type { AppFileRequest, ConversationWatch, AttachedService, FileBackend, FileMount, FunctionCall, FunctionHandler, GoalTaskBinding, LinuxProfile, ModelChoice, ServiceKind, SpaceScheduleBinding, TransientImage } from "@openox/agent/linux";
 import type { HostSettings } from "../config";
 import type { Logger } from "../logs";
-import type { QuietGoalReport } from "@openox/agent/linux";
+import type { PromptResponse, QuietGoalReport } from "@openox/agent/linux";
 import type { Notice } from "../notifications";
 import type { Providers } from "../providers";
 import type { BrowserManager } from "./browser/manager";
@@ -62,6 +62,9 @@ export interface VMContext {
   relayOrigin?(conversationId: number): boolean;
   /** Decision 0084: a change to a chat's own work (a follow-through of it) that arrives through the relay makes the chat relay work. */
   relayWork?(request: Request, conversationId: number | null): void;
+  /** Decision 0076: the person's answer to the card a chat waits on, as the chat's respond route gives it (decision 0105, step 3, 3c: one given on a device
+   * without the Host). */
+  answerCard?(request: Request, conversationId: number, promptId: string, response: PromptResponse): void;
   /** Decision 0084: a chat the agent starts, or a check made for a chat, starts as the chat it comes from is. */
   relayInherit?(from: number, to: number): void;
   /** Decision 0084: the chat a relay-written task runs in is relay work, and a check chat that is over no longer needs its mark. */

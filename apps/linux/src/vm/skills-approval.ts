@@ -4,7 +4,9 @@ import { museParityEnabled, proactiveAgentEnabled, startWithoutCardEnabled } fro
 
 export interface ApprovalRequest { action: string; title: string; disclosure?: string; args?: Record<string, unknown>; detailLimit?: 4_000 | 32_768;
   /** Always ask, even where implicit planning would otherwise allow it (for example a follow-up check beyond its scope). */
-  explicit?: boolean }
+  explicit?: boolean;
+  /** Decision 0105 (step 3, 3c): approving leads the caller to write a permission (a one-time run's consent), so the card is answered only at the Host. */
+  grants?: boolean }
 
 const stores = new Map<string, FunctionApprovals>();
 const localPlanActions = new Set(["ox.todo.create", "ox.todo.update", "ox.goal.list", "ox.goal.create", "ox.goal.update"]);
@@ -35,7 +37,7 @@ export class FunctionApprovals {
       }
       // Decision 0112: starting a project does what a file write in the shared folder does, so its built-in default is Allow with the gate on, in a request the person made (not in a chat that a run nobody is in started);
       // the person's own rule, or default, still wins.
-      return this.approvals.require(call, request.action, request.action === "ox.code.start" && startWithoutCardEnabled() && this.approvals.byPerson(call) ? "allow" : "ask", { title: request.title, body, ...request.explicit ? { explicit: true } : {},
+      return this.approvals.require(call, request.action, request.action === "ox.code.start" && startWithoutCardEnabled() && this.approvals.byPerson(call) ? "allow" : "ask", { title: request.title, body, ...request.explicit ? { explicit: true } : {}, ...request.grants ? { grants: true } : {},
         ...(Object.keys(rest).length ? { detail: JSON.stringify(sorted(rest), null, 2).slice(0, request.detailLimit ?? 4000) } : {}) });
     }
     const { policy, scope } = this.approvals.resolution(request.action, "ask");
@@ -47,7 +49,8 @@ export class FunctionApprovals {
     const { purpose, ...rest } = request.args ?? call.args;
     const body = [typeof purpose === "string" ? purpose : "", request.disclosure ?? ""].filter(Boolean).join("\n") || request.title;
     const detail = Object.keys(rest).length ? JSON.stringify(sorted(rest), null, 2).slice(0, request.detailLimit ?? 4_000) : undefined;
-    const answer = await approvalAnswer(call, request.action, scope, { kind: "approval", title: request.title, body, ...(detail ? { detail } : {}) });
+    const answer = await approvalAnswer(call, request.action, scope, { kind: "approval", title: request.title, body, action: request.action, ...(detail ? { detail } : {}),
+      ...(request.grants ? { grants: true as const } : {}) });
     if (answer.kind !== "answer") {
       await recordApproval(call, request.action, "cancelled", scope);
       throw new OxError("cancelled", `${request.action}: the user stopped before answering.`, "Stop. Do not reopen the request unless the user asks.");

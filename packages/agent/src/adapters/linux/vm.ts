@@ -9,7 +9,13 @@ import type { GoalTaskBinding } from "./goal-contracts";
 export interface PromptField { name: string; label: string; secret?: boolean; optional?: boolean; multiline?: boolean }
 export type PromptRequest =
   | { kind: "choice"; body: string; options: string[] }
-  | { kind: "approval"; title: string; body: string; detail?: string; persistentScope?: "site"; options?: readonly string[] }
+  | { kind: "approval"; title: string; body: string; detail?: string; persistentScope?: "site"; options?: readonly string[];
+    /** Decision 0105 (step 3, 3c): approving writes a permission (a standing goal follow-through's, a one-time run's consent), so the card is answered only at
+     * the Host, never from a device without it. */
+    grants?: true;
+    /** Decision 0105 (step 3, 3c): the action the card approves (as its approval is recorded), which decides whether a device may answer it without the
+     * Host (`answerableOffline`). Without one, it may not. */
+    action?: string }
   | { kind: "form"; title: string; body: string; fields: PromptField[]; submit?: string; secure?: true }
   | { kind: "page"; title: string; body: string; page: string; done: string; login?: boolean; saveLogin?: boolean };
 export type PromptAnswer = { kind: "answer"; text: string } | { kind: "values"; values: Record<string, string> } | { kind: "cancelled" };

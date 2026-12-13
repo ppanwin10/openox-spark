@@ -34,7 +34,7 @@ import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PhoneCard, type ReviewAnswer, type ReviewCard, type SkillNote, type Step } from "./transcript";
+import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, HistorySkills, type AttachedSkill } from "./history-skills";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { InboxStore } from "./inbox";
@@ -43,6 +43,7 @@ import { contentRevision, ReviewStore } from "./review";
 import { WatchStore } from "./watches";
 import { GoalStore } from "./goals";
 import { OfflineMemoryStore } from "./memory-offline";
+import { answerableOffline, offlineApprovalAnswers, OfflineCardsStore, type OfflineCard } from "./cards-offline";
 import { LibraryStore, publicLibraryFile } from "./library";
 import { verifyExtraction, type Extraction } from "./learned";
 import { libraryInput } from "./library";
@@ -178,6 +179,9 @@ export interface LinuxProfileOptions {
   messageActionsEpoch?(): number;
   /** Decision 0105 (step 3, 3a): to-dos and goals keep the time each field last changed, so a change a device made without the Host wins only where it's the latest. */
   fieldTimes?: boolean;
+  /** Decision 0105 (step 3, 3c): each step keeps the ids of the cards it asks, with their answers (and an approval the action it approves), so a device's
+   * answer given without the Host finds what became of its card; and a waiting card says whether a device may answer it (`answerableOffline`). */
+  offlineCards?: boolean;
 }
 export interface StreamUpdate { ref: string; kind: "text" | "reasoning"; offset: number; delta: string; final?: true }
 export interface ConversationSummary {
@@ -224,6 +228,8 @@ interface Live {
   handingOff?: string;
   /** Decision 0076: closes the card this turn left waiting (a stop of the turn); gone once the turn ends. */
   closeHandoff?: () => void;
+  /** Decision 0105 (step 3, 3c): the cards of this chat answered lately (by id), with what they were. */
+  answered?: Map<string, { answer: string; prompt: PromptDetails; step: string }>;
   follow: FollowIntent[];
   error?: string;
   round: { unreadable: number; readable: number; sample?: string };
@@ -338,6 +344,7 @@ export class LinuxProfile {
   private watchStore?: WatchStore;
   private goalStore?: GoalStore;
   private offlineMemoryStore?: OfflineMemoryStore;
+  private offlineCardsStore?: OfflineCardsStore;
   private libraryStore?: LibraryStore;
   private discoveryStore?: DiscoveryStore;
   private identityStore?: IdentityStore;
@@ -406,6 +413,8 @@ export class LinuxProfile {
   get goals() { return this.goalStore ??= new GoalStore(this.runtime.harness, this.options.fieldTimes === true); }
   /** Decision 0105 (step 3, 3b): what each change to memory made on a device without the Host did. */
   get offlineMemory() { return this.offlineMemoryStore ??= new OfflineMemoryStore(this.runtime.harness); }
+  /** Decision 0105 (step 3, 3c): what each card's answer given on a device without the Host came to. */
+  get offlineCards() { return this.offlineCardsStore ??= new OfflineCardsStore(this.runtime.harness); }
   get library() { return this.libraryStore ??= new LibraryStore(this.runtime.harness, this.readArtwork); }
   get discovery() { return this.discoveryStore ??= new DiscoveryStore(this.runtime.harness); }
   get quietDiscovery() { return new QuietDiscoveryStore(this.runtime.harness); }
@@ -759,7 +768,7 @@ export class LinuxProfile {
     if (!this.contentSuspended) return;
     this.todoStore = undefined; this.inboxStore = undefined; this.reviewStore = undefined; this.watchStore = undefined;
     this.goalStore = undefined; this.libraryStore = undefined; this.discoveryStore = undefined; this.identityStore = undefined; this.approvalHistoryStore = undefined;
-    this.offlineMemoryStore = undefined;
+    this.offlineMemoryStore = undefined; this.offlineCardsStore = undefined;
     // The source checks read the runtime they were made with; the old one is closed now.
     this.evidenceStore = undefined;
     this.lives.clear(); this.projections.clear(); this.resolvedRequests.clear();
@@ -1418,11 +1427,19 @@ export class LinuxProfile {
     if (live.prompt) throw new OxError("conflict", "Another request is already waiting for the user", "Wait for the pending request before asking again.");
     const options = request.kind === "choice" ? request.options : request.kind === "approval" ? [...(request.options ?? approvalOptions)] : [];
     const details = request.kind === "choice" ? { kind: "choice" as const } : request.kind === "approval" ? { kind: "approval" as const, title: request.title,
-      ...(request.detail ? { detail: request.detail } : {}), ...(request.persistentScope ? { persistentScope: request.persistentScope } : {}) }
+      ...(request.detail ? { detail: request.detail } : {}), ...(request.persistentScope ? { persistentScope: request.persistentScope } : {}),
+      // Decision 0105 (step 3, 3c): with the gate, the action it approves and whether approving writes a permission, kept with its step, so the Host decides
+      // again whether a device may answer it once it no longer waits.
+      ...(this.options.offlineCards ? { ...request.grants ? { grants: true } : {}, ...request.action ? { action: request.action } : {} } : {}) }
       : request.kind === "form" ? { kind: "form" as const, title: request.title, fields: request.fields.map(field => ({ ...field })), ...(request.submit ? { submit: request.submit } : {}),
         ...(request.secure ? { secure: true } : {}) }
       : { kind: "page" as const, title: request.title, page: request.page, done: request.done, ...(request.login ? { login: true } : {}), ...(request.saveLogin ? { saveLogin: true } : {}) };
-    const prompt: LivePrompt = { id: crypto.randomUUID(), prompt: request.body, options, ...details };
+    // Decision 0105 (step 3, 3c): with the gate, the waiting card says whether a device may answer it without the Host, from what asked it, and for an
+    // approval with which of its options.
+    const facts = { ...details, step: step.name }, answerable = this.options.offlineCards === true && answerableOffline(facts);
+    const offline = !answerable ? undefined : request.kind === "approval" ? options.filter(option => offlineApprovalAnswers(facts).includes(option)) : true;
+    const prompt: LivePrompt = { id: crypto.randomUUID(), prompt: request.body, options, ...details, ...this.options.offlineCards ? { step: step.name } : {},
+      ...offline === true || offline?.length ? { offline } : {} };
     if (this.options.directTools && request.kind === "approval" && isPublicReadOrDownload(step)
       && step.prompt?.kind === "approval" && step.prompt.title && step.body && step.answer !== undefined) {
       (step.priorPublicApprovals ??= []).push({ title: step.prompt.title, body: step.body, options: step.options ?? [], answer: step.answer,
@@ -1434,6 +1451,7 @@ export class LinuxProfile {
     // Decision 0076: the step is kept before this card is answered, so an earlier card's answer in the same step mustn't read as this one's.
     if (release) delete step.answer;
     if (request.kind !== "choice") step.prompt = details;
+    if (this.options.offlineCards) step.cards = [...step.cards ?? [], { id: prompt.id }].slice(-20);
     void publish();
     clock.pause();
     try {
@@ -1448,6 +1466,14 @@ export class LinuxProfile {
         release?.(prompt.title ?? "Browser");
       });
       step.answer = answer.kind === "answer" ? answer.text : answer.kind === "values" ? "Submitted" : request.kind === "page" ? "Closed" : "Cancelled";
+      const asked = step.cards?.find(card => card.id === prompt.id);
+      if (asked) {
+        asked.answer = step.answer;
+        // Decision 0105 (step 3, 3c): known at once, while the step may go on a long while before it's kept with the chat.
+        const answered = live.answered ??= new Map();
+        answered.set(prompt.id, { answer: step.answer, prompt: details, step: step.name });
+        if (answered.size > 50) answered.delete(answered.keys().next().value!);
+      }
       return answer;
     } finally {
       // Decision 0076: the answer to a card that waited on its own is kept with the chat before the card goes, so it shows as answered at once.
@@ -2689,6 +2715,33 @@ export class LinuxProfile {
     const kind = prompt.kind ?? "choice";
     return { id: prompt.id, prompt: prompt.title ? `${prompt.title}\n\n${prompt.prompt}` : prompt.prompt, options: kind === "page" && prompt.done ? [prompt.done] : prompt.options,
       allowsCustomAnswer: kind === "choice", requiresApp: kind === "form" || kind === "page", ...(prompt.secure ? { secure: true } : {}), ...(prompt.handedOff ? { handedOff: true } : {}) };
+  }
+
+  /** Decision 0105 (step 3, 3c): the card this chat waits on, when it's this one: what the Host knows of it (for `answerableOffline`). */
+  waitingCard(id: number, card: string): OfflineCard | undefined {
+    const prompt = this.lives.get(id)?.prompt;
+    if (!prompt || prompt.id !== card) return undefined;
+    return { kind: prompt.kind, ...prompt.step ? { step: prompt.step } : {}, ...prompt.action ? { action: prompt.action } : {}, ...prompt.grants ? { grants: true } : {},
+      ...prompt.secure ? { secure: true } : {}, ...prompt.fields ? { fields: prompt.fields.map(field => ({ ...field })) } : {} };
+  }
+  /** Decision 0105 (step 3, 3c): a card of this chat that no longer waits, as the chat records it: answered lately here, or as its step keeps it (the
+   * answer, if it was answered; and, when it was the last its step asked, what the Host knows of it). Undefined: the chat has no record of it. A card left
+   * to wait on its own (a hand-off) is never answered from another device, so its answer's own entry isn't read. */
+  async cardOutcome(id: number, card: string): Promise<{ answer?: string; card?: OfflineCard } | undefined> {
+    const known = this.lives.get(id)?.answered?.get(card);
+    if (known) return { answer: known.answer, card: { ...known.prompt, step: known.step } };
+    let entries: EntryRecord[];
+    try { entries = await this.entries(this.reference(id)); } catch { return undefined; }
+    const steps = [...this.lives.get(id)?.steps.values() ?? []].flat();
+    for (const entry of entries) for (const message of displayed(entry) ? entry.model! : []) if (message.role === "toolResult") steps.push(...stepsOf(message.details));
+    let found: { answer?: string; card?: OfflineCard } | undefined;
+    for (const step of steps) {
+      const ids = cardIDs(step);
+      if (!ids.includes(card)) continue;
+      const answer = step.cards!.find(asked => asked?.id === card)?.answer;
+      found = { ...found, ...typeof answer === "string" ? { answer } : {}, ...ids.at(-1) === card ? { card: { ...step.prompt ?? { kind: "choice" }, step: step.name } } : {} };
+    }
+    return found;
   }
 
   private async entries(reference: ConversationReference, limit = 600) {

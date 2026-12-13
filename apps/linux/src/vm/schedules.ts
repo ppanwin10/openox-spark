@@ -793,7 +793,10 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
             "Don't set up another. Tell the user it's still waiting and that you'll do it once it's ready.");
         }
         const beyondFollowUp = richAnswersEnabled() && assistantVoiceEnabled() && input.goalId === undefined && !followUp;
-        if (!followThrough) await approvals.require(call, { action: "ox.schedule.create", title: "Create a schedule", ...beyondFollowUp ? { explicit: true } : {},
+        // A one-time follow-up the user asked for in this chat carries consent for that single run, as creating a Goal watch does: approving it writes that
+        // consent (decision 0105, 3c: so its card is answered only at the Host).
+        const consents = assistantVoiceEnabled() && recurrence.type === "once" && input.conversation === "current" && !input.services?.length && condition === null;
+        if (!followThrough) await approvals.require(call, { action: "ox.schedule.create", title: "Create a schedule", ...beyondFollowUp ? { explicit: true } : {}, ...consents ? { grants: true } : {},
           args: { ...call.args, ...(recurrence.type === "daily" || recurrence.type === "weekly" ? { timeZone: recurrence.timeZone } : {}) } });
         // An older wait for the same step (paused, lapsed or done) gives it up first: if it's resumed or renewed later, its step asks.
         if (followThrough && asked) await store.dropAsked(call.conversationId, asked);
@@ -804,9 +807,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         // Decision 0084: a task a relay chat's agent writes starts relay work whenever it runs.
         if (context.relayOrigin?.(call.conversationId)) context.relayAuthor?.(schedule.id);
         if (followThrough) await permissions.set(`ox.schedule.execute:${schedule.id}`, "allow");
-        // A one-time follow-up the user asked for in this chat carries consent for that single run, as creating a Goal watch does.
-        if (assistantVoiceEnabled() && recurrence.type === "once" && input.conversation === "current" && !input.services?.length && condition === null)
-          await permissions.set(`ox.schedule.execute:${schedule.id}`, "allow");
+        if (consents) await permissions.set(`ox.schedule.execute:${schedule.id}`, "allow");
         context.logs.info("schedules", `create id=${schedule.id} frequency=${input.frequency} conditional=${condition !== null}${asked ? " asked=true" : ""}`);
         void refresh();
         return result(schedule);

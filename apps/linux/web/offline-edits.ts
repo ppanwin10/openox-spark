@@ -4,7 +4,10 @@
  * (this device's, corrected by how far it was from the Host's when the Host last answered). Reads show them at once, and what they change says it's
  * waiting to sync. Security settings, keys, sign-ins, permissions, devices and data controls never wait: they need the Host itself.
  * 3b: memory saved in its sheet waits too, as the text the sheet started from and the new text; another edit starts from what waits. The Host takes it as
- * it is when its memory is still as it started from, and otherwise keeps its own and puts the lines changed here in Review (`kept`), which is said once. */
+ * it is when its memory is still as it started from, and otherwise keeps its own and puts the lines changed here in Review (`kept`), which is said once.
+ * 3c: a card answered in a chat waits too (an option, a form's values, or Cancel), and shows as answered, marked until the Host has it; the Host gives it
+ * only if the chat still waits on that card, and otherwise says what became of the card (`ended`), which the card says once. What changes a permission,
+ * hands the work to the person, or holds a secret never waits. */
 import type { Goal, Todo } from "@openox/agent/linux";
 import { api, APIError, keptRead, toast, useEdits } from "./client";
 import { HostAwayError } from "./connection";
@@ -12,20 +15,29 @@ import { openFile } from "./file-viewer";
 import { spacedLatin, t } from "./i18n";
 import { copyOn, copyPossible, copyWorkspace, offlineStart, onCopyWiped, readEdits, writeEdits } from "./offline-copy";
 
-type Kind = "todo.create" | "todo.update" | "goal.create" | "goal.update" | "memory.text";
+type Kind = "todo.create" | "todo.update" | "goal.create" | "goal.update" | "memory.text" | "card.answer";
 /** `name`: the item's title as it showed once changed, to name it if the change can't be made. 3b: `sent`, a memory change that may have reached the Host
  * (marked before it's first sent), which a later save doesn't join; `version`, how often a save joined it (in its revision, so an older sheet is noticed). */
 type Edit = { id: string; kind: Kind; item?: string; revision?: number; at: number; fields: Record<string, unknown>; name: string; workspace: string; sent?: true; version?: number };
 type Stored = { version: 1; offset?: number; edits: Edit[] };
 /** 3b: `review`, how many lines of memory went to Review; `removed`, how many removed here the Host still has; `file`, the Profile file holding the text when
- * Review couldn't take its lines (the first of `parts`). */
-type Answer = { id: string; result: "applied" | "merged" | "gone" | "refused" | "kept"; item?: { id: string; revision: number }; review?: number; removed?: number;
-  file?: string; parts?: number };
-const results: readonly unknown[] = ["applied", "merged", "gone", "refused", "kept"];
+ * Review couldn't take its lines (the first of `parts`). 3c: `answer`, how a card that no longer waited was answered (none: it had ended). */
+type Answer = { id: string; result: "applied" | "merged" | "gone" | "refused" | "kept" | "ended"; item?: { id: string; revision: number }; review?: number; removed?: number;
+  file?: string; parts?: number; answer?: string };
+const results: readonly unknown[] = ["applied", "merged", "gone", "refused", "kept", "ended"];
 type Fields = Record<string, unknown>;
 
-/** The Host's gate, with a copy this page keeps. 3b: whether its settings offer memory too (`memoryOffered`), and its kind of machine. */
-let on = false, known = false, memoryOffered = false, machine: "mac" | "computer" = "mac";
+/** The Host's gate, with a copy this page keeps. 3b: whether its settings offer memory too (`memoryOffered`), and its kind of machine. 3c: cards too. */
+let on = false, known = false, memoryOffered = false, cardsOffered = false, machine: "mac" | "computer" = "mac";
+/** 3c: what the Host said of cards answered here that it couldn't give them to (by the card's id): answered already (`answer`), or ended. Kept on this page
+ * only, and said once: gone when the person leaves the chat after it was drawn there (`shown`). */
+const cardNotes = new Map<string, { chat: number; answer?: string; shown?: true }>();
+/** 3c: what a chat's last read showed of its cards answered here and what was said of them (by chat), so the chat is read again only when that changes. */
+const cardsRead = new Map<number, string>();
+const cardsOf = (chat: number) => JSON.stringify([current().filter(edit => edit.kind === "card.answer" && edit.fields.chat === chat).map(edit => [edit.id, edit.fields]),
+  [...cardNotes].filter(([, note]) => note.chat === chat).map(([card, note]) => [card, note.answer ?? null])]);
+/** 3c: this chat's cards answered here, or what was said of them, changed since it was last read (never read: its first read shows them). */
+export const cardsChanged = (chat: number) => { const read = cardsRead.get(chat); return read !== undefined && read !== cardsOf(chat); };
 /** The changes waiting, in order, as stored; `loading`: being read from storage. */
 let edits: Edit[] = [], loading: Promise<void> | undefined;
 /** How far the Host's clock is ahead of this device's (ms), as last heard, and as stored. */
@@ -46,8 +58,9 @@ const reachable = () => !document.documentElement.hasAttribute("data-host-away")
 const current = () => edits.filter(edit => edit.workspace === copyWorkspace());
 
 /** The Host's gate, from its settings (after the copy's). Off, the changes waiting go: with the copy, when its gate is off too, or on their own. */
-export function setEditsEnabled(enabled: boolean, options: { memory?: boolean; machine?: "mac" | "computer" } = {}) {
+export function setEditsEnabled(enabled: boolean, options: { memory?: boolean; cards?: boolean; machine?: "mac" | "computer" } = {}) {
   memoryOffered = options.memory === true;
+  cardsOffered = options.cards === true;
   machine = options.machine ?? machine;
   const next = enabled && copyPossible();
   if (known && next === on) return;
@@ -57,6 +70,8 @@ export function setEditsEnabled(enabled: boolean, options: { memory?: boolean; m
   generation++;
   const had = edits.length > 0;
   edits = [];
+  // What each chat's last read showed stays, so a chat open on an answer kept here is read again without it.
+  cardNotes.clear();
   storedOffset = undefined;
   if (copyOn()) void writeEdits(null).catch(() => {});
   if (had) changed();
@@ -75,6 +90,36 @@ export const memoryWaiting = () => on && current().some(edit => edit.kind === "m
 export function memoryReason(reason: string, manual: boolean) {
   const device = memoryOffered && manual ? /^Changed on (.+) while away$/.exec(reason)?.[1] : undefined;
   return device ? spacedLatin(t("editMemoryFrom", { device })) : undefined;
+}
+/** Decision 0105 (3c): a card's answer here may wait for the Host (its settings offer it, and this device keeps changes). */
+const cardAnswersOn = () => on && cardsOffered;
+/** 3c: an approval's answers that may wait (as the Host takes them). Always approve changes a permission; I'll do it myself, I'll do it and Let OpenOx
+ * try hand the work to the person. */
+const approvalAnswers: readonly unknown[] = ["Approve", "Approve once", "Approve for this task", "Deny", "Cancel"];
+/** 3c: what of an answer to this card (as the chat shows it) waits: only on a card the Host says a device may answer (`offline`: the agent's own questions
+ * and listed approvals; never a hand-off, a secret, a permission, a key or a sign-in), an approval's option the Host lists there (and the list above), a
+ * choice's option or the person's own words, or a form's values or Cancel. Undefined: it can't, and the card (or that button) waits for the Host. */
+function keptAnswer(card: Fields, body: Fields): Fields | undefined {
+  const kind = card.promptKind ?? "choice", answer = text(body.answer)?.trim();
+  if (kind === "approval" ? !Array.isArray(card.offline) : card.offline !== true) return undefined;
+  if (kind === "form") {
+    if (body.cancel === true) return { cancel: true };
+    return record(body.values) ? { values: Object.fromEntries(Object.entries(body.values).map(([key, value]) => [key, String(value ?? "")])) } : undefined;
+  }
+  if (!answer || answer.length > 2_000) return undefined;
+  if (kind === "approval") return approvalAnswers.includes(answer) && (card.offline as unknown[]).includes(answer) && Array.isArray(card.options) && card.options.includes(answer)
+    ? { answer } : undefined;
+  return kind === "choice" ? { answer } : undefined;
+}
+/** 3c: whether this answer to this card would wait now, the Host away (the card's buttons that would are live, the others wait for the Host as before). */
+export const cardKeeps = (card: Fields, body: Fields) => cardAnswersOn() && keptAnswer(card, body) !== undefined;
+/** 3c: the chat the page shows now (null: none): what was said of cards in another the person left is said. */
+export function showingChat(chat: number | null) {
+  for (const [card, note] of cardNotes) if (note.shown && note.chat !== chat) cardNotes.delete(card);
+}
+/** 3c: what's said of these cards was drawn in the chat. */
+export function cardNotesShown(cards: string[]) {
+  for (const card of cards) { const note = cardNotes.get(card); if (note) note.shown = true; }
 }
 /** A to-do or goal changed here (or made here) whose change hasn't reached the Host. */
 export const waitingToSync = (id: string) => on && current().some(edit => edit.item === id || edit.kind.endsWith(".create") && edit.id === id);
@@ -119,6 +164,8 @@ onCopyWiped(stop => {
   generation++;
   const had = edits.length > 0;
   edits = [];
+  // What each chat's last read showed stays (as with the gate off), so a chat open on an answer kept here is read again without it.
+  cardNotes.clear();
   storedOffset = undefined;
   clearTimeout(retry);
   // Signed out, revoked or reset: nothing is kept again until the Host's settings say so.
@@ -143,6 +190,8 @@ async function capture(path: string, method: string, body: unknown): Promise<unk
   if (!on) return undefined;
   await loading;
   if (path === "/api/review/memory" && method === "PUT") return memoryOffered ? await captureMemory(body) : undefined;
+  const respond = /^\/api\/conversations\/(\d+)\/respond$/.exec(path);
+  if (respond && method === "POST") return cardsOffered ? await captureCard(Number(respond[1]), body) : undefined;
   const target = /^\/api\/(todos|goals)(?:\/([0-9a-f-]{36}))?$/.exec(path), workspace = copyWorkspace();
   if (!target || !record(body) || workspace === undefined) return undefined;
   const todo = target[1] === "todos", id = target[2];
@@ -180,6 +229,44 @@ async function captureMemory(body: unknown) {
   });
   changed();
   return (shown("/api/review", read) as { memory: unknown }).memory;
+}
+/** Decision 0105 (3c): a card answered in a chat as it shows here (the Host's last word on the chat): kept when it still shows waiting and its answer may wait.
+ * Answered as the Host would; a card with an answer waiting already keeps that one. */
+async function captureCard(chat: number, body: unknown) {
+  const workspace = copyWorkspace(), view = await keptRead<Fields>(`/api/conversations/${chat}`);
+  if (!record(body) || typeof body.promptId !== "string" || workspace === undefined || !view || !Array.isArray(view.blocks)) return undefined;
+  const card = body.promptId, shownView = shown(`/api/conversations/${chat}`, view) as Fields;
+  if (current().some(edit => edit.kind === "card.answer" && edit.fields.card === card)) return { answered: true };
+  const block = (shownView.blocks as unknown[]).find(block => record(block) && record(block.kind) && block.kind.type === "confirm" && block.kind.promptId === card) as Fields | undefined;
+  const answer = block && keptAnswer(block.kind as Fields, body);
+  if (!answer) return undefined;
+  const title = record(view.summary) ? text(view.summary.title) ?? "" : "";
+  await save(list => [...list, { id: crypto.randomUUID(), kind: "card.answer", at: Date.now() + (offset ?? 0), fields: { chat, card, ...answer }, name: title, workspace } satisfies Edit]);
+  changed();
+  return { answered: true };
+}
+/** 3c: a chat as it shows here: a card answered here shows its answer, marked as waiting for the Host (`answerWaits`, its kind of machine), and doesn't wait any
+ * more; a card the Host couldn't give an answer from here says what became of it (`answerNote`), at the card of the step that asked it. */
+function cardsShown(chat: number, view: Fields) {
+  cardsRead.set(chat, cardsOf(chat));
+  const waiting = on ? current().filter(edit => edit.kind === "card.answer" && edit.fields.chat === chat) : [];
+  const noted = [...cardNotes].filter(([, note]) => note.chat === chat);
+  if (!waiting.length && !noted.length || !Array.isArray(view.blocks)) return view;
+  const answers = new Map(waiting.map(edit => [String(edit.fields.card), edit]));
+  const blocks = view.blocks.map((block: unknown) => {
+    const kind = record(block) && record(block.kind) && block.kind.type === "confirm" ? block.kind : undefined;
+    const edit = kind && typeof kind.promptId === "string" ? answers.get(kind.promptId) : undefined;
+    if (edit) {
+      const { promptId: _, ...rest } = kind!;
+      return { ...block as Fields, kind: { ...rest, answer: text(edit.fields.answer) ?? (record(edit.fields.values) ? "Submitted" : "Cancelled"), answerWaits: machine } };
+    }
+    const ids = kind && Array.isArray(kind.cards) ? kind.cards : [];
+    const note = noted.find(([card]) => ids.includes(card));
+    if (!note) return block;
+    return { ...block as Fields, kind: { ...kind, answerNote: { card: note[0], ...note[1].answer === undefined ? {} : { answer: note[1].answer } } } };
+  });
+  const { pendingPrompt, ...rest } = view, answered = record(pendingPrompt) && answers.has(String(pendingPrompt.id));
+  return { ...rest, blocks, ...pendingPrompt !== undefined && !answered ? { pendingPrompt } : {} };
 }
 /** The revision memory shows while a change to it waits (undefined: none waits). */
 const memoryRevision = (edit: Edit | undefined) => edit && `offline:${edit.id}:${edit.version ?? 0}`;
@@ -260,6 +347,8 @@ const changedGoal = (goal: Goal, edit: Edit): Goal => {
 /** What a read of to-dos or goals answers, with the changes waiting applied in order: new ones added, changed ones as changed. Memory (3b): the last text
  * waiting. */
 function shown(path: string, body: unknown): unknown {
+  const chat = /^\/api\/conversations\/(\d+)$/.exec(path);
+  if (chat && record(body)) return cardsShown(Number(chat[1]), body);
   const waiting = on ? current() : [];
   if (!waiting.length || !record(body)) return body;
   if (path === "/api/review") {
@@ -341,7 +430,11 @@ async function send() {
       await settle(edit, answer);
       if ((answer?.result === "gone" || answer?.result === "refused") && !told.has(item)) {
         told.add(item);
-        toast(t(answer.result === "gone" ? "editGone" : "editRefused", { title: name }), "error");
+        toast(t(answer.result === "gone" ? "editGone" : edit.kind === "card.answer" ? "editCardRefused" : "editRefused", { title: name }), "error");
+      }
+      // 3c: the card no longer waited: said at the card, once.
+      if (answer?.result === "ended" && edit.kind === "card.answer") {
+        cardNotes.set(String(edit.fields.card), { chat: Number(edit.fields.chat), ...typeof answer.answer === "string" ? { answer: answer.answer } : {} });
       }
       // 3b: memory changed on the Host meanwhile, said once: the lines changed here went to Review; or, Review full, the whole text to a file, which opens; or
       // (with neither) those removed here are still there. With none of these, the Host had them all, and there's nothing to say.

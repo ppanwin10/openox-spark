@@ -651,7 +651,7 @@ export class BrowserSession {
         "Report the results you found and offer booking as a step the user can take.");
       if (committing) {
         const amounts = (meta.amounts ?? []).filter(line => amountLine.test(line)).slice(0, 6);
-        const answer = await call.ask({ kind: "approval", title: `Confirm on ${approval.site ?? "this site"}`,
+        const answer = await call.ask({ kind: "approval", title: `Confirm on ${approval.site ?? "this site"}`, action: "ox.web.browser.commit",
           body: [commits || `Click "${meta.label}"`, ...amounts].join("\n"), options: ["Approve once", "I'll do it myself", "Deny"] });
         if (answer.kind !== "answer") throw cancelled();
         this.logs.info("browser", `commit conversation=${this.conversationId} site=${approval.site ?? "none"} answer=${answer.text}`);

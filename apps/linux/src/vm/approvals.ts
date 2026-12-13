@@ -20,7 +20,10 @@ export type PermissionChange = { operation: "default"; target: keyof RiskDefault
   | { operation: "protocol"; id: DirectProtocol; enabled: boolean; confirm: true }
   | { operation: "reset"; object: string; confirm: true };
 type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL?: string; detail?: string;
-  browser?: { site: string | null; capability: string; familiar: boolean }; anonymousSearch?: boolean; connection?: boolean; originalAction?: string; standing?: string; explicit?: boolean };
+  browser?: { site: string | null; capability: string; familiar: boolean }; anonymousSearch?: boolean; connection?: boolean; originalAction?: string; standing?: string; explicit?: boolean;
+  /** Decision 0105 (step 3, 3c): approving leads the caller to write a permission (a one-time run's consent); with `standing`, the card is that permission.
+   * Either way the card says so, so its answer is given only at the Host. */
+  grants?: boolean };
 const trustedBrowser = new Set(["visit", "publicPages", "read", "interact", "download"]);
 type TaskScope = { id: string; expires: number; foreground: boolean; person?: boolean; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string>;
   /** Decision 0057: one audit record for all of a follow-through's checks (same key, same chat), so repeated checks don't each add one. */
@@ -618,8 +621,8 @@ export class Approvals {
     const detail = options.detail ?? (options.args === undefined ? undefined : JSON.stringify(options.args, null, 2).slice(0, 4000));
     const body = options.body ?? call.step.purpose ?? "";
     const answer = await approvalAnswer(call, action, snapshot.scope,
-      { kind: "approval", title: options.title ?? actionLabel(action) ?? action, body, ...(detail ? { detail } : {}),
-        ...(options.browser?.site ? { persistentScope: "site" } : {}),
+      { kind: "approval", title: options.title ?? actionLabel(action) ?? action, body, ...(detail ? { detail } : {}), action,
+        ...(options.browser?.site ? { persistentScope: "site" } : {}), ...(options.standing || options.grants ? { grants: true as const } : {}),
         ...(options.connection || options.standing ? { options: ["Approve", "Deny"] } : !call.page && snapshot.task ? { options: ["Approve", "Approve for this task", "Always approve", "Deny"] } : {}) }, options.sourceURL);
     try {
       await check();
@@ -684,8 +687,8 @@ export class Approvals {
     }
     const args = options.args === undefined || options.args === null || (typeof options.args === "object" && !Array.isArray(options.args) && !Object.keys(options.args).length)
       ? undefined : JSON.stringify(options.args, null, 2).slice(0, 4_000);
-    const answer = await approvalAnswer(call, action, scope, { kind: "approval", title: options.title ?? actionLabel(action) ?? action,
-      body: options.body ?? call.step.purpose ?? "", ...(args ? { detail: args } : {}) }, options.sourceURL);
+    const answer = await approvalAnswer(call, action, scope, { kind: "approval", title: options.title ?? actionLabel(action) ?? action, action,
+      body: options.body ?? call.step.purpose ?? "", ...(args ? { detail: args } : {}), ...(options.standing || options.grants ? { grants: true as const } : {}) }, options.sourceURL);
     if (answer.kind === "answer" && answer.text === "Always approve") { await this.set(action, "allow"); await record("alwaysApproved"); return; }
     if (answer.kind === "answer" && answer.text === "Approve") { await record("approved"); return; }
     if (answer.kind === "cancelled") {

@@ -278,7 +278,7 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
             disclosure: `${commandPreview(command)}\nThis runs in ${oneLine(grant.name)}${inside ? `/${oneLine(inside)}` : ""}, in a sandbox that can only change that folder.` });
           if (network) {
             // Never remembered and not a setting: each command that may use the internet is asked about, with its words.
-            const answer = await call.ask({ kind: "approval", title: "Use the internet for a command", options: ["Approve", "Deny"],
+            const answer = await call.ask({ kind: "approval", title: "Use the internet for a command", options: ["Approve", "Deny"], action: "ox.code.network",
               body: `${commandPreview(command)}\nThis command may use the internet and reach services on this computer (installs, downloads, git push, a local server). It still can only change ${oneLine(grant.name)}.`,
               detail: JSON.stringify({ folder: grant.name, ...inside ? { in: inside } : {}, command }, null, 2) });
             if (answer.kind !== "answer") { await recordApproval(call, "ox.code.network", "cancelled", "once"); throw new OxError("cancelled", "ox.code.network: the user stopped before answering.", "Stop. Do not reopen the request unless the user asks."); }

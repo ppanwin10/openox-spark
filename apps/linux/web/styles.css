@@ -3844,8 +3844,10 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .plus-sheet :is(.plus-tile, .plus-row):disabled { opacity: 0.4; }
 :root[data-host-away] .composer-mic { opacity: 0.4; }
 /* C9: cards keep their place; their buttons wait, with the reason under them */
-:root[data-host-away] [data-testid^="pending-"] :is(button:not(.request-info), input[type="submit"]) { opacity: 0.45; }
+:root[data-host-away] [data-testid^="pending-"] :is(button:not(.request-info), input[type="submit"]):not([data-keeps]) { opacity: 0.45; }
 :root[data-host-away] [data-testid^="pending-"]::after { content: var(--conn-answer-later); display: block; margin-top: 10px; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+/* Decision 0105 (step 3, 3c): a card whose answer can wait on this device says it goes once the Host is back; under one answered here, the same until it has */
+:root[data-host-away] [data-testid^="pending-"][data-keeps]::after { content: var(--conn-answer-kept); }
 :root[data-host-away] :is([data-testid="retry-reply"], [data-testid="message-react"], [data-testid="message-reply"]) { opacity: 0.4; }
 /* Decision 0083 (part 2b): This iPhone put away, opened to read: a neutral line, and what would change something greyed (a tap says why) */
 :root[data-app-shell] .connection-pill[data-tone="read-only"] > svg { color: var(--text-secondary); }

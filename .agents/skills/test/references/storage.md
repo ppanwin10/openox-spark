@@ -157,6 +157,21 @@ marked `sent` (in the sealed outbox, just before it first goes); after that the
 next save makes a change that follows it.
 Without the gate nothing creates it.
 
+A card answered on a device without the Host (3c, the same gate) is given only
+while its chat still waits on that card. To find what became of a card that no
+longer waits, each step keeps the ids of the cards it asks, with their answers
+(`cards`, at most 20), in the tool result's details beside its `body`, `options`
+and `answer`, which a build without this ignores, and the chat's view lists them
+on that step's card (`cards`); with the gate, an approval's details also keep the action it
+approves (`action`) and whether approving writes a permission (`grants`), from which the Host
+decides again whether a device may answer it, and the chat's view marks a waiting card a
+device may answer (`offline`); without the gate steps keep nothing new. What
+each such change came to (`applied`, or `ended` with the answer the chat
+recorded) is kept by its hashed id in a version-1 session document of its own,
+`ox.cards.offline` (30 days, 10,000 at most), so one sent again is answered as
+the first time. The device keeps the answer in its sealed outbox like any other
+change; what the Host said of an answer it couldn't give is kept on the page only.
+
 Version-1 private `ox.library` in that same Profile stores at most 500 named
 Space bindings/5,000 create receipts and 1,000 explicit audio-classification
 records/tombstones. It references original file-owner identities, not copied

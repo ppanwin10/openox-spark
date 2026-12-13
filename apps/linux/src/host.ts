@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type ReviewCard, type ReviewSeen, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
+import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type PromptResponse, type ReviewCard, type ReviewSeen, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
 import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, signInRefused, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
@@ -24,7 +24,7 @@ import { ActiveRuns } from "./active-runs";
 import { ChangeLog, changeKey } from "./change-log";
 import { CommandLog } from "./command-log";
 import { Inbox } from "./inbox";
-import { cookieName, Devices, requestChannels } from "./auth";
+import { cookieName, Devices, encryptedTransport, requestChannels } from "./auth";
 import { BrowserExtensions } from "./vm/browser/extensions";
 import { BrowserManager } from "./vm/browser/manager";
 import type { VMContext, VMEvent } from "./vm/context";
@@ -305,6 +305,7 @@ export class Host {
       goalTask: id => host.vm!.goalTask(id),
       computer: () => host.computer, relayOrigin: id => host.relayChats.has(id),
       relayWork: (request, id) => { if (id !== null && requestChannels.has(request)) host.relayChats.add(id); },
+      answerCard: (request, id, promptId, response) => host.answerCard(request, id, promptId, response),
       relayInherit: (from, to) => host.relayChats.inherit(from, to),
       relayMark: id => host.relayChats.add(id),
       relayForget: id => host.relayChats.delete(id),
@@ -344,7 +345,7 @@ export class Host {
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => quietDiscoveryEnabled(host.settings) } } : {}),
       ...(museParityEnabled() ? { messageActionsEpoch: () => host.contentEpoch } : {}),
-      identityEnabled: museParityEnabled(), fieldTimes: offlineEditsEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
+      identityEnabled: museParityEnabled(), fieldTimes: offlineEditsEnabled(), offlineCards: offlineEditsEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
       models: withSendTimes(providers.models), onChange: id => host.changed(id), onStream: (id, update) => host.emit({ type: "stream", id, ...update }),
       onSettled: (id, outcome, requestID, request) => host.finished(id, outcome, requestID, request), onAttention: (id, request) => host.attention(id, request),
       onHandoff: (id, text, title) => host.handoffAnswered(id, text, title),
@@ -827,6 +828,15 @@ export class Host {
     return this.providers.available()[0];
   }
   renewTask(conversationId: number) { Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")).renewTask(conversationId); }
+  /** Decision 0076: the person's answer to the card a chat waits on, as its respond route gives it: decision 0058's secret (the Mac password) only over an
+   * encrypted connection or on this computer, and a browser job's task renewed by an answer. Decision 0105 (step 3, 3c): an answer given on a device without
+   * the Host is given the same way, once the Host has it. */
+  answerCard(request: Request, id: number, promptId: string, response: PromptResponse) {
+    const cancel = typeof response === "object" && "cancel" in response, pending = this.profile.pendingPrompt(id);
+    if (!cancel && pending?.secure && pending.id === promptId && !encryptedTransport(request)) throw new HTTPError(403, "Send the Mac password only from this Mac or over an encrypted connection.");
+    if (browserJobsEnabled() && !cancel) this.renewTask(id);
+    this.profile.respond(id, promptId, response);
+  }
   async saveBrowserLogin(url: string, username: string, password: string) { if (!this.vm) throw new Error("The Host is not ready"); await this.vm.saveLogin(url, username, password); }
   submit(...args: Parameters<VMContext["submit"]>) { return this.submitTask(true, ...args); }
   /** Decision 0114: the approval to run commands "for this task" of the request whose review card was answered with Request changes goes to the follow-up (`into`, the request id it will be sent with), if the gate is on and it applies. */

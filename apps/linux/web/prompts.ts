@@ -1,19 +1,27 @@
 import { recurrenceText } from "./capabilities";
 import { api, failed, formDialog, privateConnection } from "./client";
 import { h, icon, type IconName } from "./dom";
-import { hostText, t } from "./i18n";
+import { hostText, spacedLatin, t } from "./i18n";
 
 export type Field = { name: string; label: string; secret?: boolean; optional?: boolean; multiline?: boolean };
 export type PromptKind = { type: string; promptKind?: string; prompt: string; options: string[]; answer?: string; resolution?: string; promptId?: string; publicWebApproval?: boolean;
   title?: string; detail?: string; persistentScope?: "site"; fields?: Field[]; page?: string; done?: string; submit?: string; login?: boolean; saveLogin?: boolean;
   /** Decision 0058: the answer is a secret (the Mac password) sent only from an HTTPS page or on the Host computer. */
-  secure?: boolean };
+  secure?: boolean;
+  /** Decision 0105 (step 3, 3c): the Host lets a device answer this waiting card without it (the agent's own questions and listed approvals only; an
+   * approval, with these of its options). */
+  offline?: true | string[];
+  /** Decision 0105 (step 3, 3c): the cards the step asked (their ids); and on this device, an answer given here that waits for the Host (`answerWaits`, the
+   * Host's kind of machine), or what the Host said of one it couldn't give (`answerNote`). */
+  cards?: string[]; answerWaits?: "mac" | "computer"; answerNote?: { card: string; answer?: string } };
 export type PageCard = { id: string; title: string; url: string };
 export interface Handoff { conversationId: number | null; promptId: string; title: string; body: string; done: string; respond?(): Promise<unknown> }
 export interface PromptContext { conversationId: number | null; pending: boolean; answered(): void; openPage(id: string, handoff?: Handoff): void; isOpen(id: string): boolean;
   send?(body: Record<string, unknown>): Promise<unknown>; openDesktop?(): void; desktopLabel?: string;
   /** Decision 0059: the unlock card's buttons: type the Mac password here once, or save it for OpenOx (hidden once saved). */
-  unlockHere?(): Promise<unknown>; saveUnlock?(): Promise<unknown>; unlockSaved?: boolean }
+  unlockHere?(): Promise<unknown>; saveUnlock?(): Promise<unknown>; unlockSaved?: boolean;
+  /** Decision 0105 (step 3, 3c): whether this answer to this card would wait on this device while the Host is away (its button stays live then). */
+  keeps?(kind: PromptKind, body: Record<string, unknown>): boolean }
 
 const approvalLabels: Record<string, () => string> = { Approve: () => t("approve"), "Always approve": () => t("alwaysApprove"), Deny: () => t("deny"),
   "Approve for this task": () => t("ppApproveTask"), "Approve once": () => t("approveOnce"), "I'll do it myself": () => t("doItMyself"),
@@ -40,7 +48,7 @@ async function respond(context: PromptContext, card: HTMLElement, body: Record<s
   if (muse) card.setAttribute("aria-busy", "true");
   let accepted = true;
   card.querySelectorAll("button, input, textarea").forEach(element => (element as HTMLButtonElement).disabled = true);
-  await (context.send ? context.send(body) : api(`/api/conversations/${context.conversationId}/respond`, { method: "POST", json: body })).catch(error => {
+  await (context.send ? context.send(body) : api(`/api/conversations/${context.conversationId}/respond`, { method: "POST", json: body, waits: true })).catch(error => {
     accepted = false;
     card.querySelectorAll("button, input, textarea").forEach(element => (element as HTMLButtonElement).disabled = false);
     failed(error);
@@ -65,7 +73,17 @@ function resolved(kind: PromptKind, testID: string) {
     h("div", { className: "request-head" }, icon(symbol, 18),
       h("span", { className: "request-title" }, title), h("span", { className: "request-result" }, answer)),
     approvalReceipt && kind.publicWebApproval && document.documentElement.hasAttribute("data-muse")
-      ? h("p", { className: "request-note" }, hostText(kind.prompt)) : null);
+      ? h("p", { className: "request-note" }, hostText(kind.prompt)) : null, answerNote(kind));
+}
+/** Decision 0105 (step 3, 3c): under a card answered on this device without the Host, that the answer goes once it's back; under one the Host couldn't give
+ * it to, what became of the card: answered already (as its answers are said), or ended (`data-card`: the card answered here, so it's said once). */
+export function answerNote(kind: PromptKind) {
+  if (kind.answerWaits) return h("p", { className: "request-note answer-waits", "data-testid": "card-answer-waits" },
+    spacedLatin(t("editCardWaits", { machine: t(kind.answerWaits === "computer" ? "connMachineComputer" : "connMachineMac") })));
+  const note = kind.answerNote;
+  if (!note) return null;
+  return h("p", { className: "request-note answer-note", role: "status", "data-testid": "card-answer-note", "data-card": note.card },
+    note.answer !== undefined ? spacedLatin(t("editCardAnswered", { answer: resolvedLabels[note.answer]?.() ?? hostText(note.answer) })) : t("editCardEnded"));
 }
 
 function detailObject(detail: string | undefined) {
@@ -156,13 +174,14 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
     "data-testid": "approval-details", onclick: () => void formDialog({ title: t("arguments"),
       content: watch ? h("div", { className: "watch-approval-arguments" }, detailView(detail)) : detailView(detail), confirm: t("done"), cancel: false, testID: "arguments-dialog" }) },
     icon("info", 18)) : null;
-  const card = h("div", { className: `request-card${watch ? " watch-approval" : ""}`, "data-testid": "pending-approval" },
+  const keeps = (option: string) => context.keeps?.(kind, { answer: option }) === true;
+  const card = h("div", { className: `request-card${watch ? " watch-approval" : ""}`, "data-testid": "pending-approval", "data-keeps": kind.options.some(keeps) ? "" : null },
     h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" }, sourceLine(hostText(kind.title) || t("approve"))), info),
     ...promptView(kind),
     watch ? watchSummary(kind) : kind.title === "Publish Feed updates" ? feedPublicationSummary(kind) : scheduleSummary(kind));
   card.append(h("div", { className: "request-options" }, ...kind.options.filter(option => option in approvalLabels).map(option => h("button", { type: "button",
     className: `button ${option === "Approve" || option === "Approve once" || option === "Let OpenOx try" ? "primary" : "secondary"}`, "data-testid": `approval-${option.toLowerCase().replaceAll("'", "").replaceAll(" ", "-")}`,
-    onclick: () => void respond(context, card, { promptId: kind.promptId, answer: option }) },
+    "data-keeps": keeps(option) ? "" : null, onclick: () => void respond(context, card, { promptId: kind.promptId, answer: option }) },
     kind.persistentScope === "site" && option === "Always approve" ? t("ppAllowSite") : approvalLabels[option]!()))));
   return card;
 }
@@ -170,13 +189,14 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
 export function formCard(kind: PromptKind, context: PromptContext) {
   if (!kind.promptId || !context.pending) return resolved(kind, "resolved-form");
   const muse = document.documentElement.hasAttribute("data-muse"), blocked = kind.secure === true && !privateConnection();
+  const keeps = context.keeps?.(kind, { cancel: true }) === true ? "" : null;
   const inputs = (blocked ? [] : kind.fields ?? []).map(field => {
     const props = { className: "field", name: field.name, required: !field.optional, autocomplete: field.secret ? "new-password" : "off", autocapitalize: "off",
       spellcheck: "false", "aria-label": hostText(field.label), "data-testid": `form-field-${field.name}` };
     const input = field.multiline ? h("textarea", { ...props, rows: 4 }) : h("input", { ...props, type: field.secret ? "password" : "text" });
     return { field, input };
   });
-  const card = h("form", { className: "request-card", "data-testid": "pending-form", onsubmit: async (event: Event) => {
+  const card = h("form", { className: "request-card", "data-testid": "pending-form", "data-keeps": keeps, onsubmit: async (event: Event) => {
     event.preventDefault();
     const values = Object.fromEntries(inputs.map(({ field, input }) => [field.name, input.value]));
     if (!muse) for (const { input } of inputs) input.value = "";
@@ -188,8 +208,8 @@ export function formCard(kind: PromptKind, context: PromptContext) {
     ...inputs.map(({ field, input }) => h("label", { className: "stack" },
       h("span", { className: "label" }, hostText(field.label), field.optional ? h("span", { className: "tag" }, t("optional")) : null), input)),
     h("div", { className: "button-row" },
-      blocked ? null : h("button", { type: "submit", className: "button primary", "data-testid": "form-submit" }, hostText(kind.submit) || t("save")),
-      h("button", { type: "button", className: "button secondary", "data-testid": "form-cancel", onclick: async () => {
+      blocked ? null : h("button", { type: "submit", className: "button primary", "data-testid": "form-submit", "data-keeps": keeps }, hostText(kind.submit) || t("save")),
+      h("button", { type: "button", className: "button secondary", "data-testid": "form-cancel", "data-keeps": keeps, onclick: async () => {
         if (!muse) for (const { input } of inputs) input.value = "";
         if (await respond(context, card, { promptId: kind.promptId, cancel: true }) && muse) for (const { input } of inputs) input.value = "";
       } }, t("cancel"))));
