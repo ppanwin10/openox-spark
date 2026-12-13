@@ -44,7 +44,8 @@ test("AQ-01 the guidance on asking and on what a person can rely on, and the que
   // With the gate on, the only difference is the guidance, added after what was there.
   expect(on.replace(` ${codingAskGuidance.join(" ")}`, "")).toBe(off);
   // What 0113 §3 and §4 ask the agent to be told.
-  for (const phrase of ["cannot be inferred", "recommend", "one thing at a time", "\"Go ahead\"", "\"Change the plan\"", "\"I've done it\"", "\"Skip\"", "Never ask for a password, key or code",
-    "exit code other than 0", "what you checked and what you did not", "not at the share's root", "Never say you took a screenshot", "do not open the person's apps"])
+  for (const phrase of ["cannot be inferred", "recommend", "one thing at a time", "\"Go ahead\"", "\"Change the plan\"", "write no code until they say \"Go ahead\"", "ask with the likely answers as the options", "\"I've done it\"", "\"Skip\"",
+    "check it yourself afterwards", "Never ask for a password, key or one-time code", "exit code other than 0", "what you checked and what you did not", "files at the share's root", "worked on where it is",
+    "Never say you took a screenshot", "do not open the person's apps"])
     expect(on).toContain(phrase);
 }, 300_000);

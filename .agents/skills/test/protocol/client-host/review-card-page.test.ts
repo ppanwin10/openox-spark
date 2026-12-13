@@ -832,6 +832,12 @@ mac("AQ-06 the question card in a coding chat: with the Run card above it and th
         return verdicts;
       };
       const ok = (tag: string) => `${tag}:44+:true:true:true`;
+      // The chat's own scroller does not scroll sideways (the page itself would not show it), and nothing in the answered card is wider than the card.
+      const sideways = () => { const scroller = document.querySelector<HTMLElement>(".scroller"); return !!scroller && scroller.scrollWidth > scroller.clientWidth; };
+      const answeredFits = (page: Page) => page.evaluate(() => {
+        const card = document.querySelector<HTMLElement>("[data-testid=resolved-choice]")!, edge = card.getBoundingClientRect().right;
+        return [...card.querySelectorAll<HTMLElement>("*")].filter(element => element.getBoundingClientRect().right > edge + 1).length === 0;
+      });
       for (const [language, dark, width] of [["en", false, 390], ["zh", true, 390], ["en", false, 320]] as const) {
         const phone = await open(f, f.phone, width, chat, { language, dark, touch: true });
         const card = phone.getByTestId("pending-choice");
@@ -842,20 +848,55 @@ mac("AQ-06 the question card in a coding chat: with the Run card above it and th
         expect(await reachable(phone)).toEqual([ok("button"), ok("button"), ok("button"), ok("button"), ok("input"), ok("button")]);
         expect(await unnamed(phone, "[data-testid=pending-choice]")).toEqual([]);
         expect(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        expect(await phone.evaluate(sideways)).toBe(false);
         // The question itself is not under the Run card or the message box when it is brought into view, and its words (an unbreakable one too) stay inside its own box.
         await phone.getByTestId("pending-choice").locator(".request-prompt").scrollIntoViewIfNeeded();
         expect(await phone.locator("[data-testid=pending-choice] .request-prompt").evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
         expect(await phone.locator("[data-testid=pending-choice] .request-prompt").evaluate(element => { const box = element.getBoundingClientRect(), top = document.elementFromPoint(box.left + 12, box.top + 8); return !!top && element.contains(top); })).toBe(true);
       }
       const phone = await open(f, f.phone, 390, chat, { language: "en", touch: true });
-      await phone.getByTestId("choice-option").first().click();
+      // The answer with the unbreakable word in it, the hardest for the answered card.
+      await phone.getByTestId("choice-option").nth(2).click();
       await phone.getByTestId("resolved-choice").waitFor({ state: "visible", timeout: 20_000 });
-      expect(await phone.getByTestId("resolved-choice").innerText()).toContain(options[0]!);
+      expect(await phone.getByTestId("resolved-choice").innerText()).toContain(options[2]!);
+      expect(await answeredFits(phone)).toBe(true);
+      expect(await phone.evaluate(sideways)).toBe(false);
       await phone.getByTestId("review-card").waitFor({ state: "visible", timeout: 30_000 });
       expect(await phone.getByTestId("review-card-title").innerText()).toBe("Ready to review · clock");
       expect(await phone.getByTestId("review-card-numbers").innerText()).toBe("1 commit · 1 file · +1 −0");
       expect(await cardsOf(f, chat)).toHaveLength(1);
       await shot(phone, "aq-06-answered-en-390");
+      const small = await open(f, f.phone, 320, chat, { language: "en", touch: true });
+      await small.getByTestId("resolved-choice").waitFor({ state: "visible", timeout: 20_000 });
+      expect(await answeredFits(small)).toBe(true);
+      expect(await small.evaluate(sideways)).toBe(false);
+      await shot(small, "aq-06-answered-en-320");
     }, { HOME: repo.home, ...on, OPENOX_CODING_ASK: "1" });
   } finally { await cleanUp(repo.home); }
+}, 300_000);
+
+// Decision 0113 §3 (AQ-06b): the phone layout is only for the question card, and only with the gate on.
+mac("AQ-06b with OPENOX_CODING_ASK off the question card is today's (no roomy class, 36 points high), and with it on the approval card before a command is not made roomy either", async () => {
+  const cases = [
+    { gates: on, ask: "Which storage should the clock use?", source: `return await ox.user.choose({ purpose: "Ask", body: "Which storage should the clock use?", options: ["A plain file", "A small database"] });`, card: "pending-choice", button: "choice-option" },
+    { gates: { ...on, OPENOX_CODING_ASK: "1" }, ask: "Add a storage module", source: `return await ox.code.run({ purpose: "Add the storage module", folder: "Project", cwd: "clock", command: "echo one > times.txt" });`, card: "pending-approval", button: "approval-approve" },
+  ];
+  for (const one of cases) {
+    const repo = await homeWithClock();
+    try {
+      await fixture(async f => {
+        const model = await useModel(f);
+        expect((await f.api("/api/folders", "POST", { path: "~/Project", access: "readWrite" })).status).toBe(201);
+        model.plan = request => request.messages.at(-1)?.role === "tool" ? completions("Done.") : callTool("execute", { purpose: "Run it", source: one.source });
+        const chat = await newChat(f);
+        await f.json(`/api/conversations/${chat}/messages`, "POST", { text: one.ask });
+        expect((await f.until(() => view(f, chat), value => !!value.pendingPrompt)).pendingPrompt).toBeTruthy();
+        const phone = await open(f, f.phone, 390, chat, { touch: true });
+        const card = phone.getByTestId(one.card);
+        await card.waitFor({ state: "visible", timeout: 20_000 });
+        expect(await card.evaluate(element => element.classList.contains("roomy"))).toBe(false);
+        expect(Math.round((await phone.getByTestId(one.button).first().boundingBox())!.height)).toBe(36);
+      }, { HOME: repo.home, ...one.gates });
+    } finally { await cleanUp(repo.home); }
+  }
 }, 300_000);
