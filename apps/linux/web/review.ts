@@ -4,6 +4,7 @@ import { keepFocus, skillsContent, type PageHost } from "./capabilities";
 import { h, icon, loader } from "./dom";
 import { combineOn, reasonText } from "./combine-labels";
 import { hostText, locale, t, type StringKey } from "./i18n";
+import { editsLater, memoryEditsOn, memoryReason, memoryWaiting } from "./offline-edits";
 
 type Settings = { revision: number; suggestionsEnabled: boolean };
 export type ReviewSummary = { available: false } | { available: true; settings: Settings; pending: number; limit: number };
@@ -19,6 +20,8 @@ const statuses: Record<ReviewCandidate["status"], StringKey> = {
 const note = (text: string) => h("p", { className: "personal-note" }, text);
 const when = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
 const titleOf = (candidate: ReviewCandidate) => candidate.data.type === "memory" ? candidate.data.text : `/${candidate.data.name}`;
+/** Where a suggestion came from, in this device's language (decision 0105, 3b: memory changed on a device without the Host; 0083: a device that joined). */
+const reasonOf = (candidate: ReviewCandidate) => memoryReason(candidate.reason, candidate.origin.kind === "manual") ?? reasonText(candidate.reason, candidate.origin.kind === "manual");
 export function closeReviewView() { generation++; }
 
 export async function loadReviewSummary(): Promise<ReviewSummary> {
@@ -65,7 +68,8 @@ export function editMemory(memory: Memory, refresh: () => void) {
     saving = true; feedback.hidden = true;
     for (const control of [text, save, cancel, close, reload]) control.disabled = true;
     try {
-      await api("/api/review/memory", { method: "PUT", json: { text: text.value, expectedSourceRevision: revision } });
+      // Decision 0105 (step 3, 3b): without the Host, the edit waits for it (when its settings offer that).
+      await api("/api/review/memory", { method: "PUT", json: { text: text.value, expectedSourceRevision: revision }, waits: memoryEditsOn() });
       baseline = text.value; view.close(); toast(t("saved"));
     } catch (failure) {
       error.textContent = hostText(failure instanceof Error ? failure.message : String(failure));
@@ -178,7 +182,7 @@ export async function renderReview(context: PageHost, id: string | null, tab: Me
       frame(h("a", { href: memoryHash("suggestions"), className: "personal-back", "data-testid": "review-back" }, icon("back", 16), t("memorySuggestedChanges")),
         h("article", { className: "group personal-detail review-detail", "data-testid": "review-detail", "data-review": id },
           h("span", { className: "tag subtle", "data-testid": "review-status" }, t(statuses[candidate.status])),
-          h("h2", {}, titleOf(candidate)), note(reasonText(candidate.reason, candidate.origin.kind === "manual")),
+          h("h2", {}, titleOf(candidate)), note(reasonOf(candidate)),
           candidate.origin.kind === "agent" && candidate.origin.conversationId !== null
             ? h("a", { href: `#/c/${candidate.origin.conversationId}`, className: "personal-back", "data-testid": "review-origin" }, t("reviewOriginAgent"))
             : note(t("reviewOriginManual")),
@@ -217,8 +221,14 @@ export async function renderReview(context: PageHost, id: string | null, tab: Me
       toast(t("saved")); refresh();
     };
     if (tab === "memory") {
-      frame(intro, tabs, h("section", { className: "group personal-detail review-memory", "data-testid": "review-memory" },
-        h("h2", {}, t("reviewCurrentMemory")), note(memoryPreview ? memoryPreview.slice(0, 240) : t("memoryEmpty")),
+      // Decision 0105 (step 3, 3b): memory changed here without the Host says so until the Host has it, and the page says when it goes (the line is kept,
+      // shown while the Host is away: showEditsLater()).
+      const later = editsLater(), laterNote = memoryEditsOn() ? h("p", { className: "personal-note memory-edits-later", "data-testid": "memory-edits-later", "data-edits-later": true,
+        hidden: !later }, later ?? "") : null;
+      frame(intro, tabs, ...laterNote ? [laterNote] : [], h("section", { className: "group personal-detail review-memory", "data-testid": "review-memory" },
+        h("h2", {}, t("reviewCurrentMemory")),
+        memoryWaiting() ? h("span", { className: "small memory-waiting", "data-testid": "memory-waiting" }, t("editWaiting")) : null,
+        h("p", { className: "personal-note", "data-testid": "review-memory-text" }, memoryPreview ? memoryPreview.slice(0, 240) : t("memoryEmpty")),
         note(t("reviewMemoryAuthority")), h("div", { className: "personal-detail-actions" },
           h("button", { type: "button", className: "button secondary", "data-testid": "review-memory-edit", onclick: () => editMemory(state.memory, refresh) }, t("edit")),
           h("button", { type: "button", className: "button secondary review-danger", "data-testid": "review-memory-clear", onclick: () => void clear().catch(failed) }, t("reviewClear")))),
@@ -261,7 +271,7 @@ export async function renderReview(context: PageHost, id: string | null, tab: Me
       shown.length ? h("div", { className: "group" }, ...shown.map(candidate => h("a", { href: `#/review/${candidate.id}`, className: "row notification-row",
         "data-testid": `review-open-${candidate.id}`, "data-review": candidate.id }, icon(candidate.data.type === "memory" ? "book" : "spark", 20),
         h("div", { className: "row-text" }, h("span", { className: "row-name" }, titleOf(candidate)),
-          h("span", { className: "muted small clamp", "data-testid": `review-reason-${candidate.id}` }, reasonText(candidate.reason, candidate.origin.kind === "manual")),
+          h("span", { className: "muted small clamp", "data-testid": `review-reason-${candidate.id}` }, reasonOf(candidate)),
           h("span", { className: "faint small" }, `${t(statuses[candidate.status])} · ${when(candidate.createdAt)}`)),
         icon("chevron", 16))))
         : h("div", { className: "personal-empty", "data-testid": "review-empty" }, h("h2", {}, t("reviewEmpty")), note(t("reviewDraftNote"))),

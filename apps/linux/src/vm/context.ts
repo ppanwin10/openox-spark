@@ -46,6 +46,8 @@ export interface VMContext {
   contentEpoch?(): number;
   withContentEpoch?<T>(epoch: number, work: () => Promise<T>): Promise<T>;
   ownerActive?(owner: string): Promise<boolean>;
+  /** Decision 0105 (step 3, 3b): a device's name as the Host lists it (Settings › Devices). */
+  deviceName?(owner: string): Promise<string | undefined>;
   serviceDependencies?(domain: string): Promise<{ schedules: number; activeSchedules: number }>;
   permissionSchedules(): Promise<{ id: string; name: string }[]>;
   familiarWebVisit(url: string): Promise<boolean>;

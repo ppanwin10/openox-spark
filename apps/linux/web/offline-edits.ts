@@ -2,22 +2,30 @@
  * Host once it's back (POST /api/changes/apply), one at a time, each applied once: to-dos (add, done or not, title, due date and reminder) and goals
  * (add, title, outcome, done). Each keeps its own id, the item and the revision it was made on, the fields it changed, and its time on the Host's clock
  * (this device's, corrected by how far it was from the Host's when the Host last answered). Reads show them at once, and what they change says it's
- * waiting to sync. Security settings, keys, sign-ins, permissions, devices and data controls never wait: they need the Host itself. */
+ * waiting to sync. Security settings, keys, sign-ins, permissions, devices and data controls never wait: they need the Host itself.
+ * 3b: memory saved in its sheet waits too, as the text the sheet started from and the new text; another edit starts from what waits. The Host takes it as
+ * it is when its memory is still as it started from, and otherwise keeps its own and puts the lines changed here in Review (`kept`), which is said once. */
 import type { Goal, Todo } from "@openox/agent/linux";
 import { api, APIError, keptRead, toast, useEdits } from "./client";
+import { HostAwayError } from "./connection";
+import { openFile } from "./file-viewer";
 import { spacedLatin, t } from "./i18n";
-import { copyOn, copyPossible, copyWorkspace, onCopyWiped, readEdits, writeEdits } from "./offline-copy";
+import { copyOn, copyPossible, copyWorkspace, offlineStart, onCopyWiped, readEdits, writeEdits } from "./offline-copy";
 
-type Kind = "todo.create" | "todo.update" | "goal.create" | "goal.update";
-/** `name`: the item's title as it showed once changed, to name it if the change can't be made. */
-type Edit = { id: string; kind: Kind; item?: string; revision?: number; at: number; fields: Record<string, unknown>; name: string; workspace: string };
+type Kind = "todo.create" | "todo.update" | "goal.create" | "goal.update" | "memory.text";
+/** `name`: the item's title as it showed once changed, to name it if the change can't be made. 3b: `sent`, a memory change that may have reached the Host
+ * (marked before it's first sent), which a later save doesn't join; `version`, how often a save joined it (in its revision, so an older sheet is noticed). */
+type Edit = { id: string; kind: Kind; item?: string; revision?: number; at: number; fields: Record<string, unknown>; name: string; workspace: string; sent?: true; version?: number };
 type Stored = { version: 1; offset?: number; edits: Edit[] };
-type Answer = { id: string; result: "applied" | "merged" | "gone" | "refused"; item?: { id: string; revision: number } };
-const results: readonly unknown[] = ["applied", "merged", "gone", "refused"];
+/** 3b: `review`, how many lines of memory went to Review; `removed`, how many removed here the Host still has; `file`, the Profile file holding the text when
+ * Review couldn't take its lines (the first of `parts`). */
+type Answer = { id: string; result: "applied" | "merged" | "gone" | "refused" | "kept"; item?: { id: string; revision: number }; review?: number; removed?: number;
+  file?: string; parts?: number };
+const results: readonly unknown[] = ["applied", "merged", "gone", "refused", "kept"];
 type Fields = Record<string, unknown>;
 
-/** The Host's gate, with a copy this page keeps. */
-let on = false, known = false;
+/** The Host's gate, with a copy this page keeps. 3b: whether its settings offer memory too (`memoryOffered`), and its kind of machine. */
+let on = false, known = false, memoryOffered = false, machine: "mac" | "computer" = "mac";
 /** The changes waiting, in order, as stored; `loading`: being read from storage. */
 let edits: Edit[] = [], loading: Promise<void> | undefined;
 /** How far the Host's clock is ahead of this device's (ms), as last heard, and as stored. */
@@ -32,11 +40,15 @@ channel?.addEventListener("message", () => { if (on) void load(); });
 const locked = <T>(name: string, work: () => Promise<T>) => navigator.locks ? navigator.locks.request(name, work) as Promise<T> : work();
 const record = (value: unknown): value is Fields => !!value && typeof value === "object" && !Array.isArray(value);
 const iso = (at: number) => new Date(at).toISOString();
+/** A request can leave this device for the Host now (it isn't away, and this isn't an offline start). */
+const reachable = () => !document.documentElement.hasAttribute("data-host-away") && !offlineStart();
 /** The changes of the workspace this page shows (another's, kept before a reset or from another profile, are never shown or sent). */
 const current = () => edits.filter(edit => edit.workspace === copyWorkspace());
 
 /** The Host's gate, from its settings (after the copy's). Off, the changes waiting go: with the copy, when its gate is off too, or on their own. */
-export function setEditsEnabled(enabled: boolean) {
+export function setEditsEnabled(enabled: boolean, options: { memory?: boolean; machine?: "mac" | "computer" } = {}) {
+  memoryOffered = options.memory === true;
+  machine = options.machine ?? machine;
   const next = enabled && copyPossible();
   if (known && next === on) return;
   known = true;
@@ -55,6 +67,15 @@ export const editsReady = () => on && loading ? loading.catch(() => {}) : Promis
 /** The page redraws what shows the changes waiting (the pill, the To-dos and Goals pages). */
 export function onEditsChanged(run: () => void) { listeners.add(run); }
 export const editsWaiting = () => on ? current().length : 0;
+/** Decision 0105 (3b): memory saved here without the Host may wait (the Host's settings offer it, and this device keeps changes). */
+export const memoryEditsOn = () => on && memoryOffered;
+/** Memory changed here whose change hasn't reached the Host. */
+export const memoryWaiting = () => on && current().some(edit => edit.kind === "memory.text");
+/** A suggestion from memory changed on a device without the Host: its reason ("Changed on Percy's iPhone while away"), in this device's language. */
+export function memoryReason(reason: string, manual: boolean) {
+  const device = memoryOffered && manual ? /^Changed on (.+) while away$/.exec(reason)?.[1] : undefined;
+  return device ? spacedLatin(t("editMemoryFrom", { device })) : undefined;
+}
 /** A to-do or goal changed here (or made here) whose change hasn't reached the Host. */
 export const waitingToSync = (id: string) => on && current().some(edit => edit.item === id || edit.kind.endsWith(".create") && edit.id === id);
 /** The page's line while the Host can't be reached: what's changed here goes to it once it's back. */
@@ -121,6 +142,7 @@ function clock(host: number) {
 async function capture(path: string, method: string, body: unknown): Promise<unknown> {
   if (!on) return undefined;
   await loading;
+  if (path === "/api/review/memory" && method === "PUT") return memoryOffered ? await captureMemory(body) : undefined;
   const target = /^\/api\/(todos|goals)(?:\/([0-9a-f-]{36}))?$/.exec(path), workspace = copyWorkspace();
   if (!target || !record(body) || workspace === undefined) return undefined;
   const todo = target[1] === "todos", id = target[2];
@@ -135,6 +157,32 @@ async function capture(path: string, method: string, body: unknown): Promise<unk
   if (!id) return todo ? { todo: createdTodo(edit), replayed: false } : { goal: createdGoal(edit), replayed: false };
   return (await shownItem(todo, id))!;
 }
+/** Decision 0105 (3b): memory saved in its sheet, when the sheet started from what's shown now (not another tab's older read). Saved again before its change
+ * has gone, it joins that change (its text the last saved; saved back to the text it started from, nothing is left to send), so a line corrected while
+ * away reaches the Host only as corrected. A change that may have gone isn't joined (the Host may have answered its id for its older text): the next one
+ * starts from it. Answered as the Host would, with a revision of its own until the Host has it. */
+async function captureMemory(body: unknown) {
+  const workspace = copyWorkspace(), read = await keptRead<Fields>("/api/review");
+  if (!record(body) || typeof body.text !== "string" || new TextEncoder().encode(body.text).length > 512 * 1024 || workspace === undefined || !read) return undefined;
+  const memory = (shown("/api/review", read) as { memory?: { text?: unknown; revision?: unknown } }).memory, text = body.text;
+  if (typeof memory?.text !== "string" || memory.revision !== body.expectedSourceRevision) return undefined;
+  if (memory.text === text) return memory;
+  const base = memory.text, shownRevision = memory.revision;
+  await save(list => {
+    const latest = list.findLast(edit => edit.kind === "memory.text" && edit.workspace === workspace);
+    // Changed in another tab since it was shown here.
+    if (latest ? memoryRevision(latest) !== shownRevision : String(shownRevision).startsWith("offline:")) throw new Error("Changed");
+    if (latest && !latest.sent) {
+      if (text === latest.fields.base) return list.filter(edit => edit.id !== latest.id);
+      return list.map(edit => edit.id === latest.id ? { ...edit, fields: { ...edit.fields, text }, version: (edit.version ?? 0) + 1 } : edit);
+    }
+    return [...list, { id: crypto.randomUUID(), kind: "memory.text", at: Date.now() + (offset ?? 0), fields: { base, text }, name: t("memory"), workspace } satisfies Edit];
+  });
+  changed();
+  return (shown("/api/review", read) as { memory: unknown }).memory;
+}
+/** The revision memory shows while a change to it waits (undefined: none waits). */
+const memoryRevision = (edit: Edit | undefined) => edit && `offline:${edit.id}:${edit.version ?? 0}`;
 const text = (value: unknown) => typeof value === "string" ? value : undefined;
 /** A new to-do's fields: its title, and its notes and reminder time when it has them. */
 function newTodo(body: Fields): Fields | undefined {
@@ -209,10 +257,15 @@ const changedGoal = (goal: Goal, edit: Edit): Goal => {
   const next: Goal = { ...goal, ...edit.fields as Partial<Goal>, updatedAt: iso(edit.at) };
   return { ...next, completedAt: next.completed ? goal.completedAt ?? iso(edit.at) : null };
 };
-/** What a read of to-dos or goals answers, with the changes waiting applied in order: new ones added, changed ones as changed. */
+/** What a read of to-dos or goals answers, with the changes waiting applied in order: new ones added, changed ones as changed. Memory (3b): the last text
+ * waiting. */
 function shown(path: string, body: unknown): unknown {
   const waiting = on ? current() : [];
   if (!waiting.length || !record(body)) return body;
+  if (path === "/api/review") {
+    const last = waiting.findLast(edit => edit.kind === "memory.text");
+    return last && record(body.memory) ? { ...body, memory: { ...body.memory, text: last.fields.text, revision: memoryRevision(last) } } : body;
+  }
   const list = /^\/api\/(todos|goals)$/.exec(path)?.[1], one = /^\/api\/(todos|goals)\/([0-9a-f-]{36})$/.exec(path);
   const kind = list ?? one?.[1];
   if (!kind) return body;
@@ -253,8 +306,19 @@ async function send() {
   let again = false;
   try {
     await load();
-    for (let edit = edits[0]; edit && on && run === generation; edit = edits[0]) {
+    for (let edit: Edit | undefined = edits[0]; edit && on && run === generation; edit = edits[0]) {
       let answer: Answer | undefined;
+      // 3b: before a memory change first leaves this device, it's marked as maybe gone (kept across a reload), so no later save joins it; what goes is it as
+      // marked (a save in another tab may have joined it just before). It's marked only when it can leave, and unmarked if it didn't.
+      let marked = false;
+      if (edit.kind === "memory.text" && !edit.sent && edit.workspace === copyWorkspace()) {
+        if (!reachable()) { again = true; break; }
+        const id = edit.id;
+        await save(list => list.map(other => other.id === id ? { ...other, sent: true } : other));
+        edit = edits.find(other => other.id === id);
+        if (!edit) continue;
+        marked = true;
+      }
       if (edit.workspace === copyWorkspace()) {
         try {
           const reply = await api<unknown>("/api/changes/apply", { method: "POST", json: { id: edit.id, kind: edit.kind, ...edit.item ? { item: edit.item, revision: edit.revision } : {},
@@ -262,6 +326,10 @@ async function send() {
           if (!record(reply) || reply.id !== edit.id || !results.includes(reply.result)) { again = true; break; }
           answer = reply as Answer;
         } catch (error) {
+          if (marked && error instanceof HostAwayError) {
+            const id = edit.id;
+            await save(list => list.map(other => other.id === id ? (({ sent: _, ...rest }) => rest)(other) : other));
+          }
           // Only the Host's word that it can't read the change (400, invalid_change) means it never will be taken. This device unknown to it (401) stays,
           // and goes with the copy when it's wiped.
           if (!(error instanceof APIError) || error.status !== 400 || error.code !== "invalid_change") { again = true; break; }
@@ -274,6 +342,16 @@ async function send() {
       if ((answer?.result === "gone" || answer?.result === "refused") && !told.has(item)) {
         told.add(item);
         toast(t(answer.result === "gone" ? "editGone" : "editRefused", { title: name }), "error");
+      }
+      // 3b: memory changed on the Host meanwhile, said once: the lines changed here went to Review; or, Review full, the whole text to a file, which opens; or
+      // (with neither) those removed here are still there. With none of these, the Host had them all, and there's nothing to say.
+      const kept = answer?.result === "kept" ? answer.file ? (answer.parts ?? 1) > 1 ? "editMemoryFiles" : "editMemoryFile" : answer.review ? "editMemoryKept"
+        : answer.removed ? "editMemoryKeptRemoved" : undefined : undefined;
+      if (kept && !told.has(kept)) {
+        told.add(kept);
+        const file = answer!.file, words = { machine: t(machine === "mac" ? "connMachineMac" : "connMachineComputer"), name: file?.split("/").at(-1) ?? "", count: answer!.parts ?? 1 };
+        toast(spacedLatin(t(kept, words)), "info", undefined, file ? { action: { label: t("open"), run: () => openFile(file) }, linger: 8_000 }
+          : kept === "editMemoryKept" ? { action: { label: t("editMemoryOpen"), run: () => { location.hash = "#/memory/suggestions"; } }, linger: 6_000 } : { linger: 6_000 });
       }
       changed();
     }
@@ -295,4 +373,15 @@ async function settle(edit: Edit, answer: Answer | undefined) {
   }));
 }
 
-useEdits({ capture, shown, clock });
+/** Decision 0105 (3b): memory saved (or cleared) from what shows while a change to it waits goes the same way, the Host there or not: it joins that change, or
+ * follows it, and goes once that's answered. Sent to the Host, a revision it never gave would be refused as changed. */
+async function queued(path: string, method: string, body: unknown): Promise<unknown> {
+  if (!on || path !== "/api/review/memory" || method !== "PUT" || !record(body) || !String(body.expectedSourceRevision).startsWith("offline:")) return undefined;
+  await loading;
+  const kept = await captureMemory(body).catch(() => undefined);
+  if (kept === undefined) throw new APIError(409, "This document changed. Reload before saving.");
+  if (reachable()) void flushEdits();
+  return kept;
+}
+
+useEdits({ capture, queued, shown, clock });

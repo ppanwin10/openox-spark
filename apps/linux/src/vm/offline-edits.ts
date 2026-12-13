@@ -1,14 +1,17 @@
-import { OxError } from "@openox/agent/linux";
+import { contentRevision, FileError, memoryDifference, memoryParts, OxError, suggestionText, type MemoryAnswer } from "@openox/agent/linux";
 import { offlineEditsEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMFactory, VMRoute } from "./context";
 
 /** Decision 0105 (step 3, 3a): what each kind of change a device makes without the Host may set: a to-do's title, done, due date and reminder; a goal's
- * title, outcome and done; and a new one's notes. Anything else (security settings, keys, sign-ins, permissions, deletes) waits for the Host itself. */
+ * title, outcome and done; and a new one's notes. 3b: memory, as the text the device started from and its own. Anything else (security settings, keys,
+ * sign-ins, permissions, deletes) waits for the Host itself. */
 const takes: Record<string, readonly string[]> = {
   "todo.create": ["title", "notes", "dueAt", "timeZone"], "todo.update": ["title", "completed", "dueAt", "timeZone"],
-  "goal.create": ["title", "outcome", "notes"], "goal.update": ["title", "outcome", "completed"],
+  "goal.create": ["title", "outcome", "notes"], "goal.update": ["title", "outcome", "completed"], "memory.text": ["base", "text"],
 };
+/** As much memory as MEMORY.md takes (512 KB, as UTF-8). */
+const memoryLimit = 512 * 1024, bytes = (text: string) => new TextEncoder().encode(text).length;
 type Change = { id: string; kind: string; item?: string; revision?: number; at: number; fields: Record<string, unknown> };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -23,20 +26,104 @@ function read(value: unknown): Change {
 }
 
 /** Decision 0105 (step 3, 3a): POST /api/changes/apply applies one change a device made without the Host, once, and answers what it did: applied, merged
- * (the item had moved on: each field applied only where the device's time is the latest), gone (the item was deleted) or refused, and why. Devices hear of
- * it as of any change to a to-do or a goal. */
+ * (the item had moved on: each field applied only where the device's time is the latest), gone (the item was deleted), kept (3b: memory changed on both)
+ * or refused, and why. Devices hear of it as of any change to a to-do, a goal or memory. */
 export const offlineEditsModule: VMFactory = context => {
   if (!offlineEditsEnabled()) return {};
-  const route: VMRoute = async (request, _url, parts) => {
+  /** Decision 0105 (step 3, 3b): the device's whole text, kept as a file the Files page shows when Review can't take its lines, named for the device and the
+   * change's time (the Host's clock) ("Memory from QA phone, 12-12 15.40.md"); longer than a Profile text file takes, in parts ("… (part 2).md"). Another
+   * change's files of those names are kept (" (2)"); this change's (the same text, written before its answer was kept) are used again. */
+  const memoryFile = async (change: Change, device: string, text: string) => {
+    const profile = context.profile(), date = new Date(Math.min(change.at, Date.now())), pad = (value: number) => String(value).padStart(2, "0");
+    const named = `Memory from ${device.replace(/[\x00-\x1f\x7f/\\:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60).trim() || "another device"}, ${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}.${pad(date.getMinutes())}`;
+    const parts = memoryParts(text);
+    for (let copy = 1; copy <= 50; copy++) {
+      const paths = parts.map((_, at) => `${named}${copy > 1 ? ` (${copy})` : ""}${at ? ` (part ${at + 1})` : ""}.md`);
+      const existing = await Promise.all(paths.map(async path => {
+        try { return (await profile.textSnapshot(path)).text; }
+        catch (error) { if (error instanceof FileError && error.code === "not_found") return null; throw error; }
+      }));
+      if (existing.some((found, at) => found !== null && found !== parts[at])) continue;
+      for (const [at, path] of paths.entries()) if (existing[at] === null) await profile.writeFile(path, parts[at]!);
+      if (existing.includes(null)) context.emit({ type: "library" });
+      return { file: paths[0]!, ...parts.length > 1 ? { parts: parts.length } : {} };
+    }
+    throw new OxError("unavailable", "Memory from this device couldn't be saved as a file.");
+  };
+  /** Decision 0105 (step 3, 3b): memory changed on a device without the Host, compared as text, not revisions. MEMORY.md still as the device started from
+   * (`base`) takes the device's text, and one that has it already is left as it is (applied). One changed meanwhile stays as it is (kept): each entry the
+   * device added or changed becomes an ordinary memory suggestion naming the device (its key the change's id with the entry, so none is made twice), when
+   * Review can take them all; otherwise none is made (or, Review filling up as they're made, no more), and the device's whole text is kept as a file. The
+   * answer says how many went to Review, how many the device removed that stay, how many were cut to fit, and the file. One at a time. */
+  let memoryChain: Promise<unknown> = Promise.resolve();
+  const memory = (change: Change, owner: string | undefined) => {
+    const next = memoryChain.then(() => memoryOnce(change, owner));
+    memoryChain = next.catch(() => {});
+    return next;
+  };
+  const memoryOnce = async (change: Change, owner: string | undefined): Promise<MemoryAnswer> => {
+    const { base, text } = change.fields as { base: string; text: string };
+    const profile = context.profile(), key = contentRevision(change.id), answered = await profile.offlineMemory.answered(key);
+    if (answered) return answered;
+    let answer: MemoryAnswer | undefined;
+    for (let attempt = 0; !answer; attempt++) {
+      const current = await profile.memorySnapshot();
+      if (current.text === text) answer = { result: "applied" };
+      else if (current.text === base) {
+        try { await profile.writeFile("MEMORY.md", text, current.text); }
+        catch (error) {
+          // Changed at the computer just now: decided again on what it is now.
+          if (error instanceof FileError && error.code === "invalid" && attempt < 3) continue;
+          throw error;
+        }
+        context.emit({ type: "settings" }); context.emit({ type: "review" });
+        answer = { result: "applied" };
+      } else {
+        const { added, removed } = memoryDifference(base, text, current.text), review = profile.review;
+        const device = await context.deviceName?.(owner ?? "") ?? "another device", reason = `Changed on ${device} while away`;
+        const keyOf = (entry: string) => `offline-memory:${contentRevision(`${change.id}\n${entry}`)}`;
+        let made = 0, cut = 0, full = !await review.room(added.map(keyOf));
+        for (const entry of full ? [] : added) {
+          const suggestion = suggestionText(entry);
+          try {
+            await review.create({ data: { type: "memory", text: suggestion, classification: "explicit" }, reason }, keyOf(entry), { kind: "manual", conversationId: null });
+          } catch (error) {
+            // Review filled up as they were made: no more.
+            if (error instanceof OxError && error.code === "limit_exceeded") { full = true; break; }
+            // Made already for this change before its answer was kept (since deleted, or the device renamed): not made again.
+            if (!(error instanceof OxError) || error.code !== "conflict") throw error;
+          }
+          made++;
+          if (suggestion !== entry) cut++;
+        }
+        if (made) context.emit({ type: "review" });
+        answer = { result: "kept", review: made, removed, cut, ...full ? await memoryFile(change, device, text) : {} };
+      }
+    }
+    await profile.offlineMemory.keep(key, answer);
+    return answer;
+  };
+  const route: VMRoute = async (request, _url, parts, owner) => {
     if (parts.length !== 1 || parts[0] !== "apply" || request.method !== "POST") throw new HTTPError(404, "Not found");
-    // Own keys only: a kind named like an object's property (constructor, __proto__) is no kind.
-    const change = read(await payload(request)), allowed = Object.hasOwn(takes, change.kind) ? takes[change.kind] : undefined;
+    // Own keys only: a kind named like an object's property (constructor, __proto__) is no kind. Memory, the text it started from and its own, may be long.
+    const change = read(await payload(request, 4 * 1024 * 1024)), allowed = Object.hasOwn(takes, change.kind) ? takes[change.kind] : undefined;
     const refused = (reason: string) => json({ id: change.id, result: "refused", reason });
     if (!allowed) return refused("This change waits for the Host itself.");
     const others = Object.keys(change.fields).filter(field => !allowed.includes(field));
     if (others.length) return refused(`Only ${allowed.join(", ")} can change without the Host, not ${others.join(", ")}.`);
-    const todo = change.kind.startsWith("todo."), at = Math.min(change.at, Date.now());
+    const todo = change.kind.startsWith("todo."), area = todo ? "todos" : change.kind === "memory.text" ? "review" : "goals", at = Math.min(change.at, Date.now());
+    if (change.kind === "memory.text") {
+      const { base, text } = change.fields;
+      if (change.item !== undefined || change.revision !== undefined) return refused("A change to memory names no item.");
+      if (typeof base !== "string" || typeof text !== "string") return refused("Send the memory the device started from and its own, as text.");
+      if (bytes(base) > memoryLimit || bytes(text) > memoryLimit) return refused("Memory is limited to 512 KB.");
+    }
     try {
+      if (change.kind === "memory.text") {
+        const answer = await memory(change, owner);
+        context.logs.info(area, `change memory.text ${answer.result}${answer.result === "kept" ? ` review=${answer.review} removed=${answer.removed} cut=${answer.cut}${answer.file ? " file" : ""}` : ""} by=device`);
+        return json({ id: change.id, ...answer });
+      }
       const store = todo ? context.profile().todos : context.profile().goals;
       const done = change.kind.endsWith(".create") ? await store.applyCreate(change.id, change.fields, at)
         : await store.applyUpdate(change.id, change.item!, change.revision!, at, change.fields);
@@ -54,7 +141,7 @@ export const offlineEditsModule: VMFactory = context => {
       }
       // Anything else isn't about the change (the disk full, the store failing): the device keeps it and sends it again later. Logged without what it sets.
       const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-      context.logs.warning(todo ? "todos" : "goals", `change ${change.kind} not applied: ${message.slice(0, 200)} item=${change.item ?? "-"}`);
+      context.logs.warning(area, `change ${change.kind} not applied: ${message.slice(0, 200)} item=${change.item ?? "-"}`);
       throw new HTTPError(503, "This Host can't save changes right now. They'll be sent again.");
     }
   };

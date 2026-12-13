@@ -24,6 +24,7 @@ export { noticeConversationID, noticeTask } from "./notice-target";
 export type { ConversationWatch, ProactiveConversation } from "./inbox";
 export { stableID } from "./transcript";
 export { contentRevision, reviewConflict, reviewInput } from "./review";
+export { memoryDifference, memoryParts, suggestionText, type MemoryAnswer } from "./memory-offline";
 export { reviewAcceptSchema, reviewDraftSchema, reviewMemorySchema, reviewRevisionSchema, reviewSettingsSchema } from "./review-contracts";
 export type { ReviewCandidate, ReviewDraft, ReviewSource } from "./review-contracts";
 export { watchDraftSchema, watchPatchSchema, watchRevisionSchema, watchInput } from "./watches";

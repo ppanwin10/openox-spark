@@ -11,7 +11,8 @@ import type { FileRemovalRequest, FileRemovalScope } from "./file-removal";
 export { canonical } from "../core/file-paths";
 
 const context = BACKGROUND_CONTEXT;
-const textLimit = 200 * 1024;
+/** How much a Profile text file (other than MEMORY.md) takes, as UTF-8. */
+export const textLimit = 200 * 1024;
 const binaryLimit = 32 * 1024 * 1024;
 const chunkSize = 128 * 1024;
 export const ProfileIndex = defineDoc<{ identity: string; files: Record<string, { size: number; mtime: number; binary: boolean }> }>({

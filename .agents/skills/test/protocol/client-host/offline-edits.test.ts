@@ -7,6 +7,8 @@ import { Value } from "typebox/value";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import { goalSchema } from "../../../../../packages/agent/src/adapters/linux/goal-contracts";
+import { reviewCandidateSchema } from "../../../../../packages/agent/src/adapters/linux/review-contracts";
+import { OxError } from "../../../../../packages/agent/src/adapters/linux/functions";
 import { todoSchema } from "../../../../../packages/agent/src/adapters/linux/todo-contracts";
 import { keepReceipt, type Edits } from "../../../../../packages/agent/src/adapters/linux/field-times";
 
@@ -22,7 +24,7 @@ afterAll(() => saved.forEach(([key, value]) => { if (value === undefined) delete
 
 type Item = { id: string; title: string; revision: number; completed: boolean; createdAt: string; updatedAt: string; changed?: Record<string, number>; outcome?: string;
   notes?: string; dueAt?: string | null; timeZone?: string | null; completedAt?: string | null; reminder?: string | null };
-type Answer = { id: string; result: string; item?: Item; reason?: string };
+type Answer = { id: string; result: string; item?: Item; reason?: string; review?: number; removed?: number; cut?: number; file?: string; parts?: number };
 type Times = { revision: number; fields: Record<string, number> };
 type Fixture = { host: Host; events: string[]; api(path: string, method?: string, body?: unknown, headers?: Record<string, string>): Promise<Response>; apply(change: object): Promise<Answer>;
   create(kind: "todos" | "goals", body: object): Promise<Item>; patch(kind: "todos" | "goals", id: string, body: object): Promise<Item>;
@@ -433,5 +435,190 @@ test("Offline edits OE-H12 (decision 0105, 3a) a Host that can't save (its disk 
       expect([reply.status, (await reply.json() as { code?: string }).code]).toEqual([400, "invalid_change"]);
     }
     expect((await apply({ id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at: Date.now(), fields: { completed: true } })).result).toBe("applied");
+  });
+});
+
+
+/** Decision 0105 (3b): MEMORY.md as the Host has it, and set as the person sets it at the computer. */
+const memory = async (host: Host) => (await host.profile.memorySnapshot()).text;
+const setMemory = async (host: Host, text: string) => { await host.profile.writeFile("MEMORY.md", text, await memory(host)); };
+/** Counts the Host's writes to MEMORY.md from now on. */
+function memoryWrites(host: Host) {
+  const writes: string[] = [], write = host.profile.writeFile.bind(host.profile);
+  host.profile.writeFile = async (path, ...rest) => { if (path === "MEMORY.md") writes.push(String(rest[0])); return write(path, ...rest); };
+  return writes;
+}
+const memoryChange = (base: string, text: string) => ({ id: crypto.randomUUID(), kind: "memory.text", at: Date.now(), fields: { base, text } });
+
+test("Offline edits OE-H13 (decision 0105, 3b) memory changed on a device without the Host: with MEMORY.md still as the device started from, its text is written, once; sent again it's answered the same and nothing is written, after a restart too; text the Host already has is applied without a write", async () => {
+  await fixture(true, async live => {
+    const { host, apply, events, restart } = live;
+    const base = "- Likes tea\n- Lives in Leeds\n", text = "- Likes green tea\n- Lives in Leeds\n- Walks to work\n";
+    await setMemory(host, base);
+    const writes = memoryWrites(host), change = memoryChange(base, text);
+    events.length = 0;
+    const answer = await apply(change);
+    expect([answer, await memory(host), writes]).toEqual([{ id: change.id, result: "applied" }, text, [text]]);
+    // Devices hear of it as of any change to memory.
+    expect(events).toEqual(expect.arrayContaining(["settings", "review"]));
+    // Its answer lost, and one of its lines removed at the computer since: sent again it's answered as the first time, and the line stays removed (taken
+    // anew, the change would be kept, and that line suggested again).
+    await setMemory(host, "- Likes green tea\n- Lives in Leeds\n");
+    const resent = memoryWrites(host);
+    expect([await apply(change), await memory(host), resent, (await host.profile.review.list()).candidates]).toEqual([answer, "- Likes green tea\n- Lives in Leeds\n", [], []]);
+    // Changed at the computer since, the same change again is answered as the first time: nothing written, nothing suggested.
+    await setMemory(host, "- Likes coffee\n");
+    const again = memoryWrites(live.host);
+    expect([await apply(change), await memory(host), again]).toEqual([answer, "- Likes coffee\n", []]);
+    await restart();
+    const afterRestart = memoryWrites(live.host);
+    expect([await apply(change), await memory(live.host), afterRestart]).toEqual([answer, "- Likes coffee\n", []]);
+    // What the Host already has is applied, and not written again.
+    const same = memoryChange("- Likes tea\n", "- Likes coffee\n");
+    expect([await apply(same), afterRestart]).toEqual([{ id: same.id, result: "applied" }, []]);
+    expect((await live.host.profile.review.list()).candidates).toEqual([]);
+    // Changed at the computer just as the device's change is written: decided again on what it is now, so the computer's edit stays and the device's
+    // line goes to Review.
+    const racing = memoryChange("- Likes coffee\n", "- Likes coffee\n- Rides a bike\n"), write = live.host.profile.writeFile.bind(live.host.profile);
+    let raced = false;
+    live.host.profile.writeFile = async (path, ...rest) => {
+      if (path === "MEMORY.md" && !raced) { raced = true; await write("MEMORY.md", "- Likes coffee\n- Plays golf\n"); }
+      return write(path, ...rest);
+    };
+    expect([await apply(racing), await memory(live.host), (await live.host.profile.review.list()).candidates.map(candidate => candidate.data.type === "memory" && candidate.data.text)])
+      .toEqual([{ id: racing.id, result: "kept", review: 1, removed: 0, cut: 0 }, "- Likes coffee\n- Plays golf\n", ["Rides a bike"]]);
+  });
+});
+
+test("Offline edits OE-H14 (decision 0105, 3b) memory changed on the Host meanwhile: kept both. The Host's text stays; each line the device added or changed becomes an ordinary memory suggestion naming the device; a line the Host has already, or one the device removed, isn't; a long line is cut at a word; sent again, nothing more", async () => {
+  await fixture(true, async live => {
+    const { host, apply, restart, stored } = live;
+    // The Host removed a line and added one.
+    const base = "- Likes tea\n- Lives in Leeds\n- Has a cat called Tom\n- Owns a bike\n", atHost = "- Likes tea\n- Lives in Leeds\n- Has a cat called Tom\n- Plays chess on Sundays\n";
+    await setMemory(host, atHost);
+    const long = `Reads ${"very ".repeat(240)}long books on trains`;
+    // Changed one line, removed two (one the Host removed too), added two (one twice), one the Host has too, one that's too long, and an empty one.
+    const text = `- Likes green tea\n- Lives in Leeds\n- Walks to work\n\n- Swims on Fridays\n- Plays chess on Sundays\n* Walks to work\n- ${long}\n`;
+    const writes = memoryWrites(host), change = memoryChange(base, text);
+    live.events.length = 0;
+    const answer = await apply(change);
+    expect([answer, await memory(host), writes]).toEqual([{ id: change.id, result: "kept", review: 4, removed: 2, cut: 1 }, atHost, []]);
+    // Devices hear of its suggestions.
+    expect(live.events).toContain("review");
+    const candidates = (await host.profile.review.list()).candidates, texts = candidates.map(candidate => candidate.data.type === "memory" ? candidate.data.text : "").toSorted();
+    const cutText = texts.find(line => line.startsWith("Reads ")) ?? "";
+    expect(texts).toEqual(["Likes green tea", cutText, "Swims on Fridays", "Walks to work"]);
+    expect(candidates.map(candidate => [candidate.data.type === "memory" && candidate.data.classification, candidate.reason, candidate.origin, candidate.status]))
+      .toEqual(Array(4).fill(["explicit", "Changed on Fixture device while away", { kind: "manual", conversationId: null }, "pending"]));
+    // Cut at a word, with "…", within what a suggestion takes; each an ordinary suggestion a build without this reads.
+    expect([cutText.length <= 1_000, cutText.endsWith(" very…"), long.startsWith(cutText.slice(0, -1)), candidates.every(candidate => Value.Check(reviewCandidateSchema, candidate))])
+      .toEqual([true, true, true, true]);
+    // Sent again, after a restart too: the same answer, nothing more suggested, nothing written; the answers are kept in a document of their own.
+    expect([await apply(change), (await host.profile.review.list()).candidates.length]).toEqual([answer, 4]);
+    await restart();
+    expect([await apply(change), (await live.host.profile.review.list()).candidates.length, await memory(live.host)]).toEqual([answer, 4, atHost]);
+    expect(stored(["ox.memory.offline"]).length).toBeGreaterThan(0);
+    // Accepting a suggestion adds its line, as for any other (after a blank line, as Accept does).
+    const walk = (await live.host.profile.review.list()).candidates.find(candidate => candidate.data.type === "memory" && candidate.data.text === "Walks to work")!;
+    const accepted = await live.api(`/api/review/${walk.id}/accept`, "POST", { expectedRevision: walk.revision, expectedSourceRevision: (await live.host.profile.memorySnapshot()).revision });
+    expect([accepted.status, await memory(live.host)]).toEqual([200, `${atHost}\n- Walks to work\n`]);
+  });
+});
+
+test("Offline edits OE-H15 (decision 0105, 3b) memory changes are offered only with the gate: without it the settings don't say so and nothing applies one; with it a memory change that isn't one (not text, too long, naming an item) is refused, and memory stays", async () => {
+  await fixture(false, async ({ host, api, stored }) => {
+    const features = ((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features;
+    expect([features.offlineEdits, features.offlineMemory]).toEqual([undefined, undefined]);
+    await setMemory(host, "- Likes tea\n");
+    expect((await api("/api/changes/apply", "POST", memoryChange("- Likes tea\n", "- Likes coffee\n"))).status).toBe(404);
+    expect([await memory(host), (await host.profile.review.list()).candidates, stored(["ox.memory.offline"])]).toEqual(["- Likes tea\n", [], []]);
+  });
+  await fixture(true, async ({ host, api, apply }) => {
+    const features = ((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features;
+    expect([features.offlineEdits, features.offlineMemory]).toEqual([true, true]);
+    await setMemory(host, "- Likes tea\n");
+    for (const fields of [{ base: "- Likes tea\n", text: 7 }, { base: null, text: "- Likes coffee\n" }, { text: "- Likes coffee\n" }, { base: "- Likes tea\n", text: "x".repeat(524_289) },
+      { base: "- Likes tea\n", text: "记".repeat(200_000) }, { base: "- Likes tea\n", text: "- Likes coffee\n", notes: "More" }]) {
+      const answer = await apply({ id: crypto.randomUUID(), kind: "memory.text", at: Date.now(), fields });
+      expect([answer.result, typeof answer.reason]).toEqual(["refused", "string"]);
+    }
+    const named = await api("/api/changes/apply", "POST", { ...memoryChange("- Likes tea\n", "- Likes coffee\n"), item: crypto.randomUUID(), revision: 1 });
+    expect([named.status, ((await named.json()) as { result?: string }).result]).toEqual([200, "refused"]);
+    expect([await memory(host), (await host.profile.review.list()).candidates]).toEqual(["- Likes tea\n", []]);
+  });
+});
+
+test("Offline edits OE-H16 (decision 0105, 3b) when Review can't take every line of a kept change, none go there: the device's whole text is saved as a file the Files page shows, named for the device and the change's time, once; with Review empty but more lines than it holds, the same; and if Review fills up mid-way, the lines made stay and the file is written", async () => {
+  await fixture(true, async ({ host, api, apply, events }) => {
+    const owner = { kind: "manual" as const, conversationId: null }, reason = "Entered by the owner.";
+    const fill = async (count: number) => { for (let at = 0; at < count; at++) await host.profile.review.create({ data: { type: "memory", text: `Fact ${at}`, classification: "explicit" }, reason }, `fill-${at}`, owner); };
+    const suggested = async () => (await host.profile.review.list()).candidates.flatMap(candidate => candidate.data.type === "memory" && candidate.reason !== reason ? [candidate.data.text] : []).toSorted();
+    const stamp = (at: number) => { const date = new Date(at), pad = (value: number) => String(value).padStart(2, "0"); return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}.${pad(date.getMinutes())}`; };
+    const named = (at: number, suffix = "") => `Memory from Fixture device, ${stamp(at)}${suffix}.md`;
+    const read = async (path: string) => (await host.profile.textSnapshot(path)).text;
+    const listed = async () => ((await (await api("/api/files?path=")).json()) as { entries: { name: string }[] }).entries.map(entry => entry.name).filter(name => name.startsWith("Memory from")).toSorted();
+    const files: string[] = [], write = host.profile.writeFile.bind(host.profile);
+    host.profile.writeFile = async (path, ...rest) => { if (path !== "MEMORY.md") files.push(path); return write(path, ...rest); };
+    const change = (text: string, minutesAgo: number) => ({ ...memoryChange("- Likes tea\n", text), at: Date.now() - minutesAgo * 60_000 });
+    await setMemory(host, "- Likes coffee\n");
+    // More new lines than Review holds, with Review empty: a file, no suggestion, memory as the Mac has it.
+    const many = change(`- Likes tea\n${Array.from({ length: 201 }, (_, at) => `- Fact from the phone ${at}\n`).join("")}`, 30);
+    const manyAnswer = await apply(many);
+    expect([manyAnswer, await read(named(many.at)), await suggested(), await memory(host)])
+      .toEqual([{ id: many.id, result: "kept", review: 0, removed: 0, cut: 0, file: named(many.at) }, many.fields.text, [], "- Likes coffee\n"]);
+    // Review full: the same; devices hear of the file; sent again, the same answer and nothing written.
+    await fill(200);
+    const full = change("- Likes tea\n- Rides a bike\n- Plays golf\n", 20);
+    events.length = 0;
+    const fullAnswer = await apply(full);
+    expect([fullAnswer, await read(named(full.at)), await suggested(), await memory(host), events.includes("library")])
+      .toEqual([{ id: full.id, result: "kept", review: 0, removed: 0, cut: 0, file: named(full.at) }, full.fields.text, [], "- Likes coffee\n", true]);
+    expect([await apply(full), files]).toEqual([fullAnswer, [named(many.at), named(full.at)]]);
+    // Another change in the same minute has a file of its own.
+    const twin = { ...change("- Likes tea\n- Sings in a choir\n", 0), at: full.at };
+    expect([(await apply(twin)).file, await listed()]).toEqual([named(full.at, " (2)"), [named(many.at), named(full.at), named(full.at, " (2)")].toSorted()]);
+    // Review filling up mid-way (another suggestion landed after the room was checked): the line made stays, and the whole text goes to a file too.
+    for (const candidate of (await host.profile.review.list()).candidates.slice(0, 10)) await host.profile.review.delete(candidate.id, candidate.revision);
+    const create = host.profile.review.create.bind(host.profile.review);
+    let calls = 0;
+    host.profile.review.create = async (...args) => {
+      if (++calls === 2) throw new OxError("limit_exceeded", "This preview's review or request-receipt limit was reached.");
+      return create(...args);
+    };
+    const midway = change("- Likes tea\n- Grows tomatoes\n- Walks the dog\n- Reads poetry\n", 10);
+    const midwayAnswer = await apply(midway);
+    host.profile.review.create = create;
+    expect([midwayAnswer, await read(named(midway.at)), await suggested()])
+      .toEqual([{ id: midway.id, result: "kept", review: 1, removed: 0, cut: 0, file: named(midway.at) }, midway.fields.text, ["Grows tomatoes"]]);
+    expect([await apply(midway), await suggested(), files.length]).toEqual([midwayAnswer, ["Grows tomatoes"], 4]);
+  });
+});
+
+test("Offline edits OE-H16b (decision 0105, 3b) memory longer than a Profile text file takes (200 KB) goes to a file in parts the store accepts, split at lines (a line too long for one, at a character), each part named after the first; together they're the device's whole text, and sent again nothing new is written", async () => {
+  await fixture(true, async ({ host, apply }) => {
+    for (let at = 0; at < 200; at++) await host.profile.review.create({ data: { type: "memory", text: `Fact ${at}`, classification: "explicit" }, reason: "Entered by the owner." },
+      `fill-${at}`, { kind: "manual", conversationId: null });
+    const stamp = (at: number) => { const date = new Date(at), pad = (value: number) => String(value).padStart(2, "0"); return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}.${pad(date.getMinutes())}`; };
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    const files: string[] = [], write = host.profile.writeFile.bind(host.profile);
+    host.profile.writeFile = async (path, ...rest) => { if (path !== "MEMORY.md") files.push(path); return write(path, ...rest); };
+    const parts = async (first: string, count: number) => {
+      const names = Array.from({ length: count }, (_, at) => at ? first.replace(/\.md$/, ` (part ${at + 1}).md`) : first);
+      return { names, texts: await Promise.all(names.map(async name => (await host.profile.textSnapshot(name)).text)) };
+    };
+    // About 300 KB of lines, changed on the Mac and on the phone: two parts.
+    const base = Array.from({ length: 5_500 }, (_, at) => `- Fact number ${at} worth remembering for a long while\n`).join("");
+    await setMemory(host, `${base}- Plays chess\n`);
+    const text = `${base}- Rides a bike\n`, change = { ...memoryChange(base, text), at: Date.now() - 20 * 60_000 }, first = `Memory from Fixture device, ${stamp(change.at)}.md`;
+    expect(bytes(text)).toBeGreaterThan(250 * 1024);
+    const answer = await apply(change);
+    const written = await parts(first, 2);
+    expect([answer, written.texts.join("") === text, written.texts.map(part => bytes(part) <= 200 * 1024 && part.endsWith("\n")), files])
+      .toEqual([{ id: change.id, result: "kept", review: 0, removed: 0, cut: 0, file: first, parts: 2 }, true, [true, true], written.names]);
+    expect([await apply(change), files.length]).toEqual([answer, 2]);
+    // One line of 250 KB (two- and three-byte characters): split at a character, whole again when joined.
+    const line = "记忆é".repeat(40_000), long = { ...memoryChange(base, `- Likes tea\n${line}\n`), at: Date.now() - 10 * 60_000 }, longFirst = `Memory from Fixture device, ${stamp(long.at)}.md`;
+    const longAnswer = await apply(long), longParts = await parts(longFirst, 2);
+    expect([longAnswer.file, longAnswer.parts, longParts.texts.join("") === long.fields.text, longParts.texts.every(part => bytes(part) <= 200 * 1024)]).toEqual([longFirst, 2, true, true]);
   });
 });

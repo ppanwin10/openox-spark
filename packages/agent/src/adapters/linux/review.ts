@@ -36,6 +36,8 @@ const ReviewState = defineDoc<State>({
   checkpointWhen: (_, __, info) => info.deltasSinceBase >= 31,
 });
 const context = BACKGROUND_CONTEXT;
+/** The suggestions kept (of any status), and the receipts of the requests that made them. */
+const recordLimit = 200, requestLimit = 2_000;
 export const contentRevision = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 export const reviewConflict = () => new OxError("conflict", "This review or its source changed. Reload and review the current version before publishing.");
 export function reviewInput<T extends TSchema>(schema: T, value: unknown): Static<T> {
@@ -65,7 +67,7 @@ export class ReviewStore {
   async list() {
     const state = await this.state();
     return { settings: state.settings, candidates: Object.values(state.records).map(record => record.candidate)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)), limit: 200 };
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)), limit: recordLimit };
   }
   async get(id: string) { return this.owned(await this.state(), id); }
   async contentSnapshot() { return Value.Clone(await this.state()); }
@@ -143,13 +145,19 @@ export class ReviewStore {
         if (previous.fingerprint !== fingerprint || !Object.hasOwn(state.records, previous.id)) throw reviewConflict();
         return { candidate: Value.Clone(state.records[previous.id]!.candidate), replayed: true };
       }
-      if (Object.keys(state.records).length >= 200 || Object.keys(state.requests).length >= 2_000) throw new OxError("limit_exceeded", "This preview's review or request-receipt limit was reached.");
+      if (Object.keys(state.records).length >= recordLimit || Object.keys(state.requests).length >= requestLimit) throw new OxError("limit_exceeded", "This preview's review or request-receipt limit was reached.");
       const id = crypto.randomUUID(), candidate: ReviewCandidate = { id, data, reason: draft.reason.trim(), status: "pending", revision: 1,
         createdAt: new Date().toISOString(), appliedAt: null, decidedAt: null, origin, note: null };
       state.records[id] = { candidate, mutation: null };
       state.requests[request] = { fingerprint, id };
       return { candidate: Value.Clone(candidate), replayed: false };
     }, context);
+  }
+  /** Decision 0105 (step 3, 3b): whether every suggestion with these request keys can be made: those not made already, against the suggestions and the
+   * request receipts kept. */
+  async room(keys: readonly string[]) {
+    const state = await this.state(), fresh = keys.filter(key => !Object.hasOwn(state.requests, contentRevision(key))).length;
+    return Object.keys(state.records).length + fresh <= recordLimit && Object.keys(state.requests).length + fresh <= requestLimit;
   }
   async claim(id: string, expectedRevision: number, mutation: Omit<ReviewMutation, "expectedRevision">) {
     return this.harness.commit(async tx => {

@@ -74,7 +74,7 @@ import { closeNoticeDetails, closePersonalView, loadNotices, loadPersonalSummary
 import { closeReviewView, loadReviewSummary, memoryHash, renderReview, type MemoryTab, type ReviewSummary } from "./review";
 import { closeAutomationsView, loadWatchSummary, renderAutomations, type WatchSummary } from "./automations";
 import { closeHomeView, renderHome } from "./personal-home";
-import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentKnown, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, shortcuts, type AgentTab, type MuseHost } from "./muse";
+import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentKnown, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, refreshMuseMemory, shortcuts, type AgentTab, type MuseHost } from "./muse";
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
 import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
@@ -749,7 +749,8 @@ async function loadSettings() {
   offerFullCopy(keepCopy && state.settings.features?.fullCopy === true, !!nativeShell(), state.settings);
   setCopyEnabled(keepCopy, [...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
   // Decision 0105 (step 3, 3a): to-dos and goals changed without the Host wait as operations, with the copy.
-  setEditsEnabled(keepCopy && state.settings.features?.offlineEdits === true);
+  setEditsEnabled(keepCopy && state.settings.features?.offlineEdits === true, { memory: state.settings.features?.offlineMemory === true,
+    machine: state.settings.host.platform === "darwin" ? "mac" : "computer" });
   // Decision 0105: chat views come without the messages list the page never reads; and the next start may open from the copy.
   setLighterViews(state.settings.features?.fastOpen === true);
   setFastOpenHint(keepCopy && state.settings.features?.fastOpen === true);
@@ -1669,10 +1670,14 @@ function flushWaiting() {
     void loadSettings().then(() => flushEdits(), () => {}).finally(() => void flushQueue());
   });
 }
-/** Decision 0105 (step 3, 3a): the To-dos and Goals pages show the changes waiting, and a line while the Host is away; the pill counts them. */
+/** Decision 0105 (step 3, 3a): the To-dos and Goals pages show the changes waiting, and a line while the Host is away; the pill counts them. 3b: the Memory
+ * page and the agent's MEMORY card too. */
 function redrawEditPages() {
-  if (state.route.name === "todos" && !document.querySelector("dialog[open], .menu")) void renderPersonal(pageHost, "todos", state.route.id);
+  const quiet = !document.querySelector("dialog[open], .menu");
+  if (state.route.name === "todos" && quiet) void renderPersonal(pageHost, "todos", state.route.id);
+  if (state.route.name === "review" && state.route.tab === "memory" && state.route.id === null && quiet) void renderReview(pageHost, null, "memory");
   refreshGoals();
+  refreshMuseMemory();
 }
 onEditsChanged(() => { drawConnection(); redrawEditPages(); });
 /** Decision 0081 point 4: while the Host is away, photos and files added to a message are kept on this device, encrypted, and go with it once the Host is

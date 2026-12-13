@@ -99,7 +99,8 @@ const chatViewPath = /^\/api\/conversations\/\d+$/;
 
 /** Decision 0105 (step 3, 3a): a change made without the Host waits as an operation (offline-edits.ts): `capture` keeps one, answering what the page is
  * told, or nothing when it can't wait; `shown` applies those waiting to what a read answers; `clock` hears the Host's time with each of its answers. */
-type EditHooks = { capture(path: string, method: string, body: unknown): Promise<unknown>; shown(path: string, body: unknown): unknown; clock(host: number): void };
+type EditHooks = { capture(path: string, method: string, body: unknown): Promise<unknown>; shown(path: string, body: unknown): unknown; clock(host: number): void;
+  /** 3b: a change to what waits there goes there too (undefined: it doesn't). */ queued(path: string, method: string, body: unknown): Promise<unknown> };
 let edits: EditHooks | undefined;
 export function useEdits(hooks: EditHooks) { edits = hooks; }
 /** What this page or this device kept of a read, without asking the Host (decision 0105, 3a: a change made without it is compared with what was shown). */
@@ -113,6 +114,8 @@ type APIInit = RequestInit & { json?: unknown; probe?: boolean; /** Decision 010
   reading itself again). */ live?: boolean; /** Decision 0105 (step 3, 3a): without the Host, this change may wait as an operation (to-dos and goals). */ waits?: boolean };
 export async function api<T>(path: string, init: APIInit = {}): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
+  const queued = method !== "GET" && edits ? await edits.queued(path, method, init.json) : undefined;
+  if (queued !== undefined) return queued as T;
   let body: T;
   try { body = await reach<T>(path, init); }
   catch (error) {

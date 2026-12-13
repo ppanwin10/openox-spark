@@ -9957,12 +9957,317 @@ test("App shell OE-05c (decision 0105, 3a) a page opened while changes wait, wit
   });
 }, 180_000);
 
-test("App shell OE-12 (decision 0105, 3a) with OPENOX_OFFLINE_EDITS off a change without the Host waits as before: it can't be made, nothing is kept and nothing is sent", async () => {
+/** Decision 0105 (3b): memory as the Host has it, and changed as at the computer. */
+const memoryText = async (host: Host) => (await host.profile.memorySnapshot()).text;
+const setMemoryText = async (host: Host, text: string) => { await host.profile.writeFile("MEMORY.md", text, await memoryText(host)); };
+/** The Memory page's current memory, as it shows it. */
+const memoryShown = (page: Page) => page.getByTestId("review-memory-text").innerText().then(text => text.trim(), () => "");
+/** Edits memory in its sheet from the Memory page and saves it; answers the text the sheet started from. */
+async function editMemoryText(page: Page, text: string) {
+  await page.getByTestId("review-memory-edit").click();
+  const input = page.getByTestId("review-memory-input");
+  await input.waitFor();
+  const started = await input.inputValue();
+  await input.fill(text);
+  await page.getByTestId("review-memory-save").click();
+  await page.getByTestId("review-memory-editor").waitFor({ state: "detached" });
+  return started;
+}
+/** Opens the Memory page and waits for this device's copy to keep it (so it can change without the Host). */
+async function memoryKept(page: Page) {
+  await visit(page, ["#/memory"]);
+  await page.getByTestId("review-memory").waitFor();
+  await until(async () => { await background(page); return keeps(await storedCopy(page), "/api/review"); }, "memory kept in the copy");
+}
+const keptNote = "Your Mac's memory changed too, so your edits are in Review.";
+
+test("App shell OE-07 (decision 0105, 3b) memory edited without the Host shows at once, marked Waiting to sync and counted by the pill, across a reload; another edit starts from it and joins it; once the Host is back it goes once and the mark goes", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const start = "- Likes tea\n- Lives in Leeds\n", first = "- Likes green tea\n- Lives in Leeds\n- Walks to work\n", second = `${first}- Swims on Fridays\n`;
+    await setMemoryText(host, start);
+    const page = await open(390, { answer: "yes", serviceWorkers: true, hash: "#/todos" });
+    const sent = changesSent(page);
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await memoryKept(page);
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    // Saved without the Host, it shows at once: marked, the page saying where it goes, the pill counting it.
+    expect(await editMemoryText(page, first)).toBe(start);
+    await page.getByTestId("toast-info").filter({ hasText: "Saved" }).waitFor();
+    await until(async () => await memoryShown(page) === "- Likes green tea - Lives in Leeds - Walks to work", "the edit shown at once");
+    expect([(await page.getByTestId("memory-waiting").innerText()).trim(), (await page.getByTestId("memory-edits-later").innerText()).trim(), await waitingLine(page), sent])
+      .toEqual(["Waiting to sync", awayNote, "1 change waits for your Mac", []]);
+    // Edited again, it starts from what waits, and joins it (nothing of it has gone yet).
+    expect(await editMemoryText(page, second)).toBe(first);
+    await until(async () => await memoryShown(page) === "- Likes green tea - Lives in Leeds - Walks to work - Swims on Fridays", "the second edit shown");
+    expect([await waitingLine(page), (await storedPlainly(page)).waiting?.map(change => change.fields)]).toEqual(["1 change waits for your Mac", [{ base: start, text: second }]]);
+    expect(await underPill(page, ['[data-testid="review-memory-edit"]', ".topbar-title"])).toEqual([]);
+    await shot(page, "oe07-memory-waiting-390");
+    // The agent's panel shows it too.
+    const cards = await identityCards(page);
+    expect([cards.memory.includes("- Likes green tea"), (await page.getByTestId("muse-memory-waiting").innerText()).trim()]).toEqual([true, "Waiting to sync"]);
+    // Kept across a reload: the offline start shows it the same.
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start");
+    await visit(page, ["#/memory"]);
+    await until(async () => await memoryShown(page) === "- Likes green tea - Lives in Leeds - Walks to work - Swims on Fridays" && await page.getByTestId("memory-waiting").count() === 1
+      && await waitingLine(page) === "1 change waits for your Mac", "the edit shown again", 15_000);
+    // Back: once; the Host's memory is the last saved, nothing goes to Review, and the mark goes.
+    await startHost();
+    await until(async () => sent.length === 1 && !await offlinePage(page) && await page.getByTestId("memory-waiting").count() === 0 && await waitingLine(page) === "", "sent", 60_000);
+    await Bun.sleep(1_000);
+    expect([sent.map(change => [change.kind, change.item ?? null, change.fields]), await memoryText(host), (await host.profile.review.list()).candidates])
+      .toEqual([[["memory.text", null, { base: start, text: second }]], second, []]);
+    await until(async () => await memoryShown(page) === "- Likes green tea - Lives in Leeds - Walks to work - Swims on Fridays", "the Host's memory shown");
+    await page.context().close();
+  });
+}, 240_000);
+
+test("App shell OE-06 (decision 0105, 3b) memory changed at the Mac while a phone changed it without the Host: the Mac's text stays, the phone's lines go to Review naming the phone (in each viewer's language), it's told once, and nothing is lost; with only lines removed, it says they're still there", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const start = "- Likes tea\n- Lives in Leeds\n", atMac = `${start}- Plays chess on Sundays\n`;
+    const onPhone = "- Likes green tea\n- Lives in Leeds\n- Walks to work\n- Swims on Fridays\n";
+    await setMemoryText(host, start);
+    const phone = await open(390, { answer: "yes", phone: true, hash: "#/todos" });
+    await recordToasts(phone);
+    await phone.reload();
+    const sent = changesSent(phone);
+    await memoryKept(phone);
+    stopHost();
+    await until(async () => await hostAwayNow(phone), "the Host away", 20_000);
+    await editMemoryText(phone, onPhone);
+    await until(async () => await waitingLine(phone) === "1 change waits for your Mac", "the phone's change waiting");
+    // Meanwhile, at the Mac.
+    await setMemoryText(host, atMac);
+    await startHost();
+    await phone.getByTestId("toast-info").filter({ hasText: keptNote }).waitFor({ timeout: 60_000 });
+    await until(async () => sent.length === 1 && (await storedPlainly(phone)).waiting?.length === 0 && await phone.getByTestId("memory-waiting").count() === 0, "answered", 60_000);
+    // The Mac's text stays, and shows; the phone's lines wait in Review, each saying where it came from.
+    await until(async () => await memoryShown(phone) === "- Likes tea - Lives in Leeds - Plays chess on Sundays", "the Mac's memory shown");
+    const suggestions = (await host.profile.review.list()).candidates.map(candidate => [candidate.data.type === "memory" ? candidate.data.text : "", candidate.reason, candidate.status]);
+    expect([await memoryText(host), suggestions.toSorted()]).toEqual([atMac, ["Likes green tea", "Swims on Fridays", "Walks to work"]
+      .map(line => [line, "Changed on QA phone while away", "pending"])]);
+    await visit(phone, ["#/memory/suggestions"]);
+    await until(async () => await phone.locator('[data-testid^="review-reason-"]').count() === 3, "three suggestions listed");
+    expect(await phone.locator('[data-testid^="review-reason-"]').allInnerTexts()).toEqual(Array(3).fill("Changed on QA phone while away"));
+    await shot(phone, "oe06-review-from-phone-390");
+    // Said once.
+    await Bun.sleep(1_500);
+    expect((await toastsSeen(phone)).filter(text => text.startsWith(keptNote))).toHaveLength(1);
+    // A viewer in Chinese reads where they came from in Chinese.
+    const zh = await open(1280, { language: "zh", dark: true, hash: "#/memory/suggestions" });
+    await until(async () => await zh.locator('[data-testid^="review-reason-"]').count() === 3, "listed in Chinese");
+    expect(await zh.locator('[data-testid^="review-reason-"]').allInnerTexts()).toEqual(Array(3).fill("在 QA phone 上离线时修改"));
+    await zh.context().close();
+    // Nothing lost: accepted, each line joins the Mac's.
+    for (const candidate of (await host.profile.review.list()).candidates) {
+      const accepted = await phone.evaluate(async ({ id, revision }) => (await fetch(`/api/review/${id}/accept`, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expectedRevision: revision, expectedSourceRevision: (await (await fetch("/api/review")).json()).memory.revision }) })).status, { id: candidate.id, revision: candidate.revision });
+      expect(accepted).toBe(200);
+    }
+    expect((await memoryText(host)).split("\n").filter(Boolean).toSorted())
+      .toEqual(["- Likes green tea", "- Likes tea", "- Lives in Leeds", "- Plays chess on Sundays", "- Swims on Fridays", "- Walks to work"]);
+    // Only lines removed, while the Mac changed memory too: nothing for Review, and the phone says those lines are still there.
+    await visit(phone, ["#/memory"]);
+    await until(async () => (await memoryShown(phone)).includes("Swims on Fridays"), "the accepted lines shown");
+    const before = await memoryText(host), reviewed = (await host.profile.review.list()).candidates.length;
+    stopHost();
+    await until(async () => await hostAwayNow(phone), "the Host away again", 20_000);
+    await editMemoryText(phone, before.replace("- Plays chess on Sundays\n", ""));
+    await setMemoryText(host, `${before}- Bakes bread on Saturdays\n`);
+    await startHost();
+    const removedNote = "Your Mac's memory changed too, so the lines you removed are still there.";
+    await phone.getByTestId("toast-info").filter({ hasText: removedNote }).waitFor({ timeout: 60_000 });
+    expect([await memoryText(host), (await host.profile.review.list()).candidates.length]).toEqual([`${before}- Bakes bread on Saturdays\n`, reviewed]);
+    await Bun.sleep(1_500);
+    expect([(await toastsSeen(phone)).filter(text => text.startsWith(removedNote)).length, (await toastsSeen(phone)).filter(text => text.startsWith(keptNote)).length]).toEqual([1, 1]);
+    await phone.context().close();
+  });
+}, 300_000);
+
+/** Counts the Host's writes to MEMORY.md from now on. */
+function memoryWritesOf(host: Host) {
+  const writes: string[] = [], write = host.profile.writeFile.bind(host.profile);
+  host.profile.writeFile = async (path, ...rest) => { if (path === "MEMORY.md") writes.push(String(rest[0])); return write(path, ...rest); };
+  return writes;
+}
+
+test("App shell OE-06c (decision 0105, 3b) memory saved again before its change goes joins it: a line corrected while away reaches Review only as corrected, MEMORY.md is written once, as last saved, and a save back to where it started leaves nothing to send; a change that may have gone isn't joined, so the next save follows it, and two kept answers are said once", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const start = "- Likes tea\n", atMac = `${start}- Plays chess\n`;
+    await setMemoryText(host, start);
+    const phone = await open(390, { answer: "yes", phone: true, hash: "#/todos" });
+    await recordToasts(phone);
+    await phone.reload();
+    const sent = changesSent(phone);
+    await memoryKept(phone);
+    const away = async () => { stopHost(); await until(async () => await hostAwayNow(phone), "the Host away", 20_000); };
+    const waiting = async () => (await storedPlainly(phone)).waiting ?? [];
+    // The Mac adds a line while the phone adds one, corrects it and adds another: one change goes (it's not marked as gone until the Host is back), and Review
+    // holds only the corrected line and the other, never the first.
+    await away();
+    const york = `${start}- Lives in York\n`, third = `${york}- Walks to work\n`;
+    await editMemoryText(phone, `${start}- Lives in Leeds\n`);
+    expect(await editMemoryText(phone, york)).toBe(`${start}- Lives in Leeds\n`);
+    expect(await editMemoryText(phone, third)).toBe(york);
+    expect([await waitingLine(phone), (await waiting()).map(change => [change.sent ?? false, change.fields])]).toEqual(["1 change waits for your Mac", [[false, { base: start, text: third }]]]);
+    await setMemoryText(host, atMac);
+    await startHost();
+    await phone.getByTestId("toast-info").filter({ hasText: keptNote }).waitFor({ timeout: 60_000 });
+    await until(async () => (await waiting()).length === 0, "answered", 30_000);
+    expect([sent.length, await memoryText(host), (await host.profile.review.list()).candidates.flatMap(candidate => candidate.data.type === "memory" ? [candidate.data.text] : []).toSorted()])
+      .toEqual([1, atMac, ["Lives in York", "Walks to work"]]);
+    // The Host unchanged: saved twice it's written once, as last saved; saved back to where it started, nothing waits.
+    await visit(phone, ["#/memory"]);
+    await until(async () => await memoryShown(phone) === "- Likes tea - Plays chess", "the Mac's memory shown");
+    const writes = memoryWritesOf(host);
+    await away();
+    await editMemoryText(phone, `${atMac}- Rides a bike\n`);
+    await editMemoryText(phone, atMac);
+    expect([await waitingLine(phone), await waiting(), await phone.getByTestId("memory-waiting").count()]).toEqual(["", [], 0]);
+    await editMemoryText(phone, `${atMac}- Rides a red bike\n`);
+    await editMemoryText(phone, `${atMac}- Rides a red bike\n- Bakes bread\n`);
+    expect((await waiting()).map(change => change.fields)).toEqual([{ base: atMac, text: `${atMac}- Rides a red bike\n- Bakes bread\n` }]);
+    await startHost();
+    await until(async () => sent.length === 2 && (await waiting()).length === 0, "sent", 30_000);
+    const final = `${atMac}- Rides a red bike\n- Bakes bread\n`;
+    expect([await memoryText(host), writes]).toEqual([final, [final]]);
+    // A change on its way when the Host went again (its answer lost) may have reached it: the next save doesn't join it but follows it.
+    await visit(phone, ["#/memory"]);
+    await until(async () => (await memoryShown(phone)).endsWith("- Bakes bread"), "the Host's memory shown");
+    await away();
+    const grown = `${final}- Grows tomatoes\n`, sung = `${grown}- Sings in a choir\n`;
+    await editMemoryText(phone, grown);
+    const held: Route[] = [], hold = (route: Route) => { held.push(route); };
+    await phone.route("**/api/changes/apply", hold);
+    await startHost();
+    await until(async () => held.length === 1, "on its way", 30_000);
+    expect((await waiting()).map(change => [change.sent ?? false, change.fields])).toEqual([[true, { base: final, text: grown }]]);
+    await away();
+    for (const route of held.splice(0)) await route.abort("connectionreset");
+    await phone.unroute("**/api/changes/apply", hold);
+    expect(await editMemoryText(phone, sung)).toBe(grown);
+    expect([await waitingLine(phone), (await waiting()).map(change => [change.sent ?? false, change.fields])])
+      .toEqual(["2 changes wait for your Mac", [[true, { base: final, text: grown }], [false, { base: grown, text: sung }]]]);
+    // The Mac changes memory meanwhile: both are kept, each with its own lines, and it's said once (the second answer comes once the first was said and gone).
+    await setMemoryText(host, `${final}- Paints on Mondays\n`);
+    let release = () => {};
+    const said = new Promise<void>(resolve => { release = resolve; });
+    let answered = 0;
+    await phone.route("**/api/changes/apply", async route => { if ((route.request().postDataJSON() as SentChange).kind === "memory.text" && ++answered === 2) await said; await route.continue(); });
+    await startHost();
+    const told = phone.getByTestId("toast-info").filter({ hasText: keptNote });
+    await told.waitFor({ timeout: 60_000 });
+    await told.waitFor({ state: "detached", timeout: 20_000 });
+    release();
+    await until(async () => (await waiting()).length === 0, "both answered", 60_000);
+    await Bun.sleep(1_500);
+    expect([(await host.profile.review.list()).candidates.flatMap(candidate => candidate.data.type === "memory" ? [candidate.data.text] : []).toSorted(),
+      (await toastsSeen(phone)).filter(text => text.startsWith(keptNote)).length]).toEqual([["Grows tomatoes", "Lives in York", "Sings in a choir", "Walks to work"], 2]);
+    await phone.context().close();
+  });
+}, 300_000);
+
+test("App shell OE-06b (decision 0105, 3b) with Review full, a memory edit kept beside the Mac's goes whole to a file: said once with the file's name, Open shows it, and a to-do's tick waiting alongside is applied", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const bills = (await host.profile.todos.create({ title: "Pay the bills" }, crypto.randomUUID())).todo;
+    const edited = "- Likes tea\n- Rides a bike\n";
+    await setMemoryText(host, "- Likes tea\n");
+    for (let at = 0; at < 200; at++) await host.profile.review.create({ data: { type: "memory", text: `Fact ${at}`, classification: "explicit" }, reason: "Entered by the owner." },
+      `fill-${at}`, { kind: "manual", conversationId: null });
+    const page = await open(390, { answer: "yes", phone: true, hash: "#/todos" });
+    await recordToasts(page);
+    await page.reload();
+    const sent = changesSent(page);
+    await memoryKept(page);
+    await visit(page, ["#/todos"]);
+    await todoRow(page, "Pay the bills").waitFor();
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await visit(page, ["#/memory"]);
+    await editMemoryText(page, edited);
+    await visit(page, ["#/todos"]);
+    await page.getByTestId(`todo-toggle-${bills.id}`).click();
+    await until(async () => await waitingLine(page) === "2 changes wait for your Mac", "both waiting");
+    // Meanwhile at the Mac.
+    await setMemoryText(host, "- Likes tea\n- Plays chess\n");
+    await startHost();
+    const fileNote = page.getByTestId("toast-info").filter({ hasText: "Review was full, so your memory edits are saved as a file: “Memory from QA phone, " });
+    await fileNote.waitFor({ timeout: 60_000 });
+    await until(async () => sent.length === 2 && (await storedPlainly(page)).waiting?.length === 0, "both answered", 30_000);
+    const name = (await host.profile.listFiles("")).map(entry => entry.name).find(entry => entry.startsWith("Memory from QA phone, "));
+    expect([name?.endsWith(".md"), (await host.profile.textSnapshot(name!)).text, await memoryText(host), (await host.profile.todos.get(bills.id)).completed,
+      (await host.profile.review.list()).candidates.length]).toEqual([true, edited, "- Likes tea\n- Plays chess\n", true, 200]);
+    expect((await fileNote.innerText()).replace(/\s+/g, " ")).toContain(`saved as a file: “${name}”.`);
+    await shot(page, "oe06b-memory-file-390");
+    // Open shows the file.
+    await fileNote.getByTestId("toast-action").click();
+    await page.getByTestId("file-viewer").waitFor();
+    expect(await page.getByTestId("file-title").innerText()).toBe(name!);
+    await page.keyboard.press("Escape");
+    // Said once.
+    await Bun.sleep(1_500);
+    expect((await toastsSeen(page)).filter(text => text.startsWith("Review was full")).length).toBe(1);
+    // Kept in parts (memory longer than a file takes), it says how many, naming the first.
+    await visit(page, ["#/memory"]);
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away again", 20_000);
+    await editMemoryText(page, `${edited}- Grows tomatoes\n`);
+    await page.route("**/api/changes/apply", async route => {
+      const change = route.request().postDataJSON() as SentChange;
+      await route.fulfill({ json: { id: change.id, result: "kept", review: 0, removed: 0, cut: 0, file: "Memory from QA phone, 12-12 15.40.md", parts: 2 } });
+    });
+    await startHost();
+    await page.getByTestId("toast-info").filter({ hasText: "Review was full, so your memory edits are saved as 2 files, starting with “Memory from QA phone, 12-12 15.40.md”." })
+      .waitFor({ timeout: 60_000 });
+    await page.context().close();
+  });
+}, 300_000);
+
+test("App shell OE-06d (decision 0105, 3b) while a memory change waits for its answer, memory saved and cleared with the Host there go the same way: the save follows it, the clear joins the save, nothing is sent with a revision the Host never gave (no 409), and they go once it's answered", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const start = "- Likes tea\n", first = `${start}- Rides a bike\n`, second = `${first}- Plays golf\n`;
+    await setMemoryText(host, start);
+    const page = await open(390, { answer: "yes", hash: "#/todos" });
+    const sent = changesSent(page), puts: string[] = [], conflicts: string[] = [];
+    page.on("request", request => { if (request.method() === "PUT" && new URL(request.url()).pathname === "/api/review/memory") puts.push(request.url()); });
+    page.on("response", response => { if (response.status() === 409) conflicts.push(response.url()); });
+    await memoryKept(page);
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await editMemoryText(page, first);
+    // Back, its answer held: the Host is there, the change on its way.
+    const held = await holdChanges(page);
+    await startHost();
+    await until(async () => held.held.length === 1 && !await hostAwayNow(page), "the change on its way, the Host there", 30_000);
+    const waiting = async () => ((await storedPlainly(page)).waiting ?? []).map(change => [change.sent ?? false, change.fields]);
+    // Saved again from what shows: it follows the change on its way.
+    expect(await editMemoryText(page, second)).toBe(first);
+    expect(await waiting()).toEqual([[true, { base: start, text: first }], [false, { base: first, text: second }]]);
+    // Cleared: it joins the save that waits.
+    await page.getByTestId("review-memory-clear").click();
+    await page.getByTestId("dialog").locator('button[type="submit"]').click();
+    await until(async () => JSON.stringify(await waiting()) === JSON.stringify([[true, { base: start, text: first }], [false, { base: first, text: "" }]]), "the clear joined");
+    expect([puts, conflicts]).toEqual([[], []]);
+    // Answered: in order, each once.
+    await held.release();
+    await until(async () => sent.length === 2 && (await storedPlainly(page)).waiting?.length === 0, "both sent", 30_000);
+    expect([sent.map(change => change.fields), await memoryText(host), (await host.profile.review.list()).candidates, puts, conflicts])
+      .toEqual([[{ base: start, text: first }, { base: first, text: "" }], "", [], [], []]);
+    await page.context().close();
+  });
+}, 180_000);
+
+test("App shell OE-12 (decision 0105, 3a, 3b) with OPENOX_OFFLINE_EDITS off a change without the Host waits as before: it can't be made, nothing is kept and nothing is sent; memory's sheet says so as before, as it does with the gate on when the Host's settings don't offer memory", async () => {
   await gatesOff(["OPENOX_OFFLINE_EDITS"], () => fullCopyFixture(async ({ host, api, open, stopHost, startHost }) => {
-    expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.offlineEdits).toBeUndefined();
+    const features = ((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features;
+    expect([features.offlineEdits, features.offlineMemory]).toEqual([undefined, undefined]);
     const call = (await host.profile.todos.create({ title: "Call grandma" }, crypto.randomUUID())).todo;
+    await setMemoryText(host, "- Likes tea\n");
     const page = await open(390, { answer: "yes", hash: "#/todos" });
     const sent = changesSent(page);
+    await memoryKept(page);
+    await visit(page, ["#/todos"]);
     await page.getByTestId("todo-filter-all").click();
     await todoRow(page, "Call grandma").waitFor();
     stopHost();
@@ -9971,25 +10276,67 @@ test("App shell OE-12 (decision 0105, 3a) with OPENOX_OFFLINE_EDITS off a change
     await page.getByTestId("toast-info").filter({ hasText: "Can't do that right now: your Mac can't be reached." }).waitFor();
     expect([await page.getByTestId(`todo-toggle-${call.id}`).getAttribute("aria-checked"), await page.getByTestId("todo-waiting").count(),
       await page.getByTestId("todo-edits-later").count(), await waitingLine(page), (await storedPlainly(page)).waiting ?? []]).toEqual(["false", 0, 0, "", []]);
+    // Memory: the sheet can't save, says why, and stays open with the edit; nothing waits.
+    await visit(page, ["#/memory"]);
+    await page.getByTestId("review-memory-edit").click();
+    await page.getByTestId("review-memory-input").fill("- Likes coffee\n");
+    await page.getByTestId("review-memory-save").click();
+    await page.getByTestId("review-memory-error").waitFor();
+    expect([(await page.getByTestId("review-memory-error").innerText()).trim(), await page.getByTestId("review-memory-input").inputValue(), await page.getByTestId("memory-waiting").count(),
+      await page.getByTestId("memory-edits-later").count(), await waitingLine(page), (await storedPlainly(page)).waiting ?? []])
+      .toEqual(["The Host can't be reached right now.", "- Likes coffee\n", 0, 0, "", []]);
     await startHost();
     await until(async () => !await hostAwayNow(page), "the Host back", 20_000);
     await Bun.sleep(3_000);
-    expect([sent, (await host.profile.todos.get(call.id)).revision]).toEqual([[], 1]);
+    expect([sent, (await host.profile.todos.get(call.id)).revision, await memoryText(host)]).toEqual([[], 1, "- Likes tea\n"]);
   }));
-}, 120_000);
+  // The gate on, with a Host whose settings don't offer memory (one before 3b): memory's sheet says so as before, while a to-do's change waits.
+  await editsFixture(async ({ host, origin, open, stopHost, startHost }) => {
+    const call = (await host.profile.todos.create({ title: "Call grandpa" }, crypto.randomUUID())).todo;
+    await setMemoryText(host, "- Likes tea\n");
+    const page = await open(390, { answer: "yes", hash: "#/todos" });
+    await page.route(`${origin}/api/settings`, async route => {
+      try {
+        const response = await route.fetch(), json = await response.json() as { features?: Record<string, unknown> };
+        if (json.features) delete json.features.offlineMemory;
+        await route.fulfill({ response, json });
+      } catch { await route.abort().catch(() => {}); }
+    });
+    await page.reload();
+    const sent = changesSent(page);
+    await memoryKept(page);
+    await visit(page, ["#/todos"]);
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "Call grandpa").waitFor();
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await page.getByTestId(`todo-toggle-${call.id}`).click();
+    await until(async () => await waitingLine(page) === "1 change waits for your Mac", "the to-do's change waiting");
+    await visit(page, ["#/memory"]);
+    await page.getByTestId("review-memory-edit").click();
+    await page.getByTestId("review-memory-input").fill("- Likes coffee\n");
+    await page.getByTestId("review-memory-save").click();
+    await page.getByTestId("review-memory-error").waitFor();
+    expect([(await page.getByTestId("review-memory-error").innerText()).trim(), await page.getByTestId("memory-waiting").count(), await page.getByTestId("memory-edits-later").count(),
+      await waitingLine(page), (await storedPlainly(page)).waiting?.map(change => change.kind)]).toEqual(["The Host can't be reached right now.", 0, 0, "1 change waits for your Mac", ["todo.update"]]);
+    await startHost();
+    await until(async () => sent.length === 1 && await waitingLine(page) === "", "the to-do's change sent", 60_000);
+    expect([sent.map(change => change.kind), (await host.profile.todos.get(call.id)).completed, await memoryText(host)]).toEqual([["todo.update"], true, "- Likes tea\n"]);
+  });
+}, 240_000);
 
-test("App shell OE-12b (decision 0105, 3a) with the gate on, To-dos and Goals still catch up by difference after a quiet drop: the line saying where changes go shows and goes in place, reading nothing while the Host is away", async () => {
+test("App shell OE-12b (decision 0105, 3a, 3b) with the gate on, To-dos, Goals and Memory still catch up by difference after a quiet drop: the line saying where changes go shows and goes in place, reading nothing while the Host is away", async () => {
   const prior = process.env.OPENOX_CHANGE_FEED;
   process.env.OPENOX_CHANGE_FEED = "1";
   try {
     await editsFixture(async ({ host, open }) => {
       await host.profile.todos.create({ title: "Water the plants" }, crypto.randomUUID());
       await host.profile.goals.create({ title: "Learn Spanish", outcome: "Hold an everyday conversation" }, crypto.randomUUID());
-      for (const [hash, line] of [["#/goals", "goal-edits-later"], ["#/todos", "todo-edits-later"]] as const) {
+      for (const [hash, line] of [["#/goals", "goal-edits-later"], ["#/todos", "todo-edits-later"], ["#/memory", "memory-edits-later"]] as const) {
         const page = await open(390, { hash });
         await page.evaluate(() => sessionStorage.setItem("ox.feedSettle", "300"));
         await page.reload();
-        await (hash === "#/goals" ? page.getByText("Learn Spanish") : todoRow(page, "Water the plants")).waitFor();
+        await (hash === "#/goals" ? page.getByText("Learn Spanish") : hash === "#/memory" ? page.getByTestId("review-memory") : todoRow(page, "Water the plants")).waitFor();
         await page.waitForTimeout(2_000);
         let shown = "";
         // Long enough for the page to know the Host is away (it says where changes go), then back.
@@ -10006,7 +10353,7 @@ test("App shell OE-12b (decision 0105, 3a) with the gate on, To-dos and Goals st
   } finally { if (prior === undefined) delete process.env.OPENOX_CHANGE_FEED; else process.env.OPENOX_CHANGE_FEED = prior; }
 }, 180_000);
 
-test("App shell OE-13 (decision 0105, 3a) what waits goes with the copy: Clear asks first (Cancel keeps it); a device the Host no longer knows keeps nothing; signing out takes it even on its way; with the gate turned off nothing waits, and the copy stays", async () => {
+test("App shell OE-13 (decision 0105, 3a, 3b) what waits goes with the copy: Clear asks first (Cancel keeps it); a device the Host no longer knows keeps nothing; signing out takes it even on its way; with the gate turned off nothing waits, and the copy stays", async () => {
   await editsFixture(async ({ host, open, stopHost, startHost }) => {
     const table = (await host.profile.todos.create({ title: "Book a table" }, crypto.randomUUID())).todo;
     const stored = async (page: Page) => (await storedPlainly(page)).waiting?.length ?? 0;
@@ -10022,24 +10369,31 @@ test("App shell OE-13 (decision 0105, 3a) what waits goes with the copy: Clear a
       await todoRow(page, "Book a table").waitFor();
       return page;
     };
-    // Clear asks first: Cancel keeps the change, Clear takes it with the copy.
+    // Clear asks first: Cancel keeps the changes (a to-do's and memory's, 3b), Clear takes them with the copy.
+    await setMemoryText(host, "- Likes tea\n");
     const page = await opened(), sent = changesSent(page);
+    await memoryKept(page);
+    await visit(page, ["#/todos"]);
+    await todoRow(page, "Book a table").waitFor();
     await tickAway(page);
+    await visit(page, ["#/memory"]);
+    await editMemoryText(page, "- Likes tea\n- Books a table on Fridays\n");
+    await until(async () => await waitingLine(page) === "2 changes wait for your Mac" && await stored(page) === 2, "two changes waiting");
     await visit(page, ["#/settings/data"]);
     await page.getByTestId("data-copy-clear").click();
     const question = page.getByTestId("data-copy-clear-confirm");
-    expect(await question.innerText()).toContain("1 change hasn't reached your Mac. Clear it too?");
+    expect(await question.innerText()).toContain("2 changes haven't reached your Mac. Clear them too?");
     await shot(page, "oe13-clear-question-1280");
     await question.getByTestId("dialog-cancel").click();
-    expect([await waitingLine(page), await stored(page)]).toEqual(["1 change waits for your Mac", 1]);
+    expect([await waitingLine(page), await stored(page)]).toEqual(["2 changes wait for your Mac", 2]);
     await page.getByTestId("data-copy-clear").click();
     await page.getByTestId("data-copy-clear-confirm").getByTestId("dialog-confirm").click();
-    await until(async () => await waitingLine(page) === "" && await stored(page) === 0, "the change cleared with the copy");
+    await until(async () => await waitingLine(page) === "" && await stored(page) === 0, "the changes cleared with the copy");
     await page.keyboard.press("Escape");
     await startHost();
     await until(async () => !await hostAwayNow(page), "the Host back", 20_000);
     await Bun.sleep(2_000);
-    expect([sent, (await host.profile.todos.get(table.id)).completed]).toEqual([[], false]);
+    expect([sent, (await host.profile.todos.get(table.id)).completed, await memoryText(host), (await host.profile.review.list()).candidates]).toEqual([[], false, "- Likes tea\n", []]);
     await page.context().close();
     // A device the Host no longer knows (revoked while the Host was away): its change goes with the copy, unsent.
     const phone = await opened(true), phoneSent = changesSent(phone);
@@ -10078,13 +10432,15 @@ test("App shell OE-13 (decision 0105, 3a) what waits goes with the copy: Clear a
   });
 }, 240_000);
 
-test("App shell OE-14 (decision 0105, 3a) nothing about a change waiting is stored in the clear: not its to-do or goal, its fields, its id or its time", async () => {
+test("App shell OE-14 (decision 0105, 3a, 3b) nothing about a change waiting is stored in the clear: not its to-do, goal or memory, its fields, its id or its time", async () => {
   await editsFixture(async ({ host, open, stopHost }) => {
     const secret = `oe14-${crypto.randomUUID().slice(0, 8)}`;
     const taxes = (await host.profile.todos.create({ title: "File taxes" }, crypto.randomUUID())).todo;
     const lisbon = (await host.profile.goals.create({ title: "Visit Lisbon", outcome: "Booked by May" }, crypto.randomUUID())).goal;
+    await setMemoryText(host, "- Likes tea\n");
     const page = await open(1280, { answer: "yes", hash: "#/goals" });
     await page.getByTestId(`goal-row-${lisbon.id}`).waitFor();
+    await memoryKept(page);
     await visit(page, ["#/todos"]);
     await page.getByTestId("todo-filter-all").click();
     await todoRow(page, "File taxes").waitFor();
@@ -10096,13 +10452,16 @@ test("App shell OE-14 (decision 0105, 3a) nothing about a change waiting is stor
     await page.getByTestId("todo-save").click();
     await visit(page, ["#/goals"]);
     await renameGoal(page, lisbon.id, `Lisbon ${secret}`);
-    await until(async () => await waitingLine(page) === "3 changes wait for your Mac", "three waiting");
+    await visit(page, ["#/memory"]);
+    await editMemoryText(page, `- Likes tea\n- Memory ${secret}-memo\n`);
+    await until(async () => await waitingLine(page) === "4 changes wait for your Mac", "four waiting");
     await background(page);
     const { stored, waiting } = await storedPlainly(page);
     const sealed = JSON.stringify(waiting);
-    const needles = [secret, taxes.id, lisbon.id, "todo.update", "todo.create", "goal.update", ...(waiting ?? []).flatMap(edit => [String(edit.id), String(edit.at)])];
+    const needles = [secret, `${secret}-memo`, "Likes tea", taxes.id, lisbon.id, "todo.update", "todo.create", "goal.update", "memory.text",
+      ...(waiting ?? []).flatMap(edit => [String(edit.id), String(edit.at)])];
     // Sealed, they're all there.
-    expect([waiting?.length, needles.filter(needle => !sealed.includes(needle))]).toEqual([3, []]);
+    expect([waiting?.length, needles.filter(needle => !sealed.includes(needle))]).toEqual([4, []]);
     // In the clear, none: not in IndexedDB's keys or bytes, nor in local or session storage.
     expect(needles.filter(needle => stored.some(entry => entry.includes(needle)))).toEqual([]);
   });

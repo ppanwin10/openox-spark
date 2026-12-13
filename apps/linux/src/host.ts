@@ -292,6 +292,7 @@ export class Host {
       contentBlocked: () => host.contentPhase === "holding" || host.contentPhase === "failed",
       contentEpoch: () => host.contentEpoch, withContentEpoch: (epoch, work) => host.withRPCContent(epoch, work),
       ownerActive: async owner => (await host.devices.list()).some(device => device.id === owner),
+      deviceName: async owner => (await host.devices.list()).find(device => device.id === owner)?.name,
       serviceDependencies: domain => host.vm!.serviceDependencies(domain),
       permissionSchedules: () => host.vm!.permissionSchedules(),
       familiarWebVisit: url => host.vm!.familiarWebVisit(url),

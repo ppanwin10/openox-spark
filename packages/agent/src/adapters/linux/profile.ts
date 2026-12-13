@@ -42,6 +42,7 @@ import { TodoStore } from "./todos";
 import { contentRevision, ReviewStore } from "./review";
 import { WatchStore } from "./watches";
 import { GoalStore } from "./goals";
+import { OfflineMemoryStore } from "./memory-offline";
 import { LibraryStore, publicLibraryFile } from "./library";
 import { verifyExtraction, type Extraction } from "./learned";
 import { libraryInput } from "./library";
@@ -336,6 +337,7 @@ export class LinuxProfile {
   private reviewStore?: ReviewStore;
   private watchStore?: WatchStore;
   private goalStore?: GoalStore;
+  private offlineMemoryStore?: OfflineMemoryStore;
   private libraryStore?: LibraryStore;
   private discoveryStore?: DiscoveryStore;
   private identityStore?: IdentityStore;
@@ -402,6 +404,8 @@ export class LinuxProfile {
   get review() { return this.reviewStore ??= new ReviewStore(this.runtime.harness); }
   get watches() { return this.watchStore ??= new WatchStore(this.runtime.harness); }
   get goals() { return this.goalStore ??= new GoalStore(this.runtime.harness, this.options.fieldTimes === true); }
+  /** Decision 0105 (step 3, 3b): what each change to memory made on a device without the Host did. */
+  get offlineMemory() { return this.offlineMemoryStore ??= new OfflineMemoryStore(this.runtime.harness); }
   get library() { return this.libraryStore ??= new LibraryStore(this.runtime.harness, this.readArtwork); }
   get discovery() { return this.discoveryStore ??= new DiscoveryStore(this.runtime.harness); }
   get quietDiscovery() { return new QuietDiscoveryStore(this.runtime.harness); }
@@ -755,6 +759,7 @@ export class LinuxProfile {
     if (!this.contentSuspended) return;
     this.todoStore = undefined; this.inboxStore = undefined; this.reviewStore = undefined; this.watchStore = undefined;
     this.goalStore = undefined; this.libraryStore = undefined; this.discoveryStore = undefined; this.identityStore = undefined; this.approvalHistoryStore = undefined;
+    this.offlineMemoryStore = undefined;
     // The source checks read the runtime they were made with; the old one is closed now.
     this.evidenceStore = undefined;
     this.lives.clear(); this.projections.clear(); this.resolvedRequests.clear();

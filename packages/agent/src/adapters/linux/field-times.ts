@@ -58,8 +58,9 @@ export function keepTimes(edits: Edits, id: string, from: { revision: number; up
 export function forgetItem(edits: Edits, id: string) { if (edits.changed[id]) delete edits.changed[id]; }
 /** What a change did, if it was applied before (own keys only). */
 export const receiptFor = (edits: Edits, key: string) => Object.hasOwn(edits.applied, key) ? edits.applied[key] : undefined;
-export function keepReceipt(edits: Edits, key: string, receipt: Edits["applied"][string]) {
-  const receipts = edits.applied;
+export function keepReceipt(edits: Edits, key: string, receipt: Edits["applied"][string]) { keepAnswer(edits.applied, key, receipt); }
+/** Keeps what a change did under its (hashed) id: those more than 30 days older than it go, and past 10,000 the oldest. */
+export function keepAnswer<T extends { at: number }>(receipts: Record<string, T>, key: string, receipt: T) {
   receipts[key] = receipt;
   const floor = receipt.at - 30 * 24 * 60 * 60 * 1000;
   for (const [stored, { at }] of Object.entries(receipts)) if (at < floor) delete receipts[stored];

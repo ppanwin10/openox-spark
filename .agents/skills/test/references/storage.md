@@ -138,6 +138,25 @@ nothing creates or dates these documents; an older build ignores them. A
 browser's copy (IndexedDB `ox-offline`, version 5) keeps the device's waiting
 changes as one AES-GCM record in its `outbox` store, wiped with the copy.
 
+Memory changed on a device without the Host (3b, the same gate) is applied by
+comparing text: MEMORY.md still as the device started from takes the device's
+text; one changed meanwhile stays, and each line the device added or changed
+becomes an ordinary memory suggestion in `ox.review` (origin `manual`, reason
+"Changed on {device} while away"), which a build without this reads as any
+other. What each such change did is kept by its hashed id in a version-1 session
+document of its own, `ox.memory.offline` (`applied`: the result, how many lines
+went to Review, stayed removed or were cut, and `file`; 30 days, 10,000 at most),
+never in MEMORY.md or the review queue, so a change sent again suggests nothing
+twice. When Review (200 suggestions, 2,000 request receipts) can't take every
+line, none go there (or no more, if it fills up as they're made) and the
+device's whole text is written as a Profile file, "Memory from {device},
+MM-DD HH.MM.md", shown on the Files page; longer than a Profile text file takes
+(200 KB), in parts split at lines ("… (part 2).md"), together the whole text.
+On the device, a memory save joins the change waiting until that change is
+marked `sent` (in the sealed outbox, just before it first goes); after that the
+next save makes a change that follows it.
+Without the gate nothing creates it.
+
 Version-1 private `ox.library` in that same Profile stores at most 500 named
 Space bindings/5,000 create receipts and 1,000 explicit audio-classification
 records/tombstones. It references original file-owner identities, not copied

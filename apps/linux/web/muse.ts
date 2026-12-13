@@ -7,6 +7,7 @@ import { h, icon, type IconName } from "./dom";
 import { keepFocus, openScheduleDetails, openSkillsSheet, scheduleSummary, type ScheduleRow } from "./capabilities";
 import { fileURL } from "./file-viewer";
 import { editMemory } from "./review";
+import { memoryWaiting } from "./offline-edits";
 import { editIdentityDocument } from "./identity-document";
 import { hostText, locale, t, type StringKey } from "./i18n";
 import { loadNotices, loadTodoList, reminderAt } from "./personal-agent";
@@ -321,6 +322,8 @@ export function refreshMuseAgent() {
   }, 100);
   else if (railHost?.identityAvailable()) void readIdentity(railHost).catch(() => {});
 }
+/** Decision 0105 (step 3, 3b): the MEMORY card shows memory as it waits here, so it's drawn again when that changes, while the panel shows it. */
+export function refreshMuseMemory() { if (panel?.element.isConnected && panel.tab === "identity") refreshMuseAgent(); }
 export function switchMuseAgentTab(tab: AgentTab) {
   const current = panel;
   if (!current?.element.isConnected) return false;
@@ -621,7 +624,9 @@ async function renderIdentity(body: HTMLElement, host: MuseHost, active: () => b
   if (!state.memory || typeof state.memory.text !== "string" || typeof state.memory.revision !== "string") throw new Error(t("personalDataInvalid"));
   if (!active()) return;
   const memory = h("button", { type: "button", className: "muse-file-card memory", "data-testid": "muse-memory",
-    onclick: () => void openMemoryEditor().catch(failed) }, h("strong", {}, "MEMORY"), h("span", {}, t("museAccessCare")),
+    onclick: () => void openMemoryEditor().catch(failed) }, h("strong", {}, "MEMORY"),
+    // Decision 0105 (step 3, 3b): changed here without the Host, it says so until the Host has it.
+    memoryWaiting() ? h("span", { className: "muse-memory-waiting", "data-testid": "muse-memory-waiting" }, t("editWaiting")) : h("span", {}, t("museAccessCare")),
     h("small", {}, state.memory.text.trim().split("\n")[0]?.slice(0, 80) || t("museNoMemory")), icon("heart", 20));
   const soul = h("button", { type: "button", className: "muse-file-card soul", disabled: !identity, "data-testid": "muse-soul",
     title: identity ? "SOUL.md" : t("museSoulUnavailable"), "aria-label": `SOUL. ${identity ? t("museAccessCare") : t("museSoulUnavailable")}`,
