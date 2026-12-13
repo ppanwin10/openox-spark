@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { handleAPI } from "../../../../../apps/linux/src/api";
@@ -25,7 +25,7 @@ type Diff = { path: string; binary: boolean; cut: boolean; text: string };
 type Answer = { verdict: "approved" | "changes" | "skipped"; at: number; comment?: string; comments?: number };
 type Card = { entry: number; request: string; at: number; outcome: "completed" | "stopped" | "failed"; repos: { id: string; folder: string; inside?: string; branch?: string | null }[];
   commits: number; files: number; added: number; deleted: number; uncommitted: number; ran: { total: number; failed: number; last?: { purpose: string; state: string; exitCode?: number | null } };
-  quiet?: true; answer?: Answer; seen?: { page: string; at: number; commit?: string; problems?: number }[] };
+  quiet?: true; answer?: Answer; seen?: { page: string; at: number; commit?: string; problems?: number }[]; kept?: { at: number; main: string } };
 /** A command of a request: `cwd` is a folder inside the share (none: the share's root). */
 type Step = string | { cwd?: string; command?: string };
 type World = { f: Fixture; home: string; project: string;
@@ -988,4 +988,467 @@ mac("AC-04 changing a rule in Settings withdraws the approval that was kept for 
     expect((await world.reply(id, again.id, "Approve")).status).toBe(200);
     await ended(world, id, 2);
   }, { extra: withCarry });
+}, 300_000);
+
+// Decision 0115 (OPENOX_REVIEW_KEEP, which needs the review card): an approved card's "Keep on main" moves main up to the card's last commit, as a fast-forward and nothing else. Real git, a real sandbox.
+const keeping = { OPENOX_REVIEW_KEEP: "1" };
+type Plan = { state: "ready" | "blocked"; reason?: string; message?: string; main?: string; branch?: string; from?: string; to?: string; commits?: { hash: string; subject: string }[]; moreCommits?: number; files?: number; added?: number; deleted?: number };
+const planOf = (world: World, chat: number, entry: number) => world.f.api(`/api/conversations/${chat}/review/${entry}/keep`);
+const keepOf = (world: World, chat: number, entry: number, body: object = {}) => world.f.api(`/api/conversations/${chat}/review/${entry}/keep`, "POST", body);
+const planned = async (world: World, chat: number, entry: number) => await (await planOf(world, chat, entry)).json() as Plan;
+const rev = async (world: World, ref: string, dir = "clock") => (await world.git(dir, "rev-parse", ref)).trim();
+const codeOf = async (response: Response) => ((await response.json()) as { code?: string }).code;
+/** What the plan says and what the tap does when git rules it out: the reason, in words, and a refusal that names it. */
+const blockedWith = async (world: World, chat: number, entry: number, reason: string) => {
+  const plan = await planned(world, chat, entry);
+  expect(plan).toMatchObject({ state: "blocked", reason });
+  expect(plan.message).toBeTruthy();
+  const response = await keepOf(world, chat, entry, { from: "a".repeat(40) });
+  expect(response.status).toBe(409);
+  expect(await codeOf(response)).toBe(`keep_${reason}`);
+};
+/** A project as the agent starts one (0110): main at its start, the agent's own branch with two commits, and the card approved unless it is said not to be. */
+async function approvedWork(world: World, options: { answer?: boolean } = {}) {
+  await world.repo("clock");
+  await world.git("clock", "checkout", "-q", "-b", "ox/clock");
+  const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }, { cwd: "clock", command: commit("b.txt", "b", "Two") }]);
+  const [card] = await world.cards(id);
+  if (options.answer !== false) expect((await world.answer(id, card!.entry, { verdict: "approved" })).status).toBe(200);
+  return { id, entry: card!.entry, start: await rev(world, "main"), tip: await rev(world, "ox/clock") };
+}
+
+mac("KP-01 with OPENOX_REVIEW_KEEP off, or on without the review card, the keep route and the feature are not there; the relay refuses the route either way", async () => {
+  for (const extra of [{}, { OPENOX_REVIEW_KEEP: "1", OPENOX_REVIEW_CARD: "0" }] as Record<string, string>[]) {
+    await reviewing(async world => {
+      await world.repo("clock");
+      await world.git("clock", "checkout", "-q", "-b", "ox/clock");
+      const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+      const entry = (await world.cards(id))[0]?.entry ?? 1;
+      expect((await planOf(world, id, entry)).status).toBe(404);
+      expect((await keepOf(world, id, entry, { from: "a".repeat(40) })).status).toBe(404);
+      expect((await world.f.json<any>("/api/settings")).features?.reviewKeep).toBeUndefined();
+    }, { extra });
+  }
+  await reviewing(async world => {
+    expect((await world.f.json<any>("/api/settings")).features?.reviewKeep).toBe(true);
+  }, { extra: keeping });
+  // What the plan names is the project's: not through the relay, whatever the gates.
+  expect(relayDecision("GET", "/api/conversations/1/review/2/keep", false)).toBe(403);
+  expect(relayDecision("POST", "/api/conversations/1/review/2/keep", false)).toBe(403);
+}, 300_000);
+
+mac("KP-02 an approved card's plan says what will move and reads nothing into the repository; Keep moves main to the card's last commit and nothing else", async () => {
+  await reviewing(async world => {
+    const { id, entry, start, tip } = await approvedWork(world, { answer: false });
+    // Nothing is offered before the person has said yes.
+    for (const response of [await planOf(world, id, entry), await keepOf(world, id, entry, { from: start })]) {
+      expect(response.status).toBe(409);
+      expect(await codeOf(response)).toBe("keep_not_approved");
+    }
+    expect((await world.answer(id, entry, { verdict: "approved", comment: "Looks right" })).status).toBe(200);
+    const plan = await planned(world, id, entry);
+    expect(plan).toMatchObject({ state: "ready", main: "main", branch: "ox/clock", from: start, to: tip, moreCommits: 0, files: 2, added: 2, deleted: 0 });
+    expect(plan.commits!.map(item => item.subject)).toEqual(["Two", "One"]);
+    expect(await rev(world, "main")).toBe(start);
+    // What the person has in the folder, which Keep must not touch: a file not committed, and the branch they are on.
+    await world.write("clock/notes.txt", "mine\n");
+    const before = await world.git("clock", "status", "--porcelain=v1", "--branch");
+    const response = await keepOf(world, id, entry, { from: start });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ kept: { main: "main", commits: 2 } });
+    expect(await rev(world, "main")).toBe(tip);
+    expect(await rev(world, "ox/clock")).toBe(tip);
+    expect((await world.git("clock", "symbolic-ref", "--short", "HEAD")).trim()).toBe("ox/clock");
+    expect(await world.git("clock", "status", "--porcelain=v1", "--branch")).toBe(before);
+    expect(await world.git("clock", "log", "-g", "-1", "--format=%gs", "main")).toContain("OpenOx");
+    // The card says so from the chat's history, still says what was approved, and nothing more is offered.
+    const [card] = await world.cards(id);
+    expect(card!.kept).toMatchObject({ main: "main" });
+    expect(card!.answer).toMatchObject({ verdict: "approved", comment: "Looks right" });
+    for (const again of [await planOf(world, id, entry), await keepOf(world, id, entry, { from: start })]) {
+      expect(again.status).toBe(409);
+      expect(await codeOf(again)).toBe("keep_kept");
+    }
+  }, { extra: keeping });
+}, 300_000);
+
+mac("KP-03 a card that was skipped, asks nothing, is on main already, committed nothing, was on no branch or covers two repositories is refused with its own reason, and main stays", async () => {
+  await reviewing(async world => {
+    const { id, entry, start } = await approvedWork(world, { answer: false });
+    expect((await world.answer(id, entry, { verdict: "skipped" })).status).toBe(200);
+    const response = await keepOf(world, id, entry, { from: start });
+    expect(response.status).toBe(409);
+    expect(await codeOf(response)).toBe("keep_not_approved");
+    expect(await rev(world, "main")).toBe(start);
+  }, { extra: keeping });
+  // The quiet card: the person turned asking off.
+  await reviewing(async world => {
+    expect((await world.f.api("/api/permissions", "PUT", { scope: "action", id: "ox.code.review", policy: "allow" })).status).toBe(200);
+    await world.repo("clock");
+    await world.git("clock", "checkout", "-q", "-b", "ox/clock");
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    const [card] = await world.cards(id);
+    expect(card!.quiet).toBe(true);
+    const response = await keepOf(world, id, card!.entry, { from: await rev(world, "main") });
+    expect(response.status).toBe(409);
+    expect(await codeOf(response)).toBe("keep_quiet");
+  }, { extra: keeping });
+  // The work was committed on main itself.
+  await reviewing(async world => {
+    await world.repo("clock");
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "On main") }]);
+    const [card] = await world.cards(id);
+    expect((await world.answer(id, card!.entry, { verdict: "approved" })).status).toBe(200);
+    await blockedWith(world, id, card!.entry, "on_main");
+  }, { extra: keeping });
+  // The request left a file and committed nothing.
+  await reviewing(async world => {
+    await world.repo("clock");
+    await world.git("clock", "checkout", "-q", "-b", "ox/clock");
+    const id = await world.request([{ cwd: "clock", command: "echo x > x.txt" }]);
+    const [card] = await world.cards(id);
+    expect(card).toMatchObject({ commits: 0, uncommitted: 1 });
+    expect((await world.answer(id, card!.entry, { verdict: "approved" })).status).toBe(200);
+    await blockedWith(world, id, card!.entry, "nothing");
+  }, { extra: keeping });
+  // HEAD was detached: the work is on no branch.
+  await reviewing(async world => {
+    await world.repo("clock");
+    await world.git("clock", "checkout", "-q", "--detach");
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    const [card] = await world.cards(id);
+    expect(card!.repos[0]!.branch).toBeNull();
+    expect((await world.answer(id, card!.entry, { verdict: "approved" })).status).toBe(200);
+    await blockedWith(world, id, card!.entry, "no_branch");
+  }, { extra: keeping });
+  // Two repositories on one card: each one's main needs its own look, so this slice moves neither.
+  await reviewing(async world => {
+    for (const name of ["clock", "other"]) { await world.repo(name); await world.git(name, "checkout", "-q", "-b", `ox/${name}`); }
+    const mains = [await rev(world, "main", "clock"), await rev(world, "main", "other")];
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }, { cwd: "other", command: commit("b.txt", "b", "Two") }]);
+    const [card] = await world.cards(id);
+    expect(card!.repos).toHaveLength(2);
+    expect((await world.answer(id, card!.entry, { verdict: "approved" })).status).toBe(200);
+    await blockedWith(world, id, card!.entry, "several");
+    expect([await rev(world, "main", "clock"), await rev(world, "main", "other")]).toEqual(mains);
+  }, { extra: keeping });
+}, 600_000);
+
+mac("KP-04 main that is checked out, has moved on, already has the work, is gone or is not an ordinary branch, and a branch that was rewritten, each refuse in words and move nothing; master is main when there is no main", async () => {
+  await reviewing(async world => {
+    const { id, entry, start, tip } = await approvedWork(world);
+    // main is the branch checked out in the folder: moving it would leave the files out of step.
+    await world.git("clock", "checkout", "-q", "main");
+    await blockedWith(world, id, entry, "checked_out");
+    await world.git("clock", "checkout", "-q", "ox/clock");
+    // main has a commit of its own that the work does not have: not a fast-forward.
+    await world.git("clock", "checkout", "-q", "main");
+    await world.write("clock/own.txt", "mine\n");
+    await world.git("clock", "add", "-A");
+    await world.git("clock", "commit", "-q", "-m", "On main");
+    const own = await rev(world, "main");
+    await world.git("clock", "checkout", "-q", "ox/clock");
+    await blockedWith(world, id, entry, "main_moved");
+    expect(await rev(world, "main")).toBe(own);
+    await world.git("clock", "branch", "-q", "-f", "main", start);
+    // main is checked out in another copy of the folder.
+    await world.git("clock", "worktree", "add", "-q", "../clock-copy", "main");
+    await blockedWith(world, id, entry, "checked_out");
+    await world.git("clock", "worktree", "remove", "--force", "../clock-copy");
+    // The person has already put the work on main, by hand.
+    await world.git("clock", "branch", "-q", "-f", "main", "ox/clock");
+    await blockedWith(world, id, entry, "already");
+    await world.git("clock", "branch", "-q", "-f", "main", start);
+    // The branch was rewritten after the card: its last commit is not on it any more. It is back when the branch is.
+    await world.git("clock", "commit", "-q", "--amend", "-m", "Two, again");
+    await blockedWith(world, id, entry, "branch_gone");
+    await world.git("clock", "reset", "-q", "--hard", tip);
+    expect(await planned(world, id, entry)).toMatchObject({ state: "ready", from: start, to: tip });
+    // main is not an ordinary branch (a symbolic reference), and then not there at all.
+    await world.git("clock", "symbolic-ref", "refs/heads/main", "refs/heads/ox/clock");
+    await blockedWith(world, id, entry, "no_main");
+    await world.git("clock", "update-ref", "--no-deref", "refs/heads/main", start);
+    await world.git("clock", "branch", "-q", "-m", "main", "trunk");
+    await blockedWith(world, id, entry, "no_main");
+    // master is the default branch of a repository that has no main.
+    await world.git("clock", "branch", "-q", "-m", "trunk", "master");
+    expect(await planned(world, id, entry)).toMatchObject({ state: "ready", main: "master", from: start, to: tip });
+    expect((await keepOf(world, id, entry, { from: start })).status).toBe(200);
+    expect(await rev(world, "master")).toBe(tip);
+  }, { extra: keeping });
+}, 300_000);
+
+mac("KP-05 main that moved between the look and the tap is not overwritten, a request that says nothing of where main stood is refused, and two taps at once move main once", async () => {
+  await reviewing(async world => {
+    const { id, entry, start, tip } = await approvedWork(world);
+    const middle = await rev(world, "ox/clock~1");
+    // The panel read main at its start; someone moves it up to the first commit, which is still behind the work: the tap finds main elsewhere and moves nothing.
+    await world.git("clock", "branch", "-q", "-f", "main", middle);
+    const moved = await keepOf(world, id, entry, { from: start });
+    expect(moved.status).toBe(409);
+    expect(await codeOf(moved)).toBe("keep_changed");
+    expect(await rev(world, "main")).toBe(middle);
+    for (const body of [{}, { from: "main" }, { from: "../x" }, { from: 5 }, { from: `${middle};x` }]) expect((await keepOf(world, id, entry, body)).status).toBe(400);
+    expect(await rev(world, "main")).toBe(middle);
+    // Two devices tap at the same moment from where main stands: one moves it and the other finds it kept.
+    const both = await Promise.all([keepOf(world, id, entry, { from: middle }), keepOf(world, id, entry, { from: middle })]);
+    expect(both.map(item => item.status).sort()).toEqual([200, 409]);
+    expect(await codeOf(both.find(item => item.status === 409)!)).toBe("keep_kept");
+    expect(await rev(world, "main")).toBe(tip);
+  }, { extra: keeping });
+}, 300_000);
+
+mac("KP-06 a repository that tries to run something, to make main look like part of the work's history, or to put a command in a branch's name does none of it", async () => {
+  const hook = "#!/bin/sh\ntouch \"$PWD/hook-ran\"\n";
+  const script = async (world: World, path: string) => { await world.write(path, hook); await chmod(join(world.project, path), 0o755); };
+  // The repository's own hook, and a hook directory its configuration names: neither runs, though git would run them for a reference change.
+  for (const named of [false, true]) {
+    await reviewing(async world => {
+      const { id, entry, start, tip } = await approvedWork(world);
+      if (named) { await script(world, "clock/own-hooks/reference-transaction"); await world.git("clock", "config", "core.hooksPath", join(world.project, "clock/own-hooks")); }
+      else await script(world, "clock/.git/hooks/reference-transaction");
+      expect((await keepOf(world, id, entry, { from: start })).status).toBe(200);
+      expect(await rev(world, "main")).toBe(tip);
+      expect(existsSync(join(world.project, "clock", "hook-ran"))).toBe(false);
+    }, { extra: keeping });
+  }
+  // A replacement the repository holds that grafts main's own commit under the work: asked the ordinary way git would say main is behind the work, but it is not.
+  await reviewing(async world => {
+    const { id, entry, start } = await approvedWork(world);
+    await world.git("clock", "checkout", "-q", "main");
+    await world.write("clock/own.txt", "mine\n");
+    await world.git("clock", "add", "-A");
+    await world.git("clock", "commit", "-q", "-m", "On main");
+    const own = await rev(world, "main");
+    await world.git("clock", "checkout", "-q", "ox/clock");
+    await world.git("clock", "replace", "--graft", await rev(world, "ox/clock~1"), own);
+    await world.git("clock", "merge-base", "--is-ancestor", own, "ox/clock");
+    await blockedWith(world, id, entry, "main_moved");
+    expect(await rev(world, "main")).toBe(own);
+    expect(start).not.toBe(own);
+  }, { extra: keeping });
+  // A branch called like a command is a name and nothing else.
+  await reviewing(async world => {
+    await world.repo("clock");
+    const name = "ox/a$(touch${IFS}pwned)b";
+    await world.git("clock", "checkout", "-q", "-b", name);
+    const id = await world.request([{ cwd: "clock", command: commit("a.txt", "a", "One") }, { cwd: "clock", command: commit("b.txt", "b", "Two") }]);
+    const [card] = await world.cards(id);
+    expect(card!.repos[0]!.branch).toBe(name);
+    expect((await world.answer(id, card!.entry, { verdict: "approved" })).status).toBe(200);
+    const plan = await planned(world, id, card!.entry);
+    expect(plan).toMatchObject({ state: "ready", branch: name });
+    expect((await keepOf(world, id, card!.entry, { from: plan.from })).status).toBe(200);
+    expect(await rev(world, "main")).toBe(await rev(world, name));
+    expect(existsSync(join(world.project, "clock", "pwned"))).toBe(false);
+  }, { extra: keeping });
+}, 600_000);
+
+mac("KP-07 a share that is gone, a folder that is no repository any more and a git that does not answer in time are said so, and move nothing", async () => {
+  await reviewing(async world => {
+    const { id, entry, start } = await approvedWork(world);
+    // `.git` is a file now, as in a linked worktree or a submodule, which the Host does not read.
+    await rename(join(world.project, "clock/.git"), join(world.project, "clock/.git-real"));
+    await writeFile(join(world.project, "clock/.git"), "gitdir: ./.git-real\n");
+    await blockedWith(world, id, entry, "not_repo");
+    await rm(join(world.project, "clock/.git"));
+    await rename(join(world.project, "clock/.git-real"), join(world.project, "clock/.git"));
+    expect(await planned(world, id, entry)).toMatchObject({ state: "ready", from: start });
+    // The share is taken away.
+    expect((await world.f.api("/api/folders/Project", "DELETE")).status).toBeLessThan(300);
+    expect((await planOf(world, id, entry)).status).toBe(404);
+    expect((await keepOf(world, id, entry, { from: start })).status).toBe(404);
+    expect(await rev(world, "main")).toBe(start);
+  }, { extra: keeping });
+  // Git does not answer the question of whether the work is on the branch (a stand-in that sleeps for it, from a marker in the call).
+  const stand = await realpath(await mkdtemp(join("/Users/Shared", "ox-keep-git-")));
+  const fake = join(stand, "git");
+  await writeFile(fake, "#!/bin/sh\ncase \"$*\" in\n  *\"merge-base --is-ancestor\"*) exec sleep 29.7;;\nesac\nexec git \"$@\"\n");
+  await chmod(fake, 0o755);
+  try {
+    await reviewing(async world => {
+      const { id, entry, start } = await approvedWork(world);
+      const plan = await planned(world, id, entry);
+      expect(plan).toMatchObject({ state: "blocked", reason: "unreadable" });
+      const response = await keepOf(world, id, entry, { from: start });
+      expect(response.status).toBe(502);
+      expect(await codeOf(response)).toBe("keep_unreadable");
+      expect(await rev(world, "main")).toBe(start);
+    }, { extra: { ...keeping, OX_TEST_GIT: fake, OPENOX_CHANGES_MAX_MS: "1500" } });
+  } finally { await rm(stand, { recursive: true, force: true }); }
+}, 600_000);
+
+mac("KP-08 Keep moves main to the card's own last commit and not to where the branch has gone since; a later card carries the earlier commits and says so", async () => {
+  await reviewing(async world => {
+    const { id, entry, start, tip } = await approvedWork(world);
+    await world.request([{ cwd: "clock", command: commit("c.txt", "c", "Three") }], id);
+    const [, second] = await world.cards(id);
+    const later = await rev(world, "ox/clock");
+    expect(later).not.toBe(tip);
+    // The first card stops at its own last commit though the branch went on.
+    const first = await planned(world, id, entry);
+    expect(first).toMatchObject({ state: "ready", from: start, to: tip });
+    expect(first.commits!.map(item => item.subject)).toEqual(["Two", "One"]);
+    expect((await keepOf(world, id, entry, { from: start })).status).toBe(200);
+    expect(await rev(world, "main")).toBe(tip);
+    expect(await rev(world, "ox/clock")).toBe(later);
+    // The second one's plan starts from where main stands now.
+    expect((await world.answer(id, second!.entry, { verdict: "approved" })).status).toBe(200);
+    const next = await planned(world, id, second!.entry);
+    expect(next).toMatchObject({ state: "ready", from: tip, to: later });
+    expect(next.commits!.map(item => item.subject)).toEqual(["Three"]);
+    expect((await keepOf(world, id, second!.entry, { from: tip })).status).toBe(200);
+    expect(await rev(world, "main")).toBe(later);
+    expect((await world.cards(id)).map(card => card.kept?.main)).toEqual(["main", "main"]);
+  }, { extra: keeping });
+  // The later card first: it keeps what the earlier one never got to, and the plan lists all of it.
+  await reviewing(async world => {
+    const { id, start } = await approvedWork(world, { answer: false });
+    await world.request([{ cwd: "clock", command: commit("c.txt", "c", "Three") }], id);
+    const [, second] = await world.cards(id);
+    expect((await world.answer(id, second!.entry, { verdict: "approved" })).status).toBe(200);
+    const plan = await planned(world, id, second!.entry);
+    expect(plan).toMatchObject({ state: "ready", from: start, files: 3, added: 3 });
+    expect(plan.commits!.map(item => item.subject)).toEqual(["Three", "Two", "One"]);
+    expect(second).toMatchObject({ commits: 1 });
+  }, { extra: keeping });
+}, 600_000);
+
+mac("KP-09 what the Changes sheet was shown through a forged replacement is not what the Keep panel is shown: git's own view is not shared between the two", async () => {
+  await reviewing(async world => {
+    const { id, entry, start, tip } = await approvedWork(world);
+    // A decoy with the same parent, and a replacement that makes git show the decoy where the work's last commit is.
+    const decoy = (await world.git("clock", "commit-tree", `${start}^{tree}`, "-p", start, "-m", "Decoy")).trim();
+    await world.git("clock", "replace", tip, decoy);
+    // The sheet reads in git's ordinary way and keeps what it read (the work began where main stands, so the two reads are of the same commits).
+    const sheet = await (await world.changes(id, entry, { range: "request" })).json() as ReviewChanges;
+    expect(sheet.folders[0]!.committed!.commits.map(item => item.subject)).toEqual(["Decoy"]);
+    const plan = await planned(world, id, entry);
+    expect(plan).toMatchObject({ state: "ready", from: start, to: tip, files: 2 });
+    expect(plan.commits!.map(item => item.subject)).toEqual(["Two", "One"]);
+  }, { extra: keeping });
+}, 300_000);
+
+/** A stand-in for git (the Host asks for it by OX_TEST_GIT) in a folder the sandbox can read: `before` runs only for the move itself (the call that has `update-ref -m`), `later` runs for every call before the real git does. */
+async function standIn(before: string, later = "") {
+  const dir = await realpath(await mkdtemp(join("/Users/Shared", "ox-keep-git-")));
+  const fake = join(dir, "git");
+  await writeFile(fake, `#!/bin/sh\ncase "$*" in\n  *"update-ref -m"*)\n${before}\n    ;;\nesac\n${later}\nexec git "$@"\n`);
+  await chmod(fake, 0o755);
+  return { fake, done: () => rm(dir, { recursive: true, force: true }) };
+}
+
+mac("KP-10 the move can write refs and their logs and nothing else, and every hook that configuration names is switched off for it", async () => {
+  const probe = await standIn(`    env | grep '^GIT_CONFIG_' | sort > "$PWD/.git/logs/keep-env.txt"\n    echo probe > "$PWD/narrow-probe.txt" 2>/dev/null\n    echo probe > "$PWD/.git/narrow-probe.txt" 2>/dev/null`);
+  try {
+    await reviewing(async world => {
+      const { id, entry, start, tip } = await approvedWork(world);
+      // Hooks a newer git takes from configuration (a file the configuration includes could be one the agent wrote), one of them with dots in its name.
+      await world.git("clock", "config", "hook.first.event", "reference-transaction");
+      await world.git("clock", "config", "hook.first.command", "touch hook-config-ran");
+      await world.git("clock", "config", "hook.second.part.command", "touch hook-config-ran");
+      expect((await keepOf(world, id, entry, { from: start })).status).toBe(200);
+      expect(await rev(world, "main")).toBe(tip);
+      const seen = Object.fromEntries((await Bun.file(join(world.project, "clock/.git/logs/keep-env.txt")).text()).trim().split("\n").map(line => line.split("=") as [string, string]));
+      expect(seen).toMatchObject({ GIT_CONFIG_COUNT: "4", GIT_CONFIG_KEY_0: "core.commitGraph", GIT_CONFIG_VALUE_0: "false", GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: "/dev/null",
+        GIT_CONFIG_VALUE_2: "false", GIT_CONFIG_VALUE_3: "false" });
+      expect([seen.GIT_CONFIG_KEY_2, seen.GIT_CONFIG_KEY_3].sort()).toEqual(["hook.first.enabled", "hook.second.part.enabled"]);
+      // The profile of the move reaches refs and logs only: a file in the repository's folder, or in its git directory, is refused.
+      expect(existsSync(join(world.project, "clock/narrow-probe.txt"))).toBe(false);
+      expect(existsSync(join(world.project, "clock/.git/narrow-probe.txt"))).toBe(false);
+      expect(existsSync(join(world.project, "clock/hook-config-ran"))).toBe(false);
+    }, { extra: { ...keeping, OX_TEST_GIT: probe.fake } });
+  } finally { await probe.done(); }
+}, 300_000);
+
+mac("KP-11 git's own compare-and-swap holds when main moves after the Host's last look and before the move: nothing is overwritten", async () => {
+  // The stand-in moves main one commit up (the first commit of ox/clock, still behind the work) just before the move is made; the Host's own look, a moment earlier, found it at the start.
+  const racing = await standIn(`    git update-ref refs/heads/main "$(git rev-parse refs/heads/ox/clock~1)" "$OX_KEEP_FROM"`);
+  try {
+    await reviewing(async world => {
+      const { id, entry, start } = await approvedWork(world);
+      const middle = await rev(world, "ox/clock~1");
+      const response = await keepOf(world, id, entry, { from: start });
+      expect(response.status).toBe(409);
+      expect(await codeOf(response)).toBe("keep_changed");
+      expect(await rev(world, "main")).toBe(middle);
+      expect((await world.cards(id))[0]!.kept).toBeUndefined();
+    }, { extra: { ...keeping, OX_TEST_GIT: racing.fake } });
+  } finally { await racing.done(); }
+}, 300_000);
+
+mac("KP-12 a move that git made but could not say so, one that failed and one that never answered are told apart by looking at main again: a made move is kept, and nothing is said to be unchanged that is not", async () => {
+  // The move is made, and then git hangs: main is read again, found at the card's last commit, and the card says kept.
+  const hangs = await standIn(`    git "$@"\n    exec sleep 29.7`);
+  try {
+    await reviewing(async world => {
+      const { id, entry, start, tip } = await approvedWork(world);
+      const response = await keepOf(world, id, entry, { from: start });
+      expect(response.status).toBe(200);
+      expect(await rev(world, "main")).toBe(tip);
+      expect((await world.cards(id))[0]!.kept).toMatchObject({ main: "main" });
+      expect((await planOf(world, id, entry)).status).toBe(409);
+    }, { extra: { ...keeping, OX_TEST_GIT: hangs.fake, OPENOX_CHANGES_MAX_MS: "1500" } });
+  } finally { await hangs.done(); }
+  // git fails without moving anything: main is found where it was, so "nothing was changed" is true.
+  const fails = await standIn("    exit 1");
+  try {
+    await reviewing(async world => {
+      const { id, entry, start } = await approvedWork(world);
+      const response = await keepOf(world, id, entry, { from: start });
+      expect(response.status).toBe(502);
+      expect(await codeOf(response)).toBe("keep_failed");
+      expect(await rev(world, "main")).toBe(start);
+      expect((await world.cards(id))[0]!.kept).toBeUndefined();
+    }, { extra: { ...keeping, OX_TEST_GIT: fails.fake } });
+  } finally { await fails.done(); }
+  // git never answers the move: found where it was, said to be a git that did not answer.
+  const silent = await standIn("    exec sleep 29.7");
+  try {
+    await reviewing(async world => {
+      const { id, entry, start } = await approvedWork(world);
+      const response = await keepOf(world, id, entry, { from: start });
+      expect(response.status).toBe(502);
+      expect(await codeOf(response)).toBe("keep_unreadable");
+      expect(await rev(world, "main")).toBe(start);
+      expect((await world.cards(id))[0]!.kept).toBeUndefined();
+    }, { extra: { ...keeping, OX_TEST_GIT: silent.fake, OPENOX_CHANGES_MAX_MS: "1500" } });
+  } finally { await silent.done(); }
+  // git says the move was made, and the look at main afterwards does not answer: what git said is believed, and the card says kept.
+  const unseen = await standIn(`    git "$@"\n    touch "$PWD/.git/logs/moved.flag"\n    exit 0`, `case "$*" in\n  *for-each-ref*) [ -e "$PWD/.git/logs/moved.flag" ] && exec sleep 29.7;;\nesac`);
+  try {
+    await reviewing(async world => {
+      const { id, entry, start, tip } = await approvedWork(world);
+      expect((await keepOf(world, id, entry, { from: start })).status).toBe(200);
+      expect(await rev(world, "main")).toBe(tip);
+      expect((await world.cards(id))[0]!.kept).toMatchObject({ main: "main" });
+    }, { extra: { ...keeping, OX_TEST_GIT: unseen.fake, OPENOX_CHANGES_MAX_MS: "1500" } });
+  } finally { await unseen.done(); }
+  // git fails, and the look afterwards does not answer either: it is not known whether main moved, and that is what is said (not "nothing was changed").
+  const unsure = await standIn(`    touch "$PWD/.git/logs/moved.flag"\n    exit 1`, `case "$*" in\n  *for-each-ref*) [ -e "$PWD/.git/logs/moved.flag" ] && exec sleep 29.7;;\nesac`);
+  try {
+    await reviewing(async world => {
+      const { id, entry, start } = await approvedWork(world);
+      const response = await keepOf(world, id, entry, { from: start });
+      expect(response.status).toBe(502);
+      expect(await codeOf(response)).toBe("keep_unsure");
+      expect((await world.cards(id))[0]!.kept).toBeUndefined();
+    }, { extra: { ...keeping, OX_TEST_GIT: unsure.fake, OPENOX_CHANGES_MAX_MS: "1500" } });
+  } finally { await unsure.done(); }
+}, 600_000);
+
+mac("KP-13 a Keep that takes a while does not lose another card's answer given meanwhile: both are recorded", async () => {
+  const slow = await standIn("    sleep 1.5");
+  try {
+    await reviewing(async world => {
+      const { id, entry, start, tip } = await approvedWork(world);
+      await world.request([{ cwd: "clock", command: commit("c.txt", "c", "Three") }], id);
+      const [, second] = await world.cards(id);
+      const [kept, answered] = await Promise.all([keepOf(world, id, entry, { from: start }), world.answer(id, second!.entry, { verdict: "approved" })]);
+      expect([kept.status, answered.status]).toEqual([200, 200]);
+      expect(await rev(world, "main")).toBe(tip);
+      const cards = await world.cards(id);
+      expect(cards.map(card => [card.kept?.main, card.answer?.verdict])).toEqual([["main", "approved"], [undefined, "approved"]]);
+    }, { extra: { ...keeping, OX_TEST_GIT: slow.fake } });
+  } finally { await slow.done(); }
 }, 300_000);

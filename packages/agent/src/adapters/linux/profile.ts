@@ -34,7 +34,7 @@ import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type SkillNote, type Step } from "./transcript";
+import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, HistorySkills, type AttachedSkill } from "./history-skills";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { InboxStore } from "./inbox";
@@ -2245,10 +2245,10 @@ export class LinuxProfile {
     });
   }
 
-  /** Decision 0113: the review cards of a chat, oldest first, each with the answer the person gave it. */
+  /** Decision 0113: the review cards of a chat, oldest first, each with the answer the person gave it and (decision 0115) the mark that its work was kept on main. */
   async reviewCards(id: number) {
     const found = (await this.entries(this.reference(id), 2_000)).flatMap(record => { const parts = reviewCardOf(record); return parts ? [{ entry: record.id as number, ...parts }] : []; });
-    return found.flatMap(item => item.card ? [{ entry: item.entry, card: item.card, answer: found.filter(other => other.answer?.of === item.entry).at(-1)?.answer }] : []);
+    return found.flatMap(item => item.card ? [{ entry: item.entry, card: item.card, answer: found.filter(other => other.answer?.of === item.entry).at(-1)?.answer, kept: found.filter(other => other.kept?.of === item.entry).at(-1)?.kept }] : []);
   }
 
   /** Decision 0113: the entry of the card a request already added to the chat (a step cut off by a restart, or the same end told twice, finds it rather than adding a second). */
@@ -2280,6 +2280,20 @@ export class LinuxProfile {
       }, context);
       this.changed(id);
       return { state: "recorded" as const, answer };
+    });
+  }
+  /** Decision 0115: the person's Keep on an approved card, once. `move` runs the move while no other answer or keep of this chat is being recorded, so that two taps do not both find the card open; the entry that says it was kept is added once `move` has done it. */
+  async reviewKeep(id: number, of: number, move: () => Promise<Omit<ReviewKept, "of" | "at">>) {
+    return this.serialReview(id, async () => {
+      const found = (await this.reviewCards(id)).find(item => item.entry === of);
+      if (!found) return { state: "missing" as const };
+      if (found.kept) return { state: "kept" as const };
+      if (found.answer?.verdict !== "approved") return { state: "unapproved" as const };
+      const kept: ReviewKept = { of, at: Date.now(), ...await move() };
+      const conversation = await this.handle(id);
+      await conversation.commit(async tx => { await tx.appendEntry(id as ConversationId, { kind: reviewCardKind, data: { kept: structuredClone(kept) as never } }); }, context);
+      this.changed(id);
+      return { state: "recorded" as const, kept };
     });
   }
 

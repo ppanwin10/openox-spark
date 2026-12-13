@@ -150,20 +150,23 @@ export type ReviewCard = {
 };
 export type ReviewVerdict = "approved" | "changes" | "skipped";
 export type ReviewAnswer = { of: number; verdict: ReviewVerdict; at: number; comment?: string; comments?: { path: string; text: string }[] };
+/** Decision 0115: the work of an approved card was kept on main (the repository's main moved from `from` up to `to`, taking in `commits`), recorded as an entry of its own like an answer. */
+export type ReviewKept = { of: number; at: number; main: string; branch: string; from: string; to: string; commits: number };
 const reviewRepoOf = (repo: unknown) => !!repo && typeof repo === "object" && typeof (repo as ReviewRepo).id === "string" && typeof (repo as ReviewRepo).folder === "string" && typeof (repo as ReviewRepo).place === "string"
   && typeof (repo as ReviewRepo).base === "string" && ((repo as ReviewRepo).head === null || typeof (repo as ReviewRepo).head === "string") && optionalText((repo as ReviewRepo).inside)
   && ((repo as ReviewRepo).branch === undefined || (repo as ReviewRepo).branch === null || typeof (repo as ReviewRepo).branch === "string");
 /** The pictures a card keeps, at most four; an item that is not well formed is left out and the card is still shown. */
 export const reviewSeenOf = (card: ReviewCard): ReviewSeen[] => !Array.isArray(card.seen) ? [] : card.seen.filter(item => !!item && typeof item.path === "string" && typeof item.sha === "string"
   && typeof item.page === "string" && typeof item.at === "number" && optionalText(item.commit) && (item.problems === undefined || Number.isInteger(item.problems) && item.problems > 0)).slice(0, 4);
-export function reviewCardOf(entry: EntryRecord): { card?: ReviewCard; answer?: ReviewAnswer } | undefined {
+export function reviewCardOf(entry: EntryRecord): { card?: ReviewCard; answer?: ReviewAnswer; kept?: ReviewKept } | undefined {
   const data = entry.kind === reviewCardKind && entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) ? entry.data as Record<string, unknown> : undefined;
   if (!data) return undefined;
-  const card = data.card as ReviewCard | undefined, answer = data.answer as ReviewAnswer | undefined;
+  const card = data.card as ReviewCard | undefined, answer = data.answer as ReviewAnswer | undefined, kept = data.kept as ReviewKept | undefined;
   if (card && typeof card === "object" && typeof card.request === "string" && typeof card.at === "number" && ["completed", "stopped", "failed"].includes(card.outcome) && Array.isArray(card.repos) && card.repos.every(reviewRepoOf)
     && [card.commits, card.files, card.added, card.deleted, card.uncommitted].every(count) && !!card.ran && count(card.ran.total) && count(card.ran.failed) && (card.quiet === undefined || card.quiet === true)) return { card };
   if (answer && typeof answer === "object" && Number.isInteger(answer.of) && ["approved", "changes", "skipped"].includes(answer.verdict) && typeof answer.at === "number" && optionalText(answer.comment)
     && (answer.comments === undefined || Array.isArray(answer.comments) && answer.comments.every(item => typeof item?.path === "string" && typeof item.text === "string"))) return { answer };
+  if (kept && typeof kept === "object" && Number.isInteger(kept.of) && typeof kept.at === "number" && typeof kept.main === "string" && typeof kept.branch === "string" && typeof kept.from === "string" && typeof kept.to === "string" && count(kept.commits)) return { kept };
   return undefined;
 }
 
@@ -440,19 +443,20 @@ class Blocks {
     this.item(`combine:${record.id}`, { combineCard: { ...card, entry: record.id as number, undone: at !== undefined, ...at !== undefined ? { undoneAt: at } : {} } });
     this.closeContent();
   }
-  /** Decision 0113: a finished request's review card with the person's answer, if there is one. The share's place and the baseline stay with the Host. */
-  reviewCard(record: EntryRecord, answers: ReadonlyMap<number, ReviewAnswer>) {
+  /** Decision 0113: a finished request's review card with the person's answer, if there is one, and (decision 0115) the mark that its work was kept on main. The share's place and the baseline stay with the Host. */
+  reviewCard(record: EntryRecord, answers: ReadonlyMap<number, ReviewAnswer>, keeps: ReadonlyMap<number, ReviewKept> = new Map()) {
     this.showWaiting();
     const card = reviewCardOf(record)?.card;
     if (!card) return;
     this.closeTrace(); this.closeContent();
     this.at(card.at);
-    const answer = answers.get(record.id as number);
+    const answer = answers.get(record.id as number), kept = keeps.get(record.id as number);
     const { repos, seen: _kept, ...fields } = card;
     const seen = card.quiet ? [] : reviewSeenOf(card).filter(item => this.live.chat === undefined || item.path.startsWith(`conversations/${this.live.chat}/`));
     this.item(`review:${record.id}`, { reviewCard: { ...fields, entry: record.id as number,
       repos: repos.map(({ id, folder, inside, branch }) => ({ id, folder, ...inside ? { inside } : {}, ...branch !== undefined ? { branch } : {} })),
       ...seen.length ? { seen: seen.map(({ page, at, commit, problems }) => ({ page, at, ...commit ? { commit } : {}, ...problems ? { problems } : {} })) } : {},
+      ...kept ? { kept: { at: kept.at, main: kept.main } } : {},
       answer: answer ? { verdict: answer.verdict, at: answer.at, ...answer.comment ? { comment: answer.comment } : {}, ...answer.comments?.length ? { comments: answer.comments.length } : {} } : null } });
     this.closeContent();
   }
@@ -504,9 +508,10 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
   }));
   const combinedUndone = new Map(entries.flatMap(entry => { const undone = combineCardOf(entry)?.undone; return undone ? [[undone.import, undone.at] as const] : []; }));
   const reviewed = new Map(entries.flatMap(entry => { const answer = reviewCardOf(entry)?.answer; return answer ? [[answer.of, answer] as const] : []; }));
+  const keptOn = new Map(entries.flatMap(entry => { const kept = reviewCardOf(entry)?.kept; return kept ? [[kept.of, kept] as const] : []; }));
   for (const entry of entries) {
     if (entry.kind === combineCardKind) { builder.combineCard(entry, combinedUndone); continue; }
-    if (entry.kind === reviewCardKind) { builder.reviewCard(entry, reviewed); continue; }
+    if (entry.kind === reviewCardKind) { builder.reviewCard(entry, reviewed, keptOn); continue; }
     if (entry.kind === followNoticeKind) { builder.notice(entry); continue; }
     if (entry.kind === stopMarkKind) { builder.stopMark(entry); continue; }
     if (entry.kind === skillNoteKind) { builder.skillNote(entry, undone); continue; }

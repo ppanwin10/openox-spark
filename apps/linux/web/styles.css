@@ -3094,6 +3094,15 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .review-card-answer { margin-top: 8px; color: var(--text-secondary); font-size: 14px; line-height: 20px; font-weight: 500; }
 .review-card[data-state="approved"] .review-card-answer { color: light-dark(#17692F, #7BE39A); }
 .review-card-said { padding: 8px 12px; border-radius: 12px; background: var(--surface-secondary); font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Decision 0115: the line that says the work was kept, and the button and panel that keep it. */
+.review-card-kept { margin-top: 2px; color: light-dark(#17692F, #7BE39A); font-size: 14px; line-height: 20px; font-weight: 500; }
+.review-card-keep { display: grid; gap: 8px; margin-top: 8px; }
+.review-card-keep > .button { justify-self: start; }
+.review-card-keep-panel { display: grid; gap: 6px; padding: 12px 14px; border-radius: 14px; background: var(--surface-secondary); }
+.review-card-keep-title { font-size: 15px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.review-card-keep-commits { display: grid; gap: 2px; margin: 0; padding-left: 18px; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.review-card-keep-more { margin-left: -18px; color: var(--text-secondary); list-style: none; }
+.review-card-keep-why { font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
 /* Decision 0113 §5: the pictures the Host took of the page, a row of them on the card (wrapping, never scrolling sideways), and one opened full size in a sheet. */
 .review-seen { display: grid; gap: 1px; margin-top: 8px; }
 .review-seen-label { font-size: 13px; line-height: 18px; font-weight: 600; }
@@ -3114,7 +3123,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .picture-gone { margin: 0; color: var(--text-secondary); font-size: 14px; line-height: 20px; }
 .picture-gone[hidden] { display: none; }
 @media (pointer: coarse) {
-  .review-card-buttons .button { min-height: 44px; }
+  .review-card-buttons .button, .review-card-keep > .button { min-height: 44px; }
   .review-card-open, .review-card-ran-open, .review-card-links .link-button, .review-file .link-button { display: inline-flex; align-items: center; min-height: 44px; }
 }
 .review-range { display: flex; gap: 4px; padding: 3px; border-radius: 999px; background: var(--surface-secondary); }

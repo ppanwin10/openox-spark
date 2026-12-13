@@ -9,6 +9,7 @@ import type { VMContext, VMModule } from "./context";
 import type { CommandLog, Dirty } from "../command-log";
 import { changesCommittedEnabled, codeCaptureEnabled, reviewCardEnabled, runChangesEnabled } from "../config";
 import { HTTPError } from "../http";
+import { keepRefusal } from "../review-card";
 import { Approvals, recordApproval } from "./approvals";
 import { FunctionApprovals } from "./skills-approval";
 import { capturePage, exclusive, headOf, pageFile, type CaptureStep } from "./capture";
@@ -47,7 +48,9 @@ const ancestorsOf = (path: string) => { const found: string[] = []; for (let nex
 
 export interface SandboxPlaces { folder: string; scratch: string; home: string; dataRoot: string; network: boolean; secrets?: string[];
   /** Decision 0108: reading the shared folder (git for the Changes sheet) writes nothing there: only the scratch folder can be written. */
-  readOnly?: boolean }
+  readOnly?: boolean;
+  /** Decision 0115: the places inside the shared folder that may be written when it is not read only (Keep on main: the git directory's refs and logs); without it the whole folder. */
+  writes?: string[] }
 
 /** The sandbox profile (Seatbelt): everything is refused except what is named; later rules win. Reads: the system and installed tools, the shared folder and the scratch folder, and nothing else in
  * the home folder, the other volumes, the temporary folders or the Host's data. Writes: the shared folder (less the guarded places) and the scratch folder. Network: only when the person allowed it. */
@@ -71,7 +74,7 @@ export function sandboxProfile(places: SandboxPlaces) {
     `(allow file-read* ${subpaths([...toolPlaces.map(name => join(places.home, name)), places.folder, places.scratch])})`,
     // The Mac's /usr/bin shims write a small cache in the system temporary folder; that one file pattern is allowed.
     "(allow file-read* file-write* (regex #\"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db-[A-Za-z0-9]+$\"))",
-    `(allow file-write* ${subpaths(places.readOnly ? [places.scratch] : [places.folder, places.scratch])})`,
+    `(allow file-write* ${subpaths(places.readOnly ? [places.scratch] : [...places.writes ?? [places.folder], places.scratch])})`,
     `(deny file-write* ${guardedWrites.map(pattern => `(regex #"${pattern}")`).join(" ")})`,
     // When the shared folder is the whole home folder, the tools installed in it are still not for a command to change.
     `(deny file-write* ${subpaths(toolPlaces.map(name => join(places.home, name)))})`,
@@ -375,8 +378,18 @@ export interface ChangesReader {
   review(repos: ReviewRepo[], range: ReviewRange): Promise<ReviewChanges>;
   /** Decision 0113: one file's diff of a review card, in the group and the range it is in. */
   reviewDiff(repos: ReviewRepo[], folder: string, path: string, options: { inside?: string; scope?: string; range?: ReviewRange }): Promise<{ path: string; binary: boolean; cut: boolean; text: string }>;
+  /** Decision 0115: what Keep on main would do for a review card's repository, read in the sandbox; nothing is changed. */
+  keepPlan(repos: ReviewRepo[]): Promise<KeepPlan>;
+  /** Decision 0115: move main up to the card's last commit as a fast-forward, if every check still passes and main still stands at `from`; refused with an HTTPError whose code is `keep_` and the reason otherwise. */
+  keepMove(repos: ReviewRepo[], from: string): Promise<KeepDone>;
 }
 export type ReviewRange = "request" | "branch";
+/** Decision 0115: why main cannot be moved to a card's work now. */
+export type KeepReason = "several" | "no_branch" | "on_main" | "nothing" | "not_repo" | "no_main" | "branch_gone" | "already" | "main_moved" | "checked_out" | "unreadable";
+/** Decision 0115: Keep would move `main` (else `master`) from `from` up to `to`, the card's last commit, and take in these commits; or why not. */
+export type KeepPlan = { state: "ready"; main: string; branch: string; from: string; to: string; commits: { hash: string; subject: string }[]; moreCommits: number; files: number; added: number; deleted: number }
+  | { state: "blocked"; reason: KeepReason };
+export interface KeepDone { main: string; branch: string; from: string; to: string; commits: number }
 export interface ReviewSnapshot { repos: ReviewRepo[]; commits: number; files: number; added: number; deleted: number; uncommitted: number }
 export interface ReviewChanges { now: number; canBranch: boolean; folders: FolderChanges[] }
 
@@ -544,14 +557,14 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
   const program = () => { const stand = process.env.OX_TEST_GIT; return stand ? `'${stand.replace(/'/g, "'\\''")}'` : "git"; };
   let runs = 0;
 
-  /** One git call: in the sandbox, for at most the bound, keeping the first `head` bytes of what it prints. Its errors are not shown, so that they cannot be mixed with its answer. */
-  const git = async (folder: string, args: string, head: number, env: Record<string, string> = {}, bound?: number, signal?: AbortSignal) => {
+  /** One git call: in the sandbox, for at most the bound, keeping the first `head` bytes of what it prints. Its errors are not shown, so that they cannot be mixed with its answer. Only Keep (decision 0115) writes in the folder, and only in the places it names. */
+  const git = async (folder: string, args: string, head: number, env: Record<string, string> = {}, bound?: number, signal?: AbortSignal, writable?: string[]) => {
     runs += 1;
     const scratch = await mkdtemp(join(await realpath(tmpdir()), "ox-changes-")), marker = crypto.randomUUID();
     try {
       await mkdir(join(scratch, "tmp"), { recursive: true });
       const secrets = (await Promise.all(secretPlaces.map(name => realpath(join(home, name)).catch(() => undefined)))).filter((path): path is string => !!path);
-      const profile = sandboxProfile({ folder, scratch, home, dataRoot: await realpath(dataRoot).catch(() => dataRoot), network: false, secrets, readOnly: process.env.OPENOX_CHANGES_WRITABLE !== "1" });
+      const profile = sandboxProfile({ folder, scratch, home, dataRoot: await realpath(dataRoot).catch(() => dataRoot), network: false, secrets, readOnly: !writable && process.env.OPENOX_CHANGES_WRITABLE !== "1", ...writable ? { writes: writable } : {} });
       // The home folder is the scratch folder, so no configuration of the person's is read; and the common directory (where git reads its configuration, hooks and objects from) is the folder's own `.git`,
       // not the one a `commondir` file there would name, which would bring in a configuration the agent wrote.
       const run: Record<string, string> = { PATH: toolPaths(home).join(":"), HOME: scratch, TMPDIR: join(scratch, "tmp"), LANG: "C", LC_ALL: "C", NO_COLOR: "1", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1",
@@ -640,7 +653,8 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
   const groups = new Map<string, CommittedChanges>();
   async function committedGroup(root: string, base: string, head: string, neutral: Record<string, string>, tip = "HEAD"): Promise<CommittedChanges | undefined> {
     if (head === base) return undefined;
-    const key = `${root}\0${base}\0${head}\0${tip}`, held = groups.get(key);
+    // The environment is part of the key: what a read believes (replacements, the commit graph) is not what another read, made under another environment, was told.
+    const key = `${root}\0${base}\0${head}\0${tip}\0${JSON.stringify(neutral)}`, held = groups.get(key);
     if (held) return held;
     const state = limits(), tree = base === "empty" ? emptyTree : base, range = base === "empty" ? tip : `${base}..${tip}`, common = "--no-ext-diff --no-textconv";
     const failure = (error: "timedOut" | "failed"): CommittedChanges => ({ commits: [], moreCommits: 0, files: [], more: 0, error });
@@ -741,6 +755,68 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
       state.bytes, { ...neutral, OX_CHANGE_PATH: operand, ...file.from ? { OX_CHANGE_FROM: file.from } : {} });
     return shaped(result, path);
   };
+
+  /** Decision 0115: how git is asked for Keep. A repository's own configuration (a file that config includes), hooks, replacement objects and commit graph are all things the agent can write, so none is believed or run:
+   * a hook directory that is nowhere, the commit graph off and replacement objects off, in the environment, which beats every file. A ref or a hash is never part of a command: each goes in the environment. */
+  const keepEnv: Record<string, string> = { GIT_NO_REPLACE_OBJECTS: "1", GIT_COMMITTER_NAME: "OpenOx", GIT_COMMITTER_EMAIL: "host@openox.local",
+    GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.commitGraph", GIT_CONFIG_VALUE_0: "false", GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: "/dev/null" };
+  type Ready = Extract<KeepPlan, { state: "ready" }>;
+  /** Where a card's repository stands for Keep: every question is put to git in the sandbox, in this order, and the first answer that rules Keep out is the reason. `root` is the repository's folder and `env` the environment git was asked in when it is ready. */
+  async function keepRead(repos: ReviewRepo[]): Promise<{ plan: KeepPlan; root?: string; env?: Record<string, string> }> {
+    const blocked = (reason: KeepReason): { plan: KeepPlan } => ({ plan: { state: "blocked", reason } });
+    if (repos.length !== 1) return blocked("several");
+    const repo = repos[0]!, branch = repo.branch, to = repo.head;
+    if (typeof branch !== "string" || !branch) return blocked("no_branch");
+    if (branch === "main" || branch === "master") return blocked("on_main");
+    if (!to || !hash.test(to) || !baseOk(repo.base) || repo.base === to) return blocked("nothing");
+    const { folder } = await share(repo.id, repo.place);
+    const rel = repo.inside ?? "", where = await repoOf(folder, rel);
+    if (!where.ok || where.rel !== rel) return blocked("not_repo");
+    const root = rel ? join(folder, rel) : folder, until = Date.now() + limits().ms;
+    // The whole reading is held to the one bound: what is left of it goes to each question.
+    let env = keepEnv;
+    const ask = (args: string, extra: Record<string, string>, head = 4096) => git(root, args, head, { ...env, ...extra }, Math.max(500, until - Date.now()));
+    // Hooks a newer git takes from configuration (`hook.<name>.event` and `.command`), from any file the configuration includes, which the agent may have been able to write: each one named is switched off, in the environment.
+    const configured = await ask("config -z --name-only --get-regexp '^hook\\.'", {});
+    if (configured.timedOut || configured.truncated || configured.exitCode !== 0 && configured.exitCode !== 1) return blocked("unreadable");
+    const hooks = [...new Set(configured.output.split("\0").flatMap(key => { const found = /^hook\.(.+)\.[^.]+$/.exec(key); return found ? [found[1]!] : []; }))];
+    env = { ...keepEnv, GIT_CONFIG_COUNT: String(2 + hooks.length), ...Object.fromEntries(hooks.flatMap((name, index) => [[`GIT_CONFIG_KEY_${index + 2}`, `hook.${name}.enabled`], [`GIT_CONFIG_VALUE_${index + 2}`, "false"]])) };
+    // The default branch is main, else master; if it is there but is not an ordinary branch (a symbolic reference) it is left alone.
+    let main: { name: string; at: string } | undefined;
+    for (const name of ["main", "master"]) {
+      const listed = await ask(`for-each-ref --format='%(refname) %(objectname) %(symref)' "refs/heads/$OX_KEEP_MAIN"`, { OX_KEEP_MAIN: name });
+      if (listed.timedOut || listed.exitCode !== 0 || listed.truncated) return blocked("unreadable");
+      const line = listed.output.split("\n").find(item => item.startsWith(`refs/heads/${name} `));
+      if (!line) continue;
+      const [, at, symbolic] = line.split(" ");
+      if (!at || !hash.test(at) || symbolic) return blocked("no_main");
+      main = { name, at };
+      break;
+    }
+    if (!main) return blocked("no_main");
+    /** Whether `older` is `newer` or one of its ancestors: 0 yes, 1 no, 128 one of them is not there; nothing when git did not answer. */
+    const ancestor = async (older: string, newer: string) => {
+      const run = await ask(`merge-base --is-ancestor "$OX_KEEP_OLDER" "$OX_KEEP_NEWER"`, { OX_KEEP_OLDER: older, OX_KEEP_NEWER: newer });
+      return run.timedOut ? undefined : run.exitCode;
+    };
+    const inBranch = await ancestor(to, `refs/heads/${branch}`);
+    if (inBranch === undefined || inBranch === null) return blocked("unreadable");
+    if (inBranch !== 0) return blocked("branch_gone");
+    const onMain = await ancestor(to, main.at);
+    if (onMain !== 0 && onMain !== 1) return blocked("unreadable");
+    if (onMain === 0) return blocked("already");
+    const fastForward = await ancestor(main.at, to);
+    if (fastForward !== 0 && fastForward !== 1) return blocked("unreadable");
+    if (fastForward === 1) return blocked("main_moved");
+    // main is the branch checked out in the folder or in another copy of it: moving it would leave those files out of step.
+    const copies = await ask("worktree list --porcelain", {}, limits().listing);
+    if (copies.timedOut || copies.exitCode !== 0 || copies.truncated) return blocked("unreadable");
+    if (copies.output.split("\n").includes(`branch refs/heads/${main.name}`)) return blocked("checked_out");
+    const group = await committedGroup(root, main.at, to, env, to).catch(() => undefined);
+    if (!group || group.error) return blocked("unreadable");
+    const counted = group.files.reduce((sum, file) => ({ added: sum.added + (file.added ?? 0), deleted: sum.deleted + (file.deleted ?? 0) }), { added: 0, deleted: 0 });
+    return { root, env, plan: { state: "ready", main: main.name, branch, from: main.at, to, commits: group.commits, moreCommits: group.moreCommits, files: new Set(group.files.map(file => file.path)).size + group.more, ...counted } };
+  }
 
   return {
     get runs() { return runs; },
@@ -876,6 +952,30 @@ export function changesReader(grants: () => FolderGrant[], home: string, dataRoo
       const result = await git(root, `diff-tree -p --no-ext-diff --no-textconv --no-color -U3 -M ${base === "empty" ? emptyTree : base} ${tip} -- "$OX_CHANGE_PATH"${file.from ? ' "$OX_CHANGE_FROM"' : ""}`,
         limits().bytes, { ...reading.neutral, OX_CHANGE_PATH: path, ...file.from ? { OX_CHANGE_FROM: file.from } : {} });
       return shaped(result, path);
+    },
+    async keepPlan(repos) { return (await keepRead(repos)).plan; },
+    async keepMove(repos, from) {
+      const { plan, root, env } = await keepRead(repos);
+      if (plan.state === "blocked") throw keepRefusal(plan.reason);
+      const ready: Ready = plan;
+      // Where main stood when the person looked is where it must still stand; git checks it again as it moves it.
+      if (ready.from !== from) throw keepRefusal("changed");
+      const at = async () => {
+        try {
+          const listed = await git(root!, `for-each-ref --format='%(refname) %(objectname) %(symref)' "refs/heads/$OX_KEEP_MAIN"`, 4096, { ...env, OX_KEEP_MAIN: ready.main });
+          return listed.exitCode === 0 && !listed.timedOut ? listed.output.split("\n").find(line => line.startsWith(`refs/heads/${ready.main} `))?.split(" ")[1] : undefined;
+        } catch { return undefined; }
+      };
+      // The move may write refs and their logs and nothing else in the repository.
+      const moved = await git(root!, `update-ref -m "$OX_KEEP_NOTE" "refs/heads/$OX_KEEP_MAIN" "$OX_KEEP_TO" "$OX_KEEP_FROM"`, 4096,
+        { ...env, OX_KEEP_NOTE: `OpenOx keep: ${ready.branch}`, OX_KEEP_MAIN: ready.main, OX_KEEP_TO: ready.to, OX_KEEP_FROM: ready.from }, undefined, undefined, [join(root!, ".git/refs"), join(root!, ".git/logs")]).catch(() => undefined);
+      // A run that was cut short or failed may still have moved main, and one that finished is believed: main is read again (three tries) before anything is said of it. "Nothing was changed" is said only of a main found where it was.
+      let now: string | undefined;
+      for (let tries = 0; tries < 3 && now === undefined; tries++) now = await at();
+      const done = { main: ready.main, branch: ready.branch, from: ready.from, to: ready.to, commits: ready.commits.length + ready.moreCommits };
+      if (now === ready.to || now === undefined && moved?.exitCode === 0 && !moved.timedOut) return done;
+      if (now === ready.from) throw keepRefusal(moved?.timedOut ? "unreadable" : "failed");
+      throw keepRefusal(now === undefined ? "unsure" : "changed");
     },
   };
 }

@@ -16,8 +16,8 @@ import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { remoteAccessEnabled } from "./config";
-import { changesCommittedEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, runChangesEnabled } from "./config";
-import { reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
+import { changesCommittedEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
+import { keepMessages, keepRefusal, reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
 import { hashOf } from "./vm/capture-marks";
 import { fastOpenEnabled, offlineEditsEnabled } from "./config";
 import { readRegistration, type NativePush } from "./native-push";
@@ -301,7 +301,7 @@ async function settingsBody(host: Host) {
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
       ...(combineEnabled() ? { combine: true } : {}),
-      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}) } } : {}),
+      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
@@ -457,6 +457,31 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     }
     const { at, comment: said, comments: filed } = recorded.answer;
     return json({ answer: { verdict, at, ...said ? { comment: said } : {}, ...filed?.length ? { comments: filed.length } : {} } });
+  }
+  // Decision 0115 (OPENOX_REVIEW_KEEP): what Keep on main would do for an approved card, read when asked and kept nowhere (GET), and the move itself, by the person's tap (POST, with where main stood when they looked). Not through the relay.
+  if (action === "review" && reviewKeepEnabled() && (method === "GET" || method === "POST") && parts.length === 4 && parts[3] === "keep" && /^[1-9]\d*$/.test(parts[2] ?? "") && host.commands && host.folderChanges) {
+    await host.profile.summary(id);
+    const entry = Number(parts[2]), reader = host.folderChanges;
+    const found = (await host.profile.reviewCards(id)).find(item => item.entry === entry);
+    if (!found) throw new HTTPError(404, "That review isn't in this chat");
+    // What the card says rules it out, before git is asked anything: already kept, quiet, not approved (a deliberate yes comes first), or not finished work.
+    if (found.kept) throw keepRefusal("kept");
+    if (found.card.quiet) throw keepRefusal("quiet");
+    if (found.answer?.verdict !== "approved") throw keepRefusal("not_approved");
+    if (found.card.outcome !== "completed") throw keepRefusal("unfinished");
+    if (method === "GET") {
+      const plan = await reader.keepPlan(found.card.repos);
+      return json(plan.state === "blocked" ? { ...plan, message: keepMessages[plan.reason] } : plan);
+    }
+    const body = await payload<{ from?: unknown }>(request, 4 * 1024);
+    const from = body.from;
+    if (typeof from !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(from)) throw new HTTPError(400, "Say where main stood when you looked");
+    const result = await host.profile.reviewKeep(id, entry, () => reader.keepMove(found.card.repos, from));
+    if (result.state === "missing") throw new HTTPError(404, "That review isn't in this chat");
+    if (result.state === "kept") throw keepRefusal("kept");
+    if (result.state === "unapproved") throw keepRefusal("not_approved");
+    host.logs.info("conversation", `review kept conversation=${id} main=${result.kept.main} commits=${result.kept.commits}`);
+    return json({ kept: { at: result.kept.at, main: result.kept.main, commits: result.kept.commits } });
   }
   if (!action) {
     if (method === "GET") {

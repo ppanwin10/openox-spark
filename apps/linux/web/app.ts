@@ -199,6 +199,8 @@ const runCardOn = () => runSignals() && state.settings?.features?.runCard === tr
 const runChangesOn = () => runCardOn() && state.settings?.features?.runChanges === true;
 /** Decision 0113: the review card a finished coding request leaves in its chat (with the card hidden when the Host's gate is off, as for the combine card). */
 const reviewCardOn = () => runChangesOn() && state.settings?.features?.reviewCard === true;
+/** Decision 0115: an approved review card offers Keep on main (the Host's gate, which needs the review card's). */
+const reviewKeepOn = () => reviewCardOn() && state.settings?.features?.reviewKeep === true;
 /** Decision 0113 (§3): the question card is made for a phone: long labels wrap and every button is 44 points high. */
 const codingAskOn = () => state.settings?.features?.codingAsk === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
@@ -4959,7 +4961,7 @@ function itemKey(item: Item) {
   if (item.skillNote) return `skill:${item.skillNote.entry}:${item.skillNote.undone}`;
   if (item.phoneCard) return phoneCardKey(item.phoneCard);
   if (item.combineCard) return `${combineCardKey(item.combineCard)}:${combineOn()}`;
-  if (item.reviewCard) return `review:${reviewCardKey(item.reviewCard)}:${reviewCardOn()}`;
+  if (item.reviewCard) return `review:${reviewCardKey(item.reviewCard)}:${reviewCardOn()}:${reviewKeepOn()}`;
   return `page:${JSON.stringify(item.page)}:${item.page ? isPageOpen(item.page.id) : false}`;
 }
 
@@ -5198,6 +5200,7 @@ const reviewCards: ReviewHost = {
   changed: async () => { await loadView().catch(() => {}); void loadConversations().catch(() => {}); },
   reveal: element => { if (appShell()) showAboveBox(element); else element.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" }); },
   commands: card => { const bar = runCard; return bar?.owns(card.at) ? () => bar.openCommands(card.at) : undefined; },
+  keep: () => reviewKeepOn(),
 };
 /** Decision 0113: when the chat's newest review card was made, for the Run bar to step aside for the card of its own request; a quiet card is one line without a Ran line, and the bar stays beside it. */
 function latestReviewAt(view: View) {

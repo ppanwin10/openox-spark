@@ -1172,3 +1172,286 @@ mac("CAP-07 the card shows what the Host saw of the page as a row of pictures, '
     }, { HOME: repo.home, ...on, OPENOX_CODE_CAPTURE: "1" });
   } finally { await cleanUp(repo.home); }
 }, 300_000);
+
+// Decision 0115 (RK-01 to RK-06, OPENOX_REVIEW_KEEP, which needs OPENOX_REVIEW_CARD): an approved card's "Keep on main", its panel and its result. What the Host decides (the plan, the move, every refusal) is proved in review-card.test.ts.
+const keepOn = { ...on, OPENOX_REVIEW_KEEP: "1" };
+const mainAt = async (repo: Clock, ref = "main") => (await repo.git("rev-parse", ref)).trim();
+const answerCard = (f: Fixture, chat: number, entry: number, verdict: "approved" | "skipped") => f.api(`/api/conversations/${chat}/review/${entry}`, "POST", { verdict });
+/** One request of the agent, its card answered the way `how` says, and the page at 390 with the card on it: the button is not there. */
+async function noKeep(name: string, env: Record<string, string>, work: (repo: Clock) => Promise<void>, how: "approved" | "skipped" | "quiet" | "asking", options: { outcome?: { outcome: string; stopped?: true } } = {}, after?: (f: Fixture, chat: number, entry: number) => Promise<void>) {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      if (how === "quiet") expect((await f.api("/api/permissions", "PUT", { scope: "action", id: "ox.code.review", policy: "allow" })).status).toBe(200);
+      await request(1, () => work(repo), options);
+      const [card] = await cardsOf(f, chat);
+      if (how === "approved" || how === "skipped") expect((await answerCard(f, chat, card!.entry, how)).status).toBe(200);
+      const phone = await open(f, f.phone, 390, chat, { touch: true });
+      await phone.getByTestId("review-card").waitFor({ state: "visible", timeout: 20_000 });
+      if (how === "approved" || how === "skipped") await phone.getByTestId("review-card-answer").waitFor({ state: "visible", timeout: 10_000 });
+      await Bun.sleep(600);
+      expect(await phone.getByTestId("review-card-keep").count(), name).toBe(0);
+      expect(await phone.getByTestId("review-card-kept").count(), name).toBe(0);
+      await after?.(f, chat, card!.entry);
+    }, { HOME: repo.home, ...env });
+  } finally { await cleanUp(repo.home); }
+}
+
+mac("RK-01 only an approved, asking, finished card of one repository, on a branch of its own that committed something, offers Keep on main, and only with the gate on", async () => {
+  await noKeep("the gate off", on, repo => clockWork(repo), "approved");
+  await noKeep("not answered", keepOn, repo => clockWork(repo), "asking");
+  await noKeep("skipped", keepOn, repo => clockWork(repo), "skipped");
+  await noKeep("quiet", keepOn, repo => clockWork(repo), "quiet");
+  await noKeep("on main", keepOn, repo => clockWork(repo, false), "approved");
+  await noKeep("nothing committed", keepOn, async repo => { await repo.git("checkout", "-q", "-b", "ox/clock"); await repo.write("notes.txt", "not committed\n"); }, "approved");
+  // A request that did not finish: no button, and the Host refuses the tap as well.
+  await noKeep("failed", keepOn, repo => clockWork(repo), "approved", { outcome: { outcome: "failed" } }, async (f, chat, entry) => {
+    const response = await f.api(`/api/conversations/${chat}/review/${entry}/keep`);
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { code?: string }).code).toBe("keep_unfinished");
+  });
+}, 600_000);
+
+mac("RK-02 the tap shows what will move, Cancel does nothing, the second tap moves main and the card says so; Mac 1280 English light and phone 390 Chinese dark", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      const start = await mainAt(repo);
+      const page = await open(f, f.mac, 1280, chat);
+      const card = page.getByTestId("review-card");
+      await card.waitFor({ state: "visible", timeout: 20_000 });
+      // Asking: nothing about main. The person approves, as they do, and the button comes.
+      expect(await page.getByTestId("review-card-keep").count()).toBe(0);
+      await page.getByTestId("review-card-approve").click();
+      await page.getByTestId("review-card-keep").waitFor({ state: "visible", timeout: 10_000 });
+      expect(await page.getByTestId("review-card-keep").innerText()).toBe("Keep on main");
+      expect(await unnamed(page, "[data-testid=review-card]")).toEqual([]);
+      // The tap reads what would move and changes nothing.
+      await page.getByTestId("review-card-keep").click();
+      const panel = page.getByTestId("review-card-keep-panel");
+      await panel.waitFor({ state: "visible", timeout: 10_000 });
+      expect(await page.getByTestId("review-card-keep-title").innerText()).toBe("Move main to the work on ox/clock?");
+      expect(await page.getByTestId("review-card-keep-numbers").innerText()).toBe("2 commits · 2 files · +5 −0");
+      expect(await page.getByTestId("review-card-keep-commit").allInnerTexts()).toEqual(["Add the test", "Add the clock"]);
+      const tip = await mainAt(repo, "ox/clock");
+      expect(await page.getByTestId("review-card-keep-moves").innerText()).toBe(`main goes from ${start.slice(0, 7)} to ${tip.slice(0, 7)}.`);
+      expect(await page.getByTestId("review-card-keep-left").innerText()).toBe("Files not committed stay out.");
+      expect(await page.getByTestId("review-card-keep-stays").innerText()).toBe("ox/clock stays as it is, and nothing in the folder changes.");
+      expect(await page.getByTestId("review-card-keep-earlier").count()).toBe(0);
+      expect(await page.getByTestId("review-card-keep").isVisible()).toBe(false);
+      expect(await panel.getByRole("button").allInnerTexts()).toEqual(["Keep on main", "Cancel"]);
+      expect(await unnamed(page, "[data-testid=review-card]")).toEqual([]);
+      expect(await fits(page)).toBe(true);
+      expect(await mainAt(repo)).toBe(start);
+      await shot(page, "rk-02-panel-en-1280");
+      // Cancel: the panel goes, the button is back, nothing moved.
+      await page.getByTestId("review-card-keep-cancel").click();
+      await page.getByTestId("review-card-keep").waitFor({ state: "visible", timeout: 10_000 });
+      expect(await panel.isVisible()).toBe(false);
+      expect(await mainAt(repo)).toBe(start);
+      // Keep: main moves to the card's last commit, the card says so in place of the button, and the approval is still said.
+      await page.getByTestId("review-card-keep").click();
+      await page.getByTestId("review-card-keep-confirm").click();
+      const kept = page.getByTestId("review-card-kept");
+      await kept.waitFor({ state: "visible", timeout: 10_000 });
+      expect(await kept.innerText()).toMatch(/^Kept on main · \d{1,2}:\d{2}/);
+      expect(await page.getByTestId("review-card-answer").innerText()).toMatch(/^Approved · /);
+      expect(await page.getByTestId("review-card-keep").count()).toBe(0);
+      expect(await mainAt(repo)).toBe(tip);
+      expect(await mainAt(repo, "HEAD")).toBe(tip);
+      expect((await repo.git("symbolic-ref", "--short", "HEAD")).trim()).toBe("ox/clock");
+      await shot(page, "rk-02-kept-en-1280");
+      // From the chat's history after a reload, and on a phone in Chinese, dark.
+      await page.reload();
+      await page.getByTestId("review-card-kept").waitFor({ state: "visible", timeout: 20_000 });
+      const phone = await open(f, f.phone, 390, chat, { language: "zh", dark: true, touch: true });
+      await phone.getByTestId("review-card-kept").waitFor({ state: "visible", timeout: 20_000 });
+      expect(await phone.getByTestId("review-card-kept").innerText()).toMatch(/^已并入 main · /);
+      // A second request, its card approved on the phone: the panel in Chinese, and nothing is earlier than the request.
+      await request(2, () => moreWork(repo));
+      const second = (await cardsOf(f, chat))[1]!;
+      expect((await answerCard(f, chat, second.entry, "approved")).status).toBe(200);
+      await phone.reload();
+      const keep = phone.getByTestId("review-card-keep");
+      await keep.waitFor({ state: "visible", timeout: 20_000 });
+      expect(await keep.innerText()).toBe("并入 main");
+      expect((await keep.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+      // A short phone screen: the panel opens below the fold, behind the floating message box, unless the page brings it up.
+      await phone.setViewportSize({ width: 390, height: 640 });
+      await Bun.sleep(300);
+      await keep.click();
+      await phone.getByTestId("review-card-keep-panel").waitFor({ state: "visible", timeout: 10_000 });
+      await Bun.sleep(1_000);
+      for (const id of ["review-card-keep-title", "review-card-keep-confirm", "review-card-keep-cancel"]) expect([id, await reachable(phone, id)]).toEqual([id, { inside: true, hit: id }]);
+      expect(await phone.getByTestId("review-card-keep-title").innerText()).toBe("把 ox/clock 上的成果并入 main？");
+      expect(await phone.getByTestId("review-card-keep-numbers").innerText()).toBe("1 次提交 · 1 个文件 · +2 −0");
+      expect(await phone.getByTestId("review-card-keep-commit").allInnerTexts()).toEqual(["Show the seconds"]);
+      expect(await phone.getByTestId("review-card-keep-left").count()).toBe(0);
+      expect(await phone.getByTestId("review-card-keep-earlier").count()).toBe(0);
+      expect(await phone.getByTestId("review-card-keep-panel").getByRole("button").allInnerTexts()).toEqual(["并入 main", "取消"]);
+      for (const id of ["review-card-keep-confirm", "review-card-keep-cancel"]) expect((await phone.getByTestId(id).boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+      expect(await phone.getByTestId("review-card").last().evaluate(node => [...node.querySelectorAll<HTMLElement>("button")]
+        .filter(control => control.getClientRects().length > 0 && !(control.getAttribute("aria-label") ?? "").trim() && !(control.textContent ?? "").trim()).length)).toBe(0);
+      expect(await fits(phone)).toBe(true);
+      await shot(phone, "rk-02-panel-zh-390-dark");
+    }, { HOME: repo.home, ...keepOn });
+  } finally { await cleanUp(repo.home); }
+}, 600_000);
+
+mac("RK-03 a refusal is said in the page's words with one button that closes it, and a main that moved while the panel was open is not moved over: the panel is shown again as it stands now", async () => {
+  // main has a commit of its own that the work does not have.
+  let repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      const [card] = await cardsOf(f, chat);
+      expect((await answerCard(f, chat, card!.entry, "approved")).status).toBe(200);
+      // main has a commit of its own that the work does not have (made without switching the folder's branch, which holds a file the agent left).
+      const start = await mainAt(repo), own = (await repo.git("commit-tree", `${start}^{tree}`, "-p", start, "-m", "On main")).trim();
+      await repo.git("branch", "-q", "-f", "main", own);
+      const phone = await open(f, f.phone, 390, chat, { touch: true });
+      await phone.getByTestId("review-card-keep").waitFor({ state: "visible", timeout: 20_000 });
+      await phone.getByTestId("review-card-keep").click();
+      const why = phone.getByTestId("review-card-keep-why");
+      expect(await shown(why)).toBe("The main branch has moved on since this branch was made, so it can't just move up. Ask the agent to bring the branch up to date, then keep it.");
+      expect(await phone.getByTestId("review-card-keep-confirm").count()).toBe(0);
+      expect(await phone.getByTestId("review-card-keep-panel").getByRole("button").allInnerTexts()).toEqual(["Close"]);
+      expect(await fits(phone)).toBe(true);
+      await shot(phone, "rk-03-refused-en-390");
+      await phone.getByTestId("review-card-keep-close").click();
+      await phone.getByTestId("review-card-keep").waitFor({ state: "visible", timeout: 10_000 });
+      expect(await mainAt(repo)).toBe(own);
+    }, { HOME: repo.home, ...keepOn });
+  } finally { await cleanUp(repo.home); }
+  // main moves up (still behind the work) after the panel was read.
+  repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      const [card] = await cardsOf(f, chat);
+      expect((await answerCard(f, chat, card!.entry, "approved")).status).toBe(200);
+      const start = await mainAt(repo), middle = await mainAt(repo, "ox/clock~1"), tip = await mainAt(repo, "ox/clock");
+      const phone = await open(f, f.phone, 390, chat, { touch: true });
+      await phone.getByTestId("review-card-keep").waitFor({ state: "visible", timeout: 20_000 });
+      await phone.getByTestId("review-card-keep").click();
+      await phone.getByTestId("review-card-keep-confirm").waitFor({ state: "visible", timeout: 10_000 });
+      expect(await phone.getByTestId("review-card-keep-moves").innerText()).toBe(`main goes from ${start.slice(0, 7)} to ${tip.slice(0, 7)}.`);
+      await repo.git("branch", "-q", "-f", "main", middle);
+      await phone.getByTestId("review-card-keep-confirm").click();
+      // Nothing moved over it: the toast says so and the panel shows where main stands now.
+      expect(await shown(toasts(phone).first())).toBe("main changed while you were looking. This is where it stands now.");
+      await phone.waitForFunction(from => document.querySelector("[data-testid=review-card-keep-moves]")?.textContent?.includes(`from ${from} `), middle.slice(0, 7), { timeout: 10_000 });
+      expect(await mainAt(repo)).toBe(middle);
+      expect(await phone.getByTestId("review-card-keep-commit").allInnerTexts()).toEqual(["Add the test"]);
+      await phone.getByTestId("review-card-keep-confirm").click();
+      await phone.getByTestId("review-card-kept").waitFor({ state: "visible", timeout: 10_000 });
+      expect(await mainAt(repo)).toBe(tip);
+    }, { HOME: repo.home, ...keepOn });
+  } finally { await cleanUp(repo.home); }
+}, 600_000);
+
+// The longest names a person can have: a branch of 80 characters, a subject of more than a line and a subject that is one unbreakable word.
+const longBranch = `ox/${"extra-long-branch-name-".repeat(3)}end`, longSubject = "Make the time clock count the seconds since the person clocked in, and keep counting after the page is reloaded", unbreakable = "x".repeat(70);
+async function longWork(repo: Clock) {
+  await repo.git("checkout", "-q", "-b", longBranch);
+  await repo.write("clock.js", "line one\n");
+  await repo.git("add", "-A"); await repo.git("commit", "-q", "-m", longSubject);
+  await repo.write("test.js", "say PASS\n");
+  await repo.git("add", "-A"); await repo.git("commit", "-q", "-m", unbreakable);
+}
+mac("RK-04 the longest branch and commit names wrap inside the card at 390 in English and at 320 in Chinese dark: nothing wider than the screen, every control named and 44 points high", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => longWork(repo));
+      const [card] = await cardsOf(f, chat);
+      expect((await answerCard(f, chat, card!.entry, "approved")).status).toBe(200);
+      for (const view of [{ width: 390, language: "en" as const, dark: false }, { width: 320, language: "zh" as const, dark: true }]) {
+        const phone = await open(f, f.phone, view.width, chat, { language: view.language, dark: view.dark, touch: true });
+        const keep = phone.getByTestId("review-card-keep");
+        await keep.waitFor({ state: "visible", timeout: 20_000 });
+        expect((await keep.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+        await keep.click();
+        await phone.getByTestId("review-card-keep-panel").waitFor({ state: "visible", timeout: 10_000 });
+        expect(await phone.getByTestId("review-card-keep-commit").allInnerTexts()).toEqual([unbreakable, longSubject]);
+        expect(await phone.getByTestId("review-card-keep-title").innerText()).toContain(longBranch);
+        for (const id of ["review-card-keep-confirm", "review-card-keep-cancel"]) expect((await phone.getByTestId(id).boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+        expect(await unnamed(phone, "[data-testid=review-card]")).toEqual([]);
+        expect(await fits(phone)).toBe(true);
+        await Bun.sleep(1_000);
+        for (const id of ["review-card-keep-confirm", "review-card-keep-cancel"]) expect([id, await reachable(phone, id)]).toEqual([id, { inside: true, hit: id }]);
+        await shot(phone, `rk-04-long-${view.width}-${view.language}${view.dark ? "-dark" : ""}`);
+      }
+    }, { HOME: repo.home, ...keepOn });
+  } finally { await cleanUp(repo.home); }
+}, 600_000);
+
+mac("RK-05 a card kept from another device while this page still shows the button: the tap is told so and the card then says it was kept", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      const [card] = await cardsOf(f, chat);
+      expect((await answerCard(f, chat, card!.entry, "approved")).status).toBe(200);
+      const start = await mainAt(repo), tip = await mainAt(repo, "ox/clock");
+      const phone = await open(f, f.phone, 390, chat, { touch: true });
+      await phone.getByTestId("review-card-keep").waitFor({ state: "visible", timeout: 20_000 });
+      // Another device keeps it first.
+      expect((await f.api(`/api/conversations/${chat}/review/${card!.entry}/keep`, "POST", { from: start })).status).toBe(200);
+      expect(await mainAt(repo)).toBe(tip);
+      await phone.getByTestId("review-card-keep").click();
+      expect(await shown(toasts(phone).first())).toBe("This was already kept.");
+      await phone.getByTestId("review-card-kept").waitFor({ state: "visible", timeout: 10_000 });
+      expect(await phone.getByTestId("review-card-keep").count()).toBe(0);
+    }, { HOME: repo.home, ...keepOn });
+  } finally { await cleanUp(repo.home); }
+}, 300_000);
+
+mac("RK-06 a repository whose default branch is master says master; a card kept after an earlier one that was not says how many earlier commits it carries", async () => {
+  let repo = await homeWithClock();
+  try {
+    await repo.git("branch", "-m", "main", "master");
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      const [card] = await cardsOf(f, chat);
+      expect((await answerCard(f, chat, card!.entry, "approved")).status).toBe(200);
+      const phone = await open(f, f.phone, 390, chat, { touch: true });
+      await phone.getByTestId("review-card-keep").waitFor({ state: "visible", timeout: 20_000 });
+      await phone.getByTestId("review-card-keep").click();
+      expect(await shown(phone.getByTestId("review-card-keep-title"))).toBe("Move master to the work on ox/clock?");
+      await phone.getByTestId("review-card-keep-confirm").click();
+      await phone.getByTestId("review-card-kept").waitFor({ state: "visible", timeout: 10_000 });
+      expect(await phone.getByTestId("review-card-kept").innerText()).toMatch(/^Kept on master · /);
+      expect(await mainAt(repo, "master")).toBe(await mainAt(repo, "ox/clock"));
+    }, { HOME: repo.home, ...keepOn });
+  } finally { await cleanUp(repo.home); }
+  // The first card is never answered: keeping the second brings its two commits along, and says so.
+  repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      await request(2, () => moreWork(repo));
+      const [, second] = await cardsOf(f, chat);
+      expect((await answerCard(f, chat, second!.entry, "approved")).status).toBe(200);
+      const phone = await open(f, f.phone, 390, chat, { touch: true });
+      await phone.getByTestId("review-card-keep").waitFor({ state: "visible", timeout: 20_000 });
+      await phone.getByTestId("review-card-keep").click();
+      await phone.getByTestId("review-card-keep-panel").waitFor({ state: "visible", timeout: 10_000 });
+      expect(await phone.getByTestId("review-card-keep-numbers").innerText()).toBe("3 commits · 2 files · +7 −0");
+      expect(await phone.getByTestId("review-card-keep-commit").allInnerTexts()).toEqual(["Show the seconds", "Add the test", "Add the clock"]);
+      expect(await phone.getByTestId("review-card-keep-earlier").innerText()).toBe("That includes 2 earlier commits already on the branch.");
+      await Bun.sleep(1_000);
+      for (const id of ["review-card-keep-confirm", "review-card-keep-cancel"]) expect([id, await reachable(phone, id)]).toEqual([id, { inside: true, hit: id }]);
+      await shot(phone, "rk-06-earlier-en-390");
+    }, { HOME: repo.home, ...keepOn });
+  } finally { await cleanUp(repo.home); }
+}, 600_000);
