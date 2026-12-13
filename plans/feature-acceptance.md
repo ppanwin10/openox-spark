@@ -3411,6 +3411,17 @@ The agent takes a real picture of a page it wrote (`ox.code.capture`): the Host'
 | CAP-S1 (manual, iPhone app) | Not run yet | |
 | CAP-R1 (manual, real model) | Not run yet | |
 
+## Approval carried packet AC (decision 0114; gate `OPENOX_REVIEW_CARRY`, default off, needs `OPENOX_REVIEW_CARD`; the cases are macOS only)
+
+What the person approved "for this task" to run commands (`ox.code.run`) carries to the follow-up that Request changes on **that request's** review card starts, and to nothing else (found by the fourth real-model trial: the follow-up asked for `git status` again and the phone waited five minutes). The Host keeps the approval in memory, for the chat's latest request that was approved for the task, for two hours (`OX_TEST_CARRY_TTL_MS` shortens it for a test). The cases are in `review-card.test.ts`, with the command permission set to Ask (the world of the other cases allows it).
+
+| ID | Setup and user actions | Required result and invariant |
+| --- | --- | --- |
+| AC-01 | A request that commits asks to run its command; the person answers "Approve for this task"; its review card arrives; Request changes with a comment; the follow-up commits again; Request changes on the follow-up's card; a third commit | The first request asked once with the four choices; **the follow-up and the third request ask nothing** (a question that comes up fails the case at once); each ends with its own review card (1 commit each); the first card reads "Changes requested" |
+| AC-02 | The same, with the gate off; then with the gate on but the follow-up typed as a message in the same chat | Both ask again, with "Approve for this task" among the choices; each goes on when approved |
+| AC-03 | Approved once (not for the task) then Request changes; an older card, after a later request of the chat was approved once and after one that was approved for the task too; a card answered after the carry's lifetime (0.3 s here) | Each asks again. **Mutation runs (9):** the approval never carried, the request of the card not checked, no lapse, a later request that was not approved for the task leaving the earlier one in place, a request approved once kept as approved for the task, any later message of the person's getting the approval, the follow-up not sent under the request id the approval was handed to, and the gate ignored everywhere are each caught; **one survived by design:** the gate ignored in the carry only (the route's own check of the gate still holds) |
+| AC-S1 (manual, iPhone app) | Not run yet | |
+
 ## Coding work packet CW (decision 0086; the Run, Away and Safety cases of `coding-work-plan.md`; no gate of its own, it maps the cases onto the tests that cover them)
 
 The plan's CW-01 to CW-16 and what covers each. CW-02, CW-04, CW-13, CW-14 and CW-16 had no test and have one now (`coding.test.ts`, `coding-page.test.ts`); the others are covered by the packets named. Local models (CW-17 to CW-20) are not planned for now.

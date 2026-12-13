@@ -829,6 +829,8 @@ export class Host {
   renewTask(conversationId: number) { Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")).renewTask(conversationId); }
   async saveBrowserLogin(url: string, username: string, password: string) { if (!this.vm) throw new Error("The Host is not ready"); await this.vm.saveLogin(url, username, password); }
   submit(...args: Parameters<VMContext["submit"]>) { return this.submitTask(true, ...args); }
+  /** Decision 0114: the approval to run commands "for this task" of the request whose review card was answered with Request changes goes to the follow-up (`into`, the request id it will be sent with), if the gate is on and it applies. */
+  carryApprovals(chat: number, from: string, into: string) { return Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")).carry(chat, from, into); }
   /** Decision 0076: the turns the person's answers to waiting cards start, in order, each once its chat is free (with the rules of the person's own turn). */
   private readonly answers = new Map<number, { text: string; title: string }[]>();
   private answersClosed = false;

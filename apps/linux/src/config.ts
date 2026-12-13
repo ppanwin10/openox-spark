@@ -137,6 +137,8 @@ export const changesCommittedEnabled = () => runChangesEnabled() && process.env.
 export const startWithoutCardEnabled = () => codingWorkEnabled() && process.env.OPENOX_START_WITHOUT_CARD === "1";
 /** Decision 0113: a finished request that changed a git repository in a shared folder comes back as a review card the person can approve, comment on or skip; needs the Changes sheet's committed group. */
 export const reviewCardEnabled = () => changesCommittedEnabled() && process.env.OPENOX_REVIEW_CARD === "1";
+/** Decision 0114: what the person approved "for this task" to run commands carries to the follow-up that Request changes on that request's review card starts; needs the review card. */
+export const reviewCarryEnabled = () => reviewCardEnabled() && process.env.OPENOX_REVIEW_CARRY === "1";
 /** Decision 0113 (§3 and §4): the agent is told when to ask the person and what they can rely on after coding work (guidance only, added to what the model is sent); needs coding work. */
 export const codingAskEnabled = () => codingWorkEnabled() && process.env.OPENOX_CODING_ASK === "1";
 /** Decision 0113 (§5): the agent takes a real picture of a page it wrote, in the Host's own browser (ox.code.capture), and the Host marks the picture as its own; needs coding work. */

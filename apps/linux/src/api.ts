@@ -16,7 +16,7 @@ import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { remoteAccessEnabled } from "./config";
-import { changesCommittedEnabled, codingAskEnabled, reviewCardEnabled, runChangesEnabled } from "./config";
+import { changesCommittedEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, runChangesEnabled } from "./config";
 import { reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
 import { hashOf } from "./vm/capture-marks";
 import { fastOpenEnabled, offlineEditsEnabled } from "./config";
@@ -448,7 +448,10 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
       // Decision 0084: the words reach the agent as the person's own message. Sent through the relay the chat's work is relay work (no commands, no computer); sent at home the chat is theirs again.
       if (relayed) host.relayChats.add(id); else host.relayChats.delete(id);
       host.logs.info("conversation", `review changes conversation=${id} characters=${text.length} files=${comments.length}`);
-      host.submit(id, text, [], undefined, undefined, undefined, undefined, clientTimeZone(request)).then(result => {
+      // Decision 0114: what the person approved for this request's task goes to the follow-up their answer starts.
+      const followUp = crypto.randomUUID();
+      if (reviewCarryEnabled() && host.carryApprovals(id, found.card.request, followUp)) host.logs.info("conversation", `review changes carries the approval conversation=${id}`);
+      host.submit(id, text, [], undefined, followUp, undefined, undefined, clientTimeZone(request)).then(result => {
         if (result.outcome === "failed") host.logs.warning("conversation", `run failed conversation=${id}: ${result.error}`);
       }, error => host.logs.error("conversation", `run error conversation=${id}: ${error instanceof Error ? error.message : String(error)}`));
     }

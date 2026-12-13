@@ -3,7 +3,7 @@ import { OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllow
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
-import { browserTrustEnabled, codingWorkEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, startWithoutCardEnabled, personalAgentEnabled, proactiveAgentEnabled, recallEnabled } from "../config";
+import { browserTrustEnabled, codingWorkEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, startWithoutCardEnabled, personalAgentEnabled, proactiveAgentEnabled, recallEnabled, reviewCarryEnabled } from "../config";
 import { metadataPage } from "./metadata-page";
 import { lstat, readFile } from "node:fs/promises";
 import { protocolEnabled, protocolKey, type DirectProtocol } from "./network-policy";
@@ -28,6 +28,9 @@ type TaskScope = { id: string; expires: number; foreground: boolean; person?: bo
 const initialDefaults = (): RiskDefaults => ({ connectors: "some", web: "some" });
 const ownerUnavailable = () => new HTTPError(503, "The original action policy is unavailable, changed or invalid. No permission was granted.");
 const taskLifetime = () => Number(process.env.OX_TEST_TASK_TTL_MS) || 15 * 60_000;
+/** Decision 0114: how long after a request ended the approval it was given "for this task" to run commands can still go to the follow-up that Request changes starts. */
+const carryLifetime = () => Number(process.env.OX_TEST_CARRY_TTL_MS) || 2 * 60 * 60_000;
+const carriedAction = "ox.code.run";
 const permissionDenied = () => fail("permission_denied", "The permission changed, expired or was denied. No further operation is authorized; earlier effects are not undone.", "Stop. Read current permissions before asking the user to continue.");
 const validRevision = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) < Number.MAX_SAFE_INTEGER;
 
@@ -157,6 +160,9 @@ export class Approvals {
   private loading?: Promise<void>;
   private ownerFailure = false;
   private tasks = new Map<number, TaskScope>();
+  /** Decision 0114, in memory only: the chats whose latest request of the person's own was approved "for this task" to run commands (the request, and when it ended), and the follow-ups that were handed that approval. */
+  private approvedForTask = new Map<number, { request: string; at: number }>();
+  private carried = new Set<string>();
   private leases = new WeakMap<FunctionCall, { revision: number; task?: TaskScope }>();
   private declinedSearches = new WeakSet<FunctionCall>();
   private browserRevokers = new Set<() => Promise<void>>();
@@ -361,7 +367,7 @@ export class Approvals {
     if (!museParityEnabled()) return work();
     if (this.tasks.has(conversation) || this.tasks.size >= 128) throw fail("conflict", "This task's original permission identity is unavailable.");
     const task: TaskScope = { id, foreground, ...person ? { person: true } : {}, discoveryURLs, expires: Date.now() + taskLifetime(), ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
-      grants: new Set(schedule?.goal ? ["ox.goal.update"] : []), denials: new Set() };
+      grants: new Set([...schedule?.goal ? ["ox.goal.update"] : [], ...person && this.carried.delete(id) ? [carriedAction] : []]), denials: new Set() };
     this.tasks.set(conversation, task);
     try {
       if (!schedule && publicLookup?.kind === "search" && publicLookup.ticker) {
@@ -376,7 +382,24 @@ export class Approvals {
       }
       return await work();
     }
-    finally { if (this.tasks.get(conversation) === task) this.tasks.delete(conversation); task.grants.clear(); task.denials.clear(); }
+    finally {
+      if (this.tasks.get(conversation) === task) this.tasks.delete(conversation);
+      // Decision 0114: a request of the person's own that was approved for the task to run commands is the one that Request changes on its card can hand that approval to; any other request of the chat takes the place.
+      if (reviewCarryEnabled() && task.person && !schedule) {
+        if (task.grants.has(carriedAction)) this.approvedForTask.set(conversation, { request: id, at: Date.now() });
+        else this.approvedForTask.delete(conversation);
+        while (this.approvedForTask.size > 64) this.approvedForTask.delete(this.approvedForTask.keys().next().value!);
+      }
+      task.grants.clear(); task.denials.clear();
+    }
+  }
+  /** Decision 0114: hands the approval to run commands "for this task" from the request whose review card the person answered with Request changes (`from`) to the follow-up that answer starts (`into`), if `from` is the chat's latest request that had it and it ended less than two hours ago. False when there is nothing to hand over. */
+  carry(conversation: number, from: string, into: string) {
+    const kept = this.approvedForTask.get(conversation);
+    if (!reviewCarryEnabled() || !kept || kept.request !== from || Date.now() - kept.at > carryLifetime()) return false;
+    this.carried.add(into);
+    while (this.carried.size > 64) this.carried.delete(this.carried.values().next().value!);
+    return true;
   }
   scheduled(call: FunctionCall) { return this.tasks.get(call.conversationId)?.schedule; }
   /** Decision 0103: the request the chat is working on, the one the Host started it with (a call's own `requestID` names the call, not the request). */

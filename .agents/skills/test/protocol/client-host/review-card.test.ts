@@ -851,3 +851,128 @@ mac("CAP-08e a picture taken with trouble (a file the page could not load, an er
     expect((await picture(world, id, card!.entry, 1)).status).toBe(200);
   }, { extra: withCapture });
 }, 300_000);
+
+// Decision 0114 (AC, OPENOX_REVIEW_CARRY): what the person approved "for this task" stays approved for the follow-up that Request changes on that request's card starts, and for nothing else.
+const withCarry = { OPENOX_REVIEW_CARRY: "1" };
+/** The command permission as the person finds it (Ask), which these cases need: the world allows it for the other cases. */
+const asking = async (world: World) => expect((await world.f.api("/api/permissions", "PUT", { scope: "action", id: "ox.code.run", policy: null })).status).toBe(200);
+/** The request ends with no card having asked anything: a question that comes up fails the case at once, and says what was asked. */
+const unasked = (world: World, id: number, count: number) => world.until(async () => {
+  const view = await world.f.json<any>(`/api/conversations/${id}`);
+  if (view.pendingPrompt) throw new Error(`The agent asked: ${view.pendingPrompt.prompt}`);
+  return !view.busy && world.results.length === count;
+}, "the request to end");
+/** A first request that commits, approved "for this task" on its card; its review card comes back. */
+async function approvedForTask(world: World, name: string) {
+  await asking(world);
+  await world.repo("clock");
+  world.script([{ cwd: "clock", command: commit(`${name}.txt`, name, "One") }]);
+  const id = await world.send();
+  const first = await world.asked(id);
+  expect(first.options).toEqual(["Approve", "Approve for this task", "Always approve", "Deny"]);
+  expect((await world.reply(id, first.id, "Approve for this task")).status).toBe(200);
+  await ended(world, id, 1);
+  await world.settled(id);
+  return { id, card: (await world.cards(id))[0]! };
+}
+
+mac("AC-01 Request changes on a card whose request was approved for the task starts a follow-up that runs its commands with no card, and its own card comes back", async () => {
+  await reviewing(async world => {
+    const { id, card } = await approvedForTask(world, "a");
+    world.script([{ cwd: "clock", command: commit("b.txt", "b", "Two") }]);
+    expect((await world.answer(id, card.entry, { verdict: "changes", comment: "Add b" })).status).toBe(200);
+    await unasked(world, id, 2);
+    await world.settled(id);
+    const cards = await world.cards(id);
+    expect(cards.map(item => [item.commits, item.answer?.verdict])).toEqual([[1, "changes"], [1, undefined]]);
+    // The follow-up's own request is the next one the person can ask for changes to, with the same approval again.
+    world.script([{ cwd: "clock", command: commit("c.txt", "c", "Three") }]);
+    expect((await world.answer(id, cards[1]!.entry, { verdict: "changes", comment: "Add c" })).status).toBe(200);
+    await unasked(world, id, 3);
+    await world.settled(id);
+    expect((await world.cards(id)).map(item => item.commits)).toEqual([1, 1, 1]);
+  }, { extra: withCarry });
+}, 300_000);
+
+mac("AC-02 without the gate, and after a message the person types instead, the follow-up asks again", async () => {
+  // The gate off: the approval was for the one request.
+  await reviewing(async world => {
+    const { id, card } = await approvedForTask(world, "a");
+    world.script([{ cwd: "clock", command: commit("b.txt", "b", "Two") }]);
+    expect((await world.answer(id, card.entry, { verdict: "changes", comment: "Add b" })).status).toBe(200);
+    const again = await world.asked(id);
+    expect(again.options).toContain("Approve for this task");
+    expect((await world.reply(id, again.id, "Approve")).status).toBe(200);
+    await ended(world, id, 2);
+  });
+  // The gate on: only Request changes carries it; a message typed in the same chat is a new task.
+  await reviewing(async world => {
+    const { id } = await approvedForTask(world, "a");
+    world.script([{ cwd: "clock", command: commit("b.txt", "b", "Two") }]);
+    await world.send(id);
+    const again = await world.asked(id);
+    expect(again.options).toContain("Approve for this task");
+    expect((await world.reply(id, again.id, "Approve")).status).toBe(200);
+    await ended(world, id, 2);
+  }, { extra: withCarry });
+}, 300_000);
+
+mac("AC-03 an approval once, an older card, and a card answered long after do not carry: only the latest request's approval for the task, within two hours (here 0.3 seconds)", async () => {
+  // Approved once, not for the task: nothing to carry.
+  await reviewing(async world => {
+    await asking(world);
+    await world.repo("clock");
+    world.script([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    const id = await world.send();
+    const first = await world.asked(id);
+    expect((await world.reply(id, first.id, "Approve")).status).toBe(200);
+    await ended(world, id, 1);
+    await world.settled(id);
+    const [card] = await world.cards(id);
+    world.script([{ cwd: "clock", command: commit("b.txt", "b", "Two") }]);
+    expect((await world.answer(id, card!.entry, { verdict: "changes", comment: "Add b" })).status).toBe(200);
+    const again = await world.asked(id);
+    expect((await world.reply(id, again.id, "Approve")).status).toBe(200);
+    await ended(world, id, 2);
+  }, { extra: withCarry });
+  // An older card: a later request of the chat asked again and was approved once, so the first request's approval is no longer the chat's latest.
+  await reviewing(async world => {
+    const { id, card } = await approvedForTask(world, "a");
+    world.script([{ cwd: "clock", command: commit("b.txt", "b", "Two") }]);
+    await world.send(id);
+    const second = await world.asked(id);
+    expect((await world.reply(id, second.id, "Approve")).status).toBe(200);
+    await ended(world, id, 2);
+    await world.settled(id);
+    world.script([{ cwd: "clock", command: commit("c.txt", "c", "Three") }]);
+    expect((await world.answer(id, card.entry, { verdict: "changes", comment: "Add c" })).status).toBe(200);
+    const third = await world.asked(id);
+    expect((await world.reply(id, third.id, "Approve")).status).toBe(200);
+    await ended(world, id, 3);
+  }, { extra: withCarry });
+  // An older card, though a later request was approved for the task too: what is handed over is the later request's, for the later request's card.
+  await reviewing(async world => {
+    const { id, card } = await approvedForTask(world, "a");
+    world.script([{ cwd: "clock", command: commit("b.txt", "b", "Two") }]);
+    await world.send(id);
+    const second = await world.asked(id);
+    expect((await world.reply(id, second.id, "Approve for this task")).status).toBe(200);
+    await ended(world, id, 2);
+    await world.settled(id);
+    world.script([{ cwd: "clock", command: commit("c.txt", "c", "Three") }]);
+    expect((await world.answer(id, card.entry, { verdict: "changes", comment: "Add c" })).status).toBe(200);
+    const third = await world.asked(id);
+    expect((await world.reply(id, third.id, "Approve")).status).toBe(200);
+    await ended(world, id, 3);
+  }, { extra: withCarry });
+  // Answered long after the request ended: the approval has lapsed.
+  await reviewing(async world => {
+    const { id, card } = await approvedForTask(world, "a");
+    await Bun.sleep(600);
+    world.script([{ cwd: "clock", command: commit("b.txt", "b", "Two") }]);
+    expect((await world.answer(id, card.entry, { verdict: "changes", comment: "Add b" })).status).toBe(200);
+    const again = await world.asked(id);
+    expect((await world.reply(id, again.id, "Approve")).status).toBe(200);
+    await ended(world, id, 2);
+  }, { extra: { ...withCarry, OX_TEST_CARRY_TTL_MS: "300" } });
+}, 300_000);
