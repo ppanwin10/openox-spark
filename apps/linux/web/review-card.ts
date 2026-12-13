@@ -228,7 +228,7 @@ function keepRow(card: ReviewCardItem, host: ReviewHost): HTMLElement {
       card.uncommitted ? h("p", { className: "review-card-line", "data-testid": "review-card-keep-left" }, t("reviewKeepLeft")) : "",
       h("p", { className: "review-card-note", "data-testid": "review-card-keep-stays" }, t("reviewKeepStays", { branch: value.branch })),
       h("div", { className: "review-card-buttons" },
-        h("button", { type: "button", className: "button small primary", "data-testid": "review-card-keep-confirm", onclick: () => void move(value) }, t("reviewKeep")),
+        h("button", { type: "button", className: "button small primary", "data-testid": "review-card-keep-confirm", onclick: event => void move(value, event.currentTarget as HTMLElement) }, t("reviewKeep")),
         h("button", { type: "button", className: "button small ghost", "data-testid": "review-card-keep-cancel", onclick: close }, t("reviewCancel"))));
   }
   /** What the Host said no to: kept already (from another device) reads the chat again, a reason it knows is said as the reason, and anything else (a lost answer too) is a plain failure that does not claim nothing was changed; the chat is read again, so that a card that was kept shows it. */
@@ -239,14 +239,15 @@ function keepRow(card: ReviewCardItem, host: ReviewHost): HTMLElement {
     toast(t("reviewKeepFailed"), "error");
     await host.changed();
   }
+  /** The Host takes about two seconds to read what would move and about as long to move it: the button says which it is doing while it waits, and is back in its own words afterwards. */
   async function look() {
     if (busy) return;
-    busy = true; lock();
-    try { plan(await api<KeepPlan>(path)); } catch (error) { await refused(error); } finally { busy = false; if (row.isConnected) lock(); }
+    busy = true; lock(); button.textContent = t("reviewKeepLooking");
+    try { plan(await api<KeepPlan>(path)); } catch (error) { await refused(error); } finally { busy = false; button.textContent = t("reviewKeep"); if (row.isConnected) lock(); }
   }
-  async function move(value: KeepReady) {
+  async function move(value: KeepReady, control: HTMLElement) {
     if (busy) return;
-    busy = true; lock();
+    busy = true; lock(); control.textContent = t("reviewKeepMoving");
     let again = false;
     try {
       await api(path, { method: "POST", json: { from: value.from } });
@@ -254,7 +255,7 @@ function keepRow(card: ReviewCardItem, host: ReviewHost): HTMLElement {
     } catch (error) {
       // main moved while the person looked: nothing was moved, and the panel is shown again with where it stands now.
       if (error instanceof APIError && error.code === "keep_changed") { toast(t("reviewKeepChanged", { main: value.main }), "error"); again = true; } else await refused(error);
-    } finally { busy = false; if (row.isConnected) lock(); }
+    } finally { busy = false; control.textContent = t("reviewKeep"); if (row.isConnected) lock(); }
     if (again) await look();
   }
   return row;

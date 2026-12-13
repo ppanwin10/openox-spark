@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Locator, Page } from "../../../../../apps/linux/node_modules/playwright-core";
+import type { Locator, Page, Route } from "../../../../../apps/linux/node_modules/playwright-core";
 import { fixture, shot, unnamed, type Fixture } from "./fixtures/model-browser";
 import { callTool, deepseekChat, lastUser, newChat, textOf, useModel, view, type Wire } from "./fixtures/held-model";
 import { completions } from "./fixtures/provider-fakes";
@@ -1452,6 +1452,112 @@ mac("RK-06 a repository whose default branch is master says master; a card kept 
       await Bun.sleep(1_000);
       for (const id of ["review-card-keep-confirm", "review-card-keep-cancel"]) expect([id, await reachable(phone, id)]).toEqual([id, { inside: true, hit: id }]);
       await shot(phone, "rk-06-earlier-en-390");
+    }, { HOME: repo.home, ...keepOn });
+  } finally { await cleanUp(repo.home); }
+}, 600_000);
+
+/** Holds the Host's answer to the page's Keep calls of one kind until `release()`, so that what the page shows while the Host works can be read. */
+async function held(page: Page, method: "GET" | "POST") {
+  let release!: () => void, asked = 0;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const pattern = /\/review\/\d+\/keep$/;
+  const handler = async (route: Route) => { if (route.request().method() === method) { asked += 1; await gate; } await route.continue(); };
+  await page.route(pattern, handler);
+  return { release, get asked() { return asked; }, stop: () => page.unroute(pattern, handler) };
+}
+
+mac("RK-07 while the Host reads what would move and while it moves main (about two seconds each on a Mac), the button says what is going on and cannot be pressed twice; English at 390, then Chinese dark", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      const words = { en: { keep: "Keep on main", look: "Checking…", move: "Keeping…" }, zh: { keep: "并入 main", look: "正在检查…", move: "正在并入…" } };
+      for (const [index, language] of (["en", "zh"] as const).entries()) {
+        await request(index + 1, () => index === 0 ? clockWork(repo) : moreWork(repo));
+        const card = (await cardsOf(f, chat))[index]!;
+        expect((await answerCard(f, chat, card.entry, "approved")).status).toBe(200);
+        const phone = await open(f, f.phone, 390, chat, { language, dark: language === "zh", touch: true });
+        const keep = phone.getByTestId("review-card-keep");
+        await keep.waitFor({ state: "visible", timeout: 20_000 });
+        expect(await keep.innerText()).toBe(words[language].keep);
+        const labelOf = (id: string, label: string) => phone.waitForFunction(([testid, want]) => document.querySelector(`[data-testid=${testid}]`)?.textContent === want, [id, label] as const, { timeout: 10_000 });
+        // The Host is reading what would move: the button says so, and pressing it again asks nothing more.
+        const reading = await held(phone, "GET");
+        await keep.click();
+        await labelOf("review-card-keep", words[language].look);
+        expect(await keep.isDisabled()).toBe(true);
+        await keep.dispatchEvent("click");
+        await shot(phone, `rk-07-looking-${language}-390`);
+        reading.release();
+        await phone.getByTestId("review-card-keep-panel").waitFor({ state: "visible", timeout: 10_000 });
+        expect(reading.asked).toBe(1);
+        await reading.stop();
+        // Cancel brings the button back in its own words.
+        await phone.getByTestId("review-card-keep-cancel").click();
+        await keep.waitFor({ state: "visible", timeout: 10_000 });
+        expect(await keep.innerText()).toBe(words[language].keep);
+        expect(await keep.isEnabled()).toBe(true);
+        // The Host is moving main: the confirm button says so, Cancel cannot be pressed meanwhile, and the card says it was kept once the Host has answered.
+        await keep.click();
+        const confirm = phone.getByTestId("review-card-keep-confirm");
+        await confirm.waitFor({ state: "visible", timeout: 10_000 });
+        const moving = await held(phone, "POST");
+        await confirm.click();
+        await labelOf("review-card-keep-confirm", words[language].move);
+        expect(await confirm.isDisabled()).toBe(true);
+        expect(await phone.getByTestId("review-card-keep-cancel").isDisabled()).toBe(true);
+        await confirm.dispatchEvent("click");
+        await shot(phone, `rk-07-moving-${language}-390`);
+        moving.release();
+        await phone.waitForFunction(count => document.querySelectorAll("[data-testid=review-card-kept]").length === count, index + 1, { timeout: 10_000 });
+        expect(moving.asked).toBe(1);
+        await moving.stop();
+      }
+      expect(await mainAt(repo)).toBe(await mainAt(repo, "ox/clock"));
+    }, { HOME: repo.home, ...keepOn });
+  } finally { await cleanUp(repo.home); }
+}, 600_000);
+
+mac("RK-07b a read or a move whose answer is lost leaves the buttons in their own words and pressable again, and moves nothing", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      const [card] = await cardsOf(f, chat);
+      expect((await answerCard(f, chat, card!.entry, "approved")).status).toBe(200);
+      const start = await mainAt(repo);
+      const phone = await open(f, f.phone, 390, chat, { touch: true });
+      const keep = phone.getByTestId("review-card-keep");
+      await keep.waitFor({ state: "visible", timeout: 20_000 });
+      const pattern = /\/review\/\d+\/keep$/;
+      const lost = { count: 0 };
+      const lose = (method: "GET" | "POST") => async (route: Route) => { if (route.request().method() === method) { lost.count += 1; await route.abort(); } else await route.continue(); };
+      const lostBy = async (count: number) => { const until = Date.now() + 10_000; while (lost.count < count && Date.now() < until) await Bun.sleep(40); expect(lost.count).toBe(count); };
+      /** The button whose label and state are read: once its own words are back and it can be pressed. */
+      const itself = (id: string, label: string) => phone.waitForFunction(([testid, want]) => { const control = document.querySelector<HTMLButtonElement>(`[data-testid=${testid}]`); return !!control && control.textContent === want && !control.disabled; }, [id, label] as const, { timeout: 10_000 });
+      // The answer to the read is lost: the button is "Keep on main" again, and pressing it works.
+      const reading = lose("GET");
+      await phone.route(pattern, reading);
+      await keep.click();
+      await lostBy(1);
+      await itself("review-card-keep", "Keep on main");
+      // The error stays until it is dismissed, and it sits over the card's lower edge.
+      await phone.getByTestId("toast-dismiss").click();
+      await phone.getByTestId("toast-error").waitFor({ state: "detached", timeout: 10_000 });
+      await phone.unroute(pattern, reading);
+      await keep.click();
+      const confirm = phone.getByTestId("review-card-keep-confirm");
+      await confirm.waitFor({ state: "visible", timeout: 10_000 });
+      // The answer to the move is lost: the panel is as it was, its buttons in their own words and pressable, and main has not moved.
+      const moving = lose("POST");
+      await phone.route(pattern, moving);
+      await confirm.click();
+      await lostBy(2);
+      await itself("review-card-keep-confirm", "Keep on main");
+      await itself("review-card-keep-cancel", "Cancel");
+      expect(await mainAt(repo)).toBe(start);
+      await phone.unroute(pattern, moving);
     }, { HOME: repo.home, ...keepOn });
   } finally { await cleanUp(repo.home); }
 }, 600_000);
