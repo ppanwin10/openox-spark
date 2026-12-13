@@ -3079,6 +3079,10 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .review-card-last[data-state="failed"], .review-card-last[data-state="timedOut"] { color: light-dark(#C4251B, #FF6B61); }
 .review-card-open { display: inline-flex; align-self: flex-start; align-items: center; gap: 2px; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--accent-text, var(--accent)); font: inherit; font-size: 14px; line-height: 20px; font-weight: 600; cursor: pointer; }
 .review-card-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* Decision 0113: the Ran line is the way into the commands while the Run bar has stepped aside for this card: a line of text with a chevron. */
+.review-card-ran-open { display: inline-flex; align-self: flex-start; align-items: center; gap: 2px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-size: 14px; line-height: 20px; text-align: left; cursor: pointer; }
+.review-card-ran-open svg { flex: none; color: var(--text-secondary); }
+.review-card-ran-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .review-card[data-state="quiet"] { padding: 10px 16px; gap: 2px; }
 .review-card[data-state="quiet"] .review-card-icon { width: 28px; height: 28px; }
 .review-card-actions { display: grid; gap: 10px; margin-top: 10px; }
@@ -3111,7 +3115,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .picture-gone[hidden] { display: none; }
 @media (pointer: coarse) {
   .review-card-buttons .button { min-height: 44px; }
-  .review-card-open, .review-card-links .link-button, .review-file .link-button { display: inline-flex; align-items: center; min-height: 44px; }
+  .review-card-open, .review-card-ran-open, .review-card-links .link-button, .review-file .link-button { display: inline-flex; align-items: center; min-height: 44px; }
 }
 .review-range { display: flex; gap: 4px; padding: 3px; border-radius: 999px; background: var(--surface-secondary); }
 .review-range-option { flex: 1; min-height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: none; color: var(--text-secondary); font: inherit; font-size: 14px; line-height: 20px; font-weight: 500; cursor: pointer; }

@@ -24,6 +24,8 @@ export interface ReviewHost {
   changed(): Promise<void>;
   /** The card grew (its box for words opened): bring `element` above the floating message box, which covers the bottom of the chat on a phone. */
   reveal(element: HTMLElement): void;
+  /** The way into the commands the Run bar holds, when this card is the one of their request: the card's Ran line opens them. */
+  commands?(card: ReviewCardItem): (() => void) | undefined;
 }
 
 const clock = (at: number) => new Date(at).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
@@ -32,6 +34,12 @@ const count = (n: number, one: "reviewCommitsOne" | "reviewFilesOne" | "reviewLe
 export const reviewName = (card: ReviewCardItem) => card.repos[0]?.inside?.split("/").at(-1) ?? card.repos[0]?.folder ?? "";
 /** What makes the card draw again: its answer, or a change in what it says. */
 export const reviewCardKey = (card: ReviewCardItem) => JSON.stringify([card.entry, card.outcome, card.quiet ?? false, card.answer, card.commits, card.files, card.added, card.deleted, card.uncommitted, card.ran, card.seen ?? null]);
+
+const ranLines = new WeakMap<Element, () => void>();
+/** The Ran line of each review card in `scope` is drawn again where it stands when the commands the page holds are no longer, or now are, its request's: the card itself, which the person may be writing in, is not drawn again. */
+export function refreshReviewCards(scope: ParentNode) {
+  for (const root of scope.querySelectorAll(".review-card")) ranLines.get(root)?.();
+}
 
 const stateWord = (state: string, code?: number | null) => state === "failed" ? t("reviewStateFailed", { code: code ?? "?" }) : state === "stopped" ? t("reviewStateStopped") : state === "timedOut" ? t("reviewStateTimedOut") : t("reviewStateDone");
 
@@ -44,9 +52,16 @@ export function reviewCardItem(card: ReviewCardItem, host: ReviewHost): HTMLElem
   if (card.commits) lines.push(h("p", { className: "review-card-line", "data-testid": "review-card-numbers" },
     [count(card.commits, "reviewCommitsOne", "reviewCommits"), count(card.files, "reviewFilesOne", "reviewFiles"), t("reviewLines", { added: card.added, deleted: card.deleted })].join(" · ")));
   if (card.uncommitted) lines.push(h("p", { className: "review-card-line review-card-left", "data-testid": "review-card-left" }, count(card.uncommitted, "reviewLeftOne", "reviewLeft")));
+  // The Ran line is a button while the page holds this card's request's commands and text otherwise; it is drawn again in place when that changes (`refreshReviewCards`), never the whole card, which the person may be writing in.
+  let ranLine: HTMLElement | undefined;
+  const drawRan = () => {
+    const ran = `${count(card.ran.total, "reviewRanOne", "reviewRan")} · ${card.ran.failed ? t("reviewFailed", { n: card.ran.failed }) : t("reviewAllWorked")}`;
+    return host.commands?.(card)
+      ? h("button", { type: "button", className: "review-card-line review-card-ran-open", "data-testid": "review-card-ran", onclick: () => host.commands?.(card)?.() }, ran, icon("chevron", 14))
+      : h("p", { className: "review-card-line", "data-testid": "review-card-ran" }, ran);
+  };
   if (!quiet && card.ran.total) {
-    lines.push(h("p", { className: "review-card-line", "data-testid": "review-card-ran" },
-      `${count(card.ran.total, "reviewRanOne", "reviewRan")} · ${card.ran.failed ? t("reviewFailed", { n: card.ran.failed }) : t("reviewAllWorked")}`));
+    lines.push(ranLine = drawRan());
     if (card.ran.last) lines.push(h("p", { className: "review-card-line review-card-last", "data-testid": "review-card-last", "data-state": card.ran.last.state },
       t("reviewLast", { purpose: card.ran.last.purpose, state: stateWord(card.ran.last.state, card.ran.last.exitCode) })));
   }
@@ -61,6 +76,15 @@ export function reviewCardItem(card: ReviewCardItem, host: ReviewHost): HTMLElem
         !quiet && branch !== undefined ? h("p", { className: "review-card-branch", "data-testid": "review-card-branch" }, branch === null ? t("changesDetached") : t("reviewBranch", { branch })) : ""),
       ), ...lines, open);
 
+  if (ranLine) {
+    let drawn = ranLine;
+    ranLines.set(root, () => {
+      const next = drawRan();
+      if (next.tagName === drawn.tagName) return;
+      drawn.replaceWith(next);
+      drawn = next;
+    });
+  }
   if (quiet) return root;
   if (answer) {
     root.append(h("p", { className: "review-card-answer", "data-testid": "review-card-answer" },

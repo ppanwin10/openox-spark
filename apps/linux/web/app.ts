@@ -23,7 +23,7 @@ import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./brows
 import { openProductPanel } from "./product-panel";
 import { mountRunCard, type RunCard } from "./run-card";
 import { openChangesSheet } from "./changes-sheet";
-import { reviewCardItem, reviewCardKey, type ReviewCardItem, type ReviewHost } from "./review-card";
+import { refreshReviewCards, reviewCardItem, reviewCardKey, type ReviewCardItem, type ReviewHost } from "./review-card";
 let browserPanel: BrowserPanel | undefined, computerView: BrowserPanel | undefined;
 /** Decision 0103: the Run card below the chat's header, for the commands the agent runs. */
 let runCard: RunCard | undefined;
@@ -55,7 +55,8 @@ function mountChatBrowser(id: number, header: HTMLElement) {
 }
 function mountChatRunCard(id: number, header: HTMLElement) {
   runCard?.dispose();
-  runCard = mountRunCard(main!, header, id, { stop: () => void stop(), changes: runChangesOn() });
+  // Decision 0113: a review card's Ran line opens the commands only while they are its request's own; when that changes the line is drawn again in place (not the card: the person may be writing in it).
+  runCard = mountRunCard(main!, header, id, { stop: () => void stop(), changes: runChangesOn(), held: () => { if (reviewCardOn()) refreshReviewCards(document); } });
 }
 const richPill = () => museMode() && presenceMode() && !!state.settings?.features?.richPages && state.settings.features.browserJobs === true;
 let livePageCheck = false, busyChecked: number | null = null;
@@ -4725,7 +4726,7 @@ function renderConversation(initial = false) {
   const header = main?.querySelector<HTMLElement>(":scope > .conversation-header");
   if (!browserPanel && view && header && state.route.name === "chat" && state.settings?.features?.browserJobs === true) mountChatBrowser(view.summary.id, header);
   if ((!runCard || runCard.id !== view.summary.id) && view.summary.id !== PENDING && header && state.route.name === "chat" && runCardOn()) mountChatRunCard(view.summary.id, header);
-  browserPanel?.update(view); computerView?.update(view); runCard?.update(view); updatePresence(view);
+  browserPanel?.update(view); computerView?.update(view); runCard?.update(view, latestReviewAt(view)); updatePresence(view);
   // Once per busy period; later pages arrive through the "pages" event.
   if (!view?.busy) busyChecked = null;
   else if (busyChecked !== view.summary.id && !state.agent && museMode() && presenceMode() && state.settings?.features?.richPages && state.settings.features.browserJobs && !richPill()) {
@@ -5196,7 +5197,14 @@ const reviewCards: ReviewHost = {
   open: card => { openChangesSheet({ chat: shownId() as number, running: () => false, review: { entry: card.entry, comments: !card.quiet && !card.answer } }); },
   changed: async () => { await loadView().catch(() => {}); void loadConversations().catch(() => {}); },
   reveal: element => { if (appShell()) showAboveBox(element); else element.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" }); },
+  commands: card => { const bar = runCard; return bar?.owns(card.at) ? () => bar.openCommands(card.at) : undefined; },
 };
+/** Decision 0113: when the chat's newest review card was made, for the Run bar to step aside for the card of its own request; a quiet card is one line without a Ran line, and the bar stays beside it. */
+function latestReviewAt(view: View) {
+  if (!reviewCardOn()) return null;
+  const card = view.blocks.flatMap(block => block.kind.type === "agentContent" ? itemsOf(block) : []).flatMap(item => item.reviewCard ? [item.reviewCard] : []).at(-1);
+  return card && !card.quiet ? card.at : null;
+}
 
 /** Decision 0072: a quiet line where a skill was learned or updated from this chat, with Undo. */
 function skillNoteLine(note: SkillNoteItem) {

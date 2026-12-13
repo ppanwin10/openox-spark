@@ -10,7 +10,13 @@ interface Command {
   askedAt: number; startedAt?: number; lastOutputAt?: number; endedAt?: number; exitCode?: number | null; signal?: string; durationMs?: number; output: string; cut: boolean;
 }
 interface View { commands: Command[]; running: boolean; endedAt: number | null; now: number }
-export interface RunCard { /** The chat it draws for: a chat that is made by its first message gets a new card once it has its number. */ readonly id: number; update(view: { busy: boolean } | null): void; changed(chat: number): void; dispose(): void }
+export interface RunCard { /** The chat it draws for: a chat that is made by its first message gets a new card once it has its number. */ readonly id: number;
+  /** `review` is when the chat's newest review card was made, when the card is on (decision 0113): the bar steps aside for the card of its own request. */
+  update(view: { busy: boolean } | null, review?: number | null): void; changed(chat: number): void;
+  /** Decision 0113: whether a review card made at `at` is the one of the request whose commands the bar holds (it was made once that request had ended). */
+  owns(at: number): boolean;
+  /** Decision 0113: the Commands sheet, from the Ran line of the review card made at `at`: the Host is asked again first, because it drops a chat's commands (a restart, five newer chats) without a word, and a line that outlived them opens nothing. */
+  openCommands(at: number): void; dispose(): void }
 
 /** Five minutes without a word from a running command is a fact worth showing; whether it is stuck is the person's to judge. */
 const quietMs = 5 * 60_000, keepMs = 2 * 60_000, sheetRefreshMs = 2_000;
@@ -26,8 +32,11 @@ function minutes(ms: number) {
 /** In the sheet a command's time is shown to the second while it is short. */
 const duration = (ms: number) => ms < 60_000 ? t("runSeconds", { n: Math.max(0, Math.floor(ms / 1_000)) }) : minutes(ms);
 
-export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number, actions: { stop(): void; /** Decision 0108: the Changes sheet is on. */ changes?: boolean }): RunCard {
+export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number, actions: { stop(): void; /** Decision 0108: the Changes sheet is on. */ changes?: boolean; /** Decision 0113: which review card owns the commands changed, so that its Ran line is drawn again. */ held?(): void }): RunCard {
   let data: View | null = null, busy = false, disposed = false, unavailable = false, skew = 0, loading = false, again = false;
+  // Decision 0113: when the chat's newest review card was made, and the end of the request the bar last held, to tell when a card is the request's own.
+  let reviewAt: number | null = null, heldEnd: number | null | undefined;
+  const owns = (at: number) => !!data && data.endedAt !== null && at >= data.endedAt;
   // Decision 0108: how many files the commands' folders say changed, read when the commands' states change, and the sheet that lists them.
   let files = 0, signature = "", changesUnavailable = false, changesSheet: ChangesSheet | undefined, sheetChanges: HTMLButtonElement | undefined;
   let tick: ReturnType<typeof setInterval> | undefined, panel: ReturnType<typeof sheet> | undefined, panelTimer: ReturnType<typeof setInterval> | undefined;
@@ -82,6 +91,8 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
   /** The card is there while a command waits, queues or runs; while the request that ran them still works (the Host says it has not ended); and for two minutes after it ended. A later request in the chat does not bring it back. */
   function shown() {
     if (!data || !data.commands.length || unavailable) return false;
+    // Decision 0113: the card of this request is on the page and says what the bar says; the bar would only cover its heading.
+    if (reviewAt !== null && owns(reviewAt)) return false;
     if (data.commands.some(command => command.state === "waiting" || active(command.state))) return true;
     if (data.endedAt === null) return busy;
     return now() - data.endedAt < keepMs;
@@ -151,6 +162,8 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
       if (disposed) return;
       skew = next.now - Date.now();
       data = next;
+      // Decision 0113: a card's Ran line opens the commands only while they are its request's own, which changes when a request ends.
+      if (heldEnd !== next.endedAt) { heldEnd = next.endedAt; actions.held?.(); }
       // Decision 0108: the files are read again when a command is asked for, starts or ends, not for each line it prints.
       const states = next.commands.map(command => `${command.id}:${command.state}`).join(",");
       if (actions.changes && !changesUnavailable && next.commands.length && states !== signature) { signature = states; void loadChanges(); changesSheet?.refresh(); }
@@ -242,10 +255,19 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
 
   const handle: RunCard = {
     id,
-    update(next) {
-      const was = busy;
+    update(next, review = null) {
+      const was = busy, had = reviewAt;
       busy = !!next?.busy;
-      if (was !== busy) { draw(); void load(); }
+      reviewAt = review;
+      if (was !== busy) { draw(); void load(); } else if (had !== reviewAt) draw();
+    },
+    owns,
+    openCommands(at) {
+      void api<View>(`/api/conversations/${id}/commands`).then(next => next.endedAt !== null && at >= next.endedAt, () => false).then(held => {
+        if (disposed) return;
+        // Not theirs any more: the page reads them again, which draws the line as text.
+        if (held) openSheet(); else void load();
+      });
     },
     changed(chat) { if (chat === id) void load(); },
     dispose() {

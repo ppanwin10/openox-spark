@@ -70,17 +70,21 @@ async function world(f: Fixture) {
   const answered = await f.until(() => view(f, chat), value => !value.busy && model.requests.length === 1 && value.blocks.some((block: any) => block.kind.type === "agentContent"));
   expect(answered.busy).toBe(false);
   const log = f.host.commands!, reader = f.host.folderChanges!;
-  const request = async (number: number, work: () => Promise<void>, options: { outcome?: { outcome: string; stopped?: true }; exitCode?: number } = {}) => {
+  /** A request's command has begun and its work is not done: `finish` does the work and ends it, and the card is tried for as it ends, as the Host does. */
+  const start = async (number: number) => {
     const id = `request-${number}`;
     const handle = log.ask(chat, id, { purpose: "Run the test", folder: "Project", folderId: "Project", folderPath, inside: "clock", command: "node test.js" });
     await reader.mark(chat, id, { id: "Project", place: folderPath, cwd: "clock" });
     handle.started();
-    await work();
-    handle.ended({ exitCode: options.exitCode ?? 0, durationMs: 900, truncated: false, output: "PASS\n" });
-    log.requestEnded(chat, id);
-    await (f.host as unknown as { reviewCard(chat: number, outcome: { outcome: string; stopped?: true }, request: string): Promise<unknown> }).reviewCard(chat, options.outcome ?? { outcome: "completed" }, id);
+    return async (work: () => Promise<void>, options: { outcome?: { outcome: string; stopped?: true }; exitCode?: number } = {}) => {
+      await work();
+      handle.ended({ exitCode: options.exitCode ?? 0, durationMs: 900, truncated: false, output: "PASS\n" });
+      log.requestEnded(chat, id);
+      await (f.host as unknown as { reviewCard(chat: number, outcome: { outcome: string; stopped?: true }, request: string): Promise<unknown> }).reviewCard(chat, options.outcome ?? { outcome: "completed" }, id);
+    };
   };
-  return { chat, model, request };
+  const request = async (number: number, work: () => Promise<void>, options: { outcome?: { outcome: string; stopped?: true }; exitCode?: number } = {}) => (await start(number))(work, options);
+  return { chat, model, request, start };
 }
 const open = (f: Fixture, cookie: string, width: number, chat: number, options: { language?: "en" | "zh"; dark?: boolean; touch?: boolean } = {}) => f.open(cookie, width, { ...options, hash: `#/c/${chat}` });
 /** Everything in the card and the sheet is inside the screen. */
@@ -113,7 +117,7 @@ mac("RW-14 the card of a finished request says what changed, what is not committ
       expect(await page.getByTestId("review-card-left").innerText()).toBe("1 file not committed");
       expect(await page.getByTestId("review-card-ran").innerText()).toBe("Ran 1 command · all worked");
       expect(await page.getByTestId("review-card-last").innerText()).toBe("Last: Run the test · worked");
-      expect(await card.getByRole("button").allInnerTexts()).toEqual(["Review changes", "Approve", "Request changes", "Skip", "Add a comment", "Don't ask me to review"]);
+      expect(await card.getByRole("button").allInnerTexts()).toEqual(["Ran 1 command · all worked", "Review changes", "Approve", "Request changes", "Skip", "Add a comment", "Don't ask me to review"]);
       expect(await unnamed(page, "[data-testid=review-card]")).toEqual([]);
       expect(await fits(page)).toBe(true);
       // The card is in the chat after what the agent said, and the Run card's own button is not the only way in: the card has its own.
@@ -127,11 +131,11 @@ mac("RW-14 the card of a finished request says what changed, what is not committ
       expect(await phone.getByTestId("review-card-numbers").innerText()).toBe("2 次提交 · 2 个文件 · +5 −0");
       expect(await phone.getByTestId("review-card-left").innerText()).toBe("1 个文件还没提交");
       expect(await phone.getByTestId("review-card-ran").innerText()).toBe("运行了 1 条命令 · 全部成功");
-      expect(await phone.getByTestId("review-card").getByRole("button").allInnerTexts()).toEqual(["查看更改", "通过", "要求修改", "跳过", "添加备注", "不再让我审阅"]);
+      expect(await phone.getByTestId("review-card").getByRole("button").allInnerTexts()).toEqual(["运行了 1 条命令 · 全部成功", "查看更改", "通过", "要求修改", "跳过", "添加备注", "不再让我审阅"]);
       expect(await unnamed(phone, "[data-testid=review-card]")).toEqual([]);
       expect(await fits(phone)).toBe(true);
       // What a thumb presses is at least 44 points tall.
-      for (const id of ["review-card-open", "review-card-approve", "review-card-changes", "review-card-skip", "review-card-comment-toggle", "review-card-stop-asking"]) {
+      for (const id of ["review-card-ran", "review-card-open", "review-card-approve", "review-card-changes", "review-card-skip", "review-card-comment-toggle", "review-card-stop-asking"]) {
         expect([id, Math.round((await phone.getByTestId(id).boundingBox())!.height)].join(":")).toMatch(/:(4[4-9]|[5-9]\d)$/);
       }
       await shot(phone, "review-card-asking-zh-390-dark");
@@ -901,6 +905,144 @@ mac("AQ-06b with OPENOX_CODING_ASK off the question card is today's (no roomy cl
       }, { HOME: repo.home, ...one.gates });
     } finally { await cleanUp(repo.home); }
   }
+}, 300_000);
+
+// Decision 0113 (RW-19, the Run bar steps aside; found by the fifth real-model trial): for the two minutes the bar lingers after a request ends, it covered the card's heading and numbers on a phone.
+mac("RW-19 the Run bar steps aside when the card of its own request is on the page and the card's Ran line opens the commands; a request with no card, or one that still runs, keeps its bar, and an older card's Ran line is text", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request, start } = await world(f);
+      await request(1, () => clockWork(repo));
+      const phone = await open(f, f.phone, 390, chat, { touch: true });
+      const bar = phone.getByTestId("run-card"), cards = phone.getByTestId("review-card"), ran = phone.getByTestId("review-card-ran");
+      await cards.first().waitFor({ state: "visible", timeout: 20_000 });
+      // The request ended a moment ago, so its bar would show for two minutes: with its card on the page it is gone.
+      await bar.waitFor({ state: "hidden", timeout: 10_000 });
+      expect(await ran.first().evaluate(node => node.tagName)).toBe("BUTTON");
+      expect(await ran.first().innerText()).toBe("Ran 1 command · all worked");
+      expect(await unnamed(phone, "[data-testid=review-card]")).toEqual([]);
+      expect(await fits(phone)).toBe(true);
+      // The Ran line is the way into the commands (the bar was the only one, and for two minutes).
+      await ran.first().click();
+      await phone.getByTestId("run-sheet").waitFor({ state: "visible", timeout: 10_000 });
+      expect(await phone.getByTestId("run-command-line").allInnerTexts()).toEqual(["node test.js"]);
+      await phone.getByTestId("run-sheet-close").click();
+      await phone.getByTestId("run-sheet").waitFor({ state: "hidden", timeout: 10_000 });
+      await shot(phone, "rw-19-bar-aside-en-390");
+      // A later request that changed nothing has no card of its own: its bar shows, and the older card's line is text again (its commands are not the ones held).
+      await repo.git("add", "-A"); await repo.git("commit", "-q", "-m", "Show the third line");
+      await request(2, async () => {});
+      await bar.waitFor({ state: "visible", timeout: 10_000 });
+      await phone.waitForFunction(() => document.querySelector("[data-testid=review-card-ran]")?.tagName === "P", null, { timeout: 10_000 });
+      await Bun.sleep(1_500);
+      expect(await cardsOf(f, chat)).toHaveLength(1);
+      expect(await cards.count()).toBe(1);
+      // One that still works keeps its bar, with the older card as it was.
+      const finish = await start(3);
+      await bar.waitFor({ state: "visible", timeout: 10_000 });
+      await phone.waitForFunction(() => document.querySelector("[data-testid=run-card]")?.getAttribute("data-state") === "running", null, { timeout: 10_000 });
+      expect(await ran.first().evaluate(node => node.tagName)).toBe("P");
+      // It ends with a card of its own: the bar steps aside again, and only the newest card's line opens the commands.
+      await finish(() => moreWork(repo));
+      await cards.nth(1).waitFor({ state: "visible", timeout: 20_000 });
+      await bar.waitFor({ state: "hidden", timeout: 10_000 });
+      await phone.waitForFunction(() => document.querySelectorAll("[data-testid=review-card-ran]")[1]?.tagName === "BUTTON", null, { timeout: 10_000 });
+      expect(await ran.evaluateAll(nodes => nodes.map(node => node.tagName))).toEqual(["P", "BUTTON"]);
+      await shot(phone, "rw-19-second-card-en-390");
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 300_000);
+
+// Decision 0113 (RW-19c): a quiet card (the person's setting is Allow) is one line with no Ran line; the bar stays beside it, as it was.
+mac("RW-19c a quiet card has no Ran line and the Run bar stays beside it", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      expect((await f.api("/api/permissions", "PUT", { scope: "action", id: "ox.code.review", policy: "allow" })).status).toBe(200);
+      await request(1, () => clockWork(repo));
+      const phone = await open(f, f.phone, 390, chat, { touch: true });
+      const card = phone.getByTestId("review-card");
+      await card.waitFor({ state: "visible", timeout: 20_000 });
+      expect(await card.getAttribute("data-state")).toBe("quiet");
+      await phone.getByTestId("run-card").waitFor({ state: "visible", timeout: 10_000 });
+      await Bun.sleep(1_500);
+      expect(await phone.getByTestId("run-card").isVisible()).toBe(true);
+      expect(await card.getByTestId("review-card-ran").count()).toBe(0);
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 300_000);
+
+// Decision 0113 (RW-19d, found by the code review of the bar): a card the person is writing in is not drawn again when the next request starts and its Ran line turns to text; what they typed, the open box and the card itself stay.
+mac("RW-19d an unanswered card with its note box open keeps the box, the words and the element when the next request starts, and its Ran line turns to text", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request, start } = await world(f);
+      await request(1, () => clockWork(repo));
+      const phone = await open(f, f.phone, 390, chat, { touch: true });
+      const card = phone.getByTestId("review-card"), ran = phone.getByTestId("review-card-ran"), area = phone.getByTestId("review-card-comment");
+      await card.first().waitFor({ state: "visible", timeout: 20_000 });
+      await phone.waitForFunction(() => document.querySelector("[data-testid=review-card-ran]")?.tagName === "BUTTON", null, { timeout: 10_000 });
+      await phone.getByTestId("review-card-comment-toggle").click();
+      await area.fill("The seconds should show too");
+      await card.first().evaluate(node => { node.setAttribute("data-kept-element", "yes"); });
+      // The next request asks its first command: the older card's commands are not the held ones any more. (It changes nothing, so it has no card of its own.)
+      await repo.git("add", "-A"); await repo.git("commit", "-q", "-m", "Show the third line");
+      const finish = await start(2);
+      await phone.waitForFunction(() => document.querySelector("[data-testid=run-card]")?.getAttribute("data-state") === "running", null, { timeout: 10_000 });
+      await phone.waitForFunction(() => document.querySelector("[data-testid=review-card-ran]")?.tagName === "P", null, { timeout: 10_000 });
+      expect(await card.first().getAttribute("data-kept-element")).toBe("yes");
+      expect(await area.isVisible()).toBe(true);
+      expect(await area.inputValue()).toBe("The seconds should show too");
+      // And when it ends the person can still send what they wrote.
+      await finish(async () => {});
+      await Bun.sleep(1_000);
+      expect(await card.first().getAttribute("data-kept-element")).toBe("yes");
+      expect(await area.inputValue()).toBe("The seconds should show too");
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 300_000);
+
+// Decision 0113 (RW-19e, found by the code review of the bar): the Host keeps the commands of a chat's latest request in memory and tells nobody when it lets them go (a restart, five newer chats); a Ran line that outlived them opens nothing and turns to text.
+mac("RW-19e a Ran line whose commands the Host has dropped without a word opens no empty sheet and turns to text", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      const phone = await open(f, f.phone, 390, chat, { touch: true });
+      const ran = phone.getByTestId("review-card-ran");
+      await ran.first().waitFor({ state: "visible", timeout: 20_000 });
+      await phone.waitForFunction(() => document.querySelector("[data-testid=review-card-ran]")?.tagName === "BUTTON", null, { timeout: 10_000 });
+      f.host.commands!.forget(chat);
+      await ran.first().click();
+      await phone.waitForFunction(() => document.querySelector("[data-testid=review-card-ran]")?.tagName === "P", null, { timeout: 10_000 });
+      await Bun.sleep(1_000);
+      expect(await phone.getByTestId("run-sheet").count()).toBe(0);
+      expect(await ran.first().innerText()).toBe("Ran 1 command · all worked");
+      expect(await fits(phone)).toBe(true);
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 300_000);
+
+// Decision 0113 (RW-19b): with the card's gate off the bar is as it was, whatever cards the chat holds from when it was on.
+mac("RW-19b with OPENOX_REVIEW_CARD off the Run bar stays for its two minutes beside a card the page does not show, and nothing on the page opens the commands from a card", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request } = await world(f);
+      await request(1, () => clockWork(repo));
+      expect(await cardsOf(f, chat)).toHaveLength(1);
+      const phone = await open(f, f.phone, 390, chat, { touch: true });
+      await phone.getByTestId("run-card").waitFor({ state: "visible", timeout: 20_000 });
+      await Bun.sleep(1_500);
+      expect(await phone.getByTestId("run-card").isVisible()).toBe(true);
+      expect(await phone.getByTestId("review-card").count()).toBe(0);
+      expect(await phone.getByTestId("review-card-ran").count()).toBe(0);
+    }, { HOME: repo.home, ...on, OPENOX_REVIEW_CARD: "0" });
+  } finally { await cleanUp(repo.home); }
 }, 300_000);
 
 // Decision 0113 §5 (CAP-07, OPENOX_CODE_CAPTURE): the pictures the Host took of the page the agent wrote come back on the card of the request that took them.
