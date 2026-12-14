@@ -3001,6 +3001,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 /* The sheet is a side panel from 700 points: the chat makes room for it, and the card stays in the middle of what is left. */
 @media (min-width: 700px) { body:has(> .dialog.run-sheet[open]) .main { --run-card-shift: 200px; } }
 .run-sheet-list { display: flex; flex-direction: column; gap: 22px; }
+.dialog .run-sheet-note { margin: 0 0 16px; font-size: 13px; line-height: 18px; }
 .run-command { min-width: 0; }
 .dialog .run-command-purpose { margin: 0 0 2px; font-size: 16px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
 .dialog .run-command-where { margin: 0 0 8px; font-size: 13px; line-height: 18px; color: var(--text-secondary); overflow-wrap: anywhere; }

@@ -353,3 +353,84 @@ test("RN-P6 a command that failed while the request still works on is said quiet
     model.release();
   }, on);
 }, 240_000);
+
+// Decision 0113 (RN-P7, the counts): with the review card on, the bar says how many commands the request ran and the sheet says that it lists the last twenty; with it off, both are as they were.
+const review = { ...on, OPENOX_RUN_CHANGES: "1", OPENOX_CHANGES_COMMITTED: "1", OPENOX_REVIEW_CARD: "1" };
+const ran = (ask: (command: string, purpose?: string) => ReturnType<CommandLog["ask"]>, from: number, to: number) => {
+  for (let i = from; i <= to; i++) { const command = ask(`echo ${i}`, `Step ${i}`); command.started(); command.ended({ ...finish, durationMs: 5, output: `${i}\n` }); }
+};
+const openSheet = async (page: Page) => {
+  await page.getByTestId("run-card-open").click();
+  const sheet = page.getByTestId("run-sheet");
+  await sheet.waitFor({ state: "visible" });
+  return sheet;
+};
+test("RN-P7 the bar says the request's number and the sheet says it lists the last twenty, with the review card on and off; Mac 1280 English light and phone 390 Chinese dark", async () => {
+  await fixture(async f => {
+    const { chat, log, model, ask } = await world(f);
+    ran(ask, 1, 3);
+    const page = await open(f, f.mac, 1280, chat);
+    expect(await said(page, "3 commands")).toBe("Done · 3 commands");
+    const sheet = await openSheet(page);
+    const note = sheet.getByTestId("run-sheet-note");
+    // Three commands are all the Host holds: nothing to say about the rest.
+    expect(await sheet.getByTestId("run-command").count()).toBe(3);
+    expect(await note.isVisible()).toBe(false);
+    // Twenty more: twenty-three in all, and the Host holds the last twenty.
+    ran(ask, 4, 23);
+    expect(await said(page, "23 commands")).toBe("Done · 23 commands");
+    await page.waitForFunction(() => document.querySelectorAll("[data-testid=run-command]").length === 20, null, { timeout: 15_000 });
+    expect(await note.isVisible()).toBe(true);
+    expect(await note.innerText()).toBe("Showing the last 20 of 23 commands");
+    // Clear of the first command's heading: the dialog's own rule for paragraphs must not take the margin away.
+    expect(await note.evaluate(node => getComputedStyle(node).marginBottom)).toBe("16px");
+    expect(await sheet.getByTestId("run-command-line").first().innerText()).toBe("echo 4");
+    expect(await sheet.getByTestId("run-command-line").last().innerText()).toBe("echo 23");
+    // The review card is made from the same number.
+    expect(log.summary(chat, "request-1").total).toBe(23);
+    await shot(page, "run-sheet-last-twenty-en-1280");
+    model.release();
+  }, review);
+  // With the review card off the bar and the sheet are as they were: what the Host holds.
+  await fixture(async f => {
+    const { chat, model, ask } = await world(f);
+    ran(ask, 1, 23);
+    const page = await open(f, f.mac, 1280, chat);
+    expect(await said(page, "commands")).toBe("Done · 20 commands");
+    const sheet = await openSheet(page);
+    expect(await sheet.getByTestId("run-command").count()).toBe(20);
+    expect(await sheet.getByTestId("run-sheet-note").isVisible()).toBe(false);
+    model.release();
+  }, on);
+  // A Host that does not say how many commands the request ran (an older one, answering a page that was already open): the bar says what the Host holds, and the sheet has no line.
+  await fixture(async f => {
+    const { chat, model, ask } = await world(f);
+    ran(ask, 1, 23);
+    const page = await open(f, f.mac, 1280, chat);
+    await said(page, "23 commands");
+    await page.route("**/api/conversations/*/commands", async route => {
+      const body = await (await route.fetch()).json();
+      delete body.total;
+      await route.fulfill({ json: body });
+    });
+    ran(ask, 24, 24);
+    expect(await said(page, "20 commands")).toBe("Done · 20 commands");
+    const sheet = await openSheet(page);
+    expect(await sheet.getByTestId("run-command").count()).toBe(20);
+    expect(await sheet.getByTestId("run-sheet-note").isVisible()).toBe(false);
+    model.release();
+  }, review);
+  // A phone in Chinese and dark: the same words in the page's own language, inside the screen.
+  await fixture(async f => {
+    const { chat, model, ask } = await world(f);
+    ran(ask, 1, 23);
+    const page = await open(f, f.phone, 390, chat, { language: "zh", dark: true, touch: true });
+    expect(await said(page, "23 条命令")).toBe("已完成 · 23 条命令");
+    const sheet = await openSheet(page);
+    await page.waitForFunction(() => document.querySelectorAll("[data-testid=run-command]").length === 20, null, { timeout: 15_000 });
+    expect(await sheet.getByTestId("run-sheet-note").innerText()).toBe("共 23 条命令，这里是最近的 20 条");
+    expect(await fits(page)).toBe(true);
+    await shot(page, "run-sheet-last-twenty-zh-dark-390");
+    model.release();
+  }, review);
+}, 240_000);

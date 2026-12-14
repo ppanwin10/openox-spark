@@ -9,7 +9,7 @@ interface Command {
   id: string; purpose: string; folder: string; inside?: string; command: string; state: State;
   askedAt: number; startedAt?: number; lastOutputAt?: number; endedAt?: number; exitCode?: number | null; signal?: string; durationMs?: number; output: string; cut: boolean;
 }
-interface View { commands: Command[]; running: boolean; endedAt: number | null; now: number }
+interface View { commands: Command[]; running: boolean; endedAt: number | null; now: number; /** Decision 0113: how many commands the request ran; the Host holds only the last twenty of them. An older Host does not say. */ total?: number }
 export interface RunCard { /** The chat it draws for: a chat that is made by its first message gets a new card once it has its number. */ readonly id: number;
   /** `review` is when the chat's newest review card was made, when the card is on (decision 0113): the bar steps aside for the card of its own request. */
   update(view: { busy: boolean } | null, review?: number | null): void; changed(chat: number): void;
@@ -32,11 +32,14 @@ function minutes(ms: number) {
 /** In the sheet a command's time is shown to the second while it is short. */
 const duration = (ms: number) => ms < 60_000 ? t("runSeconds", { n: Math.max(0, Math.floor(ms / 1_000)) }) : minutes(ms);
 
-export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number, actions: { stop(): void; /** Decision 0108: the Changes sheet is on. */ changes?: boolean; /** Decision 0113: which review card owns the commands changed, so that its Ran line is drawn again. */ held?(): void }): RunCard {
+export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number, actions: { stop(): void; /** Decision 0108: the Changes sheet is on. */ changes?: boolean; /** Decision 0113: which review card owns the commands changed, so that its Ran line is drawn again. */ held?(): void;
+  /** Decision 0113: the review card is on, so the bar says how many commands the request ran and the sheet says that it lists the last of them. */ review?(): boolean }): RunCard {
   let data: View | null = null, busy = false, disposed = false, unavailable = false, skew = 0, loading = false, again = false;
   // Decision 0113: when the chat's newest review card was made, and the end of the request the bar last held, to tell when a card is the request's own.
   let reviewAt: number | null = null, heldEnd: number | null | undefined;
   const owns = (at: number) => !!data && data.endedAt !== null && at >= data.endedAt;
+  // Decision 0113: how many commands the request ran, as the Host says it (it holds only the last twenty); with the review card off, or from a Host that does not say, what the Host holds.
+  const ranCount = () => !data ? 0 : actions.review?.() ? Math.max(data.total ?? 0, data.commands.length) : data.commands.length;
   // Decision 0108: how many files the commands' folders say changed, read when the commands' states change, and the sheet that lists them.
   let files = 0, signature = "", changesUnavailable = false, changesSheet: ChangesSheet | undefined, sheetChanges: HTMLButtonElement | undefined;
   let tick: ReturnType<typeof setInterval> | undefined, panel: ReturnType<typeof sheet> | undefined, panelTimer: ReturnType<typeof setInterval> | undefined;
@@ -111,7 +114,7 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
     root.toggleAttribute("data-quiet", !!quietFor(latest));
     const heading = t("runCardTitle", { folder: latest.folder });
     if (title.textContent !== heading) title.textContent = heading;
-    const text = continuing ? lastWord(latest) : stateText(latest, data.commands.length);
+    const text = continuing ? lastWord(latest) : stateText(latest, ranCount());
     if (chip.textContent !== text) chip.textContent = text;
     if (purpose.textContent !== latest.purpose) purpose.textContent = latest.purpose;
     purpose.hidden = !latest.purpose;
@@ -178,7 +181,7 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
 
   /** The sheet: each command, newest last, with its line and its output; blocks are kept between draws so that a scrolled output and a selection stay as they are. */
   const blocks = new Map<string, { block: HTMLElement; where: HTMLElement; line: HTMLElement; state: HTMLElement; output: HTMLElement; cut: HTMLElement; copy: HTMLButtonElement; purpose: HTMLElement; text: string }>();
-  let list: HTMLElement | undefined;
+  let list: HTMLElement | undefined, note: HTMLElement | undefined;
 
   function block(command: Command) {
     let found = blocks.get(command.id);
@@ -204,6 +207,13 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
 
   function drawSheet() {
     if (!panel || !list || !data) return;
+    // Decision 0113: the sheet says what it lists when the request ran more commands than the Host holds.
+    if (note) {
+      const total = ranCount(), more = total > data.commands.length;
+      note.hidden = !more;
+      const words = more ? t("runSheetLast", { shown: data.commands.length, total }) : "";
+      if (note.textContent !== words) note.textContent = words;
+    }
     const at = now();
     const ids = new Set(data.commands.map(command => command.id));
     for (const [key, held] of blocks) if (!ids.has(key)) { held.block.remove(); blocks.delete(key); }
@@ -239,13 +249,14 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
 
   function openSheet() {
     if (panel || disposed) return;
-    const opened = sheet({ testID: "run-sheet", className: "product-panel run-sheet", label: t("runSheetTitle"), onClose: () => { sheetChanges = undefined; clearInterval(panelTimer); panelTimer = undefined; panel = undefined; list = undefined; blocks.clear(); } });
+    const opened = sheet({ testID: "run-sheet", className: "product-panel run-sheet", label: t("runSheetTitle"), onClose: () => { sheetChanges = undefined; clearInterval(panelTimer); panelTimer = undefined; panel = undefined; list = undefined; note = undefined; blocks.clear(); } });
     panel = opened;
     list = h("div", { className: "run-sheet-list", "data-testid": "run-sheet-list" });
+    note = h("p", { className: "run-sheet-note", hidden: true, "data-testid": "run-sheet-note" });
     const close = h("button", { type: "button", className: "icon-button", "aria-label": t("runSheetClose"), "data-testid": "run-sheet-close", onclick: () => opened.close() }, icon("close", 18));
     opened.dialog.replaceChildren(
       h("div", { className: "product-panel-head" }, h("h2", { className: "product-panel-heading" }, t("runSheetTitle")), sheetChanges = h("button", { type: "button", className: "button secondary small", hidden: files <= 0, "data-testid": "run-sheet-changes", onclick: () => openChanges() }, t("changesTitle")) as HTMLButtonElement, close),
-      h("div", { className: "product-panel-body run-sheet-body" }, list));
+      h("div", { className: "product-panel-body run-sheet-body" }, note, list));
     drawSheet();
     close.focus();
     // While a command works its output is read again every two seconds; the Host's changes arrive sooner.

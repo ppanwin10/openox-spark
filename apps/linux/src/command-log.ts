@@ -8,8 +8,8 @@ export interface CommandEntry {
   /** The end of what it printed, at most the runner's 32 KB, as text; `cut` says that the start was left out. */
   output: string; cut: boolean;
 }
-/** `now` is the Host's clock when it answered, so that a screen with a different clock still counts minutes from the Host's own times. */
-export interface CommandsView { commands: CommandEntry[]; running: boolean; endedAt: number | null; now: number }
+/** `now` is the Host's clock when it answered, so that a screen with a different clock still counts minutes from the Host's own times. `total` (decision 0113) is how many commands the latest request ran: more than `commands` once it ran more than the Host keeps. */
+export interface CommandsView { commands: CommandEntry[]; running: boolean; endedAt: number | null; now: number; total: number }
 export interface CommandAsk { purpose: string; folder: string; folderId: string;
   /** Decision 0108: where that share's folder was then, so that a share taken away and another folder shared under the same id is not taken for it. */ folderPath: string; inside?: string; command: string }
 export interface CommandEnd { exitCode: number | null; signal?: string; stopped?: boolean; timedOut?: boolean; durationMs: number; output: string; truncated: boolean }
@@ -108,7 +108,7 @@ export class CommandLog {
 
   list(chat: number): CommandsView {
     const state = this.chats.get(chat);
-    if (!state) return { commands: [], running: false, endedAt: null, now: this.now() };
+    if (!state) return { commands: [], running: false, endedAt: null, now: this.now(), total: 0 };
     const commands = state.held.map(held => {
       if (!held.text) {
         const { output, truncated } = tail(held.chunks, held.total);
@@ -116,7 +116,7 @@ export class CommandLog {
       }
       return { ...held.entry, output: held.text.output, cut: held.text.cut };
     });
-    return { commands, running: commands.some(entry => entry.state === "running" || entry.state === "queued"), endedAt: state.endedAt, now: this.now() };
+    return { commands, running: commands.some(entry => entry.state === "running" || entry.state === "queued"), endedAt: state.endedAt, now: this.now(), total: state.count };
   }
 
   /** Decision 0113: what the request's commands came to, for the review card: how many were asked for, how many failed or timed out, and the last one. Nothing for a request that is no longer the chat's latest. */

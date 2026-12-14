@@ -84,7 +84,7 @@ async function world(f: Fixture) {
     };
   };
   const request = async (number: number, work: () => Promise<void>, options: { outcome?: { outcome: string; stopped?: true }; exitCode?: number } = {}) => (await start(number))(work, options);
-  return { chat, model, request, start };
+  return { chat, model, request, start, folderPath };
 }
 const open = (f: Fixture, cookie: string, width: number, chat: number, options: { language?: "en" | "zh"; dark?: boolean; touch?: boolean } = {}) => f.open(cookie, width, { ...options, hash: `#/c/${chat}` });
 /** Everything in the card and the sheet is inside the screen. */
@@ -175,6 +175,49 @@ mac("RW-04 on the page: a request that did not finish, one the person stopped, a
       expect(await fits(phone)).toBe(true);
       await phone.getByTestId("review-card").nth(2).scrollIntoViewIfNeeded();
       await shot(phone, "review-card-outcomes-zh-390-dark");
+    }, { HOME: repo.home, ...on });
+  } finally { await cleanUp(repo.home); }
+}, 240_000);
+
+// Decision 0113 (RW-20, a failure on the way): a failure that came along the way is said so when the last command worked; one the request ended on, or a last command that was stopped, says "failed" as before.
+mac("RW-20 the Ran line says a failure came along the way when the last command worked, and says plainly that commands failed when the request ended on one or was stopped; Mac 1280 English and phone 390 Chinese dark", async () => {
+  const repo = await homeWithClock();
+  try {
+    await fixture(async f => {
+      const { chat, request, folderPath } = await world(f);
+      const log = f.host.commands!;
+      /** More commands of the request, each ended as the test says: an exit code, or stopped by the person. */
+      const more = (number: number, ends: ({ exitCode: number } | { stopped: true })[]) => {
+        for (const end of ends) {
+          const handle = log.ask(chat, `request-${number}`, { purpose: "Run the test", folder: "Project", folderId: "Project", folderPath, inside: "clock", command: "node test.js" });
+          handle.started();
+          handle.ended({ exitCode: "exitCode" in end ? end.exitCode : null, ...("stopped" in end ? { stopped: true } : {}), durationMs: 5, truncated: false, output: "" });
+        }
+      };
+      const commit = async (text: string, message: string) => { await repo.write("clock.js", text); await repo.git("add", "-A"); await repo.git("commit", "-q", "-m", message); };
+      // Two commands fail and the last one works; two fail and the last one fails too; one fails and the last is stopped; nothing fails.
+      await request(1, async () => { await clockWork(repo); more(1, [{ exitCode: 1 }, { exitCode: 2 }, { exitCode: 0 }]); });
+      await request(2, async () => { await moreWork(repo); more(2, [{ exitCode: 1 }, { exitCode: 3 }]); });
+      await request(3, async () => { await commit("line one\nline two\nline three\nline four\nline five\n", "Show the hours"); more(3, [{ exitCode: 1 }, { stopped: true }]); });
+      await request(4, async () => { await commit("line one\nline two\nline three\nline four\nline five\nline six\n", "Show the days"); });
+      const page = await open(f, f.mac, 1280, chat);
+      const cards = page.getByTestId("review-card");
+      await cards.nth(3).waitFor({ state: "visible", timeout: 20_000 });
+      expect(await cards.getByTestId("review-card-ran").allInnerTexts()).toEqual(["Ran 4 commands · 2 failed along the way", "Ran 3 commands · 2 failed", "Ran 3 commands · 1 failed", "Ran 1 command · all worked"]);
+      expect(await cards.first().getByTestId("review-card-last").innerText()).toBe("Last: Run the test · worked");
+      // Red is for a request that ended on a failure: the last line of the second card only.
+      const colour = (index: number) => cards.nth(index).getByTestId("review-card-last").evaluate(node => getComputedStyle(node).color);
+      expect([await colour(0), await colour(2)]).not.toContain("rgb(196, 37, 27)");
+      expect(await colour(1)).toBe("rgb(196, 37, 27)");
+      expect(await fits(page)).toBe(true);
+      await cards.first().scrollIntoViewIfNeeded();
+      await shot(page, "review-card-failed-along-the-way-en-1280");
+      const phone = await open(f, f.phone, 390, chat, { language: "zh", dark: true, touch: true });
+      await phone.getByTestId("review-card").nth(3).waitFor({ state: "visible", timeout: 20_000 });
+      expect(await phone.getByTestId("review-card").getByTestId("review-card-ran").allInnerTexts()).toEqual(["运行了 4 条命令 · 中途失败 2 条", "运行了 3 条命令 · 2 条失败", "运行了 3 条命令 · 1 条失败", "运行了 1 条命令 · 全部成功"]);
+      expect(await fits(phone)).toBe(true);
+      await phone.getByTestId("review-card").first().scrollIntoViewIfNeeded();
+      await shot(phone, "review-card-failed-along-the-way-zh-390-dark");
     }, { HOME: repo.home, ...on });
   } finally { await cleanUp(repo.home); }
 }, 240_000);

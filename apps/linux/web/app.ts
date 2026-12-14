@@ -56,7 +56,7 @@ function mountChatBrowser(id: number, header: HTMLElement) {
 function mountChatRunCard(id: number, header: HTMLElement) {
   runCard?.dispose();
   // Decision 0113: a review card's Ran line opens the commands only while they are its request's own; when that changes the line is drawn again in place (not the card: the person may be writing in it).
-  runCard = mountRunCard(main!, header, id, { stop: () => void stop(), changes: runChangesOn(), held: () => { if (reviewCardOn()) refreshReviewCards(document); } });
+  runCard = mountRunCard(main!, header, id, { stop: () => void stop(), changes: runChangesOn(), held: () => { if (reviewCardOn()) refreshReviewCards(document); }, review: reviewCardOn });
 }
 const richPill = () => museMode() && presenceMode() && !!state.settings?.features?.richPages && state.settings.features.browserJobs === true;
 let livePageCheck = false, busyChecked: number | null = null;

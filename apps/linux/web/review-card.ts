@@ -68,7 +68,9 @@ export function reviewCardItem(card: ReviewCardItem, host: ReviewHost): HTMLElem
   // The Ran line is a button while the page holds this card's request's commands and text otherwise; it is drawn again in place when that changes (`refreshReviewCards`), never the whole card, which the person may be writing in.
   let ranLine: HTMLElement | undefined;
   const drawRan = () => {
-    const ran = `${count(card.ran.total, "reviewRanOne", "reviewRan")} · ${card.ran.failed ? t("reviewFailed", { n: card.ran.failed }) : t("reviewAllWorked")}`;
+    // Decision 0113: a failure on the way is not said like one the request ended on (0112 section 3): when the last command worked, the count says that it came along the way.
+    const failed = card.ran.failed ? t(card.ran.last?.state === "done" ? "reviewFailedAlong" : "reviewFailed", { n: card.ran.failed }) : t("reviewAllWorked");
+    const ran = `${count(card.ran.total, "reviewRanOne", "reviewRan")} · ${failed}`;
     return host.commands?.(card)
       ? h("button", { type: "button", className: "review-card-line review-card-ran-open", "data-testid": "review-card-ran", onclick: () => host.commands?.(card)?.() }, ran, icon("chevron", 14))
       : h("p", { className: "review-card-line", "data-testid": "review-card-ran" }, ran);

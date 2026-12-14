@@ -417,3 +417,29 @@ test("RN-11 the log's own rules: a chat with a live command is not let go, a rep
   log.clear();
   expect(log.size).toBe(0);
 }, 30_000);
+
+// Decision 0113 (RN-12, the counts): the store says how many commands the request ran, beyond the twenty it keeps, so that the Run bar and the review card can say the same number.
+test("RN-12 the store counts what the request ran beyond the twenty it keeps, leaves out a command that never ran, starts again for the next request, and says what the review card is made from", () => {
+  const log = new CommandLog(() => {}, () => 1_000_000);
+  const end = { exitCode: 0, durationMs: 1, output: "", truncated: false };
+  const run = (chat: number, request: string, command: string, result: Partial<typeof end> = {}) => {
+    const handle = log.ask(chat, request, { purpose: "p", folder: "F", command });
+    handle.started();
+    handle.ended({ ...end, ...result });
+  };
+  expect(log.list(1).total).toBe(0);
+  for (let i = 1; i <= 25; i++) run(1, "r1", `echo ${i}`, i % 5 === 0 ? { exitCode: 1 } : {});
+  const view = log.list(1);
+  expect(view.commands).toHaveLength(20);
+  expect(view.total).toBe(25);
+  // The review card is made from the same figure, so the bar and the card say one number.
+  expect(log.summary(1, "r1")).toMatchObject({ total: 25, failed: 5 });
+  // A command that never ran (its card was denied) is not one the request ran.
+  log.ask(1, "r1", { purpose: "p", folder: "F", command: "x" }).dropped();
+  expect(log.list(1).total).toBe(25);
+  // The next request starts again, and another chat has its own.
+  run(2, "r1", "echo other");
+  log.ask(1, "r2", { purpose: "p", folder: "F", command: "echo new" });
+  expect(log.list(1).total).toBe(1);
+  expect(log.list(2).total).toBe(1);
+});
