@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 import { OxError, type FunctionCall } from "@openox/agent/linux";
 import type { VMContext, VMFactory } from "./context";
-import { offlineLaunch } from "./offline-browser";
+import { holdExternalLaunches, offlineLaunch } from "./offline-browser";
 import { profilePath } from "./web/attach";
 import { fileToolsEnabled, renderOfflineEnabled } from "../config";
 
@@ -68,11 +68,13 @@ async function officeOnce(call: FunctionCall, scratch: string, input: string, ta
   return files;
 }
 
-/** Offline Chromium: renders HTML with scripts but no network, then prints or screenshots it. With OPENOX_RENDER_OFFLINE (decision 0116) the browser also holds every connection it opens by itself, as the capture browser does. */
+/** Offline Chromium: renders HTML with scripts but no network, then prints or screenshots it. With OPENOX_RENDER_OFFLINE (decision 0116) the browser also holds every connection it opens by itself and the programs a page could start, as the capture browser does. */
 export async function render(html: string, kind: "pdf" | "png" | "jpg", svg = false) {
-  const browser = await chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: false, ...renderOfflineEnabled() ? offlineLaunch() : {} });
+  const held = renderOfflineEnabled();
+  const browser = await chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: false, ...held ? offlineLaunch() : {} });
   try {
-    const context = await browser.newContext({ viewport: { width: svg ? 1000 : 1200, height: 800 }, deviceScaleFactor: kind === "pdf" ? 1 : 2, javaScriptEnabled: true, serviceWorkers: "block", offline: true });
+    if (held) await holdExternalLaunches(browser);
+    const context = await browser.newContext({ viewport: { width: svg ? 1000 : 1200, height: 800 }, deviceScaleFactor: kind === "pdf" ? 1 : 2, javaScriptEnabled: true, serviceWorkers: "block", offline: true, ...held ? { acceptDownloads: false } : {} });
     await context.route("**/*", route => /^(data|blob|about):/.test(route.request().url()) ? route.continue() : route.abort());
     const tab = await context.newPage();
     await tab.setContent(html, { waitUntil: "load", timeout: 30_000 });

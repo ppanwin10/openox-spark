@@ -330,6 +330,26 @@ test("CAP-04e the browser looks up no host name: one a page puts in a WebRTC ser
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 120_000);
 
+test("CAP-04f a page cannot make the computer start another program or speak: a script's navigation to a scheme is refused for want of a user gesture (the browser lets one such launch pass without it, and the Host spends that one first, so the picture's notes say so), speech is not in the page, a frame or a window, and on macOS the browser runs in its sandbox", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "ox-launch-")));
+  try {
+    // The scheme is one that no program registers, so that nothing can start on any computer, whatever the browser decides. The navigation comes after the page has loaded (one during the load holds the load event for the time limit).
+    await writeFile(join(root, "index.html"), page(`<p id="out">waiting</p><script>window.addEventListener("load", () => setTimeout(() => { location.href = "ox-test-scheme:probe"; }, 100));`
+      + ` const frame = document.createElement("iframe"); document.body.append(frame); const popup = window.open("about:blank");`
+      + ` const speech = [window, frame.contentWindow, popup].filter(one => one && typeof one.speechSynthesis !== "undefined").length;`
+      + ` document.getElementById("out").textContent = "speech in " + speech;</script>`, ""));
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures/capture-dns-probe.ts"), root, "index.html"], { env: { ...process.env, DEBUG: "pw:browser" }, stdout: "pipe", stderr: "pipe" });
+    const timer = setTimeout(() => child.kill(), 100_000);
+    let out: string, err: string;
+    try { [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]); } finally { clearTimeout(timer); }
+    const result = JSON.parse(out.trim().split("\n").at(-1)!) as { text: string; notes: string[] };
+    expect(result.text).toContain("speech in 0");
+    expect(result.notes.some(line => /Not allowed to launch 'ox-test-scheme:probe' because a user gesture is required/.test(line))).toBe(true);
+    expect(result.notes.some(line => /Failed to launch/.test(line))).toBe(false);
+    if (process.platform === "darwin") expect(err).not.toContain("--no-sandbox");
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 120_000);
+
 test("CAP-05 a page that never finishes, at once or after it loads, is stopped at the limit and its browser is closed; more than twelve steps and a very large viewport are refused; one chat's pictures take turns and all are taken, and of four chats at once two are told to wait", async () => {
   await capturing(async world => {
     await world.write("Project/loop/index.html", page(`<script>while (true) {}</script>`, ``));

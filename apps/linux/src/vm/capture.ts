@@ -4,7 +4,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import { OxError } from "@openox/agent/linux";
 import { pictureLimit } from "./capture-marks";
-import { offlineLaunch } from "./offline-browser";
+import { holdExternalLaunches, offlineLaunch } from "./offline-browser";
 
 /**
  * Decision 0113 §5 (OPENOX_CODE_CAPTURE): a page of a shared folder run in the Host's own headless Chromium, offline, and photographed. No `file:` address is used and no server is
@@ -114,7 +114,7 @@ export async function capturePage(options: { root: string; page: string; width: 
   const started = Date.now(), deadline = started + totalMs();
   // Nothing the page does reaches the network: a request the page makes is answered or refused here, and every connection the browser opens itself (a navigation, a window, a frame, a form, a preconnect, WebRTC) is held
   // by the rules in offline-browser.ts, which the Host's other page-running browser (ox.fs.convert's, decision 0116) takes too.
-  const browser = await chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: false, ...offlineLaunch() }).catch(() => {
+  const browser = await chromium.launch({ channel: "chromium", headless: true, ...offlineLaunch() }).catch(() => {
     throw new OxError("unavailable", "This computer's browser can't be started, so no picture could be taken.", "Tell the user the picture could not be taken; do not draw one instead.");
   });
   running += 1;
@@ -126,6 +126,7 @@ export async function capturePage(options: { root: string; page: string; width: 
   // Stopped while the browser was starting: the listener above would not hear it.
   if (options.signal.aborted) stop();
   try {
+    await holdExternalLaunches(browser);
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, javaScriptEnabled: true, serviceWorkers: "block", offline: true, acceptDownloads: false });
     let served = 0;
     await context.route("**/*", async route => {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { render } from "../../../../../apps/linux/src/vm/file-tools";
@@ -21,7 +21,7 @@ const withGate = async <T,>(on: boolean, work: () => Promise<T>) => {
 const sizeOf = (png: Uint8Array) => { const view = new DataView(png.buffer, png.byteOffset, png.byteLength); return { width: view.getUint32(16), height: view.getUint32(20) }; };
 const ascii = (bytes: Uint8Array, from: number, to: number) => String.fromCharCode(...bytes.slice(from, to));
 
-/** A listener for connections and one for datagrams on loopback and, when this computer has one, on its own network address (a WebRTC server there is asked over UDP and TCP; the browser does not send to loopback over UDP). */
+/** A listener for connections and one for datagrams on loopback and, when this computer has one, on its own network address (a browser whose context is online sends STUN and TURN over UDP to either; one whose context is offline sends none). */
 async function listening() {
   const opened: string[] = [], requests: string[] = [], datagrams: string[] = [];
   const lan = Object.values(networkInterfaces()).flat().find(info => info?.family === "IPv4" && !info.internal)?.address;
@@ -29,19 +29,26 @@ async function listening() {
     open(socket: { remoteAddress: string }) { opened.push(String(socket.remoteAddress)); },
     data(socket: { end(): void }, data: Uint8Array) { requests.push(new TextDecoder().decode(data).split("\r\n")[0] ?? ""); socket.end(); },
     close() {}, error() {} };
-  const first = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: connection });
   const hosts = ["127.0.0.1", ...lan ? [lan] : []];
-  const listeners = [first, ...lan ? [Bun.listen({ hostname: lan, port: first.port, socket: connection })] : []];
-  const sockets = await Promise.all(hosts.map(hostname => Bun.udpSocket({ hostname, port: first.port, socket: { data(_socket, data, port, address) { datagrams.push(`${data.byteLength} bytes from ${address}:${port}`); } } })));
-  return {
-    at: hosts.map(host => `${host}:${first.port}`),
-    hits: () => ({ opened: [...opened], requests: [...requests], datagrams: [...datagrams] }),
-    reset() { opened.length = 0; requests.length = 0; datagrams.length = 0; },
-    stop() { for (const listener of listeners) listener.stop(true); for (const socket of sockets) socket.close(); } };
+  const listeners: { stop(force?: boolean): void }[] = [], sockets: { close(): void }[] = [];
+  const stop = () => { for (const listener of listeners) listener.stop(true); for (const socket of sockets) socket.close(); };
+  try {
+    const first = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: connection });
+    listeners.push(first);
+    if (lan) listeners.push(Bun.listen({ hostname: lan, port: first.port, socket: connection }));
+    for (const hostname of hosts) sockets.push(await Bun.udpSocket({ hostname, port: first.port, socket: { data(_socket, data, port, address) { datagrams.push(`${data.byteLength} bytes from ${address}:${port}`); } } }));
+    return {
+      at: hosts.map(host => `${host}:${first.port}`),
+      hits: () => ({ opened: [...opened], requests: [...requests], datagrams: [...datagrams] }),
+      reset() { opened.length = 0; requests.length = 0; datagrams.length = 0; },
+      stop };
+  } catch (error) { stop(); throw error; }
 }
 
-/** Everything a page can make the browser do by itself, at the listeners' addresses: a preconnected, a prefetched and a prerendered link, a frame, a speculation rule, a ping, a window, a beacon, an event stream and WebRTC
- * servers (TURN over TCP and UDP, and STUN). The script then waits two seconds, which is long enough for the browser to act on all of it, and makes the page taller as its last line: a picture of the taller size says the script ran to the end. */
+/** What a page can ask of the browser by itself, at the listeners' addresses: a preconnected, a prefetched and a prerendered link, a frame, a speculation rule, a ping, a window, a beacon, an event stream and WebRTC servers (TURN
+ * over TCP and UDP, and STUN). Measured with the gate off: a prerendered link (two connections and `GET /prerender` twice), a frame, a window, a speculation rule (loopback only) and a TURN server over TCP make the browser connect;
+ * the preconnect, the prefetch, the ping, the beacon and the event stream make no connection in this browser, and stay as a guard in case that changes. The script then waits two seconds, which is long enough for the browser to act on
+ * all of it, and makes the page taller as its last line: a picture of the taller size says the script ran to the end. */
 const probes = (at: string[]) => `<!doctype html><html><body>`
   + at.map(address => `<link rel="preconnect" href="http://${address}"><link rel="prefetch" href="http://${address}/prefetch"><link rel="prerender" href="http://${address}/prerender"><iframe src="http://${address}/frame"></iframe>`).join("")
   + `<script type="speculationrules">${JSON.stringify({ prefetch: [{ source: "list", urls: at.map(address => `http://${address}/speculated`) }], prerender: [{ source: "list", urls: at.map(address => `http://${address}/prerendered`) }] })}</script>`
@@ -57,38 +64,71 @@ const tall = 4800;
 test("RO-01 with OPENOX_RENDER_OFFLINE the browser opens no connection by itself, whatever a page asks of it, and its script runs to the end; without the gate the same page reaches the listeners", async () => {
   const world = await listening();
   try {
-    // The gate on: nothing reaches a listener on loopback or on the network address, over TCP or UDP, and the page's last line took effect.
+    // The gate on: nothing reaches a listener on loopback or on the network address, and the page's last line took effect. (No datagram can reach one either way from this browser, whose context is offline: RO-05 is the guard for UDP.)
     const sealed = await withGate(true, () => render(probes(world.at), "png"));
     expect(sizeOf(sealed).height).toBe(tall);
     expect(world.hits()).toEqual({ opened: [], requests: [], datagrams: [] });
-    // The gate off, as before: the browser connects (the probe can see the gap, so the line above means something).
+    // The gate off, as before: the browser connects, and it asks for the prerendered page (the probe can see the gap, so the line above means something).
     world.reset();
     const open = await withGate(false, () => render(probes(world.at), "png"));
     expect(sizeOf(open).height).toBe(tall);
     expect(world.hits().opened.length).toBeGreaterThan(0);
+    expect(world.hits().requests.some(line => line.startsWith("GET /prerender"))).toBe(true);
   } finally { world.stop(); }
 }, 120_000);
 
-test("RO-02 with OPENOX_RENDER_OFFLINE the browser looks up no host name: one a page puts in a WebRTC server (here localhost, which needs no network to resolve) is refused by the browser's own resolver rule; without the gate it resolves", async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "ox-render-dns-")));
+test("RO-01b a page that moves itself to an address (a refresh, a form, a link, a script, a download link) makes no connection either; without the gate each does", async () => {
+  const world = await listening();
   try {
-    await writeFile(join(root, "index.html"), `<!doctype html><html><body><p id="out">waiting</p><script>const peer = new RTCPeerConnection({ iceServers: [{ urls: "turn:localhost:3478?transport=tcp", username: "u", credential: "c" }] });`
-      + ` peer.createDataChannel("x"); peer.createOffer().then(offer => peer.setLocalDescription(offer)); const until = Date.now() + 1500; while (Date.now() < until) {}`
-      + ` document.getElementById("out").textContent = "probe ran"; document.documentElement.style.height = "2400px";</script></body></html>`);
-    // In a process of its own with the browser's lines on stderr: without the rule the name resolves and the browser says nothing; with it, the browser says it did not resolve the name (error -105).
-    const probe = async (on: boolean) => {
-      const child = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures/render-dns-probe.ts"), join(root, "index.html")],
-        { env: { ...process.env, DEBUG: "pw:browser", [gate]: on ? "1" : "" }, stdout: "pipe", stderr: "pipe" });
+    const there = world.at[0]!;
+    const pages: Record<string, string> = {
+      refresh: `<meta http-equiv="refresh" content="0;url=http://${there}/refresh"><p>moving</p>`,
+      form: `<form id="f" action="http://${there}/form" method="post"><input name="a" value="1"></form><script>setTimeout(() => document.getElementById("f").submit(), 100);</script>`,
+      link: `<a id="go" href="http://${there}/link">go</a><script>document.getElementById("go").click();</script>`,
+      script: `<script>location.href = "http://${there}/script";</script>`,
+      download: `<a id="file" href="http://${there}/file" download="x.txt">file</a><script>document.getElementById("file").click();</script>`,
+    };
+    for (const [name, html] of Object.entries(pages)) {
+      world.reset();
+      const sealed = await withGate(true, () => render(`<!doctype html><html><body>${html}</body></html>`, "png"));
+      expect([name, ascii(sealed, 1, 4)]).toEqual([name, "PNG"]);
+      expect([name, world.hits()]).toEqual([name, { opened: [], requests: [], datagrams: [] }]);
+      // The same page without the gate does connect: each probe can see what it is about.
+      world.reset();
+      await withGate(false, () => render(`<!doctype html><html><body>${html}</body></html>`, "png"));
+      expect([name, world.hits().opened.length > 0]).toEqual([name, true]);
+    }
+  } finally { world.stop(); }
+}, 120_000);
+
+/** One render of a page in a process of its own, with the browser's own lines on stderr, the gate on or off as asked: what the process printed and what the browser said. */
+async function inChild(html: string, on: boolean) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "ox-render-child-")));
+  try {
+    await writeFile(join(root, "index.html"), html);
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures/render-dns-probe.ts"), join(root, "index.html")],
+      { env: { ...process.env, DEBUG: "pw:browser", [gate]: on ? "1" : "" }, stdout: "pipe", stderr: "pipe" });
+    const timer = setTimeout(() => child.kill(), 100_000);
+    try {
       const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
       return { out, err };
-    };
-    const sealed = await probe(true);
-    expect(sealed.out).toContain(`"height":${tall}`);
-    expect(sealed.err).toMatch(/Failed to resolve address for localhost\., errorcode: -105/);
-    const open = await probe(false);
-    expect(open.out).toContain(`"height":${tall}`);
-    expect(open.err).not.toMatch(/Failed to resolve address for localhost/);
+    } finally { clearTimeout(timer); }
   } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+test("RO-02 with OPENOX_RENDER_OFFLINE the browser looks up no host name: one a page puts in a WebRTC server (localhost, which needs no network to resolve, and names under .local, which a rule that did not name them would send out as multicast DNS) is refused by the browser's own resolver rule; without the gate localhost resolves", async () => {
+  const servers = [{ urls: "turn:localhost:3478?transport=tcp" }, { urls: "turn:x.local:3478?transport=tcp" }, { urls: "turns:y.local:5349?transport=tcp" }].map(server => ({ ...server, username: "u", credential: "c" }));
+  const page = `<!doctype html><html><body><p id="out">waiting</p><script>const peer = new RTCPeerConnection({ iceServers: ${JSON.stringify(servers)} });`
+    + ` peer.createDataChannel("x"); peer.createOffer().then(offer => peer.setLocalDescription(offer)); const until = Date.now() + 1500; while (Date.now() < until) {}`
+    + ` document.getElementById("out").textContent = "probe ran"; document.documentElement.style.height = "2400px";</script></body></html>`;
+  // With the browser's lines on stderr: without the rule the name resolves and the browser says nothing; with it, the browser says it did not resolve the name (error -105). A name under .local is the case the rule's own wording
+  // decides: a token the browser does not know as "not found" leaves it to multicast DNS, which sends the name out in UDP on the local network (and the browser says nothing of it).
+  const sealed = await inChild(page, true);
+  expect(sealed.out).toContain(`"height":${tall}`);
+  for (const name of ["localhost", "x.local", "y.local"]) expect([name, new RegExp(`Failed to resolve address for ${name.replace(".", "\\.")}\\., errorcode: -105`).test(sealed.err)]).toEqual([name, true]);
+  const open = await inChild(page, false);
+  expect(open.out).toContain(`"height":${tall}`);
+  expect(open.err).not.toMatch(/Failed to resolve address for localhost/);
 }, 120_000);
 
 test("RO-03 a Markdown-like page, an HTML page, an SVG and a table still convert to valid PDF, PNG and JPG files with the gate on, and the pictures are the size they are with it off", async () => {
@@ -142,18 +182,18 @@ test("RO-04 through the real tool, ox.fs.convert of a page with the probes makes
   } finally { world.stop(); }
 }, 300_000);
 
-test("RO-05 the shared launch options leave a browser no UDP of its own, without the context being offline (which already stops it: a browser whose context is online sends STUN and TURN over UDP, past a dead proxy); with the proxy alone it does", async () => {
+test("RO-05 the shared launch options leave a browser no UDP of its own, without the context being offline (which already stops it: a browser whose context is online sends STUN and TURN over UDP, past a dead proxy); with the proxy alone it does, and an offline context with the proxy alone sends none", async () => {
   const world = await listening();
   try {
     // The WebRTC rule is what holds UDP when the context is online: a dead proxy does not (TCP goes to it, UDP does not), and neither does the resolver rule.
     const held = offlineLaunch();
-    const variants = { held, loose: { proxy: held.proxy, args: [] as string[] } };
+    const variants = { held: { options: held, offline: false }, loose: { options: { proxy: held.proxy, args: [] as string[] }, offline: false }, "offline, proxy only": { options: { proxy: held.proxy, args: [] as string[] }, offline: true } };
     const sent: Record<string, number> = {};
-    for (const [name, options] of Object.entries(variants)) {
+    for (const [name, { options, offline }] of Object.entries(variants)) {
       world.reset();
       const browser = await chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: false, ...options });
       try {
-        const tab = await (await browser.newContext()).newPage();
+        const tab = await (await browser.newContext({ offline })).newPage();
         await tab.setContent(`<script>(async () => {`
           + ` const peer = new RTCPeerConnection({ iceServers: ${JSON.stringify(world.at.flatMap(address => [{ urls: `stun:${address}` }, { urls: `turn:${address}?transport=udp`, username: "u", credential: "c" }]))} });`
           + ` peer.createDataChannel("x"); await peer.setLocalDescription(await peer.createOffer()); })();</script>`);
@@ -162,7 +202,54 @@ test("RO-05 the shared launch options leave a browser no UDP of its own, without
       sent[name] = world.hits().datagrams.length;
     }
     expect(sent.held).toBe(0);
-    // The probe can see UDP: with the proxy alone the same page's browser sends it.
+    // The probe can see UDP: with the proxy alone the same page's browser sends it, unless its context is offline, which is the other thing that holds it for both of the Host's page browsers.
     expect(sent.loose).toBeGreaterThan(0);
+    expect(sent["offline, proxy only"]).toBe(0);
   } finally { world.stop(); }
+}, 120_000);
+
+test("RO-06 with OPENOX_RENDER_OFFLINE a page cannot make the computer start another program or speak: a script's navigation to a scheme is refused for want of a user gesture (the browser lets one such launch pass without it, and the Host spends that one first), speech is not in the page, a frame or a window, and on macOS the browser runs in its sandbox; without the gate it tries the launch, has speech and runs without the sandbox", async () => {
+  // The scheme is one that no program registers, so that nothing can start on any computer, whatever the browser decides. The navigation comes after the page has loaded (one during the load holds the load event for the 30 second limit).
+  const page = `<!doctype html><html><body><p id="out">waiting</p><script>window.addEventListener("load", () => setTimeout(() => { location.href = "ox-test-scheme:probe"; }, 100));`
+    + ` const frame = document.createElement("iframe"); document.body.append(frame); const popup = window.open("about:blank");`
+    + ` const speech = [window, frame.contentWindow, popup].filter(one => one && typeof one.speechSynthesis !== "undefined").length;`
+    + ` const until = Date.now() + 1500; while (Date.now() < until) {}`
+    + ` document.getElementById("out").textContent = "speech in " + speech; document.documentElement.style.height = (2400 - speech * 400) + "px";</script></body></html>`;
+  const sealed = await inChild(page, true);
+  // The page's last line made the picture the tall size: the script ran to the end and found no speech engine in the page, the frame or the window.
+  expect(sealed.out).toContain(`"height":${tall}`);
+  expect(sealed.err).toMatch(/Not allowed to launch 'ox-test-scheme:probe' because a user gesture is required/);
+  expect(sealed.err).not.toMatch(/Failed to launch 'ox-test-scheme:probe'/);
+  if (process.platform === "darwin") expect(sealed.err).not.toContain("--no-sandbox");
+  // Each probe can see what it is about: without the gate the browser tries the launch (nothing registers the scheme, so nothing starts), the speech engine is there, and the browser runs without its sandbox.
+  const open = await inChild(page, false);
+  expect(Number(/"height":(\d+)/.exec(open.out)?.[1])).toBeLessThan(tall);
+  expect(open.err).toMatch(/Failed to launch 'ox-test-scheme:probe' because the scheme does not have a registered handler/);
+  expect(open.err).toContain("--no-sandbox");
+}, 120_000);
+
+/** The size of the biggest file the browser's downloads put in its temporary folder while `work` ran (the folder is removed when the browser closes, so it is watched while the browser runs). */
+async function largestDownload(work: () => Promise<unknown>) {
+  let most = 0;
+  const look = async () => {
+    for (const name of await readdir(tmpdir()).catch(() => [] as string[])) {
+      if (!name.startsWith("playwright-artifacts-")) continue;
+      for (const file of await readdir(join(tmpdir(), name)).catch(() => [] as string[])) {
+        const info = await stat(join(tmpdir(), name, file)).catch(() => undefined);
+        if (info?.isFile()) most = Math.max(most, info.size);
+      }
+    }
+  };
+  const timer = setInterval(() => void look(), 40);
+  try { await work(); } finally { clearInterval(timer); }
+  return most;
+}
+
+test("RO-07 with OPENOX_RENDER_OFFLINE a page that downloads a file (here a 24 MB one it makes itself) leaves nothing on disk; without the gate the browser keeps it until it closes", async () => {
+  const page = `<!doctype html><html><body><a id="file" download="big.bin">file</a><script>const blob = new Blob([new Uint8Array(24 * 1024 * 1024)]); const link = document.getElementById("file"); link.href = URL.createObjectURL(blob); link.click();</script></body></html>`;
+  const sealed = await largestDownload(() => withGate(true, () => render(page, "png")));
+  expect(sealed).toBeLessThan(20 * 1024 * 1024);
+  // The probe can see a download: the same page without the gate leaves the whole file in the browser's folder while it runs.
+  const open = await largestDownload(() => withGate(false, () => render(page, "png")));
+  expect(open).toBeGreaterThanOrEqual(24 * 1024 * 1024);
 }, 120_000);
