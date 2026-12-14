@@ -4623,7 +4623,7 @@ The rules (L1–L12, K1–K9, S1–S8, D1–D4, M1–M4, T1–T3) are in the bus
   - once the person moves the list up (a finger, wheel, trackpad, keys or the scroll bar), it's theirs until they're back at its very end, tap ↓ or send; nothing moves it under a finger;
   - ↓ goes to the newest message and follows it, even while a reply streams in;
   - the newest message settles above the box's border box.
-- **Toasts float** above the message box and tab bar. **The reconnecting pill** is centred on one line below the header.
+- **Toasts float** above the message box and tab bar. **The reconnecting pill** is centred on one line below the header. With Side chats open over the chat on a phone, it goes aside with the main column, off the drawer's tabs, and comes back to the middle when they close (AS-43/48, added 12-13).
 
 **Execution:**
 - **Chromium** (`app-shell.test.ts`, phone 390, English light and Chinese dark, screenshots reviewed):

@@ -1993,6 +1993,14 @@ test("App shell AS-43/48 the reconnecting pill's text is centred, and a toast fl
       });
       expect(layout).toEqual({ align: "center", centred: true, textCentred: true, oneLine: true, belowHeader: true });
       await shot(page, `as43-pill-${language}`);
+      // Side chats opened over the chat: the pill goes aside with the main column, off the drawer's tabs; closed again, it's back in the middle.
+      await openSidebar(page);
+      expect(await pill.evaluate(element => element.getBoundingClientRect().left >= document.querySelector(".app-sidebar")!.getBoundingClientRect().right - 1)).toBe(true);
+      await shot(page, `as43-pill-drawer-${language}`);
+      await page.keyboard.press("Escape");
+      await until(async () => await drawer(page) === "closed", "Esc to close the sidebar");
+      await settle(page);
+      expect(await pill.evaluate(element => { const rect = element.getBoundingClientRect(); return Math.abs(rect.left - (innerWidth - rect.right)) <= 1; })).toBe(true);
       await page.context().setOffline(false);
       await page.context().close();
     }

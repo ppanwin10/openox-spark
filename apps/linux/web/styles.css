@@ -3302,6 +3302,10 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-app-shell] .shell.app-shell[data-drawer="open"] > :is(.main, .muse-workbench, .app-header, .app-tabbar, .scrim) { transform: translateX(var(--app-drawer-w)); }
   :root[data-app-shell] .shell.app-shell[data-drawer="open"] > :is(.main, .muse-workbench) { border-radius: 30px; overflow: hidden;
     box-shadow: -18px 0 48px light-dark(rgba(24, 39, 75, 0.16), rgba(0, 0, 0, 0.6)); }
+  /* The connection pill goes aside with the main column when Side chats open over it, so it never sits on the drawer's tabs (`translate`, so its press and
+   * entrance stay its own). */
+  :root[data-app-shell] .connection-pill { transition: translate 0.42s var(--app-spring); }
+  :root[data-app-shell]:has(.shell.app-shell[data-drawer="open"]) .connection-pill { translate: var(--app-drawer-w) 0; }
   :root[data-app-shell] .shell.app-shell > .muse-agent { z-index: 45; }
   :root[data-app-shell] .shell.app-shell[data-context="space"] > .app-tabbar { display: none; }
   :root[data-app-shell][data-keyboard] .shell.app-shell > .app-tabbar { opacity: 0; pointer-events: none; transform: translateY(24px); }
