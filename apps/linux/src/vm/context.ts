@@ -65,6 +65,10 @@ export interface VMContext {
   /** Decision 0076: the person's answer to the card a chat waits on, as the chat's respond route gives it (decision 0105, step 3, 3c: one given on a device
    * without the Host). */
   answerCard?(request: Request, conversationId: number, promptId: string, response: PromptResponse): void;
+  /** Decision 0105 (step 3, 3d): a change a device made to a chat's title, pin, archive or recall without the Host, at its time, applied as `Host.applyChatChange`
+   * applies it (`key`, the change's hashed id). */
+  applyChatChange?(conversationId: number, key: string, at: number, change: { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean }):
+    Promise<{ result: "applied" | "merged" | "gone" | "refused"; reason?: string; item?: unknown }>;
   /** Decision 0084: a chat the agent starts, or a check made for a chat, starts as the chat it comes from is. */
   relayInherit?(from: number, to: number): void;
   /** Decision 0084: the chat a relay-written task runs in is relay work, and a check chat that is over no longer needs its mark. */

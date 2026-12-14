@@ -26,6 +26,7 @@ export { stableID } from "./transcript";
 export { contentRevision, reviewConflict, reviewInput } from "./review";
 export { memoryDifference, memoryParts, suggestionText, type MemoryAnswer } from "./memory-offline";
 export { answerableOffline, offlineAnswers, offlineApprovalAnswers, offlineApprovals, type CardAnswer, type OfflineCard } from "./cards-offline";
+export { chatFields, type ChatAnswer, type ChatField } from "./chat-edits";
 export { reviewAcceptSchema, reviewDraftSchema, reviewMemorySchema, reviewRevisionSchema, reviewSettingsSchema } from "./review-contracts";
 export type { ReviewCandidate, ReviewDraft, ReviewSource } from "./review-contracts";
 export { watchDraftSchema, watchPatchSchema, watchRevisionSchema, watchInput } from "./watches";

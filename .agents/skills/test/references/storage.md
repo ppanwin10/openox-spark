@@ -172,6 +172,20 @@ recorded) is kept by its hashed id in a version-1 session document of its own,
 the first time. The device keeps the answer in its sealed outbox like any other
 change; what the Host said of an answer it couldn't give is kept on the page only.
 
+A chat's title, pin, archive and recall changed on a device without the Host
+(3d, the same gate) are set field by field where the device's time is later than
+a person's last change to that field. Those times are kept per chat and field
+(`title`, `favorite`, `archived`, `recall`, in milliseconds) in a version-1
+session document of its own, `ox.chats.edits` (`changed`, by the chat's id, with
+no revision: a chat has none; and `applied`: hashed change ids, applied or merged,
+30 days and 10,000 at most), never in the chat's own records, which a build
+without this reads as before. With the gate the chat menus' own changes date the
+fields they change; the title the Host takes from a chat's first message, and the
+agent's own rename, date nothing, so a field nobody changed since the gate counts
+as never changed. Deleting a chat removes its entry. Without the gate nothing
+creates or dates it. The device keeps the change in its sealed outbox like any
+other.
+
 Version-1 private `ox.library` in that same Profile stores at most 500 named
 Space bindings/5,000 create receipts and 1,000 explicit audio-classification
 records/tombstones. It references original file-owner identities, not copied

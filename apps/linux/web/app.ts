@@ -81,7 +81,7 @@ import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFr
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
-import { cardKeeps, cardNotesShown, cardsChanged, editsOn, editsReady, editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater, showingChat } from "./offline-edits";
+import { cardKeeps, cardNotesShown, cardsKeptIn, chatAgain, chatsAgain, chatWaiting, editsOn, editsReady, editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater, showingChat } from "./offline-edits";
 import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
 import { checkCopiedFiles, copyFiles, copyReached, fillCopy } from "./offline-copy";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
@@ -753,7 +753,7 @@ async function loadSettings() {
   setCopyEnabled(keepCopy, [...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
   // Decision 0105 (step 3, 3a): to-dos and goals changed without the Host wait as operations, with the copy.
   setEditsEnabled(keepCopy && state.settings.features?.offlineEdits === true, { memory: state.settings.features?.offlineMemory === true,
-    cards: state.settings.features?.offlineCards === true, machine: state.settings.host.platform === "darwin" ? "mac" : "computer" });
+    cards: state.settings.features?.offlineCards === true, chats: state.settings.features?.offlineChats === true, machine: state.settings.host.platform === "darwin" ? "mac" : "computer" });
   // Decision 0105: chat views come without the messages list the page never reads; and the next start may open from the copy.
   setLighterViews(state.settings.features?.fastOpen === true);
   setFastOpenHint(keepCopy && state.settings.features?.fastOpen === true);
@@ -1685,8 +1685,20 @@ function redrawEditPages() {
   refreshGoals();
   refreshMuseMemory();
 }
-// Decision 0105 (step 3, 3c): the open chat is read again only when its cards answered here, or what was said of them, changed (not as the outbox loads).
-onEditsChanged(() => { drawConnection(); redrawEditPages(); if (state.route.name === "chat" && state.route.id !== null && cardsChanged(state.route.id)) scheduleView(); });
+// Decision 0105 (step 3, 3d): the chat list and the open chat show the changes waiting as they change, drawn again over the reads they came from. Nothing is
+// read, so neither a start nor going live reads more for them; and after Clear while the Host is away, an open chat's card waits again at once (3c).
+onEditsChanged(() => {
+  drawConnection(); redrawEditPages();
+  const rows = chatsAgain<Summary>(state.conversations);
+  if (rows) { state.conversations = rows; renderSidebarList(); }
+  const view = state.view, again = view && chatAgain<View>(view);
+  if (!view || !again) return;
+  const { pendingPrompt: _, ...rest } = view;
+  state.view = { ...rest, summary: again.summary, blocks: again.blocks, ...again.pendingPrompt ? { pendingPrompt: again.pendingPrompt } : {} };
+  viewRequested.set(state.view, viewRequested.get(view) ?? 0);
+  if (viewCache.get(view.summary.id) === view) viewCache.set(view.summary.id, state.view);
+  renderConversation();
+});
 /** Decision 0081 point 4: while the Host is away, photos and files added to a message are kept on this device, encrypted, and go with it once the Host is
  * back: each is uploaded once, then the message is sent. A kept file's path is "kept:" (a browser's) or "native:" (the app's), its id, then its name. */
 const keptPath = /^(?:kept|native):[^/]+\//;
@@ -2579,7 +2591,8 @@ function renderSidebarList() {
     let at: Element | null = list.firstElementChild;
     for (const item of sides) {
       const key = `conversation-${item.id}`, badge = counts.has(item.id) ? `n${counts.get(item.id)}` : item.unread ? "u" : "";
-      const from = chatFrom(item), signature = [chatTitle(item), item.id === current, item.busy, badge, shell && item.favorite, from, chatReview(item)].join("\u0000");
+      const from = chatFrom(item), waiting = shell && chatWaiting(item.id);
+      const signature = [chatTitle(item), item.id === current, item.busy, badge, shell && item.favorite, from, chatReview(item), waiting].join("\u0000");
       let entry = existing.get(key);
       existing.delete(key);
       if (!entry) {
@@ -2600,12 +2613,14 @@ function renderSidebarList() {
         if (title.textContent !== chatTitle(item)) title.textContent = chatTitle(item);
         const spinner = row.querySelector(":scope > .ox-loader");
         if (item.busy && !spinner) title.after(loader(12)); else if (!item.busy) spinner?.remove();
-        for (const old of row.querySelectorAll(":scope > .muse-chat-notice-count, :scope > .dot, :scope > .chat-pin, :scope > .chat-from, :scope > .chat-review")) old.remove();
+        for (const old of row.querySelectorAll(":scope > .muse-chat-notice-count, :scope > .dot, :scope > .chat-pin, :scope > .chat-from, :scope > .chat-review, :scope > .chat-waiting")) old.remove();
         if (from) row.append(h("span", { className: "chat-from", "data-testid": `chat-from-${item.id}` }, from));
         if (chatReview(item)) row.append(h("span", { className: "chat-review", "data-testid": `chat-review-${item.id}` }, t("reviewMark")));
         if (shell && item.favorite) row.append(h("span", { className: "chat-pin", role: "img", "aria-label": t("appPinned"), "data-testid": `chat-pinned-${item.id}` }, icon("pin", 14)));
         const mark = indicator(item.id, item.unread);
         if (mark) row.append(mark);
+        // Decision 0105 (step 3, 3d): changed here without the Host, its second line says so until the Host has it.
+        if (waiting) row.append(h("span", { className: "chat-waiting", "data-testid": `chat-waiting-${item.id}` }, t("editWaiting")));
         entry.querySelector<HTMLElement>(":scope > .app-row-more")?.setAttribute("aria-label", t("appRowOptions", { name: chatTitle(item) }));
       }
       if (entry !== at) list.insertBefore(entry, at); else at = at.nextElementSibling;
@@ -3171,10 +3186,10 @@ async function renameChat(id: number) {
   const current = state.conversations.find(item => item.id === id)?.title ?? "";
   const title = await ask({ title: t("appRenameChat"), input: { value: current, label: t("appChatTitle") }, confirm: t("save") });
   if (!title?.trim() || title.trim() === current) return;
-  await api(`/api/conversations/${id}`, { method: "PATCH", json: { title } }).then(() => { if (shownId() === id) void loadView(); scheduleList(); }, failed);
+  await api(`/api/conversations/${id}`, { method: "PATCH", json: { title }, waits: true }).then(() => { if (shownId() === id) void loadView(); scheduleList(); }, failed);
 }
 async function pinChat(id: number, favorite: boolean) {
-  await api(`/api/conversations/${id}`, { method: "PATCH", json: { favorite } }).then(() => scheduleList(), failed);
+  await api(`/api/conversations/${id}`, { method: "PATCH", json: { favorite }, waits: true }).then(() => scheduleList(), failed);
 }
 /** After archiving or deleting the chat that's open, Main chat opens; in the app shell an open sidebar stays open over it, as in Muse. */
 let keepDrawer = false;
@@ -3191,7 +3206,7 @@ function leftChat(id: number) {
 }
 async function archiveChat(id: number) {
   if (!await formDialog({ title: t("appArchiveTitle"), message: t("appArchiveBody"), confirm: t("appArchive"), testID: "dialog",
-    submit: async () => { await api(`/api/conversations/${id}`, { method: "PATCH", json: { archived: true } }); } })) return;
+    submit: async () => { await api(`/api/conversations/${id}`, { method: "PATCH", json: { archived: true }, waits: true }); } })) return;
   leftChat(id);
   toast(t("appArchived"));
 }
@@ -3204,15 +3219,15 @@ async function deleteSideChat(id: number) {
 }
 
 function promptContext(pending: boolean): PromptContext {
-  const host = state.settings?.host.id ?? "";
-  return { conversationId: state.route.name === "chat" ? state.route.id : null, pending, answered: () => scheduleView(), openPage: (id, handoff) => openViewer(id, handoff), isOpen: isPageOpen,
+  const host = state.settings?.host.id ?? "", chat = state.route.name === "chat" ? state.route.id : null;
+  return { conversationId: chat, pending, answered: () => scheduleView(), openPage: (id, handoff) => openViewer(id, handoff), isOpen: isPageOpen,
     ...desktopAvailable() ? { openDesktop: () => museHost.openDesktop(true), desktopLabel: t(computerPageAvailable() ? "computerOpen" : "desktopOpen") } : {},
     // Decision 0059: the unlock card's buttons.
     ...state.settings?.features?.macUnlock === true ? { unlockHere: () => unlockFromHere(macName() || host),
       saveUnlock: () => saveMacPassword(macName() || host).then(done => { if (done) { macUnlock = { saved: true, choice: "saved" }; scheduleView(0); } return done; }),
       unlockSaved: unlockState()?.saved === true } : {},
     // Decision 0105 (step 3, 3c): an answer that would wait on this device while the Host is away.
-    keeps: cardKeeps };
+    keeps: (kind, body) => cardKeeps(chat, kind, body) };
 }
 
 function sidebarButtons() {
@@ -4797,7 +4812,9 @@ function renderConversation(initial = false) {
     const content = JSON.stringify(kind);
     // Decision 0076: a card waiting across requests isn't redrawn as the chat starts and stops working (a redraw reloads its page preview, and WebKit then moves the list).
     const waitingCard = handoffs() && kind.type === "confirm" && !!(kind as PromptKind).promptId;
+    // Decision 0105 (step 3, 3c): a waiting card's answer can wait here only while the copy holds its chat, so the card is drawn again when that changes.
     const signature = content + (state.expanded.has(block.id) ? "+" : "") + (liveTrace ? "~" : "") + (kind.type === "confirm" ? String(pending) + (codingAskOn() ? ":roomy" : "") : "")
+      + (kind.type === "confirm" && (kind as PromptKind).promptId ? `:keeps:${cardsKeptIn(view.summary.id)}` : "")
       + (museMode() && !waitingCard ? `:actions:${view.messageActions?.revision ?? "unready"}:${view.busy}` : "")
       + (kind.type === "userText" ? `${editable}:${view.summary.id}` : "") + (kind.type === "thinking" ? `@${block.createdAt}` : "")
       // Decision 0058: a "locked" line shows the unlock choice only while it's open, so its block redraws when that changes.
@@ -5415,7 +5432,8 @@ function activity(block: Block, liveTrace = false) {
 function requestCard(block: Block, pending: boolean) {
   const kind = block.kind as Kind & PromptKind;
   // Decision 0105 (step 3, 3c): an option, or the person's own answer, waits on this device while the Host is away.
-  const keeps = (answer: string) => cardKeeps(kind, { answer }) ? "" : null, anyKeeps = kind.options.some(option => keeps(option) !== null) ? "" : null;
+  const chat = state.route.name === "chat" ? state.route.id : null;
+  const keeps = (answer: string) => cardKeeps(chat, kind, { answer }) ? "" : null, anyKeeps = kind.options.some(option => keeps(option) !== null) ? "" : null;
   const card = h("div", { className: `request-card${codingAskOn() ? " roomy" : ""}`, "data-testid": kind.promptId ? "pending-choice" : "resolved-choice",
     "data-keeps": kind.promptId ? anyKeeps : null }, h("p", { className: "request-prompt" }, hostText(kind.prompt)));
   if (kind.promptId && pending && state.route.name === "chat" && state.route.id !== null) {

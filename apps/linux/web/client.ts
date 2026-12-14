@@ -98,11 +98,14 @@ export const setLighterViews = (on: boolean) => { lighterViews = on; };
 const chatViewPath = /^\/api\/conversations\/\d+$/;
 
 /** Decision 0105 (step 3, 3a): a change made without the Host waits as an operation (offline-edits.ts): `capture` keeps one, answering what the page is
- * told, or nothing when it can't wait; `shown` applies those waiting to what a read answers; `clock` hears the Host's time with each of its answers. */
-type EditHooks = { capture(path: string, method: string, body: unknown): Promise<unknown>; shown(path: string, body: unknown): unknown; clock(host: number): void;
+ * told, or nothing when it can't wait; `shown` applies those waiting to what a read answers (3d: `live`, the Host's own answer, not one kept here given
+ * instead); `clock` hears the Host's time with each of its answers. */
+type EditHooks = { capture(path: string, method: string, body: unknown): Promise<unknown>; shown(path: string, body: unknown, live: boolean): unknown; clock(host: number): void;
   /** 3b: a change to what waits there goes there too (undefined: it doesn't). */ queued(path: string, method: string, body: unknown): Promise<unknown> };
 let edits: EditHooks | undefined;
 export function useEdits(hooks: EditHooks) { edits = hooks; }
+/** Decision 0105 (step 3, 3d): what the Host itself answered reads with (not what this page or device kept, given instead). */
+const answered = new WeakSet<object>();
 /** What this page or this device kept of a read, without asking the Host (decision 0105, 3a: a change made without it is compared with what was shown). */
 export async function keptRead<T>(path: string): Promise<T | undefined> {
   if (lastReads.has(path)) return recalled<T>(path);
@@ -124,7 +127,7 @@ export async function api<T>(path: string, init: APIInit = {}): Promise<T> {
     if (kept === undefined) throw error;
     return kept as T;
   }
-  return method === "GET" && edits ? edits.shown(path, body) as T : body;
+  return method === "GET" && edits ? edits.shown(path, body, typeof body === "object" && body !== null && answered.has(body)) as T : body;
 }
 async function reach<T>(path: string, init: APIInit): Promise<T> {
   const { json, probe, live, waits: _waits, ...rest } = init, method = (init.method ?? "GET").toUpperCase();
@@ -193,7 +196,7 @@ async function reach<T>(path: string, init: APIInit): Promise<T> {
   if (/^\/api\/conversations\/\d+$/.test(path) && (method === "GET" && response.status === 404 || method === "DELETE" && response.ok)) copy?.forget(path);
   if (!response.ok) throw new APIError(response.status, body.error ?? `${t("error")} (${response.status})`, typeof body.code === "string" ? body.code : undefined);
   if (keep) remember(path, body);
-  if (method === "GET") copy?.record(path, body, at, live === true);
+  if (method === "GET") { copy?.record(path, body, at, live === true); if (typeof body === "object" && body !== null) answered.add(body); }
   return body as T;
 }
 

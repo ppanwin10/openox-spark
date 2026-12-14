@@ -948,3 +948,140 @@ return await ox.schedule.create({ purpose: "Check back", name: "Check back here"
     });
   } finally { if (proactive === undefined) delete process.env.OPENOX_PROACTIVE_AGENT; else process.env.OPENOX_PROACTIVE_AGENT = proactive; }
 }, 120_000);
+
+// Decision 0105, step 3, slice 3d (OE-H20…OE-H22): a chat's title, pin, archive and recall changed on a device without the Host (`chat.update`, the chat's id
+// as its item, no revision). Each field is set where the device's time is later than a person's last change to it, kept per chat and field in a record of
+// its own (ox.chats.edits), which the chat menus' own changes date too; the title the Host takes from the first message is no person's.
+type ChatSummary = { id: number; title: string; favorite: boolean; archived?: true; recallOff?: true; mainChat?: true; model?: { provider: string; modelId: string } | null };
+const chatOf = async (api: Fixture["api"], chat: number) => ((await (await api(`/api/conversations/${chat}`)).json()) as { summary: ChatSummary }).summary;
+const chatChange = (chat: number, fields: Record<string, unknown>, at = Date.now()) => ({ id: crypto.randomUUID(), kind: "chat.update", item: String(chat), at, fields });
+const renamed = async (api: Fixture["api"], chat: number, title: string) => {
+  const response = await api(`/api/conversations/${chat}`, "PATCH", { title });
+  expect(response.status).toBe(200);
+  return await response.json() as ChatSummary;
+};
+const newChat = async (api: Fixture["api"]) => ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+const mainChat = async (api: Fixture["api"]) => ((await (await api("/api/conversations/main", "POST", {})).json()) as { id: number }).id;
+/** Whether devices heard of a change (the Host tells them of a chat's changes together, a moment after the first). */
+const heard = async (events: string[], from: number, type: string) => {
+  for (const deadline = Date.now() + 5_000; Date.now() < deadline && !events.slice(from).includes(type);) await Bun.sleep(20);
+  return events.slice(from).includes(type);
+};
+const said = async (api: Fixture["api"], chat: number, text: string) => {
+  expect((await api(`/api/conversations/${chat}/messages`, "POST", { text, requestId: crypto.randomUUID() })).status).toBe(202);
+  await untilView(api, chat, view => !view.busy && view.messages.at(-1)?.role === "assistant");
+};
+
+test("Offline edits OE-H20 (decision 0105, 3d) a chat's title, pin, archive and recall changed on a device without the Host are set as the chat menus set them, archiving moving its daily task to Main chat; each is dated with the device's time in a record of its own, never in the chat; devices hear of it; sent again (its answer lost) it's answered the same and nothing is set again", async () => {
+  await fixture(true, async ({ host, api, apply, events, stored }) => {
+    expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.offlineChats).toBe(true);
+    const chat = await cardChat(api), main = await mainChat(api);
+    // A daily task in the chat, approved at the Mac.
+    const card = await waitingOn(api, chat, `return await ox.schedule.create({ purpose: "Schedule", name: "Water the plants", frequency: "daily", hour: 8, minute: 0, conversation: "current", prompt: "Water the plants" });`);
+    expect((await api(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer: "Approve" })).status).toBe(200);
+    await untilView(api, chat, view => !view.busy);
+    const taskChat = async () => ((await (await api("/api/schedules")).json()) as { schedules: { name: string; conversationId: number | null }[] }).schedules
+      .find(schedule => schedule.name === "Water the plants")?.conversationId;
+    expect(await taskChat()).toBe(chat);
+    const at = await later(), before = events.length, change = chatChange(chat, { title: "Plants", favorite: true, archived: true, recall: false }, at);
+    const answer = await apply(change);
+    expect([answer.id, answer.result, answer.item]).toEqual([change.id, "applied", expect.objectContaining({ id: chat, title: "Plants", favorite: true, archived: true, recallOff: true })]);
+    const set = await chatOf(api, chat);
+    expect([set.title, set.favorite, set.archived, set.recallOff, await taskChat()]).toEqual(["Plants", true, true, true, main]);
+    expect(await heard(events, before, "conversation")).toBe(true);
+    expect(await host.profile.chatEdits.times(chat)).toEqual({ title: at, favorite: at, archived: at, recall: at });
+    // The times are in their own record only: the chat's own documents, as a build without this reads them, carry none.
+    expect([JSON.stringify(stored(["ox.chats.edits"])).includes(String(at)),
+      JSON.stringify(stored(["ox.conversation.metadata", "ox.conversation.presentation", "ox.conversation.favorite"])).includes(String(at))]).toEqual([true, false]);
+    // Its answer lost, the same change again after the Mac renamed the chat: answered as the first time; the Mac's title stays.
+    await renamed(api, chat, "Plants at home");
+    const again = await apply(change);
+    expect([again.result, (again.item as unknown as ChatSummary).title, (await chatOf(api, chat)).title]).toEqual(["applied", "Plants at home", "Plants at home"]);
+  });
+}, 60_000);
+
+test("Offline edits OE-H21 (decision 0105, 3d) each of a chat's fields takes the latest change a person made to it: a rename at the Mac after the device's time stays (merged) while the device's pin, which nobody changed, is set; of two devices' renames the later wins, whichever comes first; the title the Host takes from the first message is no person's, so a rename made on a device before it still wins", async () => {
+  await fixture(true, async ({ host, api, apply }) => {
+    const chat = await cardChat(api);
+    await said(api, chat, "Plan the Rome trip");
+    const away = await later();
+    await renamed(api, chat, "Rome in May");
+    // The chat menu's own change is dated, after the device's.
+    expect((await host.profile.chatEdits.times(chat)).title).toBeGreaterThan(away);
+    const merged = await apply(chatChange(chat, { title: "Rome", favorite: true }, away));
+    const now = await chatOf(api, chat);
+    expect([merged.result, now.title, now.favorite]).toEqual(["merged", "Rome in May", true]);
+    // Two devices: B renamed before A. A's title is kept whether A's change comes first (B's then merged) or B's does.
+    for (const first of ["A", "B"]) {
+      const b = await later(), a = await later();
+      const titleA = `Rome (A, ${first} first)`, fromA = chatChange(chat, { title: titleA }, a), fromB = chatChange(chat, { title: `Rome (B, ${first} first)` }, b);
+      const answers = first === "A" ? [await apply(fromA), await apply(fromB)] : [await apply(fromB), await apply(fromA)];
+      expect([answers.map(answer => answer.result), (await chatOf(api, chat)).title]).toEqual([first === "A" ? ["applied", "merged"] : ["applied", "applied"], titleA]);
+    }
+    // A chat renamed on a device before its first message reached the Host: the title taken from that message is no person's, so the rename wins.
+    const fresh = await newChat(api), renamedAway = await later();
+    await said(api, fresh, "Book the dentist");
+    expect((await chatOf(api, fresh)).title).toBe("Book the dentist");
+    const first = await apply(chatChange(fresh, { title: "Dentist" }, renamedAway));
+    expect([first.result, (await chatOf(api, fresh)).title]).toEqual(["applied", "Dentist"]);
+  });
+}, 60_000);
+
+test("Offline edits OE-H22 (decision 0105, 3d) a change to a chat deleted meanwhile, or replaced at the Mac by a message edited and run again, says it's gone (the chat that replaced it isn't changed); Main chat's archive, unarchiving, a temporary chat, a title blank or over 200 characters, a chat's model, and an archive whose daily task has no Main chat to move to (and no model to start one) are refused, and nothing changes; with the gate off there's no apply route, the settings don't offer it, and the chat menus' changes are dated nowhere", async () => {
+  await fixture(true, async ({ host, api, apply }) => {
+    const chat = await cardChat(api), main = await mainChat(api), gone = await newChat(api);
+    expect((await api(`/api/conversations/${gone}`, "DELETE")).status).toBe(200);
+    const toGone = chatChange(gone, { title: "Gone meanwhile" });
+    expect(await apply(toGone)).toEqual({ id: toGone.id, result: "gone" });
+    // A message edited and run again at the Mac makes a new chat in its place: the change isn't followed to it.
+    const replaced = await newChat(api);
+    await said(api, replaced, "Plan the Lisbon trip");
+    const entry = ((await (await api(`/api/conversations/${replaced}`)).json()) as CardView).blocks.find(block => block.kind.type === "userText")!.kind.entry;
+    const rerun = await api(`/api/conversations/${replaced}/rerun`, "POST", { entry, text: "Plan the Porto trip" });
+    expect(rerun.status).toBe(202);
+    const replacement = ((await rerun.json()) as { id: number }).id, toReplaced = chatChange(replaced, { title: "Lisbon", favorite: true });
+    expect(await apply(toReplaced)).toEqual({ id: toReplaced.id, result: "gone" });
+    const after = await chatOf(api, replacement);
+    expect([after.title, after.favorite, await host.profile.chatEdits.times(replacement)]).toEqual(["Plan the Lisbon trip", false, {}]);
+    const refused = async (change: ReturnType<typeof chatChange>, reason: string) => expect(await apply(change)).toEqual({ id: change.id, result: "refused", reason });
+    const titled = (await chatOf(api, chat)).title;
+    await refused(chatChange(main, { archived: true }), "Main chat can't be archived.");
+    await refused(chatChange(chat, { model: { provider: "custom", modelId: "fixture" } }), "Only title, favorite, archived, recall can change without the Host, not model.");
+    // A title that isn't one, blank or over 200 characters (with a pin): refused, nothing changed or dated.
+    await refused(chatChange(chat, { title: "   " }), "A chat's title is 1 to 200 characters.");
+    await refused(chatChange(chat, { title: "x".repeat(201), favorite: true }), "A chat's title is 1 to 200 characters.");
+    const [kept, mainKept] = [await chatOf(api, chat), await chatOf(api, main)];
+    expect([kept.title, kept.favorite, kept.model?.modelId, mainKept.archived, await host.profile.chatEdits.times(chat), await host.profile.chatEdits.times(main)])
+      .toEqual([titled, false, "fixture", undefined, {}, {}]);
+    // Unarchiving (with a rename) and a temporary chat wait for the Host too, though no page sends them: refused, nothing changed or dated.
+    const archived = await newChat(api);
+    expect((await api(`/api/conversations/${archived}`, "PATCH", { archived: true })).status).toBe(200);
+    const temporary = ((await (await api("/api/conversations", "POST", { temporary: true })).json()) as { id: number }).id;
+    const [archivedBefore, temporaryBefore, archivedTimes] = [await chatOf(api, archived), await chatOf(api, temporary), await host.profile.chatEdits.times(archived)];
+    await refused(chatChange(archived, { archived: false, title: "Back again" }), "Unarchiving a chat waits for the Host itself.");
+    await refused(chatChange(temporary, { title: "Kept away", favorite: true }), "Changes to a temporary chat wait for the Host itself.");
+    expect([archivedBefore.archived, await chatOf(api, archived), await host.profile.chatEdits.times(archived), await chatOf(api, temporary), await host.profile.chatEdits.times(temporary)])
+      .toEqual([true, archivedBefore, archivedTimes, temporaryBefore, {}]);
+  });
+  // Archiving a chat whose daily task needs Main chat to move to, with no Main chat and no model to start it: refused, as at the Mac, and nothing applies.
+  await fixture(true, async ({ host, api, apply }) => {
+    const chat = await cardChat(api);
+    const card = await waitingOn(api, chat, `return await ox.schedule.create({ purpose: "Schedule", name: "Water the plants", frequency: "daily", hour: 8, minute: 0, conversation: "current", prompt: "Water the plants" });`);
+    expect((await api(`/api/conversations/${chat}/respond`, "POST", { promptId: card.id, answer: "Approve" })).status).toBe(200);
+    await untilView(api, chat, view => !view.busy);
+    expect((await api("/api/settings/providers/custom", "DELETE")).status).toBe(200);
+    expect(host.defaultModel()).toBeUndefined();
+    const title = (await chatOf(api, chat)).title, change = chatChange(chat, { archived: true, title: "Plants" });
+    expect(await apply(change)).toEqual({ id: change.id, result: "refused", reason: "Add a model in Settings first: this chat's recurring tasks need Main chat to move to." });
+    const kept = await chatOf(api, chat), tasks = ((await (await api("/api/schedules")).json()) as { schedules: { conversationId: number | null }[] }).schedules;
+    expect([kept.archived, kept.title, tasks.map(task => task.conversationId), await host.profile.chatEdits.times(chat)]).toEqual([undefined, title, [chat], {}]);
+  });
+  await fixture(false, async ({ api, stored }) => {
+    expect((await api("/api/changes/apply", "POST", chatChange(1, { title: "Away" }))).status).toBe(404);
+    expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.offlineChats).toBeUndefined();
+    const chat = await cardChat(api);
+    await renamed(api, chat, "Renamed at the Mac");
+    expect((await api(`/api/conversations/${chat}`, "PATCH", { favorite: true })).status).toBe(200);
+    expect(stored(["ox.chats.edits"])).toEqual([]);
+  });
+}, 60_000);

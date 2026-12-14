@@ -1,16 +1,17 @@
-import { answerableOffline, contentRevision, FileError, memoryDifference, memoryParts, offlineApprovalAnswers, OxError, suggestionText, type CardAnswer, type MemoryAnswer,
-  type OfflineCard, type PromptResponse } from "@openox/agent/linux";
+import { answerableOffline, chatFields, contentRevision, FileError, memoryDifference, memoryParts, offlineApprovalAnswers, OxError, suggestionText, type CardAnswer,
+  type MemoryAnswer, type OfflineCard, type PromptResponse } from "@openox/agent/linux";
 import { offlineEditsEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMFactory, VMRoute } from "./context";
 
 /** Decision 0105 (step 3, 3a): what each kind of change a device makes without the Host may set: a to-do's title, done, due date and reminder; a goal's
  * title, outcome and done; and a new one's notes. 3b: memory, as the text the device started from and its own. 3c: a card's answer, in its chat: an
- * option, a form's values, or Cancel. Anything else (security settings, keys, sign-ins, permissions, deletes) waits for the Host itself. */
+ * option, a form's values, or Cancel. 3d: a chat's title, pin, archive and recall (not its model, which names one of the Host's providers). Anything else
+ * (security settings, keys, sign-ins, permissions, deletes) waits for the Host itself. */
 const takes: Record<string, readonly string[]> = {
   "todo.create": ["title", "notes", "dueAt", "timeZone"], "todo.update": ["title", "completed", "dueAt", "timeZone"],
   "goal.create": ["title", "outcome", "notes"], "goal.update": ["title", "outcome", "completed"], "memory.text": ["base", "text"],
-  "card.answer": ["chat", "card", "answer", "values", "cancel"],
+  "card.answer": ["chat", "card", "answer", "values", "cancel"], "chat.update": chatFields,
 };
 /** Decision 0105 (step 3, 3c): why a device's answer to this card isn't taken (undefined: it is): the card isn't one a device may answer without the Host
  * (`answerableOffline`: only the agent's own questions and listed approvals), or the answer isn't one its listed action lets a device give (never Always
@@ -23,10 +24,12 @@ const memoryLimit = 512 * 1024, bytes = (text: string) => new TextEncoder().enco
 type Change = { id: string; kind: string; item?: string; revision?: number; at: number; fields: Record<string, unknown> };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+/** An update names its item and the revision it was made on; 3d: a chat's, its id and no revision (a chat has none). */
+const named = (value: Record<string, unknown>) => value.kind === "chat.update" ? typeof value.item === "string" && /^(?:0|[1-9][0-9]{0,15})$/.test(value.item) && value.revision === undefined
+  : !String(value.kind).endsWith(".update") || typeof value.item === "string" && uuid.test(value.item) && Number.isSafeInteger(value.revision) && (value.revision as number) >= 1;
 function read(value: unknown): Change {
   if (!record(value) || typeof value.id !== "string" || !/^[A-Za-z0-9._:-]{1,160}$/.test(value.id) || typeof value.kind !== "string" || value.kind.length > 40
-    || typeof value.at !== "number" || !Number.isFinite(value.at) || value.at < 0 || !record(value.fields)
-    || value.kind.endsWith(".update") && (typeof value.item !== "string" || !uuid.test(value.item) || !Number.isSafeInteger(value.revision) || (value.revision as number) < 1)) {
+    || typeof value.at !== "number" || !Number.isFinite(value.at) || value.at < 0 || !record(value.fields) || !named(value)) {
     // Its own code: a device drops a change only on the Host's word that it can't be read (any other 400 may be a proxy's, and the change waits).
     throw new HTTPError(400, "Send one change: its id, kind, time and fields, and for an update the item's id and the revision it was made on.", "invalid_change");
   }
@@ -152,7 +155,7 @@ export const offlineEditsModule: VMFactory = context => {
     const others = Object.keys(change.fields).filter(field => !allowed.includes(field));
     if (others.length) return refused(`Only ${allowed.join(", ")} can change without the Host, not ${others.join(", ")}.`);
     const todo = change.kind.startsWith("todo."), at = Math.min(change.at, Date.now());
-    const area = todo ? "todos" : change.kind === "memory.text" ? "review" : change.kind === "card.answer" ? "conversation" : "goals";
+    const area = todo ? "todos" : change.kind === "memory.text" ? "review" : change.kind === "card.answer" || change.kind === "chat.update" ? "conversation" : "goals";
     if (change.kind === "memory.text") {
       const { base, text } = change.fields;
       if (change.item !== undefined || change.revision !== undefined) return refused("A change to memory names no item.");
@@ -172,10 +175,21 @@ export const offlineEditsModule: VMFactory = context => {
       if (cancel !== undefined && cancel !== true) return refused("Cancel is true or left out.");
       response = cancel === true ? { cancel: true } : values !== undefined ? { values: values as Record<string, string> } : String(answer);
     }
+    if (change.kind === "chat.update") {
+      const { title, favorite, archived, recall } = change.fields;
+      if (!Object.keys(change.fields).length) return refused("Send what changed: the chat's title, pin, archive or recall.");
+      if (title !== undefined && (typeof title !== "string" || !title.trim() || title.trim().length > 200)) return refused("A chat's title is 1 to 200 characters.");
+      if ([favorite, archived, recall].some(value => value !== undefined && typeof value !== "boolean")) return refused("Send pin, archive and recall as true or false.");
+    }
     try {
       if (response !== undefined) {
         const answer = await cardAnswer(change, request, response);
         context.logs.info(area, `change card.answer ${answer.result} conversation=${String(change.fields.chat)} by=device`);
+        return json({ id: change.id, ...answer });
+      }
+      if (change.kind === "chat.update") {
+        const chat = Number(change.item), answer = await context.applyChatChange!(chat, contentRevision(change.id), at, change.fields as { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean });
+        context.logs.info(area, `change chat.update ${answer.result} conversation=${chat} by=device`);
         return json({ id: change.id, ...answer });
       }
       if (change.kind === "memory.text") {

@@ -44,6 +44,7 @@ import { WatchStore } from "./watches";
 import { GoalStore } from "./goals";
 import { OfflineMemoryStore } from "./memory-offline";
 import { answerableOffline, offlineApprovalAnswers, OfflineCardsStore, type OfflineCard } from "./cards-offline";
+import { ChatEditsStore } from "./chat-edits";
 import { LibraryStore, publicLibraryFile } from "./library";
 import { verifyExtraction, type Extraction } from "./learned";
 import { libraryInput } from "./library";
@@ -345,6 +346,7 @@ export class LinuxProfile {
   private goalStore?: GoalStore;
   private offlineMemoryStore?: OfflineMemoryStore;
   private offlineCardsStore?: OfflineCardsStore;
+  private chatEditsStore?: ChatEditsStore;
   private libraryStore?: LibraryStore;
   private discoveryStore?: DiscoveryStore;
   private identityStore?: IdentityStore;
@@ -415,6 +417,8 @@ export class LinuxProfile {
   get offlineMemory() { return this.offlineMemoryStore ??= new OfflineMemoryStore(this.runtime.harness); }
   /** Decision 0105 (step 3, 3c): what each card's answer given on a device without the Host came to. */
   get offlineCards() { return this.offlineCardsStore ??= new OfflineCardsStore(this.runtime.harness); }
+  /** Decision 0105 (step 3, 3d): when a person last changed each of a chat's title, pin, archive and recall, and what each change a device made to one did. */
+  get chatEdits() { return this.chatEditsStore ??= new ChatEditsStore(this.runtime.harness); }
   get library() { return this.libraryStore ??= new LibraryStore(this.runtime.harness, this.readArtwork); }
   get discovery() { return this.discoveryStore ??= new DiscoveryStore(this.runtime.harness); }
   get quietDiscovery() { return new QuietDiscoveryStore(this.runtime.harness); }
@@ -768,7 +772,7 @@ export class LinuxProfile {
     if (!this.contentSuspended) return;
     this.todoStore = undefined; this.inboxStore = undefined; this.reviewStore = undefined; this.watchStore = undefined;
     this.goalStore = undefined; this.libraryStore = undefined; this.discoveryStore = undefined; this.identityStore = undefined; this.approvalHistoryStore = undefined;
-    this.offlineMemoryStore = undefined; this.offlineCardsStore = undefined;
+    this.offlineMemoryStore = undefined; this.offlineCardsStore = undefined; this.chatEditsStore = undefined;
     // The source checks read the runtime they were made with; the old one is closed now.
     this.evidenceStore = undefined;
     this.lives.clear(); this.projections.clear(); this.resolvedRequests.clear();
@@ -2424,6 +2428,8 @@ export class LinuxProfile {
       await this.purge(ancestor);
       gone.add(ancestor);
     }
+    // Decision 0105 (step 3, 3d): the chat is gone whatever becomes of its times.
+    await this.chatEdits.forget([id, ...gone]).catch(error => this.options.onReport?.(error));
   }
 
   private async retire(id: number) {

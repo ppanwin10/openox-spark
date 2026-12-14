@@ -1268,6 +1268,8 @@ const editsRecord = "edits";
 export function onCopyWiped(run: (stop: boolean) => void) { wipeHooks.add(run); }
 /** The copy's workspace (see `workspaceOf`), from the settings the page has. */
 export const copyWorkspace = () => workspace;
+/** The copy holds this read now: a change made without the Host is checked against it as it's kept (after Clear, nothing is, until it's read again). */
+export const copyHolds = (path: string) => entries.has(path);
 export async function readEdits(): Promise<unknown> {
   if (!possible() || !localStorage.getItem(marker)) return undefined;
   return await withDatabase(async db => {

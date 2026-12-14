@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { continuationPrompt, LinuxProfile, OxError, stableID, type FunctionCall, type ModelChoice, type PromptRequest, type PromptResponse, type ReviewCard, type ReviewSeen, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
+import { chatFields, continuationPrompt, LinuxProfile, OxError, stableID, type ChatField, type FunctionCall, type ModelChoice, type PromptRequest, type PromptResponse, type ReviewCard, type ReviewSeen, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
 import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, signInRefused, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
@@ -59,6 +59,17 @@ export type Away = { computer: string; machine: "mac" | "computer"; cause: "asle
 export type HostContentSnapshot = { profile: Awaited<ReturnType<LinuxProfile["contentSnapshot"]>>; vm: Awaited<ReturnType<Awaited<ReturnType<typeof createVM>>["contentSnapshot"]>> };
 
 const describe = (error: unknown) => error instanceof Error ? error.stack ?? error.message : String(error);
+
+/** Decision 0062 (and 0105, step 3, 3d): a chat's title, pin, archive and recall, as the chat menus change them. */
+export type ChatChange = { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean };
+/** Decision 0062: what of a chat's pin, archive and recall this Host doesn't offer, as the chat menu's route says it (undefined: it offers them). */
+export const chatChangeUnavailable = (change: { favorite?: unknown; archived?: unknown; recall?: unknown }) =>
+  (change.favorite !== undefined || change.archived !== undefined) && !appShellEnabled() ? "Pinning and archiving chats aren't available on this Host."
+    : change.recall !== undefined && !richAnswersEnabled() ? "Recent chats aren't used on this Host." : undefined;
+/** Decision 0105 (step 3, 3d): a chat's title, pin, archive and recall as its summary has them, and which of them changed. */
+const chatValues = (summary: { title: string; favorite: boolean; archived?: boolean; recallOff?: boolean }): Record<ChatField, unknown> =>
+  ({ title: summary.title, favorite: summary.favorite, archived: summary.archived === true, recall: summary.recallOff !== true });
+const chatChanged = (before: Record<ChatField, unknown>, after: Record<ChatField, unknown>) => chatFields.filter(field => before[field] !== after[field]);
 
 type Listed = { id?: unknown; root?: unknown; max_model_len?: unknown };
 
@@ -306,6 +317,7 @@ export class Host {
       computer: () => host.computer, relayOrigin: id => host.relayChats.has(id),
       relayWork: (request, id) => { if (id !== null && requestChannels.has(request)) host.relayChats.add(id); },
       answerCard: (request, id, promptId, response) => host.answerCard(request, id, promptId, response),
+      applyChatChange: (id, key, at, change) => host.applyChatChange(id, key, at, change),
       relayInherit: (from, to) => host.relayChats.inherit(from, to),
       relayMark: id => host.relayChats.add(id),
       relayForget: id => host.relayChats.delete(id),
@@ -489,6 +501,64 @@ export class Host {
     }
     await this.profile.setArchived(id, archived);
     this.logs.info("conversation", `${archived ? "archive" : "unarchive"} conversation=${id}`);
+  }
+  /** Decision 0105 (step 3, 3d): changes to a chat's title, pin, archive and recall go one at a time (the chat menus', and those a device made without the
+   * Host), so each is decided on what the last one left. */
+  private chatTurns: Promise<unknown> = Promise.resolve();
+  private chatTurn<T>(work: () => Promise<T>) {
+    const next = this.chatTurns.then(work);
+    this.chatTurns = next.catch(() => {});
+    return next;
+  }
+  /** Decision 0062: a chat's title, model, pin, archive and recall from the chat menus. Decision 0105 (step 3, 3d): with OPENOX_OFFLINE_EDITS, each of its
+   * title, pin, archive and recall that changes is dated now (in ox.chats.edits), as a person's change; a time that can't be kept leaves the change as made. */
+  updateChat(id: number, change: ChatChange & { model?: unknown }) {
+    return this.chatTurn(async () => {
+      const before = offlineEditsEnabled() ? chatValues(await this.profile.summary(id)) : undefined;
+      try {
+        if (change.recall !== undefined) await this.profile.setRecall(id, change.recall);
+        if (change.title !== undefined) await this.profile.rename(id, change.title);
+        if (change.model) await this.profile.setModel(id, this.providers.choose(change.model, (await this.profile.summary(id)).model));
+        if (change.favorite !== undefined) await this.profile.setFavorite(id, change.favorite);
+        if (change.archived !== undefined) await this.archiveConversation(id, change.archived);
+      } finally {
+        if (before) await this.profile.summary(id).then(after => this.profile.chatEdits.record(id, chatChanged(before, chatValues(after)), Date.now()))
+          .catch(error => this.logs.warning("conversation", `change times not kept conversation=${id}: ${error instanceof Error ? error.message : String(error)}`));
+      }
+      return await this.profile.summary(id);
+    });
+  }
+  /** Decision 0105 (step 3, 3d): a change a device made to a chat's title, pin, archive or recall without the Host, at its time `at` (on the Host's clock).
+   * Each field applies only where `at` is later than a person's last change to it (a field nobody changed since the gate takes it), through the chat menus'
+   * own methods, archiving first: it moves the chat's recurring tasks to Main chat, and without a model to start Main chat for them it can't, and nothing
+   * applies (refused, as at the Mac). What changes is dated `at`. Applied, merged (a field kept a later change), gone (the chat isn't there: deleted, or
+   * replaced by a message edited and run again, which isn't followed, as the chat it came from can't be told from one deleted but kept for a chat made from
+   * it) or refused (what a device's menus don't offer without the Host: unarchiving, Main chat's archive, a temporary chat; or what this Host doesn't offer).
+   * Each change is answered once (`key`, its hashed id): sent again, as the first time. */
+  applyChatChange(id: number, key: string, at: number, change: ChatChange) {
+    return this.chatTurn(async () => {
+      const edits = this.profile.chatEdits, answered = await edits.answered(key), summary = await this.profile.summary(id).catch(() => undefined);
+      if (answered) return { ...answered, ...summary ? { item: summary } : {} };
+      if (!summary) return { result: "gone" as const };
+      const unavailable = chatChangeUnavailable(change) ?? (summary.temporary ? "Changes to a temporary chat wait for the Host itself."
+        : change.archived === false ? "Unarchiving a chat waits for the Host itself." : change.archived === true && summary.mainChat ? "Main chat can't be archived." : undefined);
+      if (unavailable) return { result: "refused" as const, reason: unavailable };
+      const times = await edits.times(id), fields = chatFields.filter(field => change[field] !== undefined);
+      const taken = fields.filter(field => at > (times[field] ?? -1));
+      if (taken.includes("archived")) {
+        try { await this.archiveConversation(id, change.archived!); }
+        catch (error) {
+          if (error instanceof OxError && error.code === "unavailable" && !this.defaultModel()) return { result: "refused" as const, reason: error.message };
+          throw error;
+        }
+      }
+      if (taken.includes("recall")) await this.profile.setRecall(id, change.recall!);
+      if (taken.includes("title")) await this.profile.rename(id, change.title!);
+      if (taken.includes("favorite")) await this.profile.setFavorite(id, change.favorite!);
+      const after = await this.profile.summary(id), answer = { result: taken.length === fields.length ? "applied" as const : "merged" as const };
+      await edits.record(id, chatChanged(chatValues(summary), chatValues(after)).filter(field => taken.includes(field)), at, { key, answer });
+      return { ...answer, item: after };
+    });
   }
   async invokeSkill(name: string, conversationId: number) { return await this.vm?.invokeSkill(name, conversationId); }
 

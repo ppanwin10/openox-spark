@@ -789,8 +789,8 @@ body:has(.personal-page) .dialog:not(.sheet) .button { min-height: 44px; }
 .personal-open { display: grid; flex: 1; align-content: center; gap: 4px; min-width: 0; min-height: 52px; padding: 8px 0; text-decoration: none; }
 .todo-row.completed .personal-open > .row-name { color: var(--text-secondary); text-decoration: line-through; }
 /* Decision 0105 (step 3, 3a): a quiet mark on what was changed here without the Host, until the Host has it. */
-.todo-waiting, .goal-waiting, .memory-waiting { display: inline-flex; align-items: center; justify-self: start; gap: 6px; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
-.todo-waiting::before, .goal-waiting::before, .memory-waiting::before, .muse-memory-waiting::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: light-dark(#B26A00, #FFB340); }
+.todo-waiting, .goal-waiting, .memory-waiting, .chat-waiting { display: inline-flex; align-items: center; justify-self: start; gap: 6px; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
+.todo-waiting::before, .goal-waiting::before, .memory-waiting::before, .muse-memory-waiting::before, .chat-waiting::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: light-dark(#B26A00, #FFB340); }
 .personal-detail > .todo-waiting, .personal-detail > .memory-waiting { margin: -6px 0 6px; }
 .goal-edits-later { margin: -4px 0 12px; font-size: 14px; line-height: 20px; }
 .personal-intro + .todo-edits-later { margin: -8px 4px 16px; }
@@ -3389,6 +3389,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .app-sidebar .conversation-row { display: flex; align-items: center; gap: 8px; height: auto; min-height: 44px; padding: 0 10px; border-radius: 14px; color: var(--text);
   font-size: 16px; line-height: 22px; -webkit-touch-callout: none; transition: background-color 0.15s; }
 :root[data-app-shell] .app-sidebar .conversation-row .row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Decision 0105 (step 3, 3d): a side chat changed here without the Host says so on a second line, under its title. */
+:root[data-app-shell] .app-sidebar .conversation-row:has(> .chat-waiting) { flex-wrap: wrap; row-gap: 0; padding-block: 5px; }
+:root[data-app-shell] .app-sidebar .conversation-row > .chat-waiting { flex-basis: 100%; font-weight: 400; }
 :root[data-app-shell] .app-sidebar .conversation-row.active { background: var(--app-row-selected); }
 :root[data-app-shell] .app-sidebar .conversation-list > .empty-list { margin: 4px 10px; color: var(--text-secondary); font-size: 14px; }
 :root[data-app-shell] .app-sidebar::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--app-safe-bottom) + 84px); pointer-events: none;

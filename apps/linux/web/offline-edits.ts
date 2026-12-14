@@ -7,37 +7,49 @@
  * it is when its memory is still as it started from, and otherwise keeps its own and puts the lines changed here in Review (`kept`), which is said once.
  * 3c: a card answered in a chat waits too (an option, a form's values, or Cancel), and shows as answered, marked until the Host has it; the Host gives it
  * only if the chat still waits on that card, and otherwise says what became of the card (`ended`), which the card says once. What changes a permission,
- * hands the work to the person, or holds a secret never waits. */
+ * hands the work to the person, or holds a secret never waits.
+ * 3d: a chat's title, pin, archive and recall changed from its menus wait too, and show at once in the chat list and the chat; the Host takes each field
+ * where it's the latest. The chat list and the chat the page shows are drawn again over the reads they came from as what waits changes, with no new read. */
 import type { Goal, Todo } from "@openox/agent/linux";
 import { api, APIError, keptRead, toast, useEdits } from "./client";
 import { HostAwayError } from "./connection";
 import { openFile } from "./file-viewer";
 import { spacedLatin, t } from "./i18n";
-import { copyOn, copyPossible, copyWorkspace, offlineStart, onCopyWiped, readEdits, writeEdits } from "./offline-copy";
+import { copyHolds, copyOn, copyPossible, copyWorkspace, offlineStart, onCopyWiped, readEdits, writeEdits } from "./offline-copy";
 
-type Kind = "todo.create" | "todo.update" | "goal.create" | "goal.update" | "memory.text" | "card.answer";
-/** `name`: the item's title as it showed once changed, to name it if the change can't be made. 3b: `sent`, a memory change that may have reached the Host
- * (marked before it's first sent), which a later save doesn't join; `version`, how often a save joined it (in its revision, so an older sheet is noticed). */
+type Kind = "todo.create" | "todo.update" | "goal.create" | "goal.update" | "memory.text" | "card.answer" | "chat.update";
+/** `item`: 3d, for a chat, its id. `name`: the item's title as it showed once changed, to name it if the change can't be made. 3b: `sent`, a memory change
+ * that may have reached the Host (marked before it's first sent), which a later save doesn't join; `version`, how often a save joined it (in its revision, so
+ * an older sheet is noticed). */
 type Edit = { id: string; kind: Kind; item?: string; revision?: number; at: number; fields: Record<string, unknown>; name: string; workspace: string; sent?: true; version?: number };
 type Stored = { version: 1; offset?: number; edits: Edit[] };
 /** 3b: `review`, how many lines of memory went to Review; `removed`, how many removed here the Host still has; `file`, the Profile file holding the text when
- * Review couldn't take its lines (the first of `parts`). 3c: `answer`, how a card that no longer waited was answered (none: it had ended). */
-type Answer = { id: string; result: "applied" | "merged" | "gone" | "refused" | "kept" | "ended"; item?: { id: string; revision: number }; review?: number; removed?: number;
-  file?: string; parts?: number; answer?: string };
+ * Review couldn't take its lines (the first of `parts`). 3c: `answer`, how a card that no longer waited was answered (none: it had ended). 3d: `item`, for a
+ * chat, its summary as the Host now has it. */
+type Answer = { id: string; result: "applied" | "merged" | "gone" | "refused" | "kept" | "ended"; item?: Fields & { id: string; revision: number }; review?: number;
+  removed?: number; file?: string; parts?: number; answer?: string };
 const results: readonly unknown[] = ["applied", "merged", "gone", "refused", "kept", "ended"];
 type Fields = Record<string, unknown>;
 
-/** The Host's gate, with a copy this page keeps. 3b: whether its settings offer memory too (`memoryOffered`), and its kind of machine. 3c: cards too. */
-let on = false, known = false, memoryOffered = false, cardsOffered = false, machine: "mac" | "computer" = "mac";
+/** The Host's gate, with a copy this page keeps. 3b: whether its settings offer memory too (`memoryOffered`), and its kind of machine. 3c: cards too. 3d: chats. */
+let on = false, known = false, memoryOffered = false, cardsOffered = false, chatsOffered = false, machine: "mac" | "computer" = "mac";
 /** 3c: what the Host said of cards answered here that it couldn't give them to (by the card's id): answered already (`answer`), or ended. Kept on this page
  * only, and said once: gone when the person leaves the chat after it was drawn there (`shown`). */
 const cardNotes = new Map<string, { chat: number; answer?: string; shown?: true }>();
-/** 3c: what a chat's last read showed of its cards answered here and what was said of them (by chat), so the chat is read again only when that changes. */
-const cardsRead = new Map<number, string>();
-const cardsOf = (chat: number) => JSON.stringify([current().filter(edit => edit.kind === "card.answer" && edit.fields.chat === chat).map(edit => [edit.id, edit.fields]),
-  [...cardNotes].filter(([, note]) => note.chat === chat).map(([card, note]) => [card, note.answer ?? null])]);
-/** 3c: this chat's cards answered here, or what was said of them, changed since it was last read (never read: its first read shows them). */
-export const cardsChanged = (chat: number) => { const read = cardsRead.get(chat); return read !== undefined && read !== cardsOf(chat); };
+/** 3d: each chat list and chat view the page was given, by its rows or its blocks (for as long as it holds them): the read it came from, when (`at`), and
+ * what of the changes waiting and the Host's answers it showed (`drawn`), so it's drawn again over that read when they change, with no new read. 3c's cards
+ * too: after Clear while away, an open chat shows its card waiting again at once. */
+const reads = new WeakMap<object, { path: string; body: Fields; at: number; drawn: string }>();
+/** 3d: what the Host answered about changes sent from here, as it then had them: a chat's summary, or that it's gone; and (3c) a card given here. Drawn
+ * over reads made before the answer came (`at`), so what shows doesn't go back to an older read once a change leaves. Each goes from a read's path (the
+ * list's, the chat's) once the Host answers a read of it after the answer, so a later change on the Host is never covered. This page only: at most 100,
+ * and none once the copy is wiped or the gate is off. */
+type HostAnswer = { at: number; paths: string[]; chat: number; summary?: Fields; gone?: true; card?: string; answer?: string };
+let hostAnswers: HostAnswer[] = [];
+function heardAnswer(entry: Omit<HostAnswer, "at" | "paths">) {
+  const chat = `/api/conversations/${entry.chat}`;
+  hostAnswers = [...hostAnswers.slice(-99), { at: Date.now(), paths: entry.card !== undefined ? [chat] : entry.gone ? ["/api/conversations"] : ["/api/conversations", chat], ...entry }];
+}
 /** The changes waiting, in order, as stored; `loading`: being read from storage. */
 let edits: Edit[] = [], loading: Promise<void> | undefined;
 /** How far the Host's clock is ahead of this device's (ms), as last heard, and as stored. */
@@ -58,9 +70,10 @@ const reachable = () => !document.documentElement.hasAttribute("data-host-away")
 const current = () => edits.filter(edit => edit.workspace === copyWorkspace());
 
 /** The Host's gate, from its settings (after the copy's). Off, the changes waiting go: with the copy, when its gate is off too, or on their own. */
-export function setEditsEnabled(enabled: boolean, options: { memory?: boolean; cards?: boolean; machine?: "mac" | "computer" } = {}) {
+export function setEditsEnabled(enabled: boolean, options: { memory?: boolean; cards?: boolean; chats?: boolean; machine?: "mac" | "computer" } = {}) {
   memoryOffered = options.memory === true;
   cardsOffered = options.cards === true;
+  chatsOffered = options.chats === true;
   machine = options.machine ?? machine;
   const next = enabled && copyPossible();
   if (known && next === on) return;
@@ -70,8 +83,8 @@ export function setEditsEnabled(enabled: boolean, options: { memory?: boolean; c
   generation++;
   const had = edits.length > 0;
   edits = [];
-  // What each chat's last read showed stays, so a chat open on an answer kept here is read again without it.
   cardNotes.clear();
+  hostAnswers = [];
   storedOffset = undefined;
   if (copyOn()) void writeEdits(null).catch(() => {});
   if (had) changed();
@@ -111,8 +124,12 @@ function keptAnswer(card: Fields, body: Fields): Fields | undefined {
     ? { answer } : undefined;
   return kind === "choice" ? { answer } : undefined;
 }
-/** 3c: whether this answer to this card would wait now, the Host away (the card's buttons that would are live, the others wait for the Host as before). */
-export const cardKeeps = (card: Fields, body: Fields) => cardAnswersOn() && keptAnswer(card, body) !== undefined;
+/** 3c: answers to cards in this chat can wait here now: the Host's settings offer it, and the copy holds the chat's own read, which an answer is checked
+ * against as it's kept (after Clear, not until the chat is read again). */
+export const cardsKeptIn = (chat: number | null) => cardAnswersOn() && chat !== null && copyWorkspace() !== undefined && copyHolds(`/api/conversations/${chat}`);
+/** 3c: whether this answer to this card in this chat would wait now, the Host away (the card's buttons that would are live, the others wait for the Host as
+ * before); otherwise the card waits for the Host like any other. */
+export const cardKeeps = (chat: number | null, card: Fields, body: Fields) => cardsKeptIn(chat) && keptAnswer(card, body) !== undefined;
 /** 3c: the chat the page shows now (null: none): what was said of cards in another the person left is said. */
 export function showingChat(chat: number | null) {
   for (const [card, note] of cardNotes) if (note.shown && note.chat !== chat) cardNotes.delete(card);
@@ -123,6 +140,8 @@ export function cardNotesShown(cards: string[]) {
 }
 /** A to-do or goal changed here (or made here) whose change hasn't reached the Host. */
 export const waitingToSync = (id: string) => on && current().some(edit => edit.item === id || edit.kind.endsWith(".create") && edit.id === id);
+/** 3d: a chat changed here (its title, pin, archive or recall) whose change hasn't reached the Host. */
+export const chatWaiting = (id: number) => on && current().some(edit => edit.kind === "chat.update" && edit.item === String(id));
 /** The page's line while the Host can't be reached: what's changed here goes to it once it's back. */
 export const editsLater = () => on && document.documentElement.hasAttribute("data-host-away")
   ? spacedLatin(t("editsGoLater", { machine: t(document.documentElement.dataset.hostAway === "computer" ? "connMachineComputer" : "connMachineMac") })) : null;
@@ -164,13 +183,14 @@ onCopyWiped(stop => {
   generation++;
   const had = edits.length > 0;
   edits = [];
-  // What each chat's last read showed stays (as with the gate off), so a chat open on an answer kept here is read again without it.
   cardNotes.clear();
+  hostAnswers = [];
   storedOffset = undefined;
   clearTimeout(retry);
   // Signed out, revoked or reset: nothing is kept again until the Host's settings say so.
   if (stop) { on = false; known = false; }
-  if (had) changed();
+  // After Clear the chat shown can't keep its card's answer until it's read again, even with nothing waiting: drawn again, the card waits for the Host.
+  if (had || on) changed();
 });
 
 /** The Host answered: how far its clock is from this device's. Its Date says the second, so the middle of it is taken. Kept for a start without the Host
@@ -192,6 +212,8 @@ async function capture(path: string, method: string, body: unknown): Promise<unk
   if (path === "/api/review/memory" && method === "PUT") return memoryOffered ? await captureMemory(body) : undefined;
   const respond = /^\/api\/conversations\/(\d+)\/respond$/.exec(path);
   if (respond && method === "POST") return cardsOffered ? await captureCard(Number(respond[1]), body) : undefined;
+  const chat = /^\/api\/conversations\/(\d+)$/.exec(path);
+  if (chat && method === "PATCH") return chatsOffered ? await captureChat(Number(chat[1]), body) : undefined;
   const target = /^\/api\/(todos|goals)(?:\/([0-9a-f-]{36}))?$/.exec(path), workspace = copyWorkspace();
   if (!target || !record(body) || workspace === undefined) return undefined;
   const todo = target[1] === "todos", id = target[2];
@@ -245,20 +267,111 @@ async function captureCard(chat: number, body: unknown) {
   changed();
   return { answered: true };
 }
-/** 3c: a chat as it shows here: a card answered here shows its answer, marked as waiting for the Host (`answerWaits`, its kind of machine), and doesn't wait any
- * more; a card the Host couldn't give an answer from here says what became of it (`answerNote`), at the card of the step that asked it. */
-function cardsShown(chat: number, view: Fields) {
-  cardsRead.set(chat, cardsOf(chat));
+/** Decision 0105 (3d): a chat's title, pin, archive or recall changed from its menus, as it shows here (its row in the list as last read, or its own read):
+ * only what changes is kept. Unarchiving (Data controls lists archived chats from the Host), Main chat's archive, a temporary chat and a chat's model wait
+ * for the Host. Answered as the Host would: the chat as it now shows. */
+async function captureChat(chat: number, body: unknown) {
+  const workspace = copyWorkspace(), was = await chatAsShown(chat);
+  if (!record(body) || workspace === undefined || !was || was.temporary === true || !Object.keys(body).length
+    || Object.keys(body).some(key => !["title", "favorite", "archived", "recall"].includes(key))) return undefined;
+  const title = text(body.title)?.trim().slice(0, 200), fields: Fields = {};
+  if (body.title !== undefined) { if (!title) return undefined; if (title !== was.title) fields.title = title; }
+  if (body.favorite !== undefined) { if (typeof body.favorite !== "boolean") return undefined; if (body.favorite !== (was.favorite === true)) fields.favorite = body.favorite; }
+  if (body.archived !== undefined) { if (body.archived !== true || was.mainChat === true) return undefined; if (was.archived !== true) fields.archived = true; }
+  if (body.recall !== undefined) { if (typeof body.recall !== "boolean") return undefined; if (body.recall === (was.recallOff === true)) fields.recall = body.recall; }
+  if (!Object.keys(fields).length) return was;
+  await save(list => [...list, { id: crypto.randomUUID(), kind: "chat.update", item: String(chat), at: Date.now() + (offset ?? 0), fields,
+    name: text(fields.title) ?? (text(was.title) || t("untitled")), workspace } satisfies Edit]);
+  changed();
+  return await chatAsShown(chat);
+}
+/** 3d: a chat as this page shows it: its row in the list as last read, or its own read, with the changes waiting. */
+async function chatAsShown(chat: number) {
+  const list = await keptRead<Fields>("/api/conversations"), items = list && (shown("/api/conversations", list) as Fields).items;
+  const row = Array.isArray(items) ? items.find(item => record(item) && item.id === chat) as Fields | undefined : undefined;
+  if (row) return row;
+  const view = await keptRead<Fields>(`/api/conversations/${chat}`), summary = view && (shown(`/api/conversations/${chat}`, view) as Fields).summary;
+  return record(summary) && summary.id === chat ? summary : undefined;
+}
+/** 3d: a chat's summary (its row in the list, or its own) with the changes to it waiting, in order. */
+function changedChat(summary: Fields, waiting: Edit[]) {
+  let next = summary;
+  for (const edit of waiting) {
+    if (edit.kind !== "chat.update" || edit.item !== String(summary.id)) continue;
+    const { title, favorite, archived, recall } = edit.fields;
+    next = { ...next, ...typeof title === "string" ? { title } : {}, ...typeof favorite === "boolean" ? { favorite } : {}, ...archived === true ? { archived: true } : {} };
+    if (typeof recall === "boolean") { const { recallOff: _, ...rest } = next; next = recall ? rest : { ...rest, recallOff: true }; }
+  }
+  return next;
+}
+/** 3d: the chat list read at `at`, with what the Host answered since (a chat as it now has it, or gone) and then the changes waiting: each changed chat as
+ * changed, the pinned ones first, as the Host lists them (then by last activity). */
+function listShown(body: Fields, at: number): Fields {
+  const waiting = on ? current().filter(edit => edit.kind === "chat.update") : [], since = hostAnswers.filter(entry => entry.at > at && entry.paths.includes("/api/conversations"));
+  if (!waiting.length && !since.length || !Array.isArray(body.items)) return body;
+  let items = body.items as unknown[];
+  for (const entry of since) items = entry.gone ? items.filter(item => !record(item) || item.id !== entry.chat)
+    : items.map(item => record(item) && item.id === entry.chat ? { ...item, ...entry.summary } : item);
+  const rows = items.map(item => record(item) ? changedChat(item, waiting) : item) as Fields[];
+  if (since.length || waiting.some(edit => typeof edit.fields.favorite === "boolean")) {
+    rows.sort((a, b) => Number(b.favorite === true) - Number(a.favorite === true) || Number(b.lastActivity ?? 0) - Number(a.lastActivity ?? 0) || Number(b.id) - Number(a.id));
+  }
+  return { ...body, items: rows };
+}
+/** 3c, 3d: a chat read at `at` as it shows here: its summary as the Host answered since, then with the changes to it waiting; a card answered here shows its
+ * answer, marked as waiting for the Host (`answerWaits`, its kind of machine) until the Host gave it, and doesn't wait any more; a card the Host couldn't
+ * give an answer from here says what became of it (`answerNote`), at the card of the step that asked it. */
+function chatShown(chat: number, view: Fields, at: number) {
+  const changes = on ? current().filter(edit => edit.kind === "chat.update" && edit.item === String(chat)) : [];
+  const since = hostAnswers.filter(entry => entry.at > at && entry.paths.includes(`/api/conversations/${chat}`));
+  let summary = view.summary;
+  for (const entry of since) if (entry.summary && record(summary)) summary = { ...summary, ...entry.summary };
+  if (changes.length && record(summary)) summary = changedChat(summary, changes);
+  return cardsShown(chat, summary === view.summary ? view : { ...view, summary }, since.flatMap(entry => entry.card ? [[entry.card, entry.answer ?? ""] as const] : []));
+}
+/** 3d: what a read of this path shows of the changes waiting and the Host's answers: for the list, every chat's; for a chat, its own, its cards' answers and
+ * what was said of them, and whether its card's answer can wait here (3c: the copy holds the chat). */
+function drawnOf(path: string) {
+  const waiting = on ? current() : [], chat = /^\/api\/conversations\/(\d+)$/.exec(path)?.[1], id = Number(chat);
+  const answers = hostAnswers.filter(entry => entry.paths.includes(path)).map(entry => entry.at);
+  if (chat === undefined) return JSON.stringify([waiting.filter(edit => edit.kind === "chat.update").map(edit => [edit.id, edit.fields]), answers]);
+  return JSON.stringify([waiting.filter(edit => edit.kind === "chat.update" && edit.item === chat || edit.kind === "card.answer" && edit.fields.chat === id)
+    .map(edit => [edit.id, edit.fields]), answers,
+  [...cardNotes].filter(([, note]) => note.chat === id).map(([card, note]) => [card, note.answer ?? null]), cardsKeptIn(id)]);
+}
+/** 3d: the chat list or a chat as shown from a read made at `at`, kept by its rows or blocks with that read. */
+function drawRead(path: string, body: Fields, at: number) {
+  const chat = /^\/api\/conversations\/(\d+)$/.exec(path)?.[1], next = chat === undefined ? listShown(body, at) : chatShown(Number(chat), body, at);
+  const key = next[chat === undefined ? "items" : "blocks"];
+  if (key && typeof key === "object") reads.set(key, { path, body, at, drawn: drawnOf(path) });
+  return next;
+}
+/** 3d: the chat list the page shows (by its rows) drawn again over the read it came from, when what waits for it or the Host's answers changed since it was
+ * drawn; undefined when they didn't, or the rows aren't a read's (the page changed them since). Nothing is read. */
+export function chatsAgain<T>(rows: unknown): T[] | undefined {
+  const read = rows && typeof rows === "object" ? reads.get(rows) : undefined;
+  if (!read || read.drawn === drawnOf(read.path)) return undefined;
+  return drawRead(read.path, read.body, read.at).items as T[];
+}
+/** 3c, 3d: the same for the chat the page shows (by its blocks): its summary, its blocks and the card it waits on, drawn again over the read they came from. */
+export function chatAgain<T>(view: { blocks?: unknown }): T | undefined {
+  const read = view.blocks && typeof view.blocks === "object" ? reads.get(view.blocks) : undefined;
+  if (!read || read.drawn === drawnOf(read.path)) return undefined;
+  return drawRead(read.path, read.body, read.at) as unknown as T;
+}
+/** `given`: 3d, cards answered here that the Host gave since the read, by id, with their answers. */
+function cardsShown(chat: number, view: Fields, given: readonly (readonly [string, string])[] = []) {
   const waiting = on ? current().filter(edit => edit.kind === "card.answer" && edit.fields.chat === chat) : [];
   const noted = [...cardNotes].filter(([, note]) => note.chat === chat);
-  if (!waiting.length && !noted.length || !Array.isArray(view.blocks)) return view;
-  const answers = new Map(waiting.map(edit => [String(edit.fields.card), edit]));
+  if (!waiting.length && !given.length && !noted.length || !Array.isArray(view.blocks)) return view;
+  const answers = new Map<string, { answer: string; waits?: true }>([...given.map(([card, answer]) => [card, { answer }] as const),
+    ...waiting.map(edit => [String(edit.fields.card), { answer: text(edit.fields.answer) ?? (record(edit.fields.values) ? "Submitted" : "Cancelled"), waits: true as const }] as const)]);
   const blocks = view.blocks.map((block: unknown) => {
     const kind = record(block) && record(block.kind) && block.kind.type === "confirm" ? block.kind : undefined;
     const edit = kind && typeof kind.promptId === "string" ? answers.get(kind.promptId) : undefined;
     if (edit) {
       const { promptId: _, ...rest } = kind!;
-      return { ...block as Fields, kind: { ...rest, answer: text(edit.fields.answer) ?? (record(edit.fields.values) ? "Submitted" : "Cancelled"), answerWaits: machine } };
+      return { ...block as Fields, kind: { ...rest, answer: edit.answer, ...edit.waits ? { answerWaits: machine } : {} } };
     }
     const ids = kind && Array.isArray(kind.cards) ? kind.cards : [];
     const note = noted.find(([card]) => ids.includes(card));
@@ -345,10 +458,16 @@ const changedGoal = (goal: Goal, edit: Edit): Goal => {
   return { ...next, completedAt: next.completed ? goal.completedAt ?? iso(edit.at) : null };
 };
 /** What a read of to-dos or goals answers, with the changes waiting applied in order: new ones added, changed ones as changed. Memory (3b): the last text
- * waiting. */
-function shown(path: string, body: unknown): unknown {
-  const chat = /^\/api\/conversations\/(\d+)$/.exec(path);
-  if (chat && record(body)) return cardsShown(Number(chat[1]), body);
+ * waiting. The chat list and a chat (3c, 3d): with what waits for them, kept with the read they came from. */
+function shown(path: string, body: unknown, live = false): unknown {
+  if ((path === "/api/conversations" || /^\/api\/conversations\/\d+$/.test(path)) && record(body)) {
+    // 3d: the Host's own answer has what it answered about changes before it; a read kept here is older than any of them still kept.
+    const at = live ? Date.now() : 0;
+    if (live && hostAnswers.some(entry => entry.at < at && entry.paths.includes(path))) {
+      hostAnswers = hostAnswers.flatMap(entry => entry.at >= at || !entry.paths.includes(path) ? [entry] : entry.paths.length > 1 ? [{ ...entry, paths: entry.paths.filter(other => other !== path) }] : []);
+    }
+    return drawRead(path, body, at);
+  }
   const waiting = on ? current() : [];
   if (!waiting.length || !record(body)) return body;
   if (path === "/api/review") {
@@ -427,10 +546,20 @@ async function send() {
       }
       if (run !== generation) return;
       const item = edit.item ?? edit.id, name = edits.findLast(other => (other.item ?? other.id) === item)?.name ?? edit.name;
+      // 3d (and 3c): what the Host now has, drawn over what was read before its answer, until the page reads again.
+      if (edit.kind === "chat.update" && (answer?.result === "applied" || answer?.result === "merged") && record(answer.item)) heardAnswer({ chat: Number(edit.item), summary: answer.item });
+      if (edit.kind === "chat.update" && answer?.result === "gone") heardAnswer({ chat: Number(edit.item), gone: true });
+      if (edit.kind === "card.answer" && answer?.result === "applied") {
+        heardAnswer({ chat: Number(edit.fields.chat), card: String(edit.fields.card), answer: text(edit.fields.answer) ?? (record(edit.fields.values) ? "Submitted" : "Cancelled") });
+      }
       await settle(edit, answer);
       if ((answer?.result === "gone" || answer?.result === "refused") && !told.has(item)) {
         told.add(item);
-        toast(t(answer.result === "gone" ? "editGone" : edit.kind === "card.answer" ? "editCardRefused" : "editRefused", { title: name }), "error");
+        // 3d: a chat no longer on the Host (deleted, or replaced by a message edited and run again), by the title it showed here (as written, while the
+        // words around it are spaced).
+        const said = answer.result === "gone" ? edit.kind === "chat.update" ? "editChatGone" : "editGone" : edit.kind === "card.answer" ? "editCardRefused" : "editRefused";
+        toast(said === "editChatGone" ? spacedLatin(t(said, { title: "\u0000", machine: t(machine === "mac" ? "connMachineMac" : "connMachineComputer") })).replace("\u0000", () => name)
+          : t(said, { title: name }), "error");
       }
       // 3c: the card no longer waited: said at the card, once.
       if (answer?.result === "ended" && edit.kind === "card.answer") {

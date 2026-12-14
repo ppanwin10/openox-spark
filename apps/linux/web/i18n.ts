@@ -468,6 +468,8 @@ const en = {
   editCardAnswered: "This was already answered: {answer}.",
   editCardEnded: "This had ended.",
   editCardRefused: "Your answer in “{title}” couldn't be given.",
+  // Decision 0105 (step 3, 3d): a chat changed here without the Host is no longer on it (deleted, or replaced by a message edited and run again).
+  editChatGone: "“{title}” isn't on your {machine} any more, so your change to it didn't go.",
   // Decision 0081: this device's copy, opened while the Host can't be reached.
   connCopyFrom: "Showing the copy from {time}",
   connReadingCopy: "You're reading the copy kept on this {device} from {time}. Messages you write are sent when your {machine} is back.",
@@ -3736,6 +3738,7 @@ const zh: Strings = {
   editCardAnswered: "这项请求已经回答过了：{answer}。",
   editCardEnded: "这项请求已经结束了。",
   editCardRefused: "你在“{title}”里的回答没能送达。",
+  editChatGone: "“{title}”已经不在你的{machine}上了，你对它的更改没有同步过去。",
   connCopyFrom: "正在显示 {time} 的副本",
   connReadingCopy: "你正在看这台{device}上 {time} 保存的副本。你写的消息会在{machine}恢复连接后发出。",
   offlineNoCopyTitle: "连不上你的电脑",

@@ -10,7 +10,7 @@ import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, off
 import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { periods, type Period } from "./model-usage";
-import { machineURL } from "./host";
+import { chatChangeUnavailable, machineURL } from "./host";
 import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./http";
 import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
@@ -296,7 +296,7 @@ async function settings(host: Host) {
 async function settingsBody(host: Host) {
   return { host: { id: host.hostID, version: host.version, ...appShellEnabled() ? { platform: process.platform } : {} }, profile: host.settings.profile, storage: join(host.paths.profiles, host.settings.profile.id, "files"), contentEpoch: host.contentEpoch,
     ...(quietDiscoveryAvailable() ? { quietDiscovery: quietDiscoveryEnabled(host.settings) } : {}),
-    ...(museParityEnabled() ? { features: { museParity: true, ...(phoneHostEnabled() ? { phone: true, ...(host.away ? { away: host.away } : {}) } : {}), ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(simpleComputerPageEnabled() ? { simpleComputerPage: true } : {}), ...(computerTakeOverEnabled() ? { computerTakeOver: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), ...(alwaysOnEnabled() ? { alwaysOn: true } : {}), ...(offlineCopyEnabled() ? { offlineCopy: true } : {}), ...(fullCopyEnabled() ? { fullCopy: true } : {}), ...(fastOpenEnabled() ? { fastOpen: true } : {}), ...(offlineEditsEnabled() ? { offlineEdits: true, offlineMemory: true, offlineCards: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, dataControls: true, permissions: true,
+    ...(museParityEnabled() ? { features: { museParity: true, ...(phoneHostEnabled() ? { phone: true, ...(host.away ? { away: host.away } : {}) } : {}), ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(simpleComputerPageEnabled() ? { simpleComputerPage: true } : {}), ...(computerTakeOverEnabled() ? { computerTakeOver: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), ...(alwaysOnEnabled() ? { alwaysOn: true } : {}), ...(offlineCopyEnabled() ? { offlineCopy: true } : {}), ...(fullCopyEnabled() ? { fullCopy: true } : {}), ...(fastOpenEnabled() ? { fastOpen: true } : {}), ...(offlineEditsEnabled() ? { offlineEdits: true, offlineMemory: true, offlineCards: true, offlineChats: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, dataControls: true, permissions: true,
       // Decision 0082: connectors and saved passwords need a computer.
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
@@ -492,22 +492,16 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     }
     if (method === "PATCH") {
       const body = await payload<{ title?: unknown; model?: unknown; recall?: unknown; favorite?: unknown; archived?: unknown }>(request);
-      // Decision 0062: Pin and Archive, from the app shell's side chat menu.
-      if (body.favorite !== undefined || body.archived !== undefined) {
-        if (!appShellEnabled()) throw new HTTPError(400, "Pinning and archiving chats aren't available on this Host.");
-        if ((body.favorite !== undefined && typeof body.favorite !== "boolean") || (body.archived !== undefined && typeof body.archived !== "boolean")) {
-          throw new HTTPError(400, "Send favorite and archived as true or false.");
-        }
+      // Decision 0062: Pin and Archive, from the app shell's side chat menu; recall, from the chat menu with rich answers.
+      const unavailable = chatChangeUnavailable(body);
+      if (unavailable) throw new HTTPError(400, unavailable);
+      if ((body.favorite !== undefined && typeof body.favorite !== "boolean") || (body.archived !== undefined && typeof body.archived !== "boolean")) {
+        throw new HTTPError(400, "Send favorite and archived as true or false.");
       }
-      if (body.recall !== undefined) {
-        if (typeof body.recall !== "boolean" || !richAnswersEnabled()) throw new HTTPError(400, "Recent chats aren't used on this Host.");
-        await host.profile.setRecall(id, body.recall);
-      }
-      if (typeof body.title === "string") await host.profile.rename(id, body.title);
-      if (body.model) await host.profile.setModel(id, host.providers.choose(body.model, (await host.profile.summary(id)).model));
-      if (typeof body.favorite === "boolean") await host.profile.setFavorite(id, body.favorite);
-      if (typeof body.archived === "boolean") await host.archiveConversation(id, body.archived);
-      return json(await host.profile.summary(id));
+      if (body.recall !== undefined && typeof body.recall !== "boolean") throw new HTTPError(400, "Recent chats aren't used on this Host.");
+      return json(await host.updateChat(id, { ...typeof body.title === "string" ? { title: body.title } : {}, ...body.model ? { model: body.model } : {},
+        ...typeof body.favorite === "boolean" ? { favorite: body.favorite } : {}, ...typeof body.archived === "boolean" ? { archived: body.archived } : {},
+        ...typeof body.recall === "boolean" ? { recall: body.recall } : {} }));
     }
     if (method === "DELETE") { await host.profile.remove(id); host.relayChats.delete(id); host.queue.drop(id); host.commands?.forget(id); return json({ deleted: true }); }
   }
