@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { chmod, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { networkInterfaces, tmpdir } from "node:os";
+import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { browsersOpen, browsersStarted } from "../../../../../apps/linux/src/vm/capture";
 import { CaptureMarks, hashOf } from "../../../../../apps/linux/src/vm/capture-marks";
@@ -334,19 +334,79 @@ test("CAP-04f a page cannot make the computer start another program or speak: a 
   const root = await realpath(await mkdtemp(join(tmpdir(), "ox-launch-")));
   try {
     // The scheme is one that no program registers, so that nothing can start on any computer, whatever the browser decides. The navigation comes after the page has loaded (one during the load holds the load event for the time limit).
+    // `--disable-speech-api` removes speech synthesis and the prefixed recognition; the unprefixed SpeechRecognition stays defined, and what holds it is that a page is never granted the microphone: start() ends in a "not-allowed" error.
     await writeFile(join(root, "index.html"), page(`<p id="out">waiting</p><script>window.addEventListener("load", () => setTimeout(() => { location.href = "ox-test-scheme:probe"; }, 100));`
       + ` const frame = document.createElement("iframe"); document.body.append(frame); const popup = window.open("about:blank");`
-      + ` const speech = [window, frame.contentWindow, popup].filter(one => one && typeof one.speechSynthesis !== "undefined").length;`
-      + ` document.getElementById("out").textContent = "speech in " + speech;</script>`, ""));
+      + ` const speech = [window, frame.contentWindow, popup].filter(one => one && (typeof one.speechSynthesis !== "undefined" || typeof one.webkitSpeechRecognition !== "undefined")).length;`
+      + ` let refused = typeof SpeechRecognition !== "function";`
+      + ` const place = () => { document.getElementById("out").textContent = "speech in " + speech + ", listening " + (refused ? "refused" : "open"); };`
+      + ` if (!refused) { const recognition = new SpeechRecognition(); recognition.onerror = event => { refused = event.error === "not-allowed"; place(); }; try { recognition.start(); } catch { refused = true; } }`
+      + ` place();</script>`, ""));
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures/capture-dns-probe.ts"), root, "index.html"], { env: { ...process.env, DEBUG: "pw:browser" }, stdout: "pipe", stderr: "pipe" });
     const timer = setTimeout(() => child.kill(), 100_000);
     let out: string, err: string;
     try { [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]); } finally { clearTimeout(timer); }
     const result = JSON.parse(out.trim().split("\n").at(-1)!) as { text: string; notes: string[] };
-    expect(result.text).toContain("speech in 0");
+    expect(result.text).toContain("speech in 0, listening refused");
     expect(result.notes.some(line => /Not allowed to launch 'ox-test-scheme:probe' because a user gesture is required/.test(line))).toBe(true);
     expect(result.notes.some(line => /Failed to launch/.test(line))).toBe(false);
     if (process.platform === "darwin") expect(err).not.toContain("--no-sandbox");
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 120_000);
+
+test("CAP-04g a click step does not leave the page a free launch of another program: the browser grants one launch without a gesture after each real click, so the Host spends it again, and a script's navigation to a scheme some seconds after the click is refused", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "ox-click-")));
+  try {
+    // The page's timer navigates 6 seconds after the click, when the click's own gesture (5 seconds) is over: only the browser's free launch could let it through.
+    await writeFile(join(root, "index.html"), page(`<button id="go">go</button><script>document.getElementById("go").addEventListener("click", () => setTimeout(() => { location.href = "ox-test-scheme:later"; }, 6000));</script>`, ""));
+    const steps = JSON.stringify([{ click: "#go" }, { wait: 2000 }, { wait: 2000 }, { wait: 2000 }, { wait: 1000 }]);
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures/capture-dns-probe.ts"), root, "index.html", steps], { env: { ...process.env, DEBUG: "pw:browser" }, stdout: "pipe", stderr: "pipe" });
+    const timer = setTimeout(() => child.kill(), 100_000);
+    let out: string;
+    try { [out] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]); } finally { clearTimeout(timer); }
+    const result = JSON.parse(out.trim().split("\n").at(-1)!) as { text: string; notes: string[] };
+    expect(result.notes.some(line => /Not allowed to launch 'ox-test-scheme:later' because a user gesture is required/.test(line))).toBe(true);
+    expect(result.notes.some(line => /Failed to launch/.test(line))).toBe(false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 120_000);
+
+/** The hidden temp files the browser makes in the person's Downloads folder (a page's download is written there by the browser itself before it is refused or cancelled, and a browser closed while it is written leaves the file; see RO-08). */
+const downloadsFolder = join(homedir(), "Downloads");
+const tempFiles = async () => (await readdir(downloadsFolder).catch(() => [] as string[])).filter(name => name.startsWith(".com.google.chrome.for.testing."));
+
+test.skipIf(process.platform !== "darwin")("CAP-04h a page whose windows start many big downloads (twelve of 200 MB) leaves nothing in the person's Downloads folder, and the picture is taken in seconds instead of after thirty", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "ox-downloads-")));
+  const before = new Set(await tempFiles());
+  let left: string[] = [];
+  const started = Date.now();
+  try {
+    await writeFile(join(root, "index.html"), page(`<p>downloads</p><script>const url = URL.createObjectURL(new Blob([new Uint8Array(200 * 1024 * 1024)]));`
+      + ` for (let i = 0; i < 12; i++) setTimeout(() => { const w = window.open("about:blank"); if (!w) return; w.document.write('<a id="a" download="x.bin" href="' + url + '">x</a><script>document.getElementById("a").click()<\\/script>'); w.document.close(); }, i * 60);</script>`, ""));
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures/capture-dns-probe.ts"), root, "index.html"], { stdout: "pipe", stderr: "pipe" });
+    const timer = setTimeout(() => child.kill(), 100_000);
+    try { await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]); } finally { clearTimeout(timer); }
+  } finally {
+    // Whatever the browser left is removed, so that a failure here does not fill the folder.
+    left = (await tempFiles()).filter(name => !before.has(name));
+    for (const name of left) await rm(join(downloadsFolder, name), { force: true });
+    await rm(root, { recursive: true, force: true });
+  }
+  expect(left).toEqual([]);
+  expect(Date.now() - started).toBeLessThan(15_000);
+}, 120_000);
+
+test("CAP-04i a download a page starts is cancelled and the picture's notes say so, as they say of a window it opens or a dialog it shows", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "ox-download-note-")));
+  try {
+    await writeFile(join(root, "index.html"), page(`<p id="out">waiting</p><script>const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([new Uint8Array(1024 * 1024)])); link.download = "x.bin"; document.body.append(link); link.click();`
+      + ` document.getElementById("out").textContent = "the page ran";</script>`, ""));
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures/capture-dns-probe.ts"), root, "index.html"], { stdout: "pipe", stderr: "pipe" });
+    const timer = setTimeout(() => child.kill(), 100_000);
+    let out: string;
+    try { [out] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]); } finally { clearTimeout(timer); }
+    const result = JSON.parse(out.trim().split("\n").at(-1)!) as { text: string; notes: string[] };
+    expect(result.text).toContain("the page ran");
+    expect(result.notes).toContain("a download was cancelled");
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 120_000);
 

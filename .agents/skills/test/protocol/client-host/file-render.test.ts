@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { networkInterfaces, tmpdir } from "node:os";
+import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { render } from "../../../../../apps/linux/src/vm/file-tools";
-import { offlineLaunch } from "../../../../../apps/linux/src/vm/offline-browser";
+import { holdDownloads, offlineLaunch } from "../../../../../apps/linux/src/vm/offline-browser";
 import { chromium } from "../../../../../apps/linux/node_modules/playwright-core";
 import { fixture } from "./fixtures/model-browser";
 import { chunk, completions } from "./fixtures/provider-fakes";
@@ -210,13 +210,17 @@ test("RO-05 the shared launch options leave a browser no UDP of its own, without
 
 test("RO-06 with OPENOX_RENDER_OFFLINE a page cannot make the computer start another program or speak: a script's navigation to a scheme is refused for want of a user gesture (the browser lets one such launch pass without it, and the Host spends that one first), speech is not in the page, a frame or a window, and on macOS the browser runs in its sandbox; without the gate it tries the launch, has speech and runs without the sandbox", async () => {
   // The scheme is one that no program registers, so that nothing can start on any computer, whatever the browser decides. The navigation comes after the page has loaded (one during the load holds the load event for the 30 second limit).
+  // `--disable-speech-api` removes speech synthesis and the prefixed recognition; the unprefixed SpeechRecognition stays defined in this Chromium, and what holds it is that a page is never granted the microphone: start() ends in a "not-allowed" error.
   const page = `<!doctype html><html><body><p id="out">waiting</p><script>window.addEventListener("load", () => setTimeout(() => { location.href = "ox-test-scheme:probe"; }, 100));`
     + ` const frame = document.createElement("iframe"); document.body.append(frame); const popup = window.open("about:blank");`
-    + ` const speech = [window, frame.contentWindow, popup].filter(one => one && typeof one.speechSynthesis !== "undefined").length;`
+    + ` const speech = [window, frame.contentWindow, popup].filter(one => one && (typeof one.speechSynthesis !== "undefined" || typeof one.webkitSpeechRecognition !== "undefined")).length;`
+    + ` let refused = typeof SpeechRecognition !== "function";`
+    + ` const place = () => { document.getElementById("out").textContent = "speech in " + speech + ", listening " + (refused ? "refused" : "open"); document.documentElement.style.height = (2400 - speech * 400 - (refused ? 0 : 200)) + "px"; };`
+    + ` if (!refused) { const recognition = new SpeechRecognition(); recognition.onerror = event => { refused = event.error === "not-allowed"; place(); }; try { recognition.start(); } catch { refused = true; } }`
     + ` const until = Date.now() + 1500; while (Date.now() < until) {}`
-    + ` document.getElementById("out").textContent = "speech in " + speech; document.documentElement.style.height = (2400 - speech * 400) + "px";</script></body></html>`;
+    + ` place();</script></body></html>`;
   const sealed = await inChild(page, true);
-  // The page's last line made the picture the tall size: the script ran to the end and found no speech engine in the page, the frame or the window.
+  // The page's last line made the picture the tall size: the script ran to the end, found no speech engine in the page, the frame or the window, and its attempt to listen was refused.
   expect(sealed.out).toContain(`"height":${tall}`);
   expect(sealed.err).toMatch(/Not allowed to launch 'ox-test-scheme:probe' because a user gesture is required/);
   expect(sealed.err).not.toMatch(/Failed to launch 'ox-test-scheme:probe'/);
@@ -228,20 +232,28 @@ test("RO-06 with OPENOX_RENDER_OFFLINE a page cannot make the computer start ano
   expect(open.err).toContain("--no-sandbox");
 }, 120_000);
 
-/** The size of the biggest file the browser's downloads put in its temporary folder while `work` ran (the folder is removed when the browser closes, so it is watched while the browser runs). */
+/** The size of the biggest file the browser's downloads put in its temporary folder while `work` ran (the folder is removed when the browser closes, so it is watched while the browser runs). The folder is made under a temp directory
+ * of this test's own (TMPDIR is read when a browser starts), so that another process's download, or a folder left behind by a killed one, is not counted. */
 async function largestDownload(work: () => Promise<unknown>) {
+  const own = await mkdtemp(join(tmpdir(), "ox-dl-"));
+  const prior = process.env.TMPDIR;
+  process.env.TMPDIR = own;
   let most = 0;
   const look = async () => {
-    for (const name of await readdir(tmpdir()).catch(() => [] as string[])) {
+    for (const name of await readdir(own).catch(() => [] as string[])) {
       if (!name.startsWith("playwright-artifacts-")) continue;
-      for (const file of await readdir(join(tmpdir(), name)).catch(() => [] as string[])) {
-        const info = await stat(join(tmpdir(), name, file)).catch(() => undefined);
+      for (const file of await readdir(join(own, name)).catch(() => [] as string[])) {
+        const info = await stat(join(own, name, file)).catch(() => undefined);
         if (info?.isFile()) most = Math.max(most, info.size);
       }
     }
   };
   const timer = setInterval(() => void look(), 40);
-  try { await work(); } finally { clearInterval(timer); }
+  try { await work(); } finally {
+    clearInterval(timer);
+    if (prior === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = prior;
+    await rm(own, { recursive: true, force: true });
+  }
   return most;
 }
 
@@ -253,3 +265,58 @@ test("RO-07 with OPENOX_RENDER_OFFLINE a page that downloads a file (here a 24 M
   const open = await largestDownload(() => withGate(false, () => render(page, "png")));
   expect(open).toBeGreaterThanOrEqual(24 * 1024 * 1024);
 }, 120_000);
+
+/** The hidden temp files this browser makes in the person's Downloads folder. A page's download is written there by the browser itself, under a name it picks, before the download is refused or cancelled; neither accepting nor
+ * refusing downloads, Playwright's downloadsPath, the profile's download folder nor another HOME moves it in this Chromium (each tried), and a browser closed while it is written leaves the file behind. */
+const downloadsFolder = join(homedir(), "Downloads");
+const tempFiles = async () => (await readdir(downloadsFolder).catch(() => [] as string[])).filter(name => name.startsWith(".com.google.chrome.for.testing."));
+/** A page that makes a 200 MB blob and opens twelve windows, each of which downloads it. */
+const fanOut = `<!doctype html><html><body><p>downloads</p><script>`
+  + `const url = URL.createObjectURL(new Blob([new Uint8Array(200 * 1024 * 1024)]));`
+  + ` for (let i = 0; i < 12; i++) setTimeout(() => { const w = window.open("about:blank"); if (!w) return; w.document.write('<a id="a" download="x.bin" href="' + url + '">x</a><script>document.getElementById("a").click()<\\/script>'); w.document.close(); }, i * 60);`
+  + `</script></body></html>`;
+
+test.skipIf(process.platform !== "darwin")("RO-08 with OPENOX_RENDER_OFFLINE a page whose windows start many big downloads (twelve of 200 MB) leaves nothing in the person's Downloads folder, and the browser closes at once instead of after thirty seconds", async () => {
+  const before = new Set(await tempFiles());
+  const started = Date.now();
+  let left: string[] = [];
+  try {
+    await withGate(true, () => render(fanOut, "png"));
+  } finally {
+    // Whatever the browser left is removed, so that a failure here does not fill the folder.
+    left = (await tempFiles()).filter(name => !before.has(name));
+    for (const name of left) await rm(join(downloadsFolder, name), { force: true });
+  }
+  expect(left).toEqual([]);
+  expect(Date.now() - started).toBeLessThan(15_000);
+}, 120_000);
+
+test("RO-09 holdDownloads cancels every download of every window as it begins (a window opened later too); settle() closes the windows, waits for the cancels, and gives up after its limit", async () => {
+  // The contract of the helper, with a stand-in for the browser's context: the real browser's behaviour is RO-08's, which a part of the helper alone can satisfy, so each part is pinned here.
+  type Handler = (value: any) => void;
+  const fakePage = () => { const handlers: Record<string, Handler> = {}; return { handlers, closed: false, on(event: string, handler: Handler) { handlers[event] = handler; }, async close() { this.closed = true; } }; };
+  const first = fakePage(), pages = [first];
+  let heard = 0;
+  let opened: Handler = () => {};
+  const context = { pages: () => pages.filter(page => !page.closed), on: (_event: string, handler: Handler) => { opened = handler; } };
+  const held = holdDownloads(context as never, () => { heard += 1; });
+  const cancelled: string[] = [];
+  const download = (name: string) => ({ async cancel() { await Bun.sleep(80); cancelled.push(name); } });
+  first.handlers.download!(download("first"));
+  const later = fakePage();
+  pages.push(later); opened(later); later.handlers.download!(download("later"));
+  const started = Date.now();
+  await held.settle();
+  // Both were cancelled (and settle waited for the 80 ms each took), both were heard of as they began, and both windows are closed.
+  expect(cancelled.sort()).toEqual(["first", "later"]);
+  expect(heard).toBe(2);
+  expect(Date.now() - started).toBeGreaterThanOrEqual(70);
+  expect(pages.map(page => page.closed)).toEqual([true, true]);
+  // A cancel that never ends holds the browser's closing for the limit and no longer.
+  const stuck = fakePage();
+  pages.push(stuck); opened(stuck); stuck.handlers.download!({ cancel: () => new Promise(() => {}) });
+  const limited = Date.now();
+  await held.settle(200);
+  expect(Date.now() - limited).toBeGreaterThanOrEqual(150);
+  expect(Date.now() - limited).toBeLessThan(2_000);
+}, 30_000);

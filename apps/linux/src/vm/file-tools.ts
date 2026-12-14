@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 import { OxError, type FunctionCall } from "@openox/agent/linux";
 import type { VMContext, VMFactory } from "./context";
-import { holdExternalLaunches, offlineLaunch } from "./offline-browser";
+import { holdDownloads, holdExternalLaunches, offlineLaunch } from "./offline-browser";
 import { profilePath } from "./web/attach";
 import { fileToolsEnabled, renderOfflineEnabled } from "../config";
 
@@ -72,9 +72,11 @@ async function officeOnce(call: FunctionCall, scratch: string, input: string, ta
 export async function render(html: string, kind: "pdf" | "png" | "jpg", svg = false) {
   const held = renderOfflineEnabled();
   const browser = await chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: false, ...held ? offlineLaunch() : {} });
+  let downloads: ReturnType<typeof holdDownloads> | undefined;
   try {
     if (held) await holdExternalLaunches(browser);
     const context = await browser.newContext({ viewport: { width: svg ? 1000 : 1200, height: 800 }, deviceScaleFactor: kind === "pdf" ? 1 : 2, javaScriptEnabled: true, serviceWorkers: "block", offline: true, ...held ? { acceptDownloads: false } : {} });
+    if (held) downloads = holdDownloads(context);
     await context.route("**/*", route => /^(data|blob|about):/.test(route.request().url()) ? route.continue() : route.abort());
     const tab = await context.newPage();
     await tab.setContent(html, { waitUntil: "load", timeout: 30_000 });
@@ -85,7 +87,7 @@ export async function render(html: string, kind: "pdf" | "png" | "jpg", svg = fa
       if (await target.count()) return new Uint8Array(await target.screenshot({ type: kind === "jpg" ? "jpeg" : "png", omitBackground: false }));
     }
     return new Uint8Array(await tab.screenshot({ type: kind === "jpg" ? "jpeg" : "png", fullPage: true }));
-  } finally { await browser.close(); }
+  } finally { await downloads?.settle(); await browser.close(); }
 }
 
 function parseDelimited(text: string, delimiter: string) {

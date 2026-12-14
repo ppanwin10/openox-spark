@@ -4,7 +4,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import { OxError } from "@openox/agent/linux";
 import { pictureLimit } from "./capture-marks";
-import { holdExternalLaunches, offlineLaunch } from "./offline-browser";
+import { holdDownloads, holdExternalLaunches, offlineLaunch } from "./offline-browser";
 
 /**
  * Decision 0113 §5 (OPENOX_CODE_CAPTURE): a page of a shared folder run in the Host's own headless Chromium, offline, and photographed. No `file:` address is used and no server is
@@ -125,9 +125,11 @@ export async function capturePage(options: { root: string; page: string; width: 
   options.signal.addEventListener("abort", stop, { once: true });
   // Stopped while the browser was starting: the listener above would not hear it.
   if (options.signal.aborted) stop();
+  let downloads: ReturnType<typeof holdDownloads> | undefined;
   try {
     await holdExternalLaunches(browser);
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, javaScriptEnabled: true, serviceWorkers: "block", offline: true, acceptDownloads: false });
+    downloads = holdDownloads(context, () => note("a download was cancelled"));
     let served = 0;
     await context.route("**/*", async route => {
       // A handler that throws would be an unhandled rejection, which ends the Host: whatever goes wrong here, the request is refused.
@@ -147,7 +149,6 @@ export async function capturePage(options: { root: string; page: string; width: 
     const tab = await context.newPage();
     context.on("page", other => { if (other !== tab) { note("a new window was closed"); void other.close().catch(() => {}); } });
     tab.on("dialog", dialog => { note(`a ${dialog.type()} was dismissed`); void dialog.dismiss().catch(() => {}); });
-    tab.on("download", download => void download.cancel().catch(() => {}));
     tab.on("requestfailed", request => { if (!request.url().startsWith(`${ORIGIN}/`)) note(`refused: ${request.url()} (${request.failure()?.errorText ?? "blocked"})`); });
     tab.on("response", response => { if (response.status() === 404 && response.url().startsWith(`${ORIGIN}/`)) note(`not found: ${new URL(response.url()).pathname}`); });
     // A load that failed is noted above, with its reason, and a missing file just before; the browser's own line about it adds nothing.
@@ -170,6 +171,8 @@ export async function capturePage(options: { root: string; page: string; width: 
         if (timedOut || options.signal.aborted) throw error;
         took.push({ kind, ok: false, note: short(String((error as Error)?.message ?? error).split("\n")[0]!) });
       }
+      // A real click gives the browser's free launch of another program back (the one the Host spent before the page ran), whether the click worked or not: spent again, so a script's navigation later is still refused.
+      if (kind === "click") await holdExternalLaunches(browser);
     }
     const text = (await tab.evaluate(() => document.body?.innerText ?? "")).slice(0, limit.text);
     const full = options.fullPage ? await tab.evaluate(() => document.documentElement.scrollHeight) : 0;
@@ -187,6 +190,8 @@ export async function capturePage(options: { root: string; page: string; width: 
   } finally {
     clearTimeout(timer);
     options.signal.removeEventListener("abort", stop);
+    // Every download of every window is cancelled and waited for before the browser closes (decision 0116: a browser closed mid-download leaves a file in the person's Downloads folder).
+    await downloads?.settle();
     await browser.close().catch(() => {});
     running -= 1;
   }
