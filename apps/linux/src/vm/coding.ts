@@ -5,12 +5,12 @@ import { dirname, basename, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { OxError, type FunctionCall, type FunctionHandler, type ReviewRepo } from "@openox/agent/linux";
 import type { FolderGrant } from "./folders";
-import type { VMContext, VMModule } from "./context";
+import type { ChatApprovals, VMContext, VMModule } from "./context";
 import type { CommandLog, Dirty } from "../command-log";
-import { changesCommittedEnabled, codeCaptureEnabled, reviewCardEnabled, runChangesEnabled } from "../config";
+import { changesCommittedEnabled, chatApprovalEnabled, codeCaptureEnabled, reviewCardEnabled, runChangesEnabled } from "../config";
 import { HTTPError } from "../http";
 import { keepRefusal } from "../review-card";
-import { Approvals, recordApproval } from "./approvals";
+import { Approvals, recordApproval, type ShareView } from "./approvals";
 import { FunctionApprovals } from "./skills-approval";
 import { capturePage, exclusive, headOf, pageFile, type CaptureStep } from "./capture";
 import { CaptureMarks, hashOf } from "./capture-marks";
@@ -219,8 +219,17 @@ class Slots {
 
 /** The ox.code.run function of the folders module (gate OPENOX_CODING_WORK): the grants are the folders the owner shared. `close` stops what is still running at once. `log` (decision 0103, the Run card) is told what each command does; it changes nothing for the model. */
 export function codingModule(context: VMContext, grants: () => FolderGrant[], home: string, log?: CommandLog): { handlers: Record<string, FunctionHandler>; close: () => Promise<void>; changes?: ChangesReader; captures?: CaptureMarks;
+  /** Decision 0118 (OPENOX_APPROVE_CHAT): the approvals "for this chat", what ends them (the person's Stop, a deleted chat, the shared folders changing) and the read and the end the commands route has. */
+  chatApprovals?: ChatApprovals; conversationStopped?: (id: number) => Promise<void>; conversationRemoved?: (id: number) => Promise<void>; sharesChanged?: () => void;
   content: NonNullable<VMModule["content"]> } {
   const approvals = FunctionApprovals.for(context.paths.state), policies = Approvals.for(context.paths.state);
+  // Decision 0118: the Host's log says when an approval for a chat is given and when it ends, and why; the screens that show the chat's commands are told.
+  const chatApproval = chatApprovalEnabled();
+  if (chatApproval) policies.chatApprovalNote = ({ conversation, folder, ended }) => {
+    context.logs.info("code", ended ? `chat approval ended conversation=${conversation} folder=${folder} reason=${ended}` : `chat approval given conversation=${conversation} folder=${folder}`);
+    log?.refresh(conversation);
+  };
+  const shares = (): ShareView[] => grants().map(grant => ({ id: grant.id, path: grant.path, name: grant.name, writable: grant.access === "readWrite" }));
   // The marks are Data controls content whether or not pictures are being taken now: what an earlier run left is exported and cleared with the rest.
   const marks = CaptureMarks.for(context.paths.state), captures = codeCaptureEnabled() ? marks : undefined;
   const slots = new Slots(hostSlots), turns = new Map<number, Promise<unknown>>(), running = new Set<Controller>();
@@ -278,6 +287,7 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
         const card = log?.ask(call.conversationId, policies.requestOf(call) ?? "", { purpose: String(call.args.purpose ?? ""), folder: grant.name, folderId: grant.id, folderPath: grant.path, ...inside ? { inside } : {}, command });
         try {
           await approvals.require(call, { action: "ox.code.run", title: "Run a command", detailLimit: 32_768, args: { purpose: call.args.purpose, folder: grant.name, ...inside ? { in: inside } : {}, command },
+            ...chatApproval ? { chat: { key: grant.id, path: grant.path, name: grant.name } } : {},
             disclosure: `${commandPreview(command)}\nThis runs in ${oneLine(grant.name)}${inside ? `/${oneLine(inside)}` : ""}, in a sandbox that can only change that folder.` });
           if (network) {
             // Never remembered and not a setting: each command that may use the internet is asked about, with its words.
@@ -352,9 +362,12 @@ export function codingModule(context: VMContext, grants: () => FolderGrant[], ho
       context.logs.info("code", `capture folder=${grant.id} steps=${result.steps.length} refused=${result.notes.filter(note => note.startsWith("refused")).length}`);
       return { path: `/${file}`, width: result.width, height: result.height, text: result.text, notes: result.notes, steps: result.steps, ...commit ? { commit } : {} };
     } } : {},
-  }, close: async () => { await Promise.all([...running].map(controller => controller.killNow())); },
+  }, close: async () => { policies.endChats("host closed"); await Promise.all([...running].map(controller => controller.killNow())); },
   content: { snapshot: () => marks.contentSnapshot(), reset: expected => marks.resetContent(expected["vm/state/captures.json"]) },
-  ...reader ? { changes: reader } : {}, ...captures ? { captures } : {} };
+  ...reader ? { changes: reader } : {}, ...captures ? { captures } : {},
+  ...chatApproval ? { chatApprovals: { list: (chat: number) => policies.chatApprovals(chat, shares()), end: (chat: number, folder?: string) => policies.endChat(chat, "asked again", folder) },
+    conversationStopped: async (id: number) => { policies.endChat(id, "stopped"); }, conversationRemoved: async (id: number) => { policies.endChat(id, "chat deleted"); },
+    sharesChanged: () => policies.sharesChanged(shares()) } : {} };
 }
 
 export interface ChangeFile { path: string; status: "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflict"; added?: number; deleted?: number; binary?: true; from?: string }

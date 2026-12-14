@@ -24,10 +24,10 @@ export interface PromptContext { conversationId: number | null; pending: boolean
   keeps?(kind: PromptKind, body: Record<string, unknown>): boolean }
 
 const approvalLabels: Record<string, () => string> = { Approve: () => t("approve"), "Always approve": () => t("alwaysApprove"), Deny: () => t("deny"),
-  "Approve for this task": () => t("ppApproveTask"), "Approve once": () => t("approveOnce"), "I'll do it myself": () => t("doItMyself"),
+  "Approve for this task": () => t("ppApproveTask"), "Approve for this chat": () => t("ppApproveChat"), "Approve once": () => t("approveOnce"), "I'll do it myself": () => t("doItMyself"),
   "Let OpenOx try": () => t("letOpenOxTry"), "I'll do it": () => t("illDoIt"), Cancel: () => t("cancel") };
 const resolvedLabels: Record<string, () => string> = { Approve: () => t("approved"), "Always approve": () => t("alwaysApproved"), Deny: () => t("denied"),
-  "Approve for this task": () => t("ppApprovedTask"), Submitted: () => t("submitted"), Cancelled: () => t("cancelled"), Closed: () => t("cancelled"), Done: () => t("done"),
+  "Approve for this task": () => t("ppApprovedTask"), "Approve for this chat": () => t("ppApprovedChat"), Submitted: () => t("submitted"), Cancelled: () => t("cancelled"), Closed: () => t("cancelled"), Done: () => t("done"),
   "Approve once": () => t("approved"), "I'll do it myself": () => t("tookOver"), "Hand back": () => t("handedBack"),
   "Let OpenOx try": () => t("openOxTried"), "I'll do it": () => t("tookOver"), Continue: () => t("continued"), Unlocked: () => t("unlockedDone") };
 const doneLabel = (done: string | undefined) => !done || done === "Done" ? t("done") : done === "Hand back" ? t("handBack") : done === "Continue" ? t("continueTask") : hostText(done);
@@ -175,7 +175,8 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
       content: watch ? h("div", { className: "watch-approval-arguments" }, detailView(detail)) : detailView(detail), confirm: t("done"), cancel: false, testID: "arguments-dialog" }) },
     icon("info", 18)) : null;
   const keeps = (option: string) => context.keeps?.(kind, { answer: option }) === true;
-  const card = h("div", { className: `request-card${watch ? " watch-approval" : ""}`, "data-testid": "pending-approval", "data-keeps": kind.options.some(keeps) ? "" : null },
+  const card = h("div", { className: `request-card${watch ? " watch-approval" : ""}`, "data-testid": "pending-approval", "data-keeps": kind.options.some(keeps) ? "" : null,
+    "data-chat": kind.options.includes("Approve for this chat") ? "" : null },
     h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" }, sourceLine(hostText(kind.title) || t("approve"))), info),
     ...promptView(kind),
     watch ? watchSummary(kind) : kind.title === "Publish Feed updates" ? feedPublicationSummary(kind) : scheduleSummary(kind));

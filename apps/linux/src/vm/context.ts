@@ -10,6 +10,10 @@ import type { CommandLog } from "../command-log";
 import type { ChangesReader } from "./coding";
 import type { CaptureMarks } from "./capture-marks";
 
+/** Decision 0118: the shared folders in which a chat's commands are approved "for this chat" (a share's id and name, when it was given and when it would lapse, in milliseconds since 1970); `end` ends the approval for one
+ * folder (its id) or for all of the chat's, and says how many ended. */
+export interface ChatApprovals { list(chat: number): { folder: string; name: string; given: number; lapses: number }[]; end(chat: number, folder?: string): number }
+
 export type VMEvent = { type: "pages" | "services" | "schedules" | "skills" | "secrets" | "repositories" | "todos" | "notifications" | "review" | "settings" | "watches" | "goals" | "library" | "discovery" | "identity" | "approvalHistory" | "computer" };
 export type SpaceConnectionProof = { domain: string; kind: "api" | "web" | "mcp"; repository: string; definition: string; revision: number; proof: string; connected: boolean; verifiedAt: string | null };
 /** Decision 0105 (step 3, 3e): a chat as a device saw it when it deleted it without the Host (or as the Host's question showed it): its last activity, title,
@@ -137,6 +141,8 @@ export interface VMModule {
   changes?: ChangesReader;
   /** Decision 0113 (§5): the marks on the pictures the agent took of its pages, kept by the Host (OPENOX_CODE_CAPTURE). */
   captures?: CaptureMarks;
+  /** Decision 0118: the folders approved "for this chat", for the commands route, and ending them (OPENOX_APPROVE_CHAT). */
+  chatApprovals?: ChatApprovals;
   content?: { busy?(): boolean; snapshot?(): Promise<{ data: Record<string, unknown>; files: { path: string; data: Uint8Array }[] }>;
     reset?(expected: Record<string, string | null>): Promise<void> };
   serviceDependencies?(domain: string): Promise<{ schedules: number; activeSchedules: number }>;

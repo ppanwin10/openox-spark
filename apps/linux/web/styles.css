@@ -632,6 +632,8 @@ details.code pre.result { color: var(--text-secondary); }
 .request-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .request-options .button { min-width: 72px; }
 .watch-approval .request-options .button, .form-dialog:has(.watch-approval-arguments) .button { min-height: 44px; }
+/* Decision 0118: the command's card with its fifth answer is crowded on a phone, and two of its answers differ by a word: each button is 44 points high there. */
+@media (pointer: coarse) { .request-card[data-chat] .request-options .button { min-height: 44px; } }
 .watch-approval .request-head .request-info { width: 44px; height: 44px; min-width: 44px; }
 .watch-approval-target { overflow-wrap: anywhere; }
 .request-custom { display: flex; gap: 8px; }
@@ -3011,6 +3013,12 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 @media (min-width: 700px) { body:has(> .dialog.run-sheet[open]) .main { --run-card-shift: 200px; } }
 .run-sheet-list { display: flex; flex-direction: column; gap: 22px; }
 .dialog .run-sheet-note { margin: 0 0 16px; font-size: 13px; line-height: 18px; }
+/* Decision 0118: the shared folders whose commands are approved for this chat, in the Commands sheet, each with its Ask again button. */
+.run-sheet-approvals { display: flex; flex-direction: column; gap: 8px; margin: 0 0 16px; }
+.run-sheet-approvals[hidden] { display: none; }
+.dialog .run-sheet-approval { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 8px 8px 8px 12px; border-radius: 12px; background: light-dark(#F4F4F5, #202022); font-size: 13px; line-height: 18px; }
+.run-sheet-approval span { min-width: 0; overflow-wrap: anywhere; }
+.run-sheet-approval .button { flex: none; }
 .run-command { min-width: 0; }
 .dialog .run-command-purpose { margin: 0 0 2px; font-size: 16px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
 .dialog .run-command-where { margin: 0 0 8px; font-size: 13px; line-height: 18px; color: var(--text-secondary); overflow-wrap: anywhere; }

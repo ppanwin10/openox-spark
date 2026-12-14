@@ -3,7 +3,7 @@ import { OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllow
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
-import { browserTrustEnabled, codingWorkEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, startWithoutCardEnabled, personalAgentEnabled, proactiveAgentEnabled, recallEnabled, reviewCarryEnabled } from "../config";
+import { browserTrustEnabled, chatApprovalEnabled, codingWorkEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, startWithoutCardEnabled, personalAgentEnabled, proactiveAgentEnabled, recallEnabled, reviewCarryEnabled } from "../config";
 import { metadataPage } from "./metadata-page";
 import { lstat, readFile } from "node:fs/promises";
 import { protocolEnabled, protocolKey, type DirectProtocol } from "./network-policy";
@@ -21,6 +21,8 @@ export type PermissionChange = { operation: "default"; target: keyof RiskDefault
   | { operation: "reset"; object: string; confirm: true };
 type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL?: string; detail?: string;
   browser?: { site: string | null; capability: string; familiar: boolean }; anonymousSearch?: boolean; connection?: boolean; originalAction?: string; standing?: string; explicit?: boolean;
+  /** Decision 0118: with the gate on, the card is also answered "Approve for this chat", for commands in this shared folder (the command's card only). */
+  chat?: ChatScope;
   /** Decision 0105 (step 3, 3c): approving leads the caller to write a permission (a one-time run's consent); with `standing`, the card is that permission.
    * Either way the card says so, so its answer is given only at the Host. */
   grants?: boolean };
@@ -34,6 +36,26 @@ const taskLifetime = () => Number(process.env.OX_TEST_TASK_TTL_MS) || 15 * 60_00
 /** Decision 0114: how long after a request ended the approval it was given "for this task" to run commands can still go to the follow-up that Request changes starts. */
 const carryLifetime = () => Number(process.env.OX_TEST_CARRY_TTL_MS) || 2 * 60 * 60_000;
 const carriedAction = "ox.code.run";
+/** Decision 0118: the shared folder a command runs in, as its card names it: the share's id, and the folder (its path and name) that it was when the person approved. */
+export type ChatScope = { key: string; path: string; name: string };
+/** A shared folder as the folders module holds it now, for ending the approvals that were given for another. */
+export type ShareView = { id: string; path: string; name: string; writable: boolean };
+type Clock = { mono: number; wall: number };
+type ChatGrant = ChatScope & { given: Clock; last: Clock };
+/** The fifth answer on a command's card (decision 0118); the Host refuses it when it comes through the relay. */
+export const chatApprovalAnswer = "Approve for this chat";
+/** The label the history keeps for what an approval for the chat lets through: free text, so that the document's shape is the one an older Host reads. */
+const chatLabel = () => `${actionLabel("ox.code.run") ?? "Run a command"} · this chat`;
+/** Decision 0118: two hours without a command under it, and eight in all. A test may shorten them (never lengthen them). */
+const chatIdleLimit = () => Math.min(Number(process.env.OX_TEST_CHAT_TTL_MS) || Infinity, 2 * 60 * 60_000);
+const chatTotalLimit = () => Math.min(Number(process.env.OX_TEST_CHAT_MAX_MS) || Infinity, 8 * 60 * 60_000);
+const stamp = (): Clock => ({ mono: performance.now(), wall: Date.now() });
+/** The time since `from`, as the longer of two readings: the clock that cannot be set back, and the computer's own, which moves on when the computer sleeps. A change of the clock can end an approval sooner, never later. */
+const since = (from: Clock) => Math.max(performance.now() - from.mono, Date.now() - from.wall);
+const shareChanged = (grant: ChatScope, shares: readonly ShareView[]) => {
+  const share = shares.find(item => item.id === grant.key);
+  return !share || !share.writable || share.path !== grant.path || share.name !== grant.name;
+};
 const permissionDenied = () => fail("permission_denied", "The permission changed, expired or was denied. No further operation is authorized; earlier effects are not undone.", "Stop. Read current permissions before asking the user to continue.");
 const validRevision = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) < Number.MAX_SAFE_INTEGER;
 
@@ -118,7 +140,7 @@ export function describeAction(action: string, policy: Policy): ApprovalEntry {
 }
 const auditRequests = new WeakMap<FunctionCall, string>();
 export async function recordApproval(call: FunctionCall, action: string, decision: ApprovalReceipt["decision"], scope: ApprovalReceipt["scope"], sourceURL?: string,
-  audit?: { key: string; conversation: number }) {
+  audit?: { key: string; conversation: number }, label?: string) {
   if (!museParityEnabled()) return;
   let request = audit?.key ?? call.requestID ?? auditRequests.get(call);
   if (!request) { request = crypto.randomUUID(); auditRequests.set(call, request); }
@@ -134,7 +156,7 @@ export async function recordApproval(call: FunctionCall, action: string, decisio
     } catch { source = null; }
   }
   const origin = call.page || call.conversationId < 0 ? "page" : "conversation";
-  await call.profile.approvalHistory.record({ action: safeAction, label: named ? actionLabel(action) ?? safeAction : browser ? "Browser access" : "Service action",
+  await call.profile.approvalHistory.record({ action: safeAction, label: label ?? (named ? actionLabel(action) ?? safeAction : browser ? "Browser access" : "Service action"),
     source, decision, scope, conversationId: origin === "conversation" ? audit?.conversation ?? call.conversationId : null, origin },
   `${request}:${sha256(action)}:${safeAction}:${source ?? ""}:${decision}:${scope}`);
 }
@@ -166,6 +188,10 @@ export class Approvals {
   /** Decision 0114, in memory only: the chats whose latest request of the person's own was approved "for this task" to run commands (the request, and when it ended), and the follow-ups that were handed that approval. */
   private approvedForTask = new Map<number, { request: string; at: number }>();
   private carried = new Set<string>();
+  /** Decision 0118, in memory only: the shared folders in which a chat's commands are approved "for this chat", by chat and then by share. */
+  private chatGrants = new Map<number, Map<string, ChatGrant>>();
+  /** Set by the folders module (with OPENOX_APPROVE_CHAT): told when an approval for a chat is given or ends, and why. */
+  chatApprovalNote?: (note: { conversation: number; folder: string; ended?: string }) => void;
   private leases = new WeakMap<FunctionCall, { revision: number; task?: TaskScope }>();
   private declinedSearches = new WeakSet<FunctionCall>();
   private browserRevokers = new Set<() => Promise<void>>();
@@ -299,6 +325,8 @@ export class Approvals {
     for (const task of this.tasks.values()) task.grants.clear();
     // Decision 0114: an approval kept for a follow-up is withdrawn with the rest when the person changes a rule.
     this.approvedForTask.clear(); this.carried.clear();
+    // Decision 0118: so are the approvals for a chat.
+    this.endChats("permission changed");
     if (museParityEnabled()) for (const changed of this.changes) changed();
   }
   onBrowserRevoke(close: () => Promise<void>) { this.browserRevokers.add(close); return () => { this.browserRevokers.delete(close); }; }
@@ -405,6 +433,54 @@ export class Approvals {
     this.carried.add(into);
     while (this.carried.size > 64) this.carried.delete(this.carried.values().next().value!);
     return true;
+  }
+  /** Decision 0118: whether the approval for this chat covers a command in this shared folder, which counts as its use. An approval that has lapsed, or that was given for another folder, ends here and does not. */
+  chatCovers(conversation: number, scope: ChatScope) {
+    const grant = this.chatGrants.get(conversation)?.get(scope.key);
+    if (!grant) return false;
+    const lapse = this.chatLapse(grant);
+    if (lapse || grant.path !== scope.path || grant.name !== scope.name) { this.endChatGrant(conversation, scope.key, lapse ?? "share changed"); return false; }
+    grant.last = stamp();
+    return true;
+  }
+  private chatLapse(grant: ChatGrant) { return since(grant.given) >= chatTotalLimit() ? "time limit" : since(grant.last) >= chatIdleLimit() ? "idle" : undefined; }
+  /** Decision 0118: the person's answer "Approve for this chat" to the card of a command in this shared folder. */
+  giveChat(conversation: number, scope: ChatScope) {
+    let grants = this.chatGrants.get(conversation);
+    if (!grants) {
+      // Only a few chats are approved at once; the one approved longest ago makes room.
+      while (this.chatGrants.size >= 64) this.endChat(this.chatGrants.keys().next().value!, "limit");
+      grants = new Map(); this.chatGrants.set(conversation, grants);
+    }
+    grants.set(scope.key, { ...scope, given: stamp(), last: stamp() });
+    this.chatApprovalNote?.({ conversation, folder: scope.key });
+  }
+  /** Decision 0118: ends the approval for one shared folder of a chat (`folder` is its id), or for all of the chat's; how many ended. */
+  endChat(conversation: number, reason: string, folder?: string) {
+    const keys = [...this.chatGrants.get(conversation)?.keys() ?? []].filter(key => folder === undefined || key === folder);
+    for (const key of keys) this.endChatGrant(conversation, key, reason);
+    return keys.length;
+  }
+  private endChatGrant(conversation: number, key: string, reason: string) {
+    const grants = this.chatGrants.get(conversation);
+    if (!grants?.delete(key)) return;
+    if (!grants.size) this.chatGrants.delete(conversation);
+    this.chatApprovalNote?.({ conversation, folder: key, ended: reason });
+  }
+  endChats(reason: string) { for (const conversation of [...this.chatGrants.keys()]) this.endChat(conversation, reason); }
+  /** Decision 0118: the shared folders changed: the approvals given for a folder that was taken away, is shared as another or is no longer open for editing end. */
+  sharesChanged(shares: readonly ShareView[]) {
+    for (const [conversation, grants] of [...this.chatGrants]) for (const [key, grant] of [...grants]) if (shareChanged(grant, shares)) this.endChatGrant(conversation, key, "share changed");
+  }
+  /** Decision 0118: what is approved for this chat, as the commands route tells the page: each folder (a share's id and name), when it was given and when it would lapse. */
+  chatApprovals(conversation: number, shares: readonly ShareView[]) {
+    const listed: { folder: string; name: string; given: number; lapses: number }[] = [], now = Date.now();
+    for (const [key, grant] of [...this.chatGrants.get(conversation) ?? []]) {
+      const gone = this.chatLapse(grant) ?? (shareChanged(grant, shares) ? "share changed" : undefined);
+      if (gone) { this.endChatGrant(conversation, key, gone); continue; }
+      listed.push({ folder: key, name: grant.name, given: Math.round(now - since(grant.given)), lapses: Math.round(now + Math.min(chatTotalLimit() - since(grant.given), chatIdleLimit() - since(grant.last))) });
+    }
+    return listed;
   }
   scheduled(call: FunctionCall) { return this.tasks.get(call.conversationId)?.schedule; }
   /** Decision 0103: the request the chat is working on, the one the Host started it with (a call's own `requestID` names the call, not the request). */
@@ -590,7 +666,9 @@ export class Approvals {
         || /^web:[a-z0-9.-]+:search$/.test(action) || ["read", "background"].includes(options.browser?.capability ?? "")));
     const taskGrant = !options.connection && !options.standing && snapshot.policy === "ask" && (snapshot.task?.grants.has(action) || researchRead || snapshot.implicitLookup);
     const scope = taskGrant ? "task" : snapshot.scope;
-    const record = (decision: ApprovalReceipt["decision"], selected = scope) => recordApproval(call, action, decision, selected, options.sourceURL, snapshot.task?.audit);
+    // Decision 0118: in a request the person made, the command's card also offers "Approve for this chat", and an approval given that way covers the commands in that shared folder (which the sandbox keeps to).
+    const chat = chatApprovalEnabled() && options.chat && !call.page && call.conversationId >= 0 && snapshot.task?.person === true ? options.chat : undefined;
+    const record = (decision: ApprovalReceipt["decision"], selected = scope, label?: string) => recordApproval(call, action, decision, selected, options.sourceURL, snapshot.task?.audit, label);
     const check = () => this.serial.run(async () => {
       await this.verifyOwnerPolicy();
       if (snapshot.revision !== this.revision || call.signal.aborted || !this.validTask(call, snapshot.task)) throw permissionDenied();
@@ -614,20 +692,24 @@ export class Approvals {
       });
       return;
     }
-    if (snapshot.policy === "allow" || taskGrant) {
-      await record("allowedByPolicy"); await check();
+    const chatGrant = !!chat && !taskGrant && snapshot.policy === "ask" && this.chatCovers(call.conversationId, chat);
+    if (snapshot.policy === "allow" || taskGrant || chatGrant) {
+      // What the approval for the chat lets through is recorded as the task's approval is, in its own words (decision 0118).
+      await (chatGrant ? record("allowedByPolicy", "task", chatLabel()) : record("allowedByPolicy")); await check();
       this.leases.set(call, { revision: this.revision, task: snapshot.task }); return;
     }
     const detail = options.detail ?? (options.args === undefined ? undefined : JSON.stringify(options.args, null, 2).slice(0, 4000));
     const body = options.body ?? call.step.purpose ?? "";
+    const offered = chat ? ["Approve", "Approve for this task", chatApprovalAnswer, "Always approve", "Deny"] : ["Approve", "Approve for this task", "Always approve", "Deny"];
+    const accepted = options.connection || options.standing ? ["Approve"] : offered.filter(option => option !== "Deny");
     const answer = await approvalAnswer(call, action, snapshot.scope,
       { kind: "approval", title: options.title ?? actionLabel(action) ?? action, body, ...(detail ? { detail } : {}), action,
         ...(options.browser?.site ? { persistentScope: "site" } : {}), ...(options.standing || options.grants ? { grants: true as const } : {}),
-        ...(options.connection || options.standing ? { options: ["Approve", "Deny"] } : !call.page && snapshot.task ? { options: ["Approve", "Approve for this task", "Always approve", "Deny"] } : {}) }, options.sourceURL);
+        ...(options.connection || options.standing ? { options: ["Approve", "Deny"] } : !call.page && snapshot.task ? { options: offered } : {}) }, options.sourceURL);
     try {
       await check();
       if (answer.kind !== "answer") { await record("cancelled"); throw fail("cancelled", "The permission request was cancelled."); }
-      if (!(options.connection || options.standing ? ["Approve"] : ["Approve", "Approve for this task", "Always approve"]).includes(answer.text)) {
+      if (!accepted.includes(answer.text)) {
         if (["ox.web.search", "ox.web.engineSearch", "ox.shop.search"].includes(call.name) && snapshot.task && !snapshot.task.schedule && !call.page) this.declinedSearches.add(call);
         await record("denied", "once");
         await this.serial.run(async () => {
@@ -637,8 +719,9 @@ export class Approvals {
         });
         throw permissionDenied();
       }
-      const selected = options.standing ? "action" : answer.text === "Approve for this task" ? "task" : answer.text === "Always approve" ? "action" : "once";
-      await record(answer.text === "Always approve" ? "alwaysApproved" : "approved", selected);
+      const forChat = answer.text === chatApprovalAnswer;
+      const selected = options.standing ? "action" : answer.text === "Approve for this task" || forChat ? "task" : answer.text === "Always approve" ? "action" : "once";
+      await record(answer.text === "Always approve" ? "alwaysApproved" : "approved", selected, forChat ? chatLabel() : undefined);
       await this.serial.run(async () => {
         await this.verifyOwnerPolicy();
         if (snapshot.revision !== this.revision || call.signal.aborted || !this.validTask(call, snapshot.task)) throw permissionDenied();
@@ -647,11 +730,14 @@ export class Approvals {
         } else if (answer.text === "Approve for this task") {
           if (!snapshot.task || snapshot.task.grants.size >= 256) throw permissionDenied();
           snapshot.task.grants.add(action);
+        } else if (forChat) {
+          if (!chat) throw permissionDenied();
+          this.giveChat(call.conversationId, chat);
         }
         this.leases.set(call, { revision: this.revision, task: snapshot.task });
       });
     } catch (error) {
-      if (answer.kind === "answer" && ["Approve", "Approve for this task", "Always approve"].includes(answer.text)) await call.update({ answer: "Approval not applied" });
+      if (answer.kind === "answer" && accepted.includes(answer.text)) await call.update({ answer: "Approval not applied" });
       throw error;
     }
   }

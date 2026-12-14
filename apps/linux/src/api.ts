@@ -16,7 +16,8 @@ import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { remoteAccessEnabled } from "./config";
-import { changesCommittedEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
+import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
+import { chatApprovalAnswer } from "./vm/approvals";
 import { keepMessages, keepRefusal, reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
 import { hashOf } from "./vm/capture-marks";
 import { fastOpenEnabled, offlineEditsEnabled } from "./config";
@@ -301,7 +302,7 @@ async function settingsBody(host: Host) {
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
       ...(combineEnabled() ? { combine: true } : {}),
-      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}) } } : {}),
+      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
@@ -369,10 +370,15 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   }
   const id = conversationID(parts[0]!);
   const action = parts[1];
+  const relayed = requestChannels.has(request);
+  // Decision 0118: "Approve for this chat" is given at home or at the computer, as a permission is changed, and not through the relay, which cannot run commands. It is refused before the chat is marked as
+  // relay work, as nothing was answered: the card goes on waiting for an answer at home.
+  if (relayed && method === "POST" && action === "respond" && chatApprovalEnabled() && ((await payload<{ answer?: unknown }>(request.clone()).catch(() => undefined))?.answer === chatApprovalAnswer)) {
+    throw new HTTPError(403, "Approve for this chat can't be given from this connection. Answer at home or at the computer.");
+  }
   // Decision 0084: what the person sends through the relay (a message, an answered card, an edited message run again) makes this chat's work relay work, which cannot use the computer;
   // a message they send at home or at the computer makes it their own again once it is accepted (below). Opening, reading, renaming or stopping a chat does neither. Only a chat that
   // exists is marked, so requests for numbers that are not chats mark nothing and cannot push a real mark out.
-  const relayed = requestChannels.has(request);
   if (relayed && method === "POST" && (action === "messages" || action === "rerun" || action === "respond") && !host.relayChats.has(id) && await host.profile.summary(id).then(() => true, () => false)) {
     host.relayChats.add(id);
   }
@@ -388,7 +394,13 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   // Decision 0103: what the agent's commands in this chat are doing, for the Run card.
   if (action === "commands" && parts.length === 2 && method === "GET" && host.commands) {
     await host.profile.summary(id);
-    return json(host.commands.list(id));
+    // Decision 0118: with the gate on, the shared folders in which the chat's commands are approved for the chat.
+    return json({ ...host.commands.list(id), ...chatApprovalEnabled() && host.chatApprovals ? { approved: host.chatApprovals.list(id) } : {} });
+  }
+  // Decision 0118: "Ask again", in the Commands sheet: the approval for this chat ends, for one shared folder (`?folder=<its id>`) or for all of them; how many ended.
+  if (action === "commands" && parts.length === 3 && parts[2] === "approval" && method === "DELETE" && host.commands && chatApprovalEnabled() && host.chatApprovals) {
+    await host.profile.summary(id);
+    return json({ ended: host.chatApprovals.end(id, url.searchParams.get("folder") ?? undefined) });
   }
   // Decision 0108: what the agent changed in the shared git folders this chat's commands ran in, for the Changes sheet: read when asked and kept nowhere.
   if (action === "changes" && method === "GET" && (parts.length === 2 || parts.length === 3 && parts[2] === "diff") && host.commands && runChangesEnabled() && host.folderChanges) {

@@ -156,6 +156,8 @@ export class Host {
   get folderChanges() { return this.vm?.changes; }
   /** Decision 0113 (§5): the marks on the pictures the agent took of its pages (OPENOX_CODE_CAPTURE). */
   get captureMarks() { return this.vm?.captures; }
+  /** Decision 0118: the folders approved for a chat, and ending them. */
+  get chatApprovals() { return this.vm?.chatApprovals; }
   private runsClosed = false;
   private runBeat?: ReturnType<typeof setInterval>;
   /** Decision 0101 (`OPENOX_KEEP_AWAKE_RUNS`): the hold on the Mac's sleep while a long request works, when it was last wanted, the requests whose chat has been told, and the last warning. */

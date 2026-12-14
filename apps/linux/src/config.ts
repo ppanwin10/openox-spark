@@ -141,6 +141,8 @@ export const startWithoutCardEnabled = () => codingWorkEnabled() && process.env.
 export const reviewCardEnabled = () => changesCommittedEnabled() && process.env.OPENOX_REVIEW_CARD === "1";
 /** Decision 0114: what the person approved "for this task" to run commands carries to the follow-up that Request changes on that request's review card starts; needs the review card. */
 export const reviewCarryEnabled = () => reviewCardEnabled() && process.env.OPENOX_REVIEW_CARRY === "1";
+/** Decision 0118: a fifth answer on the card that asks to run a command, "Approve for this chat": the commands without the internet in that one shared folder, in that chat, for a while, kept in the Host's memory only; needs the Run card (its sheet is where the person ends it) and so coding work. */
+export const chatApprovalEnabled = () => runCardEnabled() && process.env.OPENOX_APPROVE_CHAT === "1";
 /** Decision 0115: an approved review card offers "Keep on main": the Host moves the repository's main up to the card's last commit as a fast-forward, by the person's tap; needs the review card. */
 export const reviewKeepEnabled = () => reviewCardEnabled() && process.env.OPENOX_REVIEW_KEEP === "1";
 /** Decision 0113 (§3 and §4): the agent is told when to ask the person and what they can rely on after coding work (guidance only, added to what the model is sent); needs coding work. */

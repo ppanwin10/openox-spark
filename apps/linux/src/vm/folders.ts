@@ -112,7 +112,7 @@ export const foldersModule: VMFactory = async (context: VMContext) => {
   if (!folderAccessEnabled()) return {};
   const store = join(context.paths.state, "folders.json"), home = await realpath(process.env.HOME || homedir());
   let grants: FolderGrant[] = await readFile(store, "utf8").then(text => JSON.parse(text) as FolderGrant[], () => []);
-  const save = async () => { const temporary = `${store}.${crypto.randomUUID()}`; await writeFile(temporary, JSON.stringify(grants, null, 2), { mode: 0o600 }); await rename(temporary, store); context.emit({ type: "settings" }); };
+  const save = async () => { const temporary = `${store}.${crypto.randomUUID()}`; await writeFile(temporary, JSON.stringify(grants, null, 2), { mode: 0o600 }); await rename(temporary, store); coding?.sharesChanged?.(); context.emit({ type: "settings" }); };
   const hostRoot = await realpath(context.paths.root).catch(() => context.paths.root);
   // Decision 0096 (OPENOX_CODING_WORK): the agent may run commands in a folder shared with editing; `commands` in the list says which.
   const coding = codingWorkEnabled() ? codingModule(context, () => grants, home, context.commands) : undefined;
@@ -129,7 +129,8 @@ export const foldersModule: VMFactory = async (context: VMContext) => {
   };
   const view = (grant: FolderGrant) => ({ ...grant, display: grant.path === home ? "~" : `~/${relative(home, grant.path)}`, mount: `mounts/${grant.id}`, ...coding ? { commands: grant.access === "readWrite" } : {} });
   return {
-    ...coding ? { handlers: coding.handlers, close: coding.close, content: coding.content, ...coding.changes ? { changes: coding.changes } : {}, ...coding.captures ? { captures: coding.captures } : {} } : {},
+    ...coding ? { handlers: coding.handlers, close: coding.close, content: coding.content, ...coding.changes ? { changes: coding.changes } : {}, ...coding.captures ? { captures: coding.captures } : {},
+      ...coding.chatApprovals ? { chatApprovals: coding.chatApprovals, conversationStopped: coding.conversationStopped, conversationRemoved: coding.conversationRemoved } : {} } : {},
     mounts: [{ path: "mounts", access: "readWrite", source: { kind: "backend", backend: folderBackend(() => grants) } }],
     limitations: ["Folders the user shared from this computer are under mounts/<name>/ (list mounts/ to see them); some are read-only. Files there can't be deleted or moved by the agent. Ask the user to share a folder in Settings, Folders when they mention files you can't find.",
       // Decision 0113 (§3 and §4): with OPENOX_CODING_ASK on, when to ask and what a person can rely on; (§5) with OPENOX_CODE_CAPTURE on, how to take a picture of a page.

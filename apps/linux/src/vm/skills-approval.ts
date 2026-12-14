@@ -1,10 +1,12 @@
 import { OxError, type FunctionCall } from "@openox/agent/linux";
-import { Approvals, approvalAnswer, recordApproval } from "./approvals";
+import { Approvals, approvalAnswer, recordApproval, type ChatScope } from "./approvals";
 import { museParityEnabled, proactiveAgentEnabled, startWithoutCardEnabled } from "../config";
 
 export interface ApprovalRequest { action: string; title: string; disclosure?: string; args?: Record<string, unknown>; detailLimit?: 4_000 | 32_768;
   /** Always ask, even where implicit planning would otherwise allow it (for example a follow-up check beyond its scope). */
   explicit?: boolean;
+  /** Decision 0118: the shared folder the command runs in, so that the card can also be answered "Approve for this chat" (with OPENOX_APPROVE_CHAT on). */
+  chat?: ChatScope;
   /** Decision 0105 (step 3, 3c): approving leads the caller to write a permission (a one-time run's consent), so the card is answered only at the Host. */
   grants?: boolean }
 
@@ -38,6 +40,7 @@ export class FunctionApprovals {
       // Decision 0112: starting a project does what a file write in the shared folder does, so its built-in default is Allow with the gate on, in a request the person made (not in a chat that a run nobody is in started);
       // the person's own rule, or default, still wins.
       return this.approvals.require(call, request.action, request.action === "ox.code.start" && startWithoutCardEnabled() && this.approvals.byPerson(call) ? "allow" : "ask", { title: request.title, body, ...request.explicit ? { explicit: true } : {}, ...request.grants ? { grants: true } : {},
+        ...request.chat ? { chat: request.chat } : {},
         ...(Object.keys(rest).length ? { detail: JSON.stringify(sorted(rest), null, 2).slice(0, request.detailLimit ?? 4000) } : {}) });
     }
     const { policy, scope } = this.approvals.resolution(request.action, "ask");

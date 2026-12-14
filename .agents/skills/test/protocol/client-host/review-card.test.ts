@@ -990,6 +990,27 @@ mac("AC-04 changing a rule in Settings withdraws the approval that was kept for 
   }, { extra: withCarry });
 }, 300_000);
 
+// Decision 0118 (CA-11, OPENOX_APPROVE_CHAT): Request changes after "Approve for this chat" starts a follow-up that runs its commands with no card, with the carry of 0114 left off.
+mac("CA-11 Request changes on a card whose request was approved for the chat starts a follow-up that runs its commands with no card, with the carry off", async () => {
+  await reviewing(async world => {
+    await asking(world);
+    await world.repo("clock");
+    world.script([{ cwd: "clock", command: commit("a.txt", "a", "One") }]);
+    const id = await world.send();
+    const first = await world.asked(id);
+    expect(first.options).toEqual(["Approve", "Approve for this task", "Approve for this chat", "Always approve", "Deny"]);
+    expect((await world.reply(id, first.id, "Approve for this chat")).status).toBe(200);
+    await ended(world, id, 1);
+    await world.settled(id);
+    const [card] = await world.cards(id);
+    world.script([{ cwd: "clock", command: commit("b.txt", "b", "Two") }]);
+    expect((await world.answer(id, card!.entry, { verdict: "changes", comment: "Add b" })).status).toBe(200);
+    await unasked(world, id, 2);
+    await world.settled(id);
+    expect((await world.cards(id)).map(item => [item.commits, item.answer?.verdict])).toEqual([[1, "changes"], [1, undefined]]);
+  }, { extra: { OPENOX_APPROVE_CHAT: "1" } });
+}, 300_000);
+
 // Decision 0115 (OPENOX_REVIEW_KEEP, which needs the review card): an approved card's "Keep on main" moves main up to the card's last commit, as a fast-forward and nothing else. Real git, a real sandbox.
 const keeping = { OPENOX_REVIEW_KEEP: "1" };
 type Plan = { state: "ready" | "blocked"; reason?: string; message?: string; main?: string; branch?: string; from?: string; to?: string; commits?: { hash: string; subject: string }[]; moreCommits?: number; files?: number; added?: number; deleted?: number };

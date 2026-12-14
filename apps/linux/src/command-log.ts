@@ -128,6 +128,8 @@ export class CommandLog {
   }
 
   forget(chat: number) { this.chats.delete(chat); this.untell(chat); }
+  /** Decision 0118: tells the screens that show a chat's commands to read them again, as something beside the commands has changed (an approval for the chat). */
+  refresh(chat: number) { this.tell(chat, true); }
   /** Decision 0108: the shared folders the latest request's commands ran in (by share id, with the name the card shows and where the share's folder was), in the order they first ran. A share's id is
    * free again once it is taken away, so the place is the latest command's: an older command's would be the share that is gone. */
   folders(chat: number) {

@@ -9,7 +9,9 @@ interface Command {
   id: string; purpose: string; folder: string; inside?: string; command: string; state: State;
   askedAt: number; startedAt?: number; lastOutputAt?: number; endedAt?: number; exitCode?: number | null; signal?: string; durationMs?: number; output: string; cut: boolean;
 }
-interface View { commands: Command[]; running: boolean; endedAt: number | null; now: number; /** Decision 0113: how many commands the request ran; the Host holds only the last twenty of them. An older Host does not say. */ total?: number }
+interface View { commands: Command[]; running: boolean; endedAt: number | null; now: number; /** Decision 0113: how many commands the request ran; the Host holds only the last twenty of them. An older Host does not say. */ total?: number;
+  /** Decision 0118: the shared folders whose commands are approved for this chat (the share's id and name); only a Host with the gate on says. */
+  approved?: { folder: string; name: string; given: number; lapses: number }[] }
 export interface RunCard { /** The chat it draws for: a chat that is made by its first message gets a new card once it has its number. */ readonly id: number;
   /** `review` is when the chat's newest review card was made, when the card is on (decision 0113): the bar steps aside for the card of its own request. */
   update(view: { busy: boolean } | null, review?: number | null): void; changed(chat: number): void;
@@ -181,7 +183,7 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
 
   /** The sheet: each command, newest last, with its line and its output; blocks are kept between draws so that a scrolled output and a selection stay as they are. */
   const blocks = new Map<string, { block: HTMLElement; where: HTMLElement; line: HTMLElement; state: HTMLElement; output: HTMLElement; cut: HTMLElement; copy: HTMLButtonElement; purpose: HTMLElement; text: string }>();
-  let list: HTMLElement | undefined, note: HTMLElement | undefined;
+  let list: HTMLElement | undefined, note: HTMLElement | undefined, approvals: HTMLElement | undefined;
 
   function block(command: Command) {
     let found = blocks.get(command.id);
@@ -205,8 +207,25 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
     return found;
   }
 
+  /** Decision 0118: "Ask again": the approval for this chat ends for that shared folder, and the sheet reads what is still approved. */
+  async function askAgain(folder: string) {
+    try { await api(`/api/conversations/${id}/commands/approval?folder=${encodeURIComponent(folder)}`, { method: "DELETE" }); } catch { /* the next read says what is still approved */ }
+    if (!disposed) void load();
+  }
+
   function drawSheet() {
     if (!panel || !list || !data) return;
+    // Decision 0118: the folders whose commands are approved for this chat, one line each with the button that ends it; redrawn only when the words change, so that a button in use stays where it is.
+    if (approvals) {
+      const shown = data.approved ?? [], words = shown.map(item => `${item.folder}\n${t("runSheetApproved", { folder: item.name })}`).join("\n\n");
+      if (approvals.dataset.shown !== words) {
+        approvals.dataset.shown = words;
+        approvals.replaceChildren(...shown.map(item => h("p", { className: "run-sheet-approval", "data-testid": "run-approval" },
+          h("span", { "data-testid": "run-approval-text" }, t("runSheetApproved", { folder: item.name })),
+          h("button", { type: "button", className: "button secondary small", "aria-label": t("runSheetAskAgainFor", { folder: item.name }), "data-testid": "run-approval-end", onclick: () => void askAgain(item.folder) }, t("runSheetAskAgain")))));
+      }
+      approvals.hidden = !shown.length;
+    }
     // Decision 0113: the sheet says what it lists when the request ran more commands than the Host holds.
     if (note) {
       const total = ranCount(), more = total > data.commands.length;
@@ -249,14 +268,15 @@ export function mountRunCard(main: HTMLElement, header: HTMLElement, id: number,
 
   function openSheet() {
     if (panel || disposed) return;
-    const opened = sheet({ testID: "run-sheet", className: "product-panel run-sheet", label: t("runSheetTitle"), onClose: () => { sheetChanges = undefined; clearInterval(panelTimer); panelTimer = undefined; panel = undefined; list = undefined; note = undefined; blocks.clear(); } });
+    const opened = sheet({ testID: "run-sheet", className: "product-panel run-sheet", label: t("runSheetTitle"), onClose: () => { sheetChanges = undefined; clearInterval(panelTimer); panelTimer = undefined; panel = undefined; list = undefined; note = undefined; approvals = undefined; blocks.clear(); } });
     panel = opened;
     list = h("div", { className: "run-sheet-list", "data-testid": "run-sheet-list" });
     note = h("p", { className: "run-sheet-note", hidden: true, "data-testid": "run-sheet-note" });
+    approvals = h("div", { className: "run-sheet-approvals", hidden: true, "data-testid": "run-approvals" });
     const close = h("button", { type: "button", className: "icon-button", "aria-label": t("runSheetClose"), "data-testid": "run-sheet-close", onclick: () => opened.close() }, icon("close", 18));
     opened.dialog.replaceChildren(
       h("div", { className: "product-panel-head" }, h("h2", { className: "product-panel-heading" }, t("runSheetTitle")), sheetChanges = h("button", { type: "button", className: "button secondary small", hidden: files <= 0, "data-testid": "run-sheet-changes", onclick: () => openChanges() }, t("changesTitle")) as HTMLButtonElement, close),
-      h("div", { className: "product-panel-body run-sheet-body" }, note, list));
+      h("div", { className: "product-panel-body run-sheet-body" }, approvals, note, list));
     drawSheet();
     close.focus();
     // While a command works its output is read again every two seconds; the Host's changes arrive sooner.
