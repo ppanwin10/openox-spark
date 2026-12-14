@@ -4,6 +4,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import { OxError } from "@openox/agent/linux";
 import { pictureLimit } from "./capture-marks";
+import { offlineLaunch } from "./offline-browser";
 
 /**
  * Decision 0113 §5 (OPENOX_CODE_CAPTURE): a page of a shared folder run in the Host's own headless Chromium, offline, and photographed. No `file:` address is used and no server is
@@ -111,11 +112,9 @@ export async function capturePage(options: { root: string; page: string; width: 
   const { root, width, height } = options, notes: string[] = [], took: CaptureResult["steps"] = [];
   const note = (text: string) => { if (notes.length < limit.notes && !notes.includes(short(text))) notes.push(short(text)); };
   const started = Date.now(), deadline = started + totalMs();
-  // Nothing the page does reaches the network: a request the page makes is answered or refused here, and every connection the browser opens itself (a navigation, a window, a frame, a form, a preconnect, WebRTC) is held:
-  // TCP goes to a proxy that is not there, loopback and the local network included, WebRTC sends no UDP of its own, and no host name is looked up (a name a page puts in a WebRTC server is resolved by the browser
-  // outside the proxy and the routing, which would carry data out in the name). The Host's own browser (browser/manager.ts) holds the first two the same way. The browser being offline is a further layer for some of this.
-  const browser = await chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: false, proxy: { server: "http://127.0.0.1:1", bypass: "<-loopback>" },
-    args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"] }).catch(() => {
+  // Nothing the page does reaches the network: a request the page makes is answered or refused here, and every connection the browser opens itself (a navigation, a window, a frame, a form, a preconnect, WebRTC) is held
+  // by the rules in offline-browser.ts, which the Host's other page-running browser (ox.fs.convert's, decision 0116) takes too.
+  const browser = await chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: false, ...offlineLaunch() }).catch(() => {
     throw new OxError("unavailable", "This computer's browser can't be started, so no picture could be taken.", "Tell the user the picture could not be taken; do not draw one instead.");
   });
   running += 1;

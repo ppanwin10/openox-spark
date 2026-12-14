@@ -6,8 +6,9 @@ import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 import { OxError, type FunctionCall } from "@openox/agent/linux";
 import type { VMContext, VMFactory } from "./context";
+import { offlineLaunch } from "./offline-browser";
 import { profilePath } from "./web/attach";
-import { fileToolsEnabled } from "../config";
+import { fileToolsEnabled, renderOfflineEnabled } from "../config";
 
 const sizeLimit = 200 * 1024 * 1024, entryLimit = 2_000, pageLimit = 20;
 const reserved = new Set(["skills", "repositories", "app"]);
@@ -67,9 +68,9 @@ async function officeOnce(call: FunctionCall, scratch: string, input: string, ta
   return files;
 }
 
-/** Offline Chromium: renders HTML with scripts but no network, then prints or screenshots it. */
-async function render(html: string, kind: "pdf" | "png" | "jpg", svg = false) {
-  const browser = await chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: false });
+/** Offline Chromium: renders HTML with scripts but no network, then prints or screenshots it. With OPENOX_RENDER_OFFLINE (decision 0116) the browser also holds every connection it opens by itself, as the capture browser does. */
+export async function render(html: string, kind: "pdf" | "png" | "jpg", svg = false) {
+  const browser = await chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: false, ...renderOfflineEnabled() ? offlineLaunch() : {} });
   try {
     const context = await browser.newContext({ viewport: { width: svg ? 1000 : 1200, height: 800 }, deviceScaleFactor: kind === "pdf" ? 1 : 2, javaScriptEnabled: true, serviceWorkers: "block", offline: true });
     await context.route("**/*", route => /^(data|blob|about):/.test(route.request().url()) ? route.continue() : route.abort());

@@ -97,6 +97,8 @@ export const browserJobsEnabled = () => process.env.OPENOX_BROWSER_JOBS === "1";
 /** Several named browsers per chat, all shown in the agent's Screens. */
 /** ox.fs.convert / zip / unzip: Office, PDF, image and archive files made on this Host. */
 export const fileToolsEnabled = () => process.env.OPENOX_FILE_TOOLS === "1";
+/** Decision 0116: the browser that makes PDFs and pictures for ox.fs.convert (which exists only with the file tools) holds every connection it opens by itself, as the capture browser does (a proxy that is not there, no WebRTC UDP, no host-name lookups). */
+export const renderOfflineEnabled = () => process.env.OPENOX_RENDER_OFFLINE === "1";
 /** Folders on this computer the owner shares with the agent, under mounts/<name>/. */
 export const folderAccessEnabled = () => process.env.OPENOX_FOLDER_ACCESS === "1";
 /** Decision 0096: the agent runs commands in a folder the owner shared with editing allowed, in a sandbox (ox.code.run); needs the folder gate and Muse parity (its task scopes are how a schedule's run is told from a chat the person started). Default off. */
