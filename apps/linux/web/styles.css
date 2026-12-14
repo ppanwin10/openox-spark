@@ -792,6 +792,15 @@ body:has(.personal-page) .dialog:not(.sheet) .button { min-height: 44px; }
 .todo-waiting, .goal-waiting, .memory-waiting, .chat-waiting { display: inline-flex; align-items: center; justify-self: start; gap: 6px; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
 .todo-waiting::before, .goal-waiting::before, .memory-waiting::before, .muse-memory-waiting::before, .chat-waiting::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: light-dark(#B26A00, #FFB340); }
 .personal-detail > .todo-waiting, .personal-detail > .memory-waiting { margin: -6px 0 6px; }
+/* Decision 0105 (step 3, 3e): deleted here without the Host and changed there since, it's back with the Host's question and its two answers, under it. */
+.delete-asks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.delete-asks-line { flex: 1 1 180px; }
+.delete-asks-actions { display: flex; gap: 8px; }
+.todo-row:has(> .delete-asks), .muse-goal-row:has(> .delete-asks) { flex-wrap: wrap; }
+.todo-row > .delete-asks { flex-basis: 100%; padding: 0 0 4px 52px; }
+.muse-goal-row > .delete-asks { flex-basis: 100%; padding: 0 0 8px 36px; }
+.personal-detail > .delete-asks { margin: -2px 0 8px; }
+:root[data-app-shell] .app-sidebar .chat-asks { padding: 2px 10px 8px; }
 .goal-edits-later { margin: -4px 0 12px; font-size: 14px; line-height: 20px; }
 .personal-intro + .todo-edits-later { margin: -8px 4px 16px; }
 /* Decision 0105 (step 3, 3b): the Memory page's line, under its tabs; the agent's MEMORY card says its edit waits, in its own small type. */

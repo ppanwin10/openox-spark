@@ -67,5 +67,6 @@ export function keepAnswer<T extends { at: number }>(receipts: Record<string, T>
   const over = Object.keys(receipts).length - 10_000;
   if (over > 0) for (const [stored] of Object.entries(receipts).sort((a, b) => a[1].at - b[1].at).slice(0, over)) delete receipts[stored];
 }
-/** What applying a change did: `changed`, whether the item changed (so devices are told). */
-export type AppliedChange<T> = { result: "applied" | "merged" | "gone"; item?: T; changed: boolean };
+/** What applying a change did: `changed`, whether the item changed (so devices are told). 3e: `asks`, a delete not made because the item changed since the
+ * device read it (with the item as it now is). */
+export type AppliedChange<T> = { result: "applied" | "merged" | "gone" | "asks"; item?: T; changed: boolean };

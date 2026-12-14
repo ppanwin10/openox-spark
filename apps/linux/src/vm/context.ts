@@ -12,6 +12,9 @@ import type { CaptureMarks } from "./capture-marks";
 
 export type VMEvent = { type: "pages" | "services" | "schedules" | "skills" | "secrets" | "repositories" | "todos" | "notifications" | "review" | "settings" | "watches" | "goals" | "library" | "discovery" | "identity" | "approvalHistory" | "computer" };
 export type SpaceConnectionProof = { domain: string; kind: "api" | "web" | "mcp"; repository: string; definition: string; revision: number; proof: string; connected: boolean; verifiedAt: string | null };
+/** Decision 0105 (step 3, 3e): a chat as a device saw it when it deleted it without the Host (or as the Host's question showed it): its last activity, title,
+ * pin, archive and recall. */
+export type ChatSeen = { lastActivity: number | null; title: string; favorite: boolean; archived: boolean; recall: boolean };
 export interface VMPaths {
   root: string;
   state: string;
@@ -69,6 +72,9 @@ export interface VMContext {
    * applies it (`key`, the change's hashed id). */
   applyChatChange?(conversationId: number, key: string, at: number, change: { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean }):
     Promise<{ result: "applied" | "merged" | "gone" | "refused"; reason?: string; item?: unknown }>;
+  /** Decision 0105 (step 3, 3e): a chat deleted on a device without the Host, as it saw it (or as the Host's question showed it), applied as
+   * `Host.applyChatDelete` applies it. */
+  applyChatDelete?(conversationId: number, key: string, seen: ChatSeen): Promise<{ result: "applied" | "gone" | "asks" | "refused"; reason?: string; item?: unknown }>;
   /** Decision 0084: a chat the agent starts, or a check made for a chat, starts as the chat it comes from is. */
   relayInherit?(from: number, to: number): void;
   /** Decision 0084: the chat a relay-written task runs in is relay work, and a check chat that is over no longer needs its mark. */

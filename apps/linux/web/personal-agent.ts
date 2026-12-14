@@ -6,7 +6,7 @@ import { h, icon, loader } from "./dom";
 import { hostText, locale, t, type StringKey } from "./i18n";
 import { closeReadNotifications, openNotifications } from "./notifications";
 import { dateAt, showScheduledTask } from "./scheduled-tasks";
-import { editsLater, editsOn, waitingToSync } from "./offline-edits";
+import { answerDelete, deleteAsks, deleteAsksLine, editsLater, editsOn, waitingToSync } from "./offline-edits";
 
 export type PersonalSummary = { available: false } | { available: true; unreadCount: number; limit: number; warning: string | null;
   conversationCounts?: { id: number; unreadCount: number }[] };
@@ -425,7 +425,7 @@ function editTodo(todo: Todo | undefined, refresh: () => void, chooseTime = fals
 async function deleteTodo(todo: Todo, done: () => void) {
   if (await ask({ title: t("todoDeleteTitle", { name: todo.title }), message: t("todoDeleteBody"), confirm: t("delete"), destructive: true }) !== "confirm") return;
   try {
-    await api(`/api/todos/${todo.id}`, { method: "DELETE", json: { expectedRevision: todo.revision } });
+    await api(`/api/todos/${todo.id}`, { method: "DELETE", json: { expectedRevision: todo.revision }, waits: true });
     toast(t("todoDeleted"));
     done();
   } catch (error) { failed(error); }
@@ -476,13 +476,20 @@ export async function renderPersonal(context: PageHost, kind: PersonalPage, id: 
       const waiting = (item: Todo) => waitingToSync(item.id) ? h("span", { className: "small todo-waiting", "data-testid": "todo-waiting" }, t("editWaiting")) : null;
       const later = editsLater(), laterNote = editsOn() ? [h("p", { className: "personal-note todo-edits-later", "data-testid": "todo-edits-later", "data-edits-later": true,
         hidden: !later }, later ?? "")] : [];
+      // 3e: deleted here without the Host and changed there since, it's back with the Host's question until it's answered.
+      const asks = (item: Todo) => deleteAsks(item.id) ? h("div", { className: "delete-asks", "data-testid": `todo-asks-${item.id}` }, h("span", { className: "delete-asks-line" }, deleteAsksLine()),
+        h("div", { className: "delete-asks-actions" },
+          h("button", { type: "button", className: "button danger small", "data-testid": `todo-asks-delete-${item.id}`,
+            onclick: () => void answerDelete(item.id, true).then(() => { if (id) location.hash = "#/todos"; else refresh(); }) }, t("delete")),
+          h("button", { type: "button", className: "button secondary small", "data-testid": `todo-asks-keep-${item.id}`, onclick: () => void answerDelete(item.id, false).then(refresh) },
+            t("editKeep")))) : null;
       if (id) {
         if (!todo) throw new Error(t("todoUnavailable"));
         const plannedDate = plannedDateText(todo);
         shell(h("a", { href: "#/todos", className: "personal-back", "data-testid": "todos-back" }, icon("back", 16), t("todoTasks")),
           h("article", { className: "group personal-detail", "data-testid": "todo-detail" },
             h("div", { className: "personal-detail-head" }, toggle(todo), h("h2", {}, todo.title), remove(todo)),
-            waiting(todo),
+            waiting(todo), asks(todo),
             todo.notes ? h("p", { className: "personal-detail-body" }, todo.notes) : null,
             note(reminderText(todo), "todo-reminder-state"),
             todo.dueAt ? note(`${t("todoDue", { time: dateText(todo.dueAt, todo.timeZone) })}${todo.timeZone ? ` · ${todo.timeZone}` : ""}`) : plannedDate ? note(plannedDate) : null,
@@ -505,7 +512,7 @@ export async function renderPersonal(context: PageHost, kind: PersonalPage, id: 
             h("span", { className: "row-name" }, item.title), waiting(item),
             item.notes ? h("span", { className: "muted small clamp" }, item.notes) : null,
             h("span", { className: "muted small", "data-testid": "todo-reminder-state" },
-              [item.dueAt ? dateText(item.dueAt, item.timeZone) : plannedDateText(item), reminderText(item)].filter(Boolean).join(" · "))), remove(item))))
+              [item.dueAt ? dateText(item.dueAt, item.timeZone) : plannedDateText(item), reminderText(item)].filter(Boolean).join(" · "))), remove(item), asks(item))))
           : empty(t("todoEmpty"), t(result.todos.length ? "todoEmptyFilter" : "todoEmptyBody"), "check", "todos-empty"),
         note(t("todoHostNote")), ...rich ? [] : [note(t("todoCount", { count: result.todos.length, limit: result.limit }))]);
       return;

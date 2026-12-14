@@ -1,6 +1,6 @@
 import { api, APIError, ask, download, nativeShell, relativeTime, toast } from "./client";
 import { answerFullCopy, copyInfo, copyOn, fullCopyAnswer, wipeCopy } from "./offline-copy";
-import { editsWaiting } from "./offline-edits";
+import { editsPending } from "./offline-edits";
 import { richDescribe } from "./explain";
 import { h, icon, loader } from "./dom";
 import { hostText, spacedLatin, t, type StringKey } from "./i18n";
@@ -47,7 +47,7 @@ function deviceCopy(host: string, fullCopy: boolean, machine: string): Node[] {
     clear.hidden = !info;
   });
   const clear = h("button", { type: "button", className: "button secondary small", "data-testid": "data-copy-clear", hidden: true, onclick: async () => {
-    const waiting = editsWaiting();
+    const waiting = editsPending();
     const message = waiting ? t(waiting === 1 ? "dataCopyClearEditsOne" : "dataCopyClearEditsMany", { count: waiting, machine }) : t("dataCopyClearBody", { host });
     if (await ask({ title: t("dataCopyClearTitle"), message: spacedLatin(message), confirm: t("dataCopyClear"), destructive: true,
       testID: "data-copy-clear-confirm" }) !== "confirm") return;

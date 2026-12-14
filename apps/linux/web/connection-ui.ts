@@ -24,6 +24,8 @@ export type ConnectionEnv = {
   updating?: boolean;
   /** Decision 0105 (step 3, 3a): how many changes made without the Host wait for it. */
   waiting?: number;
+  /** Decision 0105 (step 3, 3e): how many deletes the Host asked about wait for the person's answer. */
+  asking?: number;
 };
 
 const words = (env: ConnectionEnv) => ({ machine: t(env.machine === "mac" ? "connMachineMac" : "connMachineComputer"),
@@ -64,8 +66,10 @@ export function renderPill(current: HTMLButtonElement | null, snapshot: Snapshot
   const phase = env.updating && (snapshot.phase === "connected" || snapshot.phase === "waiting") ? "updating" : snapshot.phase;
   // The same words stay the same nodes, so a tap that has begun on the pill isn't lost to a redraw.
   const copy = env.copyAt !== undefined && snapshot.phase === "unreachable" ? say("connCopyFrom", env, { time: clock(env.copyAt) }) : null;
-  // Decision 0105 (step 3, 3a): the changes waiting for the Host, counted on the second line (in place of the copy's time) until it's back.
-  const waiting = env.waiting && snapshot.phase !== "back" ? say(env.waiting === 1 ? "editsWaitOne" : "editsWaitMany", env, { count: String(env.waiting) }) : null;
+  // Decision 0105 (step 3, 3a): the changes waiting for the Host, counted on the second line (in place of the copy's time) until it's back; 3e: those that wait
+  // for the person's answer, apart.
+  const waiting = (env.waiting || env.asking) && snapshot.phase !== "back" ? [env.waiting ? say(env.waiting === 1 ? "editsWaitOne" : "editsWaitMany", env, { count: String(env.waiting) }) : "",
+    env.asking ? say(env.asking === 1 ? "editsAskOne" : "editsAskMany", env, { count: String(env.asking) }) : ""].filter(Boolean).join(" · ") : null;
   const key = `${phase}:${snapshot.cause ?? ""}:${text}:${waiting ?? copy ?? ""}`;
   if (pill.dataset.key === key && pill.isConnected) return pill;
   pill.dataset.key = key;

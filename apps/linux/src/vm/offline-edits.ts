@@ -2,17 +2,21 @@ import { answerableOffline, chatFields, contentRevision, FileError, memoryDiffer
   type MemoryAnswer, type OfflineCard, type PromptResponse } from "@openox/agent/linux";
 import { offlineEditsEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
-import type { VMFactory, VMRoute } from "./context";
+import type { ChatSeen, VMFactory, VMRoute } from "./context";
 
 /** Decision 0105 (step 3, 3a): what each kind of change a device makes without the Host may set: a to-do's title, done, due date and reminder; a goal's
  * title, outcome and done; and a new one's notes. 3b: memory, as the text the device started from and its own. 3c: a card's answer, in its chat: an
- * option, a form's values, or Cancel. 3d: a chat's title, pin, archive and recall (not its model, which names one of the Host's providers). Anything else
- * (security settings, keys, sign-ins, permissions, deletes) waits for the Host itself. */
+ * option, a form's values, or Cancel. 3d: a chat's title, pin, archive and recall (not its model, which names one of the Host's providers). 3e: a to-do's,
+ * a goal's or a side chat's delete, with what the Host's question showed once the person says delete it anyway (`confirmed`), and for a chat what the device
+ * saw of it (`seen`). Anything else (security settings, keys, sign-ins, permissions, other deletes) waits for the Host itself. */
 const takes: Record<string, readonly string[]> = {
-  "todo.create": ["title", "notes", "dueAt", "timeZone"], "todo.update": ["title", "completed", "dueAt", "timeZone"],
-  "goal.create": ["title", "outcome", "notes"], "goal.update": ["title", "outcome", "completed"], "memory.text": ["base", "text"],
-  "card.answer": ["chat", "card", "answer", "values", "cancel"], "chat.update": chatFields,
+  "todo.create": ["title", "notes", "dueAt", "timeZone"], "todo.update": ["title", "completed", "dueAt", "timeZone"], "todo.delete": ["confirmed"],
+  "goal.create": ["title", "outcome", "notes"], "goal.update": ["title", "outcome", "completed"], "goal.delete": ["confirmed"], "memory.text": ["base", "text"],
+  "card.answer": ["chat", "card", "answer", "values", "cancel"], "chat.update": chatFields, "chat.delete": ["seen", "confirmed"],
 };
+/** Decision 0105 (step 3, 3e): a chat as a device saw it (`ChatSeen`): its last activity (none: null), title, pin, archive and recall. */
+const seenChat = (value: unknown): value is ChatSeen => record(value) && Object.keys(value).length === 5 && (value.lastActivity === null || typeof value.lastActivity === "number"
+  && Number.isFinite(value.lastActivity)) && typeof value.title === "string" && value.title.length <= 1_000 && [value.favorite, value.archived, value.recall].every(flag => typeof flag === "boolean");
 /** Decision 0105 (step 3, 3c): why a device's answer to this card isn't taken (undefined: it is): the card isn't one a device may answer without the Host
  * (`answerableOffline`: only the agent's own questions and listed approvals), or the answer isn't one its listed action lets a device give (never Always
  * approve or a hand-off's; for a schedule's create, not Approve for this task). */
@@ -24,21 +28,23 @@ const memoryLimit = 512 * 1024, bytes = (text: string) => new TextEncoder().enco
 type Change = { id: string; kind: string; item?: string; revision?: number; at: number; fields: Record<string, unknown> };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
-/** An update names its item and the revision it was made on; 3d: a chat's, its id and no revision (a chat has none). */
-const named = (value: Record<string, unknown>) => value.kind === "chat.update" ? typeof value.item === "string" && /^(?:0|[1-9][0-9]{0,15})$/.test(value.item) && value.revision === undefined
-  : !String(value.kind).endsWith(".update") || typeof value.item === "string" && uuid.test(value.item) && Number.isSafeInteger(value.revision) && (value.revision as number) >= 1;
+/** An update (and 3e, a delete) names its item and the revision it was made on; 3d: a chat's, its id and no revision (a chat has none). */
+const named = (value: Record<string, unknown>) => value.kind === "chat.update" || value.kind === "chat.delete"
+  ? typeof value.item === "string" && /^(?:0|[1-9][0-9]{0,15})$/.test(value.item) && value.revision === undefined
+  : !/\.(?:update|delete)$/.test(String(value.kind)) || typeof value.item === "string" && uuid.test(value.item) && Number.isSafeInteger(value.revision) && (value.revision as number) >= 1;
 function read(value: unknown): Change {
   if (!record(value) || typeof value.id !== "string" || !/^[A-Za-z0-9._:-]{1,160}$/.test(value.id) || typeof value.kind !== "string" || value.kind.length > 40
     || typeof value.at !== "number" || !Number.isFinite(value.at) || value.at < 0 || !record(value.fields) || !named(value)) {
     // Its own code: a device drops a change only on the Host's word that it can't be read (any other 400 may be a proxy's, and the change waits).
-    throw new HTTPError(400, "Send one change: its id, kind, time and fields, and for an update the item's id and the revision it was made on.", "invalid_change");
+    throw new HTTPError(400, "Send one change: its id, kind, time and fields, and for an update or a delete the item's id and the revision it was made on.", "invalid_change");
   }
   return value as Change;
 }
 
 /** Decision 0105 (step 3, 3a): POST /api/changes/apply applies one change a device made without the Host, once, and answers what it did: applied, merged
  * (the item had moved on: each field applied only where the device's time is the latest), gone (the item was deleted), kept (3b: memory changed on both),
- * ended (3c: the card no longer waits) or refused, and why. Devices hear of it as of any change to a to-do, a goal, memory or a chat. */
+ * ended (3c: the card no longer waits), asks (3e: a delete of something changed since the device saw it, not made until the person says delete it anyway)
+ * or refused, and why. Devices hear of it as of any change to a to-do, a goal, memory or a chat. */
 export const offlineEditsModule: VMFactory = context => {
   if (!offlineEditsEnabled()) return {};
   /** Decision 0105 (step 3, 3b): the device's whole text, kept as a file the Files page shows when Review can't take its lines, named for the device and the
@@ -155,7 +161,7 @@ export const offlineEditsModule: VMFactory = context => {
     const others = Object.keys(change.fields).filter(field => !allowed.includes(field));
     if (others.length) return refused(`Only ${allowed.join(", ")} can change without the Host, not ${others.join(", ")}.`);
     const todo = change.kind.startsWith("todo."), at = Math.min(change.at, Date.now());
-    const area = todo ? "todos" : change.kind === "memory.text" ? "review" : change.kind === "card.answer" || change.kind === "chat.update" ? "conversation" : "goals";
+    const area = todo ? "todos" : change.kind === "memory.text" ? "review" : change.kind === "card.answer" || change.kind.startsWith("chat.") ? "conversation" : "goals";
     if (change.kind === "memory.text") {
       const { base, text } = change.fields;
       if (change.item !== undefined || change.revision !== undefined) return refused("A change to memory names no item.");
@@ -181,6 +187,12 @@ export const offlineEditsModule: VMFactory = context => {
       if (title !== undefined && (typeof title !== "string" || !title.trim() || title.trim().length > 200)) return refused("A chat's title is 1 to 200 characters.");
       if ([favorite, archived, recall].some(value => value !== undefined && typeof value !== "boolean")) return refused("Send pin, archive and recall as true or false.");
     }
+    if (change.kind === "chat.delete") {
+      const { seen, confirmed } = change.fields;
+      if (!seenChat(seen) || confirmed !== undefined && !seenChat(confirmed)) return refused("Send the chat as this device saw it: its last activity, title, pin, archive and recall.");
+    }
+    if ((change.kind === "todo.delete" || change.kind === "goal.delete") && change.fields.confirmed !== undefined
+      && (!Number.isSafeInteger(change.fields.confirmed) || (change.fields.confirmed as number) < 1)) return refused("Confirm with the revision the question showed.");
     try {
       if (response !== undefined) {
         const answer = await cardAnswer(change, request, response);
@@ -192,6 +204,11 @@ export const offlineEditsModule: VMFactory = context => {
         context.logs.info(area, `change chat.update ${answer.result} conversation=${chat} by=device`);
         return json({ id: change.id, ...answer });
       }
+      if (change.kind === "chat.delete") {
+        const chat = Number(change.item), answer = await context.applyChatDelete!(chat, contentRevision(change.id), (change.fields.confirmed ?? change.fields.seen) as ChatSeen);
+        context.logs.info(area, `change chat.delete ${answer.result} conversation=${chat} by=device`);
+        return json({ id: change.id, ...answer });
+      }
       if (change.kind === "memory.text") {
         const answer = await memory(change, owner);
         context.logs.info(area, `change memory.text ${answer.result}${answer.result === "kept" ? ` review=${answer.review} removed=${answer.removed} cut=${answer.cut}${answer.file ? " file" : ""}` : ""} by=device`);
@@ -199,6 +216,7 @@ export const offlineEditsModule: VMFactory = context => {
       }
       const store = todo ? context.profile().todos : context.profile().goals;
       const done = change.kind.endsWith(".create") ? await store.applyCreate(change.id, change.fields, at)
+        : change.kind.endsWith(".delete") ? await store.applyDelete(change.id, change.item!, (change.fields.confirmed as number | undefined) ?? change.revision!)
         : await store.applyUpdate(change.id, change.item!, change.revision!, at, change.fields);
       context.logs.info(todo ? "todos" : "goals", `change ${change.kind} ${done.result} id=${done.item?.id ?? change.item ?? "-"} by=device`);
       if (done.changed && todo) {

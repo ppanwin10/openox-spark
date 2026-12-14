@@ -81,7 +81,8 @@ import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFr
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
-import { cardKeeps, cardNotesShown, cardsKeptIn, chatAgain, chatsAgain, chatWaiting, editsOn, editsReady, editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater, showingChat } from "./offline-edits";
+import { answerDelete, cardKeeps, cardNotesShown, cardsKeptIn, chatAgain, chatDeleteAsks, chatDeleteWaits, chatsAgain, chatsQueued, chatWaiting, deleteAsksLine, editsAsking, editsOn, editsReady,
+  editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater, showingChat } from "./offline-edits";
 import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
 import { checkCopiedFiles, copyFiles, copyReached, fillCopy } from "./offline-copy";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
@@ -753,7 +754,8 @@ async function loadSettings() {
   setCopyEnabled(keepCopy, [...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
   // Decision 0105 (step 3, 3a): to-dos and goals changed without the Host wait as operations, with the copy.
   setEditsEnabled(keepCopy && state.settings.features?.offlineEdits === true, { memory: state.settings.features?.offlineMemory === true,
-    cards: state.settings.features?.offlineCards === true, chats: state.settings.features?.offlineChats === true, machine: state.settings.host.platform === "darwin" ? "mac" : "computer" });
+    cards: state.settings.features?.offlineCards === true, chats: state.settings.features?.offlineChats === true, deletes: state.settings.features?.offlineDeletes === true,
+    machine: state.settings.host.platform === "darwin" ? "mac" : "computer" });
   // Decision 0105: chat views come without the messages list the page never reads; and the next start may open from the copy.
   setLighterViews(state.settings.features?.fastOpen === true);
   setFastOpenHint(keepCopy && state.settings.features?.fastOpen === true);
@@ -1321,6 +1323,7 @@ function connectionEnv(): ConnectionEnv {
     retry: () => { void checkHost().then(check => { if (offlineStart() && check.kind === "ok") goLive(true); else heardBack(check); }); },
     ...offlineStart() && copyTime() !== null ? { copyAt: copyTime()! } : {},
     ...editsWaiting() ? { waiting: editsWaiting() } : {},
+    ...editsAsking() ? { asking: editsAsking() } : {},
     ...native?.showHosts ? { switchHost: () => native.showHosts() } : {},
     ...awayAvailable() && !awaySpace() ? { away: () => awayCardBlock() } : {},
     open: openConnection };
@@ -1559,6 +1562,8 @@ function writeQueue(items: Queued[]) {
 }
 const updateQueued = (id: string, change: Partial<Queued> | null) =>
   writeQueue(readQueue().flatMap(item => item.id !== id ? [item] : change ? [{ ...item, ...change }] : []));
+// Decision 0105 (step 3, 3e): a chat with messages waiting to be sent from here waits for the Host to be deleted.
+chatsQueued(chat => readQueue().some(item => item.chat === chat));
 /** The queue of this workspace as it is now; anything written before a reset is dropped. */
 function liveQueue() {
   const epoch = state.settings?.contentEpoch ?? null, items = readQueue(), live = items.filter(item => item.epoch === epoch);
@@ -2591,8 +2596,8 @@ function renderSidebarList() {
     let at: Element | null = list.firstElementChild;
     for (const item of sides) {
       const key = `conversation-${item.id}`, badge = counts.has(item.id) ? `n${counts.get(item.id)}` : item.unread ? "u" : "";
-      const from = chatFrom(item), waiting = shell && chatWaiting(item.id);
-      const signature = [chatTitle(item), item.id === current, item.busy, badge, shell && item.favorite, from, chatReview(item), waiting].join("\u0000");
+      const from = chatFrom(item), waiting = shell && chatWaiting(item.id), asks = shell && chatDeleteAsks(item.id);
+      const signature = [chatTitle(item), item.id === current, item.busy, badge, shell && item.favorite, from, chatReview(item), waiting, asks].join("\u0000");
       let entry = existing.get(key);
       existing.delete(key);
       if (!entry) {
@@ -2621,6 +2626,14 @@ function renderSidebarList() {
         if (mark) row.append(mark);
         // Decision 0105 (step 3, 3d): changed here without the Host, its second line says so until the Host has it.
         if (waiting) row.append(h("span", { className: "chat-waiting", "data-testid": `chat-waiting-${item.id}` }, t("editWaiting")));
+        // 3e: deleted here without the Host and changed there since, it's back with the Host's question, under its row, until it's answered.
+        entry.querySelector(":scope > .chat-asks")?.remove();
+        if (asks) entry.append(h("div", { className: "chat-asks delete-asks", "data-testid": `chat-asks-${item.id}` }, h("span", { className: "delete-asks-line" }, deleteAsksLine()),
+          h("div", { className: "delete-asks-actions" },
+            h("button", { type: "button", className: "button danger small", "data-testid": `chat-asks-delete-${item.id}`,
+              onclick: () => void answerDelete(String(item.id), true).then(() => { if (shownId() === item.id) leftChat(item.id); }) }, t("delete")),
+            h("button", { type: "button", className: "button secondary small", "data-testid": `chat-asks-keep-${item.id}`, onclick: () => void answerDelete(String(item.id), false) },
+              t("editKeep")))));
         entry.querySelector<HTMLElement>(":scope > .app-row-more")?.setAttribute("aria-label", t("appRowOptions", { name: chatTitle(item) }));
       }
       if (entry !== at) list.insertBefore(entry, at); else at = at.nextElementSibling;
@@ -3211,8 +3224,10 @@ async function archiveChat(id: number) {
   toast(t("appArchived"));
 }
 async function deleteSideChat(id: number) {
-  if (!await formDialog({ title: t("appDeleteSideTitle"), message: t("appDeleteSideBody"), confirm: t("delete"), destructive: true, testID: "dialog",
-    submit: async () => { await api(`/api/conversations/${id}`, { method: "DELETE" }); } })) return;
+  // Decision 0105 (step 3, 3e): while the Host is away a side chat's delete may wait here, and the question says what happens then.
+  const waits = hostAway() && chatDeleteWaits(id);
+  if (!await formDialog({ title: t("appDeleteSideTitle"), message: waits ? say("appDeleteSideAwayBody", connectionEnv()) : t("appDeleteSideBody"), confirm: t("delete"),
+    destructive: true, testID: "dialog", submit: async () => { await api(`/api/conversations/${id}`, { method: "DELETE", waits: true }); } })) return;
   viewCache.delete(id);
   leftChat(id);
   toast(t("appDeleted"));

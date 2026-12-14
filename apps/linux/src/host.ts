@@ -27,7 +27,7 @@ import { Inbox } from "./inbox";
 import { cookieName, Devices, encryptedTransport, requestChannels } from "./auth";
 import { BrowserExtensions } from "./vm/browser/extensions";
 import { BrowserManager } from "./vm/browser/manager";
-import type { VMContext, VMEvent } from "./vm/context";
+import type { ChatSeen, VMContext, VMEvent } from "./vm/context";
 import { createVM } from "./vm/index";
 import { PageCalls } from "./page-calls";
 import { factories, phoneFactories } from "./vm/modules";
@@ -318,6 +318,7 @@ export class Host {
       relayWork: (request, id) => { if (id !== null && requestChannels.has(request)) host.relayChats.add(id); },
       answerCard: (request, id, promptId, response) => host.answerCard(request, id, promptId, response),
       applyChatChange: (id, key, at, change) => host.applyChatChange(id, key, at, change),
+      applyChatDelete: (id, key, seen) => host.applyChatDelete(id, key, seen),
       relayInherit: (from, to) => host.relayChats.inherit(from, to),
       relayMark: id => host.relayChats.add(id),
       relayForget: id => host.relayChats.delete(id),
@@ -558,6 +559,33 @@ export class Host {
       const after = await this.profile.summary(id), answer = { result: taken.length === fields.length ? "applied" as const : "merged" as const };
       await edits.record(id, chatChanged(chatValues(summary), chatValues(after)).filter(field => taken.includes(field)), at, { key, answer });
       return { ...answer, item: after };
+    });
+  }
+  /** Decision 0062: a side chat deleted from its menu, with its messages and files, the messages waiting for it and its run card (decision 0105, step 3, 3e:
+   * or on a device without the Host). */
+  async deleteChat(id: number) {
+    await this.profile.remove(id);
+    this.relayChats.delete(id); this.queue.drop(id); this.commands?.forget(id);
+  }
+  /** Decision 0105 (step 3, 3e): a chat deleted on a device without the Host. Deleted as its menu deletes it if nothing happened in it after what the device saw
+   * (`seen`, or what the Host's question showed when the person said delete it anyway): no newer message, no request working in it, and its title, pin,
+   * archive and recall as the device saw them (the device's own changes to it before the delete were answered first, in order). Otherwise nothing is deleted
+   * and the answer asks, with the chat as it now is (no receipt: the change asks until it's confirmed); archived since, though, it's refused, with the chat:
+   * Side chats doesn't show an archived chat, so there's nowhere to ask. Gone: not there. Main chat and a temporary chat wait for the Host itself. Each
+   * deletion is answered once (`key`, the change's hashed id): sent again, applied. */
+  applyChatDelete(id: number, key: string, seen: ChatSeen) {
+    return this.chatTurn(async () => {
+      const edits = this.profile.chatEdits;
+      if (await edits.answered(key)) return { result: "applied" as const };
+      const summary = await this.profile.summary(id).catch(() => undefined);
+      if (!summary) return { result: "gone" as const };
+      if (summary.mainChat || summary.temporary) return { result: "refused" as const, reason: summary.mainChat ? "Main chat can't be deleted." : "Changes to a temporary chat wait for the Host itself." };
+      if (summary.archived && !seen.archived) return { result: "refused" as const, reason: "This chat was archived since, so it wasn't deleted.", item: summary };
+      const now = chatValues(summary);
+      if (summary.busy || (summary.lastActivity ?? 0) > (seen.lastActivity ?? 0) || chatFields.some(field => now[field] !== seen[field])) return { result: "asks" as const, item: summary };
+      await this.deleteChat(id);
+      await edits.record(id, [], 0, { key, answer: { result: "applied" } });
+      return { result: "applied" as const };
     });
   }
   async invokeSkill(name: string, conversationId: number) { return await this.vm?.invokeSkill(name, conversationId); }

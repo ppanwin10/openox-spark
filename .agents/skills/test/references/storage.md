@@ -186,6 +186,23 @@ as never changed. Deleting a chat removes its entry. Without the gate nothing
 creates or dates it. The device keeps the change in its sealed outbox like any
 other.
 
+A to-do, a goal or a side chat deleted on a device without the Host (3e, the
+same gate) is deleted only if nothing changed since the device saw it: a to-do or
+goal still at the revision it was deleted on; a chat with no newer message, no
+request working in it, and its title, pin, archive and recall as the device saw
+them (sent with the change and compared by value). What each such delete did is
+kept by its hashed id in the documents above, in their existing shape: `applied`,
+with the item's id, in `ox.todos.edits` or `ox.goals.edits` (whose `changed`
+entry for the item goes with it), and `applied` in `ox.chats.edits`; nothing new
+is added to any document, so a build without this reads them as before. A delete
+the Host asks about (`asks`), or refuses (a chat archived since), keeps no
+receipt and changes nothing. The device keeps the delete in its sealed outbox
+like any other change, a delete the Host asked about with the item as the Host
+had it (`asks`) until the person answers; an item it made is marked `sent` before
+that add first goes, so deleting it then follows the add instead of taking it
+back. What the Host answered about a to-do or goal (the item, or that it's gone)
+is kept on the page only, as 3d's answers about chats are.
+
 Version-1 private `ox.library` in that same Profile stores at most 500 named
 Space bindings/5,000 create receipts and 1,000 explicit audio-classification
 records/tombstones. It references original file-owner identities, not copied

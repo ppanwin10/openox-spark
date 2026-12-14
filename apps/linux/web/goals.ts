@@ -7,7 +7,7 @@ import { scheduleCard, type PageHost, type ScheduleRow } from "./capabilities";
 import { hostText, locale, t } from "./i18n";
 import { openTaskDialog, taskNext, type ReminderTodo, type ScheduledTask } from "./scheduled-tasks";
 import { markdown } from "./markdown";
-import { editsLater, editsOn, waitingToSync } from "./offline-edits";
+import { answerDelete, deleteAsks, deleteAsksLine, editsLater, editsOn, waitingToSync } from "./offline-edits";
 
 let generation = 0, showCompleted = false, expandedGoals = false;
 let activeView: { context: PageHost; id: string | null; busy(): boolean } | undefined;
@@ -267,7 +267,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
             onclick: () => context.draftChat(t("goalDelegateDraft", { id: goal.id, title: goal.title, outcome: goal.outcome })) }, t("goalAsk")),
           h("button", { type: "button", className: "button danger-text", "data-testid": "goal-delete", onclick: async () => {
             if (await ask({ title: t("goalDelete"), message: t("goalDeleteBody", { title: goal.title }), confirm: t("delete"), destructive: true }) !== "confirm") return;
-            await mutate(() => api(`/api/goals/${goal.id}`, { method: "DELETE", json: { expectedRevision: goal.revision } }), () => { location.hash = "#/goals"; });
+            await mutate(() => api(`/api/goals/${goal.id}`, { method: "DELETE", json: { expectedRevision: goal.revision }, waits: true }), () => { location.hash = "#/goals"; });
           } }, t("delete"))));
     } else if (document.documentElement.hasAttribute("data-rich-pages")) {
       // Rich pages (decision 0041): Muse's Goals list, menus and chat-led Create a goal.
@@ -297,7 +297,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
               run: () => { before(); void mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, completed: !goal.completed }, waits: true })); } },
             { label: t("delete"), icon: "trash", destructive: true, testID: "goal-delete-menu", run: async () => {
               if (await ask({ title: t("goalDelete"), message: t("goalDeleteBody", { title: goal.title }), confirm: t("delete"), destructive: true }) !== "confirm") return;
-              before(); await mutate(() => api(`/api/goals/${goal.id}`, { method: "DELETE", json: { expectedRevision: goal.revision } }));
+              before(); await mutate(() => api(`/api/goals/${goal.id}`, { method: "DELETE", json: { expectedRevision: goal.revision }, waits: true }));
             } },
           ];
       const rowMenu = (goal: Goal) => {
@@ -349,9 +349,16 @@ export async function renderGoals(context: PageHost, id: string | null) {
                   entry.detail && (entry.kind === "created" || entry.headline) ? h("p", {}, entry.detail) : null)))))));
         return view;
       };
+      // Decision 0105 (step 3, 3e): deleted here without the Host and changed there since, it's back with the Host's question until it's answered.
+      const asks = (goal: Goal) => deleteAsks(goal.id) ? h("div", { className: "delete-asks", "data-testid": `goal-asks-${goal.id}` }, h("span", { className: "delete-asks-line" }, deleteAsksLine()),
+        h("div", { className: "delete-asks-actions" },
+          h("button", { type: "button", className: "button danger small", "data-testid": `goal-asks-delete-${goal.id}`, onclick: () => void answerDelete(goal.id, true).then(rerender) },
+            t("delete")),
+          h("button", { type: "button", className: "button secondary small", "data-testid": `goal-asks-keep-${goal.id}`, onclick: () => void answerDelete(goal.id, false).then(rerender) },
+            t("editKeep")))) : null;
       const row = (goal: Goal) => h("div", { className: "muse-goal-row rich-goal-row", "data-testid": `goal-row-${goal.id}` }, complete(goal),
         h("button", { type: "button", className: "goal-open", "data-testid": `goal-open-${goal.id}`, onclick: () => openGoal(goal) },
-          h("strong", {}, goal.title), from(goal), waiting(goal), prefs.subtitles ? h("span", { className: "goal-row-status" }, status(goal)) : null), rowMenu(goal));
+          h("strong", {}, goal.title), from(goal), waiting(goal), prefs.subtitles ? h("span", { className: "goal-row-status" }, status(goal)) : null), rowMenu(goal), asks(goal));
       const order = (goals: Goal[]) => prefs.sort ? [...goals].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) : goals;
       const tracking = order(state.goals.filter(goal => !goal.completed)), completed = order(state.goals.filter(goal => goal.completed));
       const shown = expandedGoals ? tracking : tracking.slice(0, 10);

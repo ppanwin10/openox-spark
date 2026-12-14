@@ -10446,7 +10446,7 @@ test("App shell OE-09c (decision 0105, 3c) a card's answer the Host refuses is s
 
 // Decision 0105 (step 3, 3d): a chat's title, pin, archive and recall changed without the Host.
 /** A side chat's menu item (decision 0062): on a phone a long press on its row in the sidebar, with a mouse its row's ⋯. */
-async function sideChatMenu(page: Page, id: number, item: "chat-rename" | "chat-pin" | "chat-archive") {
+async function sideChatMenu(page: Page, id: number, item: "chat-rename" | "chat-pin" | "chat-archive" | "chat-delete") {
   const row = page.getByTestId(`conversation-${id}`);
   if ((page.viewportSize()?.width ?? 0) >= 600) {
     await row.hover();
@@ -10725,7 +10725,268 @@ test("App shell OE-10d (decision 0105, 3d) a card answered and its chat renamed 
   });
 }, 240_000);
 
-test("App shell OE-12 (decision 0105, 3a, 3b, 3c, 3d) with OPENOX_OFFLINE_EDITS off a change without the Host waits as before: it can't be made, nothing is kept and nothing is sent; memory's sheet, a card's buttons and a chat's menu say so as before, as they do with the gate on when the Host's settings don't offer memory, cards or chats", async () => {
+// Decision 0105 (step 3, 3e): a to-do, a goal or a side chat deleted without the Host.
+const awayDelete = "It goes from here now, and from your Mac when it's back, with its messages and files. If it changed there meanwhile, you'll be asked first.";
+/** Deletes a to-do from its row, confirming. */
+async function deleteTodoRow(page: Page, id: string) {
+  await page.getByTestId(`todo-delete-${id}`).click();
+  await page.getByTestId("dialog-confirm").click();
+}
+const gone = async (read: () => Promise<unknown>) => await read().then(() => false, () => true);
+/** A to-do's and a side chat's delete while the Host is away, where they can't wait: the to-do says so and stays; the chat's question is the usual one, and
+ * its delete can't be made (Cancel then). */
+async function deleteCant(page: Page, todo: string, title: string, chat: number) {
+  await visit(page, ["#/todos"]);
+  await page.getByTestId("todo-filter-all").click();
+  await todoRow(page, title).waitFor();
+  await page.evaluate(() => document.querySelectorAll(".toast").forEach(item => item.remove()));
+  await deleteTodoRow(page, todo);
+  await page.getByTestId("toast-info").filter({ hasText: "Can't do that right now: your Mac can't be reached." }).waitFor();
+  await sideChatMenu(page, chat, "chat-delete");
+  const asked = (await page.getByTestId("dialog").innerText()).replace(/\s+/g, " ");
+  await page.getByTestId("dialog-confirm").click();
+  await page.getByTestId("dialog-error").waitFor();
+  await page.getByTestId("dialog-cancel").click();
+  expect([asked.includes(awayDelete), asked.includes("This permanently deletes the chat"), await todoRow(page, title).count(), await page.getByTestId(`conversation-${chat}`).count()])
+    .toEqual([false, true, 1, 1]);
+}
+
+test("App shell OE-11 (decision 0105, step 3, 3e) without the Host a to-do (its tick waiting going with it), a goal and a side chat deleted go at once and are counted, across a reload, the chat's question saying where its delete goes; the Host back, each is deleted once, in order", async () => {
+  await editsFixture(async ({ host, ids, open, stopHost, startHost }) => {
+    const [gift] = ids.sides as [number];
+    const rent = (await host.profile.todos.create({ title: "Pay rent" }, crypto.randomUUID())).todo;
+    const spanish = (await host.profile.goals.create({ title: "Learn Spanish", outcome: "Hold a conversation" }, crypto.randomUUID())).goal;
+    const page = await open(390, { answer: "yes", serviceWorkers: true, hash: "#/goals" });
+    const sent = changesSent(page);
+    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+    await page.getByTestId(`goal-row-${spanish.id}`).waitFor();
+    await chatsKept(page, [gift]);
+    await visit(page, ["#/todos"]);
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "Pay rent").waitFor();
+    await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, "/api/todos") && keeps(copy, "/api/goals"); }, "the to-dos and goals kept");
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    // Ticked, then deleted: its own change goes with it, and only the delete waits.
+    await page.getByTestId(`todo-toggle-${rent.id}`).click();
+    await until(async () => await waitingLine(page) === "1 change waits for your Mac" && await todoRow(page, "Pay rent").getByTestId("todo-waiting").count() === 1, "the tick waiting");
+    await deleteTodoRow(page, rent.id);
+    await until(async () => await todoRow(page, "Pay rent").count() === 0 && await waitingLine(page) === "1 change waits for your Mac", "the to-do gone at once");
+    expect((await storedPlainly(page)).waiting?.map(change => change.kind)).toEqual(["todo.delete"]);
+    await visit(page, ["#/goals"]);
+    await page.getByTestId(`goal-row-menu-${spanish.id}`).click();
+    await page.getByTestId("goal-delete-menu").click();
+    await page.getByTestId("dialog-confirm").click();
+    await until(async () => await page.getByTestId(`goal-row-${spanish.id}`).count() === 0 && await waitingLine(page) === "2 changes wait for your Mac", "the goal gone at once");
+    // The side chat, from its menu: its question says where the delete goes.
+    await sideChatMenu(page, gift, "chat-delete");
+    expect((await page.getByTestId("dialog").innerText()).replace(/\s+/g, " ")).toContain(awayDelete);
+    await shot(page, "oe11-chat-delete-away-390");
+    await page.getByTestId("dialog-confirm").click();
+    await until(async () => await page.getByTestId(`conversation-${gift}`).count() === 0 && await waitingLine(page) === "3 changes wait for your Mac", "the chat gone at once");
+    expect(sent).toEqual([]);
+    await shot(page, "oe11-deleted-away-390");
+    // Kept across a reload (an offline start): still gone, still counted.
+    await page.reload();
+    await until(async () => await offlinePage(page), "the offline start");
+    const allGone = async () => {
+      await visit(page, ["#/todos"]);
+      await page.getByTestId("todo-filter-all").click();
+      return await todoRow(page, "Pay rent").count() === 0 && await page.getByTestId(`conversation-${gift}`).count() === 0 && await waitingLine(page) === "3 changes wait for your Mac";
+    };
+    await until(allGone, "still gone after the reload", 15_000);
+    await visit(page, ["#/goals"]);
+    await until(async () => await page.getByTestId("goals-page").getAttribute("data-loaded") === "true" && await page.getByTestId(`goal-row-${spanish.id}`).count() === 0, "the goal still gone");
+    // Back: each deleted once, in order.
+    await startHost();
+    await until(async () => sent.length === 3 && !await offlinePage(page) && await waitingLine(page) === "", "everything sent", 60_000);
+    expect(sent.map(change => [change.kind, change.item, change.revision ?? null])).toEqual([["todo.delete", rent.id, 1], ["goal.delete", spanish.id, 1], ["chat.delete", String(gift), null]]);
+    expect(new Set(sent.map(change => change.id)).size).toBe(3);
+    expect([await gone(() => host.profile.todos.get(rent.id)), await gone(() => host.profile.goals.get(spanish.id)), await gone(() => host.profile.summary(gift))]).toEqual([true, true, true]);
+    await Bun.sleep(1_500);
+    expect([await page.getByTestId(`conversation-${gift}`).count(), (await storedPlainly(page)).waiting]).toEqual([0, []]);
+    await page.context().close();
+  });
+}, 240_000);
+
+test("App shell OE-11b (decision 0105, 3e) a to-do and a side chat deleted without the Host and changed at the Mac meanwhile come back with the Host's question, counted apart while the Host is away again; Keep leaves the to-do as the Mac has it, Delete deletes the chat; nothing waits", async () => {
+  await editsFixture(async ({ host, ids, open, stopHost, startHost }) => {
+    const [gift] = ids.sides as [number];
+    const rent = (await host.profile.todos.create({ title: "Pay rent" }, crypto.randomUUID())).todo;
+    const page = await open(390, { answer: "yes", hash: "#/todos" });
+    const sent = changesSent(page);
+    await chatsKept(page, [gift]);
+    await visit(page, ["#/todos"]);
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "Pay rent").waitFor();
+    const away = async () => { stopHost(); await until(async () => await hostAwayNow(page), "the Host away", 20_000); };
+    await away();
+    await deleteTodoRow(page, rent.id);
+    await sideChatMenu(page, gift, "chat-delete");
+    await page.getByTestId("dialog-confirm").click();
+    await until(async () => await todoRow(page, "Pay rent").count() === 0 && await page.getByTestId(`conversation-${gift}`).count() === 0
+      && await waitingLine(page) === "2 changes wait for your Mac", "both gone at once");
+    // Meanwhile, at the Mac: the to-do renamed, the chat renamed.
+    await host.profile.todos.update(rent.id, { title: "Pay the rent", expectedRevision: rent.revision });
+    await host.updateChat(gift, { title: "Mia's birthday" });
+    await startHost();
+    // Both come back, as the Mac has them, with the question.
+    await until(async () => sent.length === 2 && await todoRow(page, "Pay the rent").count() === 1 && await page.getByTestId(`todo-asks-${rent.id}`).count() === 1
+      && await page.getByTestId(`chat-asks-${gift}`).count() === 1 && (await texts(page, `[data-testid="conversation-${gift}"] .row-title`))[0] === "Mia's birthday",
+      "both back with the question", 60_000);
+    const question = "Changed on your Mac since. Delete it anyway?";
+    expect([(await page.getByTestId(`todo-asks-${rent.id}`).innerText()).includes(question), (await page.getByTestId(`chat-asks-${gift}`).innerText()).includes(question),
+      await todoRow(page, "Pay the rent").getByTestId("todo-waiting").count(), await waitingLine(page)]).toEqual([true, true, 0, ""]);
+    if (await drawer(page) === "open") { await page.keyboard.press("Escape"); await until(async () => await drawer(page) === "closed", "Side chats closed"); }
+    await shot(page, "oe11b-todo-question-390");
+    await openSidebar(page);
+    await shot(page, "oe11b-chat-question-390");
+    // The Host away again: the pill counts them apart.
+    await away();
+    await until(async () => await waitingLine(page) === "2 changes need your answer", "counted apart");
+    await startHost();
+    await until(async () => !await hostAwayNow(page), "the Host back", 20_000);
+    // Delete the chat anyway: deleted. Keep the to-do: it stays as the Mac has it.
+    await page.getByTestId(`chat-asks-delete-${gift}`).click();
+    await until(async () => sent.length === 3 && await page.getByTestId(`conversation-${gift}`).count() === 0, "the chat deleted", 30_000);
+    await page.keyboard.press("Escape");
+    await page.getByTestId(`todo-asks-keep-${rent.id}`).click();
+    await until(async () => await page.getByTestId(`todo-asks-${rent.id}`).count() === 0 && await todoRow(page, "Pay the rent").count() === 1, "the to-do kept");
+    await Bun.sleep(1_500);
+    expect(sent.map(change => [change.kind, change.item, (change.fields.confirmed as { title?: string } | undefined)?.title ?? null]))
+      .toEqual([["todo.delete", rent.id, null], ["chat.delete", String(gift), null], ["chat.delete", String(gift), "Mia's birthday"]]);
+    expect([(await host.profile.todos.get(rent.id)).title, await gone(() => host.profile.summary(gift)), (await storedPlainly(page)).waiting, await waitingLine(page)])
+      .toEqual(["Pay the rent", true, [], ""]);
+    await page.context().close();
+  });
+}, 240_000);
+
+test("App shell OE-11c (decision 0105, 3e) a to-do added, ticked and deleted without the Host goes with nothing sent: nothing waits, and it never reaches the Mac; one whose add reached the Mac with its answer lost isn't taken back: deleted away, its add goes again and the delete follows, to the to-do the Mac made, which is deleted", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    await host.profile.todos.create({ title: "Pay rent" }, crypto.randomUUID());
+    const page = await open(390, { answer: "yes", hash: "#/todos" });
+    const sent = changesSent(page);
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "Pay rent").waitFor();
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await page.getByTestId("todo-new").click();
+    await page.getByTestId("todo-title").fill("Buy stamps");
+    await page.getByTestId("todo-save").click();
+    await todoRow(page, "Buy stamps").waitFor();
+    await todoRow(page, "Buy stamps").locator('[data-testid^="todo-toggle-"]').click();
+    await until(async () => await waitingLine(page) === "2 changes wait for your Mac", "added and ticked");
+    await todoRow(page, "Buy stamps").locator('[data-testid^="todo-delete-"]').click();
+    await page.getByTestId("dialog-confirm").click();
+    await until(async () => await todoRow(page, "Buy stamps").count() === 0 && await waitingLine(page) === "", "gone, with nothing waiting");
+    expect((await storedPlainly(page)).waiting).toEqual([]);
+    await startHost();
+    await until(async () => !await hostAwayNow(page), "the Host back", 20_000);
+    await Bun.sleep(3_000);
+    expect([sent, (await host.profile.todos.list()).map(todo => todo.title), await todoRow(page, "Buy stamps").count()]).toEqual([[], ["Pay rent"], 0]);
+    // An add that reached the Mac with its answer lost, so it may be there: marked as maybe sent before it first went. The page's reads of the to-dos are
+    // held meanwhile, so it still shows the add as made here.
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away again", 20_000);
+    await page.getByTestId("todo-new").click();
+    await page.getByTestId("todo-title").fill("Buy envelopes");
+    await page.getByTestId("todo-save").click();
+    await todoRow(page, "Buy envelopes").waitFor();
+    const held: Route[] = [];
+    const todos = (url: URL) => url.pathname === "/api/todos";
+    const hold = async (route: Route) => { if (route.request().method() === "GET") held.push(route); else await route.continue().catch(() => {}); };
+    const lose = async (route: Route) => { await route.fetch(); await route.abort("connectionreset"); };
+    await page.route(todos, hold);
+    await page.route("**/api/changes/apply", lose);
+    await startHost();
+    await until(async () => (await host.profile.todos.list()).some(todo => todo.title === "Buy envelopes"), "the add taken on the Mac, its answer lost", 30_000);
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away once more", 20_000);
+    await page.unroute("**/api/changes/apply", lose);
+    await page.unroute(todos, hold);
+    for (const route of held.splice(0)) await route.abort().catch(() => {});
+    await until(async () => await todoRow(page, "Buy envelopes").count() === 1, "the add shown once, as made here");
+    expect((await storedPlainly(page)).waiting?.map(change => [change.kind, change.sent ?? null])).toEqual([["todo.create", true]]);
+    // Deleted away: the add stays and the delete follows it; back, the add is answered and the delete goes to the to-do the Mac made.
+    await todoRow(page, "Buy envelopes").locator('[data-testid^="todo-delete-"]').click();
+    await page.getByTestId("dialog-confirm").click();
+    await until(async () => await todoRow(page, "Buy envelopes").count() === 0 && await waitingLine(page) === "2 changes wait for your Mac", "gone at once, the add and its delete waiting");
+    await startHost();
+    await until(async () => (await storedPlainly(page)).waiting?.length === 0 && !(await host.profile.todos.list()).some(todo => todo.title === "Buy envelopes"), "deleted on the Mac", 60_000);
+    const adds = sent.filter(change => change.kind === "todo.create"), deletes = sent.filter(change => change.kind === "todo.delete");
+    expect([new Set(adds.map(change => change.id)).size, deletes.length, deletes[0]?.item !== adds[0]?.id, deletes[0]?.revision, (await host.profile.todos.list()).map(todo => todo.title)])
+      .toEqual([1, 1, true, 1, ["Pay rent"]]);
+    await page.context().close();
+  });
+}, 240_000);
+
+test("App shell OE-11d (decision 0105, 3e) a to-do deleted without the Host right after its tick was answered, before the page read the to-dos again, is made on the revision the tick made, shown as the Host answered: it's deleted, with no question", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    const rent = (await host.profile.todos.create({ title: "Pay rent" }, crypto.randomUUID())).todo;
+    const page = await open(1280, { answer: "yes", hash: "#/todos" });
+    const sent = changesSent(page);
+    await page.getByTestId("todo-filter-all").click();
+    await todoRow(page, "Pay rent").waitFor();
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await page.getByTestId(`todo-toggle-${rent.id}`).click();
+    await until(async () => await waitingLine(page) === "1 change waits for your Mac", "the tick waiting");
+    // Back: the tick is answered, while the page's reads of the to-dos are held, so it can't read them again.
+    const held: Route[] = [];
+    const todos = (url: URL) => url.pathname === "/api/todos";
+    const hold = async (route: Route) => { if (route.request().method() === "GET") held.push(route); else await route.continue().catch(() => {}); };
+    await page.route(todos, hold);
+    await startHost();
+    await until(async () => sent.length === 1 && (await host.profile.todos.get(rent.id)).revision === 2 && (await storedPlainly(page)).waiting?.length === 0, "the tick answered", 30_000);
+    // Away again before the to-dos are read: it shows as the Host answered (ticked), and deleting it is made on that revision.
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away again", 20_000);
+    await page.unroute(todos, hold);
+    for (const route of held.splice(0)) await route.abort().catch(() => {});
+    await until(async () => await page.getByTestId(`todo-toggle-${rent.id}`).getAttribute("aria-checked") === "true", "shown as the Host answered");
+    await deleteTodoRow(page, rent.id);
+    await until(async () => await todoRow(page, "Pay rent").count() === 0 && await waitingLine(page) === "1 change waits for your Mac", "the delete waiting");
+    await startHost();
+    await until(async () => sent.length === 2 && !await hostAwayNow(page) && (await storedPlainly(page)).waiting?.length === 0, "the delete sent", 30_000);
+    await Bun.sleep(1_500);
+    expect([sent.map(change => [change.kind, change.revision]), await gone(() => host.profile.todos.get(rent.id)), await page.getByTestId(`todo-asks-${rent.id}`).count(),
+      await todoRow(page, "Pay rent").count()]).toEqual([[["todo.update", 1], ["todo.delete", 2]], true, 0, 0]);
+    await page.context().close();
+  });
+}, 180_000);
+
+test("App shell OE-11e (decision 0105, 3e) a side chat deleted without the Host and archived at the Mac meanwhile isn't deleted: back, it's said once, by the title it showed here, that it's in Archived chats; it stays out of Side chats and nothing waits", async () => {
+  await editsFixture(async ({ host, ids, open, stopHost, startHost }) => {
+    const [gift, shoes] = ids.sides as [number, number];
+    const page = await open(1280, { answer: "yes", hash: "#/main" });
+    await recordToasts(page);
+    await page.reload();
+    const sent = changesSent(page);
+    await chatsKept(page, [gift]);
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await sideChatMenu(page, gift, "chat-delete");
+    await page.getByTestId("dialog-confirm").click();
+    await until(async () => await page.getByTestId(`conversation-${gift}`).count() === 0 && await waitingLine(page) === "1 change waits for your Mac", "gone at once");
+    await host.updateChat(gift, { archived: true });
+    await startHost();
+    const said = "“Birthday gift for Mia” was archived on your Mac, so it wasn't deleted. It's in Archived chats.";
+    await page.getByTestId("toast-error").filter({ hasText: said }).waitFor({ timeout: 60_000 });
+    await until(async () => sent.length === 1 && (await storedPlainly(page)).waiting?.length === 0, "answered", 30_000);
+    await Bun.sleep(1_500);
+    expect([await page.getByTestId(`conversation-${gift}`).count(), (await host.profile.summary(gift)).archived, (await toastsSeen(page)).filter(text => text.includes("archived"))])
+      .toEqual([0, true, [said]]);
+    await shot(page, "oe11e-archived-on-mac-1280");
+    // Said once: not again on the next load.
+    await page.reload();
+    await page.getByTestId(`conversation-${shoes}`).waitFor();
+    await Bun.sleep(1_500);
+    expect(await toastsSeen(page)).toEqual([]);
+    await page.context().close();
+  });
+}, 180_000);
+
+test("App shell OE-12 (decision 0105, 3a, 3b, 3c, 3d, 3e) with OPENOX_OFFLINE_EDITS off a change without the Host waits as before: it can't be made, nothing is kept and nothing is sent; memory's sheet, a card's buttons, a chat's menu and a delete say so as before, as they do with the gate on when the Host's settings don't offer memory, cards, chats or deletes", async () => {
   await gatesOff(["OPENOX_OFFLINE_EDITS"], () => fullCopyFixture(async ({ host, api, ids, open, stopHost, startHost }) => {
     const features = ((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features;
     expect([features.offlineEdits, features.offlineMemory, features.offlineCards, features.offlineChats]).toEqual([undefined, undefined, undefined, undefined]);
@@ -10755,6 +11016,9 @@ test("App shell OE-12 (decision 0105, 3a, 3b, 3c, 3d) with OPENOX_OFFLINE_EDITS 
     // A chat (3d): renaming it can't be done, as before.
     await chatCantRename(page, gift);
     expect([await page.locator('[data-testid^="chat-waiting-"]').count(), await waitingLine(page), (await storedPlainly(page)).waiting ?? []]).toEqual([0, "", []]);
+    // Deletes (3e): a to-do's says it can't be done, a side chat's question is as before and it can't be done either; nothing goes.
+    await deleteCant(page, call.id, "Call grandma", gift);
+    expect([await waitingLine(page), (await storedPlainly(page)).waiting ?? []]).toEqual(["", []]);
     // Memory: the sheet can't save, says why, and stays open with the edit; nothing waits.
     await visit(page, ["#/memory"]);
     await page.getByTestId("review-memory-edit").click();
@@ -10781,7 +11045,7 @@ test("App shell OE-12 (decision 0105, 3a, 3b, 3c, 3d) with OPENOX_OFFLINE_EDITS 
     await page.route(`${origin}/api/settings`, async route => {
       try {
         const response = await route.fetch(), json = await response.json() as { features?: Record<string, unknown> };
-        if (json.features) { delete json.features.offlineMemory; delete json.features.offlineCards; delete json.features.offlineChats; }
+        if (json.features) { delete json.features.offlineMemory; delete json.features.offlineCards; delete json.features.offlineChats; delete json.features.offlineDeletes; }
         await route.fulfill({ response, json });
       } catch { await route.abort().catch(() => {}); }
     });
@@ -10803,6 +11067,8 @@ test("App shell OE-12 (decision 0105, 3a, 3b, 3c, 3d) with OPENOX_OFFLINE_EDITS 
       .toEqual([1, 0, ["todo.update"]]);
     await chatCantRename(page, gift);
     expect([await page.locator('[data-testid^="chat-waiting-"]').count(), (await storedPlainly(page)).waiting?.map(change => change.kind)]).toEqual([0, ["todo.update"]]);
+    await deleteCant(page, call.id, "Call grandpa", gift);
+    expect((await storedPlainly(page)).waiting?.map(change => change.kind)).toEqual(["todo.update"]);
     await visit(page, ["#/memory"]);
     await page.getByTestId("review-memory-edit").click();
     await page.getByTestId("review-memory-input").fill("- Likes coffee\n");
@@ -10845,9 +11111,10 @@ test("App shell OE-12b (decision 0105, 3a, 3b) with the gate on, To-dos, Goals a
   } finally { if (prior === undefined) delete process.env.OPENOX_CHANGE_FEED; else process.env.OPENOX_CHANGE_FEED = prior; }
 }, 180_000);
 
-test("App shell OE-13 (decision 0105, 3a, 3b, 3c, 3d) what waits goes with the copy: Clear asks first (Cancel keeps it); a device the Host no longer knows keeps nothing; signing out takes it even on its way; cleared in another tab while an answer is on its way, this tab's open chat shows its card waiting again; with the gate turned off nothing waits (a chat left open on a card answered here shows it waiting again), and the copy stays", async () => {
+test("App shell OE-13 (decision 0105, 3a, 3b, 3c, 3d, 3e) what waits goes with the copy: Clear asks first (Cancel keeps it); a device the Host no longer knows keeps nothing; signing out takes it even on its way; cleared in another tab while an answer is on its way, this tab's open chat shows its card waiting again; with the gate turned off nothing waits (a chat left open on a card answered here shows it waiting again), and the copy stays", async () => {
   await editsFixture(async ({ host, api, ids, open, stopHost, startHost }) => {
     const table = (await host.profile.todos.create({ title: "Book a table" }, crypto.randomUUID())).todo;
+    const bank = (await host.profile.todos.create({ title: "Call the bank" }, crypto.randomUUID())).todo;
     const asked = await cardWaiting(api, scheduleAsk("Cleared with the copy"));
     const [gift] = ids.sides as [number];
     const stored = async (page: Page) => (await storedPlainly(page)).waiting?.length ?? 0;
@@ -10863,7 +11130,8 @@ test("App shell OE-13 (decision 0105, 3a, 3b, 3c, 3d) what waits goes with the c
       await todoRow(page, "Book a table").waitFor();
       return page;
     };
-    // Clear asks first: Cancel keeps the changes (a to-do's, memory's (3b), a card's answer (3c) and a chat's title (3d)), Clear takes them with the copy.
+    // Clear asks first: Cancel keeps the changes (a to-do's, memory's (3b), a card's answer (3c), a chat's title (3d) and a to-do's delete (3e)), Clear takes them
+    // with the copy.
     await setMemoryText(host, "- Likes tea\n");
     const page = await opened(), sent = changesSent(page);
     await memoryKept(page);
@@ -10871,30 +11139,34 @@ test("App shell OE-13 (decision 0105, 3a, 3b, 3c, 3d) what waits goes with the c
     await visit(page, ["#/todos"]);
     await todoRow(page, "Book a table").waitFor();
     await tickAway(page);
+    await deleteTodoRow(page, bank.id);
+    await until(async () => await todoRow(page, "Call the bank").count() === 0, "the to-do gone at once");
     await visit(page, ["#/memory"]);
     await editMemoryText(page, "- Likes tea\n- Books a table on Fridays\n");
     await visit(page, [`#/c/${asked.chat}`]);
     await page.getByTestId("approval-approve").click();
     await renameSideChat(page, gift, "Mia's present");
-    await until(async () => await waitingLine(page) === "4 changes wait for your Mac" && await stored(page) === 4, "four changes waiting");
+    await until(async () => await waitingLine(page) === "5 changes wait for your Mac" && await stored(page) === 5, "five changes waiting");
     await visit(page, ["#/settings/data"]);
     await page.getByTestId("data-copy-clear").click();
     const question = page.getByTestId("data-copy-clear-confirm");
-    expect(await question.innerText()).toContain("4 changes haven't reached your Mac. Clear them too?");
+    expect(await question.innerText()).toContain("5 changes haven't reached your Mac. Clear them too?");
     await shot(page, "oe13-clear-question-1280");
     await question.getByTestId("dialog-cancel").click();
-    expect([await waitingLine(page), await stored(page)]).toEqual(["4 changes wait for your Mac", 4]);
+    expect([await waitingLine(page), await stored(page)]).toEqual(["5 changes wait for your Mac", 5]);
     await page.getByTestId("data-copy-clear").click();
     await page.getByTestId("data-copy-clear-confirm").getByTestId("dialog-confirm").click();
     await until(async () => await waitingLine(page) === "" && await stored(page) === 0, "the changes cleared with the copy");
     await page.keyboard.press("Escape");
-    // The chat's title is back at once, as last read.
+    // The chat's title is back at once, as last read; so is the to-do deleted here (3e).
     expect([(await texts(page, `[data-testid="conversation-${gift}"] .row-title`))[0], await page.locator('[data-testid^="chat-waiting-"]').count()]).toEqual(["Birthday gift for Mia", 0]);
+    await visit(page, ["#/todos"]);
+    await todoRow(page, "Call the bank").waitFor();
     await startHost();
     await until(async () => !await hostAwayNow(page), "the Host back", 20_000);
     await Bun.sleep(2_000);
     expect([sent, (await host.profile.todos.get(table.id)).completed, await memoryText(host), (await host.profile.review.list()).candidates, (await host.profile.view(asked.chat)).pendingPrompt?.id,
-      (await host.profile.summary(gift)).title]).toEqual([[], false, "- Likes tea\n", [], asked.card, "Birthday gift for Mia"]);
+      (await host.profile.summary(gift)).title, (await host.profile.todos.get(bank.id)).title]).toEqual([[], false, "- Likes tea\n", [], asked.card, "Birthday gift for Mia", "Call the bank"]);
     // The card shows waiting again, as the Host has it.
     await visit(page, [`#/c/${asked.chat}`]);
     await until(async () => await page.getByTestId("pending-approval").count() === 1 && await page.getByTestId("card-answer-waits").count() === 0, "the card waiting again");
@@ -10969,10 +11241,12 @@ test("App shell OE-13 (decision 0105, 3a, 3b, 3c, 3d) what waits goes with the c
   });
 }, 240_000);
 
-test("App shell OE-14 (decision 0105, 3a, 3b, 3c, 3d) nothing about a change waiting is stored in the clear: not its to-do, goal, memory, card (a choice's own answer) or chat (its new title), its fields, its id or its time", async () => {
+test("App shell OE-14 (decision 0105, 3a, 3b, 3c, 3d, 3e) nothing about a change waiting is stored in the clear: not its to-do, goal, memory, card (a choice's own answer) or chat (its new title), a delete (the to-do's id and title, the chat as it was seen), its fields, its id or its time", async () => {
   await editsFixture(async ({ host, api, ids, open, stopHost }) => {
     const secret = `oe14-${crypto.randomUUID().slice(0, 8)}`;
     const taxes = (await host.profile.todos.create({ title: "File taxes" }, crypto.randomUUID())).todo;
+    const doomed = (await host.profile.todos.create({ title: `Doomed ${secret}-todo` }, crypto.randomUUID())).todo, shoes = ids.sides[1]!;
+    await host.updateChat(shoes, { title: `Shoes ${secret}-seen` });
     const lisbon = (await host.profile.goals.create({ title: "Visit Lisbon", outcome: "Booked by May" }, crypto.randomUUID())).goal;
     await setMemoryText(host, "- Likes tea\n");
     const asked = await cardWaiting(api, `return await ox.user.choose({ purpose: "Ask", body: "Which one?", options: ["Tea", "Coffee"] });`);
@@ -10980,12 +11254,16 @@ test("App shell OE-14 (decision 0105, 3a, 3b, 3c, 3d) nothing about a change wai
     await page.getByTestId(`goal-row-${lisbon.id}`).waitFor();
     await memoryKept(page);
     await chatKept(page, asked.chat, "pending-choice");
+    await chatsKept(page, [shoes]);
     await visit(page, ["#/todos"]);
     await page.getByTestId("todo-filter-all").click();
     await todoRow(page, "File taxes").waitFor();
     stopHost();
     await until(async () => await hostAwayNow(page), "the Host away", 20_000);
     await page.getByTestId(`todo-toggle-${taxes.id}`).click();
+    await deleteTodoRow(page, doomed.id);
+    await sideChatMenu(page, shoes, "chat-delete");
+    await page.getByTestId("dialog-confirm").click();
     await page.getByTestId("todo-new").click();
     await page.getByTestId("todo-title").fill(`Ask about ${secret}`);
     await page.getByTestId("todo-save").click();
@@ -10997,21 +11275,21 @@ test("App shell OE-14 (decision 0105, 3a, 3b, 3c, 3d) nothing about a change wai
     await page.getByTestId("choice-custom").fill(`Choice ${secret}-card`);
     await page.locator('[data-testid="pending-choice"] .request-custom button[type="submit"]').click();
     await renameSideChat(page, ids.sides[0]!, `Chat ${secret}-chat`);
-    await until(async () => await waitingLine(page) === "6 changes wait for your Mac", "six waiting");
+    await until(async () => await waitingLine(page) === "8 changes wait for your Mac", "eight waiting");
     await background(page);
     const { stored, waiting } = await storedPlainly(page);
     const sealed = JSON.stringify(waiting);
-    const needles = [secret, `${secret}-memo`, `${secret}-card`, `${secret}-chat`, "Likes tea", taxes.id, lisbon.id, asked.card, "todo.update", "todo.create", "goal.update", "memory.text",
-      "card.answer", "chat.update", ...(waiting ?? []).flatMap(edit => [String(edit.id), String(edit.at)])];
+    const needles = [secret, `${secret}-memo`, `${secret}-card`, `${secret}-chat`, `${secret}-todo`, `${secret}-seen`, "Likes tea", taxes.id, doomed.id, lisbon.id, asked.card, "todo.update",
+      "todo.create", "todo.delete", "goal.update", "memory.text", "card.answer", "chat.update", "chat.delete", ...(waiting ?? []).flatMap(edit => [String(edit.id), String(edit.at)])];
     // Sealed, they're all there.
-    expect([waiting?.length, needles.filter(needle => !sealed.includes(needle))]).toEqual([6, []]);
+    expect([waiting?.length, needles.filter(needle => !sealed.includes(needle))]).toEqual([8, []]);
     // In the clear, none: not in IndexedDB's keys or bytes, nor in local or session storage.
     expect(needles.filter(needle => stored.some(entry => entry.includes(needle)))).toEqual([]);
   });
 }, 120_000);
 
-test("App shell OE-15 (decision 0105, 3a, 3c, 3d) with changes waiting, what never changes without the Host still waits for it: devices and sign-ins, the secure store, permissions and Data controls say they're there when the Mac is back; a card's Always approve, a hand-off, a form asking for a secret, an approval that writes a permission (a goal's daily follow-through) and one from an action not on the list (a model provider's delete) say to answer then; a chat's model isn't offered", async () => {
-  await editsFixture(async ({ host, api, say, open, stopHost }) => {
+test("App shell OE-15 (decision 0105, 3a, 3c, 3d, 3e) with changes waiting, what never changes without the Host still waits for it: devices and sign-ins, the secure store, permissions and Data controls say they're there when the Mac is back; a card's Always approve, a hand-off, a form asking for a secret, an approval that writes a permission (a goal's daily follow-through) and one from an action not on the list (a model provider's delete) say to answer then; a chat's model isn't offered; a side chat with a message waiting to be sent from here can't be deleted", async () => {
+  await editsFixture(async ({ host, api, ids, say, open, stopHost }) => {
     const insurance = (await host.profile.todos.create({ title: "Renew insurance" }, crypto.randomUUID())).todo;
     const approval = await cardWaiting(api, scheduleAsk("Never without the Mac"));
     const goal = (await host.profile.goals.create({ title: "Follow public tennis news", outcome: "Hear about new articles" }, crypto.randomUUID())).goal;
@@ -11032,6 +11310,7 @@ test("App shell OE-15 (decision 0105, 3a, 3c, 3d) with changes waiting, what nev
     await chatKept(page, unlisted.chat);
     await chatKept(page, handoff, "pending-page");
     await chatKept(page, secret, "pending-form");
+    await chatsKept(page, [ids.sides[1]!]);
     await visit(page, ["#/todos"]);
     await page.getByTestId("todo-filter-all").click();
     await todoRow(page, "Renew insurance").waitFor();
@@ -11078,6 +11357,18 @@ test("App shell OE-15 (decision 0105, 3a, 3c, 3d) with changes waiting, what nev
     await page.getByTestId("menu").waitFor();
     expect([await page.getByTestId("attach-model").count(), await page.getByTestId("attach-files").count()]).toEqual([0, 1]);
     await page.keyboard.press("Escape");
+    // A side chat with a message waiting to be sent from here (3e): its delete waits for the Mac; its question is the usual one, and it can't be made.
+    const shoes = ids.sides[1]!;
+    await visit(page, [`#/c/${shoes}`]);
+    await page.getByTestId("composer-input").fill("Remind me about the running shoes");
+    await page.getByTestId("send").click();
+    await page.getByText("Waiting to send").first().waitFor();
+    await sideChatMenu(page, shoes, "chat-delete");
+    const asked = (await page.getByTestId("dialog").innerText()).replace(/\s+/g, " ");
+    await page.getByTestId("dialog-confirm").click();
+    await page.getByTestId("dialog-error").waitFor();
+    await page.getByTestId("dialog-cancel").click();
+    expect([asked.includes(awayDelete), await page.getByTestId(`conversation-${shoes}`).count()]).toEqual([false, 1]);
     expect([await waitingLine(page), (await storedPlainly(page)).waiting?.map(change => change.kind)]).toEqual(["1 change waits for your Mac", ["todo.update"]]);
   });
-}, 120_000);
+}, 150_000);

@@ -247,7 +247,7 @@ test("Offline edits OE-H6 (decision 0105, 3a) an item that's gone says so; a fie
       { kind: "todo.update", item: kept.id, revision: 1, fields: { notes: "New notes" } },
       { kind: "goal.update", item: goal.id, revision: 1, fields: { notes: "New notes" } },
       { kind: "goal.update", item: goal.id, revision: 1, fields: { title: "Fine", todoIds: [] } },
-      { kind: "todo.delete", item: kept.id, revision: 1, fields: {} },
+      { kind: "todo.archive", item: kept.id, revision: 1, fields: {} },
       { kind: "todo.update", item: kept.id, revision: 1, fields: { title: "   " } },
       { kind: "todo.create", fields: { title: "With a reminder", completed: true } },
     ];
@@ -952,7 +952,8 @@ return await ox.schedule.create({ purpose: "Check back", name: "Check back here"
 // Decision 0105, step 3, slice 3d (OE-H20…OE-H22): a chat's title, pin, archive and recall changed on a device without the Host (`chat.update`, the chat's id
 // as its item, no revision). Each field is set where the device's time is later than a person's last change to it, kept per chat and field in a record of
 // its own (ox.chats.edits), which the chat menus' own changes date too; the title the Host takes from the first message is no person's.
-type ChatSummary = { id: number; title: string; favorite: boolean; archived?: true; recallOff?: true; mainChat?: true; model?: { provider: string; modelId: string } | null };
+type ChatSummary = { id: number; title: string; favorite: boolean; archived?: true; recallOff?: true; mainChat?: true; model?: { provider: string; modelId: string } | null;
+  lastActivity?: number | null; busy?: boolean };
 const chatOf = async (api: Fixture["api"], chat: number) => ((await (await api(`/api/conversations/${chat}`)).json()) as { summary: ChatSummary }).summary;
 const chatChange = (chat: number, fields: Record<string, unknown>, at = Date.now()) => ({ id: crypto.randomUUID(), kind: "chat.update", item: String(chat), at, fields });
 const renamed = async (api: Fixture["api"], chat: number, title: string) => {
@@ -1085,3 +1086,133 @@ test("Offline edits OE-H22 (decision 0105, 3d) a change to a chat deleted meanwh
     expect(stored(["ox.chats.edits"])).toEqual([]);
   });
 }, 60_000);
+
+// Decision 0105, step 3, slice 3e (OE-H23, OE-H24): a to-do, a goal or a side chat deleted on a device without the Host (`todo.delete`, `goal.delete`,
+// `chat.delete`) is deleted only if nothing changed since the device saw it; otherwise the Host asks (`asks`, with the item as it now is, and no receipt),
+// until the person says delete it anyway, naming what the question showed (`confirmed`). Each deletion is answered once, by its receipt in the existing
+// edits records, as 3a's and 3d's are.
+const deletion = (kind: "todo" | "goal", item: Item, revision = item.revision, fields: Record<string, unknown> = {}) =>
+  ({ id: crypto.randomUUID(), kind: `${kind}.delete`, item: item.id, revision, at: Date.now(), fields });
+
+test("Offline edits OE-H23 (decision 0105, 3e) a to-do or goal deleted on a device without the Host is deleted once if it's still at the revision the device read (sent again, the same answer); moved on since, nothing is deleted and the Host asks with it as it now is, until the person confirms what the question showed, asking again if it changed again; one deleted elsewhere is gone", async () => {
+  await fixture(true, async ({ host, api, create, patch, read, apply, events, times }) => {
+    expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.offlineDeletes).toBe(true);
+    // At the revision the device read: deleted (with its reminder), once; devices hear of it; its times go, its answer stays.
+    const milk = await create("todos", { title: "Buy milk", dueAt: new Date(Date.now() + 86_400_000).toISOString(), timeZone: "Europe/London" });
+    const run = await create("goals", { title: "Run a 10k", outcome: "Under an hour" });
+    events.length = 0;
+    const gone = deletion("todo", milk), goalGone = deletion("goal", run);
+    expect([await apply(gone), await apply(goalGone)]).toEqual([{ id: gone.id, result: "applied" }, { id: goalGone.id, result: "applied" }]);
+    expect([await read("todos", milk.id), await read("goals", run.id), await times("todos", milk.id), await times("goals", run.id)]).toEqual([undefined, undefined, undefined, undefined]);
+    expect(events).toEqual(expect.arrayContaining(["todos", "notifications", "goals"]));
+    // Sent again (its answer lost): the same answer, nothing more (once what the first one set going has settled).
+    await Bun.sleep(500);
+    events.length = 0;
+    expect([await apply(gone), await apply(goalGone), events]).toEqual([{ id: gone.id, result: "applied" }, { id: goalGone.id, result: "applied" }, []]);
+    // A reminder that went off and waits to go out goes with its to-do, as with the route's delete: it's taken back, so it doesn't go out.
+    const gym = (await host.profile.todos.create({ title: "Pay the gym", dueAt: new Date(Date.now() - 60_000).toISOString(), timeZone: "Europe/London" }, crypto.randomUUID())).todo;
+    await host.profile.todos.queueDue((todo, id) => ({ id, tag: `todo-${todo.id}`, targetUrl: `/#/todos/${todo.id}`, urgency: "normal" as const, title: { en: "Reminder", "zh-Hans": "提醒" },
+      body: { en: todo.title, "zh-Hans": todo.title }, occurredAt: todo.dueAt! }));
+    const notice = async () => ((await (await api("/api/notifications")).json()) as { notifications: { tag: string; cancelledAt?: string | null }[] }).notifications
+      .find(item => item.tag === `todo-${gym.id}`);
+    const queued = (await read("todos", gym.id))!, gymGone = deletion("todo", queued);
+    expect([queued.reminder, (await notice())?.cancelledAt]).toEqual(["queued", null]);
+    expect([await apply(gymGone), await read("todos", gym.id), typeof (await notice())?.cancelledAt]).toEqual([{ id: gymGone.id, result: "applied" }, undefined, "string"]);
+    // Changed at the Mac since the device read it: not deleted; the Host asks, with it as it now is; with no receipt, it asks again until confirmed.
+    const rent = await create("todos", { title: "Pay rent" }), spanish = await create("goals", { title: "Learn Spanish", outcome: "Hold a conversation" });
+    await patch("todos", rent.id, { title: "Pay the rent", expectedRevision: 1 });
+    await patch("goals", spanish.id, { outcome: "Order dinner in Spanish", expectedRevision: 1 });
+    const late = deletion("todo", rent), lateGoal = deletion("goal", spanish);
+    const asked = await apply(late), askedGoal = await apply(lateGoal);
+    expect([asked.result, asked.item?.title, asked.item?.revision, askedGoal.result, askedGoal.item?.outcome, askedGoal.item?.revision]).toEqual(["asks", "Pay the rent", 2, "asks", "Order dinner in Spanish", 2]);
+    expect([(await apply(late)).result, (await read("todos", rent.id))?.title, (await read("goals", spanish.id))?.outcome]).toEqual(["asks", "Pay the rent", "Order dinner in Spanish"]);
+    // Confirmed with what the question showed: deleted, once.
+    const confirmed = { ...late, fields: { confirmed: 2 } };
+    expect([await apply(confirmed), await read("todos", rent.id), await apply(confirmed)]).toEqual([{ id: late.id, result: "applied" }, undefined, { id: late.id, result: "applied" }]);
+    // Changed again after the question: confirmed with what it showed, the Host asks again, with it as it now is; confirmed with that, deleted.
+    await patch("goals", spanish.id, { title: "Learn Spanish this year", expectedRevision: 2 });
+    const again = await apply({ ...lateGoal, fields: { confirmed: 2 } });
+    expect([again.result, again.item?.title, again.item?.revision, (await read("goals", spanish.id))?.title]).toEqual(["asks", "Learn Spanish this year", 3, "Learn Spanish this year"]);
+    expect([(await apply({ ...lateGoal, fields: { confirmed: 3 } })).result, await read("goals", spanish.id)]).toEqual(["applied", undefined]);
+    // Deleted elsewhere: gone.
+    const stamps = await create("todos", { title: "Buy stamps" });
+    expect((await api(`/api/todos/${stamps.id}`, "DELETE", { expectedRevision: 1 })).status).toBe(200);
+    const elsewhere = deletion("todo", stamps);
+    expect(await apply(elsewhere)).toEqual({ id: elsewhere.id, result: "gone" });
+    // What isn't a delete or a confirmation: refused or unread, and nothing is deleted.
+    const tea = await create("todos", { title: "Buy tea" }), bad = deletion("todo", tea, 1, { confirmed: "2" }), other = deletion("todo", tea, 1, { title: "Buy coffee" });
+    expect([await apply(bad), await apply(other)]).toEqual([{ id: bad.id, result: "refused", reason: "Confirm with the revision the question showed." },
+      { id: other.id, result: "refused", reason: "Only confirmed can change without the Host, not title." }]);
+    expect((await api("/api/changes/apply", "POST", { id: crypto.randomUUID(), kind: "todo.delete", item: tea.id, at: Date.now(), fields: {} })).status).toBe(400);
+    expect((await read("todos", tea.id))?.title).toBe("Buy tea");
+    // The answers are kept as 3a's are (a build without this reads them): applied, with the item's id; a question or gone keeps none.
+    const receipts = [...Object.values((await host.profile.todos.edits())?.applied ?? {}), ...Object.values((await host.profile.goals.edits())?.applied ?? {})];
+    expect(receipts.map(receipt => [receipt.result, receipt.id]).sort()).toEqual([["applied", milk.id], ["applied", gym.id], ["applied", rent.id], ["applied", run.id], ["applied", spanish.id]].sort());
+  });
+});
+
+test("Offline edits OE-H24 (decision 0105, 3e) a side chat deleted on a device without the Host is deleted as its menu deletes it if nothing happened in it since the device saw it, once; a newer message, a rename at the Mac or a request working in it, and the Host asks with the chat as it now is until confirmed; one archived at the Mac since is refused, with the chat; Main chat and a temporary chat wait for the Host; one deleted elsewhere is gone; without the gate there's no route", async () => {
+  await fixture(true, async ({ host, api, apply, events }) => {
+    const seenOf = (chat: ChatSummary) => ({ lastActivity: chat.lastActivity ?? null, title: chat.title, favorite: chat.favorite, archived: chat.archived === true, recall: chat.recallOff !== true });
+    type Seen = ReturnType<typeof seenOf>;
+    const chatDeletion = (chat: number, seen: Seen, confirmed?: Seen) => ({ id: crypto.randomUUID(), kind: "chat.delete", item: String(chat), at: Date.now(), fields: { seen, ...confirmed ? { confirmed } : {} } });
+    const there = async (chat: number) => (await api(`/api/conversations/${chat}`)).status === 200;
+    // Quiet since the device saw it: deleted as its menu deletes it (its relay mark goes too), devices hear of it; sent again, the same answer.
+    const quiet = await cardChat(api);
+    await said(api, quiet, "Plan the picnic");
+    host.relayChats.add(quiet);
+    const before = events.length, change = chatDeletion(quiet, seenOf(await chatOf(api, quiet)));
+    expect(await apply(change)).toEqual({ id: change.id, result: "applied" });
+    expect([await there(quiet), host.relayChats.has(quiet), await heard(events, before, "conversation"), await apply(change)]).toEqual([false, false, true, { id: change.id, result: "applied" }]);
+    // A newer message since: the Host asks, with the chat as it now is, and asks again until confirmed; confirmed with what it showed, deleted.
+    const talked = await newChat(api);
+    await said(api, talked, "Plan the Rome trip");
+    const old = seenOf(await chatOf(api, talked));
+    await said(api, talked, "And Florence");
+    const newer = chatDeletion(talked, old), asked = await apply(newer), now = asked.item as unknown as ChatSummary;
+    expect([asked.result, now.lastActivity! > old.lastActivity!, (await apply(newer)).result, await there(talked)]).toEqual(["asks", true, "asks", true]);
+    expect([await apply({ ...newer, fields: { seen: old, confirmed: seenOf(now) } }), await there(talked)]).toEqual([{ id: newer.id, result: "applied" }, false]);
+    // Renamed at the Mac since: asks; confirmed with what the question showed after it changed again, asks again.
+    const named = await newChat(api);
+    await said(api, named, "Book the dentist");
+    const seen = seenOf(await chatOf(api, named));
+    await renamed(api, named, "Dentist");
+    const rename = await apply(chatDeletion(named, seen)), shown = rename.item as unknown as ChatSummary;
+    expect([rename.result, shown.title]).toEqual(["asks", "Dentist"]);
+    expect((await api(`/api/conversations/${named}`, "PATCH", { favorite: true })).status).toBe(200);
+    const moved = await apply(chatDeletion(named, seen, seenOf(shown)));
+    expect([moved.result, (moved.item as unknown as ChatSummary).favorite, await there(named)]).toEqual(["asks", true, true]);
+    // Archived at the Mac since: refused, with the chat as it now is (Side chats doesn't show an archived chat, so there's nowhere to ask); nothing deleted.
+    const shelved = await newChat(api);
+    await said(api, shelved, "Plan the garden");
+    const shelvedSeen = seenOf(await chatOf(api, shelved));
+    expect((await api(`/api/conversations/${shelved}`, "PATCH", { archived: true })).status).toBe(200);
+    const shelf = await apply(chatDeletion(shelved, shelvedSeen));
+    expect([shelf.result, shelf.reason, (shelf.item as unknown as ChatSummary).archived, await there(shelved)]).toEqual(["refused", "This chat was archived since, so it wasn't deleted.", true, true]);
+    // A request working in it: asks, even confirmed with what it shows.
+    const working = await cardChat(api);
+    await waitingOn(api, working, scheduleCard("Working"));
+    const busy = seenOf(await chatOf(api, working));
+    expect([(await apply(chatDeletion(working, busy))).result, (await apply(chatDeletion(working, busy, busy))).result, await there(working)]).toEqual(["asks", "asks", true]);
+    // Main chat and a temporary chat wait for the Host: refused, nothing deleted.
+    const main = await mainChat(api), temporary = ((await (await api("/api/conversations", "POST", { temporary: true })).json()) as { id: number }).id;
+    const mainChange = chatDeletion(main, seenOf(await chatOf(api, main))), temporaryChange = chatDeletion(temporary, seenOf(await chatOf(api, temporary)));
+    expect([await apply(mainChange), await apply(temporaryChange), await there(main), await there(temporary)]).toEqual([
+      { id: mainChange.id, result: "refused", reason: "Main chat can't be deleted." }, { id: temporaryChange.id, result: "refused", reason: "Changes to a temporary chat wait for the Host itself." },
+      true, true]);
+    // Deleted elsewhere: gone.
+    const elsewhere = await newChat(api), elsewhereSeen = seenOf(await chatOf(api, elsewhere));
+    expect((await api(`/api/conversations/${elsewhere}`, "DELETE")).status).toBe(200);
+    const late = chatDeletion(elsewhere, elsewhereSeen);
+    expect(await apply(late)).toEqual({ id: late.id, result: "gone" });
+    // Not the chat as a device saw it: refused; a revision: not read.
+    const bad = { ...chatDeletion(named, seen), fields: { seen: { title: "Dentist" } } };
+    expect(await apply(bad)).toEqual({ id: bad.id, result: "refused", reason: "Send the chat as this device saw it: its last activity, title, pin, archive and recall." });
+    expect((await api("/api/changes/apply", "POST", { ...chatDeletion(named, seen), revision: 1 })).status).toBe(400);
+    expect(await there(named)).toBe(true);
+  });
+  await fixture(false, async ({ api }) => {
+    expect((await api("/api/changes/apply", "POST", { id: crypto.randomUUID(), kind: "chat.delete", item: "1", at: Date.now(), fields: {} })).status).toBe(404);
+    expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.offlineDeletes).toBeUndefined();
+  });
+}, 90_000);

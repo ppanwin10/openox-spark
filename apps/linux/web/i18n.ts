@@ -249,6 +249,8 @@ const en = {
   appArchived: "Side chat archived",
   appDeleteSideTitle: "Delete this side chat?",
   appDeleteSideBody: "This permanently deletes the chat, its messages and its files. This can't be undone.",
+  // Decision 0105 (step 3, 3e): the same question while the Host is away, the delete waiting on this device.
+  appDeleteSideAwayBody: "It goes from here now, and from your {machine} when it's back, with its messages and files. If it changed there meanwhile, you'll be asked first.",
   appDeleted: "Side chat deleted",
   appArchivedChats: "Archived chats",
   appNoArchived: "No archived chats",
@@ -451,6 +453,9 @@ const en = {
   editWaiting: "Waiting to sync",
   editsWaitOne: "1 change waits for your {machine}",
   editsWaitMany: "{count} changes wait for your {machine}",
+  // Decision 0105 (step 3, 3e): deletes the Host asked about, waiting for the person's answer.
+  editsAskOne: "1 change needs your answer",
+  editsAskMany: "{count} changes need your answer",
   editsGoLater: "Changes go to your {machine} when it's back",
   dataCopyClearEditsOne: "1 change hasn't reached your {machine}. Clear it too?",
   dataCopyClearEditsMany: "{count} changes haven't reached your {machine}. Clear them too?",
@@ -470,6 +475,10 @@ const en = {
   editCardRefused: "Your answer in “{title}” couldn't be given.",
   // Decision 0105 (step 3, 3d): a chat changed here without the Host is no longer on it (deleted, or replaced by a message edited and run again).
   editChatGone: "“{title}” isn't on your {machine} any more, so your change to it didn't go.",
+  // Decision 0105 (step 3, 3e): deleted here without the Host, and changed there since: the Host asks first.
+  editDeleteAsks: "Changed on your {machine} since. Delete it anyway?",
+  editKeep: "Keep",
+  editChatArchived: "“{title}” was archived on your {machine}, so it wasn't deleted. It's in Archived chats.",
   // Decision 0081: this device's copy, opened while the Host can't be reached.
   connCopyFrom: "Showing the copy from {time}",
   connReadingCopy: "You're reading the copy kept on this {device} from {time}. Messages you write are sent when your {machine} is back.",
@@ -3530,6 +3539,7 @@ const zh: Strings = {
   appArchived: "分支对话已归档",
   appDeleteSideTitle: "要删除这个分支对话吗？",
   appDeleteSideBody: "对话及其中的消息和文件都会被永久删除，无法恢复。",
+  appDeleteSideAwayBody: "现在先从这里移除；你的{machine}恢复后，会连同消息和文件一起删除。如果它在那边有了改动，会先问你。",
   appDeleted: "分支对话已删除",
   appArchivedChats: "已归档的对话",
   appNoArchived: "没有已归档的对话",
@@ -3725,6 +3735,8 @@ const zh: Strings = {
   editWaiting: "等待同步",
   editsWaitOne: "1 项更改等待同步到你的{machine}",
   editsWaitMany: "{count} 项更改等待同步到你的{machine}",
+  editsAskOne: "1 项更改需要你确认",
+  editsAskMany: "{count} 项更改需要你确认",
   editsGoLater: "你的{machine}恢复后，更改会同步过去",
   dataCopyClearEditsOne: "还有 1 项更改没同步到你的{machine}，要一起清除吗？",
   dataCopyClearEditsMany: "还有 {count} 项更改没同步到你的{machine}，要一起清除吗？",
@@ -3741,6 +3753,9 @@ const zh: Strings = {
   editCardEnded: "这项请求已经结束了。",
   editCardRefused: "你在“{title}”里的回答没能送达。",
   editChatGone: "“{title}”已经不在你的{machine}上了，你对它的更改没有同步过去。",
+  editDeleteAsks: "它在你的{machine}上有了新的改动。仍要删除吗？",
+  editKeep: "保留",
+  editChatArchived: "“{title}”已在你的{machine}上归档，所以没有删除。它在“已归档的对话”里。",
   connCopyFrom: "正在显示 {time} 的副本",
   connReadingCopy: "你正在看这台{device}上 {time} 保存的副本。你写的消息会在{machine}恢复连接后发出。",
   offlineNoCopyTitle: "连不上你的电脑",

@@ -162,6 +162,23 @@ export class GoalStore {
       return { result: moved ? "merged" : "applied", item: Value.Clone(goal), changed };
     }, context);
   }
+  /** Decision 0105 (step 3, 3e): a goal deleted on a device without the Host, on `revision` (what the device read, or what the Host's question showed):
+   * deleted, as the route deletes it, if it's still at that revision, and kept by the change's id; moved on since, nothing is deleted and the answer asks,
+   * with the goal as it now is (no receipt). Gone: not there. */
+  async applyDelete(change: string, id: string, revision: number): Promise<AppliedChange<Goal>> {
+    return this.harness.commit(async tx => {
+      const state = validate(await tx.doc(Goals)), edits = validEdits(await tx.doc(GoalEdits)), key = hash(change), receipt = receiptFor(edits, key);
+      if (receipt) return { result: receipt.result, changed: false };
+      const goal = found(state, id);
+      if (!goal) return { result: "gone", changed: false };
+      if (goal.revision !== revision) return { result: "asks", item: Value.Clone(goal), changed: false };
+      delete state.records[id];
+      delete (await discoverySignals(tx)).goals[id];
+      forgetItem(edits, id);
+      keepReceipt(edits, key, { at: Date.now(), result: "applied", id });
+      return { result: "applied", changed: true };
+    }, context);
+  }
   async delete(id: string, revision: number) {
     // Decision 0105 (step 3, 3a): its times go with it, from an edits record that exists (none is made for this).
     const edits = this.dated || await this.harness.snapshot(GoalEdits, context) !== undefined;

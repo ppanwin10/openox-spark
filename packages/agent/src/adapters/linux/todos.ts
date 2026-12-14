@@ -198,6 +198,25 @@ export class TodoStore {
     }, context);
   }
 
+  /** Decision 0105 (step 3, 3e): a to-do deleted on a device without the Host, on `revision` (what the device read, or what the Host's question showed when
+   * the person said delete it anyway): deleted, as the route deletes it, if it's still at that revision, and kept by the change's id so the same change sent
+   * again is answered the same. Moved on since: nothing is deleted and the answer asks, with the to-do as it now is (no receipt: the change asks until it's
+   * confirmed). Gone: not there. */
+  async applyDelete(change: string, id: string, revision: number): Promise<AppliedChange<Todo>> {
+    return this.harness.commit(async tx => {
+      const state = validate(await tx.doc(Todos)), edits = validEdits(await tx.doc(TodoEdits)), key = hash(change), receipt = receiptFor(edits, key);
+      if (receipt) return { result: receipt.result, changed: false };
+      const record = this.found(state, id);
+      if (!record) return { result: "gone", changed: false };
+      if (record.todo.revision !== revision) return { result: "asks", item: Value.Clone(record.todo), changed: false };
+      cancelNotice(await tx.doc(InboxState), record.reminderId, new Date().toISOString());
+      delete state.records[id];
+      forgetItem(edits, id);
+      keepReceipt(edits, key, { at: Date.now(), result: "applied", id });
+      return { result: "applied", changed: true };
+    }, context);
+  }
+
   /** `keepNotice`: a reminder already queued still goes out (decision 0083: Undo removes a Todo whose reminder was the computer's to send). */
   async delete(id: string, expectedRevision: number, options: { keepNotice?: boolean } = {}) {
     // Decision 0105 (step 3, 3a): its times go with it, from an edits record that exists (none is made for this).

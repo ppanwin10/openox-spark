@@ -9,7 +9,11 @@
  * only if the chat still waits on that card, and otherwise says what became of the card (`ended`), which the card says once. What changes a permission,
  * hands the work to the person, or holds a secret never waits.
  * 3d: a chat's title, pin, archive and recall changed from its menus wait too, and show at once in the chat list and the chat; the Host takes each field
- * where it's the latest. The chat list and the chat the page shows are drawn again over the reads they came from as what waits changes, with no new read. */
+ * where it's the latest. The chat list and the chat the page shows are drawn again over the reads they came from as what waits changes, with no new read.
+ * 3e: a to-do, a goal or a side chat deleted waits too, made on what this device last saw of it (a to-do's or goal's revision; a chat's last activity, title,
+ * pin, archive and recall), and goes from what shows at once; its own changes still waiting go with it, and one added here goes with nothing sent. The Host
+ * deletes it only if it didn't change since; otherwise it asks (`asks`), and the item comes back, as the Host has it, with the question until the person
+ * answers: Delete (sent again, naming what the question showed: `confirmed`) or Keep (the change goes). */
 import type { Goal, Todo } from "@openox/agent/linux";
 import { api, APIError, keptRead, toast, useEdits } from "./client";
 import { HostAwayError } from "./connection";
@@ -17,22 +21,25 @@ import { openFile } from "./file-viewer";
 import { spacedLatin, t } from "./i18n";
 import { copyHolds, copyOn, copyPossible, copyWorkspace, offlineStart, onCopyWiped, readEdits, writeEdits } from "./offline-copy";
 
-type Kind = "todo.create" | "todo.update" | "goal.create" | "goal.update" | "memory.text" | "card.answer" | "chat.update";
+type Kind = "todo.create" | "todo.update" | "todo.delete" | "goal.create" | "goal.update" | "goal.delete" | "memory.text" | "card.answer" | "chat.update" | "chat.delete";
 /** `item`: 3d, for a chat, its id. `name`: the item's title as it showed once changed, to name it if the change can't be made. 3b: `sent`, a memory change
- * that may have reached the Host (marked before it's first sent), which a later save doesn't join; `version`, how often a save joined it (in its revision, so
- * an older sheet is noticed). */
-type Edit = { id: string; kind: Kind; item?: string; revision?: number; at: number; fields: Record<string, unknown>; name: string; workspace: string; sent?: true; version?: number };
+ * that may have reached the Host (marked before it's first sent), which a later save doesn't join; 3e: and a to-do or goal made here, which a delete then
+ * follows instead of taking it back. `version`, how often a save joined it (in its revision, so an older sheet is noticed). 3e: `asks`, a delete the Host
+ * asked about, with the item (a chat's summary) as the Host then had it: it stays, and isn't sent again, until the person answers. */
+type Edit = { id: string; kind: Kind; item?: string; revision?: number; at: number; fields: Record<string, unknown>; name: string; workspace: string; sent?: true; version?: number;
+  asks?: Fields };
 type Stored = { version: 1; offset?: number; edits: Edit[] };
 /** 3b: `review`, how many lines of memory went to Review; `removed`, how many removed here the Host still has; `file`, the Profile file holding the text when
  * Review couldn't take its lines (the first of `parts`). 3c: `answer`, how a card that no longer waited was answered (none: it had ended). 3d: `item`, for a
  * chat, its summary as the Host now has it. */
-type Answer = { id: string; result: "applied" | "merged" | "gone" | "refused" | "kept" | "ended"; item?: Fields & { id: string; revision: number }; review?: number;
+type Answer = { id: string; result: "applied" | "merged" | "gone" | "refused" | "kept" | "ended" | "asks"; item?: Fields & { id: string; revision: number }; review?: number;
   removed?: number; file?: string; parts?: number; answer?: string };
-const results: readonly unknown[] = ["applied", "merged", "gone", "refused", "kept", "ended"];
+const results: readonly unknown[] = ["applied", "merged", "gone", "refused", "kept", "ended", "asks"];
 type Fields = Record<string, unknown>;
 
-/** The Host's gate, with a copy this page keeps. 3b: whether its settings offer memory too (`memoryOffered`), and its kind of machine. 3c: cards too. 3d: chats. */
-let on = false, known = false, memoryOffered = false, cardsOffered = false, chatsOffered = false, machine: "mac" | "computer" = "mac";
+/** The Host's gate, with a copy this page keeps. 3b: whether its settings offer memory too (`memoryOffered`), and its kind of machine. 3c: cards too. 3d: chats.
+ * 3e: deletes. */
+let on = false, known = false, memoryOffered = false, cardsOffered = false, chatsOffered = false, deletesOffered = false, machine: "mac" | "computer" = "mac";
 /** 3c: what the Host said of cards answered here that it couldn't give them to (by the card's id): answered already (`answer`), or ended. Kept on this page
  * only, and said once: gone when the person leaves the chat after it was drawn there (`shown`). */
 const cardNotes = new Map<string, { chat: number; answer?: string; shown?: true }>();
@@ -50,6 +57,15 @@ function heardAnswer(entry: Omit<HostAnswer, "at" | "paths">) {
   const chat = `/api/conversations/${entry.chat}`;
   hostAnswers = [...hostAnswers.slice(-99), { at: Date.now(), paths: entry.card !== undefined ? [chat] : entry.gone ? ["/api/conversations"] : ["/api/conversations", chat], ...entry }];
 }
+/** 3e: the same for to-dos and goals: a to-do or goal as the Host answered a change to it (`item`), or that it's gone (deleted from here, or elsewhere), drawn
+ * over reads of its list made before the answer until the Host answers a newer one; so a deleted one doesn't come back from an older read, and a delete made
+ * after one of this device's own changes is made on the revision that change made. This page only, at most 100. */
+type ItemAnswer = { at: number; path: "/api/todos" | "/api/goals"; id: string; item?: Fields; gone?: true };
+let itemAnswers: ItemAnswer[] = [];
+const heardItem = (entry: Omit<ItemAnswer, "at">) => { itemAnswers = [...itemAnswers.slice(-99), { at: Date.now(), ...entry }]; };
+/** 3e: whether this device has messages waiting to be sent in a chat (the page's queue, decision 0064): such a chat's delete waits for the Host. */
+let queuedIn: (chat: number) => boolean = () => false;
+export function chatsQueued(check: (chat: number) => boolean) { queuedIn = check; }
 /** The changes waiting, in order, as stored; `loading`: being read from storage. */
 let edits: Edit[] = [], loading: Promise<void> | undefined;
 /** How far the Host's clock is ahead of this device's (ms), as last heard, and as stored. */
@@ -70,10 +86,11 @@ const reachable = () => !document.documentElement.hasAttribute("data-host-away")
 const current = () => edits.filter(edit => edit.workspace === copyWorkspace());
 
 /** The Host's gate, from its settings (after the copy's). Off, the changes waiting go: with the copy, when its gate is off too, or on their own. */
-export function setEditsEnabled(enabled: boolean, options: { memory?: boolean; cards?: boolean; chats?: boolean; machine?: "mac" | "computer" } = {}) {
+export function setEditsEnabled(enabled: boolean, options: { memory?: boolean; cards?: boolean; chats?: boolean; deletes?: boolean; machine?: "mac" | "computer" } = {}) {
   memoryOffered = options.memory === true;
   cardsOffered = options.cards === true;
   chatsOffered = options.chats === true;
+  deletesOffered = options.deletes === true;
   machine = options.machine ?? machine;
   const next = enabled && copyPossible();
   if (known && next === on) return;
@@ -85,6 +102,7 @@ export function setEditsEnabled(enabled: boolean, options: { memory?: boolean; c
   edits = [];
   cardNotes.clear();
   hostAnswers = [];
+  itemAnswers = [];
   storedOffset = undefined;
   if (copyOn()) void writeEdits(null).catch(() => {});
   if (had) changed();
@@ -94,7 +112,10 @@ export const editsOn = () => on;
 export const editsReady = () => on && loading ? loading.catch(() => {}) : Promise.resolve();
 /** The page redraws what shows the changes waiting (the pill, the To-dos and Goals pages). */
 export function onEditsChanged(run: () => void) { listeners.add(run); }
-export const editsWaiting = () => on ? current().length : 0;
+/** The changes waiting to go (3e: not those whose delete the Host asked about, which wait for the person's answer), those, and all of them. */
+export const editsWaiting = () => on ? current().filter(edit => !edit.asks).length : 0;
+export const editsAsking = () => on ? current().filter(edit => edit.asks).length : 0;
+export const editsPending = () => on ? current().length : 0;
 /** Decision 0105 (3b): memory saved here without the Host may wait (the Host's settings offer it, and this device keeps changes). */
 export const memoryEditsOn = () => on && memoryOffered;
 /** Memory changed here whose change hasn't reached the Host. */
@@ -138,10 +159,34 @@ export function showingChat(chat: number | null) {
 export function cardNotesShown(cards: string[]) {
   for (const card of cards) { const note = cardNotes.get(card); if (note) note.shown = true; }
 }
-/** A to-do or goal changed here (or made here) whose change hasn't reached the Host. */
-export const waitingToSync = (id: string) => on && current().some(edit => edit.item === id || edit.kind.endsWith(".create") && edit.id === id);
+/** A to-do or goal changed here (or made here) whose change hasn't reached the Host (3e: one the Host asks about says that instead). */
+export const waitingToSync = (id: string) => on && current().some(edit => !edit.asks && (edit.item === id || edit.kind.endsWith(".create") && edit.id === id));
 /** 3d: a chat changed here (its title, pin, archive or recall) whose change hasn't reached the Host. */
 export const chatWaiting = (id: number) => on && current().some(edit => edit.kind === "chat.update" && edit.item === String(id));
+/** 3e: the delete of this to-do, goal or chat (by its id) the Host asked about, if there is one. */
+const askingDelete = (item: string) => on ? current().find(edit => edit.kind.endsWith(".delete") && edit.item === item && edit.asks) : undefined;
+export const deleteAsks = (id: string) => askingDelete(id) !== undefined;
+export const chatDeleteAsks = (id: number) => askingDelete(String(id)) !== undefined;
+/** 3e: the Host's question, under what it asks about. */
+export const deleteAsksLine = () => spacedLatin(t("editDeleteAsks", { machine: t(machine === "mac" ? "connMachineMac" : "connMachineComputer") }));
+/** 3e: a chat as the Host compares it with what a device saw: its last activity, title, pin, archive and recall. */
+const seenOf = (chat: Fields) => ({ lastActivity: typeof chat.lastActivity === "number" ? chat.lastActivity : null, title: text(chat.title) ?? "", favorite: chat.favorite === true,
+  archived: chat.archived === true, recall: chat.recallOff !== true });
+/** 3e: the person's answer to the Host's question about a delete. Delete: it goes again (at once, the Host there), naming what the question showed (a to-do's
+ * or goal's revision, the chat as the Host then had it), so it's made unless the item changed again since, and then the Host asks again. Keep: the change
+ * goes, and the item stays as the Host has it. */
+export async function answerDelete(item: string, remove: boolean) {
+  const edit = askingDelete(item);
+  if (!edit) return;
+  const confirmed = edit.kind === "chat.delete" ? seenOf(edit.asks!) : edit.asks!.revision;
+  await save(list => remove ? list.map(other => other.id !== edit.id ? other : (({ asks: _, ...rest }) => ({ ...rest, fields: { ...rest.fields, confirmed } }))(other))
+    : list.filter(other => other.id !== edit.id));
+  changed();
+  if (remove && reachable()) void flushEdits();
+}
+/** 3e: a side chat's Delete would wait here now, the Host away: the Host's settings offer it, the copy holds the chat list (what the delete is made on), and
+ * no message waits to be sent in it from here. */
+export const chatDeleteWaits = (chat: number) => on && deletesOffered && copyWorkspace() !== undefined && copyHolds("/api/conversations") && !queuedIn(chat);
 /** The page's line while the Host can't be reached: what's changed here goes to it once it's back. */
 export const editsLater = () => on && document.documentElement.hasAttribute("data-host-away")
   ? spacedLatin(t("editsGoLater", { machine: t(document.documentElement.dataset.hostAway === "computer" ? "connMachineComputer" : "connMachineMac") })) : null;
@@ -185,6 +230,7 @@ onCopyWiped(stop => {
   edits = [];
   cardNotes.clear();
   hostAnswers = [];
+  itemAnswers = [];
   storedOffset = undefined;
   clearTimeout(retry);
   // Signed out, revoked or reset: nothing is kept again until the Host's settings say so.
@@ -214,7 +260,9 @@ async function capture(path: string, method: string, body: unknown): Promise<unk
   if (respond && method === "POST") return cardsOffered ? await captureCard(Number(respond[1]), body) : undefined;
   const chat = /^\/api\/conversations\/(\d+)$/.exec(path);
   if (chat && method === "PATCH") return chatsOffered ? await captureChat(Number(chat[1]), body) : undefined;
+  if (chat && method === "DELETE") return deletesOffered ? await captureChatDelete(Number(chat[1])) : undefined;
   const target = /^\/api\/(todos|goals)(?:\/([0-9a-f-]{36}))?$/.exec(path), workspace = copyWorkspace();
+  if (target?.[2] && method === "DELETE") return deletesOffered ? await captureDelete(target[1] === "todos", target[2], body) : undefined;
   if (!target || !record(body) || workspace === undefined) return undefined;
   const todo = target[1] === "todos", id = target[2];
   const made = (fields: Fields | undefined) => fields && { kind: (todo ? "todo.create" : "goal.create") as Kind, fields, name: String(fields.title) };
@@ -223,7 +271,8 @@ async function capture(path: string, method: string, body: unknown): Promise<unk
   if ("unchanged" in change) return change.unchanged;
   const edit: Edit = { id: crypto.randomUUID(), kind: change.kind, ...id ? { item: id, revision: body.expectedRevision as number } : {}, at: Date.now() + (offset ?? 0),
     fields: change.fields, name: change.name, workspace };
-  await save(list => [...list, edit]);
+  // 3e: changed while the Host asks about its delete, it's kept (the question goes).
+  await save(list => [...list.filter(other => !(id && other.item === id && other.asks)), edit]);
   changed();
   if (!id) return todo ? { todo: createdTodo(edit), replayed: false } : { goal: createdGoal(edit), replayed: false };
   return (await shownItem(todo, id))!;
@@ -280,8 +329,9 @@ async function captureChat(chat: number, body: unknown) {
   if (body.archived !== undefined) { if (body.archived !== true || was.mainChat === true) return undefined; if (was.archived !== true) fields.archived = true; }
   if (body.recall !== undefined) { if (typeof body.recall !== "boolean") return undefined; if (body.recall === (was.recallOff === true)) fields.recall = body.recall; }
   if (!Object.keys(fields).length) return was;
-  await save(list => [...list, { id: crypto.randomUUID(), kind: "chat.update", item: String(chat), at: Date.now() + (offset ?? 0), fields,
-    name: text(fields.title) ?? (text(was.title) || t("untitled")), workspace } satisfies Edit]);
+  // 3e: changed while the Host asks about its delete, it's kept (the question goes).
+  await save(list => [...list.filter(other => !(other.item === String(chat) && other.asks)), { id: crypto.randomUUID(), kind: "chat.update", item: String(chat),
+    at: Date.now() + (offset ?? 0), fields, name: text(fields.title) ?? (text(was.title) || t("untitled")), workspace } satisfies Edit]);
   changed();
   return await chatAsShown(chat);
 }
@@ -292,6 +342,48 @@ async function chatAsShown(chat: number) {
   if (row) return row;
   const view = await keptRead<Fields>(`/api/conversations/${chat}`), summary = view && (shown(`/api/conversations/${chat}`, view) as Fields).summary;
   return record(summary) && summary.id === chat ? summary : undefined;
+}
+/** Decision 0105 (3e): a to-do or goal deleted as it shows here: its changes waiting go with it, and the delete is made on the revision it shows (what the
+ * device last read, or the Host answered since). One added here that never left goes with all its changes, and nothing is sent; one whose add may have
+ * reached the Host (`sent`: its answer lost, or on its way as the Host went) is added again and deleted after, the delete going to the one the Host made.
+ * Deleted again while the Host asks about it: delete it anyway. Answered as the route answers. */
+async function captureDelete(todo: boolean, id: string, body: unknown) {
+  const workspace = copyWorkspace(), prefix = todo ? "todo." : "goal.";
+  if (!record(body) || workspace === undefined || !Number.isSafeInteger(body.expectedRevision)) return undefined;
+  const made = current().find(edit => edit.kind === `${prefix}create` && edit.id === id);
+  if (made && !made.sent) {
+    await save(list => list.filter(edit => edit.id !== id && edit.item !== id));
+    changed();
+    return { deleted: true };
+  }
+  const item = await shownItem(todo, id) as Fields | undefined, deleting = current().find(edit => edit.kind === `${prefix}delete` && edit.item === id);
+  if (deleting) { if (deleting.asks) await answerDelete(id, true); return { deleted: true }; }
+  if (!item || !Number.isSafeInteger(item.revision)) return undefined;
+  await save(list => [...list.filter(edit => edit.item !== id), { id: crypto.randomUUID(), kind: `${prefix}delete` as Kind, item: id, revision: item.revision as number,
+    at: Date.now() + (offset ?? 0), fields: {}, name: text(item.title) ?? "", workspace } satisfies Edit]);
+  changed();
+  return { deleted: true };
+}
+/** Decision 0105 (3e): a side chat deleted from its menu, made on the chat as this device last saw it (its row in the chat list as last read, with what the
+ * Host answered since): its changes and card answers waiting go with it. Main chat, a temporary or archived chat, one the copy's list doesn't show and one
+ * with messages waiting to be sent from here wait for the Host. Deleted again while the Host asks about it: delete it anyway. */
+async function captureChatDelete(chat: number) {
+  const workspace = copyWorkspace(), seen = await chatSeen(chat), id = String(chat);
+  if (workspace === undefined || !seen || queuedIn(chat)) return undefined;
+  const deleting = current().find(edit => edit.kind === "chat.delete" && edit.item === id);
+  if (deleting) { if (deleting.asks) await answerDelete(id, true); return { deleted: true }; }
+  await save(list => [...list.filter(edit => !(edit.kind === "chat.update" && edit.item === id) && !(edit.kind === "card.answer" && edit.fields.chat === chat)),
+    { id: crypto.randomUUID(), kind: "chat.delete", item: id, at: Date.now() + (offset ?? 0), fields: { seen: seenOf(seen) }, name: text(seen.title) || t("untitled"), workspace } satisfies Edit]);
+  changed();
+  return { deleted: true };
+}
+/** 3e: a side chat as this device last saw it, without the changes to it waiting here: its row in the chat list as last read, with what the Host answered
+ * since. None for one that list doesn't show as a side chat. */
+async function chatSeen(chat: number) {
+  const list = await keptRead<Fields>("/api/conversations");
+  let row = list && Array.isArray(list.items) ? list.items.find(item => record(item) && item.id === chat) as Fields | undefined : undefined;
+  for (const entry of hostAnswers) if (entry.chat === chat && entry.paths.includes("/api/conversations")) row = entry.gone ? undefined : row && entry.summary ? { ...row, ...entry.summary } : row;
+  return row && row.mainChat !== true && row.temporary !== true && row.archived !== true ? row : undefined;
 }
 /** 3d: a chat's summary (its row in the list, or its own) with the changes to it waiting, in order. */
 function changedChat(summary: Fields, waiting: Edit[]) {
@@ -307,13 +399,20 @@ function changedChat(summary: Fields, waiting: Edit[]) {
 /** 3d: the chat list read at `at`, with what the Host answered since (a chat as it now has it, or gone) and then the changes waiting: each changed chat as
  * changed, the pinned ones first, as the Host lists them (then by last activity). */
 function listShown(body: Fields, at: number): Fields {
-  const waiting = on ? current().filter(edit => edit.kind === "chat.update") : [], since = hostAnswers.filter(entry => entry.at > at && entry.paths.includes("/api/conversations"));
+  const waiting = on ? current().filter(edit => edit.kind === "chat.update" || edit.kind === "chat.delete") : [];
+  const since = hostAnswers.filter(entry => entry.at > at && entry.paths.includes("/api/conversations"));
   if (!waiting.length && !since.length || !Array.isArray(body.items)) return body;
   let items = body.items as unknown[];
   for (const entry of since) items = entry.gone ? items.filter(item => !record(item) || item.id !== entry.chat)
     : items.map(item => record(item) && item.id === entry.chat ? { ...item, ...entry.summary } : item);
+  // 3e: a chat deleted here goes; one the Host asks about stays, as the Host had it when it asked (over a read kept here; one the Host answered since shows it).
+  for (const edit of waiting) {
+    if (edit.kind !== "chat.delete") continue;
+    items = edit.asks ? at ? items : items.map(item => record(item) && String(item.id) === edit.item ? { ...item, ...edit.asks } : item)
+      : items.filter(item => !record(item) || String(item.id) !== edit.item);
+  }
   const rows = items.map(item => record(item) ? changedChat(item, waiting) : item) as Fields[];
-  if (since.length || waiting.some(edit => typeof edit.fields.favorite === "boolean")) {
+  if (since.length || waiting.some(edit => typeof edit.fields.favorite === "boolean" || edit.asks)) {
     rows.sort((a, b) => Number(b.favorite === true) - Number(a.favorite === true) || Number(b.lastActivity ?? 0) - Number(a.lastActivity ?? 0) || Number(b.id) - Number(a.id));
   }
   return { ...body, items: rows };
@@ -334,7 +433,7 @@ function chatShown(chat: number, view: Fields, at: number) {
 function drawnOf(path: string) {
   const waiting = on ? current() : [], chat = /^\/api\/conversations\/(\d+)$/.exec(path)?.[1], id = Number(chat);
   const answers = hostAnswers.filter(entry => entry.paths.includes(path)).map(entry => entry.at);
-  if (chat === undefined) return JSON.stringify([waiting.filter(edit => edit.kind === "chat.update").map(edit => [edit.id, edit.fields]), answers]);
+  if (chat === undefined) return JSON.stringify([waiting.filter(edit => edit.kind === "chat.update" || edit.kind === "chat.delete").map(edit => [edit.id, edit.fields, edit.asks ?? null]), answers]);
   return JSON.stringify([waiting.filter(edit => edit.kind === "chat.update" && edit.item === chat || edit.kind === "card.answer" && edit.fields.chat === id)
     .map(edit => [edit.id, edit.fields]), answers,
   [...cardNotes].filter(([, note]) => note.chat === id).map(([card, note]) => [card, note.answer ?? null]), cardsKeptIn(id)]);
@@ -468,8 +567,8 @@ function shown(path: string, body: unknown, live = false): unknown {
     }
     return drawRead(path, body, at);
   }
+  if (!record(body)) return body;
   const waiting = on ? current() : [];
-  if (!waiting.length || !record(body)) return body;
   if (path === "/api/review") {
     const last = waiting.findLast(edit => edit.kind === "memory.text");
     return last && record(body.memory) ? { ...body, memory: { ...body.memory, text: last.fields.text, revision: memoryRevision(last) } } : body;
@@ -477,13 +576,22 @@ function shown(path: string, body: unknown, live = false): unknown {
   const list = /^\/api\/(todos|goals)$/.exec(path)?.[1], one = /^\/api\/(todos|goals)\/([0-9a-f-]{36})$/.exec(path);
   const kind = list ?? one?.[1];
   if (!kind) return body;
-  const todo = kind === "todos", prefix = todo ? "todo." : "goal.";
+  const todo = kind === "todos", prefix = todo ? "todo." : "goal.", own = todo ? "/api/todos" : "/api/goals";
+  // 3e: the Host's own answer to a read of the list has what it answered about changes before it.
+  const at = live && list ? Date.now() : 0;
+  if (at) itemAnswers = itemAnswers.filter(entry => entry.path !== own || entry.at >= at);
+  const since = itemAnswers.filter(entry => entry.path === own && entry.at > at), mine = waiting.filter(edit => edit.kind.startsWith(prefix));
+  if (!mine.length && !since.length) return body;
+  const newer = (answered: Fields, item: Fields) => Number(answered.revision) >= Number(item.revision) ? answered : item;
   const apply = (items: Fields[]) => {
     let next = items;
-    for (const edit of waiting) {
-      if (!edit.kind.startsWith(prefix)) continue;
+    for (const entry of since) next = entry.gone ? next.filter(item => item.id !== entry.id) : next.map(item => item.id === entry.id && entry.item ? newer(entry.item, item) : item);
+    for (const edit of mine) {
       if (edit.kind.endsWith(".create")) {
         if (!next.some(item => item.id === edit.id)) next = todo ? [...next, createdTodo(edit)] : [createdGoal(edit), ...next];
+      // 3e: deleted here, it goes; one the Host asks about stays, as the Host had it when it asked (or as read since).
+      } else if (edit.kind.endsWith(".delete")) {
+        next = edit.asks ? next.map(item => item.id === edit.item ? newer(edit.asks!, item) : item) : next.filter(item => item.id !== edit.item);
       } else next = next.map(item => item.id !== edit.item ? item : todo ? changedTodo(item as Todo, edit) : changedGoal(item as unknown as Goal, edit));
     }
     return next;
@@ -502,10 +610,12 @@ let flushing = false, retry: ReturnType<typeof setTimeout> | undefined, backoff 
 export async function flushEdits() {
   if (!on) return;
   await loading;
-  if (!edits.length) return;
+  if (!edits.some(goes)) return;
   if (navigator.locks) await navigator.locks.request("ox.offlineEdits.send", { ifAvailable: true }, async lock => { if (lock) await send(); });
   else await send();
 }
+/** 3e: what goes to the Host: everything but a delete it asks about, which waits for the person (another workspace's goes, to be dropped). */
+const goes = (edit: Edit) => !edit.asks || edit.workspace !== copyWorkspace();
 async function send() {
   if (flushing) return;
   flushing = true;
@@ -514,12 +624,13 @@ async function send() {
   let again = false;
   try {
     await load();
-    for (let edit: Edit | undefined = edits[0]; edit && on && run === generation; edit = edits[0]) {
+    for (let edit: Edit | undefined = edits.find(goes); edit && on && run === generation; edit = edits.find(goes)) {
       let answer: Answer | undefined;
       // 3b: before a memory change first leaves this device, it's marked as maybe gone (kept across a reload), so no later save joins it; what goes is it as
-      // marked (a save in another tab may have joined it just before). It's marked only when it can leave, and unmarked if it didn't.
+      // marked (a save in another tab may have joined it just before). It's marked only when it can leave, and unmarked if it didn't. 3e: a to-do or goal
+      // made here too, so deleting it then can't take back one the Host may have made (its answer lost).
       let marked = false;
-      if (edit.kind === "memory.text" && !edit.sent && edit.workspace === copyWorkspace()) {
+      if ((edit.kind === "memory.text" || edit.kind.endsWith(".create")) && !edit.sent && edit.workspace === copyWorkspace()) {
         if (!reachable()) { again = true; break; }
         const id = edit.id;
         await save(list => list.map(other => other.id === id ? { ...other, sent: true } : other));
@@ -552,13 +663,24 @@ async function send() {
       if (edit.kind === "card.answer" && answer?.result === "applied") {
         heardAnswer({ chat: Number(edit.fields.chat), card: String(edit.fields.card), answer: text(edit.fields.answer) ?? (record(edit.fields.values) ? "Submitted" : "Cancelled") });
       }
+      // 3e: a chat deleted (here or elsewhere) goes; one the Host asks about, or archived there since (refused), shows as the Host has it (an archived one
+      // leaves Side chats). A to-do or goal: as the Host now has it, or gone.
+      const deleted = edit.kind.endsWith(".delete") && (answer?.result === "applied" || answer?.result === "gone");
+      if (edit.kind === "chat.delete" && deleted) heardAnswer({ chat: Number(edit.item), gone: true });
+      if (edit.kind === "chat.delete" && (answer?.result === "asks" || answer?.result === "refused") && record(answer.item)) heardAnswer({ chat: Number(edit.item), summary: answer.item });
+      const list = edit.kind.startsWith("todo.") ? "/api/todos" : edit.kind.startsWith("goal.") ? "/api/goals" : undefined;
+      if (list && edit.item && (deleted || answer?.result === "gone")) heardItem({ path: list, id: edit.item, gone: true });
+      else if (list && edit.item && record(answer?.item) && ["applied", "merged", "asks"].includes(answer!.result)) heardItem({ path: list, id: edit.item, item: answer!.item });
       await settle(edit, answer);
-      if ((answer?.result === "gone" || answer?.result === "refused") && !told.has(item)) {
+      // 3e: a delete the Host found gone was made elsewhere: nothing to say.
+      if ((answer?.result === "gone" && !edit.kind.endsWith(".delete") || answer?.result === "refused") && !told.has(item)) {
         told.add(item);
         // 3d: a chat no longer on the Host (deleted, or replaced by a message edited and run again), by the title it showed here (as written, while the
-        // words around it are spaced).
-        const said = answer.result === "gone" ? edit.kind === "chat.update" ? "editChatGone" : "editGone" : edit.kind === "card.answer" ? "editCardRefused" : "editRefused";
-        toast(said === "editChatGone" ? spacedLatin(t(said, { title: "\u0000", machine: t(machine === "mac" ? "connMachineMac" : "connMachineComputer") })).replace("\u0000", () => name)
+        // words around it are spaced). 3e: a chat deleted here and archived on the Host since isn't deleted, and is in Archived chats.
+        const archived = edit.kind === "chat.delete" && answer.result === "refused" && record(answer.item) && answer.item.archived === true;
+        const said = answer.result === "gone" ? edit.kind === "chat.update" ? "editChatGone" : "editGone" : archived ? "editChatArchived" : edit.kind === "card.answer" ? "editCardRefused" : "editRefused";
+        toast(said === "editChatGone" || said === "editChatArchived"
+          ? spacedLatin(t(said, { title: "\u0000", machine: t(machine === "mac" ? "connMachineMac" : "connMachineComputer") })).replace("\u0000", () => name)
           : t(said, { title: name }), "error");
       }
       // 3c: the card no longer waited: said at the card, once.
@@ -580,14 +702,20 @@ async function send() {
   } catch { again = true; }
   finally { flushing = false; }
   if (run !== generation) return;
-  if (again && current().length) { retry = setTimeout(() => void flushEdits(), backoff); backoff = Math.min(backoff * 2, 60_000); }
+  if (again && current().some(goes)) { retry = setTimeout(() => void flushEdits(), backoff); backoff = Math.min(backoff * 2, 60_000); }
   else backoff = 5_000;
   changed();
 }
 async function settle(edit: Edit, answer: Answer | undefined) {
+  // 3e: a delete the Host asks about stays, with the item as the Host has it, until the person answers.
+  if (edit.kind.endsWith(".delete") && answer?.result === "asks" && record(answer.item)) {
+    const asks = answer.item;
+    await save(list => list.map(other => other.id === edit.id ? { ...other, asks } : other));
+    return;
+  }
   const made = edit.kind.endsWith(".create") && answer?.result === "applied" ? answer.item : undefined;
   const moved = edit.kind.endsWith(".update") && answer?.result === "applied" && answer.item?.revision === edit.revision! + 1 ? answer.item.revision : undefined;
-  const gone = answer?.result === "gone" ? edit.item : undefined;
+  const gone = answer?.result === "gone" || edit.kind.endsWith(".delete") && answer?.result === "applied" ? edit.item : undefined;
   await save(list => list.filter(other => other.id !== edit.id && (gone === undefined || other.item !== gone)).flatMap(other => {
     if (edit.kind.endsWith(".create") && other.item === edit.id) return made ? [{ ...other, item: made.id }] : [];
     if (moved !== undefined && other.item === edit.item && other.revision === edit.revision) return [{ ...other, revision: moved }];
@@ -598,7 +726,11 @@ async function settle(edit: Edit, answer: Answer | undefined) {
 /** Decision 0105 (3b): memory saved (or cleared) from what shows while a change to it waits goes the same way, the Host there or not: it joins that change, or
  * follows it, and goes once that's answered. Sent to the Host, a revision it never gave would be refused as changed. */
 async function queued(path: string, method: string, body: unknown): Promise<unknown> {
-  if (!on || path !== "/api/review/memory" || method !== "PUT" || !record(body) || !String(body.expectedSourceRevision).startsWith("offline:")) return undefined;
+  if (!on) return undefined;
+  // 3e: deleted again while the Host asks about its delete, the Host there or not: delete it anyway, through what waits (so nothing asking is left behind).
+  const deleting = method === "DELETE" ? /^\/api\/(?:todos|goals)\/([0-9a-f-]{36})$/.exec(path)?.[1] ?? /^\/api\/conversations\/(\d+)$/.exec(path)?.[1] : undefined;
+  if (deleting && askingDelete(deleting)) { await answerDelete(deleting, true); return { deleted: true }; }
+  if (path !== "/api/review/memory" || method !== "PUT" || !record(body) || !String(body.expectedSourceRevision).startsWith("offline:")) return undefined;
   await loading;
   const kept = await captureMemory(body).catch(() => undefined);
   if (kept === undefined) throw new APIError(409, "This document changed. Reload before saving.");
