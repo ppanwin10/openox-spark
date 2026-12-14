@@ -11,7 +11,7 @@ export const codingAskGuidance = [
   + "If you need something only the person can do or give on their Mac (a file, installing a tool, turning on a permission), say exactly what in the question and give the options \"I've done it\" and \"Skip\", and check it yourself afterwards; "
   + "if they skip, plan around it and say what you could not do. Never ask for a password, key or one-time code in a question or a message: tell them where on their Mac to put it.",
   "What the person relies on after coding work: tests load the real code and fail the run (an exit code other than 0) when they fail, so a test that only prints or asserts nothing is not a test; show the command and what it returned. "
-  + "Say what you checked and what you did not. A new project goes in its own folder inside the share (ox.code.start makes it); leave no scratch, test or screenshot files at the share's root. A shared folder that is itself the project is worked on where it is. "
+  + "Say what you checked and what you did not. Give the result of the tests in one sentence (for example 12 passed, 0 failed) and do not paste the output of the tests into the message; the person can ask for it. A new project goes in its own folder inside the share (ox.code.start makes it); leave no scratch, test or screenshot files at the share's root. A shared folder that is itself the project is worked on where it is. "
   + "Never say you took a screenshot, and never show a drawn picture as one, unless a tool saved it; if you cannot take one, say so. "
   + "To try a page you wrote, do not open the person's apps or browser; check it with commands that run in the sandbox.",
 ];
