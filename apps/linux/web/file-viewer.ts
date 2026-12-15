@@ -3,7 +3,8 @@ import { highlight } from "./code";
 import { h, icon, type IconName } from "./dom";
 import { hostText, spacedLatin, t } from "./i18n";
 import { markdown, type Resolve } from "./markdown";
-import { copiedFile, copyFile, fullCopyOffered, offlineStart } from "./offline-copy";
+import { copiedFile, copyFile, fullCopyOffered, keepAnswer, keptAnswer, keptPagesOffered, keptPageTile, keptSpacePage, keptSpaceRead, offlineStart, onCopyWiped, pageShown } from "./offline-copy";
+import { holdKeptPage, keptLine, keptNeedsHost, keptNow, keptTile } from "./kept-pages";
 import { approvalCard, formCard, pageHandoffCard, type Field, type PageCard } from "./prompts";
 import { closeViewerIn, openViewer, viewerOpenIn } from "./viewer";
 import { zoomable } from "./mermaid";
@@ -32,8 +33,16 @@ const hostAway = () => fullCopyOffered() && (document.documentElement.hasAttribu
 let needsHostLine = () => spacedLatin(t("connNeedsHost", { machine: t(document.documentElement.dataset.hostAway === "mac" ? "connMachineMac" : "connMachineComputer") }));
 let needsHostSign = (): "warning" | "reload" => "warning";
 export const needsHost = () => needsHostLine();
+/** Decision 0107 (2d-1): for a Space's preview, whether the Host is away now, what waits for it says, and its going and coming back. */
+export const hostAwayNow = () => hostAway();
+export const hostLine = () => needsHost();
+export function watchHostAway(watcher: (away: boolean) => void) { awayWatchers.add(watcher); return () => { awayWatchers.delete(watcher); }; }
 /** What the other pages say of what waits for the Host (app.ts: when it's back, or in a moment while it's updating), and the sign of a toast saying it. */
 export function sayNeedsHost(line: () => string, sign: () => "warning" | "reload") { needsHostLine = line; needsHostSign = sign; }
+/** Decision 0107 (2d-1): what waits for the Host tries its kept page again as the connection changes (once the page knows the Host is away, not just updating);
+ * and a kept page shown goes as the copy does (Clear, signing out). */
+const keptRetries = new Set<() => void>(), keptDrops = new Set<() => void>();
+onCopyWiped(() => { for (const drop of [...keptDrops]) drop(); });
 /** What says it waits for the Host says it as the connection changes (in a moment while updating, then when it's back), app.ts asking at each change. */
 export function refreshNeedsHost() {
   const line = needsHost();
@@ -44,6 +53,7 @@ export function refreshNeedsHost() {
     if (words) words.textContent = line;
     for (const name of ["aria-label", "title"]) if (element.hasAttribute(name)) element.setAttribute(name, line);
   }
+  for (const retry of keptRetries) retry();
 }
 /** The path a file's own address names (an image's, a player's, a link's; its version and download aside), or null for any other address. */
 function addressed(url: string | null | undefined) {
@@ -287,6 +297,8 @@ function pageFrame(path: string, version: string, title: string, events: PageEve
           if ("status" in outcome && outcome.status === 400 && reply !== null) outcome = await streamed("/api/canvas/answer", { session: sent, interaction: interaction.id, cancel: true }, session.contentEpoch);
         }
         if (outcome.ok && outcome.page && epoch === session.epoch) openViewer(outcome.page.id, undefined, events.layer?.(), false);
+        // Decision 0107 (2d-1): a Space page's own answer to a public source, kept for it without the Host.
+        if (outcome.ok && name === "ox.space.source.read") keepAnswer(path, request.arguments, outcome.value);
         return outcome.ok ? { ok: true, value: outcome.value } : { ok: false, error: outcome.error };
       } catch (error) {
         if (session.id === sent) { session.id = sessionID(); session.used = false; closeSession(sent, session.contentEpoch); }
@@ -317,6 +329,39 @@ function retire(frame: HTMLIFrameElement | undefined) {
 const dropFrame = (frame: HTMLIFrameElement | undefined) => { if (!frame) return; retire(frame); frame.remove(); };
 const placeholder = (message: string, loading: boolean) => h("div", { className: "canvas-placeholder", "data-testid": "canvas-placeholder" },
   loading ? h("span", { className: "spinner", "aria-hidden": "true" }) : icon("globe", 28), h("span", {}, message));
+
+/** Decision 0107 (0105, step 2, 2d-1): a Space's page as kept here, run without the Host: `frame`, with when it and its data were last read; `tile` (its Space's
+ * name and the mark kept with it), when it's kept but can't run here; null when it isn't kept. */
+type Kept = { frame: HTMLIFrameElement; at: number; spaceName: () => Promise<string> } | { tile: string; mark: Blob | null };
+/** The kept page goes to the worker under a one-time /kept/ address, and its frame is made there (with no sandbox attribute: the policy kept with it sandboxes
+ * the page, with an opaque origin) only once the worker holds it; nothing here holds its text after that. Its calls are answered from the copy: a readable
+ * slot as last read, a source's answer as last given; anything else needs the Host. Its height, a failed start and Escape work as in its frame from the Host. */
+async function keptPageFrame(path: string, title: string, events: PageEvents): Promise<Kept | null> {
+  const found = await keptSpacePage(path);
+  if (!found) return null;
+  const { space, at } = found, token = await holdKeptPage(found.body, found.policy);
+  const spaceName = async () => (await keptSpaceRead(space).catch(() => undefined))?.name || title;
+  if (!token) return { tile: await spaceName(), mark: (await keptPageTile(path))?.mark ?? null };
+  const frame = h("iframe", { className: "canvas-frame", referrerpolicy: "no-referrer", title, src: `/kept/frame/${token}`, "data-testid": "canvas-frame", "data-kept": "" });
+  let loads = 0, answered = 0;
+  frame.addEventListener("load", () => {
+    const ping = ++loads;
+    frame.contentWindow?.postMessage({ type: "ox-page", ping }, "*");
+    setTimeout(() => { if (answered < ping && shown.has(frame)) (ping === 1 ? events.unavailable : events.left)(); }, answerWait);
+  });
+  const call: FrameEvents["call"] = request => {
+    const { doc, id, function: name } = request;
+    if (typeof id !== "number" || typeof name !== "string" || typeof doc !== "string") return;
+    void keptAnswer(path, space, name, request.arguments).catch(() => undefined).then(kept => {
+      if (!shown.has(frame)) return;
+      frame.contentWindow?.postMessage({ type: "ox-result", doc, id, ...kept ? { ok: true, value: kept.value }
+        : { ok: false, error: { code: "needs_host", message: keptNeedsHost(), recovery: "" } } }, "*");
+    });
+  };
+  handlers.set(frame, { ...events, pong: value => { answered = Math.max(answered, value); }, call });
+  shown.add(frame);
+  return { frame, at, spaceName };
+}
 
 const cards = new Set<Embed>();
 let checkQueued = false;
@@ -391,9 +436,16 @@ class CanvasCard extends Embed {
   };
   /** Decision 0107 (2c): a page isn't kept with the copy (that's 2d): without the Host its frame says when it can be shown, and shows it once it's back. */
   private awaitingHost = false;
-  /** A frame that fails while the Host is away waits for it, and loads again once it's back. */
+  /** Decision 0107 (2d-1): a Space's page kept here, shown without the Host: its line above it (Show live once the Host is back) and its Space's name; the
+   * attempt now looking for it (a later one, or the page loading again, supersedes it); and whether it was looked for this time away. */
+  private kept?: ReturnType<typeof keptLine>;
+  private keptName?: () => Promise<string>;
+  private keptRun = 0;
+  private keptTried = false;
+  private readonly keptEvents: PageEvents = { ...this.events, unavailable: () => this.keptUnavailable(), left: () => this.keptUnavailable() };
+  /** A frame that fails while the Host is away waits for it (or shows what's kept), and loads again once it's back. */
   private failed(reason: string) {
-    if (hostAway()) this.waitForHost(); else this.fail(reason);
+    if (hostAway()) this.fromCopy(); else this.fail(reason);
   }
   /** Says when it can be shown (kept current as the connection changes), and loads once the Host is back. */
   private waitForHost() {
@@ -403,15 +455,78 @@ class CanvasCard extends Embed {
     const shown = this.surface?.querySelector<HTMLElement>(".canvas-placeholder");
     if (shown) { shown.dataset.needsHost = line; shown.lastElementChild?.setAttribute("data-needs-host-words", ""); }
   }
+  /** Without the Host: a page kept here runs from the copy, in place, with its line; one kept that can't run here is its Space's tile; else it waits. Not
+   * while the page waits a moment for the Host as it opens from the copy (it's tried again once the Host is known to be away). */
+  private fromCopy() {
+    this.waitForHost();
+    if (!keptPagesOffered() || !keptNow()) return;
+    this.keptTried = true;
+    const run = ++this.keptRun;
+    void keptPageFrame(this.path, this.dataset.title || this.name, this.keptEvents).then(kept => {
+      if (run !== this.keptRun || this.gone || !hostAway() || !this.surface) { if (kept && "frame" in kept) dropFrame(kept.frame); return; }
+      if (!kept) return;
+      if ("tile" in kept) { this.showTile(kept.tile, kept.mark); return; }
+      this.awaitingHost = false;
+      this.frame = kept.frame;
+      this.keptName = kept.spaceName;
+      this.kept = keptLine(kept.at, () => this.showLive());
+      this.surface.className = "canvas-surface loading";
+      this.surface.style.height = "";
+      this.surface.replaceChildren(kept.frame, placeholder(t("loadingHTML"), true));
+      this.surface.before(this.kept.element);
+    }, () => {});
+  }
+  /** The kept page couldn't run (the worker answered its fixed page, or it didn't answer): its Space's tile. */
+  private keptUnavailable() {
+    const name = this.keptName, run = ++this.keptRun;
+    this.dropKept();
+    if (!hostAway()) { this.load(this.version ?? ""); return; }
+    void Promise.all([name ? name() : Promise.resolve(this.dataset.title || this.name), keptPageTile(this.path).then(kept => kept?.mark ?? null, () => null)])
+      .then(([value, mark]) => { if (run === this.keptRun && hostAway() && !this.gone) this.showTile(value, mark); });
+  }
+  private showTile(name: string, mark: Blob | null) {
+    if (!this.surface) return;
+    this.release();
+    this.awaitingHost = true;
+    this.surface.className = "canvas-surface failed kept";
+    this.surface.style.height = "";
+    this.surface.replaceChildren(keptTile(name, needsHost(), true, mark));
+  }
+  /** Show live: the page from the Host, in place of what was kept. */
+  private showLive() {
+    this.dropKept();
+    this.load(this.version ?? "");
+  }
+  private dropKept() {
+    this.kept?.element.remove();
+    this.kept = undefined;
+    this.keptName = undefined;
+  }
   private readonly awayChanged = (away: boolean) => {
     if (this.gone) return;
-    if (away && this.surface?.classList.contains("failed")) this.waitForHost();
+    // The Host back while a kept page shows: never swapped by itself (the page's own state would be lost); the line offers Show live.
+    if (this.kept) { this.kept.back(!away); return; }
+    if (!away) this.keptTried = false;
+    if (away && this.surface?.classList.contains("failed")) this.fromCopy();
     if (!away && this.awaitingHost) { this.awaitingHost = false; this.load(this.version ?? ""); }
+  };
+  private readonly retryKept = () => {
+    if (this.awaitingHost && !this.keptTried && !this.gone && this.isConnected && hostAway() && keptPagesOffered() && keptNow()) this.fromCopy();
+  };
+  /** The copy wiped while its kept page shows: the page goes, and the Space waits for the Host (or loads with it). */
+  private readonly keptWiped = () => {
+    if (!this.kept || this.gone) return;
+    this.keptRun++;
+    this.keptTried = true;
+    this.dropKept();
+    if (hostAway()) this.waitForHost(); else this.load(this.version ?? "");
   };
 
   connectedCallback() {
     if (this.frame) shown.add(this.frame);
     awayWatchers.add(this.awayChanged);
+    keptRetries.add(this.retryKept);
+    keptDrops.add(this.keptWiped);
     super.connectedCallback();
   }
   attributeChangedCallback() {
@@ -420,6 +535,8 @@ class CanvasCard extends Embed {
   disconnectedCallback() {
     super.disconnectedCallback();
     awayWatchers.delete(this.awayChanged);
+    keptRetries.delete(this.retryKept);
+    keptDrops.delete(this.keptWiped);
     retire(this.frame);
   }
   protected show() {
@@ -434,17 +551,25 @@ class CanvasCard extends Embed {
     this.show();
     const surface = this.surface!;
     if (this.warning) this.warning.hidden = true;
+    // Decision 0107 (2d-1): a kept page shown as the Host came back stays until Show live.
+    if (this.kept && !hostAway()) { this.version = version; this.kept.back(true); return; }
+    this.keptRun++;
     retire(this.frame);
+    this.dropKept();
     this.version = version;
-    if (hostAway()) { this.waitForHost(); return; }
+    if (hostAway()) { this.fromCopy(); return; }
+    this.keptTried = false;
     this.frame = pageFrame(this.path, version, this.dataset.title || this.name, this.events, true);
     surface.className = "canvas-surface loading";
     surface.style.height = "";
     surface.replaceChildren(this.frame, placeholder(t("loadingHTML"), true));
+    // Decision 0107 (2d-1): shown with the Host, a Space's page is kept here where a full copy keeps Space pages.
+    pageShown(this.path);
   }
   protected release() {
     dropFrame(this.frame);
     this.frame = undefined;
+    this.dropKept();
   }
   private fail(message: string) {
     if (!this.surface) return;
@@ -604,20 +729,25 @@ export function openFile(path: string) {
   let page: HTMLIFrameElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0, saving = false, quietFailure = false, copied = false;
+  /** Decision 0107 (2d-1): a Space's page kept here, run in the viewer without the Host, and its line. */
+  let keptShown: ReturnType<typeof keptLine> | undefined;
   const questions = new Questions(() => view.dialog);
   const dirty = () => !!editing && editing.editor.value !== editing.baseline;
   const active = (request = generation) => !muse || view.open() && request === generation && epoch === getContentEpoch();
   const changed = () => { clearTimeout(timer); timer = setTimeout(() => void refresh().catch(unavailable), 400); };
   // Decision 0107 (2c): a file that failed before the page knew the Host was away shows from the copy once it knows; one waiting for the Host, once it's back.
+  // Decision 0107 (2d-1): a kept page isn't swapped by itself: its line offers Show live; the copy wiped, it goes.
   const awayChanged = (away: boolean) => {
+    if (keptShown) { keptShown.back(!away); return; }
     const playing = [...body.querySelectorAll("video, audio")].some(media => !(media as HTMLMediaElement).paused);
     const waiting = away ? quietFailure && !!body.querySelector('[data-testid="file-unavailable"]')
-      : !!body.querySelector('[data-testid="file-needs-host"]') || copied && !playing;
+      : !!body.querySelector('[data-testid="file-needs-host"], [data-testid="kept-tile"]') || copied && !playing;
     if (view.open() && waiting) void load();
   };
+  const keptWiped = () => { if (keptShown && view.open()) void load(); };
   const view = sheet({ testID: "file-viewer", className: "file-viewer", label: name,
     onClose: () => { generation++; controller.abort(); clearTimeout(timer); window.removeEventListener("ox-files", changed); window.removeEventListener("ox-search-changed", changed);
-      awayWatchers.delete(awayChanged); closeViewerIn(view.dialog); dropFrame(page); page = undefined; },
+      awayWatchers.delete(awayChanged); keptDrops.delete(keptWiped); closeViewerIn(view.dialog); dropFrame(page); page = undefined; },
     canClose: async () => {
       if (muse && saving) return false;
       if (viewerOpenIn(view.dialog)) { closeViewerIn(view.dialog); return false; }
@@ -697,6 +827,24 @@ export function openFile(path: string) {
   const fromCopy = async (request: number) => {
     dropFrame(page);
     page = undefined;
+    // Decision 0107 (2d-1): a Space's page kept here runs from the copy, with its line; one kept that can't run here is its Space's tile.
+    if (kind === "page" && keptPagesOffered() && keptNow()) {
+      const unkept = () => { if (!active(request) || !keptShown) return; keptShown = undefined; dropFrame(page); page = undefined; needed(); };
+      const kept = await keptPageFrame(path, name, { unavailable: unkept, left: unkept, escape: () => void view.attempt(), layer: () => view.dialog });
+      if (!active(request) || !hostAway()) { if (kept && "frame" in kept) dropFrame(kept.frame); if (active(request)) void load(); return; }
+      if (kept && "frame" in kept) {
+        page = kept.frame;
+        keptShown = keptLine(kept.at, () => { keptShown = undefined; void load(); });
+        actions.replaceChildren();
+        body.replaceChildren(h("div", { className: "file-page kept" }, keptShown.element, kept.frame));
+        return;
+      }
+      if (kept) {
+        actions.replaceChildren();
+        body.replaceChildren(keptTile(kept.tile, needsHost(), true, kept.mark));
+        return;
+      }
+    }
     const blob = kind === "page" ? null : await copiedFile(path);
     const source = blob && (kind === "markdown" || kind === "code") && blob.size <= textLimit ? await blob.text().catch(() => null) : null;
     if (!active(request)) return;
@@ -746,6 +894,7 @@ export function openFile(path: string) {
     const request = ++generation;
     quietFailure = false;
     copied = false;
+    keptShown = undefined;
     if (muse) {
       actions.replaceChildren();
       body.replaceChildren(h("div", { className: "file-card", role: "status", "data-testid": "file-loading" },
@@ -779,6 +928,8 @@ export function openFile(path: string) {
           ...(loading ? { height: () => loading.remove() } : {}) });
         actions.replaceChildren(newTabLink(), downloadLink());
         body.replaceChildren(h("div", { className: "file-page" }, page, loading, questions.element));
+        // Decision 0107 (2d-1): shown with the Host, a Space's page is kept here where a full copy keeps Space pages.
+        pageShown(path);
         return;
       }
       if (kind === "other" || (found && found.size > textLimit)) { signature = current; card(found, kind === "other" ? "" : t("fileTooLarge")); return; }
@@ -790,7 +941,7 @@ export function openFile(path: string) {
     } catch (error) { if (active(request)) unavailable(error); }
   };
   const refresh = async () => {
-    if (!view.open() || editing || !muse && kind === "other") return;
+    if (!view.open() || editing || !muse && kind === "other" || keptShown) return;
     const request = generation;
     const found = muse ? await entry() : await entry().catch(() => undefined);
     if (!active(request)) return;
@@ -800,6 +951,7 @@ export function openFile(path: string) {
   window.addEventListener("ox-files", changed);
   if (muse) window.addEventListener("ox-search-changed", changed);
   awayWatchers.add(awayChanged);
+  keptDrops.add(keptWiped);
   void load().catch(unavailable);
 }
 

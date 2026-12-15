@@ -1,6 +1,6 @@
-import { libraryCategorySchema, libraryInput, libraryRevisionSchema, OxError, podcastPatchSchema, spaceDataWriteSchema, spaceDraftSchema, spacePatchSchema, type FunctionCall, type SpaceScheduleBinding, type SpaceVisibility } from "@openox/agent/linux";
+import { libraryCategorySchema, libraryInput, libraryRevisionSchema, OxError, podcastPatchSchema, spaceDataWriteSchema, spaceDraftSchema, spacePatchSchema, type FunctionCall, type Space, type SpaceScheduleBinding, type SpaceVisibility } from "@openox/agent/linux";
 import { Type } from "typebox";
-import { museParityEnabled, publicLookupEnabled } from "../config";
+import { keptPagesEnabled, museParityEnabled, publicLookupEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
@@ -30,6 +30,44 @@ export const libraryModule: VMFactory = context => {
   const policy = Approvals.for(context.paths.state);
   const sync = () => context.profile().syncLibrary();
   const changed = () => context.emit({ type: "library" });
+  /** Decision 0107 (2d-1): with kept pages, a Space's data written names its Space and each other Space granted a slot on the same data file (one change
+   * each), so a device reads again only theirs; when the Spaces can't be listed, it's a change of the whole Library. */
+  const written = async (binding: SpaceScheduleBinding) => {
+    if (!keptPagesEnabled()) { changed(); return; }
+    const sharing = await store().listSpaces().then(spaces => spaces.filter(space => space.id !== binding.id
+      && space.dataGrants?.some(grant => grant.fileId === binding.dataFileId)).map(space => space.id), () => null);
+    if (!sharing) { changed(); return; }
+    for (const space of [binding.id, ...sharing]) context.emit({ type: "library", space });
+  };
+  /** Decision 0107 (2d-1): the slots a Space's page reads now without a card: each with a current grant on a readable data file, while the page's reads are
+   * allowed (the Space's bridge and Space data reads) and its page is no other Space's (the Host refuses an ambiguous page's data). */
+  const readable = async (space: Space) => {
+    if (space.missing || !space.entryPath || !space.dataGrants?.length) return [];
+    try { await policy.current(); } catch { return []; }
+    if (policy.policy("ox.space.data.read", "ask") !== "allow" || policy.policy(`ox.space.bridge:${space.id}`, "ask") !== "allow") return [];
+    if ((await store().listSpaces()).filter(other => other.entryPath === space.entryPath).length !== 1) return [];
+    const slots: string[] = [];
+    for (const grant of space.dataGrants) if (await context.profile().spaceBinding(space.id, grant.slot).then(() => true, () => false)) slots.push(grant.slot);
+    return slots;
+  };
+  /** Decision 0107 (2d-1): the rules that decide which slots pages read without a card: the default, the Host's own source, Space data reads and each Space's
+   * bridge. One changed is a Library change (naming the Space when only its bridge changed), so a device keeping Space pages reads their Spaces again. */
+  const readRules = () => {
+    const { defaultPolicy, sources, actions } = policy.stored();
+    return { all: JSON.stringify([defaultPolicy, sources.ox ?? null, actions["ox.space.data.read"] ?? null]),
+      bridges: new Map(Object.entries(actions).filter(([key]) => key.startsWith("ox.space.bridge:"))) };
+  };
+  let rules: ReturnType<typeof readRules> | undefined, release: (() => void) | undefined;
+  const rulesChanged = () => {
+    const before = rules, now = readRules();
+    rules = now;
+    if (!keptPagesEnabled()) return;
+    if (!before || before.all !== now.all) { changed(); return; }
+    for (const key of new Set([...before.bridges.keys(), ...now.bridges.keys()])) {
+      const id = key.slice("ox.space.bridge:".length);
+      if (before.bridges.get(key) !== now.bridges.get(key) && /^[A-Za-z0-9-]{1,64}$/.test(id)) context.emit({ type: "library", space: id });
+    }
+  };
   const authorize = async (call: FunctionCall, title: string) => {
     if (JSON.stringify(call.args).length > 32_768) throw new OxError("invalid_argument", "Library approval details are too long.");
     const disclosure = call.name === "ox.space.create"
@@ -87,7 +125,7 @@ export const libraryModule: VMFactory = context => {
     const result = await context.profile().spaceData(binding, operation === "write" ? input : undefined, () => policy.guard(call),
       operation === "write" ? { kind: call.page ? "owner" : "schedule", ...(policy.scheduled(call) ? { scheduleId: policy.scheduled(call) } : {}),
         submissionId: policy.submission(call) ?? String(call.args.requestId) } : null);
-    if (operation === "write") { changed(); return { inputApplied: result.inputApplied, historical: result.historical, snapshot: result.snapshot }; }
+    if (operation === "write") { await written(binding); return { inputApplied: result.inputApplied, historical: result.historical, snapshot: result.snapshot }; }
     return result.snapshot;
   };
   return {
@@ -173,7 +211,7 @@ export const libraryModule: VMFactory = context => {
               await policy.current();
               if (policy.policy("ox.space.data.write", "ask") === "block") throw new OxError("permission_denied", "The original action policy blocks Space data writes.");
             }, { kind: "owner", submissionId: input.requestId });
-            changed(); return json({ inputApplied: result.inputApplied, historical: result.historical, snapshot: result.snapshot });
+            await written(binding); return json({ inputApplied: result.inputApplied, historical: result.historical, snapshot: result.snapshot });
           }
           throw new HTTPError(404, "Not found");
         }
@@ -192,7 +230,10 @@ export const libraryModule: VMFactory = context => {
             const result = await context.profile().grantSpaceConnection(id, input.expectedRevision, input.entrySha256, domain, null); changed(); return json(result);
           }
         }
-        if (parts.length === 1 && request.method === "GET") return json(await store().getSpace(id));
+        if (parts.length === 1 && request.method === "GET") {
+          const space = await store().getSpace(id);
+          return json(keptPagesEnabled() ? { ...space, readable: await readable(space) } : space);
+        }
         if (parts.length === 1 && request.method === "PATCH") {
           const patch = libraryInput(spacePatchSchema, await payload(request)); navigationInput(patch);
           const item = await store().updateSpace(id, patch);
@@ -233,5 +274,11 @@ export const libraryModule: VMFactory = context => {
       }),
       "ox.space.delete": async call => write(call, "Remove a Space", () => store().deleteSpace(String(call.args.id), Number(call.args.expectedRevision))),
     } : undefined,
+    start: async () => {
+      if (!enabled) return;
+      release ??= policy.onChanged(rulesChanged);
+      await policy.load().then(() => { rules ??= readRules(); }, () => {});
+    },
+    close: async () => { release?.(); release = undefined; },
   };
 };

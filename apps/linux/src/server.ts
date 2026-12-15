@@ -6,9 +6,10 @@ import { handleAPI, json, noteSettings, uploadLimit } from "./api";
 import { handleRPC, changedNotification } from "./rpc";
 import { builtJSON } from "./http";
 import { requestAddresses, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { appShellEnabled, clientRefreshEnabled, fastOpenEnabled, museParityEnabled, offlineCopyEnabled } from "./config";
+import { appShellEnabled, clientRefreshEnabled, fastOpenEnabled, keptPagesEnabled, museParityEnabled, offlineCopyEnabled } from "./config";
 import type { BridgeSocket } from "./computer";
 import { admitRelay, type RelayPolicy } from "./remote-access/relay-policy";
+import { framePolicy, keptPage } from "./file-page";
 
 /** Decision 0084: a change through the relay may carry 100 MB, not the home network's 1 GiB, to protect the traffic that is counted. */
 const relayBodyLimit = 100 * 1024 * 1024;
@@ -162,6 +163,10 @@ export async function startServer(host: Host, options: { hostname: string; port:
         if (refused) return refused;
       } else requestAddresses.set(request, server.requestIP(request)?.address);
       const url = new URL(request.url);
+      // Decision 0107 (2d-1): a /kept/ address is a page a device's worker holds; whatever reaches the Host gets its fixed page, under the frame policy, never
+      // the workspace's page.
+      if (url.pathname.startsWith("/kept/") && keptPagesEnabled()) return new Response(keptPage, { headers: { ...security, "content-type": "text/html; charset=utf-8",
+        "content-security-policy": framePolicy, "cache-control": "no-store" } });
       if (url.pathname === "/oauth/mcp/callback") {
         const route = host.route("mcp-oauth");
         if (!route) return new Response("Not found", { status: 404, headers: security });

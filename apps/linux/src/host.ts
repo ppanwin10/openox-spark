@@ -29,7 +29,8 @@ import { BrowserExtensions } from "./vm/browser/extensions";
 import { BrowserManager } from "./vm/browser/manager";
 import type { ChatSeen, VMContext, VMEvent } from "./vm/context";
 import { createVM } from "./vm/index";
-import { PageCalls } from "./page-calls";
+import { PageCalls, pageCatalog } from "./page-calls";
+import { bridgeVersion } from "./file-page";
 import { factories, phoneFactories } from "./vm/modules";
 import { phoneReminders } from "./vm/phone";
 import { NoBrowser } from "./vm/browser/none";
@@ -131,6 +132,8 @@ export class Host {
   readonly devices: Devices;
   readonly hostID: string;
   readonly version: string;
+  /** Decision 0107 (2d-1): the version of Space pages' bridge (`bridgeVersion`), made as the Host starts; said with OPENOX_KEPT_PAGES. */
+  readonly pageBridge: string;
   readonly browserCookieName: string;
   settings: HostSettings;
   profile!: LinuxProfile;
@@ -243,6 +246,7 @@ export class Host {
     this.devices = devices;
     this.hostID = options.hostID;
     this.version = options.version;
+    this.pageBridge = bridgeVersion(pageCatalog().contracts);
     this.browserCookieName = options.browserCookieName ?? cookieName;
     this.dataControls = new DataControls(this);
     this.signIns = new SignIns({ providers, logs, openURL: url => this.openURL(url), deviceID: () => this.providerDeviceId(), changed: () => this.emit({ type: "settings" }) });

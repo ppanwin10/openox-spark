@@ -21,9 +21,9 @@ import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
 import { keepMessages, keepRefusal, reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
 import { hashOf } from "./vm/capture-marks";
-import { fastOpenEnabled, offlineEditsEnabled } from "./config";
+import { fastOpenEnabled, keptPagesEnabled, offlineEditsEnabled } from "./config";
 import { readRegistration, type NativePush } from "./native-push";
-import { framePolicy, pagePolicy, preparePage, unavailablePage, type Unavailable } from "./file-page";
+import { framePolicy, keptPage, pagePolicy, preparePage, unavailablePage, type Unavailable } from "./file-page";
 import { pageCatalog, type PageFlow, type PageReply } from "./page-calls";
 import { conversationPackageLimits, conversationPackageType, discardConversationPackage, exportConversation, packageMessages, packageTitle, readConversationPackage,
   stageConversationPackage, takeConversationPackage } from "./conversation-package";
@@ -181,9 +181,13 @@ const tabID = (value: unknown) => typeof value === "string" && /^[A-Za-z0-9-]{8,
 const pageHeaders = (policy: string) => ({ "content-type": "text/html; charset=utf-8", "content-security-policy": policy, "cache-control": "no-store",
   "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
 
-function pushWorker() {
-  return new Response(Bun.file(join(import.meta.dir, "../web/push-worker.js")), { headers: { "content-type": "text/javascript; charset=utf-8",
-    "service-worker-allowed": "/", "cache-control": "no-cache" } });
+/** Decision 0107 (2d-1): registered with `kept=1` when a full copy keeps Space pages, the worker answers the pages it's handed, under the policy kept with each,
+ * and its fixed page under the frame policy for anything else at a /kept/ address. */
+function pushWorker(url: URL) {
+  const headers = { "content-type": "text/javascript; charset=utf-8", "service-worker-allowed": "/", "cache-control": "no-cache" };
+  const file = Bun.file(join(import.meta.dir, "../web/push-worker.js"));
+  if (!keptPagesEnabled() || url.searchParams.get("kept") !== "1") return new Response(file, { headers });
+  return file.text().then(text => new Response(`const keptFixed = ${JSON.stringify({ page: keptPage, policy: framePolicy })};\n${text}`, { headers }));
 }
 
 /** Decision 0086 (CW-0): the iPhone app tells the Host its Apple push token and the key it opens the sealed text with; only this Host's paired device can register or remove its own phone. */
@@ -300,8 +304,10 @@ async function settings(host: Host) {
 
 async function settingsBody(host: Host) {
   return { host: { id: host.hostID, version: host.version, ...appShellEnabled() ? { platform: process.platform } : {} }, profile: host.settings.profile, storage: join(host.paths.profiles, host.settings.profile.id, "files"), contentEpoch: host.contentEpoch,
+    // Decision 0107 (2d-1): the version of Space pages' bridge, so a device reads again a page it kept with another.
+    ...(keptPagesEnabled() ? { pageBridge: host.pageBridge } : {}),
     ...(quietDiscoveryAvailable() ? { quietDiscovery: quietDiscoveryEnabled(host.settings) } : {}),
-    ...(museParityEnabled() ? { features: { museParity: true, ...(phoneHostEnabled() ? { phone: true, ...(host.away ? { away: host.away } : {}) } : {}), ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(simpleComputerPageEnabled() ? { simpleComputerPage: true } : {}), ...(computerTakeOverEnabled() ? { computerTakeOver: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), ...(alwaysOnEnabled() ? { alwaysOn: true } : {}), ...(offlineCopyEnabled() ? { offlineCopy: true } : {}), ...(fullCopyEnabled() ? { fullCopy: true } : {}), ...(fastOpenEnabled() ? { fastOpen: true } : {}), ...(offlineEditsEnabled() ? { offlineEdits: true, offlineMemory: true, offlineCards: true, offlineChats: true, offlineDeletes: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, dataControls: true, permissions: true,
+    ...(museParityEnabled() ? { features: { museParity: true, ...(phoneHostEnabled() ? { phone: true, ...(host.away ? { away: host.away } : {}) } : {}), ...(browserJobsEnabled() ? { browserJobs: true } : {}), ...(agentPresenceEnabled() ? { agentPresence: true } : {}), ...(richAnswersEnabled() ? { recentChats: true, richPages: true } : {}), ...(folderAccessEnabled() ? { folders: true } : {}), ...(searchEnginesEnabled() ? { webSearch: true } : {}), ...(voiceInputEnabled() ? { voiceInput: true } : {}), ...(shoppingEnabled() ? { shopping: true } : {}), ...(multiBrowserEnabled() ? { multiBrowser: true } : {}), ...(nativeAppsEnabled() ? { nativeApps: true } : {}), ...(pairPageEnabled() ? { pairPage: true } : {}), ...(remoteControlEnabled() ? { remoteControl: true } : {}), ...(computerUseEnabled() ? { computerUse: true } : {}), ...(macUnlockEnabled() ? { macUnlock: true } : {}), ...(computerPageEnabled() ? { computerPage: true } : {}), ...(simpleComputerPageEnabled() ? { simpleComputerPage: true } : {}), ...(computerTakeOverEnabled() ? { computerTakeOver: true } : {}), ...(appShellEnabled() ? { appShell: true } : {}), ...(alwaysOnEnabled() ? { alwaysOn: true } : {}), ...(offlineCopyEnabled() ? { offlineCopy: true } : {}), ...(fullCopyEnabled() ? { fullCopy: true } : {}), ...(keptPagesEnabled() ? { keptPages: true } : {}), ...(fastOpenEnabled() ? { fastOpen: true } : {}), ...(offlineEditsEnabled() ? { offlineEdits: true, offlineMemory: true, offlineCards: true, offlineChats: true, offlineDeletes: true } : {}), globalSearch: true, goals: true, library: true, spaces: true, feed: true, ideas: true, identity: true, approvalHistory: true, chatAttention: true, dataControls: true, permissions: true,
       // Decision 0082: connectors and saved passwords need a computer.
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
@@ -728,10 +734,13 @@ async function files(host: Host, request: Request, url: URL, parts: string[], de
   if (parts[0] === "frame" && method === "GET") {
     const path = parameter(url, "path");
     if (![".html", ".htm"].includes(extname(path).toLowerCase())) throw new HTTPError(415, "Only HTML pages open this way");
+    // Decision 0107 (2d-1): with kept pages every frame's page has the bridge's top-level mode and says its version; the one a device keeps (`kept=1`) is given
+    // no opening, so nothing kept can act as the page.
+    const kept = keptPagesEnabled(), copy = kept && url.searchParams.get("kept") === "1";
     let page: string | undefined, status = 200, reason: Unavailable = "unsupported";
     try {
-      page = await preparePage(host.profile, path, request.signal, pageCatalog().contracts, museParityEnabled()
-        ? async (path, sha256) => host.pageCalls.issue(device.id, path, await host.profile.spaceOpening(path, sha256)) : undefined);
+      page = await preparePage(host.profile, path, request.signal, pageCatalog().contracts, museParityEnabled() && !copy
+        ? async (path, sha256) => host.pageCalls.issue(device.id, path, await host.profile.spaceOpening(path, sha256)) : undefined, kept);
       if (page === undefined) status = 415;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -739,7 +748,7 @@ async function files(host: Host, request: Request, url: URL, parts: string[], de
       if (!missing) host.logs.warning("api", `GET ${url.pathname} failed: ${message}`);
       [status, reason] = missing ? [404, "missing"] : [error instanceof HTTPError ? error.status : 400, "failed"];
     }
-    return new Response(page ?? unavailablePage(reason), { status, headers: pageHeaders(framePolicy) });
+    return new Response(page ?? unavailablePage(reason), { status, headers: { ...pageHeaders(framePolicy), ...kept ? { "x-openox-bridge": host.pageBridge } : {} } });
   }
   if (parts[0] === "text" && method === "PUT") {
     const body = await payload<{ path?: unknown; text?: unknown; previous?: unknown }>(request);
@@ -1005,7 +1014,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     if (host.readOnly && request.method !== "GET" && request.method !== "HEAD" && !readOnlyTakes(request.method, parts)) {
       return problem(403, "This iPhone's OpenOx is put away, so it can't be changed. Use it again to make changes.", "read_only");
     }
-    if (group === "push" && rest.join("/") === "worker.js" && request.method === "GET") return pushWorker();
+    if (group === "push" && rest.join("/") === "worker.js" && request.method === "GET") return await pushWorker(url);
     const device = await host.devices.authenticate(requestToken(request, host.browserCookieName));
     if (group === "session" && request.method === "GET") {
       // Decision 0084, H15: what answers anyone who can reach the relay's name says only that the device is not paired.

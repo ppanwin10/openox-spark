@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
+import { framePolicy, unavailablePage } from "../../../../../apps/linux/src/file-page";
 import { startServer } from "../../../../../apps/linux/src/server";
 import { ScheduleStore } from "../../../../../apps/linux/src/vm/schedules-store";
 import type { Recurrence } from "../../../../../apps/linux/src/vm/schedules-recurrence";
@@ -9319,6 +9320,8 @@ const sha256 = (bytes: Uint8Array | string) => new Bun.CryptoHasher("sha256").up
 /** The files the copy keeps, read with the page's own key (null when nothing of them is stored): each file's size, the Host's time for it, its type, when it
  * was kept and last opened, what it takes stored, its parts and whether each is stored, and the stored parts no file names. Only the list is decrypted;
  * `digest` decrypts that one file, for its SHA-256. */
+/** The kept files alone, sorted: with `OPENOX_KEPT_PAGES` the copy keeps Space pages in the same list (`page:` entries, 2d). */
+const filesOnly = (paths: Iterable<string>) => [...paths].filter(path => !path.startsWith("page:")).sort();
 const storedFiles = (page: Page, digest = "") => page.evaluate(async digest => {
   if (!(await indexedDB.databases()).some(db => db.name === "ox-offline")) return null;
   const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
@@ -9449,7 +9452,7 @@ test("App shell CF-30b (decision 0107, 2c) in the iPhone app a full copy keeps t
     await until(async () => { await background(page); const stored = await storedFiles(page), copy = await storedCopy(page);
       return kept.every(path => stored?.files[path]?.whole === true) && keeps(copy, `/api/files?path=${encodeURIComponent(folder)}`) && keeps(copy, chatRead(unseen)); }, "the files kept", 60_000);
     const stored = (await storedFiles(page, at("clip.webm")))!;
-    expect([[...stored.paths].sort(), stored.files[at("clip.webm")]!.parts, stored.orphans, stored.digest]).toEqual([kept, 10, 0, sha256(clip)]);
+    expect([filesOnly(stored.paths), stored.files[at("clip.webm")]!.parts, stored.orphans, stored.digest]).toEqual([kept, 10, 0, sha256(clip)]);
     // Padded as a whole: what its parts hold is a whole number of Padmé's steps for its size (1 MiB for 32 to 64 MiB), not its size.
     const inParts = stored.lengths.reduce((sum, length) => sum + length - 16, 0);
     expect([inParts % 1_048_576, inParts >= clip.length]).toEqual([0, true]);
@@ -9591,12 +9594,13 @@ test("App shell CF-30d (decision 0107, 2c) kept files are kept current: when the
     await until(async () => { const stored = await storedFiles(page); return !!stored && !stored.paths.includes(c) && (await storedFiles(page, a))?.digest === sha256(changed); },
       "the changed file read again and the removed one gone", 30_000);
     await Bun.sleep(3_000);
-    expect(asked.map(paths => [...paths].sort())).toEqual([[a, b, c].sort()]);
+    // With OPENOX_KEPT_PAGES the same read also asks about the Spaces' kept pages (2d).
+    expect(asked.map(paths => [...paths].filter(path => path.startsWith("artifacts/cf30d/")).sort())).toEqual([[a, b, c].sort()]);
     // The app on cellular: a file changed meanwhile leaves the copy.
     await network(page, { fill: false, network: "cellular" });
     await meanwhile(() => host.profile.writeFile(b, "CF-30d: b, changed by a command"));
     await until(async () => !(await storedFiles(page))?.paths.includes(b), "the changed file gone", 30_000);
-    expect((await storedFiles(page))!.paths).toEqual([a]);
+    expect(filesOnly((await storedFiles(page))!.paths)).toEqual([a]);
     // Back on Wi-Fi, a kept file that grew past the limit for one file leaves the copy, rather than staying as it was.
     await network(page, { fill: true });
     await page.evaluate(() => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ fileOnce: 8, fileMost: 4_000 })));
@@ -9615,7 +9619,8 @@ test("App shell CF-30e (decision 0107, 2c) over the files' own cap the file open
     const opened = async (path: string) => { await viewFile(page, path); await page.getByTestId("file-audio").waitFor(); await closeFile(page); };
     for (const path of paths.slice(0, 3)) { await opened(path); await until(async () => (await storedFiles(page))?.files[path]?.whole === true, `${path} kept`); }
     // A cap the three fit in, and not a fourth.
-    const three = (await storedFiles(page))!, cap = Object.values(three.files).reduce((sum, file) => sum + file.bytes, 0) + 50_000;
+    // Kept pages (2d) go first over the cap, so the cap counts the files alone.
+    const three = (await storedFiles(page))!, cap = Object.entries(three.files).filter(([path]) => !path.startsWith("page:")).reduce((sum, [, file]) => sum + file.bytes, 0) + 50_000;
     await page.evaluate(cap => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ files: cap, mark: 0 })), cap);
     // The first opened again: the second is now the one opened least recently.
     await Bun.sleep(50);
@@ -9626,7 +9631,7 @@ test("App shell CF-30e (decision 0107, 2c) over the files' own cap the file open
     await opened(paths[3]);
     await until(async () => (await storedFiles(page))?.files[paths[3]]?.whole === true, "the fourth kept");
     const after = (await storedFiles(page))!;
-    expect([[...after.paths].sort(), after.orphans]).toEqual([[paths[0], paths[2], paths[3]].sort(), 0]);
+    expect([filesOnly(after.paths), after.orphans]).toEqual([[paths[0], paths[2], paths[3]].sort(), 0]);
     await background(page);
     const now = (await storedCopy(page))!.paths;
     expect(reads.filter(path => !now.includes(path))).toEqual([]);
@@ -9658,7 +9663,7 @@ test("App shell CF-30f (decision 0107, 2c) the files go with the copy each time 
     await closeFile(page);
     await keep(page, "at first");
     await Bun.sleep(2_000);
-    expect((await storedFiles(page))!.paths).toEqual([small]);
+    expect(filesOnly((await storedFiles(page))!.paths)).toEqual([small]);
     // Data controls counts the files with the reads; then Clear.
     await visit(page, ["#/settings/data"]);
     const reads = (await storedCopy(page))!.bytes, files = Object.values((await storedFiles(page))!.files).reduce((sum, file) => sum + file.bytes, 0);
@@ -9819,6 +9824,661 @@ test("App shell CF-30g (decision 0107, 2c) a browser that keeps only what's open
     });
   } finally { if (prior === undefined) delete process.env.OPENOX_FULL_COPY; else process.env.OPENOX_FULL_COPY = prior; }
 }, 150_000);
+
+// Decision 0107 (0105, step 2, 2d-1): Space pages kept with a full copy (OPENOX_KEPT_PAGES): a browser that keeps everything shows a Space's page without the
+// Host, in place, running from the copy with its data as last read; previews are tiles; the apps show a tile until their own viewer (2d-2).
+async function keptPagesFixture(work: (fixture: Fixture) => Promise<void>, { pages = true } = {}) {
+  const prior = process.env.OPENOX_KEPT_PAGES;
+  if (pages) process.env.OPENOX_KEPT_PAGES = "1"; else delete process.env.OPENOX_KEPT_PAGES;
+  try { await keptCurrentFixture(work); }
+  finally { if (prior === undefined) delete process.env.OPENOX_KEPT_PAGES; else process.env.OPENOX_KEPT_PAGES = prior; }
+}
+const noRequest = "00000000-0000-4000-8000-000000000000";
+/** A Space page that reads its slot `notes` and shows it, and says what it can reach: its origin, storage and a fetch; Try writes the slot and asks for a proof. */
+const probePage = (title: string, extra = "") => `<!doctype html><html><head><title>${title}</title><style>body{margin:8px;font:16px system-ui}main{min-height:240px}</style></head>
+<body><main><h1>${title}</h1><p id="notes">waiting</p><p id="origin"></p><p id="storage"></p><p id="fetch"></p><p id="write"></p><p id="proof"></p>
+<button id="try" type="button">Try</button>${extra}</main><script>
+const show = (id, text) => { document.getElementById(id).textContent = text; };
+ox.space.data.read({ purpose: "Show the notes", slot: "notes" }).then(snapshot => show("notes", snapshot.data.notes), error => show("notes", "error " + error.code));
+show("origin", String(self.origin));
+try { localStorage.getItem("probe"); show("storage", "open"); } catch { show("storage", "blocked"); }
+fetch("/api/session").then(() => show("fetch", "reached"), () => show("fetch", "failed"));
+document.getElementById("try").addEventListener("click", () => {
+  ox.space.data.write({ purpose: "Try a write", slot: "notes", sourceRevision: "${"0".repeat(64)}", requestId: "${noRequest}", data: { notes: "Written away", items: [] } })
+    .then(() => show("write", "wrote"), error => show("write", error.code));
+  ox.space.data.proof({ purpose: "Try a proof", slot: "notes", requestId: "${noRequest}" }).then(() => show("proof", "proved"), error => show("proof", error.code));
+});
+</script></body></html>`;
+type KeptSpace = { id: string; entry: string; slot: string; data: string };
+/** A Space's mark: a small SVG, or (`pad`) one made larger. */
+const spaceMark = (fill: string, pad = 0) => `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="${fill}"/>`
+  + `${pad ? `<desc>${"m".repeat(pad)}</desc>` : ""}</svg>`;
+/** A Space in the sidebar with this page (and `mark`, its mark), its slot `notes` granted (holding `notes`; or, `shared`, granted the data file of that Space),
+ * and its page's reads of it allowed (its bridge and Space data reads ask no more), so the Host lists the slot as readable. */
+async function readingSpace(host: Host, api: Fixture["api"], name: string, notes: string, html = probePage(name), mark?: string, shared?: KeptSpace): Promise<KeptSpace> {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), entry = `artifacts/${slug}.html`, data = shared?.data ?? `artifacts/${slug}-notes.json`;
+  const icon = `artifacts/${slug}-mark.svg`;
+  await host.profile.writeFile(entry, html);
+  if (!shared) await host.profile.writeFile(data, JSON.stringify({ version: 1, revision: 0, data: { notes, items: [] }, receipts: [], updatedAt: null, source: null }));
+  // Text over 200 KB is written as bytes (the Host keeps such text as a file of bytes).
+  if (mark) await host.profile.writeFile(icon, mark.length > 200_000 ? new TextEncoder().encode(mark) : mark);
+  const created = await api("/api/spaces", "POST", { name, entryPath: entry, placement: "sidebar", ...mark ? { iconPath: icon } : {} });
+  expect(created.status).toBe(201);
+  const space = (await created.json() as { space: { id: string; revision: number } }).space;
+  const entrySha256 = (await (await api(`/api/spaces/${space.id}/resources`)).json() as { entry: { sha256: string } }).entry.sha256;
+  const file = (await (await api(`/api/library?category=documents&q=${encodeURIComponent(data.slice("artifacts/".length, -".json".length))}`)).json() as { items: { id: string; path: string; sha256: string }[] })
+    .items.find(item => item.path === data)!;
+  expect((await api(`/api/spaces/${space.id}/data/notes`, "PUT", { expectedRevision: space.revision, fileId: file.id, sourceRevision: file.sha256, entrySha256,
+    access: "readWrite", confirm: true })).status).toBe(200);
+  for (const id of [`ox.space.bridge:${space.id}`, "ox.space.data.read"]) expect((await api("/api/permissions", "PUT", { scope: "action", id, policy: "allow" })).status).toBe(200);
+  return { id: space.id, entry, slot: `/api/spaces/${space.id}/data/notes/read`, data };
+}
+/** A Space's page as the copy keeps it, read with the page's own key (null when it isn't kept): its text, and what's kept with it (of its mark, its revision,
+ * type, size, what it takes stored, how many parts it's stored in and whether it was left out for room). */
+const storedPage = (page: Page, path: string) => page.evaluate(async path => {
+  if (!(await indexedDB.databases()).some(db => db.name === "ox-offline")) return null;
+  const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+  try {
+    type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
+    type Mark = { revision: string; type: string; size: number; bytes: number; parts: string[]; room?: true };
+    type Kept = { size: number; kept: number; parts: string[]; page?: { space: string; policy: string; bridge: string; mark?: Mark } };
+    const get = <T>(store: string, key: string) => !db.objectStoreNames.contains(store) ? Promise.resolve(undefined) : new Promise<T | undefined>((resolve, reject) => {
+      const request = db.transaction(store).objectStore(store).get(key);
+      request.onsuccess = () => resolve(request.result as T | undefined);
+      request.onerror = () => reject(request.error);
+    });
+    const key = await get<CryptoKey>("keys", "copy"), box = await get<Sealed>("data", "files");
+    if (!key || !box) return null;
+    const open = async (sealed: Sealed) => new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.iv }, key, sealed.data));
+    const kept = new Map((JSON.parse(new TextDecoder().decode(await open(box))) as { files: [string, Kept][] }).files).get(`page:${path}`);
+    if (!kept?.page) return null;
+    const parts = await Promise.all(kept.parts.map(id => get<Sealed>("parts", id)));
+    if (parts.some(part => !part)) return null;
+    const plain = await Promise.all(parts.map(part => open(part!)));
+    const { mark, ...rest } = kept.page;
+    return { text: new TextDecoder().decode(await new Blob(plain).slice(0, kept.size).arrayBuffer()), kept: kept.kept, ...rest,
+      mark: mark ? { revision: mark.revision, type: mark.type, size: mark.size, bytes: mark.bytes, parts: mark.parts.length, room: mark.room === true } : null };
+  } finally { db.close(); }
+}, path);
+/** Seeds what's kept with a Space's page (its policy, its bridge's version; sealed again with the page's own key), as if the copy said so. */
+const seedKept = (page: Page, path: string, change: { policy?: string; bridge?: string }) => page.evaluate(async ({ path, change }) => {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+  try {
+    type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
+    const get = <T>(store: string, key: string) => new Promise<T>((resolve, reject) => {
+      const request = db.transaction(store).objectStore(store).get(key);
+      request.onsuccess = () => resolve(request.result as T);
+      request.onerror = () => reject(request.error);
+    });
+    const key = await get<CryptoKey>("keys", "copy"), box = await get<Sealed>("data", "files");
+    const list = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: box.iv }, key, box.data))) as { files: [string, { page: object }][] };
+    Object.assign(list.files.find(([name]) => name === `page:${path}`)![1].page, change);
+    const iv = crypto.getRandomValues(new Uint8Array(12)), data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(list)));
+    await new Promise<void>((resolve, reject) => { const transaction = db.transaction("data", "readwrite"); transaction.objectStore("data").put({ iv, data }, "files");
+      transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error); });
+  } finally { db.close(); }
+}, { path, change });
+/** Kept here: the Space's page, and (`slot`) the slot its page reads. */
+const keptHere = async (page: Page, space: KeptSpace, slot = true) => { await background(page); return !!(await storedPage(page, space.entry)) && (!slot || keeps(await storedCopy(page), space.slot)); };
+/** A browser (a paired device, not the Host's own computer) that said yes to a full copy, with its worker (the offline page's, which holds kept pages too): on a
+ * computer (1280, a mouse), or on a phone (390, touch). */
+async function keepingBrowser(open: Fixture["open"], hash: string, width = 1280) {
+  const page = await open(width, { phone: true, answer: "yes", serviceWorkers: true, hash });
+  await until(async () => await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL.includes("kept=1") === true).catch(() => false), "the worker that holds kept pages", 20_000);
+  return page;
+}
+const keptFrame = '[data-testid="canvas-frame"][data-kept]', anyFrame = '[data-testid="canvas-frame"]';
+/** What the probe page in this frame says. */
+const probed = (page: Page, frame: string, id: string) => page.frameLocator(frame).first().locator(`#${id}`).innerText({ timeout: 2_000 }).catch(() => "");
+/** Every frame made without the sandbox attribute from now on, by its address (`unsandboxed` takes them). */
+const watchFrames = () => {
+  const made: string[] = (window as unknown as { unsandboxed: string[] }).unsandboxed = [];
+  new MutationObserver(records => {
+    for (const record of records) for (const node of record.addedNodes) for (const frame of node instanceof Element ? [node, ...node.querySelectorAll("iframe")] : [])
+      if (frame instanceof HTMLIFrameElement && !frame.hasAttribute("sandbox")) made.push(frame.getAttribute("src") ?? "");
+  }).observe(document, { childList: true, subtree: true });
+};
+const unsandboxed = (page: Page) => page.evaluate(() => (window as unknown as { unsandboxed: string[] }).unsandboxed.splice(0));
+/** The worker handed a page under a new token, as the page hands one: whether it says it holds it, and its answers at that address, twice. */
+const workerAnswers = (page: Page, body: string, policy: string) => page.evaluate(async ({ body, policy }) => {
+  const worker = (await navigator.serviceWorker.getRegistration("/"))!.active!, token = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+  const held = await new Promise<boolean>(resolve => { const channel = new MessageChannel(); channel.port1.onmessage = event => resolve(event.data?.held === true);
+    worker.postMessage({ type: "kept-page", token, body, policy }, [channel.port2]); setTimeout(() => resolve(false), 3_000); });
+  const read = async () => { const response = await fetch(`/kept/frame/${token}`); return { body: await response.text(), policy: response.headers.get("content-security-policy") }; };
+  return { held, first: await read(), again: await read() };
+}, { body, policy });
+/** What a /kept/ address answers that the worker doesn't hold: the fixed page under the frame policy. */
+const fixed = { body: unavailablePage("kept"), policy: framePolicy };
+/** The worker handed these pages under a new token each, as each frame's page hands its own, all before any is asked for: whether it says it holds each, and
+ * each address's answers, first and then again. */
+const workerHolds = (page: Page, bodies: string[], policy: string) => page.evaluate(async ({ bodies, policy }) => {
+  const worker = (await navigator.serviceWorker.getRegistration("/"))!.active!;
+  const hold = (body: string) => new Promise<string | null>(resolve => {
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join(""), channel = new MessageChannel();
+    channel.port1.onmessage = event => resolve(event.data?.held === true ? token : null);
+    worker.postMessage({ type: "kept-page", token, body, policy }, [channel.port2]);
+    setTimeout(() => resolve(null), 5_000);
+  });
+  const tokens = await Promise.all(bodies.map(hold));
+  const read = (token: string | null) => token ? fetch(`/kept/frame/${token}`).then(response => response.text()) : Promise.resolve(null);
+  const first = await Promise.all(tokens.map(read)), again = await Promise.all(tokens.map(read));
+  return { held: tokens.map(token => token !== null), first, again };
+}, { bodies, policy });
+/** A request's frame's address, or "" (a worker's own request has none). */
+const frameOf = (request: { frame(): { url(): string } }) => { try { return request.frame().url(); } catch { return ""; } };
+
+test("App shell CF-34 (decision 0107, 2d-1) a browser that keeps everything shows a Space's page without the Host, in place, running from the copy with its slot as last read and the line above it: its frame has no sandbox attribute and a /kept/ address, its origin is opaque with no storage, a fetch fails and nothing reaches the network, a write and a proof get needs_host; so does a chat showing the same page, at its height, and the viewer it opens, which Escape in the page closes", async () => {
+  await keptPagesFixture(async ({ host, open, api, say, stopHost }) => {
+    const notes = `CF-34 notes ${crypto.randomUUID().slice(0, 8)}`, space = await readingSpace(host, api, "CF-34 planner", notes);
+    const chat = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+    await say(chat, `Reply with: The planner. ![Planner](${space.entry})`);
+    const page = await keepingBrowser(open, `#/spaces/${space.id}`);
+    // Shown once with the Host: its own frame, sandboxed, reading the slot.
+    await until(async () => await probed(page, anyFrame, "notes") === notes, "the slot shown with the Host", 20_000);
+    expect(await page.locator(anyFrame).first().getAttribute("sandbox")).toBe("allow-scripts allow-popups allow-popups-to-escape-sandbox");
+    await until(() => keptHere(page, space), "the page and its slot kept", 30_000);
+    // The chat showing it, with the Host: the page's height.
+    await visit(page, [`#/c/${chat}`], 1_000);
+    await until(async () => await probed(page, anyFrame, "notes") === notes, "the slot in the chat", 20_000);
+    const surface = page.getByTestId("canvas-surface").first(), height = () => surface.evaluate(element => (element as HTMLElement).style.height).catch(() => "");
+    await until(async () => /^\d+px$/.test(await height()), "the page's height");
+    const live = await height();
+    await visit(page, ["#/main"], 500);
+    const asked: string[] = [];
+    page.on("request", request => { if (frameOf(request).includes("/kept/") && !request.isNavigationRequest()) asked.push(request.url()); });
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    // The Space, from the copy, in place, with the line.
+    await visit(page, [`#/spaces/${space.id}`], 500);
+    await page.locator(keptFrame).waitFor({ timeout: 15_000 });
+    expect([await page.locator(keptFrame).getAttribute("sandbox"), (await page.locator(keptFrame).getAttribute("src"))?.startsWith("/kept/frame/")]).toEqual([null, true]);
+    await until(async () => await probed(page, keptFrame, "notes") === notes, "the slot as last read", 15_000);
+    expect(await page.getByTestId("kept-line").innerText()).toMatch(/^Kept on this device · updated .+ · Changes need your Mac$/);
+    expect([await probed(page, keptFrame, "origin"), await probed(page, keptFrame, "storage")]).toEqual(["null", "blocked"]);
+    await until(async () => await probed(page, keptFrame, "fetch") === "failed", "the fetch refused");
+    await page.frameLocator(keptFrame).locator("#try").click();
+    await until(async () => await probed(page, keptFrame, "write") === "needs_host" && await probed(page, keptFrame, "proof") === "needs_host", "a write and a proof need the Host");
+    // The chat showing the same page: from the copy too, at the same height.
+    await visit(page, [`#/c/${chat}`], 500);
+    await until(async () => await probed(page, keptFrame, "notes") === notes, "the chat's page from the copy", 15_000);
+    await until(async () => await height() === live, "the page's height as with the Host");
+    // Opened from its name, the viewer runs it from the copy too; Escape in the page closes it.
+    await page.getByTestId("canvas-name").first().click();
+    const inViewer = `[data-testid="file-viewer"] ${keptFrame}`;
+    await until(async () => await probed(page, inViewer, "notes") === notes, "the viewer's page from the copy", 15_000);
+    await page.frameLocator(inViewer).locator("#try").press("Escape");
+    await page.getByTestId("file-viewer").waitFor({ state: "detached" });
+    expect(asked).toEqual([]);
+    await page.context().close();
+  });
+}, 240_000);
+
+test("App shell CF-34b (decision 0107, 2d-1) a chat showing ten kept pages (nine Spaces', the first twice) runs every one from the copy without the Host, none as its tile: the worker holds a page until each frame it's handed for asks for it (ten handed before any is asked for are each answered once, with its own page), one copy of it for all those frames", async () => {
+  await keptPagesFixture(async ({ host, open, api, say, stopHost }) => {
+    const spaces: KeptSpace[] = [];
+    for (let index = 1; index <= 9; index++) spaces.push(await readingSpace(host, api, `CF-34b page ${index}`, `CF-34b notes ${index}`));
+    const shown = [...spaces, spaces[0]!], notes = shown.map(space => `CF-34b notes ${spaces.indexOf(space) + 1}`).join("|");
+    const chat = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+    await say(chat, `Reply with: The pages. ${shown.map((space, index) => `![Page ${index + 1}](${space.entry})`).join(" ")}`);
+    const page = await keepingBrowser(open, `#/c/${chat}`);
+    const read = async (frame: string) => {
+      // A chat's frames from the Host load as they come near the screen: each is brought into view first.
+      for (let index = 0; index < shown.length; index++) await page.locator(frame).nth(index).scrollIntoViewIfNeeded({ timeout: 2_000 }).catch(() => {});
+      return (await Promise.all(shown.map((_, index) => page.frameLocator(frame).nth(index).locator("#notes").innerText({ timeout: 2_000 }).catch(() => "")))).join("|");
+    };
+    // Shown with the Host: ten frames, each reading its slot; each page and its slot kept.
+    await until(async () => await page.locator(anyFrame).count() === shown.length && await read(anyFrame) === notes, "the ten pages with the Host", 60_000);
+    for (const space of spaces) await until(() => keptHere(page, space), `${space.entry} kept`, 60_000);
+    // The worker handed ten pages before any is asked for (nine, then the first again): each held, and answered once, with its own page.
+    const bodies = [...Array.from({ length: 9 }, (_, index) => `<p>CF-34b held ${index + 1}</p>`), "<p>CF-34b held 1</p>"];
+    expect(await workerHolds(page, bodies, framePolicy)).toEqual({ held: bodies.map(() => true), first: bodies, again: bodies.map(() => fixed.body) });
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    // The chat without the Host: every page from the copy, in place, with its slot as last read; none as its tile.
+    await visit(page, ["#/main", `#/c/${chat}`], 500);
+    await until(async () => await page.locator(keptFrame).count() === shown.length && await read(keptFrame) === notes, "the ten pages from the copy", 60_000);
+    expect(await page.getByTestId("kept-tile").count()).toBe(0);
+    await page.context().close();
+  });
+}, 300_000);
+
+test("App shell CF-35 (decision 0107, 2d-1) the Host back while a kept page shows, in its Space and in a chat: the line says your Mac is back, with Show live; the page isn't swapped by itself (what was done in it stays); Show live shows the live frame from the Host, sandboxed", async () => {
+  await keptPagesFixture(async ({ host, open, api, say, stopHost, startHost }) => {
+    const notes = "CF-35 notes", space = await readingSpace(host, api, "CF-35 planner", notes);
+    const chat = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+    await say(chat, `Reply with: The planner. ![Planner](${space.entry})`);
+    const page = await keepingBrowser(open, `#/spaces/${space.id}`);
+    await until(async () => await probed(page, anyFrame, "notes") === notes, "the slot shown with the Host", 20_000);
+    await until(() => keptHere(page, space), "kept", 30_000);
+    // The chat shown with the Host too, so it opens without it.
+    await visit(page, [`#/c/${chat}`], 1_000);
+    await until(async () => await probed(page, anyFrame, "notes") === notes, "the chat's page with the Host", 20_000);
+    for (const where of [`#/spaces/${space.id}`, `#/c/${chat}`]) {
+      stopHost();
+      await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+      await visit(page, ["#/main", where], 500);
+      await until(async () => await probed(page, keptFrame, "notes") === notes, `${where} from the copy`, 20_000);
+      await page.frameLocator(keptFrame).locator("#try").click();
+      await until(async () => await probed(page, keptFrame, "write") === "needs_host", `${where}: the page used`);
+      await startHost();
+      await until(async () => (await page.getByTestId("kept-line").innerText().catch(() => "")).startsWith("Your Mac is back"), `${where}: the line says the Mac is back`, 30_000);
+      await page.getByTestId("kept-show-live").waitFor();
+      await Bun.sleep(3_000);
+      expect([where, await page.locator(keptFrame).count(), await probed(page, keptFrame, "write")]).toEqual([where, 1, "needs_host"]);
+      await page.getByTestId("kept-show-live").click();
+      const liveFrame = page.locator(`${anyFrame}:not([data-kept])`);
+      await liveFrame.waitFor({ timeout: 15_000 });
+      expect([where, await liveFrame.getAttribute("sandbox"), (await liveFrame.getAttribute("src"))?.startsWith("/api/files/frame?")])
+        .toEqual([where, "allow-scripts allow-popups allow-popups-to-escape-sandbox", true]);
+      await until(async () => await probed(page, anyFrame, "notes") === notes && await probed(page, anyFrame, "write") === "", `${where}: the live page`, 20_000);
+      expect([where, await page.locator(keptFrame).count(), await page.getByTestId("kept-line").count()]).toEqual([where, 0, 0]);
+    }
+    await page.context().close();
+  });
+}, 300_000);
+
+test("App shell CF-36 (decision 0107, 2d-1) kept pages stay current: a page changed on the Host and a slot written on another device are read again in the background, only that Space's (and another's granted the same data file); a permission that decides what pages read without asking changed on the Host makes the copy read its Spaces again, and a slot no longer read so leaves it at once; a page kept with another version of the Host's bridge is read again when shown and by filling; filling reads in a Space never shown here, its page and readable slot, and without the Host it runs from the copy; a slot whose read asks isn't kept, and its read gets needs_host", async () => {
+  await keptPagesFixture(async ({ host, open, api, stopHost }) => {
+    const shown = await readingSpace(host, api, "CF-36 shown", "CF-36 shown notes"), filled = await readingSpace(host, api, "CF-36 filled", "CF-36 filled notes");
+    const asking = await readingSpace(host, api, "CF-36 asking", "CF-36 asking notes");
+    // Another Space, with its own page, whose slot is granted the shown one's data file.
+    const sharing = await readingSpace(host, api, "CF-36 sharing", "CF-36 shown notes", probePage("CF-36 sharing"), undefined, shown);
+    expect((await api("/api/permissions", "PUT", { scope: "action", id: `ox.space.bridge:${asking.id}`, policy: "ask" })).status).toBe(200);
+    const page = await keepingBrowser(open, `#/spaces/${shown.id}`);
+    await until(() => keptHere(page, shown), "the shown Space kept", 30_000);
+    // Shown once with the Host, a Space whose page's reads ask: its page is kept, its slot isn't.
+    await visit(page, [`#/spaces/${asking.id}`], 1_000);
+    await until(async () => { await background(page); return !!(await storedPage(page, asking.entry)); }, "the asking Space's page kept", 30_000);
+    await visit(page, ["#/main"], 500);
+    // Filling reads in the Space never shown here (and the others in the sidebar and tabs).
+    await until(() => keptHere(page, filled), "the Space never shown here filled in", 90_000);
+    await until(() => keptHere(page, sharing), "the Space sharing the shown one's data file filled in", 60_000);
+    for (const name of ["trip-planner", "finance-tracker", "running-plan"]) await until(async () => !!(await storedPage(page, `artifacts/${name}.html`)), `${name} filled in`, 60_000);
+    expect(keeps(await storedCopy(page), asking.slot)).toBe(false);
+    await Bun.sleep(3_000);
+    const reads = readsOf(page), ours = [shown.entry, filled.entry, asking.entry, sharing.entry];
+    // The pages read into the copy (`kept=1`), of these Spaces.
+    const framesRead = (list: string[]) => list.filter(read => read.startsWith("/api/files/frame?")).map(read => new URL(read, "http://x").searchParams)
+      .filter(query => query.get("kept") === "1" && ours.includes(query.get("path")!)).map(query => query.get("path"));
+    // Another device writes its slot: that Space's slot is read again, and the slot of the other Space granted the same data file, not the others', and no page.
+    const before = reads.length, snapshot = await (await api(shown.slot)).json() as { sourceRevision: string };
+    expect((await api(`/api/spaces/${shown.id}/data/notes/write`, "POST", { sourceRevision: snapshot.sourceRevision, requestId: crypto.randomUUID(),
+      data: { notes: "CF-36 written elsewhere", items: [] }, confirm: true })).status).toBe(200);
+    await until(async () => {
+      await background(page);
+      const found = (await storedCopy(page, "CF-36 written elsewhere"))?.found ?? [];
+      return found.includes(shown.slot) && found.includes(sharing.slot);
+    }, "the written slot read again, in both Spaces granted its data file", 30_000);
+    await Bun.sleep(3_000);
+    const after = reads.slice(before);
+    expect([after.includes(shown.slot), after.includes(sharing.slot), after.includes(filled.slot), framesRead(after)]).toEqual([true, true, false, []]);
+    // A permission that decides what pages read without asking changes on the Host: the copy reads its Spaces again, and a slot their pages no longer read so
+    // leaves it at once (one Space's bridge, then Space data reads for all); allowed again, it's kept again.
+    const slotsKept = async () => { await background(page); const copy = await storedCopy(page); return `${keeps(copy, shown.slot)},${keeps(copy, filled.slot)}`; };
+    const permit = async (id: string, policy: "allow" | "ask") => expect((await api("/api/permissions", "PUT", { scope: "action", id, policy })).status).toBe(200);
+    await permit(`ox.space.bridge:${shown.id}`, "ask");
+    await until(async () => await slotsKept() === "false,true", "the shown Space's slot gone, the other's kept", 20_000);
+    await permit(`ox.space.bridge:${shown.id}`, "allow");
+    await until(async () => await slotsKept() === "true,true", "kept again", 30_000);
+    await permit("ox.space.data.read", "ask");
+    await until(async () => await slotsKept() === "false,false", "every slot gone", 20_000);
+    await permit("ox.space.data.read", "allow");
+    await until(async () => await slotsKept() === "true,true", "every slot kept again", 30_000);
+    // A page kept with another version of the Host's bridge: read again when shown, and by filling after a start; no other page.
+    const bridge = ((await (await api("/api/settings")).json()) as { pageBridge: string }).pageBridge, stale = "0".repeat(64);
+    await seedKept(page, shown.entry, { bridge: stale });
+    let from = reads.length;
+    await visit(page, [`#/spaces/${shown.id}`], 1_000);
+    await until(async () => (await storedPage(page, shown.entry))?.bridge === bridge, "the shown page read again", 30_000);
+    await visit(page, ["#/main"], 500);
+    await Bun.sleep(3_000);
+    expect(framesRead(reads.slice(from))).toEqual([shown.entry]);
+    await seedKept(page, filled.entry, { bridge: stale });
+    from = reads.length;
+    await page.reload();
+    await until(async () => (await storedPage(page, filled.entry))?.bridge === bridge, "the filled page read again", 30_000);
+    await Bun.sleep(3_000);
+    expect(framesRead(reads.slice(from))).toEqual([filled.entry]);
+    // The shown Space's page changes on the Host: read again in the background, and no other page; its slot leaves the copy (its grant was for the page
+    // before, so the Space no longer lists it).
+    from = reads.length;
+    expect((await api(`/api/files/content?path=${encodeURIComponent(shown.entry)}&overwrite=1`, "PUT", probePage("CF-36 shown", "<p>CF-36 changed on the Host</p>"))).status).toBe(201);
+    await until(async () => (await storedPage(page, shown.entry))?.text.includes("CF-36 changed on the Host") === true, "the changed page read again", 30_000);
+    await until(async () => await slotsKept() === "false,true", "the changed page's slot gone", 20_000);
+    await Bun.sleep(3_000);
+    expect(framesRead(reads.slice(from))).toEqual([shown.entry]);
+    // Without the Host: the Space never shown here runs from the copy; the asking one's read needs the Host; the shown one as changed, its slot's read needing
+    // the Host too.
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await visit(page, [`#/spaces/${filled.id}`], 500);
+    await until(async () => await probed(page, keptFrame, "notes") === "CF-36 filled notes", "the filled Space from the copy", 20_000);
+    await visit(page, [`#/spaces/${sharing.id}`], 500);
+    await until(async () => await probed(page, keptFrame, "notes") === "CF-36 written elsewhere", "the Space sharing the data file, as written elsewhere", 20_000);
+    await visit(page, [`#/spaces/${asking.id}`], 500);
+    await until(async () => await probed(page, keptFrame, "notes") === "error needs_host", "the asking slot's read needs the Host", 20_000);
+    await visit(page, [`#/spaces/${shown.id}`], 500);
+    await until(async () => await probed(page, keptFrame, "notes") === "error needs_host"
+      && (await page.frameLocator(keptFrame).first().locator("main").innerText().catch(() => "")).includes("CF-36 changed on the Host"), "the shown Space as changed", 20_000);
+    await page.context().close();
+  });
+}, 300_000);
+
+test("App shell CF-37 (decision 0107, 2d-1) nothing of a kept page or its data is stored in the clear, and it goes each time the copy does (Clear, which takes a kept page shown away off the screen at once; the gate off, signing out, a revoked device, 30 days without the Host, a reset); a phone's browser doesn't keep a 3 MB page, which says when it will be available; a browser that said no keeps nothing", async () => {
+  await keptPagesFixture(async ({ host, open, api, ids, stopHost, startHost }) => {
+    const marker = `CF-37 zephyr ${crypto.randomUUID().slice(0, 8)}`, notes = `CF-37 notes ${crypto.randomUUID().slice(0, 8)}`;
+    const space = await readingSpace(host, api, "CF-37 private", notes, probePage("CF-37 private", `<p>${marker}</p>`));
+    // A page of 3 MB as the Host frames it: its picture inlined.
+    await host.profile.writeFile("artifacts/cf-37-big-photo.png", new Uint8Array(3 * 1024 * 1024).fill(7));
+    const big = await readingSpace(host, api, "CF-37 big", "CF-37 big notes", probePage("CF-37 big", `<img src="cf-37-big-photo.png" alt="">`));
+    const away = async (page: Page) => { stopHost(); await until(async () => await hostAwayNow(page), "the Host away", 20_000); };
+    const waitsForHost = async (page: Page, id: string) => {
+      await visit(page, ["#/main", `#/spaces/${id}`], 1_000);
+      await until(async () => (await page.getByTestId("canvas-surface").innerText().catch(() => "")).includes(awayLine), "the page says when it will be available", 15_000);
+      expect([await page.locator(keptFrame).count(), await page.getByTestId("kept-tile").count(), await page.getByTestId("kept-line").count()]).toEqual([0, 0, 0]);
+    };
+    // A phone's browser (touch) that keeps everything: a 3 MB page isn't kept (more than it reads at once), and without the Host it says so.
+    const phone = await keepingBrowser(open, `#/spaces/${big.id}`, 390);
+    await until(async () => await probed(phone, anyFrame, "notes") === "CF-37 big notes", "the big page shown", 20_000);
+    await Bun.sleep(5_000);
+    await background(phone);
+    expect([await storedPage(phone, big.entry), keeps(await storedCopy(phone), big.slot)]).toEqual([null, false]);
+    // A browser that said no: nothing of a page kept.
+    const declined = await open(1280, { phone: true, serviceWorkers: true, hash: `#/spaces/${space.id}` });
+    await until(async () => await probed(declined, anyFrame, "notes") === notes, "the page shown where the browser said no", 20_000);
+    await Bun.sleep(5_000);
+    await background(declined);
+    expect([await storedPage(declined, space.entry), keeps(await storedCopy(declined), space.slot)]).toEqual([null, false]);
+    await away(phone);
+    await waitsForHost(phone, big.id);
+    await until(async () => await hostAwayNow(declined), "the Host away for the browser that said no", 20_000);
+    await waitsForHost(declined, space.id);
+    await phone.context().close();
+    await declined.context().close();
+    await startHost();
+    // Kept: nothing of the page or its data in the clear.
+    const page = await keepingBrowser(open, `#/spaces/${space.id}`);
+    const keep = async (when: string, on = page) => {
+      await visit(on, ["#/main", `#/spaces/${space.id}`], 1_000);
+      await until(() => keptHere(on, space), `kept ${when}`, 30_000);
+    };
+    const gone = (when: string, on = page) => until(async () => { await background(on); return !(await storedPage(on, space.entry)) && !keeps(await storedCopy(on), space.slot); }, `gone: ${when}`, 30_000);
+    await until(() => keptHere(page, space), "kept", 30_000);
+    expect(await inTheClear(page, [marker, notes, "cf-37", "page:", "text/html", "allow-scripts", "frame-ancestors", "oxKept", "/api/spaces", "/data/notes"])).toEqual([]);
+    // Clear, with the page shown away from the copy (Data controls over it): it leaves the screen at once, the Space saying when it will be available.
+    stopHost();
+    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+    await visit(page, ["#/main", `#/spaces/${space.id}`], 1_000);
+    await until(async () => await probed(page, keptFrame, "notes") === notes, "the kept page shown away", 20_000);
+    await visit(page, ["#/settings/data"]);
+    await page.getByTestId("data-copy-clear").click({ timeout: 15_000 });
+    await page.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
+    await until(async () => await page.locator(keptFrame).count() === 0 && (await page.getByTestId("canvas-surface").innerText().catch(() => "")).includes(awayLine),
+      "the kept page off the screen at once", 5_000);
+    await gone("Clear");
+    await page.keyboard.press("Escape");
+    await startHost();
+    await until(async () => !await hostAwayNow(page), "the Host back", 30_000);
+    // The gate off (the full copy stays), then on again.
+    await keep("before the gate off");
+    const restart = async (value: string) => { process.env.OPENOX_KEPT_PAGES = value; stopHost(); await Bun.sleep(500); await startHost(); };
+    await restart("0");
+    await gone("the gate off");
+    expect(keeps(await storedCopy(page), `/api/conversations/${ids.main}`) || keeps(await storedCopy(page), "/api/settings")).toBe(true);
+    await restart("1");
+    // Signing out.
+    await keep("before signing out");
+    await visit(page, ["#/settings/general"]);
+    await page.getByTestId("muse-settings-logout").click();
+    await page.getByTestId("dialog").locator('button[type="submit"]').click();
+    await until(async () => await storedFiles(page) === null && await storedCopy(page) === null, "everything gone after signing out");
+    await page.context().close();
+    // A device the Host no longer knows: its next read is refused, and everything goes.
+    const revoked = await keepingBrowser(open, `#/spaces/${space.id}`);
+    await keep("before the device is revoked", revoked);
+    await revoked.route(`**/api/conversations/${ids.sides[0]}`, route => route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: "Device revoked" }) }));
+    await visit(revoked, [`#/c/${ids.sides[0]}`], 500);
+    await until(async () => await storedFiles(revoked) === null && await storedCopy(revoked) === null, "everything gone once revoked");
+    await revoked.context().close();
+    // 30 days without the Host: an offline start wipes it all, the page and its data too.
+    const later = await keepingBrowser(open, `#/spaces/${space.id}`);
+    await keep("before 30 days", later);
+    await until(async () => await later.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the offline page");
+    stopHost();
+    await later.clock.install({ time: Date.now() + 31 * day });
+    await later.reload();
+    await later.getByTestId("offline-no-copy").waitFor({ timeout: 15_000 });
+    expect([await storedFiles(later), await storedCopy(later)]).toEqual([null, null]);
+    await later.context().close();
+    await startHost();
+    // A reset of the workspace (here from another device), with this page still open on the Host, as are those the browsers above left there.
+    const reset = await keepingBrowser(open, `#/spaces/${space.id}`);
+    await keep("before a reset", reset);
+    const reloaded = reset.waitForEvent("load", { timeout: 30_000 }).then(() => true, () => false);
+    let preparing = await api("/api/data-controls/resets", "POST", { requestId: crypto.randomUUID() });
+    for (const end = Date.now() + 15_000; preparing.status === 409 && Date.now() < end;) {
+      await Bun.sleep(500);
+      preparing = await api("/api/data-controls/resets", "POST", { requestId: crypto.randomUUID() });
+    }
+    expect(preparing.status).toBe(201);
+    const prepared = await preparing.json() as { requestId: string; confirmationId: string; inventory: unknown; profileId: string; epoch: number };
+    const confirmed = await api(`/api/data-controls/resets/${prepared.requestId}/confirm`, "POST", { confirmationId: prepared.confirmationId, inventory: prepared.inventory,
+      profileId: prepared.profileId, epoch: prepared.epoch, confirm: true, phrase: "RESET" });
+    expect([confirmed.status, confirmed.status === 200 ? "" : await confirmed.text()]).toEqual([200, ""]);
+    expect(await reloaded).toBe(true);
+    expect(await storedPage(reset, space.entry)).toBeNull();
+    await reset.context().close();
+  });
+}, 480_000);
+
+test("App shell CF-38 (decision 0107, 2d-1) a frame without the sandbox attribute is made only at a /kept/ address the worker holds: the worker answers its fixed page for a policy without sandbox, one with allow-same-origin, a stale token and an unknown one, and such a page shows the Space's tile; with the worker gone before opening, and in the iPhone app (no worker), no such frame is made and the Space shows its tile (its mark as kept, its name), saying it's there when the Mac is back", async () => {
+  await keptPagesFixture(async ({ host, open, api, stopHost }) => {
+    const space = await readingSpace(host, api, "CF-38 planner", "CF-38 notes", probePage("CF-38 planner"), spaceMark("#2f7d5b"));
+    // The iPhone app keeps it (it keeps everything), though until its own viewer it can't run it.
+    const app = await open(390, { native: true, phone: true, network: { fill: true }, hash: `#/spaces/${space.id}` });
+    await until(async () => await probed(app, anyFrame, "notes") === "CF-38 notes", "shown in the app", 20_000);
+    await until(async () => await keptHere(app, space) && (await storedPage(app, space.entry))?.mark?.parts === 1, "kept in the app, with its mark", 30_000);
+    const page = await keepingBrowser(open, `#/spaces/${space.id}`);
+    await until(() => keptHere(page, space), "kept in the browser", 30_000);
+    for (const each of [app, page]) await each.evaluate(watchFrames);
+    const safe = (await storedPage(page, space.entry))!.policy;
+    expect(safe).toBe(framePolicy);
+    stopHost();
+    await until(async () => await hostAwayNow(page) && await hostAwayNow(app), "the Host away", 20_000);
+    // The app: its tile, and no frame without the attribute.
+    await visit(app, ["#/main", `#/spaces/${space.id}`], 1_000);
+    const tile = (on: Page) => on.getByTestId("kept-tile").first();
+    await tile(app).waitFor({ timeout: 15_000 });
+    expect([await tile(app).innerText(), await unsandboxed(app)]).toEqual([expect.stringContaining(awayLine), []]);
+    expect(await tile(app).innerText()).toContain("CF-38 planner");
+    const art = tile(app).locator("img.kept-tile-art");
+    await until(async () => await art.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0 && image.src.startsWith("blob:")).catch(() => false), "the mark as kept");
+    await app.context().close();
+    // The worker's own answers (nothing else answers now): what it holds once, then its fixed page; its fixed page for each unsafe policy and an unknown token.
+    expect(await workerAnswers(page, "<p>held</p>", safe)).toEqual({ held: true, first: { body: "<p>held</p>", policy: safe }, again: fixed });
+    const unsafe = ["default-src 'none'; script-src 'unsafe-inline'", safe.replace("sandbox allow-scripts", "sandbox allow-scripts allow-same-origin")];
+    for (const policy of unsafe) expect([policy, await workerAnswers(page, "<p>unsafe</p>", policy)]).toEqual([policy, { held: true, first: fixed, again: fixed }]);
+    expect(await page.evaluate(async () => { const response = await fetch("/kept/frame/0123456789abcdef0123456789abcdef"); return { body: await response.text(), policy: response.headers.get("content-security-policy") }; })).toEqual(fixed);
+    // A kept policy without sandbox, and one with allow-same-origin (seeded): neither runs (the page doesn't hand it on, and the worker would answer its fixed
+    // page), so the Space shows its tile.
+    for (const policy of unsafe) {
+      await seedKept(page, space.entry, { policy });
+      await visit(page, ["#/main", `#/spaces/${space.id}`], 1_000);
+      await tile(page).waitFor({ timeout: 15_000 });
+      expect([policy, await tile(page).innerText(), await unsandboxed(page)]).toEqual([policy, expect.stringContaining(awayLine), []]);
+    }
+    // The page as kept runs again; then the worker gone before opening: no frame without the attribute, and the tile.
+    await seedKept(page, space.entry, { policy: safe });
+    await visit(page, ["#/main", `#/spaces/${space.id}`], 1_000);
+    await until(async () => await probed(page, keptFrame, "notes") === "CF-38 notes", "run from the copy", 15_000);
+    await page.evaluate(async () => { await (await navigator.serviceWorker.getRegistration("/"))?.unregister(); });
+    await visit(page, ["#/main"], 500);
+    await unsandboxed(page);
+    await visit(page, [`#/spaces/${space.id}`], 1_000);
+    await tile(page).waitFor({ timeout: 15_000 });
+    expect([await tile(page).innerText(), await unsandboxed(page), await page.locator(keptFrame).count()]).toEqual([expect.stringContaining(awayLine), [], 0]);
+    await page.context().close();
+  });
+}, 240_000);
+
+test("App shell CF-39 (decision 0107, 2d-1) without the Host, the Library's Space previews are tiles on every client: each with its mark (as kept with its page; a globe without one, or for one over 256 KB) and name, and the kept time for a Space kept here, or that it's there when the Mac is back; nothing runs in a preview; with the Host back the previews show again", async () => {
+  await keptPagesFixture(async ({ host, open, api, ids, stopHost, startHost }) => {
+    const trip = ids.spaces["Trip planner"]!;
+    // Two Spaces with marks: a small one, kept with the page; one over 256 KB, which isn't.
+    const marked = await readingSpace(host, api, "CF-39 marked", "CF-39 notes", probePage("CF-39 marked"), spaceMark("#b0462c"));
+    const large = await readingSpace(host, api, "CF-39 large mark", "CF-39 notes", probePage("CF-39 large mark"), spaceMark("#3a5fb0", 300 * 1024));
+    const browser = await keepingBrowser(open, `#/spaces/${trip}`), app = await open(390, { native: true, phone: true, network: { fill: true }, hash: `#/spaces/${trip}` });
+    for (const page of [browser, app]) {
+      await until(async () => { await background(page); return !!(await storedPage(page, "artifacts/trip-planner.html")); }, "a Space kept", 30_000);
+      for (const space of [marked, large]) await visit(page, [`#/spaces/${space.id}`], 1_000);
+      await until(async () => { await background(page); return (await storedPage(page, marked.entry))?.mark?.parts === 1 && (await storedPage(page, large.entry))?.mark?.parts === 0; },
+        "the small mark kept with its page, the large one not", 30_000);
+      await visit(page, ["#/library/spaces"], 1_500);
+      await page.locator(".library-space-frame").first().waitFor();
+      await until(async () => { await background(page); return keeps(await storedCopy(page), "/api/spaces"); }, "the Spaces list kept");
+    }
+    // Only the Space shown counts as kept here (filling may read in others: they're kept too, and say so).
+    stopHost();
+    for (const page of [browser, app]) {
+      await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+      await visit(page, ["#/main", "#/library/spaces"], 1_500);
+      for (const [name, id] of Object.entries(ids.spaces)) {
+        const tile = page.getByTestId(`library-space-${id}`).first().getByTestId("kept-tile");
+        await tile.waitFor({ timeout: 15_000 });
+        const kept = !!(await storedPage(page, `artifacts/${name.toLowerCase().replace(/ /g, "-")}.html`));
+        await until(async () => { const text = await tile.innerText(); return text.includes(name) && (kept ? /Kept on this (device|iPhone) · updated /.test(text) : text.includes(awayLine)); },
+          `${name}'s tile`, 10_000);
+        expect(await tile.locator("svg, img").count()).toBeGreaterThan(0);
+      }
+      expect((await page.getByTestId(`library-space-${trip}`).first().getByTestId("kept-tile").innerText())).toMatch(/Kept on this (device|iPhone) · updated /);
+      const preview = (space: KeptSpace) => page.getByTestId(`library-space-${space.id}`).first().getByTestId("kept-tile");
+      await until(async () => await preview(marked).locator("img.kept-tile-art").evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0
+        && image.src.startsWith("blob:")).catch(() => false), "the mark kept with its page", 10_000);
+      await until(async () => /Kept on this (device|iPhone) · updated /.test(await preview(large).innerText()), "the large mark's Space kept");
+      expect([await preview(large).locator("img").count(), await preview(large).locator("svg").count()]).toEqual([0, 1]);
+      expect(await page.locator(".library-space-thumb iframe").count()).toBe(0);
+    }
+    await startHost();
+    for (const page of [browser, app]) await until(async () => await page.locator(".library-space-thumb iframe").count() > 0, "the previews again", 30_000);
+    await browser.context().close();
+    await app.context().close();
+  });
+}, 240_000);
+
+test("App shell CF-40 (decision 0107, 2d-1) with OPENOX_KEPT_PAGES off and the full copy on, or the full copy off, nothing of a page is kept, as before: without the Host a Space's frame says it waits for the Host, every frame has the sandbox attribute, and nothing asks for a /kept/ address", async () => {
+  const runs: [string, (work: (fixture: Fixture) => Promise<void>) => Promise<void>][] = [
+    ["kept pages off", work => keptPagesFixture(work, { pages: false })],
+    ["the full copy off", async work => {
+      const prior = { pages: process.env.OPENOX_KEPT_PAGES, full: process.env.OPENOX_FULL_COPY };
+      process.env.OPENOX_KEPT_PAGES = "1";
+      delete process.env.OPENOX_FULL_COPY;
+      try { await offlineFixture(true, work); }
+      finally {
+        if (prior.pages === undefined) delete process.env.OPENOX_KEPT_PAGES; else process.env.OPENOX_KEPT_PAGES = prior.pages;
+        if (prior.full === undefined) delete process.env.OPENOX_FULL_COPY; else process.env.OPENOX_FULL_COPY = prior.full;
+      }
+    }]];
+  for (const [label, run] of runs) await run(async ({ host, origin, open, api, ids, stopHost }) => {
+    expect([label, ((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.keptPages]).toEqual([label, undefined]);
+    const space = await readingSpace(host, api, "CF-40 planner", "CF-40 notes");
+    expect([label, "readable" in (await (await api(`/api/spaces/${space.id}`)).json() as object)]).toEqual([label, false]);
+    expect((await (await fetch(`${origin}/kept/frame/x`)).text()).includes('<script type="module"')).toBe(true);
+    const page = await open(1280, { phone: true, answer: "yes", serviceWorkers: true, hash: `#/spaces/${space.id}` });
+    await page.addInitScript(watchFrames);
+    await page.reload();
+    const asked: string[] = [];
+    page.on("request", request => { if (new URL(request.url()).pathname.startsWith("/kept/")) asked.push(request.url()); });
+    await until(async () => await probed(page, anyFrame, "notes") === "CF-40 notes", "shown with the Host", 20_000);
+    await visit(page, [`#/library/spaces`], 1_500);
+    await page.locator(".library-space-frame").first().waitFor();
+    await visit(page, [`#/c/${ids.main}`, `#/spaces/${space.id}`], 1_000);
+    await Bun.sleep(4_000);
+    await background(page);
+    expect([label, await storedPage(page, space.entry), keeps(await storedCopy(page), space.slot)]).toEqual([label, null, false]);
+    stopHost();
+    await until(async () => await hostAwayNow(page) || await page.getByTestId("canvas-placeholder").count() > 0, "the Host away", 20_000);
+    await visit(page, ["#/main", `#/spaces/${space.id}`], 1_000);
+    await page.getByTestId("canvas-placeholder").waitFor({ timeout: 15_000 });
+    if (label === "kept pages off") expect(await page.getByTestId("canvas-surface").innerText()).toContain(awayLine);
+    await visit(page, ["#/library/spaces"], 1_500);
+    expect([label, await page.getByTestId("kept-tile").count(), await page.getByTestId("kept-line").count(), await unsandboxed(page), asked])
+      .toEqual([label, 0, 0, [], []]);
+    await page.context().close();
+  });
+}, 300_000);
+
+test("App shell CF-44 (decision 0107, 2d-1) over the files' cap, a Space page filling read in goes first: kept as never opened, it goes before the files opened here, and of two with room for one, the one read in last drops itself; neither is read in again as their Spaces are read again in the background; a page shown counts as opened then, also when it's read again for another version of the Host's bridge; a mark that would push out a page filling read in is left out for room, and kept once its Space is shown", async () => {
+  await keptPagesFixture(async ({ host, open, api, ids }) => {
+    // The fixture's Spaces out of the sidebar and tabs: filling reads in only this test's.
+    for (const id of Object.values(ids.spaces)) {
+      const { revision } = await (await api(`/api/spaces/${id}`)).json() as { revision: number };
+      expect((await api(`/api/spaces/${id}`, "PATCH", { expectedRevision: revision, placement: "hidden" })).status).toBe(200);
+    }
+    const shown = await readingSpace(host, api, "CF-44 shown", "CF-44 shown notes"), [one, two] = ["artifacts/cf44/one.md", "artifacts/cf44/two.md"] as const;
+    for (const path of [one, two]) await host.profile.writeFile(path, `# ${path}\n`);
+    const page = await keepingBrowser(open, "#/main"), reads = readsOf(page);
+    const key = (space: KeptSpace) => `page:${space.entry}`, pagesIn = (stored: { paths: string[] }) => stored.paths.filter(path => path.startsWith("page:")).sort();
+    /** How often, since `from`, this Space's page was read into the copy (`kept=1`). */
+    const readIn = (space: KeptSpace, from = 0) => reads.slice(from).filter(read => read.startsWith("/api/files/frame?")).map(read => new URL(read, "http://x").searchParams)
+      .filter(query => query.get("kept") === "1" && query.get("path") === space.entry).length;
+    // Filling reads in the Space never shown here: kept as never opened.
+    await until(async () => (await storedFiles(page))?.files[key(shown)]?.whole === true, "the Space filled in", 90_000);
+    const filled = (await storedFiles(page))!;
+    expect([filesOnly(filled.paths), pagesIn(filled), filled.files[key(shown)]!.opened]).toEqual([[], [key(shown)], 0]);
+    // Two files opened here.
+    for (const path of [one, two]) {
+      await viewFile(page, path);
+      await page.getByTestId("file-markdown").waitFor();
+      await closeFile(page);
+      await until(async () => (await storedFiles(page))?.files[path]?.whole === true, `${path} kept`);
+    }
+    // The Space shown, its page kept with another version of the Host's bridge: read again, and opened as it's kept again (not left as never opened).
+    const bridge = ((await (await api("/api/settings")).json()) as { pageBridge: string }).pageBridge;
+    await seedKept(page, shown.entry, { bridge: "0".repeat(64) });
+    await visit(page, [`#/spaces/${shown.id}`], 1_000);
+    await until(async () => (await storedPage(page, shown.entry))?.bridge === bridge, "the shown page read again", 30_000);
+    await visit(page, ["#/main"], 500);
+    const opened = (await storedFiles(page))!, again = opened.files[key(shown)]!;
+    expect([filesOnly(opened.paths), pagesIn(opened), again.kept > filled.files[key(shown)]!.kept, again.opened]).toEqual([[one, two], [key(shown)], true, again.kept]);
+    // A cap with room for these and one more page, not two, nor a page and its picture (each takes 64 KB stored, padded).
+    const room = opened.files[one]!.bytes + opened.files[two]!.bytes + 2 * again.bytes + 50_000;
+    await page.evaluate(room => sessionStorage.setItem("ox.offlineCopy.limits", JSON.stringify({ files: room })), room);
+    // A Space with a mark filled in: its page fits and stays, never opened; its picture would push the page out, so it's left out for room (0 bytes).
+    const first = await readingSpace(host, api, "CF-44 first", "CF-44 first notes", probePage("CF-44 first"), spaceMark("#6b4fb0"));
+    const revision = ((await (await api(`/api/spaces/${first.id}`)).json()) as { iconRevision: string }).iconRevision;
+    await until(async () => !!(await storedPage(page, first.entry))?.mark, "the Space with a mark filled in", 60_000);
+    const marked = (await storedFiles(page))!;
+    expect([(await storedPage(page, first.entry))!.mark, marked.files[key(first)]!.opened, filesOnly(marked.paths), pagesIn(marked)])
+      .toEqual([{ revision, type: "", size: 0, bytes: 0, parts: 0, room: true }, 0, [one, two], [key(first), key(shown)].sort()]);
+    // Another Space filled in after it, granted its data file: of the two pages filling read in, with room for one, the one read in last drops itself (the
+    // first and the files stay).
+    const later = await readingSpace(host, api, "CF-44 later", "CF-44 first notes", probePage("CF-44 later"), undefined, first);
+    await until(async () => readIn(later) > 0, "the later Space's page read in", 60_000);
+    await Bun.sleep(3_000);
+    const tie = (await storedFiles(page))!;
+    expect([readIn(later), filesOnly(tie.paths), pagesIn(tie)]).toEqual([1, [one, two], [key(first), key(shown)].sort()]);
+    // The data file written twice on another device: each time both Spaces are read again in the background, and neither page is read in again.
+    const from = reads.length;
+    for (const round of [1, 2]) {
+      const at = reads.length, snapshot = await (await api(first.slot)).json() as { sourceRevision: string };
+      expect((await api(`/api/spaces/${first.id}/data/notes/write`, "POST", { sourceRevision: snapshot.sourceRevision, requestId: crypto.randomUUID(),
+        data: { notes: `CF-44 written ${round}`, items: [] }, confirm: true })).status).toBe(200);
+      await until(async () => [first, later].every(space => reads.slice(at).includes(`/api/spaces/${space.id}`)), `both Spaces read again (${round})`, 30_000);
+      await Bun.sleep(2_000);
+    }
+    const since = reads.slice(from), times = (space: KeptSpace) => since.filter(read => read === `/api/spaces/${space.id}`).length, settled = (await storedFiles(page))!;
+    expect([times(first) >= 2, times(later) >= 2, readIn(first, from), readIn(later, from), filesOnly(settled.paths), pagesIn(settled)])
+      .toEqual([true, true, 0, 0, [one, two], [key(first), key(shown)].sort()]);
+    // The Space with the mark shown: opened here now, its picture is read and kept, and the file opened least recently goes for it.
+    const shownFrom = reads.length;
+    await visit(page, [`#/spaces/${first.id}`], 1_000);
+    await until(async () => (await storedPage(page, first.entry))?.mark?.parts === 1, "the picture kept once its Space is shown", 30_000);
+    const picture = (await storedPage(page, first.entry))!.mark!, last = (await storedFiles(page))!;
+    expect([picture.revision, picture.type, picture.bytes > 0, picture.room, readIn(first, shownFrom), filesOnly(last.paths), pagesIn(last)])
+      .toEqual([revision, "image/svg+xml", true, false, 0, [two], [key(first), key(shown)].sort()]);
+    await page.context().close();
+  });
+}, 240_000);
 
 // Decision 0105 (step 3, 3a): changes made without the Host go back as operations (OPENOX_OFFLINE_EDITS): to-dos and goals, here with a full copy.
 async function editsFixture(work: (fixture: Fixture) => Promise<void>) {

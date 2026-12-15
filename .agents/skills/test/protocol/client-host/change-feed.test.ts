@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChangeLog } from "../../../../../apps/linux/src/change-log";
+import { framePolicy, unavailablePage } from "../../../../../apps/linux/src/file-page";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 
@@ -408,6 +409,154 @@ test("Change feed CF-30h (decision 0107, 2c) POST /api/files/stat answers each p
       Object.defineProperty(host, "contentEpoch", { get: () => 7, configurable: true });
       expect((await api("/api/files/folder", "POST", { path: "artifacts/cf30h/new" })).status).toBe(409);
       expect((await stat(api, { paths: [kept] })).status).toBe(200);
+    });
+  } finally { for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+});
+
+// Decision 0107 (0105, step 2, 2d-1): Space pages kept with a full copy (OPENOX_KEPT_PAGES), the Host's part: a fixed page at every /kept/ address, the slots a
+// Space's page reads without a card, a data write naming each Space granted its data file, and the bridge's version and top-level mode.
+type Seeded = { id: string; revision: number; entry: string };
+/** The page any /kept/ address answers that a device's worker doesn't hold. */
+const keptPage = unavailablePage("kept");
+/** A Space whose page reads its slot `notes`, both its slots granted, the data file of the second (`gone`) then removed, so its reads are refused. */
+async function keptSpace(host: Host, origin: string, token: string, api: Fixture["api"], label: string): Promise<Seeded> {
+  const entry = `artifacts/cf33-${label}.html`, data = (slot: string) => `artifacts/cf33-${label}-${slot}.json`;
+  await host.profile.writeFile(entry, `<!doctype html><title>CF-33</title><p id="notes"></p><script>ox.space.data.read({purpose:"Show",slot:"notes"}).then(s=>{document.getElementById("notes").textContent=s.data.notes;});</script>`);
+  for (const slot of ["notes", "gone"]) await host.profile.writeFile(data(slot), JSON.stringify({ version: 1, revision: 0, data: { notes: `CF-33 ${label} ${slot}`, items: [] }, receipts: [], updatedAt: null, source: null }));
+  const created = await fetch(`${origin}/api/spaces`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
+    body: JSON.stringify({ name: `CF-33 ${label}`, entryPath: entry }) });
+  expect(created.status).toBe(201);
+  let space = (await created.json() as { space: Seeded }).space;
+  const entrySha256 = (await (await api(`/api/spaces/${space.id}/resources`)).json() as { entry: { sha256: string } }).entry.sha256;
+  const files = (await (await api(`/api/library?category=documents&q=${encodeURIComponent(`cf33-${label}-`)}`)).json() as { items: { id: string; path: string; sha256: string }[] }).items;
+  for (const slot of ["notes", "gone"]) {
+    const file = files.find(item => item.path === data(slot))!;
+    const granted = await api(`/api/spaces/${space.id}/data/${slot}`, "PUT", { expectedRevision: space.revision, fileId: file.id, sourceRevision: file.sha256, entrySha256, access: "readWrite", confirm: true });
+    expect(granted.status).toBe(200);
+    space = await granted.json() as Seeded;
+  }
+  await host.profile.removeFile(data("gone"));
+  return { ...space, entry };
+}
+const allow = (api: Fixture["api"], id: string, policy: "allow" | "ask" | "block" | null = "allow") => api("/api/permissions", "PUT", { scope: "action", id, policy });
+/** The page writes its slot (`notes`), as a Space's frame does: its opening, then the call. */
+async function pageWrite(api: Fixture["api"], space: Seeded, notes: string) {
+  const opening = /source:"([a-f0-9-]{36})"/.exec(await (await api(`/api/files/frame?path=${encodeURIComponent(space.entry)}`)).text())?.[1];
+  expect(opening).toBeDefined();
+  const snapshot = await (await api(`/api/spaces/${space.id}/data/notes/read`)).json() as { sourceRevision: string };
+  const answer = await api("/api/canvas/call", "POST", { session: `cf33-${crypto.randomUUID()}`, path: space.entry, source: opening, function: "ox.space.data.write",
+    arguments: { purpose: "Write the notes", slot: "notes", sourceRevision: snapshot.sourceRevision, requestId: crypto.randomUUID(), data: { notes, items: [] } } });
+  expect(answer.status).toBe(200);
+  const outcome = JSON.parse((await answer.text()).trim().split("\n").at(-1)!) as { ok?: boolean; value?: { inputApplied: boolean } };
+  expect([outcome.ok, outcome.value?.inputApplied]).toEqual([true, true]);
+}
+test("Change feed CF-33 (decision 0107, 2d-1) with OPENOX_KEPT_PAGES every /kept/ address answers the fixed page under the frame policy, never the workspace's page; a Space lists only the slots its page reads without a card; a data write from its page, and a change to a permission that decides what pages read without a card, is a library change (naming the Space for its own, and each other Space granted the data file written); every frame's answer says its bridge's version, as the settings do, and has the top-level mode, and a copy's (kept=1) carries no opening. Off, all as before", async () => {
+  const gates = ["OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_OFFLINE_COPY", "OPENOX_FULL_COPY", "OPENOX_KEPT_PAGES"], prior = gates.map(key => [key, process.env[key]] as const);
+  const page = (origin: string, path: string) => fetch(`${origin}${path}`).then(async response => ({ status: response.status, policy: response.headers.get("content-security-policy"),
+    body: await response.text() }));
+  const frame = (api: Fixture["api"], space: Seeded, kept = false) => api(`/api/files/frame?path=${encodeURIComponent(space.entry)}${kept ? "&kept=1" : ""}`)
+    .then(async response => ({ bridge: response.headers.get("x-openox-bridge"), policy: response.headers.get("content-security-policy"), body: await response.text() }));
+  const readable = async (api: Fixture["api"], space: Seeded) => (await (await api(`/api/spaces/${space.id}`)).json() as { readable?: string[] }).readable;
+  try {
+    for (const key of gates) process.env[key] = "1";
+    delete process.env.OPENOX_KEPT_PAGES;
+    await fixture(true, async ({ host, origin, token, api, stream }) => {
+      const settings = (await (await api("/api/settings")).json()) as { features: Record<string, unknown>; pageBridge?: unknown };
+      expect([settings.features.keptPages, settings.pageBridge]).toEqual([undefined, undefined]);
+      // As today: an address the app doesn't know is the workspace's page.
+      for (const path of ["/kept/frame/x", "/kept/other"]) {
+        const answer = await page(origin, path);
+        expect([path, answer.status, answer.body.includes('<script type="module"'), answer.policy?.includes("default-src 'self'")]).toEqual([path, 200, true, true]);
+      }
+      const space = await keptSpace(host, origin, token, api, "off");
+      for (const id of [`ox.space.bridge:${space.id}`, "ox.space.data.read", "ox.space.data.write"]) expect((await allow(api, id)).status).toBe(200);
+      expect(await readable(api, space)).toBeUndefined();
+      const live = await frame(api, space), kept = await frame(api, space, true);
+      expect([live.bridge, live.body.includes("oxKept"), /source:"[a-f0-9-]{36}"/.test(kept.body)]).toEqual([null, false, true]);
+      const opened = await stream();
+      await opened.ready();
+      await pageWrite(api, space, "CF-33 written with the gate off");
+      await opened.until(sent => sent.some(item => item.event === "library"), "the library change");
+      // A permission change is no Library change.
+      const services = opened.sent.filter(item => item.event === "services").length;
+      expect((await allow(api, `ox.space.bridge:${space.id}`, "ask")).status).toBe(200);
+      await opened.until(sent => sent.filter(item => item.event === "services").length > services, "the permission's change");
+      expect(opened.sent.filter(item => item.event === "library").map(item => item.data)).toEqual([{ type: "library" }]);
+    });
+    process.env.OPENOX_KEPT_PAGES = "1";
+    await fixture(true, async ({ host, origin, token, api, stream }) => {
+      const settings = (await (await api("/api/settings")).json()) as { features: Record<string, unknown>; pageBridge: string };
+      expect([settings.features.keptPages, typeof settings.pageBridge === "string" && /^[a-f0-9]{64}$/.test(settings.pageBridge)]).toEqual([true, true]);
+      // Any /kept/ address, with a name or without, answers the fixed page under the frame policy, whoever asks.
+      for (const path of ["/kept/frame/x", "/kept/other", "/kept/frame/x.html", "/kept/"]) expect([path, await page(origin, path)]).toEqual([path, { status: 200, policy: framePolicy, body: keptPage }]);
+      expect(keptPage.includes('<script type="module"')).toBe(false);
+      const space = await keptSpace(host, origin, token, api, "on"), other = await keptSpace(host, origin, token, api, "asking");
+      // Nothing allowed yet: each read would ask.
+      expect(await readable(api, space)).toEqual([]);
+      for (const id of [`ox.space.bridge:${space.id}`, "ox.space.data.read", "ox.space.data.write"]) expect((await allow(api, id)).status).toBe(200);
+      // The slot with a current grant; not the one whose reads are refused (its data file gone), nor another Space's whose bridge still asks.
+      expect([await readable(api, space), await readable(api, other)]).toEqual([["notes"], []]);
+      // Data reads asking, or blocked: none.
+      for (const policy of ["ask", "block"] as const) {
+        expect((await allow(api, "ox.space.data.read", policy)).status).toBe(200);
+        expect([policy, await readable(api, space)]).toEqual([policy, []]);
+      }
+      expect((await allow(api, "ox.space.data.read")).status).toBe(200);
+      // The Space's bridge blocked: none.
+      expect((await allow(api, `ox.space.bridge:${space.id}`, "block")).status).toBe(200);
+      expect(await readable(api, space)).toEqual([]);
+      expect((await allow(api, `ox.space.bridge:${space.id}`)).status).toBe(200);
+      // A second Space on the same page makes the page's data reads ambiguous (the Host refuses them): none, for either.
+      const twin = await fetch(`${origin}/api/spaces`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
+        body: JSON.stringify({ name: "CF-33 twin", entryPath: space.entry }) });
+      expect(twin.status).toBe(201);
+      const second = (await twin.json() as { space: Seeded }).space;
+      expect((await allow(api, `ox.space.bridge:${second.id}`)).status).toBe(200);
+      expect([await readable(api, space), await readable(api, { ...second, entry: space.entry })]).toEqual([[], []]);
+      expect((await api(`/api/spaces/${second.id}`, "DELETE", { expectedRevision: second.revision })).status).toBe(200);
+      expect(await readable(api, space)).toEqual(["notes"]);
+      // Every frame's answer says its bridge's version (as the settings do) and has the top-level mode; the copy's has no opening, the live frame's has one.
+      const live = await frame(api, space), kept = await frame(api, space, true);
+      expect([live.bridge, kept.bridge, live.policy, kept.policy]).toEqual([settings.pageBridge, settings.pageBridge, framePolicy, framePolicy]);
+      expect([live.body.includes("oxKept"), kept.body.includes("oxKept"), /source:"[a-f0-9-]{36}"/.test(live.body), kept.body.includes("source:null")]).toEqual([true, true, true, true]);
+      expect(/source:"[a-f0-9-]{36}"/.test(kept.body)).toBe(false);
+      // A data write from its page: a library change naming the Space, and one naming each other Space granted a slot on the same data file (here one with
+      // its own page), each numbered under its own key; a library change from anything else names none.
+      await host.profile.writeFile("artifacts/cf33-sharing.html", "<!doctype html><title>CF-33 sharing</title>");
+      const made = await fetch(`${origin}/api/spaces`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
+        body: JSON.stringify({ name: "CF-33 sharing", entryPath: "artifacts/cf33-sharing.html" }) });
+      expect(made.status).toBe(201);
+      const sharing = (await made.json() as { space: Seeded }).space;
+      const sharingCode = (await (await api(`/api/spaces/${sharing.id}/resources`)).json() as { entry: { sha256: string } }).entry.sha256;
+      const notesFile = (await (await api(`/api/library?category=documents&q=${encodeURIComponent("cf33-on-notes")}`)).json() as { items: { id: string; path: string; sha256: string }[] })
+        .items.find(item => item.path === "artifacts/cf33-on-notes.json")!;
+      expect((await api(`/api/spaces/${sharing.id}/data/notes`, "PUT", { expectedRevision: sharing.revision, fileId: notesFile.id, sourceRevision: notesFile.sha256,
+        entrySha256: sharingCode, access: "read", confirm: true })).status).toBe(200);
+      const opened = await stream(), start = (await opened.ready()).feed as { log: string; seq: number };
+      await pageWrite(api, space, "CF-33 written from the page");
+      await opened.until(sent => numbered(sent).filter(item => item.event === "library").length === 2, "the data write's changes");
+      expect(opened.sent.filter(item => item.event === "library").map(item => item.data)).toEqual([{ type: "library", space: space.id }, { type: "library", space: sharing.id }]);
+      expect((await api(`/api/files/content?path=${encodeURIComponent("artifacts/cf33-other.md")}`, "PUT", "CF-33: another file")).status).toBe(201);
+      await opened.until(sent => sent.filter(item => item.event === "library").length === 3, "the file's change");
+      expect(opened.sent.filter(item => item.event === "library").at(-1)!.data).toEqual({ type: "library" });
+      const changes = await (await api(`/api/changes?since=${start.log}.${start.seq}`)).json() as { changed: [string, number][] };
+      expect(changes.changed.map(([key]) => key).filter(key => key.startsWith("library"))).toEqual([`library:${space.id}`, `library:${sharing.id}`, "library"]);
+      // A permission that decides what pages read without a card: the Space's bridge, a library change naming it; Space data reads, the default and the
+      // Host's own source, one naming none; another permission, none.
+      const libraries = () => opened.sent.filter(item => item.event === "library").map(item => item.data);
+      const after = async (id: string, scope: "action" | "default" | "source", policy: "allow" | "ask" | null, what: string) => {
+        const services = opened.sent.filter(item => item.event === "services").length;
+        expect((await api("/api/permissions", "PUT", { scope, id, policy })).status).toBe(200);
+        await opened.until(sent => sent.filter(item => item.event === "services").length > services, what);
+        await Bun.sleep(200);
+      };
+      const before = libraries().length;
+      await after(`ox.space.bridge:${space.id}`, "action", "ask", "the bridge's change");
+      await after("ox.space.data.read", "action", "ask", "the data reads' change");
+      await after("", "default", "allow", "the default's change");
+      await after("ox", "source", "ask", "the source's change");
+      await after("ox.web.search", "action", "ask", "another permission's change");
+      expect(libraries().slice(before)).toEqual([{ type: "library", space: space.id }, { type: "library" }, { type: "library" }, { type: "library" }]);
     });
   } finally { for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
 });

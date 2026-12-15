@@ -3,8 +3,10 @@ import type { LibraryCategory, LibraryItem, Space } from "@openox/agent/linux";
 import { api, APIError, ask, clearInfoToasts, deferRefreshWhileDialogOpen, failed, formDialog, getContentEpoch, menu, relativeTime, returnFocus, sheet, toast, type MenuItem } from "./client";
 import { keepFocus, type PageHost } from "./capabilities";
 import { h, icon, type IconName } from "./dom";
-import { fileEmbed, fileIcon, fileURL, openFile } from "./file-viewer";
+import { fileEmbed, fileIcon, fileURL, hostAwayNow, hostLine, openFile, watchHostAway } from "./file-viewer";
 import { hostText, t, type StringKey } from "./i18n";
+import { keptPagesOffered } from "./offline-copy";
+import { previewTile } from "./kept-pages";
 import { manageSpace } from "./space-settings";
 import { spaceIcon } from "./space-icon";
 import { fileRemovalInput, fileRemovalLimits, largeFileRemovalLimits, sameRemovalScope, type FileRemovalLimits, type FileRemovalReceipt, type FileRemovalRequest, type FileRemovalScope, type FileRemovalTarget } from "../../../packages/agent/src/profile/file-removal";
@@ -36,7 +38,9 @@ const spaceWhen = (modified: number | null) => {
 const previewScale = new ResizeObserver(entries => { for (const entry of entries) (entry.target as HTMLElement).style.setProperty("--preview-scale", String(entry.contentRect.width / 800)); });
 function spacePreview(row: Space) {
   const thumb = h("div", { className: "library-space-thumb", "aria-hidden": "true" });
-  if (row.entryPath && !row.missing) thumb.append(h("iframe", { className: "library-space-frame", sandbox: "", tabindex: "-1", loading: "lazy", referrerpolicy: "no-referrer", title: "",
+  // Decision 0107 (0105, step 2, 2d-1): without the Host a preview runs nothing: its Space's tile, with when its page was kept here.
+  if (keptPagesOffered() && hostAwayNow()) thumb.append(previewTile(row, hostLine()));
+  else if (row.entryPath && !row.missing) thumb.append(h("iframe", { className: "library-space-frame", sandbox: "", tabindex: "-1", loading: "lazy", referrerpolicy: "no-referrer", title: "",
     src: `/api/files/frame?path=${encodeURIComponent(row.entryPath)}${row.modified ? `&v=${row.modified}` : ""}` }));
   else thumb.append(row.missing ? icon("warning", 36) : spaceIcon(row, 56, 36));
   previewScale.observe(thumb);
@@ -486,6 +490,8 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
     : section === "system" ? [] : [unavailable]), status, list, continuation);
   context.main.replaceChildren(page);
   active = { context, lifetime: new AbortController(), refresh: () => void load(), busy: () => saving || issue };
+  // Decision 0107 (2d-1): Space previews follow the Host going and coming back (a tile without it).
+  if (section === "spaces") active.lifetime.signal.addEventListener("abort", watchHostAway(() => { if (here() && loaded && keptPagesOffered()) draw(); }), { once: true });
   const failure = (error: unknown, action = false) => { issue = true; status.replaceChildren(
     h("p", { className: "form-error", role: "alert", "data-testid": action ? "library-action-error" : "library-read-error" }, describe(error)),
     h("button", { type: "button", className: "button secondary", "data-testid": "library-retry", onclick: () => void load() }, t("museRetry"))); draw();

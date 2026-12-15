@@ -240,6 +240,8 @@ export const alwaysOnEnabled = () => appShellEnabled() && process.env.OPENOX_ALW
 export const offlineCopyEnabled = () => appShellEnabled() && process.env.OPENOX_OFFLINE_COPY === "1";
 /** Decision 0107 (0105, step 2, 2b-2): a device's copy keeps everything a person can open, but what carries a credential. */
 export const fullCopyEnabled = () => offlineCopyEnabled() && process.env.OPENOX_FULL_COPY === "1";
+/** Decision 0107 (0105, step 2, 2d-1): a full copy keeps Space pages and the slots their pages read without asking, and a browser runs them from it without the Host. */
+export const keptPagesEnabled = () => fullCopyEnabled() && process.env.OPENOX_KEPT_PAGES === "1";
 /** Decision 0105 (step 3, 3a): changes made on a device without the Host go back as operations: to-dos and goals, each field's latest change winning. */
 export const offlineEditsEnabled = () => offlineCopyEnabled() && process.env.OPENOX_OFFLINE_EDITS === "1";
 /** Decision 0105, step 1: opening fast. The Host compresses its files and JSON replies for a device that accepts it, and the page's chat view leaves out

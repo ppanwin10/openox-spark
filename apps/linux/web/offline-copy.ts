@@ -26,8 +26,15 @@ type Index = { version: 3; savedAt: number; entries: [string, Meta][]; avatar?: 
 type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
 type Box = Sealed & { at: number; bytes?: number };
 /** Decision 0107 (0105, step 2, 2c): a file a full copy keeps: its size and the Host's time for it (as the Host gave them before it was read), its type, when it
- * was kept and last opened here, what its parts take stored, and their ids (each part sealed on its own, in the `parts` store). */
-type CopiedFile = { size: number; modified: number; type: string; kept: number; opened: number; bytes: number; parts: string[] };
+ * was kept and last opened here, what its parts take stored, and their ids (each part sealed on its own, in the `parts` store). Decision 0107 (2d-1): a
+ * Space's page is kept as one (`page:` and its entry's path; its time is the Space's), with its Space, the policy it runs under, its bridge's version and the
+ * Space's mark (its revision, and the picture as parts of its own; none when it has none or it's too large: the tile shows a globe). */
+type Mark = { revision: string; type: string; size: number; bytes: number; parts: string[]; room?: true };
+type CopiedFile = { size: number; modified: number; type: string; kept: number; opened: number; bytes: number; parts: string[];
+  page?: { space: string; policy: string; bridge: string; mark?: Mark } };
+/** A kept file's parts and what it takes stored, its page's mark with it. */
+const partsOf = (file: CopiedFile) => [...file.parts, ...file.page?.mark?.parts ?? []];
+const storedSize = (file: CopiedFile) => file.bytes + (file.page?.mark?.bytes ?? 0);
 /** The list of kept files, sealed, beside the index ("files" in `data`), with when it was written: nothing about a file is stored in the clear, its size and
  * time included. */
 type FileList = { version: 1; at: number; files: [string, CopiedFile][] };
@@ -50,6 +57,10 @@ const fullOnly = [/^\/api\/review(?:\?summary=1)?$/, /^\/api\/review\/[^/?#]+$/,
 const neverKept = [/^\/api\/(?:devices|passwords|secrets|data-controls|browser-data)(?:[/?#]|$)/, /^\/api\/settings\/(?:providers|connections)(?:[/?#]|$)/,
   /^\/api\/connectors\/requests(?:[/?#]|$)/, /^\/api\/conversations\/\d+\/changes(?:[/?#]|$)/];
 const chatView = /^\/api\/conversations\/\d+$/;
+/** Decision 0107 (0105, step 2, 2d-1): with kept Space pages, a full copy also keeps the slots a Space's page reads without asking (the Host lists them with the
+ * Space), as the owner's route reads them, and the page's own answers to `ox.space.source.read` (`answer:`, by the page and its arguments). */
+const slotRead = /^\/api\/spaces\/([A-Za-z0-9-]{1,64})\/data\/([a-z][a-z0-9_-]{0,39})\/read$/, spaceRead = /^\/api\/spaces\/([A-Za-z0-9-]{1,64})$/, answers = /^answer:/;
+const pageData = (path: string) => slotRead.test(path) || answers.test(path);
 /** Small reads a start needs (and the Main chat's id, which pruning keeps): held in memory, never only in storage. */
 const held = /^\/api\/(?:session|settings|conversations\/main)$/;
 const base = { chats: 20, messages: 200, others: 40, bytes: 200 * 1024 * 1024, avatar: 512 * 1024, every: 30_000,
@@ -123,6 +134,18 @@ const filesAsked = new Set<string>(), filesWanted = new Set<string>();
 let fileHooks: { may(): Promise<boolean>; own(): boolean; connected(): boolean } | undefined;
 let filesTimer: ReturnType<typeof setTimeout> | undefined, wantedTimer: ReturnType<typeof setTimeout> | undefined, checkTimer: ReturnType<typeof setTimeout> | undefined,
   nextCheck: ReturnType<typeof setTimeout> | undefined, checking = false, checkAgain = false;
+/** Decision 0107 (2d-1): whether the Host keeps Space pages with a full copy (unknown until its settings are read), the Spaces the page knows (to find the
+ * Space a page shown in a chat is), the Spaces whose page is wanted now (`true`: shown here, so its slots are read again too), those being read in now, pages
+ * too large for this device at a version, and the version of the Host's page bridge (its settings say it). A plain mark (not what's kept) says pages may be
+ * kept here. */
+let pagesOffered: boolean | undefined, spacesKnown: () => { id: string; entryPath: string | null }[] = () => [];
+const pagesWanted = new Map<string, boolean>(), pagesSyncing = new Set<string>(), pagesRefused = new Map<string, string>();
+/** Pages read in by filling that the files' cap dropped as they were kept, by version: not read in again until shown, or their version moves. */
+const pagesDropped = new Map<string, string>();
+/** Each Space's slots its page reads without asking, as its latest read here says: only those are kept. */
+const slotsOf = new Map<string, Set<string>>();
+let pagesTimer: ReturnType<typeof setTimeout> | undefined, pagesRunning = false, lastBridge: string | undefined;
+const pagesMark = "ox.keptPages";
 /** `recorded`: something was read from the Host since this page started (a copy only read back is not). */
 let offline = false, dirty = false, recorded = false, timer: ReturnType<typeof setTimeout> | undefined, lastSave = 0;
 /** Counts wipes: a save that began before one is undone, not kept. */
@@ -219,7 +242,7 @@ function record(path: string, body: unknown, at?: ChangeNumber, background = fal
   if (own && typeof own.log === "string" && Number.isSafeInteger(own.seq)) { if (own.log !== numbersLog) switchLog(own.log); at = own; }
   else if (at && numbersLog === undefined) numbersLog = at.log;
   // Only what 0081 doesn't keep counts as a full copy's (the to-dos summary is 0081's).
-  const kept0081 = allowed.some(pattern => pattern.test(path)), fullRead = !kept0081 && fullOnly.some(pattern => pattern.test(path));
+  const kept0081 = allowed.some(pattern => pattern.test(path)), fullRead = !kept0081 && (fullOnly.some(pattern => pattern.test(path)) || pagesOffered === true && slotKept(path));
   if (!kept0081 && !(full && fullRead)) return;
   // A temporary chat's run card is kept nowhere, like its chat (a card read before its chat's view goes at the next write, without the chat).
   const card = /^(\/api\/conversations\/\d+)\/commands$/.exec(path)?.[1];
@@ -253,6 +276,11 @@ function record(path: string, body: unknown, at?: ChangeNumber, background = fal
   if (gate) schedule();
   // A chat, a suggestion or a watch that wasn't there is read in too (2b-3b).
   if (fillReady && /^\/api\/(?:conversations|review|watches)$/.test(path)) rereadSoon();
+  // Decision 0107 (2d-1): a Space read with the slots its page reads: its page is kept here, or kept current; another version of the Host's page bridge makes
+  // kept pages again.
+  const viewed = spaceRead.exec(path)?.[1];
+  if (viewed) noteSpace(viewed, body, background);
+  if (path === "/api/settings") noteBridge(body);
 }
 /** A chat's own last activity (or when it began), from its view. */
 function activityOf(body: unknown) {
@@ -311,6 +339,8 @@ function trimmed(): [string, Entry][] {
   const drop = (path: string) => { entries.delete(path); changed.delete(path); };
   // No longer a full copy (the gate off): what only its rules kept goes; what's read again is kept by 0081's.
   if (!full) for (const [path, entry] of [...entries]) if (entry.full) drop(path);
+  // Decision 0107 (2d-1): no longer keeping Space pages, what their pages read goes.
+  if (pagesOffered === false) for (const path of [...entries.keys()]) if (pageData(path)) drop(path);
   const chats = [...entries].filter(([path]) => chatView.test(path)).sort((a, b) => b[1].at - a[1].at);
   for (const [path] of chats.slice(most)) drop(path);
   // Pages read further (a Feed's next page, a Library sorted another way) add up: the 40 read last stay, and what a start needs always does.
@@ -483,6 +513,10 @@ function covered(key: string): RegExp[] {
   const [kind, id] = key.split(":");
   if (kind === "conversation" && /^\d{1,15}$/.test(id ?? "")) return [new RegExp(`^/api/conversations/${id}$`), /^\/api\/conversations(?:\/main)?$/, /^\/api\/settings\/usage(?:\?|$)/];
   if (kind === "commands" && /^\d{1,15}$/.test(id ?? "")) return [new RegExp(`^/api/conversations/${id}/commands$`)];
+  // Decision 0107 (2d-1): a Space's data written (one change for each Space granted its data file): that Space's reads, and the Library's lists and folders
+  // (its data file changed); no other Space's.
+  if (kind === "library" && /^[A-Za-z0-9-]{1,64}$/.test(id ?? "")) return [/^\/api\/library(?:[?/]|$)/, /^\/api\/spaces(?:\?|$)/, /^\/api\/spaces\/navigation$/,
+    new RegExp(`^/api/spaces/${id}(?:/|$)`), /^\/api\/files\?path=/];
   return id === undefined ? covers[kind ?? ""] ?? [] : [];
 }
 function mark(path: string, seq: number) { old.set(path, { seq: Math.max(old.get(path)?.seq ?? 0, seq), at: Date.now() }); }
@@ -521,7 +555,8 @@ export async function copyCatchUp(feed: ChangeNumber, changes: (since: ChangeNum
   // Numbers ahead of the log (a Host folder put back from before them) say nothing: every read is read again, and numbered anew.
   else if (answer && since && since.seq > answer.seq) dropNumbers();
   const byDifference = !!answer?.changed && since?.log === answer.log && since.seq <= answer.seq;
-  for (const [path, entry] of entries) if (entry.n === undefined || answer && !byDifference) mark(path, answer?.seq ?? 0);
+  // The page's own answers kept with Space pages (2d-1) aren't read from the Host: only the page asks for them again.
+  for (const [path, entry] of entries) if (!answers.test(path) && (entry.n === undefined || answer && !byDifference)) mark(path, answer?.seq ?? 0);
   if (byDifference) {
     for (const [key, seq] of answer!.changed!) copyChanged(key, seq, answer!.log);
     let moved = false;
@@ -531,9 +566,11 @@ export async function copyCatchUp(feed: ChangeNumber, changes: (since: ChangeNum
   // What wasn't read here yet is read in once what changed has been (2b-3b).
   fillReady = true;
   rereadSoon();
+  // Space pages that waited for the Host (2d-1).
+  if (pagesWanted.size) schedulePages();
 }
 /** The Host answers again (or the copy stopped showing in its place): old reads are read again, and what wasn't read yet is read in. */
-export function resumeCopyRereads() { if (old.size || fillReady) rereadSoon(); }
+export function resumeCopyRereads() { if (old.size || fillReady) rereadSoon(); if (pagesWanted.size) schedulePages(); }
 /** Decision 0105 (2b-3b): what a full copy reads in that wasn't read here (`list`, in order), and whether this device fills now (`may`). */
 export function fillCopy(list: () => string[], may: () => Promise<boolean>) { filling = { list, may }; }
 /** Decision 0107 (2b-4): the Host answered without a read (a stream up, a change heard): the copy's reach time moves on, written at least each hour. */
@@ -882,6 +919,14 @@ function forgetAll(stop: boolean) {
   filesWanted.clear();
   for (const waiting of [filesTimer, wantedTimer, checkTimer]) clearTimeout(waiting);
   filesTimer = wantedTimer = checkTimer = undefined;
+  // And the Space pages waiting to be kept; what's shown from then on is kept again (2d-1).
+  pagesWanted.clear();
+  pagesRefused.clear();
+  pagesDropped.clear();
+  slotsOf.clear();
+  clearTimeout(pagesTimer);
+  pagesTimer = undefined;
+  localStorage.removeItem(pagesMark);
   // Off stays off (nothing is held then either).
   if (stop && gate) gate = undefined;
   // Decision 0105 (step 3, 3a): the changes made without the Host go with it.
@@ -1000,7 +1045,8 @@ async function storedFiles(db: IDBDatabase, key: CryptoKey) {
 /** A wipe since `at` (this page's, or another tab's it may not have heard of yet). */
 const wipedSince = (at: number) => { try { return ((JSON.parse(localStorage.getItem(wiped) ?? "{}") as { at?: number }).at ?? 0) >= at; } catch { return false; } };
 /** Changes the kept files' list as stored, in turn with other tabs: `change` edits it (false: nothing to write), `added` are the parts of what it adds, and the
- * parts of files it drops or replaces go; then, over the files' cap, the least recently opened go first. Nothing is written after a wipe since `since`. */
+ * parts of files it drops or replaces go; then, over the files' cap, the least recently opened go first (of those opened as long ago, such as pages filling read
+ * in, the one kept last, so a page that doesn't fit drops itself rather than another). Nothing is written after a wipe since `since`. */
 async function changeFiles(change: (list: Map<string, CopiedFile>) => boolean, { added = new Map<string, Sealed>(), since = Date.now(), run = generation } = {}) {
   const locked = <T>(work: () => Promise<T>) => navigator.locks ? navigator.locks.request("ox.offlineCopy.files", work) as Promise<T> : work();
   // Nothing after a wipe since this was asked for (here or in another tab), and no file added once this page keeps none (it said no, or the gate went off).
@@ -1008,11 +1054,15 @@ async function changeFiles(change: (list: Map<string, CopiedFile>) => boolean, {
   const written = await locked(() => withDatabase(async db => {
     const key = await cryptoKey(db, true);
     if (!key || !current()) return false;
-    const list = await storedFiles(db, key), before = new Set([...list.values()].flatMap(file => file.parts));
+    const list = await storedFiles(db, key), before = new Set([...list.values()].flatMap(partsOf));
     if (!change(list)) return false;
-    let total = [...list.values()].reduce((sum, file) => sum + file.bytes, 0);
-    for (const [path, file] of [...list].sort((a, b) => a[1].opened - b[1].opened)) { if (total <= limits().files) break; list.delete(path); total -= file.bytes; }
-    const kept = new Set([...list.values()].flatMap(file => file.parts));
+    let total = [...list.values()].reduce((sum, file) => sum + storedSize(file), 0);
+    for (const [path, file] of [...list].sort((a, b) => a[1].opened - b[1].opened || b[1].kept - a[1].kept)) {
+      if (total <= limits().files) break;
+      list.delete(path);
+      total -= storedSize(file);
+    }
+    const kept = new Set([...list.values()].flatMap(partsOf));
     const box = list.size ? await seal(key, JSON.stringify({ version: 1, at: Date.now(), files: [...list] } satisfies FileList)) : undefined;
     // Sealing waits: a wipe meanwhile means nothing is written.
     if (!current()) return false;
@@ -1090,10 +1140,21 @@ function wantLater() {
 /** Reads a file from the Host into the copy: sealed in parts as it comes, then stored with the list in one write. Its time is the one the Host gave before it
  * was read, so a change meanwhile shows at the next check, and it's read again. */
 async function readFile(path: string, found: { size: number; modified: number }, run: number) {
-  const since = Date.now(), { part, fileMost } = limits(), key = await withDatabase(db => cryptoKey(db, true));
+  const since = Date.now(), { fileMost } = limits(), key = await withDatabase(db => cryptoKey(db, true));
   const response = key && run === generation ? await fetch(fileAddress(path), { credentials: "same-origin" }) : undefined;
   if (!key || !response?.ok || !response.body || run !== generation) { await response?.body?.cancel().catch(() => {}); return; }
-  const parts = new Map<string, Sealed>(), reader = response.body.getReader();
+  const sealed = await sealStream(response.body, key, run, size => size <= fileMost);
+  if (!sealed) return;
+  const type = response.headers.get("content-type") ?? "", now = Date.now();
+  await changeFiles(list => {
+    list.set(path, { size: sealed.size, modified: found.modified, type, kept: now, opened: list.get(path)?.opened ?? now, bytes: sealed.bytes, parts: [...sealed.parts.keys()] });
+    return true;
+  }, { added: sealed.parts, since, run });
+}
+/** A body sealed in parts as it comes, padded as a whole (its size is kept beside it; the parts' room past it is zeros), so what's stored shows only its order
+ * of size; undefined when it's given up: a wipe meanwhile, or `allowed` saying no to its size so far. */
+async function sealStream(body: NonNullable<Response["body"]>, key: CryptoKey, run: number, allowed: (size: number) => boolean | Promise<boolean>) {
+  const { part } = limits(), parts = new Map<string, Sealed>(), reader = body.getReader();
   const sealPart = async (bytes: Uint8Array<ArrayBuffer>) => {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     parts.set(crypto.randomUUID(), { iv, data: await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes) });
@@ -1103,7 +1164,7 @@ async function readFile(path: string, found: { size: number; modified: number },
     const { value, done } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > fileMost || run !== generation) { await reader.cancel().catch(() => {}); return; }
+    if (run !== generation || !await allowed(size)) { await reader.cancel().catch(() => {}); return undefined; }
     for (let offset = 0; offset < value.byteLength;) {
       const take = Math.min(part - filled, value.byteLength - offset);
       buffer.set(value.subarray(offset, offset + take), filled);
@@ -1112,7 +1173,6 @@ async function readFile(path: string, found: { size: number; modified: number },
       if (filled === part) { await sealPart(buffer); buffer = new Uint8Array(part); filled = 0; }
     }
   }
-  // The file padded as a whole (the list keeps its size; the parts' room past it is zeros), so what's stored shows only its order of size.
   for (let pad = padded(size) - size; pad > 0;) {
     const take = Math.min(part - filled, pad);
     filled += take;
@@ -1120,11 +1180,7 @@ async function readFile(path: string, found: { size: number; modified: number },
     if (filled === part) { await sealPart(buffer); buffer = new Uint8Array(part); filled = 0; }
   }
   if (filled) await sealPart(buffer.slice(0, filled));
-  const type = response.headers.get("content-type") ?? "", bytes = [...parts.values()].reduce((sum, sealed) => sum + sealed.data.byteLength, 0), now = Date.now();
-  await changeFiles(list => {
-    list.set(path, { size, modified: found.modified, type, kept: now, opened: list.get(path)?.opened ?? now, bytes, parts: [...parts.keys()] });
-    return true;
-  }, { added: parts, since, run });
+  return { parts, size, bytes: [...parts.values()].reduce((sum, sealed) => sum + sealed.data.byteLength, 0) };
 }
 /** Padmé: a length rounded up so it shows only its order of size (at most 12% more), and never under 64 KB. */
 function padded(length: number) {
@@ -1151,12 +1207,15 @@ async function checkFiles() {
   const run = generation;
   try {
     const list = await withDatabase(async db => { const key = await cryptoKey(db, false); return key ? await storedFiles(db, key) : new Map<string, CopiedFile>(); });
-    const found = list.size ? await statFiles([...list.keys()]) : undefined;
+    // Decision 0107 (2d-1): a kept Space page is asked about by its entry's path: changed, its Space's page is read again; gone, it leaves the copy.
+    const paths = [...new Set([...list.keys()].map(key => pageOf(key) ?? key))];
+    const found = paths.length ? await statFiles(paths) : undefined;
     if (!found || !keepsFiles() || run !== generation) return;
     const may = askOnce(), again: string[] = [], gone = new Set<string>();
     for (const [path, kept] of list) {
-      const now = found.get(path);
-      if (!now) gone.add(path);
+      const entry = pageOf(path), now = found.get(entry ?? path);
+      if (!now) { gone.add(path); if (entry !== undefined) dropAnswers(entry); }
+      else if (entry !== undefined) { if (kept.page && Math.floor(now.modified) !== Math.floor(kept.modified)) wantPage(kept.page.space, false); }
       else if (now.size !== kept.size || now.modified !== kept.modified) { if (await readable(now.size, may)) again.push(path); else gone.add(path); }
     }
     if (gone.size) await changeFiles(stored => [...gone].filter(path => stored.delete(path)).length > 0, { run });
@@ -1177,15 +1236,7 @@ export async function copiedFile(path: string): Promise<Blob | null> {
     const blob = await withDatabase(async db => {
       const key = await cryptoKey(db, false), file = key ? (await storedFiles(db, key)).get(path) : undefined;
       if (!key || !file) return null;
-      const parts = await new Promise<(Sealed | undefined)[]>((resolve, reject) => {
-        const transaction = db.transaction("parts"), store = transaction.objectStore("parts"), requests = file.parts.map(id => store.get(id));
-        transaction.oncomplete = () => resolve(requests.map(request => request.result as Sealed | undefined));
-        transaction.onerror = () => reject(transaction.error);
-        transaction.onabort = () => reject(transaction.error);
-      });
-      broken = parts.some(sealed => !sealed);
-      if (broken) return null;
-      const plain = await Promise.all(parts.map(sealed => crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed!.iv }, key, sealed!.data))).catch(() => null);
+      const plain = await openParts(db, key, file);
       broken = !plain;
       // Its last part was padded: the list keeps its size.
       return plain && new Blob(plain).slice(0, file.size, file.type);
@@ -1195,6 +1246,300 @@ export async function copiedFile(path: string): Promise<Blob | null> {
     if (broken) void changeFiles(list => list.delete(path)).catch(() => {});
     return blob;
   } catch { return null; }
+}
+/** A kept file's parts, decrypted in memory only; null when one is gone or can't be read. */
+async function openParts(db: IDBDatabase, key: CryptoKey, file: CopiedFile) {
+  const parts = await new Promise<(Sealed | undefined)[]>((resolve, reject) => {
+    const transaction = db.transaction("parts"), store = transaction.objectStore("parts"), requests = file.parts.map(id => store.get(id));
+    transaction.oncomplete = () => resolve(requests.map(request => request.result as Sealed | undefined));
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
+  });
+  if (parts.some(sealed => !sealed)) return null;
+  return await Promise.all(parts.map(sealed => crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed!.iv }, key, sealed!.data))).catch(() => null);
+}
+
+/** Decision 0107 (0105, step 2, 2d-1): Space pages kept with a full copy (the Host's OPENOX_KEPT_PAGES), where files are kept. A Space's page is kept as the
+ * Host frames it for a device to keep (no opening: nothing kept can act as the page), with the policy it runs under, its bridge's version and its Space's
+ * mark, as a file is (sealed in parts, padded, in the files' cap, the least recently opened going first, up to 2 MB where this device doesn't fill); and the
+ * slots its page reads without asking, as reads. It's read in when it's shown here with the Host or by filling, and again when its Space's page changes (its
+ * time) or the Host's bridge does (shown, or where this device fills): a Library change reads its Space again, and a Space's data written or its page's
+ * permissions changed (`library:<id>`; data written names each Space granted its file) only that Space's. */
+const pageKey = (path: string) => `page:${path}`;
+const pageOf = (key: string) => key.startsWith("page:") ? key.slice(5) : undefined;
+const keepsPages = () => pagesOffered === true && keepsFiles();
+type SpaceRead = { entryPath?: unknown; missing?: unknown; modified?: unknown; readable?: unknown; iconPath?: unknown; iconRevision?: unknown };
+export type KeptPage = { body: string; policy: string; bridge: string; space: string; at: number };
+/** The Host's settings say whether it keeps Space pages; off, what was kept of them goes (the full copy stays); on, those kept with another version of its
+ * bridge are made again where this device fills. */
+export function keepSpacePages(on: boolean) {
+  if (pagesOffered === on) return;
+  pagesOffered = on;
+  if (on) { staleBridges(); return; }
+  pagesWanted.clear();
+  pagesRefused.clear();
+  pagesDropped.clear();
+  slotsOf.clear();
+  for (const path of [...entries.keys()]) if (pageData(path)) forget(path);
+  if (localStorage.getItem(pagesMark) !== "1" || !possible()) return;
+  void changeFiles(list => { const keys = [...list.keys()].filter(key => pageOf(key) !== undefined); for (const key of keys) list.delete(key); return keys.length > 0; })
+    .then(() => localStorage.removeItem(pagesMark), () => {});
+}
+export const keptPagesOffered = () => pagesOffered === true;
+/** The Spaces the page knows (its sidebar and tabs), so that a page shown in a chat is known as its Space's. */
+export function knownSpaces(list: typeof spacesKnown) { spacesKnown = list; }
+/** A Space's page shown here with the Host (in its Space, a chat or the viewer): kept, or kept current, with the slots it reads. */
+export function pageShown(path: string) {
+  if (!keepsPages()) return;
+  const id = spaceOf(path);
+  if (id) wantPage(id, true);
+}
+function spaceOf(path: string) {
+  const known = spacesKnown().filter(space => space.entryPath === path);
+  if (known.length) return known.length === 1 ? known[0]!.id : undefined;
+  const kept = [...entries].filter(([read, entry]) => spaceRead.test(read) && (entry.body as SpaceRead | undefined)?.entryPath === path);
+  return kept.length === 1 ? spaceRead.exec(kept[0]![0])![1] : undefined;
+}
+/** A Space read (its page's own, or the copy's): the slots its page reads without asking (one it no longer reads so leaves the copy at once), and its page
+ * is wanted, unless the copy is reading it in now. */
+function noteSpace(id: string, body: unknown, background: boolean) {
+  const readable = (body as SpaceRead | null)?.readable;
+  if (!keepsPages() || !Array.isArray(readable)) return;
+  keepSlots(id, readable);
+  if (!pagesSyncing.has(id)) wantPage(id, !background);
+}
+function keepSlots(id: string, readable: unknown[]) {
+  const slots = new Set(readable.filter((slot): slot is string => typeof slot === "string"));
+  slotsOf.set(id, slots);
+  for (const path of [...entries.keys()]) { const match = slotRead.exec(path); if (match?.[1] === id && !slots.has(match[2]!)) forget(path); }
+  return slots;
+}
+/** A slot's read is kept when its Space's latest read lists it (one kept before is read again until its Space is read here). */
+function slotKept(path: string) {
+  const match = slotRead.exec(path);
+  if (!match) return false;
+  const known = slotsOf.get(match[1]!);
+  return known ? known.has(match[2]!) : entries.has(path);
+}
+const bridgeOf = (body: unknown) => { const bridge = (body as { pageBridge?: unknown } | null)?.pageBridge; return typeof bridge === "string" ? bridge : ""; };
+/** The version of the Host's page bridge, from its settings: pages kept with another are made again, as filling reads (where this device fills), or when shown. */
+function noteBridge(body: unknown) {
+  const bridge = bridgeOf(body);
+  if (bridge === lastBridge) return;
+  lastBridge = bridge;
+  staleBridges();
+}
+function staleBridges() {
+  const bridge = lastBridge;
+  if (!bridge || !keepsPages()) return;
+  void keptList().then(async list => {
+    const stale = [...list.values()].flatMap(kept => kept.page && kept.page.bridge !== bridge ? [kept.page.space] : []);
+    if (!stale.length || !await fileHooks!.may().catch(() => false) || bridge !== lastBridge) return;
+    for (const id of stale) wantPage(id, false);
+  });
+}
+function wantPage(id: string, shown: boolean) {
+  if (!keepsPages()) return;
+  pagesWanted.set(id, pagesWanted.get(id) === true || shown);
+  schedulePages();
+}
+function schedulePages() { pagesTimer ??= setTimeout(() => { pagesTimer = undefined; void keepPages(); }, 300); }
+/** One Space at a time, while the Host answers: its read (unless just read), then its page and slots. What waits for the Host is kept till it answers. */
+async function keepPages() {
+  if (pagesRunning) return;
+  pagesRunning = true;
+  const run = generation;
+  let waiting = false;
+  try {
+    for (const [id, shown] of pagesWanted) {
+      if (run !== generation || !keepsPages() || !current) { pagesWanted.clear(); break; }
+      if (!fileHooks!.connected()) { waiting = true; break; }
+      pagesWanted.delete(id);
+      pagesSyncing.add(id);
+      try {
+        const path = `/api/spaces/${id}`, entry = entries.get(path);
+        if (!entry || Date.now() - entry.at > 5_000) {
+          const result = await current.read(path);
+          if (result === "away") { pagesWanted.set(id, shown); waiting = true; break; }
+          if (result === "gone") { await dropPages(id); continue; }
+          if (result !== "ok") continue;
+        }
+        const space = await bodyOf(path) as SpaceRead | undefined;
+        if (space) await syncPage(id, space, shown, run);
+      } catch {} finally { pagesSyncing.delete(id); }
+    }
+  } finally {
+    pagesRunning = false;
+    if (!waiting && pagesWanted.size) schedulePages();
+  }
+}
+/** A Space's page read in when it isn't kept, its Space opens another page, its page's time moved or another version of the Host's bridge made it; then its
+ * Space's mark, and the slots its page reads now (each one not kept, or every one when shown here), those it doesn't any more going. */
+async function syncPage(id: string, space: SpaceRead, shown: boolean, run: number) {
+  const entry = typeof space.entryPath === "string" ? space.entryPath : "";
+  if (!entry || space.missing === true || !Array.isArray(space.readable)) return;
+  const key = pageKey(entry), modified = typeof space.modified === "number" ? space.modified : 0, bridge = bridgeOf(entries.get("/api/settings")?.body);
+  const list = await keptList(), moved = [...list].filter(([other, kept]) => other !== key && kept.page?.space === id).map(([other]) => other);
+  for (const other of moved) dropAnswers(pageOf(other)!);
+  if (moved.length) await changeFiles(stored => moved.filter(other => stored.delete(other)).length > 0, { run });
+  const kept = list.get(key);
+  if (!kept?.page || kept.page.space !== id || kept.modified !== modified || !!bridge && kept.page.bridge !== bridge) await readPage(id, entry, modified, bridge, run, shown);
+  else if (shown && Date.now() - kept.opened >= limits().mark) await changeFiles(stored => { const now = stored.get(key); if (now) now.opened = Date.now(); return !!now; }, { run });
+  if (run !== generation || !keepsPages()) return;
+  const readable = keepSlots(id, space.readable as unknown[]);
+  if (!(await keptList()).get(key)?.page) return;
+  await keepMark(id, key, space, shown, run);
+  for (const slot of readable) {
+    if (run !== generation || !current || !fileHooks!.connected()) return;
+    const path = `/api/spaces/${id}/data/${slot}/read`;
+    if (shown || !entries.has(path)) await current.read(path);
+  }
+}
+/** The Space's page as the Host frames it for a device to keep (`kept=1`), stored once whole with its policy and bridge's version. Larger than a read at once
+ * it's kept only where this device fills (asked once it's that large); refused, it leaves the copy and isn't read again until its version moves. One the Host
+ * can't frame any more (gone, or no longer a page it shows) leaves the copy. One read in by filling, not shown here, counts as never opened: over the files'
+ * cap it goes first, as 2b-3b's chats read in by filling do, so it never pushes out a file opened here. */
+async function readPage(id: string, entry: string, modified: number, known: string, run: number, shown: boolean) {
+  const key = pageKey(entry), version = `${modified}@${known}`;
+  if (pagesRefused.get(key) === version || !shown && pagesDropped.get(key) === version) return;
+  const since = Date.now(), may = askOnce(), { fileOnce, fileMost } = limits(), sealKey = await withDatabase(db => cryptoKey(db, true));
+  if (!sealKey || run !== generation) return;
+  const response = await fetch(`/api/files/frame?path=${encodeURIComponent(entry)}&v=${encodeURIComponent(String(modified))}&kept=1`, { credentials: "same-origin" })
+    .catch(() => undefined);
+  const policy = response?.headers.get("content-security-policy") ?? "", bridge = response?.headers.get("x-openox-bridge") ?? "";
+  const drop = async () => { dropAnswers(entry); await changeFiles(list => list.delete(key), { run }); };
+  if (!response?.ok || !response.body || !policy || !/^[a-f0-9]{64}$/.test(bridge) || run !== generation) {
+    await response?.body?.cancel().catch(() => {});
+    if (response && [404, 415].includes(response.status)) await drop();
+    return;
+  }
+  let refused = false;
+  const sealed = await sealStream(response.body, sealKey, run, async size => {
+    if (size <= fileOnce || size <= fileMost && await may()) return true;
+    refused = true;
+    return false;
+  });
+  if (!sealed) { if (refused) { pagesRefused.set(key, version); await drop(); } return; }
+  const now = Date.now();
+  await changeFiles(list => {
+    const mark = list.get(key)?.page?.mark;
+    list.set(key, { size: sealed.size, modified, type: "text/html", kept: now, opened: shown ? now : list.get(key)?.opened ?? 0, bytes: sealed.bytes,
+      parts: [...sealed.parts.keys()], page: { space: id, policy, bridge, ...mark ? { mark } : {} } });
+    return true;
+  }, { added: sealed.parts, since, run });
+  if (shown) pagesDropped.delete(key);
+  else if (!(await keptList()).get(key)?.page && run === generation) pagesDropped.set(key, version);
+  localStorage.setItem(pagesMark, "1");
+}
+/** The most a Space's mark kept with its page takes; a larger one isn't kept (its tile shows a globe). */
+const markMost = 256 * 1024;
+/** The Space's mark kept with its page, read again when its revision moves: its picture, or (none, too large, not a picture) the revision alone, so it isn't
+ * read again until it moves. One the Host can't give now is tried again the next time, and one left out for room (`room`) when the page is shown. */
+async function keepMark(id: string, key: string, space: SpaceRead, shown: boolean, run: number) {
+  const revision = typeof space.iconPath === "string" && typeof space.iconRevision === "string" && /^[a-f0-9]{64}$/.test(space.iconRevision) ? space.iconRevision : "";
+  const kept = (await keptList()).get(key)?.page;
+  if (!kept || (kept.mark?.revision ?? "") === revision && !(shown && kept.mark?.room)) return;
+  const set = (mark: Mark | undefined, added?: Map<string, Sealed>, since?: number) => changeFiles(list => {
+    const file = list.get(key), page = file?.page;
+    if (!file || !page || page.space !== id) return false;
+    // A page filling read in goes first over the cap, so a picture that would push it out is left out: the revision alone (its tile shows a globe).
+    const over = !!mark?.bytes && !file.opened && [...list.values()].reduce((sum, other) => sum + storedSize(other), 0) - (page.mark?.bytes ?? 0) + mark.bytes > limits().files;
+    const placed = over ? { revision: mark!.revision, type: "", size: 0, bytes: 0, parts: [], room: true as const } : mark;
+    if (placed) page.mark = placed; else delete page.mark;
+    return true;
+  }, { run, ...added ? { added } : {}, ...since ? { since } : {} });
+  if (!revision) { await set(undefined); return; }
+  const since = Date.now(), sealKey = await withDatabase(db => cryptoKey(db, true));
+  if (!sealKey || run !== generation) return;
+  const response = await fetch(`/api/spaces/${encodeURIComponent(id)}/icon?v=${revision}`, { credentials: "same-origin" }).catch(() => undefined);
+  if (!response || !response.ok && ![400, 403, 404, 409, 415].includes(response.status)) { await response?.body?.cancel().catch(() => {}); return; }
+  const type = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+  const sealed = response.ok && response.body && /^image\/[a-z0-9.+-]{1,40}$/.test(type) ? await sealStream(response.body, sealKey, run, size => size <= markMost) : undefined;
+  if (!sealed) await response.body?.cancel().catch(() => {});
+  if (run !== generation) return;
+  await set(sealed ? { revision, type, size: sealed.size, bytes: sealed.bytes, parts: [...sealed.parts.keys()] } : { revision, type: "", size: 0, bytes: 0, parts: [] },
+    sealed?.parts, since);
+}
+/** A Space gone from the Host: its page, its slots and the page's own answers leave the copy. */
+async function dropPages(id: string) {
+  slotsOf.delete(id);
+  for (const path of [...entries.keys()]) if (slotRead.exec(path)?.[1] === id) forget(path);
+  const gone = [...await keptList()].filter(([, kept]) => kept.page?.space === id).map(([key]) => key);
+  for (const key of gone) dropAnswers(pageOf(key)!);
+  if (gone.length) await changeFiles(list => gone.filter(key => list.delete(key)).length > 0);
+}
+/** The page's own answers, kept for a page that leaves the copy, go with it. */
+function dropAnswers(entry: string) { for (const path of [...entries.keys()]) if (path.startsWith(`answer:${entry}:`)) forget(path); }
+/** The kept files' list (pages with them), decrypted in memory only. */
+async function keptList() {
+  if (!possible() || localStorage.getItem(marker) !== "1") return new Map<string, CopiedFile>();
+  return await withDatabase(async db => { const key = await cryptoKey(db, false); return key ? await storedFiles(db, key) : new Map<string, CopiedFile>(); })
+    .catch(() => new Map<string, CopiedFile>());
+}
+/** When a kept page and its data were last read: the newest of the page, its Space's read and its slots. */
+function readAt(kept: CopiedFile, space: string) {
+  let at = Math.max(kept.kept, entries.get(`/api/spaces/${space}`)?.at ?? 0);
+  for (const [path, entry] of entries) if (slotRead.exec(path)?.[1] === space) at = Math.max(at, entry.at);
+  return at;
+}
+/** A Space's page kept here, decrypted in memory only, to run without the Host: its text, the policy and Space kept with it, and when it and its data were last
+ * read; null when it isn't kept. It counts as opened. */
+export async function keptSpacePage(path: string): Promise<KeptPage | null> {
+  if (pagesOffered !== true || !possible() || localStorage.getItem(marker) !== "1") return null;
+  try {
+    const found = await withDatabase(async db => {
+      const key = await cryptoKey(db, false), kept = key ? (await storedFiles(db, key)).get(pageKey(path)) : undefined;
+      const plain = key && kept?.page ? await openParts(db, key, kept) : null;
+      return plain && kept?.page ? { kept, page: kept.page, body: new TextDecoder().decode(await new Blob(plain).slice(0, kept.size).arrayBuffer()) } : null;
+    });
+    if (!found) return null;
+    if (keepsFiles() && Date.now() - found.kept.opened >= limits().mark) {
+      void changeFiles(list => { const now = list.get(pageKey(path)); if (now) now.opened = Date.now(); return !!now; }).catch(() => {});
+    }
+    return { body: found.body, policy: found.page.policy, bridge: found.page.bridge, space: found.page.space, at: readAt(found.kept, found.page.space) };
+  } catch { return null; }
+}
+/** For a Space's tile (where its page can't run, and its preview): when its page kept here was last read, and its Space's mark kept with it (decrypted in
+ * memory only; null when there's none); null when the page isn't kept. */
+export async function keptPageTile(path: string): Promise<{ at: number; mark: Blob | null } | null> {
+  if (pagesOffered !== true || !possible() || localStorage.getItem(marker) !== "1") return null;
+  try {
+    return await withDatabase(async db => {
+      const key = await cryptoKey(db, false), kept = key ? (await storedFiles(db, key)).get(pageKey(path)) : undefined;
+      if (!key || !kept?.page) return null;
+      const mark = kept.page.mark, plain = mark?.parts.length ? await openParts(db, key, { ...kept, parts: mark.parts }) : null;
+      return { at: readAt(kept, kept.page.space), mark: plain && mark ? new Blob(plain, { type: mark.type }).slice(0, mark.size, mark.type) : null };
+    });
+  } catch { return null; }
+}
+/** A kept Space's own read (its name), for its tile. */
+export const keptSpaceRead = async (id: string) => await bodyOf(`/api/spaces/${id}`) as { id?: string; name?: string } | undefined;
+const answerPath = (path: string, args: unknown) => {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+  const { purpose: _purpose, ...rest } = args as Record<string, unknown>;
+  return `answer:${path}:${JSON.stringify(Object.keys(rest).sort().map(name => [name, rest[name]]))}`;
+};
+/** What a kept page's call is answered with without the Host: a readable slot's snapshot as last read, or the page's own answer to the same arguments of
+ * `ox.space.source.read`; undefined when there's none (the call needs the Host). */
+export async function keptAnswer(path: string, space: string, name: string, args: unknown): Promise<{ value: unknown } | undefined> {
+  const slot = (args as { slot?: unknown } | null)?.slot;
+  const read = name === "ox.space.data.read" ? typeof slot === "string" && /^[a-z][a-z0-9_-]{0,39}$/.test(slot) ? `/api/spaces/${space}/data/${slot}/read` : undefined
+    : name === "ox.space.source.read" ? answerPath(path, args) : undefined;
+  const body = read ? await bodyOf(read) : undefined;
+  return body === undefined ? undefined : { value: structuredClone(body) };
+}
+/** The page's own answer to `ox.space.source.read`, given by the Host: kept with its arguments and time, for the page without the Host (its 20 latest). */
+export function keepAnswer(path: string, args: unknown, value: unknown) {
+  const key = keepsPages() ? answerPath(path, args) : undefined;
+  if (!key) return;
+  const previous = entries.get(key);
+  entries.delete(key);
+  entries.set(key, { at: Date.now(), body: value, full: true, ...previous?.id ? { id: previous.id, bytes: previous.bytes } : {} });
+  changed.add(key);
+  recorded = true;
+  schedule();
+  const prefix = `answer:${path}:`, mine = [...entries.keys()].filter(other => other.startsWith(prefix));
+  for (const other of mine.slice(0, Math.max(0, mine.length - 20))) forget(other);
 }
 
 /** Decision 0081 point 4: photos and files added to a waiting message (in a browser; the apps keep theirs), encrypted with the copy's key until sent. */

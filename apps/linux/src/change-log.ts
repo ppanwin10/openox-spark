@@ -12,11 +12,13 @@ const mostKeys = 100_000;
 const saveAfter = 1_000;
 
 /** What an event changes: a chat (or its run card) by its number, any other kind by its name. A reply being written (`stream`), the computer's power and
- * readiness (`host`) and a reset (`content`, which starts a new log) aren't changes a device reads again. */
-export function changeKey(event: { type: string; id?: unknown; conversationId?: unknown }) {
+ * readiness (`host`) and a reset (`content`, which starts a new log) aren't changes a device reads again. Decision 0107 (2d-1): a Space's data written names
+ * each Space granted its data file (`library:<id>`, one change each), so a device reads again only theirs. */
+export function changeKey(event: { type: string; id?: unknown; conversationId?: unknown; space?: unknown }) {
   if (event.type === "stream" || event.type === "host" || event.type === "content") return undefined;
   if (event.type === "conversation") return Number.isSafeInteger(event.id) ? `conversation:${event.id}` : undefined;
   if (event.type === "commands") return Number.isSafeInteger(event.conversationId) ? `commands:${event.conversationId}` : undefined;
+  if (event.type === "library" && typeof event.space === "string" && /^[A-Za-z0-9-]{1,64}$/.test(event.space)) return `library:${event.space}`;
   return /^[A-Za-z]{1,40}$/.test(event.type) ? event.type : undefined;
 }
 

@@ -14,7 +14,9 @@ import type { CaptureMarks } from "./capture-marks";
  * folder (its id) or for all of the chat's, and says how many ended. */
 export interface ChatApprovals { list(chat: number): { folder: string; name: string; given: number; lapses: number }[]; end(chat: number, folder?: string): number }
 
-export type VMEvent = { type: "pages" | "services" | "schedules" | "skills" | "secrets" | "repositories" | "todos" | "notifications" | "review" | "settings" | "watches" | "goals" | "library" | "discovery" | "identity" | "approvalHistory" | "computer" };
+export type VMEvent = { type: "pages" | "services" | "schedules" | "skills" | "secrets" | "repositories" | "todos" | "notifications" | "review" | "settings" | "watches" | "goals" | "discovery" | "identity" | "approvalHistory" | "computer" }
+  /** Decision 0107 (2d-1): with kept pages, a Space data write names each Space granted the data file (one event each). */
+  | { type: "library"; space?: string };
 export type SpaceConnectionProof = { domain: string; kind: "api" | "web" | "mcp"; repository: string; definition: string; revision: number; proof: string; connected: boolean; verifiedAt: string | null };
 /** Decision 0105 (step 3, 3e): a chat as a device saw it when it deleted it without the Host (or as the Host's question showed it): its last activity, title,
  * pin, archive and recall. */

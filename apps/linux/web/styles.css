@@ -404,6 +404,26 @@ textarea.field { resize: vertical; }
   vertical-align: middle; }
 .image-needs-host[style] { aspect-ratio: auto; }
 .image-needs-host.small { width: 100%; height: 100%; aspect-ratio: auto; padding: 0; border: 0; border-radius: inherit; }
+/* Decision 0107 (2d-1): a Space's page kept here, run without the Host: the line above it; and its Space's tile where it can't run here, and in a preview. */
+.kept-line { display: flex; align-items: center; gap: 8px; min-height: 36px; box-sizing: border-box; margin: 0 0 8px; padding: 6px 8px 6px 12px; border: 1px solid var(--outline);
+  border-radius: 12px; background: var(--surface-secondary); color: var(--text-secondary); font-size: 13px; line-height: 18px; }
+.kept-line > svg { flex: none; }
+.kept-line-words { flex: 1; min-width: 0; }
+.kept-line[data-back] { color: var(--text); }
+.kept-line > .button { flex: none; }
+.muse-space-page.rich .kept-line { margin: 8px 12px; }
+:root[data-app-shell] .muse-space-page.rich .kept-line { margin: calc(var(--app-top) + 6px) 16px 8px; }
+:root[data-app-shell][data-conn-pill] .muse-space-page.rich .kept-line { margin-top: calc(var(--app-top) + 54px); }
+:root[data-app-shell][data-conn-pill="2"] .muse-space-page.rich .kept-line { margin-top: calc(var(--app-top) + 72px); }
+.file-page.kept .kept-line { margin: 8px 16px; }
+.kept-tile { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px 24px;
+  background: var(--surface-secondary); color: var(--text-secondary); font-size: 14px; line-height: 20px; text-align: center; }
+.kept-tile-mark { display: grid; place-items: center; width: 48px; height: 48px; overflow: hidden; border-radius: 12px; background: var(--bg); color: var(--text-secondary); }
+.kept-tile-art { width: 100%; height: 100%; object-fit: contain; }
+.kept-tile-name { max-width: 100%; color: var(--text); font-size: 16px; line-height: 22px; font-weight: 500; overflow-wrap: anywhere; }
+.library-space-thumb .kept-tile { gap: 4px; padding: 8px 12px; font-size: 12px; line-height: 16px; }
+.library-space-thumb .kept-tile-mark { width: 36px; height: 36px; border-radius: 10px; }
+.library-space-thumb .kept-tile-name { font-size: 14px; line-height: 18px; }
 .file-link { text-decoration: underline dotted; text-decoration-color: var(--text-tertiary); text-decoration-thickness: 1.5px; text-underline-offset: 4px; }
 .progress-line { display: flex; align-items: flex-start; gap: 8px; margin: 4px 0 12px; color: var(--text-secondary); font-size: 15px; line-height: 22px; }
 .progress-line svg { flex: none; margin-top: 4px; color: var(--accent); }

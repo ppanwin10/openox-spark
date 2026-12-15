@@ -85,6 +85,8 @@ import { answerDelete, cardKeeps, cardNotesShown, cardsKeptIn, chatAgain, chatDe
   editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater, showingChat } from "./offline-edits";
 import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
 import { checkCopiedFiles, copyFiles, copyReached, fillCopy } from "./offline-copy";
+import { keepSpacePages, keptPagesOffered, knownSpaces } from "./offline-copy";
+import { keptMachine, keptWhen } from "./kept-pages";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
 import { combineCardItem, combineCardKey, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
@@ -272,6 +274,8 @@ let attachedFor: number | null = null;
 let servicesRequest = 0;
 let pickerIndex = 0, pickerQuery: string | null = null, pickerDismissed: string | null = null;
 const blockCache = new Map<string, { signature: string; element: HTMLElement; content?: string }>();
+/** Decision 0107 (2d-1): replies drawn this time with a part held for the Space's page kept in it (see `agentContent`): drawn again at the next draw. */
+const keptHeld = new Set<string>();
 const PENDING = -1;
 const live = new Map<string, LiveText>();
 const waiting = new Map<string, StreamEvent[]>();
@@ -755,6 +759,9 @@ async function loadSettings() {
   // Decision 0107 (0105, 2b-2): with the Host's full copy, everything a person can open is kept, in the apps, and in a browser that said yes when asked.
   offerFullCopy(keepCopy && state.settings.features?.fullCopy === true, !!nativeShell(), state.settings);
   setCopyEnabled(keepCopy, [...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
+  // Decision 0107 (2d-1): with the Host's full copy, Space pages are kept too, and a browser's worker holds them to run without the Host.
+  const keptPages = keepCopy && state.settings.features?.fullCopy === true && state.settings.features?.keptPages === true;
+  keepSpacePages(keptPages);
   // Decision 0105 (step 3, 3a): to-dos and goals changed without the Host wait as operations, with the copy.
   setEditsEnabled(keepCopy && state.settings.features?.offlineEdits === true, { memory: state.settings.features?.offlineMemory === true,
     cards: state.settings.features?.offlineCards === true, chats: state.settings.features?.offlineChats === true, deletes: state.settings.features?.offlineDeletes === true,
@@ -764,7 +771,7 @@ async function loadSettings() {
   setFastOpenHint(keepCopy && state.settings.features?.fastOpen === true);
   // Decision 0105 (1c): and the apps may open their saved page at once next time (a page that knows its build; not from an offline start's copy).
   if (!offlineStart()) reportFastOpen(keepCopy && state.settings.features?.fastOpen === true && buildNamed());
-  if (keepCopy && !offlineStart() && !nativeShell()) void keepOfflinePage(); else if (!keepCopy) void dropOfflinePage();
+  if (keepCopy && !offlineStart() && !nativeShell()) void keepOfflinePage(keptPages); else if (!keepCopy) void dropOfflinePage();
   // Once a page, kept files nothing will send go.
   if (keepCopy && !swept) { swept = true; void sweepKept(); }
   if (!offered(state.settings, state.draftModel)) state.draftModel = state.settings.defaultModel;
@@ -1976,9 +1983,11 @@ function feedHeard(event: Event) {
   setTimeout(feedPromote, feedWait() + 50);
   if (feedNow?.log !== match[1] || seq > feedNow.seq) feedNow = { log: match[1], seq };
   // Decision 0105 (2b-3a): what it changed is read again in the copy, where it's kept.
-  let data: { id?: unknown; conversationId?: unknown } = {};
+  let data: { id?: unknown; conversationId?: unknown; space?: unknown } = {};
   try { data = JSON.parse((event as MessageEvent).data) as typeof data; } catch {}
-  copyChanged(event.type === "conversation" ? `conversation:${data.id}` : event.type === "commands" ? `commands:${data.conversationId}` : event.type, seq, match[1]);
+  // Decision 0107 (2d-1): a Space's data written names each Space granted its data file (with kept pages, one change each), so only their reads are read again.
+  copyChanged(event.type === "conversation" ? `conversation:${data.id}` : event.type === "commands" ? `commands:${data.conversationId}`
+    : event.type === "library" && typeof data.space === "string" ? `library:${data.space}` : event.type, seq, match[1]);
   // Decision 0107 (2b-4): and the Host was reached.
   copyReached();
 }
@@ -1995,7 +2004,8 @@ keepCurrent(() => feedNow ?? feedCursor, async path => {
   }
 });
 /** Decision 0105 (2b-3b): what a full copy reads in that wasn't read here yet: every chat, newest first, with its run card, then the pages a person can open,
- * at the addresses they read on opening (not the Library, files or Space pages: files are kept as they're opened, 2c, and Space pages come with 2d). */
+ * at the addresses they read on opening (not the Library, files or Space pages: files are kept as they're opened, 2c). Decision 0107 (2d-1): with kept pages,
+ * then the Spaces in the sidebar and tabs, whose read brings their pages and the slots they read. */
 const fillPages = ["/api/review", "/api/review?summary=1", "/api/identity", "/api/todos", "/api/todos?summary=1", "/api/watches", "/api/watches?summary=1",
   "/api/schedules", "/api/schedules?summary=1", "/api/goals", "/api/feed?limit=60&includeHidden=false", "/api/ideas?limit=60&includeHidden=false", "/api/skills",
   "/api/connectors", "/api/settings/models", "/api/settings/usage?period=week", "/api/settings/usage?period=all", "/api/settings/usage?period=today",
@@ -2003,7 +2013,8 @@ const fillPages = ["/api/review", "/api/review?summary=1", "/api/identity", "/ap
 fillCopy(() => [...state.conversations.filter(chat => !chat.temporary).flatMap(chat => [`/api/conversations/${chat.id}`,
   ...runCardOn() ? [`/api/conversations/${chat.id}/commands`] : []]), ...fillPages, ...state.settings?.features?.runLimits ? ["/api/run-limit"] : [],
   // Decision 0107 (point 2): Activity's updates, where the Host keeps them.
-  ...state.personal?.available ? ["/api/notifications"] : []], mayFill);
+  ...state.personal?.available ? ["/api/notifications"] : [],
+  ...keptPagesOffered() ? [...state.mainSpaceTabs, ...state.pinnedSpaces].map(space => `/api/spaces/${space.id}`) : []], mayFill);
 /** Decision 0105 (2b-3b): whether this device fills its copy now: the iPhone app on Wi-Fi or while charging, as it says (build 23; an earlier one doesn't); the
  * Mac app, and a browser on a computer (a mouse or trackpad) unless it asks to save data; never a phone's browser, which can't tell its network, nor the
  * Host's own computer, which reads it where it is. */
@@ -2017,6 +2028,11 @@ async function mayFill() {
  * answers. */
 copyFiles({ may: mayFill, own: () => state.deviceID === "local-host", connected: () => state.online && !hostAway() });
 sayNeedsHost(() => updatingNow() ? t("fastOpenWait") : say("connNeedsHost", connectionEnv()), () => updatingNow() ? "reload" : "warning");
+/** Decision 0107 (2d-1): kept Space pages say the Host's computer as the other pages do, show once the Host is known to be away (not while the page waits a
+ * moment for it as it opens from the copy), and a page shown in a chat is known by the Spaces in the sidebar and tabs. */
+keptMachine(() => connectionEnv().machine);
+keptWhen(() => !updatingNow());
+knownSpaces(() => [...state.mainSpaceTabs, ...state.pinnedSpaces]);
 /** Decision 0105 (2a): reads the Host didn't answer since what the number vouches for began to be read, each read again by its own loader where the page
  * knows one (those a drop makes by itself); any other means `refresh()`. */
 const missedReloads: [RegExp, () => void][] = [
@@ -2309,6 +2325,9 @@ async function reloadRoute() {
   if (state.route.name === "chat") await loadView();
   // Decision 0063: the Connectors page keeps its place and any connection being set up (a rebuild would cancel it); its directory reads itself again.
   else if (state.route.name === "connectors" && connectorsPage?.element.isConnected && connectorsPageAvailable()) connectorsPage.directory.refresh();
+  // Decision 0107 (2d-1): a Space showing its page kept here isn't drawn again as the Host comes back (what was done in the page would be lost): it's read
+  // again in place, and the page's line offers Show live.
+  else if (state.route.name === "space" && main?.querySelector('[data-testid="space-canvas"] [data-kept]')) refreshLibrary();
   else renderMain();
 }
 
@@ -4603,7 +4622,7 @@ function cachedBlock(block: Block, signature: string, build: (previous?: HTMLEle
   if (cached && cached.signature === signature) return cached.element;
   const element = build(cached?.element);
   element.dataset.block = block.id;
-  blockCache.set(block.id, { signature, element });
+  blockCache.set(block.id, { signature: keptHeld.delete(block.id) ? "" : signature, element });
   return element;
 }
 
@@ -5327,6 +5346,9 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
       if (item.text !== undefined) patchItem(current, item, resolve);
       return;
     }
+    // Decision 0107 (2d-1): a part showing a Space's page kept here isn't drawn again as the Host comes back (what was done in the page would be lost); it
+    // stays until Show live, and the reply is drawn again once it has gone.
+    if (current?.querySelector("ox-canvas [data-kept]")) { keptHeld.add(block.id); return; }
     const text = item.text !== undefined ? h("div", { className: `markdown${actionable ? " message-text" : ""}`, "data-ref": item.ref ?? null,
       "data-search-source": actionable ? null : item.source ?? null }) : undefined;
     const element = text ? actionable ? h("div", { className: "message-part", "data-search-source": item.source! }, text, messageControls(item.source!, messageActionHost)) : text
