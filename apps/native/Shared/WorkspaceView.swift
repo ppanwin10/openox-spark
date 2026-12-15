@@ -180,11 +180,12 @@ struct WorkspaceView: View {
         #endif
     }
 
-    /// Decision 0085: with no page to send from, the away chat opens from here (the switch on, a model here, and not waiting).
+    /// Decision 0085: with no page to send from, the away chat opens from here (the switch on, a model here, and not waiting). Decision 0117 (4d): nor while
+    /// an away import waits for its receipt.
     @ViewBuilder private var awayButton: some View {
         #if os(iOS)
         if AwayCenter.enabled, host.kind == .remote, let away = model.store.hosts.first(where: { $0.id == host.id })?.away, away.on, away.waiting != true,
-           AwayModel.resolve() != nil {
+           AwayModel.resolve() != nil, !AwayCenter.shared.frozen(host.id) {
             Button(String(localized: "Chat on this iPhone")) { Task { await AwayCenter.shared.open(host.id) } }
                 .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.away")
         }

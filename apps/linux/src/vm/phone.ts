@@ -7,7 +7,7 @@
 // - After each request answered by a model without tools, one structured call may propose a fact to remember, a reminder or a card; nothing is saved or
 //   scheduled until the person confirms. The time of a reminder comes from the person's words (phone-when.ts), never from the model.
 import { OxError, phoneKinds, type FunctionCall, type LinuxProfile, type PhoneCard, type PhoneKind } from "@openox/agent/linux";
-import type { HostSettings } from "../config";
+import { phoneDifferenceEnabled, type HostSettings } from "../config";
 import { HTTPError, json, payload } from "../http";
 import { onlyTime, whenFrom } from "../phone-when";
 import type { VMContext, VMFactory } from "./context";
@@ -22,16 +22,20 @@ type Queued = { at: number; kind: PhoneKind; extra: Partial<Card> };
 type Proposal = { kind: "none" | "remember" | "reminder" | "computer"; text: string; need: "none" | PhoneKind };
 export type DeviceReminder = { id: string; title: string; at: string; url: string };
 
-/** What This iPhone's app reads to schedule local notifications: the pending reminders still to come, soonest first (it schedules the first 64). */
-export async function deviceReminderList(profile: LinuxProfile, settings: HostSettings, now = Date.now()): Promise<DeviceReminder[]> {
+/** What This iPhone's app reads to schedule local notifications: the pending reminders still to come, soonest first (it schedules the first 64). Decision 0117
+ * (4d): on an away space's core with the gate (`awaySpace`), a to-do kept there after a return outlives the chat it came from: its reminder (a Remind me
+ * instead's too) opens the to-do. */
+export async function deviceReminderList(profile: LinuxProfile, settings: HostSettings, now = Date.now(), awaySpace = false): Promise<DeviceReminder[]> {
   const runs = new Set(settings.phoneRunReminders ?? []);
   // Decision 0083: reminders being handed to a computer, or handed over, aren't this iPhone's to fire.
   const away = new Set([...settings.phoneHeldReminders ?? [], ...settings.phoneMovedReminders ?? []]);
-  return (await profile.todos.list())
-    .filter(todo => !todo.completed && todo.reminder === "pending" && todo.dueAt !== null && Date.parse(todo.dueAt) > now && !away.has(todo.id))
-    .sort((a, b) => Date.parse(a.dueAt!) - Date.parse(b.dueAt!))
+  const due = (await profile.todos.list())
+    .filter(todo => !todo.completed && todo.reminder === "pending" && todo.dueAt !== null && Date.parse(todo.dueAt) > now && !away.has(todo.id));
+  const chats = awaySpace && phoneDifferenceEnabled() ? await profile.existing(due.flatMap(todo => todo.conversationId === undefined ? [] : [todo.conversationId])) : undefined;
+  const opens = (id: number | undefined) => id !== undefined && (!chats || chats.has(id));
+  return due.sort((a, b) => Date.parse(a.dueAt!) - Date.parse(b.dueAt!))
     .map(todo => ({ id: todo.id, title: todo.title, at: new Date(Date.parse(todo.dueAt!)).toISOString(),
-      url: runs.has(todo.id) && todo.conversationId !== undefined ? `#/reminder/${todo.id}` : todo.conversationId !== undefined ? `#/c/${todo.conversationId}` : `#/todos/${todo.id}` }));
+      url: runs.has(todo.id) && opens(todo.conversationId) ? `#/reminder/${todo.id}` : opens(todo.conversationId) ? `#/c/${todo.conversationId}` : `#/todos/${todo.id}` }));
 }
 
 const waitingForApp = new Map<number, (status: string) => void>();
@@ -42,12 +46,12 @@ let nextAnswer = 1;
  * (`__oxRemindersDone`) whether notifications are allowed: the first reminder's card knows the person's answer to the prompt. Without the app (tests, a
  * computer), or with no answer in 20 s: unknown.
  */
-export async function phoneReminders(profile: LinuxProfile, settings: HostSettings) {
+export async function phoneReminders(profile: LinuxProfile, settings: HostSettings, awaySpace = false) {
   const scope = globalThis as { __oxReminders?: { set(json: string, id: number): unknown }; __oxRemindersDone?: (id: number, status: string) => void };
   const app = scope.__oxReminders;
   if (!app) return "unknown" as const;
   scope.__oxRemindersDone ??= (id, status) => { const answered = waitingForApp.get(id); waitingForApp.delete(id); answered?.(status); };
-  const json = JSON.stringify(await deviceReminderList(profile, settings)), id = nextAnswer++;
+  const json = JSON.stringify(await deviceReminderList(profile, settings, Date.now(), awaySpace)), id = nextAnswer++;
   const status = await new Promise<string>(resolve => {
     const timer = setTimeout(() => { waitingForApp.delete(id); resolve("unknown"); }, 20_000);
     (timer as { unref?(): void }).unref?.();

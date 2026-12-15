@@ -15,6 +15,8 @@ import WebKit
 final class AwayCenter {
     static let shared = AwayCenter()
     static var enabled: Bool { PhoneCore.enabled && (Bundle.main.object(forInfoDictionaryKey: "OXPhoneFallback") as? String)?.uppercased() == "YES" }
+    /// Decision 0117 (4d): builds with OX_COMBINE_DIFFERENCE keep the away space after a return, with only what didn't reach the computer.
+    static var keeps: Bool { enabled && PhoneCore.combineDifference }
 
     /// The away chat over its computer's workspace: the computer's id, the away page's record, and where it opens.
     struct Shown: Identifiable, Equatable {
@@ -36,6 +38,8 @@ final class AwayCenter {
     /// 14b: the away chat's page while it shows (whether something is being written in it), and the 30-second check while a chat waits.
     @ObservationIgnored var coverPage: WeakPage?
     @ObservationIgnored var watchTimer: Timer?
+    /// Decision 0117 (4d): each computer's tidying at work, which the away chat waits for.
+    @ObservationIgnored var tidyings: [UUID: Task<Void, Never>] = [:]
     var model: AppModel { .shared }
 
     final class WeakPage { weak var view: WKWebView?; init(_ view: WKWebView) { self.view = view } }
@@ -53,14 +57,22 @@ final class AwayCenter {
     }
 
     /// What the computer's page is told: its name, the switch, a model here, whether a message goes to the away chat now, Wait, the offer answered, a chat.
+    /// Decision 0117 (4d): while an away import waits for its receipt, the away chat takes nothing new and messages wait for the computer.
     func state(_ id: UUID) -> [String: Any] {
         guard let host = record(id) else { return [:] }
-        let away = host.away ?? HostRecord.Away(), phase = phases[id], choice = AwayModel.resolve()
+        let away = host.away ?? HostRecord.Away(), phase = phases[id], choice = AwayModel.resolve(), frozen = self.frozen(id)
         // This iPhone offline too: only a model on the iPhone itself can answer.
         let offline = phase?.cause == "offline" && choice != .apple
-        let active = away.on && choice != nil && phase?.phase == "unreachable" && away.waiting != true && !offline && !combining.contains(id)
-        return ["computer": host.name, "on": away.on, "model": choice != nil, "active": active, "waiting": away.waiting == true, "offered": away.offered == true,
+        let active = away.on && choice != nil && phase?.phase == "unreachable" && away.waiting != true && !offline && !combining.contains(id) && !frozen
+        return ["computer": host.name, "on": away.on, "model": choice != nil, "active": active, "waiting": away.waiting == true || frozen, "offered": away.offered == true,
                 "chat": away.chat != nil]
+    }
+
+    /// Decision 0117 (4d): an away import sent from this space whose receipt isn't in hand yet (the commit's answer lost, or the app closed before it was
+    /// read): the space stays as it was sent until the computer is reached again and the receipt read back.
+    func frozen(_ id: UUID) -> Bool {
+        guard Self.keeps, let importing = record(id)?.away?.importing else { return false }
+        return importing.phase != .tidying
     }
 
     /// The computer's page's connection. Back, Wait ends; away, the away space's core hears why.
@@ -75,6 +87,8 @@ final class AwayCenter {
             if phase == "connected" || phase == "back" { away.waiting = nil }
         }
         if phase == "unreachable", let host = record(id), let space = host.away?.space { tell(PhoneCore.away(space), about: host) }
+        // Decision 0117 (4d): away again, a tidying cut off finishes first (it needs only what the app saved).
+        if before != phase, phase == "unreachable", record(id)?.away?.importing?.phase == .tidying { Task { await settle(id) } }
         // 14b: back, its away chat goes to it (once its agent has finished replying). Only when the page's phase changes: tries after that are the
         // 30-second check's.
         if before != phase, phase == "connected" || phase == "back", let away = record(id)?.away, away.chat != nil || away.importing != nil { Task { await combine(id) } }
@@ -176,8 +190,8 @@ final class AwayCenter {
     /// Shows the away chat (made if there's none yet), over its computer's workspace.
     func open(_ id: UUID) async {
         model.store.select(id)
-        // Being added to the computer now: the computer opens at the chat once it's there.
-        guard !combining.contains(id) else { return }
+        // Being added to the computer now: the computer opens at the chat once it's there. Decision 0117 (4d): or waiting for its receipt.
+        guard !combining.contains(id), !frozen(id) else { return }
         do {
             let (_, chat) = try await prepare(id)
             show(id, chat: chat)
@@ -207,7 +221,10 @@ final class AwayCenter {
     }
 
     private func prepareOnce(_ id: UUID) async throws -> (PhoneCore, Int) {
+        // Decision 0117 (4d): a tidying at work first: the chat it removes is never written in again, and the message goes to a new one.
+        await settle(id)
         guard let host = record(id) else { throw PhoneCoreError.failed("the computer is gone") }
+        if Self.keeps, host.away?.importing != nil { throw PhoneCoreError.failed("the away space is still being tidied") }
         let space = host.away?.space ?? UUID(), since = host.away?.since ?? Date()
         update(id) { away in away.space = space; away.since = since }
         let core = awayCore(for: id, space: space)
@@ -250,14 +267,25 @@ final class AwayCenter {
         return host.away?.mac == false ? String(localized: "While your computer was asleep · \(day)") : String(localized: "While your Mac was asleep · \(day)")
     }
 
-    /// A reminder from an away chat was tapped: its computer's workspace, with the away chat over it where the reminder points.
+    /// A reminder from an away chat was tapped: its computer's workspace, with the away chat over it where the reminder points. Decision 0117 (4d): a to-do
+    /// kept in the space after a return points at itself (its chat went to the computer); the space shows once a tidying at work is done, never while it
+    /// waits for a receipt.
     func openReminder(space: UUID, target: String) {
         guard let host = computer(forSpace: space), let url = URL(string: PhoneCore.awayOrigin(space).absoluteString + "/" + target) else { return }
         model.store.select(host.id)
-        guard !combining.contains(host.id) else { return }
-        _ = awayCore(for: host.id, space: space)
+        guard !combining.contains(host.id), !frozen(host.id) else { return }
+        if Self.keeps, tidyings[host.id] != nil || host.away?.importing?.phase == .tidying {
+            Task { await settle(host.id); showReminder(host.id, space: space, url: url) }
+        } else {
+            showReminder(host.id, space: space, url: url)
+        }
+    }
+
+    private func showReminder(_ id: UUID, space: UUID, url: URL) {
+        guard let host = record(id), host.away?.space == space, !combining.contains(id), !Self.keeps || host.away?.importing == nil else { return }
+        _ = awayCore(for: id, space: space)
         let page = HostRecord(id: space, name: host.name, origin: PhoneCore.awayOrigin(space), kind: .away, addedAt: host.addedAt)
-        shown = Shown(id: host.id, record: page, request: NavigationRequest(hostID: space, url: url))
+        shown = Shown(id: id, record: page, request: NavigationRequest(hostID: space, url: url))
     }
 
     /// A computer left or removed: its away space goes with it.

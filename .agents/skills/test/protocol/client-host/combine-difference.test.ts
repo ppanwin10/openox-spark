@@ -2,9 +2,10 @@ import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { readConversationPackage } from "../../../../../apps/linux/src/conversation-package";
+import { memoryID } from "../../../../../apps/linux/src/vm/combine-format";
 import { zipDecode, zipEncode } from "../../../../../apps/linux/src/vm/skills-package";
 import { gates, combinePaths, send, read, until, startPhone, openComputer, closeComputer, setMemory, memoryText, cleanUp, deviceName, at, zone, handed,
-  differenceGates, own, ownDevice, ownManifest, mergeBack, nothingNew, phoneMerge, partOf, say, chats, answer, type Phone, type Running, type Side } from "./fixtures/combine-sides";
+  differenceGates, own, ownDevice, ownManifest, mergeBack, nothingNew, phoneMerge, partOf, say, chats, answer, combine, type Phone, type Running, type Side } from "./fixtures/combine-sides";
 
 // Decision 0105, step 4, slice 4a-1 (OA-H1…OA-H9; decision 0117): with OPENOX_COMBINE_DIFFERENCE (and OPENOX_COMBINE) a computer takes a device's own agent
 // back by difference. Each merge leaves a mark of each memory line, goal and to-do it brought or found here (what the device had, and what this computer had,
@@ -593,7 +594,7 @@ test("Merge by difference OA-H19 (decision 0105, step 4, 4a-2) This iPhone's pac
     expect(first.preview.difference).toMatchObject({ since: null, nothing: false });
     expect([first.receipt.added.goals, first.receipt.added.todos, first.reminders]).toEqual([1, 0, []]);
     expect([(await goalsOf(computer)).map(goal => goal.title), await todosOf(computer)]).toEqual([["Learn to sail a dinghy"], []]);
-    // An away space's package isn't by difference (until 4d), even asked so.
+    // An away space's package isn't by difference, even asked so (4d keeps it whole).
     const away = await startPhone("away-dated", { computer: "Studio Mac", machine: "mac", cause: "asleep", since: new Date().toISOString() });
     try {
       const package_ = await packageOf(away, true);
@@ -1573,3 +1574,140 @@ test("Merge by difference OA-H28 (decision 0105, step 4, 4b) Main chat brought w
       ["Plan my week", "Done.", "Add yoga on Monday", "Done."]]);
   } finally { await stop(phone); await closeComputer(computer); }
 }, 180_000);
+
+test("Merge by difference OA-H30 (decision 0117, step 4, 4d) an away import's receipt says what became of each of the away space's items (`items`): brought (the chat, a memory line for its two folded lines, the goals, one found here with other notes, which gets the away space's new lines here, one found at the preview but renamed here before the commit, which comes as a new goal, and the to-do that fits), already (a line here), and left, each with why (a line too long to suggest; a to-do the full store can't take; a to-do found here whose notes, the away space's lines added, would be too long, which stays as it is here and reminds here), the reminders of the to-dos left with the phone; the receipt stays with the import through Undo, which takes the notes back; with the gate off, no `items` and the notes as today", async () => {
+  gate(true);
+  const away = await startPhone("away-kept", { computer: "Studio Mac", machine: "mac", cause: "asleep", since: at(-2) });
+  const computer = await computerWith();
+  let off: Running | undefined;
+  try {
+    // The away space as its agent left it: the chat; memory (two lines that fold into one source, one the computer has, one too long to suggest); goals
+    // (one new, one the computer has with other notes, one the computer has as it is); two new to-dos with reminders, and one the computer has at the same
+    // time, with notes that can't be combined with its own (too long together).
+    const chat = (await read<{ id: number }>(away, "/api/conversations", "POST", {})).id;
+    await read(away, `/api/conversations/${chat}`, "PATCH", { title: "While your Mac was asleep · Dec 15" });
+    await say(away, chat, "What should I cook tonight?");
+    const long = `Remember ${"this ".repeat(220)}`.trim();
+    await setMemory(away, `# Memory\n\n- Likes spicy food\n- likes  SPICY food\n- Works at Acme\n- ${long}\n`);
+    const run10k = await goalOn(away, { title: "Run a 10k", outcome: "Under an hour" });
+    const sail = (await read<{ goal: Goal }>(away, "/api/goals", "POST", { title: "Learn to sail", outcome: "Sail solo", notes: "Bring a hat\nPack sunscreen" }, 201,
+      { "idempotency-key": crypto.randomUUID() })).goal;
+    const books = await goalOn(away, { title: "Read more", outcome: "12 books" });
+    const tomatoes = await todoOn(away, { title: "Buy tomatoes", dueAt: at(5) }), plumber = await todoOn(away, { title: "Call the plumber", dueAt: at(6) });
+    const due = at(7), watering = { title: "Water the plants", dueAt: due, timeZone: zone };
+    const water = (await read<{ todo: Todo }>(away, "/api/todos", "POST", { ...watering, notes: `Use the blue can, ${"slowly ".repeat(850).trim()}` }, 201,
+      { "idempotency-key": crypto.randomUUID() })).todo;
+    // The computer: the sailing goal with notes of its own, the reading goal, the watering to-do with notes of its own, and room for one more to-do.
+    await read(computer, "/api/goals", "POST", { title: "Learn to sail", outcome: "Sail solo", notes: "Bring a hat" }, 201, { "idempotency-key": crypto.randomUUID() });
+    const reading = (await read<{ goal: Goal }>(computer, "/api/goals", "POST", { title: "Read more", outcome: "12 books" }, 201,
+      { "idempotency-key": crypto.randomUUID() })).goal;
+    const wateringHere = `Ask the neighbour, ${"kindly ".repeat(850).trim()}`;
+    await read(computer, "/api/todos", "POST", { ...watering, notes: wateringHere }, 201, { "idempotency-key": crypto.randomUUID() });
+    for (let n = 0; n < 498; n++) await computer.host.profile.todos.create({ title: `Chore ${n}` }, `chore-${n}`);
+    // As the app does it: the preview finds the line, both goals and the watering to-do here; then the reading goal is renamed here, before the commit.
+    const run = await combine(away, computer, { stopBeforeCommit: true });
+    expect([run.preview.away, run.preview.already.count]).toEqual([true, 4]);
+    await changeGoal(computer, reading.id, { title: "Read more books" });
+    const held = await read<{ upcoming: string[] }>(away, "/api/combine/package/reminders", "POST", { action: "hold", ids: run.reminders });
+    const receipt = await read<any>(computer, `/api/combine/imports/${run.started.import}/commit`, "POST", { upcoming: held.upcoming });
+    expect(Object.keys(receipt.items ?? {}).sort()).toEqual(["already", "brought", "left"]);
+    const items = receipt.items as { brought: string[]; already: string[]; left: { source: string; why: string }[] };
+    const chatItem = (run.manifest.items as any[]).find(item => item.kind === "chat").id as string;
+    const fitted = items.brought.find(source => source.startsWith("todo:"))!, other = [`todo:${tomatoes.id}`, `todo:${plumber.id}`].find(source => source !== fitted)!;
+    expect([`todo:${tomatoes.id}`, `todo:${plumber.id}`]).toContain(fitted);
+    expect([...items.brought].sort()).toEqual([chatItem, memoryID("Likes spicy food"), `goal:${run10k.id}`, `goal:${sail.id}`, `goal:${books.id}`, fitted].sort());
+    expect(items.already).toEqual([memoryID("Works at Acme")]);
+    const bySource = (a: { source: string }, b: { source: string }) => a.source < b.source ? -1 : 1;
+    expect([...items.left].sort(bySource)).toEqual([{ source: memoryID(long), why: "long" }, { source: other, why: "full" }, { source: `todo:${water.id}`, why: "long" }]
+      .sort(bySource));
+    // The to-dos left keep their reminders with the phone; the one that fit is the computer's. (The app gives back only the full store's: the watering
+    // to-do's stays held, as the one here reminds; OA-22 sees it.)
+    expect({ taken: receipt.reminders.taken, left: [...receipt.reminders.left].sort() }).toEqual({ taken: [fitted.slice("todo:".length)],
+      left: [other.slice("todo:".length), water.id].sort() });
+    const wateringThere = (await todosOf(computer)).find(todo => todo.title === "Water the plants")!;
+    expect([wateringThere.notes, wateringThere.reminder]).toEqual([wateringHere, "pending"]);
+    // The sailing goal here has the away space's new line at the end of its notes; the reading goal came as a new one; the folded lines are one suggestion.
+    expect((await goalNamed(computer, "Learn to sail")).notes).toBe("Bring a hat\nPack sunscreen");
+    expect((await goalsOf(computer)).map(goal => goal.title).sort()).toEqual(["Learn to sail", "Read more", "Read more books", "Run a 10k"]);
+    expect((await lines(computer)).filter(line => line.status === "pending" || line.status === "needs_review")
+      .map(line => line.data.text?.replace(/\s+/g, " ").toLowerCase())).toEqual(["likes spicy food"]);
+    // The receipt is kept with the import, and an Undo doesn't change it; the Undo takes the notes back.
+    expect((await read<any>(computer, `/api/combine/imports/${run.started.import}`)).receipt.items).toEqual(items);
+    expect(await read<any>(computer, `/api/combine/imports/${run.started.import}/undo`, "POST", { confirm: true })).toMatchObject({ state: "undone" });
+    expect((await read<any>(computer, `/api/combine/imports/${run.started.import}`)).receipt.items).toEqual(items);
+    expect((await goalNamed(computer, "Learn to sail")).notes).toBe("Bring a hat");
+    // As 4d's app does it: only the full store's to-do gets its reminder back on the phone.
+    const full = items.left.filter(entry => entry.why === "full" && entry.source.startsWith("todo:")).map(entry => entry.source.slice("todo:".length));
+    await read(away, "/api/combine/package/reminders", "POST", { action: "release", ids: full });
+    expect([await sendsHere(away, other.slice("todo:".length)), await sendsHere(away, water.id)]).toEqual([true, false]);
+    // With the gate off: no `items`, and a goal found here keeps its own notes, as today.
+    gate(false);
+    off = await computerWith(gates);
+    await read(off, "/api/goals", "POST", { title: "Learn to sail", outcome: "Sail solo", notes: "Bring a hat" }, 201, { "idempotency-key": crypto.randomUUID() });
+    const plain = await combine(away, off);
+    expect(plain.receipt).not.toHaveProperty("items");
+    expect((await read<any>(off, `/api/combine/imports/${plain.started.import}`)).receipt).not.toHaveProperty("items");
+    expect((await goalNamed(off, "Learn to sail")).notes).toBe("Bring a hat");
+  } finally {
+    gate(true);
+    await stop(away);
+    await closeComputer(computer);
+    if (off) await closeComputer(off);
+  }
+}, 180_000);
+
+test("Merge by difference OA-H30 (decision 0117, step 4, 4d) an away core tidies its memory after a return: every line of each source the computer took goes, whole (both lines folded into one source), while the memory is the revision the app sent; asked again with nothing of them left, it's done; a line of them written since is refused (409 memory_changed) and nothing goes; This iPhone's own core, and an away core without the gate, don't take it", async () => {
+  gate(true);
+  const away = await startPhone("away-tidy", { computer: "Studio Mac", machine: "mac", cause: "asleep", since: at(-2) }), thisPhone = await startPhone("own-tidy");
+  gate(false);
+  const plain = await startPhone("away-plain", { computer: "Studio Mac", machine: "mac", cause: "asleep", since: at(-2) });
+  gate(true);
+  try {
+    const memory = "# Memory\n\n- Likes spicy food\n- likes  SPICY food\n- Works at Acme\n- Has a cat\n";
+    const revision = async (side: Side) => (await read<{ memory: { revision: string } }>(side, "/api/review")).memory.revision;
+    const tidy = (side: Side, body: unknown) => send(side, "/api/combine/package/memory", "POST", body);
+    await setMemory(away, memory);
+    const sent = await revision(away), sources = [memoryID("Likes spicy food"), memoryID("Works at Acme")];
+    expect(await (await tidy(away, { sources, revision: sent })).json()).toMatchObject({ removed: 3 });
+    expect(await memoryText(away)).toBe("# Memory\n\n- Has a cat\n");
+    // Asked again (its answer lost): nothing of those sources is left, so it's done.
+    expect(await (await tidy(away, { sources, revision: sent })).json()).toMatchObject({ removed: 0 });
+    // A line of one of them written since: the memory isn't the one sent, so nothing goes.
+    await setMemory(away, "# Memory\n\n- Has a cat\n- Works at  ACME\n");
+    const refused = await tidy(away, { sources, revision: sent });
+    expect([refused.status, ((await refused.json()) as { code?: string }).code]).toEqual([409, "memory_changed"]);
+    expect(await memoryText(away)).toBe("# Memory\n\n- Has a cat\n- Works at  ACME\n");
+    for (const side of [thisPhone, plain]) {
+      await setMemory(side, memory);
+      expect((await tidy(side, { sources, revision: await revision(side) })).status).toBe(404);
+      expect(await memoryText(side)).toBe(memory);
+    }
+  } finally { await stop(away); await stop(thisPhone); await stop(plain); }
+}, 90_000);
+
+test("Merge by difference OA-H30 (decision 0117, step 4, 4d) a to-do kept in an away space after its chat was tidied away reminds with its own page (a Remind me instead's too); while its chat is there, on This iPhone's own core, and without the gate, its reminder opens the chat (or its check) as today", async () => {
+  gate(true);
+  const computer = await computerWith(), phoneHost = process.env.OPENOX_PHONE_HOST;
+  try {
+    // The reminder list a core hands the app (host.ts says whether it's an away space's), read here from a profile with a chat and two of its to-dos, as a
+    // phone's core reads it (OPENOX_PHONE_HOST).
+    process.env.OPENOX_PHONE_HOST = "1";
+    const { deviceReminderList } = await import("../../../../../apps/linux/src/vm/phone");
+    const profile = computer.host.profile, chat = (await read<{ id: number }>(computer, "/api/conversations", "POST", {})).id;
+    const make = async (title: string, hours: number) => (await profile.todos.create({ title, dueAt: at(hours), timeZone: zone }, crypto.randomUUID(), { conversationId: chat })).todo;
+    const plain = await make("Buy tomatoes", 5), run = await make("Check the oven", 6);
+    const settings = { ...computer.host.settings, phoneRunReminders: [run.id] };
+    const urls = async (awaySpace: boolean) => Object.fromEntries((await deviceReminderList(profile, settings, Date.now(), awaySpace)).map(item => [item.id, item.url]));
+    const today = { [plain.id]: `#/c/${chat}`, [run.id]: `#/reminder/${run.id}` };
+    expect(await urls(true)).toEqual(today);
+    await read(computer, `/api/conversations/${chat}`, "DELETE");
+    expect(await urls(true)).toEqual({ [plain.id]: `#/todos/${plain.id}`, [run.id]: `#/todos/${run.id}` });
+    expect(await urls(false)).toEqual(today);
+    gate(false);
+    expect(await urls(true)).toEqual(today);
+  } finally {
+    gate(true);
+    if (phoneHost === undefined) delete process.env.OPENOX_PHONE_HOST; else process.env.OPENOX_PHONE_HOST = phoneHost;
+    await closeComputer(computer);
+  }
+}, 60_000);

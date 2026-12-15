@@ -32,6 +32,9 @@
 // a chat deleted here that went on on the device comes back whole; its title, pin, archive and recall merge one by one (3d's rule); a chat brought before
 // 4b is matched once by its messages. Undo takes appended messages back by a fork of the chat that takes its place (GET /api/combine/forks/:id: where a chat
 // an Undo replaced went, for a page showing it). A chat whose place the device lost (`lost`) is reset: the next merge brings it whole.
+// Decision 0117 (4d), an away import with OPENOX_COMBINE_DIFFERENCE: its receipt says what became of each of the away space's items (`items`: brought,
+// already here, or left, with why), so the iPhone app keeps in the space only what didn't reach this computer. What the preview found here is checked again
+// at the commit (what isn't here any more comes as a new item would), and a goal or to-do found here whose notes differ gets the device's new lines added.
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chatFields, contentRevision, OxError, type ChatField, type Goal, type ImportedFrom, type ModelChoice, type Todo } from "@openox/agent/linux";
@@ -138,7 +141,15 @@ type Receipt = { import: string; committedAt: number; undoUntil: number; added: 
   /** Decision 0105 (step 4, 4a): a merge by difference: the goals and to-dos it updated, the device's last merge here before it, and whether it changed
    * nothing at all (then it has no card, and Data controls doesn't list it). 4b: the device's new messages it added to chats here (`messages`, into
    * `chats`), the branches it made, and the chats that came back. */
-  difference?: { updated: { goals: number; todos: number; chats?: number }; since: number | null; nothing?: true; chats?: ChatsBrought } };
+  difference?: { updated: { goals: number; todos: number; chats?: number }; since: number | null; nothing?: true; chats?: ChatsBrought };
+  /** Decision 0117 (4d): an away import's word on each of the away space's items (their sources), kept with the import whatever happens to it after. */
+  items?: AwayItems };
+/** Decision 0117 (4d): `brought`, added here (or found here and given the device's new lines of notes); `already`, everything it carries was here at the
+ * commit; `left`, not here, with why: a full store, too long (a memory line to suggest, or notes once the device's lines are added), skipped (the device
+ * couldn't send it), or not sent (the preview found it here, so the device wasn't asked for it, and by the commit it was gone). */
+type AwayItems = { brought: string[]; already: string[]; left: { source: string; why: "full" | "long" | "skipped" | "notSent" }[] };
+/** Decision 0117 (4d): what an away import's preview found here that the commit doesn't, by kind (the device's sources). */
+type NotHere = Record<"memory" | "goals" | "todos" | "skills", string[]>;
 /** Decision 0105 (step 4, 4b): what a merge by difference did with the device's chats, for its receipt and its card: the new messages it appended (and into
  * how many chats), each branch (the chat it was made from, by its title, and the branch), and each chat that came back. */
 type ChatsBrought = { messages: number; chats: number; branches: { title: string; branch: string; conversation: number }[]; back: { title: string; conversation: number }[] };
@@ -295,6 +306,24 @@ export const combineModule: VMFactory = (context: VMContext) => {
   };
   /** How long a goal's or to-do's notes can be (their stores' limits). */
   const notesLimit = (kind: "goal" | "todo") => kind === "goal" ? 8_000 : 10_000;
+  /** Decision 0117 (4d): what an away import's preview found here (`also`) that the commit doesn't find any more: a memory line neither in memory nor waiting
+   * in Review, a goal or to-do no longer unfinished here with the same title and outcome (or time), no skill here with the same steps. */
+  const notHere = async (plan: Plan, items: ReadonlyMap<string, Manifest["items"][number]>): Promise<NotHere> => {
+    const waiting = (await profile().review.list()).candidates.filter(candidate => ["pending", "needs_review", "applying"].includes(candidate.status)
+      && candidate.data.type === "memory").map(candidate => candidate.data.type === "memory" ? candidate.data.text : "");
+    const memory = new Set([...memoryLines((await profile().memorySnapshot()).text ?? ""), ...waiting].map(normalize));
+    const goals = new Map((await profile().goals.list()).filter(goal => !goal.completed).map(goal => [goal.id, goal] as const));
+    const todos = new Map((await profile().todos.list()).filter(todo => !todo.completed).map(todo => [todo.id, todo] as const));
+    const steps = new Set((await skillCatalog(context)).map(skill => skillFingerprint(skill)));
+    const gone = (list: { here: string; source: string }[] | undefined, here: (id: string, item: Manifest["items"][number] | undefined) => boolean) =>
+      (list ?? []).filter(entry => !here(entry.here, items.get(entry.source))).map(entry => entry.source);
+    return {
+      memory: gone(plan.also?.memory, (_, item) => item?.kind === "memory" && memory.has(normalize(item.text))),
+      goals: gone(plan.also?.goals, (id, item) => { const goal = goals.get(id); return item?.kind === "goal" && !!goal && goalKey(goal.title, goal.outcome) === goalKey(item.title, item.outcome); }),
+      todos: gone(plan.also?.todos, (id, item) => { const todo = todos.get(id); return item?.kind === "todo" && !!todo && todoKey(todo.title, todo.dueAt) === todoKey(item.title, item.dueAt); }),
+      skills: gone(plan.also?.skills, (_, item) => item?.kind === "skill" && steps.has(item.fingerprint)),
+    };
+  };
 
   /** This computer's content, for the choice screen and Move: empty means no chat with a message, no memory, goal or Todo. */
   const inventory = async () => {
@@ -662,6 +691,71 @@ export const combineModule: VMFactory = (context: VMContext) => {
       throw error;
     }
   });
+  /** Decision 0117 (4d; the plan's question 5): an away import's goals and to-dos found here whose notes differ get the device's new lines at the end of the
+   * notes here, each through the store's own update (answered once by its receipt), its entry written first with what the notes were (for Undo), so a commit
+   * resumed after a restart adds nothing twice. Past the notes' limit, the item is left. Whether any goal or to-do changed. */
+  const addNotes = async (found: ImportRecord, items: ReadonlyMap<string, Manifest["items"][number]>, gone: NotHere, persist: () => Promise<void>) => {
+    const changed = { goal: false, todo: false };
+    for (const [kind, list, missing] of [["goal", found.plan.also?.goals ?? [], gone.goals], ["todo", found.plan.also?.todos ?? [], gone.todos]] as const) {
+      for (const { here: id, source } of list) {
+        const item = items.get(source);
+        if (missing.includes(source) || found.journal.skipped.includes(`notes:${source}`) || (item?.kind !== "goal" && item?.kind !== "todo") || item.kind !== kind) continue;
+        const there: Goal | Todo | undefined = kind === "goal" ? (await profile().goals.list()).find(goal => goal.id === id)
+          : (await profile().todos.list()).find(todo => todo.id === id);
+        if (!there) continue;
+        let entry = found.ledger.find((value): value is Extract<Ledger, { kind: "goal.update" | "todo.update" }> =>
+          (value.kind === "goal.update" || value.kind === "todo.update") && value.source === source);
+        if (!entry) {
+          const notes = mergedNotes(there.notes ?? "", item.notes ?? "", "");
+          if (notes === (there.notes ?? "")) continue;
+          if (notes.length > notesLimit(kind)) { found.journal.skipped.push(`notes:${source}`); await persist(); continue; }
+          entry = kind === "goal" ? { kind: "goal.update", source, goal: id, fields: { notes }, before: { notes: there.notes ?? "" } }
+            : { kind: "todo.update", source, todo: id, fields: { notes }, before: { notes: there.notes ?? "" } };
+          found.ledger.push(entry);
+          await persist();
+        }
+        const change = `combine:${found.id}:${source}:notes`, patch = { notes: entry.fields.notes ?? "" };
+        if (kind === "goal") await profile().goals.applyUpdate(change, id, there.revision, Date.now(), patch);
+        else await profile().todos.applyUpdate(change, id, there.revision, Date.now(), patch);
+        changed[kind] = true;
+      }
+    }
+    return changed;
+  };
+  /** Decision 0117 (4d): what became of each of an away import's items, for its receipt (`items`), from what its commit recorded. A done to-do isn't taken
+   * here (as with any Combine), so it's in none of the lists. */
+  const awayItemsOf = (found: ImportRecord, manifest: Manifest, gone: NotHere): AwayItems => {
+    const plan = found.plan, skipped = new Set(found.journal.skipped), unsent = new Set([...plan.skip?.chats ?? [], ...plan.skip?.skills ?? []]);
+    const recorded = (kinds: Ledger["kind"][], source: string) => found.ledger.find(entry => kinds.includes(entry.kind) && "source" in entry && entry.source === source);
+    const foundHere = (kind: keyof Also, source: string) => (plan.also?.[kind] ?? []).some(entry => entry.source === source);
+    const items: AwayItems = { brought: [], already: [], left: [] };
+    const left = (source: string, why: AwayItems["left"][number]["why"]) => { items.left.push({ source, why }); };
+    for (const item of manifest.items) {
+      const source = item.id;
+      if (item.kind === "chat") {
+        if (recorded(["chat"], source)) items.brought.push(source);
+        else if (unsent.has(source)) left(source, "skipped");
+        else if (foundHere("chats", source)) items.already.push(source);
+      } else if (item.kind === "memory") {
+        if (recorded(["memory"], source)) items.brought.push(source);
+        else if (skipped.has(source)) left(source, "full");
+        else if (foundHere("memory", source) && !gone.memory.includes(source)) items.already.push(source);
+        else if (item.text.length > memorySuggestionLimit) left(source, "long");
+      } else if (item.kind === "goal" || item.kind === "todo") {
+        const goal = item.kind === "goal";
+        if (recorded(goal ? ["goal", "goal.update"] : ["todo", "todo.update"], source)) items.brought.push(source);
+        else if (skipped.has(source)) left(source, "full");
+        else if (skipped.has(`notes:${source}`)) left(source, "long");
+        else if (foundHere(goal ? "goals" : "todos", source) && !gone[goal ? "goals" : "todos"].includes(source)) items.already.push(source);
+      } else {
+        const entry = recorded(["skill"], source);
+        if (entry?.kind === "skill") (entry.already ? items.already : items.brought).push(source);
+        else if (unsent.has(source)) left(source, "skipped");
+        else if (foundHere("skills", source)) { if (gone.skills.includes(source)) left(source, "notSent"); else items.already.push(source); }
+      }
+    }
+    return items;
+  };
   /** Decision 0105 (step 4, 4a): the rest of a merge by difference, after what it added. Goals and to-dos it found already here get their first mark (one
    * found by its mark keeps that one), and those deleted here that the device changed get a mark saying so (listed once, until the device changes them
    * again). Then what the device changed on the goals and to-dos it brought before, field by field: a field it alone changed since takes its value (applied
@@ -944,6 +1038,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
     const difference = plan.difference;
     const marked = (source: string) => found.ledger.some(entry => entry.kind === "mark" && entry.source === source);
     const mark = (entry: Omit<Mark, "kind">) => { if (difference && !marked(entry.source)) found.ledger.push({ kind: "mark", ...entry }); };
+    // Decision 0117 (4d): an away import with the gate checks what its preview found here again; what isn't here any more comes as a new item would.
+    const gone = manifest.away && differenceHere() ? await notHere(plan, items) : undefined;
     const staged = async (source: string) => readConversationPackage(new Uint8Array(await readFile(chatFile(found.id, source))));
     /** A device's chat brought whole as a new chat here: one a commit cut off by a restart made already is found, not made twice. */
     const adoptChat = async (source: string, chat: ChatItem, value: ConversationPackage) => {
@@ -984,9 +1080,11 @@ export const combineModule: VMFactory = (context: VMContext) => {
       for (const source of difference.long) mark({ source, of: "memory", long: true });
       await persist();
     }
-    for (const source of plan.memory) {
+    for (const source of [...plan.memory, ...gone?.memory ?? []]) {
       if (done("memory", source) || marked(source) || found.journal.skipped.includes(source)) continue;
       const item = items.get(source) as MemoryItem;
+      // Decision 0117 (4d): a line found here at the preview, gone by now and too long to suggest, is left.
+      if (item.text.length > memorySuggestionLimit) continue;
       try {
         const { candidate } = await profile().review.create({ data: { type: "memory", text: item.text, classification: "explicit" }, reason: `From ${found.device.name}` },
           `combine:${found.id}:${source}`.slice(0, 160), { kind: "manual", conversationId: null });
@@ -995,8 +1093,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
         await persist();
       } catch (error) { await leftOut(source, error); }
     }
-    if (plan.memory.length) context.emit({ type: "review" });
-    for (const source of plan.goals) {
+    if (plan.memory.length || gone?.memory.length) context.emit({ type: "review" });
+    for (const source of [...plan.goals, ...gone?.goals ?? []]) {
       if (done("goal", source) || found.journal.skipped.includes(source)) continue;
       const item = items.get(source) as GoalItem;
       try {
@@ -1007,9 +1105,9 @@ export const combineModule: VMFactory = (context: VMContext) => {
         await persist();
       } catch (error) { await leftOut(source, error); }
     }
-    if (plan.goals.length) context.emit({ type: "goals" });
+    if (plan.goals.length || gone?.goals.length) context.emit({ type: "goals" });
     const held = difference ? remindersHere(found.device.host) : undefined;
-    for (const source of plan.todos) {
+    for (const source of [...plan.todos, ...gone?.todos ?? []]) {
       if (done("todo", source) || found.journal.skipped.includes(source)) continue;
       const item = items.get(source) as TodoItem;
       // Its reminder is sent here only if it hadn't gone off on the device (held before it was due); one that had is kept as used, never sent twice.
@@ -1029,7 +1127,9 @@ export const combineModule: VMFactory = (context: VMContext) => {
       } catch (error) { await leftOut(source, error); }
     }
     if (difference) await mergeDifference(found, items, mark, marked, persist);
-    if (plan.todos.length || difference?.updates.length) {
+    const noted = gone ? await addNotes(found, items, gone, persist) : undefined;
+    if (noted?.goal) context.emit({ type: "goals" });
+    if (plan.todos.length || gone?.todos.length || noted?.todo || difference?.updates.length) {
       context.emit({ type: "todos" });
       // The reminders it brought are armed here now, not at the next unrelated change.
       await context.todosChanged?.().catch(error => context.logs.warning("combine", `reminders: ${describe(error)}`));
@@ -1181,19 +1281,23 @@ export const combineModule: VMFactory = (context: VMContext) => {
     // whose reminder was taken before (`moved`) is neither, and which are taken is worked out by `remindersTaken`.
     const reminding = manifest.items.filter((item): item is TodoItem => item.kind === "todo" && !item.completed && item.dueAt !== null && !(difference && item.moved));
     const takes = difference ? await remindersTaken(found) : undefined;
-    const taken = reminding.filter(item => takes ? takes.has(item.id) : !found.journal.skipped.includes(item.id));
+    // Decision 0117 (4d): what an away import leaves on the device keeps its reminder there.
+    const awayItems = gone ? awayItemsOf(found, manifest, gone) : undefined, leftThere = new Set(awayItems?.left.map(entry => entry.source));
+    const taken = reminding.filter(item => takes ? takes.has(item.id) : !found.journal.skipped.includes(item.id) && !leftThere.has(item.id));
     found.receipt = { import: found.id, committedAt: found.committedAt, undoUntil: until, added, review, already: plan.already,
       card: card ? { conversation: card.conversation, entry: card.entry } : null,
       reminders: { taken: taken.map(device), left: reminding.filter(item => !taken.includes(item)).map(device) },
       ...manifest.away ? { away: { conversation: awayChat, left: found.journal.skipped.length + skip.chats.size + skip.skills.size + (plan.tooLong ?? 0) } } : {},
-      ...difference ? { difference: { updated, since: difference.since, ...nothing ? { nothing: true as const } : {}, ...chats ? { chats } : {} } } : {} };
+      ...difference ? { difference: { updated, since: difference.since, ...nothing ? { nothing: true as const } : {}, ...chats ? { chats } : {} } } : {},
+      ...awayItems ? { items: awayItems } : {} };
     found.state = "committed";
     await save();
     await rm(staging(found.id), { recursive: true, force: true });
     context.logs.info("combine", `committed import=${found.id} chats=${added.chats} review=${review} goals=${added.goals} todos=${added.todos} keys=${added.keys}`
       + ` skills=${added.skills} left=${found.journal.skipped.length + skip.chats.size + skip.skills.size}${manifest.away ? " away=1" : ""}`
       + `${difference ? ` updated=${updated.goals + updated.todos} gone=${goneHere}${chats ? ` messages=${chats.messages} branches=${chats.branches.length} back=${chats.back.length}` : ""}`
-        + `${nothing ? " nothing=1" : ""}` : ""}`);
+        + `${nothing ? " nothing=1" : ""}` : ""}`
+      + `${awayItems ? ` brought=${awayItems.brought.length} already=${awayItems.already.length} leftThere=${awayItems.left.length}` : ""}`);
     context.emit({ type: "settings" });
     return found.receipt;
   };

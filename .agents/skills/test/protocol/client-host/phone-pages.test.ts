@@ -127,6 +127,12 @@ const holdAt = async (page: Page, x: number, y: number, hold: number) => {
   await page.waitForTimeout(hold);
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 };
+/** From the to-do list, a new to-do's form with a time already past. */
+const pastTime = async (page: Page) => {
+  await page.getByTestId("todo-new").tap();
+  await page.getByTestId("todo-has-time").check();
+  await page.getByTestId("todo-due-at").fill("2020-01-06T09:00");
+};
 const openSettings = async (page: Page) => {
   await page.getByTestId("app-menu-button").tap();
   await page.getByTestId("nav-settings").tap();
@@ -179,6 +185,14 @@ test("Phone pages WR-29 (decision 0082): on This iPhone no page asks for what ne
       }
       expect(new URL(page.url()).hash).toBe("#/main");
       expect({ refused: seen.refused, errors: seen.errors }).toEqual({ refused: [], errors: [] });
+      // The to-do page's footnote: the reminders go off on this iPhone (no Host to keep awake).
+      await page.goto(`${new URL(page.url()).origin}/#/todos`);
+      await expect(page.getByTestId("todo-reminders-note").textContent()).resolves.toBe(language === "en" ? "Reminders go off on this iPhone, even with this page closed."
+        : "提醒会在这台 iPhone 上响起，关掉这个页面也一样。");
+      // And a time already past, in a new to-do's form, says its one reminder goes off on this iPhone.
+      await pastTime(page);
+      await expect(page.getByTestId("todo-time-preview").textContent()).resolves.toEndWith(language === "en"
+        ? " Past due: the reminder goes off once on this iPhone when it processes this task." : " 这个时间已过，这台 iPhone 处理此事项时会响起一次提醒。");
       await page.context().close();
     }
   });
@@ -657,6 +671,10 @@ test("Phone pages (decision 0082): with the gate off, the same pages are a compu
     await page.getByTestId("settings-tab-general").tap();
     await page.getByTestId("muse-advanced-repositories").waitFor();
     await expect(page.getByTestId("muse-advanced-host").textContent()).resolves.toBe("Host and connections");
+    await page.goto(`${new URL(page.url()).origin}/#/todos`);
+    await expect(page.getByTestId("todo-reminders-note").textContent()).resolves.toBe("This Host handles reminders without a model. Keep it awake; closing a client page does not stop it.");
+    await pastTime(page);
+    await expect(page.getByTestId("todo-time-preview").textContent()).resolves.toEndWith(" Past due: the Host will queue one reminder when it processes this task.");
     await page.context().close();
   });
 }, 60_000);

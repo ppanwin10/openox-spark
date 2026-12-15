@@ -63,6 +63,21 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
             var id: String
             var held: [String]?
             var upcoming: [String]?
+            /// Decision 0117 (4d; builds with OX_COMBINE_DIFFERENCE): the space keeps only what didn't reach the computer. `phase`: `sending` until the
+            /// computer's receipt is in hand, then `tidying`; `sent`: what the package held, each item's source with its version there; `items`: the
+            /// receipt's word on each (what's left with why: a to-do left for a full store gets its reminder back, one left as too long keeps it held, as
+            /// the computer's own reminds); `tidied` and `kept`: the tidying's answers so far (gone from the space, or changed since and staying). None of
+            /// them on an import begun by an older build, whose space is emptied as before.
+            var phase: Phase?
+            var sent: [Sent]?
+            var items: Items?
+            var tidied: [String]?
+            var kept: [String]?
+
+            enum Phase: String, Codable, Sendable { case sending, tidying }
+            struct Sent: Codable, Hashable, Sendable { var source: String; var version: String }
+            struct Items: Codable, Hashable, Sendable { var brought: [String]; var already: [String]; var left: [Left] }
+            struct Left: Codable, Hashable, Sendable { var source: String; var why: String }
         }
     }
 

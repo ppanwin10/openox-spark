@@ -736,6 +736,8 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-rich-pages", museMode() && state.settings?.features?.richPages === true);
   document.documentElement.toggleAttribute("data-clear-status", clearStatus());
   document.documentElement.toggleAttribute("data-combine", museMode() && state.settings?.features?.combine === true);
+  // Decision 0082: a phone's core serves this page (This iPhone's own or an away space's: the core's phone mode, as phone.ts has it).
+  document.documentElement.toggleAttribute("data-phone", state.settings?.features?.phone === true);
   // Decision 0085: the away chat's own page is one chat, with its line under the header.
   document.documentElement.toggleAttribute("data-away-space", !!awaySpace());
   drawAwayLine(awaySpace());

@@ -10,18 +10,21 @@
 // Decision 0105 (step 4, 4a-2): with the gate (the app's OX_COMBINE_DIFFERENCE), This iPhone's package asked with ?difference=1 is by difference: its done
 // goals and the to-dos whose reminder a computer took are listed too (`completed`, `moved`), each goal and to-do with when each of its dated fields last
 // changed on this iPhone (`times`; a to-do's time as `due`). The app asks so only of a computer whose GET /api/combine says `difference`. Not for an away
-// space's package (until 4d), nor a computer's.
+// space's package (which 4d keeps whole), nor a computer's.
 // 4b: asked with ?difference=1&chats=1 (of a computer whose `difference` lists `chats`), each chat says where it is: the entry ending its last whole turn
 // (`upTo`), its turns, and when its title, pin, archive and recall last changed (`times`, from ox.chats.edits, which the core keeps with the gate). And a
 // chat's package is given by entry: GET /api/combine/package/chats/:id?after=E&upTo=F answers only its turns from the entries after E up to F (without
 // `after`, the whole chat up to F), each turn naming its last entry, read whole; F cuts it even if the chat went on since; an entry not in the chat is 409
 // `mark_missing`. Without the gate, or for an away space, `after` and `upTo` are refused.
+// Decision 0117 (4d): POST /api/combine/package/memory {sources, revision}, on an away space's core with the gate: after a return, the app removes from the
+// space's memory every line that maps to one of these sources (the package's own key for a line, which folds lines differing only in case, spacing or
+// Unicode form into one), as whole lines, while the memory is the revision it sent; once none of them is left, it's answered as done whatever the revision.
 import { defaultAgentName, defaultSoul } from "@openox/agent/linux";
 import { conversationPackageType, exportConversation } from "../conversation-package";
 import { join } from "node:path";
 import { phoneDifferenceEnabled, phoneHostEnabled, readJSON } from "../config";
 import { HTTPError, json, payload } from "../http";
-import { combineVersion, fingerprintOf, memoryID, memoryLines, normalize, skillFingerprint, type DeviceKind, type ManifestItem, type Manifest } from "./combine-format";
+import { combineVersion, fingerprintOf, memoryID, memoryLine, memoryLines, normalize, skillFingerprint, type DeviceKind, type ManifestItem, type Manifest } from "./combine-format";
 import type { VMContext, VMFactory } from "./context";
 import { isLocalSkillName, profileSkillNames, resolveSkill } from "./skills-files";
 import { encodeSkillPackage } from "./skills-package";
@@ -182,6 +185,22 @@ export const combinePackageModule: VMFactory = (context: VMContext) => {
     await context.todosChanged?.().catch(error => context.logs.warning("combine", `reminders: ${describe(error)}`));
     return { action, held: [...held].filter(id => chosen.has(id)).length, moved: [...moved].filter(id => chosen.has(id)).length, ...todos ? { upcoming } : {} };
   });
+  /** Decision 0117 (4d): the away space's memory after a return: the lines of these sources go, whole, if the memory is still the revision the app sent. */
+  const tidyMemory = (body: unknown) => serial(async () => {
+    const value = body as { sources?: unknown; revision?: unknown } | null, sources = value?.sources, revision = value?.revision;
+    if (!Array.isArray(sources) || sources.length > 20_000 || !sources.every(source => typeof source === "string" && source.startsWith("memory:")) || typeof revision !== "string") {
+      throw new HTTPError(400, "Send the memory's sources and its revision.");
+    }
+    const profile = context.profile(), current = await profile.memorySnapshot(), text = current.text ?? "", chosen = new Set(sources as string[]);
+    const lines = text.split(/\r?\n/), goes = (line: string) => /^\s*[-*]\s+\S/.test(line) && chosen.has(memoryID(memoryLine(line)));
+    const removed = lines.filter(goes).length;
+    if (!removed) return { removed, revision: current.revision };
+    if (current.revision !== revision) throw new HTTPError(409, "This memory changed since it was sent.", "memory_changed");
+    await profile.writeFile("MEMORY.md", lines.filter(line => !goes(line)).join("\n"), text);
+    context.emit({ type: "settings" });
+    context.logs.info("combine", `memory tidied lines=${removed} sources=${chosen.size}`);
+    return { removed, revision: (await profile.memorySnapshot()).revision };
+  });
 
   return {
     routes: {
@@ -189,7 +208,7 @@ export const combinePackageModule: VMFactory = (context: VMContext) => {
         if (parts[0] !== "package") throw new HTTPError(404, "Not found.");
         if (request.method === "GET" && parts.length === 1) {
           const copy = url.searchParams.get("copy") === "1";
-          // By difference only This iPhone's own (an away space's waits for 4d), only with the gate, and only when asked: without it, as before.
+          // By difference only This iPhone's own (an away space's stays whole, decision 0117), only with the gate, and only when asked: without it, as before.
           const difference = !copy && url.searchParams.get("difference") === "1" && phoneDifferenceEnabled() && !context.away?.();
           return json(await packageManifest(context, deviceOf(url), copy, difference, difference && url.searchParams.get("chats") === "1"));
         }
@@ -221,6 +240,9 @@ export const combinePackageModule: VMFactory = (context: VMContext) => {
           return json({ keys }, { headers: { "cache-control": "no-store" } });
         }
         if (request.method === "POST" && parts.length === 2 && parts[1] === "reminders") return json(await reminders(await payload(request)));
+        if (request.method === "POST" && parts.length === 2 && parts[1] === "memory" && phoneDifferenceEnabled() && context.away?.()) {
+          return json(await tidyMemory(await payload(request)));
+        }
         throw new HTTPError(404, "Not found.");
       },
     },

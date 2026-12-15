@@ -342,7 +342,7 @@ export class Host {
       relayClear: taskId => host.relayChats.deleteTask(taskId),
       continueChat: (id, text, follow) => host.submitTask(false, id, text, [], { continuation: true }, crypto.randomUUID(), undefined, undefined, undefined, { trusted: true, title: follow.title }),
       chatNotice: (id, notice, options) => host.profile.postNotice(id, notice, options),
-      ...(phoneHostEnabled() ? { deviceReminders: () => phoneReminders(host.profile, host.settings), away: () => host.away } : {}),
+      ...(phoneHostEnabled() ? { deviceReminders: () => phoneReminders(host.profile, host.settings, host.away !== null), away: () => host.away } : {}),
       todosChanged: async () => { await host.vm?.todosChanged(); },
       disabledSkills: () => host.vm?.disabledSkills() ?? new Set<string>(),
       setSkillEnabled: async (name, enabled) => { await host.vm?.setSkillEnabled(name, enabled); },

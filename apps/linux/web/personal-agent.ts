@@ -62,6 +62,9 @@ const deliveryKeys: Record<InboxNotice["delivery"]["status"], StringKey> = {
 };
 const retry = (run: () => void) => h("button", { type: "button", className: "button secondary", "data-testid": "personal-retry", onclick: run }, icon("reload", 16), t("personalRetry"));
 const note = (text: string, testID?: string) => h("p", { className: "personal-note", ...(testID ? { "data-testid": testID } : {}) }, text);
+/** Who sends the reminders: the Host, or (decision 0082) a phone's core, This iPhone's own or an away space's, which the page knows by its phone mode. */
+const onPhoneCore = () => document.documentElement.hasAttribute("data-phone");
+const remindersNote = () => note(t(onPhoneCore() ? "todoPhoneNote" : "todoHostNote"), "todo-reminders-note");
 const empty = (title: string, body: string, symbol: "check" | "inbox", testID: string) => h("div", { className: "personal-empty", "data-testid": testID },
   h("span", { className: "personal-empty-icon" }, icon(symbol, 28)), h("h2", {}, title), h("p", {}, body));
 
@@ -332,7 +335,7 @@ function editTodo(todo: Todo | undefined, refresh: () => void, chooseTime = fals
     }
     const parsed = new Date(runAt.value).getTime();
     preview.textContent = t("todoDeviceZone", { zone }) + (Number.isFinite(parsed)
-      ? ` ${new Date(parsed).toLocaleString(locale, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "longOffset" })}${parsed < Date.now() ? ` ${t("todoPastTime")}` : ""}` : "");
+      ? ` ${new Date(parsed).toLocaleString(locale, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "longOffset" })}${parsed < Date.now() ? ` ${t(onPhoneCore() ? "todoPastTimePhone" : "todoPastTime")}` : ""}` : "");
     originalZone.hidden = !todo?.timeZone || todo.timeZone === zone;
     originalZone.textContent = todo?.timeZone ? t("todoOriginalZone", { zone: todo.timeZone }) : "";
   };
@@ -501,7 +504,7 @@ export async function renderPersonal(context: PageHost, kind: PersonalPage, id: 
             document.documentElement.hasAttribute("data-proactive") && todo.conversationId !== undefined && todo.reminder === "pending" && !todo.completed
               ? note(t("pfDeliveryNote")) : null,
             h("div", { className: "personal-detail-actions" }, h("button", { type: "button", className: "button secondary", "data-testid": "todo-edit", onclick: () => editTodo(todo, refresh, false, true) }, icon("pencil", 16), t("edit")))),
-          ...(warning ? [warning] : []), ...laterNote, note(t("todoHostNote")));
+          ...(warning ? [warning] : []), ...laterNote, remindersNote());
         return;
       }
       const shown = result.todos.filter(item => taskFilter === "all" || item.completed === (taskFilter === "completed"));
@@ -519,7 +522,7 @@ export async function renderPersonal(context: PageHost, kind: PersonalPage, id: 
             h("span", { className: "muted small", "data-testid": "todo-reminder-state" },
               [item.dueAt ? dateText(item.dueAt, item.timeZone) : plannedDateText(item), reminderText(item)].filter(Boolean).join(" · "))), remove(item), asks(item))))
           : empty(t("todoEmpty"), t(result.todos.length ? "todoEmptyFilter" : "todoEmptyBody"), "check", "todos-empty"),
-        note(t("todoHostNote")), ...rich ? [] : [note(t("todoCount", { count: result.todos.length, limit: result.limit }))]);
+        remindersNote(), ...rich ? [] : [note(t("todoCount", { count: result.todos.length, limit: result.limit }))]);
       return;
     }
     const result = await api<NoticeList>("/api/notifications", { signal: AbortSignal.timeout(15_000) });
